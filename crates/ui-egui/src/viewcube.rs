@@ -144,7 +144,7 @@ fn paint_home(p: &egui::Painter, r: Rect, hot: bool) {
     if hot {
         p.rect_filled(r, 3.0, t.control_hover);
     }
-    let st = Stroke::new(1.3, if hot { t.text } else { t.text_dim });
+    let st = Stroke::new(1.3, if hot { t.text } else { t.canvas_ink });
     let c = r.center();
     let roof = [c + vec2(-6.5, 0.5), c + vec2(0.0, -6.0), c + vec2(6.5, 0.5)];
     p.line(roof.to_vec(), st);
@@ -323,6 +323,7 @@ mod tests {
         app.ui.in_window_menu = true;
         app.start("ui.sample");
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         frame(&mut app, &ctx, Vec::new());
         frame(&mut app, &ctx, Vec::new());
         (app, ctx)

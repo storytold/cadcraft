@@ -3,8 +3,16 @@
 use cadcraft_ui_egui::{UiState, docking};
 use serde_json::{Value, json};
 
-#[cfg(target_arch = "wasm32")]
-pub const KEY: &str = "cadcraft.panel-layout";
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn storage_key(version: u32) -> String {
+    format!("cadcraft.panel-layout.v{version}")
+}
+
+/// Read the current version first, then earlier versions, then the unversioned key.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn storage_keys(version: u32) -> impl Iterator<Item = String> {
+    (1..=version).rev().map(storage_key).chain(std::iter::once("cadcraft.panel-layout".into()))
+}
 const MAX_BYTES: usize = 64 * 1024;
 
 /// Serialize only validated panel placement and visibility, with a bounded record size.
@@ -29,7 +37,7 @@ pub fn restore(ui: &mut UiState, saved: &str) -> Result<(), String> {
         return Err("panel layout exceeds 64 KiB".into());
     }
     let value: Value = serde_json::from_str(saved).map_err(|error| error.to_string())?;
-    if value.get("version").and_then(Value::as_u64) != Some(u64::from(docking::LAYOUT_VERSION)) {
+    if !value.get("version").and_then(Value::as_u64).is_some_and(docking::supports_layout_version) {
         return Err("unsupported panel layout version".into());
     }
     let workspace: docking::Workspace =
@@ -67,6 +75,27 @@ mod tests {
     }
 
     #[test]
+    fn panel_layout_storage_prefers_the_latest_version() {
+        let keys: Vec<_> = storage_keys(4).collect();
+        assert_eq!(
+            keys,
+            ["cadcraft.panel-layout.v4", "cadcraft.panel-layout.v3", "cadcraft.panel-layout.v2", "cadcraft.panel-layout.v1", "cadcraft.panel-layout"]
+        );
+    }
+
+    #[test]
+    fn version_two_panel_layout_is_imported_without_losing_placement() {
+        let mut source = CadApp::new(Session::default(), Services::default());
+        source.run("ui.dock", json!({"operation":"float","panel":"toolSets","rect":[120,90,340,410]})).unwrap();
+        let mut saved: Value = serde_json::from_str(&save(&source.ui).unwrap()).unwrap();
+        saved["version"] = json!(2);
+        let mut restored = UiState::default();
+        restore(&mut restored, &saved.to_string()).unwrap();
+        assert_eq!(restored.docking, source.ui.docking);
+        assert_eq!(restored.show_toolsets, source.ui.show_toolsets);
+    }
+
+    #[test]
     fn malformed_or_unsupported_storage_is_rejected_atomically() {
         let mut ui = UiState::default();
         let before = serde_json::to_value(&ui).unwrap();
@@ -94,7 +123,7 @@ mod tests {
         let mut ui = UiState::default();
         let before = serde_json::to_value(&ui).unwrap();
         let mut invalid = ui.clone();
-        invalid.docking.layout.root = None;
+        invalid.docking = cadcraft_ui_egui::docking::Workspace::default();
         assert!(save(&invalid).is_err());
         let mut record: Value = serde_json::from_str(&save(&ui).unwrap()).unwrap();
         record["docking"] = serde_json::to_value(&invalid.docking).unwrap();

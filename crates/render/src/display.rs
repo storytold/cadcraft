@@ -107,11 +107,19 @@ pub struct DisplayList {
     pub sheet: Option<Sheet>,
     /// Block contents expanded while building (see [`MAX_BLOCK_EXPANSION`]).
     pub expanded: usize,
-    /// The block-expansion budget or the point budget ([`crate::MAX_DISPLAY_POINTS`]) was spent:
-    /// block contents or objects past it are not in the list. The screen,
-    /// plots and exports draw what is here; the CLI and the control channel report this, so an
-    /// output that leaves contents out is never silent (#1070).
+    /// The block-expansion budget, the point budget ([`crate::MAX_DISPLAY_POINTS`]) or the
+    /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
+    /// are not in the list; or a dashed run was drawn continuous past a dash limit
+    /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
+    /// the point budget ([`pen::apply`]). The screen,
+    /// plots and exports draw what is here; the control channel and the MCP render report this,
+    /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
+    /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
+    /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
+    /// 50,000 periods) are not counted.
+    pub undashed: usize,
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,
@@ -178,6 +186,28 @@ impl DisplayList {
             _ => Vec::new(),
         }
     }
+    /// [`DisplayList::fill_outlines`] inside `win`: what lies in `win` of the boundary of the
+    /// region filled. Only the triangles whose box meets `win` are outlined: an edge in `win`
+    /// belongs only to such triangles, so it is boundary here when it is in the whole outline,
+    /// and the edges left by the others lie on them, outside `win`. A pick near a point outlines
+    /// the part of a wide polyline of twenty thousand vertices around it, not all of it.
+    pub fn fill_outlines_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => {
+                let near: Vec<Vec2> = self
+                    .points(p)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|t| Bounds2::from_points(t.iter().copied()).intersects(win))
+                    .flatten()
+                    .copied()
+                    .collect();
+                outline::fill_outlines(&near)
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Append `src` to `dst`: its primitives index into `dst`'s vertex and triangle arrays.
@@ -210,4 +240,5 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

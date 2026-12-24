@@ -18,6 +18,14 @@ pub struct CraftFont {
 
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 
+#[cfg(target_arch = "wasm32")]
+pub use craft_fonts_build::ServedFace;
+
+/// The craft-fonts faces the web build's interface font stack fetches from beside the wasm under
+/// `fonts/ui/` when its text needs them (empty unless built with `CRAFT_FONTS_DIR`).
+#[cfg(target_arch = "wasm32")]
+pub static SERVED_FONTS: &[ServedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts_served.rs"));
+
 impl CraftFont {
     /// The key the font table lists this font under, like a lower-case file stem:
     /// `BIZ UDPGothic` `Regular` → `bizudpgothic-regular`.
@@ -62,6 +70,14 @@ mod tests {
         // It has no glyphs, so it is never a fallback face, and nothing panics.
         assert!(!crate::ttf::find("CADCraft Static Test").is_some_and(|f| f.has_glyph('A')));
         let _ = crate::ttf::fallback_for('\u{65E5}');
+    }
+
+    #[test]
+    fn lookups_cached_per_thread_see_a_font_registered_later() {
+        // Asked before it exists (cached as missing), then registered: found.
+        assert!(crate::ttf::find("CADCraft Late Test").is_none());
+        crate::ttf::register_static("cadcraftlatetest-regular", &TINY_SFNT);
+        assert!(crate::ttf::find("CADCraft Late Test").is_some());
     }
 
     #[test]

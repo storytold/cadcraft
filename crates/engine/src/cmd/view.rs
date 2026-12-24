@@ -1,13 +1,14 @@
 //! View menu: ZOOM (with Realtime and Dynamic), PAN, REGEN, REDRAW, named views (VIEW), the view
 //! twist (DVIEW TWist), layout switching.
 
-use cadcraft_doc::{Space, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Drawing, Space, entity_bounds, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
 use super::machines::{SelectRun, number};
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
 
+use crate::view::{Refused, usable_view};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
@@ -20,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
     let mut v = vec![
         CommandSpec::new("zoom", "Zoom", run_zoom)
             .alias(&["z"])
-            .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime)")
+            .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime) → {refused?: why a fit (extents, all, window, object) left the view alone, as said on the command line}")
             .noundo()
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM::default()))),
@@ -122,33 +123,101 @@ fn ext_bounds(s: &Session) -> Result<Bounds2> {
     Ok(s.doc()?.extents(&space))
 }
 
-fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
+/// Fit the view to `b`. A refused fit keeps the view, says why on the command line and returns
+/// that message. (ZOOM's result carries it as `refused`: most callers echo a result's `message`
+/// and would say it twice. The `cmd {json}` command line prints every result, this one too.)
+fn fit(s: &mut Session, b: Bounds2) -> Result<Option<&'static str>> {
     if b.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let (w, h) = s.viewport_px;
     let st = s.state_mut()?;
     let aspect = st.zoom_aspect(w / h.max(1.0));
-    // A twisted view fits the box the bounds make on screen.
+    // A twisted view fits the box the bounds make on screen. Near the limits of a number the
+    // margin or the turn overflows corners of the box, or its span, or the view holding it would
+    // be taller than a number: the view stays, and the command line says so (#3812). A
+    // viewport at a large scale can refuse a view as too small instead.
     let twist = st.zoom_frame().twist;
-    let (center, bw, bh) = View::twisted_box(b, twist);
-    let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
-    st.set_zoom_frame(View { center, height, twist });
-    Ok(())
+    let refused = match View::twisted_box_whole(b, twist) {
+        None => Some(Refused::TooLarge),
+        Some((center, bw, bh)) => {
+            let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
+            st.try_zoom_frame(View { center, height, twist }).err()
+        }
+    };
+    let said = refused.map(Refused::zoom_message);
+    if let Some(m) = said {
+        s.echo(m);
+    }
+    Ok(said)
+}
+
+/// Fit the objects whose boxes are `boxes` as ZOOM Object does when none of them is in view, and
+/// say whether the view moved. IMPORT adds objects at their own coordinates, and a drawing far
+/// from the current view landed off screen, leaving a blank canvas with no sign of what was added
+/// (#2174). A view that shows any of the boxes is left alone, and so is a layout viewport, whose
+/// view is part of the drawing.
+pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool> {
+    let (w, h) = s.viewport_px;
+    let st = s.state()?;
+    let b = boxes.iter().fold(Bounds2::EMPTY, |u, b| u.union(b));
+    if b.is_empty() || st.active_viewport().is_some() {
+        return Ok(false);
+    }
+    let v = st.view();
+    let aspect = w / h.max(1.0);
+    // A box as it sits on the screen, turned by the view's twist.
+    let screen = |center: Vec2, width: f64, height: f64| {
+        let c = center.rotate(v.twist);
+        Bounds2::new(c - Vec2::new(width, height) * 0.5, c + Vec2::new(width, height) * 0.5)
+    };
+    let shown = screen(v.center, v.height * aspect, v.height);
+    // The view as it sits in the world: its corners turned back.
+    let world = Bounds2::from_points(shown.corners().map(|p| p.rotate(-v.twist)));
+    // Each object on its own: objects on both sides of the view make a box over it, with none of
+    // them in it. Two rectangles turned to each other are apart exactly when one's sides or the
+    // other's keep them apart (separating axes), so a box is in view when it overlaps the view
+    // both along the screen's sides and along the world's. Judged on the screen alone, an object's
+    // box, turned and enclosed there, also takes in boxes beside a turned view.
+    let in_view = |b: &Bounds2| {
+        let (center, bw, bh) = View::twisted_box(*b, v.twist);
+        !b.is_empty() && shown.intersects(&screen(center, bw, bh)) && world.intersects(b)
+    };
+    if boxes.iter().any(in_view) {
+        return Ok(false);
+    }
+    if b.width() > 0.0 || b.height() > 0.0 {
+        let padded = b.expand(b.height().max(b.width()) * 0.05);
+        // Near the limits of a number the margin or the turn overflows, and the corners lost to it
+        // leave a box that is not the objects' (none at all, or part of it): the view stays.
+        if !padded.corners().iter().all(|p| p.rotate(v.twist).is_finite()) {
+            return Ok(false);
+        }
+        fit(s, padded)?;
+    } else {
+        // A lone point has no size to fit: centre it at the current zoom.
+        s.state_mut()?.set_zoom_frame(View { center: b.center(), ..v });
+    }
+    // A view too large to keep (its height overflows, as on a very narrow canvas) is refused,
+    // and the view stays where it was.
+    Ok(s.state()?.view() != v)
 }
 
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase();
+    // The message a refused fit put on the command line, returned too (as `refused`, not
+    // `message`, which most callers echo: it would be said twice).
+    let mut refused = None;
     match mode.as_str() {
-        "extents" | "e" => s.zoom_extents()?,
+        "extents" | "e" => refused = s.zoom_extents()?,
         "all" | "a" => {
             let b = ext_bounds(s)?.union(&s.zoom_limits()?);
-            fit(s, b.expand(b.height().max(b.width()) * 0.02))?;
+            refused = fit(s, b.expand(b.height().max(b.width()) * 0.02))?;
         }
         "window" | "w" => {
             let a = point_req("zoom", p, "p1")?;
             let b = point_req("zoom", p, "p2")?;
-            fit(s, Bounds2::new(a, b))?;
+            refused = fit(s, Bounds2::new(a, b))?;
         }
         "previous" | "p" => {
             let st = s.state_mut()?;
@@ -187,14 +256,14 @@ pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
             let hs = targets(s, p)?;
             let d = s.doc()?;
             let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
-            fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
+            refused = fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
         }
         _ => return Err(bad("zoom", "unknown mode")),
     }
     // No `touch`: a zoom changes the view, not the drawing. The canvas follows the view by
     // itself and regenerates in the background (AutoCAD redraws instead of regenerating);
     // zooming an unlocked viewport changes the drawing, which shows on its own.
-    Ok(Value::Null)
+    Ok(refused.map_or(Value::Null, |m| json!({ "refused": m })))
 }
 
 /// The view height for a zoom `factor`: relative to the current height `cur` (nX), to paper space
@@ -302,13 +371,28 @@ fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
         None => 0.0,
     };
     if !s.state_mut()?.set_view(View { center: c, height: h, twist }) {
-        s.state_mut()?.doc = before.0;
+        s.state_mut()?.restore_drawing(before.0);
         return Err(bad("view.set", "the view is too large to show. Nothing was changed"));
     }
     if let Some(dview::Target::Viewport(h)) = target {
         dview::record_viewport_edit(s, before, h)?;
     }
     ok()
+}
+
+/// Bounds of the currently visible entities in `space`, excluding entities and block contents
+/// on layers that are turned off or frozen.
+fn visible_extents(doc: &Drawing, space: &Space) -> Bounds2 {
+    let mut b = Bounds2::EMPTY;
+    let mut cache = BlockBoundsCache::default();
+    if let Some(store) = doc.space(space) {
+        for e in store.iter() {
+            if doc.is_visible(e) && !Drawing::is_sheet_viewport(space, e) {
+                b = b.union(&entity_bounds_cached(doc, e, 0, &mut cache));
+            }
+        }
+    }
+    b
 }
 
 fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -320,21 +404,73 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    let (vw, vh) = s.viewport_px;
     let st = s.state_mut()?;
     st.space = space.clone();
     st.mspace = None;
     st.selection.clear();
-    if let Space::Paper(n) = &space
-        && !st.views.iter().any(|(sp, _)| sp == &space)
-    {
-        // Default paper view: the sheet.
-        let page = st.doc.layout(n).map(|l| l.page.clone()).unwrap_or_default();
-        let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
-        let unit = if st.doc.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 1.0 / 25.4 };
-        st.set_view_quiet(View { center: Vec2::new(w * unit / 2.0, h * unit / 2.0), height: h * unit * 1.15, twist: 0.0 });
+    if matches!(space, Space::Paper(_)) && !st.views.iter().any(|(sp, _)| sp == &space) {
+        fit_paper_view(st, (vw, vh));
     }
     s.touch();
     ok()
+}
+
+/// Set the shown layout's view to its first fit: its visible content, or its sheet when empty.
+/// Whether it set one: not for a model space, nor a layout with nothing to fit.
+pub(crate) fn fit_paper_view(st: &mut crate::DocState, (vw, vh): (f64, f64)) -> bool {
+    let space = st.space.clone();
+    let Space::Paper(n) = &space else { return false };
+    // Why: fit only visible content on the automatic initial switch so far-away geometry on
+    // turned-off layers does not push the visible title block out of sight; explicit
+    // ZOOM Extents continues to use `Drawing::extents` (which includes turned-off layers).
+    let ext = visible_extents(&st.doc, &space);
+    // The canvas's aspect too: a view as tall as the sheet alone is too narrow for a wider sheet.
+    let aspect = st.zoom_aspect(vw / vh.max(1.0)).max(1e-6);
+    if !ext.is_empty() && ext.width().is_finite() && ext.height().is_finite() {
+        let (center, bw, bh) = View::twisted_box(ext, 0.0);
+        let height = bh.max(bw / aspect).max(1e-6) * 1.15;
+        let v = View { center, height, twist: 0.0 };
+        // A fit a number can't hold (its margin overflows) is not stored and not a fit: the caller
+        // falls back to ZOOM Extents, which holds it at the limit.
+        let stored = usable_view(&v);
+        if stored {
+            st.set_view_quiet(v);
+        }
+        return stored;
+    }
+    if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
+        // Default paper view: the layout's sheet in its own paper units, the canvas's width too.
+        let v = View { center: sh.bounds().center(), height: sh.size.y.max(sh.size.x / aspect) * 1.15, twist: 0.0 };
+        if usable_view(&v) {
+            st.set_view_quiet(v);
+            return true;
+        }
+    }
+    false
+}
+
+impl Session {
+    /// The shown space's fit on the UI's first frame, made once the canvas has its real size. A
+    /// layout with no sheet view of its own fits its visible content, as its first switch does;
+    /// anything else, or a layout with nothing to fit, fits its extents as ZOOM Extents does.
+    pub fn fit_on_first_frame(&mut self) -> Result<Option<&'static str>> {
+        // The sheet is fitted, not the viewport MSPACE may have entered before the first paint: a
+        // view set there is written to the viewport's own view, which a first fit must not edit.
+        // As DocState::set_model_view_quiet does, take MSPACE out for the fit and put it back.
+        let mspace = self.state_mut()?.mspace.take();
+        let px = self.viewport_px;
+        let fitted = self.state_mut().map(|st| fit_paper_view(st, px));
+        let said = match fitted {
+            Ok(true) => Ok(None),
+            Ok(false) => self.zoom_extents(),
+            Err(e) => Err(e),
+        };
+        if let Ok(st) = self.state_mut() {
+            st.mspace = mspace;
+        }
+        said
+    }
 }
 
 #[derive(Default)]
@@ -627,13 +763,15 @@ impl Session {
         Ok(())
     }
     /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
-    /// (60, the default, zooms about 18% per wheel step).
+    /// (60, the default, zooms about 18% per wheel step), and ZOOMWHEEL 1 reverses the direction.
+    /// Only the mouse wheel goes through here; pinch and the 3D mouse zoom by other routes.
     pub fn wheel_zoom_factor(&self, delta: f64) -> f64 {
         if !delta.is_finite() {
             return 1.0;
         }
         let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
-        (delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+        let sign = if self.settings.zoomwheel { -1.0 } else { 1.0 };
+        (sign * delta / 300.0 * k).clamp(-40.0, 40.0).exp()
     }
 }
 
@@ -705,5 +843,32 @@ impl Interactive for PanPointsM {
             (None, Input::Enter) => Ok(Step::Done),
             _ => Ok(Step::Continue),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::Drawing;
+
+    #[test]
+    fn layout_set_initial_view_uses_sheet_paper_units_and_orientation() {
+        // Imperial MEASUREMENT = 0, but layout explicitly uses mm (paper_mm = Some(true))
+        // with width_mm > height_mm already in landscape order.
+        let mut d = Drawing::new_imperial();
+        let l = d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap();
+        l.page.width_mm = 297.0;
+        l.page.height_mm = 210.0;
+        l.page.landscape = true;
+        l.page.paper_mm = Some(true);
+
+        let mut s = Session::new();
+        s.state_mut().unwrap().doc = d.into();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let v = s.state().unwrap().view();
+        let sh = cadcraft_render::paper::sheet(s.doc().unwrap(), "Layout1").unwrap();
+        assert!(v.center.dist(sh.bounds().center()) < 1e-9, "expected sheet center {:?}, got {:?}", sh.bounds().center(), v.center);
+        assert!(v.center.x > v.center.y, "landscape sheet should stay wider than tall: {:?}", v.center);
+        assert!((v.height - sh.size.y * 1.15).abs() < 1e-9, "expected sheet height {}, got {}", sh.size.y * 1.15, v.height);
     }
 }

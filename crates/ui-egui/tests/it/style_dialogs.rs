@@ -9,10 +9,10 @@ use serde_json::json;
 fn menu_items_open_their_dialogs() {
     let mut app = CadApp::new(Session::new(), Services::default());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     for (cmd, dialog) in [
         ("pagesetup", "pagesetup"),
         ("linetype", "linetype"),
-        ("style", "textstyle"),
         ("dimstyle", "dimstyle"),
         ("dimstyle.dimension", "dimstyle"),
         ("tablestyle", "tablestyle"),
@@ -34,11 +34,14 @@ fn menu_items_open_their_dialogs() {
     app.ui.dialog = None;
     assert!(app.cmdline("PTYPE").is_none(), "bare PTYPE is not an error");
     assert_eq!(app.ui.dialog.as_deref(), Some("ptype"), "PTYPE opens the Point Style dialog");
+    // On the start tab there is no dock workspace to show the text style manager.
+    app.ui.start_tab = true;
     for typed in ["style", "ST"] {
         app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
         assert_eq!(app.ui.dialog.as_deref(), Some("textstyle"), "{typed}");
     }
+    app.ui.start_tab = false;
     for typed in ["dimstyle", "D", "DST", "DDIM"] {
         app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
@@ -67,6 +70,7 @@ fn json_calls_never_open_the_dialogs() {
 fn dimstyle_dialog_renders_and_preserves_state() {
     let mut app = CadApp::new(Session::new(), Services::default());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     app.cmdline("D");
     assert_eq!(app.ui.dialog.as_deref(), Some("dimstyle"));
 
@@ -111,6 +115,7 @@ fn dimstyle_refuses_invalid_values_with_diagnostic() {
 fn dimstyle_dialog_action_updates_style_properties() {
     let mut app = CadApp::new(Session::new(), Services::default());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     menus::activate(&mut app, "dimstyle");
     assert_eq!(app.ui.dialog.as_deref(), Some("dimstyle"));
 

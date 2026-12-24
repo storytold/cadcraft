@@ -45,15 +45,21 @@ fn current_elevation(s: &Session) -> Result<f64> {
 
 pub(super) fn run_pline(s: &mut Session, p: &Value) -> Result<Value> {
     let raw = p.get("vertices").or_else(|| p.get("points")).and_then(Value::as_array);
+    let mut vertex_widths = false;
     for v in raw.into_iter().flatten() {
-        size_param("pline", v, "startWidth", true)?;
-        size_param("pline", v, "endWidth", true)?;
+        vertex_widths |= size_param("pline", v, "startWidth", true)?.is_some() | size_param("pline", v, "endWidth", true)?.is_some();
     }
     let vs: Vec<PolyVertex> = raw.map(|a| a.iter().filter_map(vertex_value).collect()).unwrap_or_default();
     if vs.len() < 2 {
         return Err(bad("pline", "`vertices` needs at least 2 points"));
     }
-    let width = size_param("pline", p, "width", true)?.unwrap_or(0.0);
+    // Without a width, the polyline starts at PLINEWID as the command does (unless its vertices
+    // give their own widths).
+    let width = match size_param("pline", p, "width", true)? {
+        Some(w) => w,
+        None if vertex_widths => 0.0,
+        None => Some(s.doc()?.header.f64("PLINEWID", 0.0)).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(0.0),
+    };
     let mut k = lwpoly(vs, bool_or(p, "closed", false));
     if let EntityKind::LwPolyline(pl) = &mut k {
         pl.const_width = width;
@@ -64,9 +70,16 @@ pub(super) fn run_pline(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------------- interactive ----------------
 
+/// A LINE between two 3D points.
+fn line3(a: cadcraft_geom::Vec3, b: cadcraft_geom::Vec3) -> EntityKind {
+    EntityKind::Line(cadcraft_doc::Line { a, b })
+}
+
 #[derive(Default)]
 pub(super) struct LineM {
     pts: Vec<Vec2>,
+    /// The Z of each of `pts` ([`Session::point_z`]: typed, or from an object snap).
+    zs: Vec<f64>,
     handles: Vec<cadcraft_doc::Handle>,
     /// A first point picked as a deferred tangent/perpendicular, resolved by the next point.
     first: Option<snap::Deferred>,
@@ -79,8 +92,11 @@ impl LineM {
             let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
             return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
         };
-        self.handles.push(s.add_entity(line(a, b))?);
+        // The deferred start lies on the curve at z = 0; the other end keeps its own Z.
+        let z = s.point_z();
+        self.handles.push(s.add_entity(line3(a.to3(0.0), b.to3(z)))?);
         self.pts = vec![a, b];
+        self.zs = vec![0.0, z];
         self.first = None;
         s.last_point = b;
         Ok(Step::Continue)
@@ -113,6 +129,7 @@ impl Interactive for LineM {
                         let e = t + Vec2::new(ang.cos(), ang.sin()) * dist;
                         self.handles.push(s.add_entity(line(t, e))?);
                         self.pts = vec![t, e];
+                        self.zs = vec![0.0, 0.0];
                         s.last_point = e;
                         self.first = None;
                         return Ok(Step::Continue);
@@ -137,13 +154,15 @@ impl Interactive for LineM {
                 None => Ok(Step::Continue),
             },
             Input::Point(p) => {
-                if let Some(last) = self.pts.last().copied() {
-                    if last.near(p, 1e-12) {
+                let z = s.point_z();
+                if let (Some(last), Some(lz)) = (self.pts.last().copied(), self.zs.last().copied()) {
+                    if last.near(p, 1e-12) && (lz - z).abs() < 1e-12 {
                         return Ok(Step::Continue);
                     }
-                    self.handles.push(s.add_entity(line(last, p))?);
+                    self.handles.push(s.add_entity(line3(last.to3(lz), p.to3(z)))?);
                 }
                 self.pts.push(p);
+                self.zs.push(z);
                 Ok(Step::Continue)
             }
             Input::Keyword(k) if k == "Undo" => {
@@ -154,11 +173,14 @@ impl Interactive for LineM {
                     s.doc_mut()?.remove_entity(h);
                 }
                 self.pts.pop();
+                self.zs.pop();
                 Ok(Step::Continue)
             }
             Input::Keyword(k) if k == "Close" => {
-                if let (Some(a), Some(b)) = (self.pts.last().copied(), self.pts.first().copied()) {
-                    s.add_entity(line(a, b))?;
+                if let (Some(a), Some(b), Some(za), Some(zb)) =
+                    (self.pts.last().copied(), self.pts.first().copied(), self.zs.last().copied(), self.zs.first().copied())
+                {
+                    s.add_entity(line3(a.to3(za), b.to3(zb)))?;
                 }
                 Ok(Step::Done)
             }
@@ -266,8 +288,11 @@ impl Interactive for PlineM {
     fn name(&self) -> &'static str {
         "PLINE"
     }
+    /// Segments start at PLINEWID, the width the last Width or Halfwidth answer left.
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.elevation = current_elevation(s)?;
+        let w = s.doc()?.header.f64("PLINEWID", 0.0);
+        (self.start_w, self.end_w) = if w.is_finite() && w > 0.0 { (w, w) } else { (0.0, 0.0) };
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
@@ -316,6 +341,11 @@ impl Interactive for PlineM {
                 self.end_w = self.start_w;
             }
             self.asking_width = if self.asking_width == 1 { 2 } else { 0 };
+            if self.asking_width == 0 {
+                // The ending width becomes PLINEWID, the next polyline's width (AutoCAD:
+                // Halfwidth 0.5 0.5 leaves PLINEWID 1).
+                s.doc_mut()?.header.set_f64("PLINEWID", self.end_w);
+            }
             return Ok(Step::Continue);
         }
         if let (Some(a), Some(st)) = (self.ask, self.verts.last().map(|v| v.p)) {
@@ -379,6 +409,10 @@ impl Interactive for PlineM {
                         l.bulge = 0.0;
                         (l.start_width, l.end_width) = (0.0, 0.0);
                     }
+                    // Back to the mode of the segment now last (AutoCAD: `_A` point `_U` returns
+                    // to "Specify next point", where `_L` is Length, not arc mode's Line).
+                    let n = self.verts.len();
+                    self.arc_mode = n >= 2 && self.verts.get(n - 2).is_some_and(|v| v.bulge != 0.0);
                     self.sync(s, false)?;
                     Ok(Step::Continue)
                 }

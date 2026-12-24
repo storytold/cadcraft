@@ -84,7 +84,7 @@ enum Tab {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     ExtraLarge,
     Large,
     #[default]
@@ -95,10 +95,10 @@ enum View {
 }
 
 impl View {
-    const ALL: [View; 6] = [View::ExtraLarge, View::Large, View::Medium, View::Small, View::Details, View::List];
+    pub(crate) const ALL: [View; 6] = [View::ExtraLarge, View::Large, View::Medium, View::Small, View::Details, View::List];
 
     /// The name shown on the view's button.
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             View::ExtraLarge => crate::tl!("Extra Large Icons"),
             View::Large => crate::tl!("Large Icons"),
@@ -110,7 +110,7 @@ impl View {
     }
 
     /// The side of a gallery tile, for the icon views.
-    fn tile(self) -> Option<f32> {
+    pub(crate) fn tile(self) -> Option<f32> {
         match self {
             View::ExtraLarge => Some(150.0),
             View::Large => Some(104.0),
@@ -857,7 +857,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         let w = (ui.available_width() - 150.0).max(80.0);
         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(crate::tl!("Filter")).desired_width(w));
         let view_label = ui.label(crate::tl!("View"));
-        craft_ui::ComboBox::from_id_salt("blocks-view")
+        egui::ComboBox::from_id_salt("blocks-view")
             .selected_text(st.view.label())
             .show_ui(ui, |ui| {
                 for v in View::ALL {

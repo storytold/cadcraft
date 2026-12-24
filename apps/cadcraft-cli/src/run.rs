@@ -1,17 +1,22 @@
-use super::args::{CmdStep, Drawing, RunArgs, Step};
+use super::args::{Background, CmdStep, Drawing, RunArgs, Step};
 use super::error::{CliError, Result};
 use super::open;
-use super::output::{Streams, export, export_framed, export_window, model_views, undrawn_message};
+use super::output::{Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, undrawn_message};
+use super::template::{
+    self, BindingSpec, Budget, BudgetExceeded, FileCmd, LAST_HANDLE, LoadError, MAX_RESOLVED_BYTES, ResolvedValue, handle_group_json_len,
+    handle_json_len, string_len, value_len,
+};
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
 use cadcraft_mcp::Backend;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, btree_map::Entry};
+use std::path::{Path, PathBuf};
 
-/// A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
-/// earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
-/// `viewport.set {"handle":"{last}","scale":1}` changes viewport 100. Any other string is passed
-/// through unchanged, and `--script` text is never rewritten.
-const LAST_HANDLE: &str = "{last}";
+// A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
+// earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
+// `viewport.set {"handle":"{last}","scale":1}` changes viewport 100. Any other string is passed
+// through unchanged, and `--script` text is never rewritten.
 
 /// Why a `run` step fails.
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +25,16 @@ pub(crate) enum RunError {
     ReadScript { path: std::path::PathBuf, source: std::io::Error },
     #[error("--cmd {id}: {source}")]
     CmdLast { id: String, source: NoLastHandle },
+    #[error("--commands {}: {source}", .path.display())]
+    ReadCommands { path: PathBuf, source: std::io::Error },
+    #[error("--commands {}: {message}", .path.display())]
+    Commands { path: PathBuf, message: String },
+    #[error("--commands {}: entry [{}]: {source}", .path.display(), .index)]
+    CommandsEntry { path: PathBuf, index: usize, source: EntryError },
+    #[error("--params-file {}: {source}", .path.display())]
+    ReadParams { path: PathBuf, source: std::io::Error },
+    #[error("--params-file {}: {message}", .path.display())]
+    Params { path: PathBuf, message: String },
     /// Nothing answered at the address: usually CADCraft isn't open, or was started without the port.
     #[error("cannot reach CADCraft at {addr} ({source}): open it with `--control PORT` (or set CADCRAFT_CONTROL_PORT for the app) and try again")]
     NotReachable { addr: String, source: std::io::Error },
@@ -28,13 +43,13 @@ pub(crate) enum RunError {
         "{}: a path with no drive would be taken on the current folder's drive; from WSL, give a relative path, run from a WSL folder, or convert it with `wslpath -w`",
         .0.display()
     )]
-    DrivelessPath(std::path::PathBuf),
+    DrivelessPath(PathBuf),
     /// A drawing `run --connect` would ask the app to open, which this process can't read.
     #[error("{}: {source}", .path.display())]
-    ReadDrawing { path: std::path::PathBuf, source: std::io::Error },
-    /// `{last}` came from a drawing that is no longer the app's open one.
-    #[error("--cmd {id}: `{{last}}` is not filled in: {why}")]
-    LastStale { id: String, why: &'static str },
+    ReadDrawing { path: PathBuf, source: std::io::Error },
+    /// A remembered handle came from a drawing that is no longer the app's open one.
+    #[error("{step}: `{placeholder}` is not filled in: {why}")]
+    Stale { step: String, placeholder: String, why: &'static str },
     /// The running app refused a step, or the connection failed during it.
     #[error("{step}: {message}")]
     Remote { step: String, message: String },
@@ -50,6 +65,23 @@ pub(crate) enum RunError {
 #[derive(Debug, PartialEq, thiserror::Error)]
 #[error("`{{last}}` needs an earlier --cmd in this run to have returned a handle")]
 pub(crate) struct NoLastHandle;
+
+/// Why a `--commands` entry fails while running (after static validation passed).
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub(crate) enum EntryError {
+    #[error("`{{last}}` needs an earlier step in this run to have returned a handle")]
+    Last,
+    #[error("`{{ref:{0}}}` has no live handle binding (bindings are cleared when the active drawing changes)")]
+    Ref(String),
+    #[error("binding `{0}` needs the command to return a handle, but it returned none")]
+    NoHandle(String),
+    #[error("binding `{0}` mixes single and group handles")]
+    BindingKind(String),
+    #[error(transparent)]
+    Budget(#[from] BudgetExceeded),
+    #[error("command handle bindings exceed the {MAX_RESOLVED_BYTES}-byte limit")]
+    BindingBudget,
+}
 
 /// How deep [`result_handles`] walks a command result (results are the engine's own JSON).
 const RESULT_DEPTH: usize = 16;
@@ -142,29 +174,34 @@ fn result_handles(exists: &dyn Fn(Handle) -> bool, v: &Value, depth: usize, out:
     }
 }
 
-/// The last handle `r` returned: what a later `{last}` stands for.
-pub(crate) fn returned_handle(s: &Session, r: &Value) -> Option<Handle> {
-    last_handle_where(&|h| s.doc().is_ok_and(|d| d.entity(h).is_some()), r)
-}
-
-/// The last handle `r` returned, as [`returned_handle`], for a drawing this process cannot see
-/// (the running app's): a handle field's value counts when it parses as a handle.
-fn returned_handle_remote(r: &Value) -> Option<Handle> {
-    last_handle_where(&|_| true, r)
-}
-
-/// The last handle in `r` that `exists` accepts.
-fn last_handle_where(exists: &dyn Fn(Handle) -> bool, r: &Value) -> Option<Handle> {
+/// Every handle `r` returned that `exists` accepts, in the order it lists them.
+fn returned_handles(exists: &dyn Fn(Handle) -> bool, r: &Value) -> Vec<Handle> {
     let mut hs = Vec::new();
     result_handles(exists, r, 0, &mut hs);
-    hs.last().copied()
+    hs
+}
+
+/// Whether a handle is an object of the session's active drawing.
+fn in_drawing(s: &Session) -> impl Fn(Handle) -> bool + '_ {
+    |h| s.doc().is_ok_and(|d| d.entity(h).is_some())
+}
+
+/// The last handle `r` returned: what a later `{last}` stands for.
+pub(crate) fn returned_handle(s: &Session, r: &Value) -> Option<Handle> {
+    returned_handles(&in_drawing(s), r).pop()
 }
 
 /// The active drawing's identity ([`cadcraft_engine::DocState::uid`]): a handle is only meaningful
-/// in the drawing it came from, and `new`, `open`, `document.switch` and `close` can make another
-/// drawing current.
+/// in the drawing it came from.
 fn active_drawing(s: &Session) -> Option<u64> {
     s.docs.get(s.active).map(|st| st.uid)
+}
+
+/// Commands that can mutate the open-document list (`doc_epoch`) without making a different
+/// drawing active: closing a non-active drawing or switching to the already-active drawing.
+fn uses_active_drawing_identity(id: &str) -> bool {
+    let id = id.trim();
+    id.eq_ignore_ascii_case("close") || id.eq_ignore_ascii_case("document.switch")
 }
 
 /// Every `{last}` in `p`, at any depth, replaced by `h`. With no handle to fill in it is an
@@ -183,17 +220,149 @@ pub(crate) fn fill_last(p: &Value, h: Option<Handle>) -> Result<Value, NoLastHan
     }
 }
 
-/// A step ready to run: script text, or a command.
-enum Ready<'a> {
+/// A runtime handle binding: a single handle from `as`, or a list from `append_to`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum BindingValue {
+    Single(Handle),
+    Group(Vec<Handle>),
+}
+
+/// Named handle bindings of the current drawing.
+pub(crate) type Bindings = BTreeMap<String, BindingValue>;
+
+/// Fill the run-time handle placeholders of a resolved command's parameters. Only
+/// [`ResolvedValue::Last`] and [`ResolvedValue::Ref`] placeholders written directly in the
+/// template are replaced; [`ResolvedValue::Literal`] values (including everything supplied through
+/// `--param` / `--params-file`) are emitted unchanged. With no handle (or a binding cleared by a
+/// drawing switch) a placeholder is an error, never a token reaching the command as a bad handle.
+/// Every materialized byte is charged to `budget` before its allocation.
+pub(crate) fn fill_refs(p: &ResolvedValue, h: Option<Handle>, bindings: &Bindings, budget: &mut Budget) -> Result<Value, EntryError> {
+    match p {
+        ResolvedValue::Literal(v) => {
+            budget.charge(value_len(v))?;
+            Ok(v.clone())
+        }
+        ResolvedValue::Last => match h {
+            Some(h) => {
+                budget.charge(handle_json_len(h))?;
+                Ok(Value::String(h.hex()))
+            }
+            None => Err(EntryError::Last),
+        },
+        ResolvedValue::Ref(name) => match bindings.get(name) {
+            Some(BindingValue::Single(h)) => {
+                budget.charge(handle_json_len(*h))?;
+                Ok(Value::String(h.hex()))
+            }
+            Some(BindingValue::Group(hs)) => {
+                budget.charge(handle_group_json_len(hs))?;
+                Ok(Value::Array(hs.iter().map(|h| Value::String(h.hex())).collect()))
+            }
+            None => Err(EntryError::Ref(name.clone())),
+        },
+        ResolvedValue::Array(a) => {
+            budget.charge(2usize.saturating_add(a.len().saturating_sub(1)))?;
+            let mut out = Vec::with_capacity(a.len());
+            for x in a {
+                out.push(fill_refs(x, h, bindings, budget)?);
+            }
+            Ok(Value::Array(out))
+        }
+        ResolvedValue::Object(m) => {
+            budget.charge(2usize.saturating_add(m.len().saturating_sub(1)))?;
+            let mut out = serde_json::Map::new();
+            for (k, x) in m {
+                budget.charge(string_len(k).saturating_add(1))?;
+                out.insert(k.clone(), fill_refs(x, h, bindings, budget)?);
+            }
+            Ok(Value::Object(out))
+        }
+    }
+}
+
+/// Remember the handles an entry's command returned under the name its `as` or `append_to` gives.
+fn bind(spec: BindingSpec, returned: &[Handle], bindings: &mut Bindings, budget: &mut Budget) -> Result<(), EntryError> {
+    let handles = returned.len().saturating_mul(std::mem::size_of::<Handle>());
+    match spec {
+        BindingSpec::Single(name) => {
+            let Some(h) = returned.last() else { return Err(EntryError::NoHandle(name)) };
+            budget.charge(name.len().saturating_add(std::mem::size_of::<Handle>())).map_err(|_| EntryError::BindingBudget)?;
+            bindings.insert(name, BindingValue::Single(*h));
+        }
+        BindingSpec::Append(name) => {
+            if returned.is_empty() {
+                return Err(EntryError::NoHandle(name));
+            }
+            match bindings.entry(name) {
+                Entry::Occupied(mut e) => match e.get_mut() {
+                    BindingValue::Group(v) => {
+                        budget.charge(handles).map_err(|_| EntryError::BindingBudget)?;
+                        v.extend_from_slice(returned);
+                    }
+                    BindingValue::Single(_) => return Err(EntryError::BindingKind(e.key().clone())),
+                },
+                Entry::Vacant(e) => {
+                    budget.charge(e.key().len().saturating_add(handles)).map_err(|_| EntryError::BindingBudget)?;
+                    e.insert(BindingValue::Group(returned.to_vec()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A step ready to run: script text, an inline `--cmd`, or a validated `--commands` entry.
+enum Ready {
     Script(String),
-    Cmd(&'a CmdStep),
+    Cmd(CmdStep),
+    FileCmd(FileCmd),
+}
+
+/// Map a load failure of `--commands`: an I/O read error (except the size limit, which the reader
+/// reports as `InvalidData`) is exit 1; over-limit and malformed content are exit 2.
+fn commands_load_error(path: &Path, e: LoadError) -> CliError {
+    match e {
+        LoadError::Read(source) if source.kind() != std::io::ErrorKind::InvalidData => {
+            CliError::Run(RunError::ReadCommands { path: path.to_path_buf(), source })
+        }
+        LoadError::Content(message) => CliError::Usage(RunError::Commands { path: path.to_path_buf(), message }.to_string()),
+        LoadError::Read(source) => CliError::Usage(RunError::ReadCommands { path: path.to_path_buf(), source }.to_string()),
+    }
+}
+
+/// Map a load failure of `--params-file` with the same I/O/content rules as `--commands`.
+fn params_load_error(path: &Path, e: LoadError) -> CliError {
+    match e {
+        LoadError::Read(source) if source.kind() != std::io::ErrorKind::InvalidData => {
+            CliError::Run(RunError::ReadParams { path: path.to_path_buf(), source })
+        }
+        LoadError::Content(message) => CliError::Usage(RunError::Params { path: path.to_path_buf(), message }.to_string()),
+        LoadError::Read(source) => CliError::Usage(RunError::ReadParams { path: path.to_path_buf(), source }.to_string()),
+    }
 }
 
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
+    // Parse and validate --params-file and --commands before opening any drawing or running any
+    // step, so a bad file never leaves a half-run drawing or a written output (RFC-0018). A file
+    // that cannot be read is an I/O failure like a missing --script-file (exit 1); malformed
+    // content and content over the limits are usage errors (exit 2).
+    let mut params = match &a.params_file {
+        Some(path) => template::load_params_file(path).map_err(|e| params_load_error(path, e))?,
+        None => template::Params::default(),
+    };
+    for p in &a.param {
+        params.insert(p.name.clone(), p.value.clone());
+    }
+    let file_steps = match &a.commands {
+        Some(path) => Some(template::load_commands(path, &params).map_err(|e| commands_load_error(path, e))?),
+        None => None,
+    };
+    let commands_path = a.commands.clone().unwrap_or_default();
     if let Some(addr) = &a.connect {
-        return run_connected(a, addr, io);
+        return run_connected(a, addr, file_steps.unwrap_or_default(), io);
     }
     let framing = a.framing.framing();
+    let background = a.background.map(Background::svg).unwrap_or_default();
     let (save, export_to) = (a.save.as_deref(), a.export.as_deref());
     let mut s = Session::empty();
     for d in &a.drawings {
@@ -212,32 +381,48 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         steps.push(match step {
             Step::Script(text) => Ready::Script(text.replace("\\n", "\n")),
             Step::ScriptFile(p) => Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
-            Step::Cmd(c) => Ready::Cmd(c),
+            Step::Cmd(c) => Ready::Cmd(c.clone()),
         });
+    }
+    if let Some(commands) = file_steps {
+        steps.extend(commands.into_iter().map(Ready::FileCmd));
     }
     if s.docs.is_empty() {
         s.new_drawing(false);
     }
     let before = model_views(&s);
     let mut last_handle: Option<Handle> = None;
+    let mut bindings: Bindings = Bindings::new();
+    let mut binding_budget = Budget::default();
+    let mut runtime_budget = Budget::default();
     for step in steps {
         // A handle belongs to the drawing that returned it: if this step makes another drawing
         // current (`new`, `open`, `document.switch`, `close`, or a script running one of them),
-        // the remembered handle is stale. A handle the step itself returns is taken afterwards,
-        // so it is a handle of the drawing it made current.
+        // the remembered handle and bindings are stale. `close` and `document.switch` compare the
+        // active drawing UID so closing a non-active drawing or switching to the already-active
+        // drawing preserves `{last}` and bindings; other steps (including scripts/LISP) compare
+        // `doc_epoch` so intermediate switches (A -> B -> A) still clear them. Handles the step
+        // itself returns are taken afterwards, so they are handles of the drawing it made current.
+        let epoch = s.doc_epoch;
         let drawing = active_drawing(&s);
         match step {
             Ready::Script(body) => {
                 s.script(&body)?;
-                if active_drawing(&s) != drawing {
+                if s.doc_epoch != epoch {
                     last_handle = None;
+                    bindings.clear();
+                    binding_budget = Budget::default();
                 }
             }
-            Ready::Cmd(CmdStep { id, params }) => {
-                let params = fill_last(params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
-                let r = s.execute(id, &params)?;
-                if active_drawing(&s) != drawing {
+            Ready::Cmd(cmd) => {
+                let CmdStep { id, params } = cmd;
+                let params = fill_last(&params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
+                let r = s.execute(&id, &params)?;
+                let changed = if uses_active_drawing_identity(&id) { active_drawing(&s) != drawing } else { s.doc_epoch != epoch };
+                if changed {
                     last_handle = None;
+                    bindings.clear();
+                    binding_budget = Budget::default();
                 }
                 if let Some(h) = returned_handle(&s, &r) {
                     last_handle = Some(h);
@@ -246,13 +431,39 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     io.outln(format_args!("{r}"));
                 }
             }
+            Ready::FileCmd(cmd) => {
+                let FileCmd { index, id, params, binding } = cmd;
+                let entry_error = |source: EntryError| RunError::CommandsEntry { path: commands_path.clone(), index, source };
+                let params = fill_refs(&params, last_handle, &bindings, &mut runtime_budget).map_err(entry_error)?;
+                let r = s.execute(&id, &params)?;
+                let changed = if uses_active_drawing_identity(&id) { active_drawing(&s) != drawing } else { s.doc_epoch != epoch };
+                if changed {
+                    last_handle = None;
+                    bindings.clear();
+                    binding_budget = Budget::default();
+                }
+                // Publish a successful engine result before any binding failure: a command such
+                // as SAVEAS may already have committed, and the caller needs its JSON line even
+                // when the requested binding fails (exit 1) afterwards.
+                if !r.is_null() {
+                    io.outln(format_args!("{r}"));
+                }
+                let returned = returned_handles(&in_drawing(&s), &r);
+                let last = returned.last().copied();
+                if let Some(spec) = binding {
+                    bind(spec, &returned, &mut bindings, &mut binding_budget).map_err(entry_error)?;
+                }
+                if let Some(h) = last {
+                    last_handle = Some(h);
+                }
+            }
         }
     }
     for l in &s.log {
         io.errln(format_args!("{l}"));
     }
     if let Some(p) = save {
-        export(&s, p, io)?;
+        export(&s, p, background, io)?;
     }
     if let Some(p) = export_to {
         let window = if cadcraft_io::is_image(p) {
@@ -260,11 +471,14 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
             if let Some(message) = undrawn_message(s.doc()?, &p.to_string_lossy()) {
                 io.errln(format_args!("{message}"));
             }
+            if let Some(message) = empty_model_layouts_message(s.doc()?, &p.to_string_lossy()) {
+                io.errln(format_args!("{message}"));
+            }
             window
         } else {
             None
         };
-        export_framed(&s, p, window, io)?;
+        export_framed(&s, p, window, background, io)?;
     }
     Ok(())
 }
@@ -375,7 +589,10 @@ fn report_saved(path: &str, r: &Value, io: &mut Streams) {
     }
 }
 
-/// Why `{last}` is refused when its drawing can't be told.
+/// Why a remembered handle is refused when another drawing is open.
+const ANOTHER_DRAWING: &str = "the app has another drawing open than the one its handle came from";
+
+/// Why a remembered handle is refused when its drawing can't be told.
 const UNKNOWN_DRAWING: &str =
     "the app doesn't say which drawing its handle came from (a release without drawing ids, or the drawing changed while the command ran)";
 
@@ -389,10 +606,75 @@ fn mentions_last(p: &Value) -> bool {
     }
 }
 
+/// The names of the bindings `p` refers to (`None` for `{last}`).
+fn placeholders<'a>(p: &'a ResolvedValue, out: &mut Vec<Option<&'a str>>) {
+    match p {
+        ResolvedValue::Literal(_) => {}
+        ResolvedValue::Last => out.push(None),
+        ResolvedValue::Ref(name) => out.push(Some(name)),
+        ResolvedValue::Array(a) => a.iter().for_each(|x| placeholders(x, out)),
+        ResolvedValue::Object(m) => m.values().for_each(|x| placeholders(x, out)),
+    }
+}
+
+/// The handles a connected run remembers, each with the id of the drawing it came from (`None`: it
+/// can't be told, so it is never filled in).
+#[derive(Default)]
+struct Remembered {
+    last: Option<(Handle, Option<u64>)>,
+    /// The `as` and `append_to` bindings. They belong to one drawing, as headless.
+    bindings: Bindings,
+    bindings_of: Option<u64>,
+    budget: Budget,
+}
+
+impl Remembered {
+    /// Whether a handle from drawing `of` may be sent now that drawing `open` is open.
+    fn check(step: &str, placeholder: &str, of: Option<u64>, open: Option<u64>) -> Result<(), RunError> {
+        let why = match (of, open) {
+            (Some(a), Some(b)) if a == b => return Ok(()),
+            (Some(_), Some(_)) => ANOTHER_DRAWING,
+            _ => UNKNOWN_DRAWING,
+        };
+        Err(RunError::Stale { step: step.to_string(), placeholder: placeholder.to_string(), why })
+    }
+
+    /// `{last}` for `step`, checked against the open drawing; `None` when nothing returned one yet.
+    fn last(&self, step: &str, open: Option<u64>) -> Result<Option<Handle>, RunError> {
+        self.last.map(|(h, of)| Self::check(step, LAST_HANDLE, of, open).map(|()| h)).transpose()
+    }
+
+    /// Check every handle `params` refers to against the open drawing. A name bound to nothing is
+    /// left for [`fill_refs`] to report.
+    fn check_refs(&self, step: &str, params: &ResolvedValue, open: Option<u64>) -> Result<(), RunError> {
+        let mut used = Vec::new();
+        placeholders(params, &mut used);
+        for name in used {
+            match name {
+                None => self.last(step, open).map(|_| ())?,
+                Some(n) if self.bindings.contains_key(n) => Self::check(step, &format!("{{ref:{n}}}"), self.bindings_of, open)?,
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Remember what an entry returned under its binding name. Handles of another drawing replace
+    /// the earlier bindings, which headless clears when the active drawing changes.
+    fn bind(&mut self, spec: BindingSpec, returned: &[Handle], of: Option<u64>) -> Result<(), EntryError> {
+        if self.bindings_of != of {
+            self.bindings.clear();
+            self.budget = Budget::default();
+            self.bindings_of = of;
+        }
+        bind(spec, returned, &mut self.bindings, &mut self.budget)
+    }
+}
+
 /// `run --connect`: the same drawings and steps, sent to the running app's control channel on one
 /// connection ([`App`]). Script files are read, drawings checked to be readable and every path
 /// resolved before the first request, so a bad argument changes nothing in the open drawing.
-fn run_connected(a: &RunArgs, addr: &str, io: &mut Streams) -> Result {
+fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Streams) -> Result {
     let mut opens: Vec<(String, &'static str, Value)> = Vec::new();
     for d in &a.drawings {
         opens.push(match d {
@@ -418,9 +700,13 @@ fn run_connected(a: &RunArgs, addr: &str, io: &mut Streams) -> Result {
                 format!("--script-file {}", p.display()),
                 Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
             ),
-            Step::Cmd(c) => (format!("--cmd {}", c.id), Ready::Cmd(c)),
+            Step::Cmd(c) => (format!("--cmd {}", c.id), Ready::Cmd(c.clone())),
         });
     }
+    let commands_path = a.commands.clone().unwrap_or_default();
+    steps.extend(
+        file_steps.into_iter().map(|c| (format!("--commands {}: entry [{}] ({})", commands_path.display(), c.index, c.id), Ready::FileCmd(c))),
+    );
     let outputs: Vec<String> = [&a.save, &a.export].into_iter().flatten().map(|p| app_path(p)).collect::<Result<_>>()?;
 
     let remote = cadcraft_mcp::Remote::connect(addr).map_err(|source| RunError::NotReachable { addr: addr.to_string(), source })?;
@@ -429,51 +715,65 @@ fn run_connected(a: &RunArgs, addr: &str, io: &mut Streams) -> Result {
         let r = app.call(&step, method, params)?;
         report_opened(&r, io);
     }
-    // The last returned handle, with the drawing that was open when it came back (`None`: it can't
-    // be told). Only asked for when some step uses `{last}`.
-    let chains = steps.iter().any(|(_, s)| matches!(s, Ready::Cmd(c) if mentions_last(&c.params)));
-    let mut last_handle: Option<(Handle, Option<u64>)> = None;
+    // The open drawing is only asked for when some step uses a remembered handle.
+    let chains = steps.iter().any(|(_, s)| match s {
+        Ready::Script(_) => false,
+        Ready::Cmd(c) => mentions_last(&c.params),
+        Ready::FileCmd(c) => {
+            let mut used = Vec::new();
+            placeholders(&c.params, &mut used);
+            !used.is_empty()
+        }
+    });
+    let mut kept = Remembered::default();
+    let mut runtime_budget = Budget::default();
     for (step, ready) in steps {
-        match ready {
-            Ready::Script(body) => {
-                let r = app.call(&step, "cmdline.script", json!({"text": body}))?;
-                for l in r.get("output").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                    io.errln(format_args!("{l}"));
-                }
+        if let Ready::Script(body) = ready {
+            let r = app.call(&step, "cmdline.script", json!({"text": body}))?;
+            for l in r.get("output").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                io.errln(format_args!("{l}"));
             }
+            continue;
+        }
+        // One read of the open drawing before the command: remembered handles are checked against
+        // it and it is the "before" of the handles the command may return, so no switch can fall
+        // between a check and the command except after this read (see docs/cli.md).
+        let before = if chains { app.open_drawing(&step)? } else { None };
+        let entry_error = |index: usize, source: EntryError| RunError::CommandsEntry { path: commands_path.clone(), index, source };
+        let (id, params, binding) = match ready {
+            Ready::Script(_) => continue,
             Ready::Cmd(CmdStep { id, params }) => {
-                // One read of the open drawing before the command: `{last}` is checked against it
-                // and it is the "before" of the handle the command may return, so no switch can fall
-                // between a check and the command except after this read (see docs/cli.md).
-                let before = if chains { app.open_drawing(&step)? } else { None };
-                let h = match last_handle {
-                    Some((h, then)) if mentions_last(params) => match (then, before) {
-                        (Some(then), Some(now)) if now == then => Some(h),
-                        (Some(_), Some(_)) => {
-                            return Err(RunError::LastStale {
-                                id: id.clone(),
-                                why: "the app has another drawing open than the one its handle came from",
-                            }
-                            .into());
-                        }
-                        _ => return Err(RunError::LastStale { id: id.clone(), why: UNKNOWN_DRAWING }.into()),
-                    },
-                    _ => None,
-                };
-                let params = fill_last(params, h).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
-                let r = app.call(&step, "engine.execute", json!({"command": id, "params": params}))?;
-                // Printed before the read below: the command ran, whatever that read does.
-                if !r.is_null() {
-                    io.outln(format_args!("{r}"));
-                }
-                if chains && let Some(h) = returned_handle_remote(&r) {
-                    // Read again after: a switch while the command ran leaves its handle's drawing
-                    // unknown, never recorded as the drawing switched to. Such a handle is never
-                    // filled in (see above).
-                    let after = app.open_drawing(&step)?;
-                    last_handle = Some((h, before.filter(|b| after == Some(*b))));
-                }
+                let h = if mentions_last(&params) { kept.last(&step, before)? } else { None };
+                let params = fill_last(&params, h).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
+                (id, params, None)
             }
+            Ready::FileCmd(FileCmd { index, id, params, binding }) => {
+                kept.check_refs(&step, &params, before)?;
+                let last = kept.last.map(|(h, _)| h);
+                let params = fill_refs(&params, last, &kept.bindings, &mut runtime_budget).map_err(|e| entry_error(index, e))?;
+                (id, params, binding.map(|b| (index, b)))
+            }
+        };
+        let r = app.call(&step, "engine.execute", json!({"command": id, "params": params}))?;
+        // Printed before the read below: the command ran, whatever that read does.
+        if !r.is_null() {
+            io.outln(format_args!("{r}"));
+        }
+        // The app's drawing isn't visible here: a handle field's value counts when it parses as one.
+        let returned = returned_handles(&|_| true, &r);
+        // Read again after: a switch while the command ran leaves its handles' drawing unknown,
+        // never recorded as the drawing switched to. Such handles are never filled in.
+        let of = if chains && !returned.is_empty() {
+            let after = app.open_drawing(&step)?;
+            before.filter(|b| after == Some(*b))
+        } else {
+            None
+        };
+        if let Some((index, spec)) = binding {
+            kept.bind(spec, &returned, of).map_err(|e| entry_error(index, e))?;
+        }
+        if let Some(h) = returned.last() {
+            kept.last = Some((*h, of));
         }
     }
     for path in outputs {
@@ -486,8 +786,7 @@ fn run_connected(a: &RunArgs, addr: &str, io: &mut Streams) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::driveless_root;
-    use std::path::Path;
+    use super::*;
 
     /// From WSL, a Linux path is right in a WSL folder and silently wrong on a drive.
     #[test]
@@ -504,5 +803,20 @@ mod tests {
         for p in ["plan.dxf", r"C:\plans\plan.dxf", r"\\server\share\plan.dxf", "//server/share/plan.dxf"] {
             assert!(driveless_root(Path::new(p), on_c, true).is_none(), "{p}");
         }
+    }
+
+    #[test]
+    fn repeated_ref_groups_stop_at_the_shared_runtime_budget() {
+        let group = vec![Handle(0), Handle(u64::MAX)];
+        let item = handle_group_json_len(&group);
+        assert_eq!(item, 24, "two quoted handles, brackets and a comma");
+        let bindings = Bindings::from([("g".to_string(), BindingValue::Group(group))]);
+        let count = 16usize;
+        let refs = ResolvedValue::Array(vec![ResolvedValue::Ref("g".to_string()); count]);
+        let before_last = 2usize.saturating_add(count - 1).saturating_add(item * (count - 1));
+        let mut budget = Budget::default();
+        budget.charge(MAX_RESOLVED_BYTES - before_last).expect("precharge leaves room for all but the last ref");
+        let err = fill_refs(&refs, None, &bindings, &mut budget).expect_err("the repeated refs must exceed the budget");
+        assert!(matches!(err, EntryError::Budget(_)), "{err:?}");
     }
 }

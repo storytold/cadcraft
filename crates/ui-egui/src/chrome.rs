@@ -1,5 +1,6 @@
 //! Window chrome: title and tool bar, file tabs, status bar and the Start page.
 
+use craft_behavior::fit::{FitItem, FitKeep};
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -36,60 +37,75 @@ const TOOLBAR: &[&[(Icon, &str, &str, Option<&str>)]] = &[
         (Icon::Layers, "ui.dialog.layers", "Layer Properties Manager", None),
         (Icon::Blocks, "ui.dialog.blocks", "Blocks", None),
     ],
-    &[(Icon::Measure, "dist", "Measure Distance", None), (Icon::List, "list", "List", None), (Icon::Area, "area", "Area", None)],
+    &[
+        (Icon::Measure, "dist", "Measure Distance", None),
+        (Icon::List, "list", "List", None),
+        (Icon::Area, "area", "Area", None),
+        (Icon::ParallelCheck, "parallel.check", "Check Parallel", None),
+    ],
     &[(Icon::Help, "ui.dialog.about", "Help", None)],
 ];
 
-/// Height of the macOS integrated title row (#161). AppKit draws the traffic lights itself,
-/// centred in the standard 28 pt title-bar band at the top of the window; moving them would take
-/// AppKit calls (`unsafe`, which the workspace forbids). So the title row is that band, and what
-/// it holds is centred on the same line as the lights.
+/// Height of the macOS integrated title row (#161): the standard 28 pt title-bar band AppKit centres the traffic
+/// lights in.
 const MAC_TITLE_BAR: f32 = 28.0;
-/// The traffic lights as AppKit lays them out: button diameter, centre-to-centre pitch and the
-/// first button's left edge (8–10 pt depending on the macOS version; the larger value keeps the
-/// gap after them from shrinking).
-const MAC_LIGHT: f32 = 12.0;
-const MAC_LIGHT_PITCH: f32 = 20.0;
-const MAC_LIGHTS_LEFT: f32 = 10.0;
-/// Where title-row content may start to the right of the traffic lights: the end of the three
-/// lights plus the same gap the lights keep from the top of the window.
-const MAC_CONTENT_LEFT: f32 = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_LIGHT + (MAC_TITLE_BAR - MAC_LIGHT) / 2.0;
+/// Height of the framework's title bar where it carries the window buttons (GNOME on Wayland, [`crate::title_bar`]):
+/// the framework theme's `size.bar.title`.
+const INTEGRATED_TITLE_BAR: f32 = 38.0;
+/// The width of the toolbar's More button.
+const MORE_WIDTH: f32 = 30.0;
 
-/// Left edge of the window title in a title row starting at `left`, `width` wide: centred, but
-/// never under the traffic lights (a long drawing name in a narrow window slides right instead).
-fn title_left(left: f32, width: f32, text_w: f32) -> f32 {
-    (left + (width - text_w) / 2.0).max(left + MAC_CONTENT_LEFT)
-}
-
-/// Title row (with the integrated macOS title bar) and the Tool Bar.
+/// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
+/// desktop leaves the frame to the app) and the Tool Bar.
 pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
-    let title_h = if app.integrated_titlebar { MAC_TITLE_BAR } else { 0.0 };
+    let mac = ui.ctx().os().is_mac();
+    // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
+    let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let title_h = match (app.integrated_titlebar, mac) {
+        (false, _) => 0.0,
+        (true, true) => MAC_TITLE_BAR,
+        (true, false) if fullscreen => 0.0,
+        (true, false) => INTEGRATED_TITLE_BAR,
+    };
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
+        // With the in-window menu bar hidden, a right-click on this strip offers to bring it back
+        // (Alt on its own does too). The title bar and the tool buttons take their own clicks. Not
+        // focusable, so Tab still starts at the first tool button.
+        if !app.native_menus && !app.ui.in_window_menu {
+            ui.interact(r, ui.scope_id().with("restore_menu_bar"), Sense::CLICK).context_menu(|ui| {
+                if ui.button(crate::tl!("Show Menu Bar")).clicked() {
+                    app.ui.in_window_menu = true;
+                    ui.close();
+                }
+            });
+        }
         if title_h > 0.0 {
-            // The empty row moves the window; it goes first so later widgets take their own clicks.
-            craft_window::title_bar::empty_area(ui, Rect::from_min_size(r.min, vec2(r.width(), title_h)));
+            // The window's title bar: its free area moves the window and follows the system's double-click setting.
             let title = match app.session.state() {
                 Ok(st) if !app.ui.start_tab => format!("CADCraft      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
                 _ => format!("CADCraft      {}", crate::tl!("Start")),
             };
-            // Centred on the traffic lights' centre line (the row's middle): with the system font
-            // the capitals' middle is the text box's middle, so no optical nudge.
-            let galley = ui.painter().layout_no_wrap(title, egui::FontId::proportional(13.0), t.text_dim);
-            let x = title_left(r.left(), r.width(), galley.size().x);
-            ui.painter().galley(pos2(x, r.top() + (title_h - galley.size().y) / 2.0), galley, t.text_dim);
+            let row = Rect::from_min_size(r.min, vec2(r.width(), title_h));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+                let bar = craft_ui::shell::TitleBar::new().show_titled(ui, craft_ui::shell::Title::new(title), |_, _| {}, |_, _| {});
+                if bar.close_requested {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
         }
         if tb_h > 0.0 {
             let row = Rect::from_min_size(pos2(r.left(), r.top() + title_h), vec2(r.width(), tb_h));
-            let mut x = r.left() + if app.integrated_titlebar { 120.0 } else { 12.0 };
+            let mut x = r.left() + if app.integrated_titlebar && mac { 120.0 } else { 12.0 };
             let size = 26.0;
             let mut clicked = None;
-            let mac = ui.ctx().os().is_mac();
             let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
             let available = (row.right() - 12.0 - x).max(0.0);
-            let Some(fit) = craft_ui::layout::fit_toolbar(&widths, available, 24.0, 30.0) else {
+            let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();
+            let fit = craft_behavior::fit::fit_items(&items, available, 24.0, 24.0, MORE_WIDTH);
+            if !fit.overflow.is_empty() && available < MORE_WIDTH {
                 // Very small windows still expose the complete command row by scrolling.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(row.shrink2(vec2(4.0, 0.0))), |ui| {
                     egui::ScrollArea::horizontal().id_salt("toolbar_small").show(ui, |ui| {
@@ -109,8 +125,8 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                     app.start(command);
                 }
                 return;
-            };
-            for (index, _) in &fit.shown {
+            }
+            for index in &fit.shown {
                 let Some(group) = TOOLBAR.get(*index) else { continue };
                 for (icon, cmd, label, shortcut) in group.iter() {
                     let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(size, size));
@@ -132,7 +148,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                 x += 18.0;
             }
             if !fit.overflow.is_empty() {
-                let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(fit.overflow_width, size));
+                let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(MORE_WIDTH, size));
                 let response = ui.interact(br, ui.scope_id().with("toolbar_more"), Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
@@ -186,70 +202,198 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         x += 24.0;
         // `label` is the drawing's name; `dirty` adds the unsaved-changes mark, kept visible when a
         // long name is cut short.
-        let mut tab =
-            |ui: &mut egui::Ui, label: &str, dirty: bool, active: bool, closable: bool, w: f32, id: egui::Id| -> (bool, bool, egui::Response) {
-                let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
-                let resp = ui.interact(tr, id, Sense::click());
-                // The close button takes the tab's hover, so `resp.hovered()` would make the tab and
-                // its X flicker while the pointer is on the X.
-                let hovered = ui.rect_contains_pointer(tr);
-                ui.painter().rect_filled(
-                    tr,
-                    0.0,
-                    if active {
-                        t.tab_active
-                    } else if hovered {
-                        t.chrome
-                    } else {
-                        t.chrome_dark
-                    },
-                );
-                // The name ends in "…" when it doesn't fit before the close button (#513).
-                let color = if active { t.text } else { t.text_dim };
-                let mark = if dirty { "*" } else { "" };
-                let text_w = (w - 8.0 - if closable { 24.0 } else { 8.0 }).max(0.0);
-                let mark_w = ui.painter().layout_no_wrap(mark.to_string(), crate::theme::body(), color).size().x;
-                let (galley, cut) = elided(ui.painter(), label, crate::theme::body(), color, text_w - mark_w);
-                let pos = pos2(tr.left() + 8.0, tr.center().y - galley.size().y / 2.0);
-                let name_w = galley.size().x;
-                ui.painter().galley(pos, galley, color);
-                if dirty {
-                    ui.painter().text(pos2(pos.x + name_w, tr.center().y), egui::Align2::LEFT_CENTER, mark, crate::theme::body(), color);
-                }
-                let resp = if cut { resp.on_hover_text(format!("{label}{mark}")) } else { resp };
-                let mut close = false;
-                if closable && (active || hovered) {
-                    let cr = Rect::from_center_size(pos2(tr.right() - 11.0, tr.center().y), vec2(12.0, 12.0));
-                    let cresp = ui.interact(cr, id.with("x"), Sense::click());
-                    icons::paint(ui.painter(), cr, Icon::Close, false);
-                    icons::describe_control(ui, &cresp, &format!("Close {label}"), None, false);
-                    close = cresp.clicked();
-                }
-                icons::describe_control(ui, &resp, label, Some(active), true);
-                ui.painter().vline(tr.right(), tr.y_range(), Stroke::new(1.0, t.border));
-                x += w;
-                (resp.clicked(), close, resp)
-            };
-        let (c, _, _) =
-            tab(ui, crate::tl!("Start"), false, app.ui.start_tab || app.session.docs.is_empty(), false, 110.0, ui.scope_id().with("tab_start"));
+        let tab = |ui: &mut egui::Ui,
+                   x: f32,
+                   label: &str,
+                   dirty: bool,
+                   active: bool,
+                   closable: bool,
+                   w: f32,
+                   id: egui::Id|
+         -> (bool, bool, egui::Response) {
+            let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
+            let resp = ui.interact(tr, id, Sense::click());
+            // The close button takes the tab's hover, so `resp.hovered()` would make the tab and
+            // its X flicker while the pointer is on the X.
+            let hovered = ui.rect_contains_pointer(tr);
+            ui.painter().rect_filled(
+                tr,
+                0.0,
+                if active {
+                    t.tab_active
+                } else if hovered {
+                    t.chrome
+                } else {
+                    t.chrome_dark
+                },
+            );
+            // The name ends in "…" when it doesn't fit before the close button (#513).
+            let color = if active { t.text } else { t.text_dim };
+            let mark = if dirty { "*" } else { "" };
+            let text_w = (w - 8.0 - if closable { 24.0 } else { 8.0 }).max(0.0);
+            let mark_w = ui.painter().layout_no_wrap(mark.to_string(), crate::theme::body(), color).size().x;
+            let (galley, cut) = elided(ui.painter(), label, crate::theme::body(), color, text_w - mark_w);
+            let pos = pos2(tr.left() + 8.0, tr.center().y - galley.size().y / 2.0);
+            let name_w = galley.size().x;
+            ui.painter().galley(pos, galley, color);
+            if dirty {
+                ui.painter().text(pos2(pos.x + name_w, tr.center().y), egui::Align2::LEFT_CENTER, mark, crate::theme::body(), color);
+            }
+            let resp = if cut { resp.on_hover_text(format!("{label}{mark}")) } else { resp };
+            let mut close = false;
+            if closable && (active || hovered) {
+                let cr = Rect::from_center_size(pos2(tr.right() - 11.0, tr.center().y), vec2(12.0, 12.0));
+                let cresp = ui.interact(cr, id.with("x"), Sense::click());
+                icons::paint(ui.painter(), cr, Icon::Close, false);
+                icons::describe_control(ui, &cresp, &format!("Close {label}"), None, false);
+                close = cresp.clicked();
+            }
+            icons::describe_control(ui, &resp, label, Some(active), true);
+            ui.painter().vline(tr.right(), tr.y_range(), Stroke::new(1.0, t.border));
+            (resp.clicked(), close, resp)
+        };
+        let (c, _, _) = tab(
+            ui,
+            x,
+            crate::tl!("Start"),
+            false,
+            app.ui.start_tab || app.session.docs.is_empty(),
+            false,
+            START_TAB_W,
+            ui.scope_id().with("tab_start"),
+        );
         if c {
             app.ui.start_tab = true;
         }
+        x += START_TAB_W;
         let mut switch_to = None;
         let mut close = None;
         let titles: Vec<(usize, String, bool, bool)> =
             app.session.docs.iter().enumerate().map(|(i, d)| (i, d.title.clone(), d.is_dirty(), i == app.session.active)).collect();
-        for (i, title, dirty, active) in titles {
-            let (c, x, resp) = tab(ui, &title, dirty, active && !app.ui.start_tab, true, 170.0, ui.scope_id().with(("tab", i)));
+        // The drawings share what is left of the bar: they narrow down to `FILE_TAB_MIN`, and the ones
+        // that still don't fit are reached through the drawing list at the right end (#4427). The
+        // current drawing is brought into view whenever it changes (a click, Ctrl+Tab, Window > Next
+        // Drawing, `document.switch`); only the scroll arrows move the run away from it.
+        let bar_right = r.right() - 4.0;
+        // Where the run of tabs starts, which drawing (by its `uid`, not its index) was current when it
+        // was laid out, and whether the scroll arrows moved the run since. The run stays where it is
+        // (so clicking a tab doesn't move the tabs under the pointer); the current drawing is kept in
+        // view, except after the arrows scrolled the run away from it and until another drawing
+        // becomes current or a tab or list entry is picked.
+        let run_id = ui.scope_id().with("tab_run_start");
+        let (prev_start, prev_uid, scrolled): (usize, Option<u64>, bool) = ui.ctx().data(|d| d.get_temp(run_id)).unwrap_or((0, None, false));
+        let current = app.session.docs.get(app.session.active).map(|_| app.session.active);
+        let uid = current.map(|i| app.session.docs[i].uid);
+        let follow = !scrolled || prev_uid != uid;
+        let plan = file_tab_plan(titles.len(), current, bar_right - x, prev_start, follow);
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(run_id, (plan.shown.start, uid, !follow && plan.arrow_room > 0.0 && current.is_some_and(|c| !plan.shown.contains(&c))))
+        });
+        let tabs_right = bar_right - plan.list_room - plan.arrow_room;
+        let outer_clip = ui.clip_rect();
+        // The scroll arrows, one on each side of the run, dimmed and inert at its ends.
+        let mut scroll = 0isize;
+        if plan.arrow_room > 0.0 {
+            let arrow = |ui: &mut egui::Ui, left: f32, icon: Icon, label: &str, tip: &str, enabled: bool, id: egui::Id| -> bool {
+                let rect = Rect::from_min_size(pos2(left + 1.0, r.top() + 4.0), vec2(plan.arrow_room - 2.0, 18.0));
+                ui.add_enabled_ui(enabled, |ui| {
+                    let resp = ui.interact(rect, id, Sense::click());
+                    if enabled && resp.hovered() {
+                        ui.painter().rect_filled(rect, 3.0, t.control_hover.gamma_multiply(0.5));
+                    }
+                    icons::paint(ui.painter(), rect.shrink(2.0), icon, false);
+                    icons::describe_control(ui, &resp, label, None, false);
+                    let resp = resp.on_hover_text(tip).on_disabled_hover_text(tip);
+                    resp.clicked()
+                })
+                .inner
+            };
+            let (left_id, right_id) = (ui.scope_id().with("tab_scroll_left"), ui.scope_id().with("tab_scroll_right"));
+            if arrow(ui, x, Icon::ChevronLeft, "Scroll tabs left", crate::tl!("Scroll tabs left"), plan.shown.start > 0, left_id) {
+                scroll = -1;
+            }
+            if arrow(
+                ui,
+                tabs_right,
+                Icon::ChevronRight,
+                "Scroll tabs right",
+                crate::tl!("Scroll tabs right"),
+                plan.shown.end < titles.len(),
+                right_id,
+            ) {
+                scroll = 1;
+            }
+        }
+        if scroll != 0 {
+            let start = plan.shown.start.saturating_add_signed(scroll).min(titles.len().saturating_sub(plan.shown.len()));
+            ui.ctx().data_mut(|d| d.insert_temp(run_id, (start, uid, true)));
+            ui.ctx().request_repaint();
+        }
+        ui.set_clip_rect(outer_clip.intersect(Rect::from_min_max(pos2(x + plan.arrow_room, r.top()), pos2(tabs_right, r.bottom()))));
+        x += plan.arrow_room;
+        for (i, title, dirty, active) in titles.iter().cloned() {
+            if !plan.shown.contains(&i) {
+                continue;
+            }
+            let (c, closed, resp) = tab(ui, x, &title, dirty, active && !app.ui.start_tab, true, plan.width, ui.scope_id().with(("tab", i)));
+            x += plan.width;
             crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::drawing_tab_entries(app, i));
             if c {
                 switch_to = Some(i);
             }
-            if x {
+            if closed {
                 close = Some(i);
             }
         }
+        ui.set_clip_rect(outer_clip);
+        if plan.list_room > 0.0 {
+            let lr = Rect::from_min_size(pos2(bar_right - plan.list_room + 4.0, r.top() + 4.0), vec2(18.0, 18.0));
+            let resp = ui.interact(lr, ui.scope_id().with("tab_list"), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(lr, 3.0, t.control_hover.gamma_multiply(0.5));
+            }
+            icons::paint(ui.painter(), lr.shrink(2.0), Icon::ChevronDown, false);
+            icons::describe_control(ui, &resp, "Drawing list", None, false);
+            let resp = resp.on_hover_text(crate::tl!("Drawing list"));
+            egui::Popup::from_toggle_button_response(&resp).width(240.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (i, title, dirty, active) in &titles {
+                        let selected = *active && !app.ui.start_tab;
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui.spacing().interact_size.y), Sense::click());
+                        // Egui does not scroll to a widget that gains keyboard focus: ask for it, or Tab and the arrows
+                        // would move focus to an entry below the view.
+                        if resp.gained_focus() {
+                            resp.scroll_to_me(None);
+                        }
+                        let visuals = ui.style().interact_selectable(&resp, selected);
+                        if selected || resp.hovered() {
+                            let fill = if selected { ui.visuals().selection.bg_fill } else { visuals.weak_bg_fill };
+                            ui.painter().rect_filled(rect, visuals.corner_radius, fill);
+                        }
+                        // As in the tabs: the name is cut with "…" and the unsaved mark follows it.
+                        let color = visuals.text_color();
+                        let mark = if *dirty { "*" } else { "" };
+                        let mark_w = ui.painter().layout_no_wrap(mark.to_string(), crate::theme::body(), color).size().x;
+                        let (galley, cut) = elided(ui.painter(), title, crate::theme::body(), color, rect.width() - 16.0 - mark_w);
+                        let pos = pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0);
+                        let name_w = galley.size().x;
+                        ui.painter().galley(pos, galley, color);
+                        if *dirty {
+                            ui.painter().text(pos2(pos.x + name_w, rect.center().y), egui::Align2::LEFT_CENTER, mark, crate::theme::body(), color);
+                        }
+                        let resp = if cut { resp.on_hover_text(format!("{title}{mark}")) } else { resp };
+                        icons::describe_control(ui, &resp, &format!("{title}{mark}"), Some(selected), false);
+                        if resp.clicked() {
+                            switch_to = Some(*i);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
         if let Some(i) = switch_to {
+            // Picking a drawing, even the current one, brings its tab into view.
+            ui.ctx().data_mut(|d| d.insert_temp(run_id, (plan.shown.start, uid, false)));
             let _ = app.run("document.switch", json!({ "index": i }));
             app.ui.start_tab = false;
         }
@@ -257,6 +401,56 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
             app.request_close(Some(i));
         }
     });
+}
+
+/// Width of the Start tab.
+const START_TAB_W: f32 = 110.0;
+/// Widest a drawing's file tab gets.
+const FILE_TAB_MAX: f32 = 170.0;
+/// Narrowest a drawing's file tab gets: 8 of padding and the close button (24) leave 48 for the
+/// name, enough for the unsaved mark and a few letters of the name (cut with "…"; the full name is
+/// in the tooltip and the drawing list).
+const FILE_TAB_MIN: f32 = 80.0;
+/// Room the drawing list button takes at the right end of the bar.
+const FILE_TAB_LIST: f32 = 26.0;
+/// Room each of the two scroll arrows takes beside the run of tabs.
+const FILE_TAB_ARROW: f32 = 20.0;
+
+/// How the file tabs are laid out: the drawings (by index) with a tab, each tab's width, the room
+/// each scroll arrow and the drawing list button take (both 0 when every drawing has its tab).
+struct FileTabPlan {
+    shown: std::ops::Range<usize>,
+    width: f32,
+    arrow_room: f32,
+    list_room: f32,
+}
+
+/// Lay out `count` drawing tabs in `room` points. Tabs share the room up to `FILE_TAB_MAX`, and
+/// shrink to `FILE_TAB_MIN`; past that only a run of tabs is shown, between two scroll arrows and
+/// before the drawing list button, widened to fill what is left; the rest is left to the arrows and
+/// the list. The run starts at `prev_start` (where it started last time, clamped to the drawings).
+/// With `follow` (the current drawing changed) it moves just far enough to hold the `active` one;
+/// without it the run stays, even when scrolled so far that the current drawing is out of it.
+fn file_tab_plan(count: usize, active: Option<usize>, room: f32, prev_start: usize, follow: bool) -> FileTabPlan {
+    let room = room.max(0.0);
+    if count as f32 * FILE_TAB_MIN <= room {
+        let width = if count == 0 { FILE_TAB_MAX } else { (room / count as f32).min(FILE_TAB_MAX) };
+        return FileTabPlan { shown: 0..count, width, arrow_room: 0.0, list_room: 0.0 };
+    }
+    let room = (room - FILE_TAB_LIST - 2.0 * FILE_TAB_ARROW).max(0.0);
+    // Here `count` * the minimum is more than the room, so `count` is at least 1.
+    let fit = ((room / FILE_TAB_MIN).floor() as usize).clamp(1, count.max(1));
+    let mut start = prev_start.min(count.saturating_sub(fit));
+    if let Some(a) = active.filter(|a| follow && *a < count) {
+        if a < start {
+            start = a;
+        } else if a >= start + fit {
+            start = a + 1 - fit;
+        }
+    }
+    let shown = start..(start + fit).min(count);
+    let width = (room / shown.len().max(1) as f32).clamp(FILE_TAB_MIN, FILE_TAB_MAX);
+    FileTabPlan { shown, width, arrow_room: FILE_TAB_ARROW, list_room: FILE_TAB_LIST }
 }
 
 /// `text` laid out on one line no wider than `max_width`, ending in "…" when it had to be cut;
@@ -327,6 +521,33 @@ fn draw_status_toggles(
     }
 }
 
+/// The status bar's Layout Mode toggle, its right edge at `right`: it shows the model area of every
+/// layout in the Model tab and edits them. Returns the right edge left for the controls before it.
+fn layout_mode_button(app: &mut CadApp, ui: &mut egui::Ui, p: &egui::Painter, t: &Tokens, right: f32, cy: f32) -> f32 {
+    let label = crate::i18n::t("Layout Mode");
+    let width = label.chars().count() as f32 * 6.6 + 16.0;
+    let br = Rect::from_min_size(pos2(right - width, cy - 9.0), vec2(width, 18.0));
+    let resp = ui.interact(br, ui.scope_id().with("layout_mode_button"), Sense::click());
+    let on = app.canvas.layout.on;
+    p.rect_filled(
+        br,
+        3.0,
+        if on {
+            t.toggle_on
+        } else if resp.hovered() {
+            t.control_hover
+        } else {
+            t.toggle_on.gamma_multiply(0.25)
+        },
+    );
+    p.text(br.center(), egui::Align2::CENTER_CENTER, label, crate::theme::small(), t.text);
+    icons::describe_control(ui, &resp, "Layout Mode", Some(on), false);
+    if resp.on_hover_text(crate::tl!("Show, move, resize and add the model area of every layout")).clicked() {
+        let _ = app.run("ui.toggle.layoutmode", json!({}));
+    }
+    br.left() - 10.0
+}
+
 /// Status bar: layout tabs follow the left-hand layout actions, independent of palette docking.
 /// Coordinates and drafting toggles remain on the right.
 pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -358,6 +579,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             x += 22.0;
         }
+
         x += 8.0;
         // Right side: toggles, right-aligned.
         let s = app.session.settings.clone();
@@ -412,6 +634,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             // Scale and lock of the active or selected viewport.
             coord_right = crate::vpscale::status(app, ui, coord_right + 4.0, r.center().y) - 10.0;
         }
+        // The Layout Mode toggle, right-aligned before the annotation scale, and left of the sheet toggle in a layout.
+        coord_right = layout_mode_button(app, ui, &p, &t, coord_right, r.center().y);
         // Layout tabs: Model, "+", then the layouts that fit before the right-hand controls (the
         // current one always); the layout list reaches the rest.
         let mut tabs: Vec<String> = vec!["Model".into()];
@@ -543,13 +767,17 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         egui::FontId::proportional(28.0),
         t.text,
     );
-    p.text(
-        pos2(left.left() + 34.0, left.top() + 98.0),
-        egui::Align2::LEFT_CENTER,
-        crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")),
-        crate::theme::small(),
-        t.text_faint,
-    );
+    // A downstream build can add a long `+label`: keep the line inside this column, elided, and
+    // show the whole version on hover (About shows it in full too).
+    let version = crate::tf!("Version {version}", version = crate::dialogs::build_version());
+    let mut job = egui::text::LayoutJob::simple_singleline(version.clone(), crate::theme::small(), t.text_faint);
+    job.wrap.max_width = left.width() - 34.0 - 16.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = p.layout_job(job);
+    let version_rect = Rect::from_min_size(pos2(left.left() + 34.0, left.top() + 98.0 - galley.size().y / 2.0), galley.size());
+    p.galley(version_rect.min, galley, t.text_faint);
+    ui.interact(version_rect, ui.scope_id().with("start_version"), Sense::hover()).on_hover_text(version);
     let mut y = left.top() + 140.0;
     let mut action = None;
     for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
@@ -563,9 +791,23 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         y += 44.0;
     }
     let main = Rect::from_min_max(pos2(left.right() + 36.0, r.top() + 40.0), r.max);
-    p.text(main.min, egui::Align2::LEFT_TOP, crate::tl!("Recent"), egui::FontId::proportional(22.0), t.text);
+    let mut local_top = main.top();
+    if app.file_providers.enabled() {
+        let mut provider_ui = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(egui::Layout::top_down(egui::Align::Min)));
+        let resource = egui::ScrollArea::vertical()
+            .id_salt("provider-recents")
+            .max_height((r.height() * 0.4).clamp(80.0, 240.0))
+            .show(&mut provider_ui, |ui| app.file_providers.provider_recent_ui(ui))
+            .inner;
+        app.file_providers.device_recent_ui(&mut provider_ui);
+        local_top += provider_ui.min_rect().height() + 20.0;
+        if let Some(resource) = resource {
+            let _ = app.run(crate::menus::PROVIDER_RECENT_OPEN, serde_json::json!({"resource":resource}));
+        }
+    }
+    p.text(pos2(main.left(), local_top), egui::Align2::LEFT_TOP, crate::tl!("Recent"), egui::FontId::proportional(22.0), t.text);
     let mut recent = None;
-    let mut y = main.top() + 44.0;
+    let mut y = local_top + 44.0;
     for (i, path) in app.ui.recent_files.iter().enumerate() {
         let row = Rect::from_min_size(pos2(main.left(), y), vec2((r.right() - main.left() - 36.0).clamp(0.0, 640.0), 42.0));
         let resp = ui.interact(row, ui.scope_id().with(("recent", i)), Sense::click());
@@ -621,17 +863,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mac_title_row_centres_and_clears_the_traffic_lights() {
-        // The lights are centred in the row, and content keeps the same gap after them.
-        let margin = (MAC_TITLE_BAR - MAC_LIGHT) / 2.0;
-        let lights_end = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_LIGHT;
-        assert_eq!(MAC_CONTENT_LEFT - lights_end, margin);
-        // A short title is centred; one too wide for that starts after the lights.
-        assert_eq!(title_left(100.0, 1000.0, 200.0), 500.0);
-        assert_eq!(title_left(100.0, 900.0, 800.0), 100.0 + MAC_CONTENT_LEFT);
-    }
-
-    #[test]
     fn layout_tabs_that_do_not_fit_keep_the_current_one() {
         let w = [50.0; 6];
         // All fit, with or without a current tab.
@@ -646,5 +877,90 @@ mod tests {
         assert_eq!(visible_tabs(&w, Some(3), 0.0), 3..4);
         assert_eq!(visible_tabs(&w, Some(9), f32::NAN), 0..0);
         assert_eq!(visible_tabs(&[], Some(0), 100.0), 0..0);
+    }
+
+    #[test]
+    fn file_tabs_narrow_to_the_minimum_then_overflow_into_the_list() {
+        let room = 1000.0;
+        // What the arrows and the list button take once the tabs overflow.
+        let reserved = FILE_TAB_LIST + 2.0 * FILE_TAB_ARROW;
+        // Few drawings: full width, no arrows, no list.
+        let p = file_tab_plan(3, Some(0), room, 0, true);
+        assert_eq!((p.shown, p.width, p.arrow_room, p.list_room), (0..3, FILE_TAB_MAX, 0.0, 0.0));
+        // Many that still fit at the minimum: they share the room, none narrower than the minimum.
+        let mut last = FILE_TAB_MAX;
+        for n in 1..=12 {
+            let p = file_tab_plan(n, Some(n - 1), room, 0, true);
+            assert_eq!((p.shown.len(), p.arrow_room, p.list_room), (n, 0.0, 0.0), "{n} drawings");
+            assert!((FILE_TAB_MIN..=last).contains(&p.width), "{n} drawings: {} wide", p.width);
+            assert!(p.width * n as f32 <= room + 0.01, "{n} drawings overflow the bar");
+            last = p.width;
+        }
+        // Too many at the minimum: a run with the active drawing, the arrows and the list take their
+        // room, and the run fills what is left without going under the minimum.
+        for active in [0, 7, 29] {
+            let p = file_tab_plan(30, Some(active), room, 0, true);
+            assert!(p.shown.contains(&active), "drawing {active} is out of sight");
+            assert_eq!((p.arrow_room, p.list_room), (FILE_TAB_ARROW, FILE_TAB_LIST));
+            assert!(p.width >= FILE_TAB_MIN && p.width <= FILE_TAB_MAX, "{} wide", p.width);
+            assert!(p.shown.len() < 30);
+            assert!((p.width * p.shown.len() as f32 - (room - reserved)).abs() < 0.01, "the run does not fill the room: {} wide", p.width);
+        }
+        // Exactly enough room for every tab at the minimum: no arrows, no list; one point less: both.
+        let exact = 5.0 * FILE_TAB_MIN;
+        let p = file_tab_plan(5, Some(0), exact, 0, true);
+        assert_eq!((p.shown, p.width, p.arrow_room, p.list_room), (0..5, FILE_TAB_MIN, 0.0, 0.0));
+        let p = file_tab_plan(5, Some(0), exact - 1.0, 0, true);
+        assert!(p.shown.len() < 5 && p.arrow_room == FILE_TAB_ARROW && p.list_room == FILE_TAB_LIST);
+        // The run stays put while the active drawing is in it, and moves only as far as it must.
+        let first = file_tab_plan(30, Some(20), room, 17, true);
+        assert_eq!(first.shown.start, 17, "clicking a tab in the run moves the tabs");
+        let k = first.shown.len();
+        assert_eq!(file_tab_plan(30, Some(17 + k), room, 17, true).shown, 18..18 + k, "one step right");
+        assert_eq!(file_tab_plan(30, Some(16), room, 17, true).shown, 16..16 + k, "one step left");
+        assert_eq!(file_tab_plan(30, Some(2), room, 99, true).shown.end, 30.min(2 + k), "a stale start is clamped");
+        assert_eq!(file_tab_plan(30, Some(29), room, 99, true).shown, 30 - k..30);
+        // No drawings, no room, hostile numbers: nothing panics and no tab is under the minimum.
+        assert_eq!(file_tab_plan(0, None, room, 0, true).shown, 0..0);
+        for room in [0.0, -5.0, 30.0, f32::NAN, f32::INFINITY] {
+            let p = file_tab_plan(5, Some(4), room, 0, true);
+            assert!(p.width >= FILE_TAB_MIN, "room {room}: {} wide", p.width);
+        }
+        assert!(file_tab_plan(5, Some(4), 0.0, 0, true).shown.contains(&4), "the active drawing stays even with no room");
+    }
+
+    #[test]
+    fn file_tab_arrows_take_room_and_never_squeeze_a_tab_under_the_minimum() {
+        for count in 1..45 {
+            for room in (0..1600).step_by(9) {
+                let room = room as f32;
+                let p = file_tab_plan(count, Some(count - 1), room, 0, true);
+                assert!(p.width >= FILE_TAB_MIN && p.width <= FILE_TAB_MAX, "{count} drawings in {room}: {} wide", p.width);
+                assert_eq!(p.arrow_room > 0.0, p.list_room > 0.0, "arrows and list come together");
+                assert_eq!(p.arrow_room > 0.0, count as f32 * FILE_TAB_MIN > room, "{count} drawings in {room}");
+                if p.arrow_room > 0.0 && room >= FILE_TAB_MIN + FILE_TAB_LIST + 2.0 * FILE_TAB_ARROW {
+                    let used = p.width * p.shown.len() as f32 + 2.0 * p.arrow_room + p.list_room;
+                    assert!(used <= room + 0.01, "{count} drawings in {room}: {used} used");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_tab_scrolling_keeps_its_offset_until_the_current_drawing_changes() {
+        let room = 1000.0;
+        let k = file_tab_plan(30, Some(29), room, 0, true).shown.len();
+        // Scrolled so far that the current drawing is out of the run: it stays out while the current
+        // drawing is the same (no `follow`)...
+        let scrolled = file_tab_plan(30, Some(29), room, 3, false);
+        assert_eq!(scrolled.shown, 3..3 + k);
+        assert!(!scrolled.shown.contains(&29));
+        // ... and an offset past the end is clamped.
+        assert_eq!(file_tab_plan(30, Some(29), room, 500, false).shown, 30 - k..30);
+        // A new current drawing outside the run brings the run to it, on either side.
+        assert!(file_tab_plan(30, Some(29), room, 3, true).shown.contains(&29));
+        assert!(file_tab_plan(30, Some(0), room, 20, true).shown.contains(&0));
+        // One drawing fewer than before: the offset is clamped to what is left.
+        assert_eq!(file_tab_plan(k + 2, None, room, 5, false).shown, 2..k + 2);
     }
 }

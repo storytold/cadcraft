@@ -153,8 +153,12 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
         EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) => vec![("textedit", None)],
         EntityKind::Insert(_) => {
             let mut v = vec![("bedit", None), ("refedit", None)];
-            if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if !i.attribs.is_empty())) {
+            if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
                 v.push(("attedit", Some("Edit Attributes...")));
+            }
+            // A single selected associative array: ARRAYEDIT opens the live window on it.
+            if ents.len() == 1 && d.array_params(first).is_some() {
+                v.push(("arrayedit", None));
             }
             v
         }
@@ -219,13 +223,14 @@ fn dimension_entries(app: &CadApp) -> Vec<Entry> {
         .collect();
     styles.extend(item(app, "dimstyle.saveas", None));
     out.extend(sub("Dimension Style", styles));
-    let precision = (0..=8usize)
-        .map(|n| Entry::Item {
-            label: if n == 0 { "0".into() } else { format!("0.{}", "0".repeat(n)) },
-            id: format!("{DIM_PRECISION}{n}"),
-            shortcut: None,
-            enabled: true,
-        })
+    // The precisions as samples in the selected dimensions' unit format when they share one:
+    // linear ones in DIMLUNIT, an angular dimension's in DIMAUNIT (#3691); else plain decimals.
+    let labels = crate::palettes::selected_precision_labels(d, &dims)
+        .unwrap_or_else(|| (0..=8usize).map(|n| if n == 0 { "0".to_string() } else { format!("0.{}", "0".repeat(n)) }).collect());
+    let precision = labels
+        .into_iter()
+        .enumerate()
+        .map(|(n, label)| Entry::Item { label, id: format!("{DIM_PRECISION}{n}"), shortcut: None, enabled: true })
         .collect();
     out.extend(sub("Precision", precision));
     // Available while some selected dimension overrides its style.
@@ -316,6 +321,10 @@ pub fn choose(app: &mut CadApp, id: &str) {
         let _ = app.run("properties.set", json!({ "handles": hs, "dimStyle": name }));
     } else if let Some(n) = id.strip_prefix(DIM_PRECISION).and_then(|n| n.parse::<u8>().ok()) {
         set_precision(app, n.min(8));
+    } else if id == "arrayedit" {
+        // A single selected array: ARRAYEDIT (null params) and the live window on it.
+        app.cmd.buffer.clear();
+        crate::arraydlg::open_edit(app);
     } else {
         activate(app, id);
     }
@@ -388,6 +397,13 @@ pub fn groups_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<
     }
 }
 
+/// A right-click menu of the drawing. Only real clicks open and close it: with the drawing focused, egui makes Enter and
+/// Space clicks of it, and those go to the command line.
+pub(crate) fn popup(drawing: &egui::Response) -> egui::Popup<'static> {
+    let open = if drawing.secondary_clicked() { Some(true) } else { drawing.clicked_by(egui::PointerButton::Primary).then_some(false) };
+    egui::Popup::context_menu(drawing).open_memory(open.map(egui::SetOpenCommand::Bool))
+}
+
 /// Attach the menu to the canvas response: it opens on a right-click, as the object snap menu
 /// when that click held Shift or Ctrl (`CanvasState::snap_menu`).
 pub fn show(app: &mut CadApp, resp: &egui::Response) {
@@ -411,7 +427,7 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
         }
         return;
     }
-    resp.context_menu(|ui| {
+    popup(resp).show(|ui| {
         let groups = if snap { snap_entries(app) } else { entries(app) };
         groups_ui(ui, &groups, &mut clicked);
     });

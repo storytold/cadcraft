@@ -10,16 +10,32 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+/// Answer the `hello` a client opens a connection with, as the app does: prove holding the token in
+/// this port's file. `false` when the client sent nothing.
+fn answer_hello(reader: &mut impl BufRead, w: &mut impl Write, token: &str) -> bool {
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return false;
+    }
+    let hello: Value = serde_json::from_str(&line).expect("json hello");
+    assert_eq!(hello["method"], "hello", "the client says hello first: {line}");
+    let proof = cadcraft_mcp::control_token::server_proof(token, hello["params"]["nonce"].as_str().unwrap_or_default());
+    writeln!(w, "{}", json!({"id": hello["id"], "ok": true, "result": {"proof": proof}})).is_ok()
+}
+
 /// Serve one connection, answering each request with `answer`, and hand back every request.
 fn fake_app(answer: impl Fn(&Value) -> Value + Send + 'static) -> (String, mpsc::Receiver<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let addr = listener.local_addr().expect("local addr").to_string();
+    let port = listener.local_addr().expect("local addr").port();
+    let addr = format!("127.0.0.1:{port}");
+    let token = cadcraft_mcp::control_token::issue(port).expect("issue token");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().expect("accept");
         let mut reader = BufReader::new(conn.try_clone().expect("clone"));
         let mut w = conn;
         let mut seen = Vec::new();
+        answer_hello(&mut reader, &mut w, &token);
         let mut line = String::new();
         while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
             let req: Value = serde_json::from_str(&line).expect("json request");
@@ -29,6 +45,7 @@ fn fake_app(answer: impl Fn(&Value) -> Value + Send + 'static) -> (String, mpsc:
             writeln!(w, "{}", json!({"id": req["id"], "ok": reply.get("error").is_none(), "result": reply["result"], "error": reply["error"]}))
                 .expect("write reply");
         }
+        cadcraft_mcp::control_token::revoke(port);
         let _ = tx.send(seen);
     });
     (addr, rx)
@@ -259,7 +276,9 @@ enum Then {
 /// request with the number of the app it reached, once the last connection has closed.
 fn fake_apps(apps: usize, answer: impl Fn(usize, &Value) -> (Value, Then) + Send + 'static) -> (String, mpsc::Receiver<Vec<(usize, Value)>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let addr = listener.local_addr().expect("local addr").to_string();
+    let port = listener.local_addr().expect("local addr").port();
+    let addr = format!("127.0.0.1:{port}");
+    let token = cadcraft_mcp::control_token::issue(port).expect("issue token");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut seen = Vec::new();
@@ -267,6 +286,9 @@ fn fake_apps(apps: usize, answer: impl Fn(usize, &Value) -> (Value, Then) + Send
             let Ok((conn, _)) = listener.accept() else { break };
             let mut reader = BufReader::new(conn.try_clone().expect("clone"));
             let mut w = conn;
+            if !answer_hello(&mut reader, &mut w, &token) {
+                continue;
+            }
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
                 let req: Value = serde_json::from_str(&line).expect("json request");
@@ -280,6 +302,7 @@ fn fake_apps(apps: usize, answer: impl Fn(usize, &Value) -> (Value, Then) + Send
                 }
             }
         }
+        cadcraft_mcp::control_token::revoke(port);
         let _ = tx.send(seen);
     });
     (addr, rx)
@@ -405,6 +428,76 @@ fn last_is_refused_when_the_app_does_not_report_drawing_ids() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("doesn't say which drawing"), "{stderr}");
     assert!(requests(&rx).iter().all(|r| r["params"]["command"] != "erase"), "the handle was never sent");
+}
+
+/// A `--commands` file in the temp folder, removed when dropped.
+struct CommandsFile(std::path::PathBuf);
+
+impl CommandsFile {
+    fn new(name: &str, entries: &Value) -> Self {
+        let path = std::env::temp_dir().join(format!("run-connect-{name}-{}.json", std::process::id()));
+        std::fs::write(&path, entries.to_string()).expect("write the commands file");
+        Self(path)
+    }
+    fn path(&self) -> &str {
+        self.0.to_str().expect("utf-8 temp dir")
+    }
+}
+
+impl Drop for CommandsFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn a_commands_file_runs_in_the_app_with_its_parameters_and_bindings() {
+    let file = CommandsFile::new(
+        "template",
+        &json!([
+            {"command": "circle", "params": {"radius": "{{r * 2}}"}, "as": "hole"},
+            {"command": "line", "append_to": "edges"},
+            {"command": "line", "append_to": "edges"},
+            {"command": "move", "params": {"handles": "{ref:edges}", "base": "{ref:hole}", "last": "{last}"}},
+        ]),
+    );
+    let lines = AtomicU64::new(0);
+    let (addr, rx) = fake_app(move |req| match (req["method"].as_str(), req["params"]["command"].as_str()) {
+        (Some("ui.inspect"), _) => inspect(1),
+        (_, Some("circle")) => json!({"result": {"handle": "C1"}}),
+        (_, Some("line")) => json!({"result": {"handles": [if lines.fetch_add(1, Ordering::SeqCst) == 0 { "A1" } else { "A2" }]}}),
+        _ => json!({"result": null}),
+    });
+    let out = run(&["--connect", &addr, "--commands", file.path(), "--param", "r=5"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let sent: Vec<Value> = requests(&rx).into_iter().filter(|r| r["method"] == "engine.execute").map(|r| r["params"].clone()).collect();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert_eq!(sent[0], json!({"command": "circle", "params": {"radius": 10}}));
+    assert_eq!(sent[3], json!({"command": "move", "params": {"handles": ["A1", "A2"], "base": "C1", "last": "A2"}}));
+}
+
+#[test]
+fn a_binding_is_refused_once_another_drawing_could_be_open() {
+    let file = CommandsFile::new("stale", &json!([{"command": "line", "as": "edge"}, {"command": "erase", "params": {"handles": ["{ref:edge}"]}}]));
+    for (switch, says) in [(Switch::AfterTheHandle, "another drawing"), (Switch::WhileTheCommandRuns, "doesn't say which drawing")] {
+        let (addr, rx) = switching_app(switch);
+        let out = run(&["--connect", &addr, "--commands", file.path()]);
+        assert_eq!(out.status.code(), Some(1), "{switch:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(says) && stderr.contains("{ref:edge}") && stderr.contains("entry [1]"), "{switch:?}: {stderr}");
+        assert!(requests(&rx).iter().all(|r| r["params"]["command"] != "erase"), "{switch:?}: the handle was never sent");
+    }
+}
+
+#[test]
+fn a_bad_commands_file_fails_before_connecting() {
+    // Nothing listens here: reaching the app at all would fail with "cannot reach" instead.
+    let free = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").to_string();
+    let file = CommandsFile::new("bad", &json!([{"command": "line"}, {"command": "erase", "params": {"handles": "{ref:nope}"}}]));
+    let out = run(&["--connect", &free, "--commands", file.path()]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("nope") && !stderr.contains("cannot reach"), "{stderr}");
 }
 
 #[test]

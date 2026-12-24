@@ -1,10 +1,12 @@
 use super::common::T;
 use super::objects::MAX_OBJECTS;
 use super::{
-    Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2, Vec3,
-    VportConfig, VportTile, record_slices,
+    BlockProps, Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2,
+    Vec3, VportConfig, VportTile, record_slices,
 };
+use crate::dxf_ext::ByName;
 use cadcraft_fonts::windows::windows_font;
+use craft_dxf::lin_pat::MAX_LINETYPE_ELEMENTS;
 
 pub(super) fn header(tags: &[Tag], d: &mut Drawing) {
     let mut i = 0;
@@ -91,8 +93,9 @@ fn style_font(tags: &[Tag], file: String) -> String {
 }
 
 /// Load symbol tables and resolve handle references, indexing layer names for case-insensitive updates.
-pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
+pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Result<()> {
     let recs = record_slices(tags);
+    let count = recs.len();
     // STYLE handle → name, or the shape file of an unnamed shape style (linetype elements).
     let ltype_styles: HashMap<String, String> = recs
         .iter()
@@ -113,7 +116,16 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
     // The same for linetypes (first definition wins) and text styles (last definition wins).
     let mut linetype_names: std::collections::HashSet<String> = d.linetypes.iter().map(|l| l.name.to_ascii_lowercase()).collect();
     let mut style_index: HashMap<String, usize> = d.text_styles.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
-    for (kind, tg) in recs {
+    // And for dimension styles, views and UCSs (a later record replaces the first of its name),
+    // and viewport configurations (a record adds a tile to the first of its name).
+    let mut dim_style_names = ByName::new(&d.dim_styles, |s| &s.name);
+    let mut view_names = ByName::new(&d.views, |v| &v.name);
+    let mut ucs_names = ByName::new(&d.ucss, |u| &u.name);
+    let mut vport_names = ByName::new(&d.vports, |c| &c.name);
+    for (i, (kind, tg)) in recs.into_iter().enumerate() {
+        if i % Rx::RECORDS_PER_CHECK == 0 {
+            rx.check_record(i)?;
+        }
         let t = T(tg);
         match kind.as_str() {
             "LAYER" => {
@@ -166,7 +178,8 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     continue;
                 }
                 linetype_names.insert(name.to_ascii_lowercase());
-                let pattern = ltype_pattern(tg, &ltype_styles);
+                let (pattern, cut) = ltype_pattern(tg, &ltype_styles);
+                rx.linetypes_cut = rx.linetypes_cut.saturating_add(usize::from(cut));
                 d.linetypes.push(Linetype { name, description: t.s(3).unwrap_or_default(), pattern });
             }
             "STYLE" => {
@@ -181,6 +194,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     font: style_font(tg, t.s(3).unwrap_or_default()),
                     big_font: t.s(4).unwrap_or_default(),
                     height: t.fd(40, 0.0),
+                    last_height: t.fd(42, TextStyle::default().last_height),
                     width_factor: t.fd(41, 1.0),
                     oblique: t.fd(50, 0.0).to_radians(),
                     backwards: gen_flags & 2 != 0,
@@ -199,7 +213,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
             // The first *ACTIVE viewport holds the current snap/grid settings.
             "VPORT" if !active_vport && t.s(2).is_some_and(|n| n.trim().eq_ignore_ascii_case("*ACTIVE")) => {
                 active_vport = true;
-                vport_record(d, &t, true);
+                vport_record(d, &mut vport_names, &t, true);
                 for (name, code) in [("SNAPUNIT", 14), ("GRIDUNIT", 15)] {
                     if let (Some(x), Some(y)) = (t.f(code), t.f(code + 10)) {
                         let p = Vec2::new(x, y);
@@ -215,6 +229,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     d.header.set("SNAPBASE", HVal::Point(Vec3::new(x, y, 0.0)));
                 }
                 ucsicon(d, &t);
+                circle_sides(d, &t);
                 if let Some(a) = t.f(50).filter(|a| a.is_finite()) {
                     d.header.set_f64("SNAPANG", a);
                 }
@@ -238,10 +253,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                 // 70 bit 1: a paper space view; its layout is CADCraft xdata.
                 let layout = (t.i(70).unwrap_or(0) & 1 != 0).then(|| field("LAYOUT").unwrap_or_default());
                 let v = NamedView { name: name.clone(), center, height: h, width: w, layer_state: field("LAYERSTATE"), twist, layout };
-                match d.views.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&name)) {
-                    Some(x) => *x = v,
-                    None => d.views.push(v),
-                }
+                view_names.put(&mut d.views, &name, v);
             }
             "UCS" => {
                 let name = t.s(2).unwrap_or_default();
@@ -251,10 +263,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     continue;
                 }
                 let u = Ucs { name: name.clone(), origin, x_axis, y_axis };
-                match d.ucss.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&name)) {
-                    Some(x) => *x = u,
-                    None => d.ucss.push(u),
-                }
+                ucs_names.put(&mut d.ucss, &name, u);
             }
             "DIMSTYLE" => {
                 let name = t.s(2).unwrap_or_default();
@@ -278,12 +287,9 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                 fields.extend(crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes));
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
-                match d.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&name)) {
-                    Some(x) => *x = st,
-                    None => d.dim_styles.push(st),
-                }
+                dim_style_names.put(&mut d.dim_styles, &name, st);
             }
-            "VPORT" => vport_record(d, &t, false),
+            "VPORT" => vport_record(d, &mut vport_names, &t, false),
             _ => {}
         }
     }
@@ -291,9 +297,13 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
     // view was kept in the HEADER pair as it was read (see `vport_record`), and the record stays
     // only for its view twist (see `cadcraft_engine::DocState`).
     d.vports.retain(|c| c.tiles.len() > usize::from(c.is_active()) || c.tiles.first().is_some_and(|t| t.twist != 0.0));
+    rx.records_done = rx.records_done.saturating_add(count);
+    Ok(())
 }
 
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
+    // Per-handle counters for generated blank-record names (see below).
+    let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (kind, tags) in recs {
         let table = T(tags);
         // Proxy graphics count every LAYER and LTYPE record, so one without a handle or a name
@@ -316,7 +326,30 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
             }
             "BLOCK_RECORD" => {
                 let units = table.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
-                rx.block_props.insert(name.to_ascii_uppercase(), (units, table.i(280).unwrap_or(1) != 0));
+                let props = BlockProps {
+                    units,
+                    explodable: table.i(280).unwrap_or(1) != 0,
+                    scale_uniformly: table.i(281).unwrap_or(0) != 0,
+                    annotative: annotative(tags),
+                };
+                // An unnamed record is indexed under the generated name its block is
+                // kept under, so its properties and array parameters still resolve.
+                // The allocation avoids explicit BLOCK names (and repeats of it),
+                // so the indexed name can never be an explicit block's.
+                let name = if name.is_empty() {
+                    let key = handle.trim().to_ascii_uppercase();
+                    let seq = generated_seq.entry(key.clone()).or_insert(0);
+                    loop {
+                        let cand = if *seq == 0 { format!("$TD_AUDIT_GENERATED_({key})") } else { format!("$TD_AUDIT_GENERATED_({key}#{seq})") };
+                        *seq += 1;
+                        if !rx.explicit_block_names.contains(&cand.to_ascii_uppercase()) {
+                            break cand;
+                        }
+                    }
+                } else {
+                    name
+                };
+                rx.block_props.insert(name.to_ascii_uppercase(), props);
                 if let Some(array) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);
                 }
@@ -333,6 +366,7 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.layers.insert(handle.trim().to_ascii_uppercase(), name);
             }
             "UCS" => {
+                rx.ucs_names.entry(name.to_ascii_uppercase()).or_insert_with(|| name.clone());
                 rx.ucss.insert(handle.trim().to_ascii_uppercase(), name);
             }
             _ => {}
@@ -347,13 +381,22 @@ fn ucsicon(d: &mut Drawing, t: &T) {
     }
 }
 
+/// The `*ACTIVE` VPORT's group 72 ("Circle sides"), kept so that a save writes it back
+/// ([`crate::dxf_ext::VPORT_CIRCLE_SIDES_KEY`]); one that is not a 16-bit integer is left out.
+fn circle_sides(d: &mut Drawing, t: &T) {
+    if let Some(v) = t.i(72).and_then(crate::dxf_ext::circle_sides) {
+        d.header.set_i64(crate::dxf_ext::VPORT_CIRCLE_SIDES_KEY, v);
+    }
+}
+
 /// Most tiles a viewport configuration keeps.
 const MAX_VPORT_TILES: usize = 64;
 
 /// A VPORT record: one tile of the configuration it names (`*ACTIVE` the one shown). Corners
 /// are fractions of the drawing area; unusable tiles are skipped. `first_active`: this is the
-/// file's first `*ACTIVE` record, the one whose view is the drawing's saved view.
-fn vport_record(d: &mut Drawing, t: &T, first_active: bool) {
+/// file's first `*ACTIVE` record, the one whose view is the drawing's saved view. `names`: the
+/// configurations read so far by name.
+fn vport_record(d: &mut Drawing, names: &mut ByName, t: &T, first_active: bool) {
     let name = t.s(2).map(|n| n.trim().to_string()).unwrap_or_default();
     // View twist (group 51, degrees).
     let twist = t.f(51).map_or(0.0, |a| cadcraft_geom::norm_angle(a.to_radians()));
@@ -390,10 +433,13 @@ fn vport_record(d: &mut Drawing, t: &T, first_active: bool) {
     let tile = VportTile { min: clamp(min), max: clamp(max), center, height, aspect, twist };
     let name = if name.eq_ignore_ascii_case(VportConfig::ACTIVE) { VportConfig::ACTIVE.to_string() } else { name };
     let room = d.vports.len() < MAX_OBJECTS;
-    match d.vports.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&name)) {
+    match names.position(&name).and_then(|i| d.vports.get_mut(i)) {
         Some(c) if c.tiles.len() < MAX_VPORT_TILES => c.tiles.push(tile),
         Some(_) => {}
-        None if room => d.vports.push(VportConfig { name, tiles: vec![tile] }),
+        None if room => {
+            let config = VportConfig { name: name.clone(), tiles: vec![tile] };
+            names.put(&mut d.vports, &name, config);
+        }
         None => {}
     }
 }
@@ -402,10 +448,18 @@ fn vport_record(d: &mut Drawing, t: &T, first_active: bool) {
 /// LTYPE): each `49` length starts an element; `74` type flags (1 absolute rotation, 2 text,
 /// 4 shape), `75` shape number, `340` STYLE, `46` scale, `50` rotation (radians), `44`/`45`
 /// offset and `9` text follow it.
-fn ltype_pattern(tags: &[Tag], styles: &HashMap<String, String>) -> Vec<DashElement> {
+///
+/// At most [`MAX_LINETYPE_ELEMENTS`] elements are read, the cap a `.lin` file has: the rest of
+/// the pattern, with the text and shapes of its elements, is dropped and `true` comes back so
+/// the reader can say so. The renderer copies and walks the whole pattern for every object
+/// drawn with it, so an uncapped pattern made each redraw and export cost grow with its length.
+fn ltype_pattern(tags: &[Tag], styles: &HashMap<String, String>) -> (Vec<DashElement>, bool) {
     let mut out: Vec<DashElement> = Vec::new();
     for t in tags.iter().take_while(|t| t.code < 1000) {
         if t.code == 49 {
+            if out.len() >= MAX_LINETYPE_ELEMENTS {
+                return (out, true);
+            }
             out.push(DashElement::dash(t.f64()));
             continue;
         }
@@ -432,5 +486,5 @@ fn ltype_pattern(tags: &[Tag], styles: &HashMap<String, String>) -> Vec<DashElem
             _ => {}
         }
     }
-    out
+    (out, false)
 }

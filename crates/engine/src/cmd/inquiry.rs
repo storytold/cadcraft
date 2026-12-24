@@ -14,7 +14,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 mod arcs;
 mod loops;
 mod regions;
-mod shapes;
+pub(crate) mod shapes;
 mod usage;
 
 /// The inquiry commands: distances, points, listing, area, time and status, the drawing and
@@ -50,7 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
         CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
             .noundo(),
         CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
@@ -77,13 +77,13 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Format a distance with the drawing's `LUNITS` and `LUPREC` (decimal units, four places by
 /// default).
 fn fmt_d(s: &Session, v: f64) -> String {
-    let h = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
 }
 /// Format an angle with the drawing's `AUNITS` and `AUPREC` (decimal degrees, whole degrees by
 /// default).
 fn fmt_a(s: &Session, v: f64) -> String {
-    let h = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+    let h = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
     format_angle(v, h.0, h.1)
 }
 
@@ -281,7 +281,7 @@ pub(crate) fn z_at(s: &Session, p: Vec2) -> f64 {
 }
 
 /// The Z of `e` at the point of it nearest `p` (seen from above), when it has one there.
-fn entity_z(e: &Entity, p: Vec2) -> Option<f64> {
+pub(crate) fn entity_z(e: &Entity, p: Vec2) -> Option<f64> {
     let on_segment = |a: Vec3, b: Vec3| {
         let d = b.xy() - a.xy();
         let l2 = d.dot(d);
@@ -308,6 +308,7 @@ fn entity_z(e: &Entity, p: Vec2) -> Option<f64> {
         // Read in world coordinates already.
         EntityKind::Circle(c) => Some(c.center.z),
         EntityKind::Arc(a) => Some(a.center.z),
+        EntityKind::Ellipse(el) => Some(el.center.z),
         EntityKind::Text(t) | EntityKind::AttDef(cadcraft_doc::Attrib { text: t, .. }) => Some(t.insert.z),
         EntityKind::MText(t) => Some(t.insert.z),
         EntityKind::Insert(i) => Some(i.insert.z),
@@ -405,12 +406,17 @@ fn list_text(s: &Session, h: Handle) -> String {
             }
         }
         EntityKind::Text(tx) => {
+            // The baseline start: for a justified text edited since, the stored insertion
+            // point is spent to the alignment point (the writer's recompute signal), so
+            // the start is the recomputed baseline, as UCS Object reports it.
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { tx.rotation };
+            let start = crate::cmd::ucs::text_origin(d, tx, rotation);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,
-                fmt_d(s, tx.insert.x),
-                fmt_d(s, tx.insert.y),
-                fmt_d(s, tx.insert.z),
+                fmt_d(s, start.x),
+                fmt_d(s, start.y),
+                fmt_d(s, start.z),
                 fmt_d(s, tx.height),
                 tx.value,
                 fmt_a(s, tx.rotation)
@@ -493,7 +499,7 @@ fn volume_text(s: &Session, v: f64) -> String {
 /// Format a volume as a number in the drawing's `LUPREC`. Engineering and architectural units
 /// show it as a decimal number, not in feet and inches.
 fn fmt_volume(s: &Session, v: f64) -> String {
-    let (u, p) = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, if matches!(u, 3 | 4) { 2 } else { u }, p)
 }
 
@@ -506,6 +512,30 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Area of what a hatch fills and the length of its loops; `None` when comparing every loop with every
+/// other would take more than `max_work` (loops × vertices).
+pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
+    // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
+    // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
+    // that are the same boundary cancel), each measured exactly with its arcs.
+    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
+    if kept.len().saturating_mul(vertices) > max_work {
+        return None;
+    }
+    let geoms: Vec<Polyline> =
+        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    // Nested as the fill nests them: loops may share an edge.
+    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let mut total = (0.0, 0.0);
+    for (g, depth) in geoms.iter().zip(depths) {
+        total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
+        total.1 += g.len();
+    }
+    Some(total)
 }
 
 /// Area and perimeter of a closed object (AREA's Object option).
@@ -531,19 +561,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => {
-            // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled island.
-            let geoms: Vec<Polyline> = hh.loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = geoms.iter().map(|g| g.tessellate(1e-3)).collect();
-            let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                let probe = polys.get(i).and_then(|p| p.first().copied());
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
-                total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-                total.1 += g.len();
-            }
-            total
-        }
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -653,6 +671,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let crossing = given("crossing").map_or(Ok(true), |v| v.as_bool().ok_or_else(|| bad(CMD, "`crossing` must be true or false")))?;
     let selected = given("selected").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`selected` must be true or false")))?;
+    let xdata = super::props::xdata::XdataSelect::parse(given("xdata")).map_err(|m| bad(CMD, m))?;
     let limit = count("limit", 500)?;
     let offset = count("offset", 0)?;
     let st = s.state()?;
@@ -666,8 +685,20 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|e| ty.as_ref().is_none_or(|t| e.kind.type_name().to_ascii_lowercase() == *t || e.kind.dxf_name().to_ascii_lowercase() == *t))
         .filter(|e| layer.as_ref().is_none_or(|l| e.common.layer.to_ascii_lowercase() == *l))
         .filter(|e| window.as_ref().is_none_or(|w| crate::select::in_window(d, e, None, w, crossing, tol)))
+        .filter(|e| !xdata.filters() || xdata.matches(&e.common.xdata))
         .collect();
-    let page: Vec<Value> = matches.iter().skip(offset).take(limit).map(|e| entity_summary(e)).collect();
+    let page: Vec<Value> = matches
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|e| {
+            let mut v = entity_summary(e);
+            if let (Some(x), Some(o)) = (xdata.json(&e.common.xdata), v.as_object_mut()) {
+                o.insert("xdata".into(), x);
+            }
+            v
+        })
+        .collect();
     // `count` is every match; `returned` is this page of them (`offset`, `limit`).
     Ok(json!({ "count": matches.len(), "returned": page.len(), "offset": offset, "entities": page }))
 }
@@ -729,11 +760,20 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             found.push(v);
         };
         match &e.kind {
-            EntityKind::Text(t) => push("Text", t.value.clone(), t.insert, t.height, t.rotation, &t.style, None),
+            EntityKind::Text(t) => {
+                let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+                push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t, rotation), t.height, t.rotation, &t.style, None)
+            }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter().filter(|a| !a.invisible) {
-                    push("Attribute", a.text.value.clone(), a.text.insert, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                for a in i.attribs.iter().filter(|a| a.shown()) {
+                    // A multiline attribute is placed by its embedded MTEXT; a
+                    // single-line one by its baseline (recomputed when spent).
+                    let at = match a.multiline_text() {
+                        Some(m) => m.insert,
+                        None => crate::cmd::ucs::text_origin(&st.doc, &a.text, a.text.rotation),
+                    };
+                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }
             }
             EntityKind::MLeader(m) => {

@@ -51,11 +51,15 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("PSTYLEMODE", 290),
     ("INSUNITS", 70),
     ("MEASUREMENT", 70),
+    ("REGENMODE", 70),
     ("PSLTSCALE", 70),
     // The model view the drawing is saved at, as DXF keeps it in HEADER (the `*ACTIVE` VPORT
     // record below repeats it). Written so a drawing opened on its saved view saves it back.
     ("VIEWCTR", -2),
     ("VIEWSIZE", 40),
+    // The drawing's "last saved by" property, kept as read: the DWG bridge stores it in the
+    // DWG's summary info, which was left empty.
+    ("LASTSAVEDBY", 1),
 ];
 
 /// Model space's current UCS from the header (UCSORG, UCSXDIR, UCSYDIR, UCSNAME): unusable
@@ -84,7 +88,7 @@ pub(super) fn model_ucs(d: &Drawing) -> Ucs {
 /// style are its overrides and are written instead, so they are kept with the drawing (#3100).
 fn dim_header_vars(w: &mut W, d: &Drawing) {
     let name = d.header.str("DIMSTYLE", "Standard");
-    let Some(style) = d.dim_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&name)) else { return };
+    let Some(style) = d.dim_style(&name) else { return };
     let mut v = serde_json::to_value(style).unwrap_or_default();
     if let Some(fields) = v.as_object_mut() {
         fields.extend(d.dim_overrides());
@@ -125,8 +129,25 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
     }
 }
 
+/// `$XCLIPFRAME`: whether clipped references show their boundary (0 no, 1 yes, 2 yes but not
+/// plotted). Left out, CADCraft takes its default, 2. From 2010 on it is a 280 with these
+/// values; 2004 and 2007 have a 290, yes or no, so there 2 is left out: written as 1 it would come
+/// back plotted. No 2000 file is known to hold it, so a DXF of that version goes without; the DWG
+/// bridge is R2000 text whatever the DWG's version, and its reader takes the 280.
+fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
+    let Some(mode) = d.header.get("XCLIPFRAME").and_then(HVal::as_i64) else { return };
+    let (code, value) = match version {
+        _ if bridge || version >= Version::R2010 => (280, mode),
+        Version::R2004 | Version::R2007 if matches!(mode, 0 | 1) => (290, mode),
+        _ => return,
+    };
+    w.s(9, "$XCLIPFRAME");
+    w.i(code, value);
+}
+
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
-pub(super) fn header_vars(w: &mut W, d: &Drawing) {
+/// `bridge`: the text is for the DWG bridge, not a DXF file.
+pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
     for (name, code) in HEADER_VARS {
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
@@ -174,6 +195,7 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing) {
             }
         }
     }
+    clip_frame_var(w, d, version, bridge);
     dim_header_vars(w, d);
 }
 

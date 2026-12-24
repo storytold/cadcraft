@@ -1,8 +1,9 @@
-use super::transform::{delta_of, transform_entities};
+use super::transform::{delta_of, transform_entities_uncoupled};
 use super::{
     Accept, Entity, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelectKind, SelectMode, Session, Step, Value, Vec2, bad, json,
     line, points_param,
 };
+use cadcraft_geom::Arc;
 
 /// An area whose vertices STRETCH moves: a window's box, or a polygon closed back to its first
 /// point.
@@ -26,17 +27,30 @@ impl StretchArea {
 /// crossing selection tests the drawn element lines, which sit away from the control vertices by
 /// the multiline's scale, so a small area around a vertex alone would miss them.
 fn add_mline_vertex_hits(s: &Session, area: &StretchArea, hs: &mut Vec<Handle>) {
-    let Ok(d) = s.doc() else { return };
-    let Some(store) = d.space(&s.space()) else { return };
+    let Some(d) = s.try_doc() else { return };
+    let space = s.space();
+    let Some(store) = d.space(&space) else { return };
     let frozen = s.viewport_frozen();
     for e in store.iter() {
         if let EntityKind::MLine(m) = &e.kind
-            && crate::select::selectable(d, e, frozen)
+            && crate::select::selectable(d, &space, e, frozen)
             && !hs.contains(&e.handle)
             && m.vertices.iter().any(|v| area.contains(v.p.xy()))
         {
             hs.push(e.handle);
         }
+    }
+}
+
+/// The bulge that keeps an arc's height (bulge × chord / 2) when its chord changes length; none
+/// once the chord collapses to a point, which has no arc left to keep.
+fn keep_height(bulge: f64, old_chord: f64, new_chord: f64) -> f64 {
+    if new_chord.is_nan() || new_chord <= 1e-12 {
+        0.0
+    } else if old_chord.is_finite() {
+        bulge * old_chord / new_chord
+    } else {
+        bulge
     }
 }
 
@@ -55,18 +69,56 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
             mv(&mut l.b);
         }
         EntityKind::LwPolyline(pl) => {
+            let old: Vec<Vec2> = pl.vertices.iter().map(|v| v.p).collect();
             for v in &mut pl.vertices {
                 if inside(v.p) {
                     v.p += d;
                 }
             }
+            // An arc segment keeps its height (bulge × chord / 2) as its ends move, as in AutoCAD.
+            let n = pl.vertices.len();
+            let segs = if pl.closed { n } else { n.saturating_sub(1) };
+            for i in 0..segs {
+                let j = (i + 1) % n;
+                let (Some(a0), Some(b0), Some(b1)) = (old.get(i), old.get(j), pl.vertices.get(j).map(|v| v.p)) else { continue };
+                if let Some(v) = pl.vertices.get_mut(i)
+                    && v.bulge != 0.0
+                {
+                    v.bulge = keep_height(v.bulge, a0.dist(*b0), v.p.dist(b1));
+                }
+            }
         }
         EntityKind::MLine(m) => m.vertices.iter_mut().for_each(|v| mv(&mut v.p)),
         EntityKind::Arc(a) => {
-            // Arcs keep their shape: move when the centre is inside.
-            if inside(a.center.xy()) {
-                a.center.x += d.x;
-                a.center.y += d.y;
+            // AutoCAD moves the ends inside the area and keeps the arc's height (bulge × chord / 2);
+            // the centre alone moves nothing. An end stretched onto the other leaves the arc as it
+            // was: AutoCAD collapses it into a zero-radius arc at that point (radius 6e-16, start
+            // 180°, end 0°), an object nothing can draw or pick, which CADCraft does not make.
+            let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
+            let (s0, e0) = (g.start_point(), g.end_point());
+            let (s_in, e_in) = (inside(s0), inside(e0));
+            let (s1, e1) = (if s_in { s0 + d } else { s0 }, if e_in { e0 + d } else { e0 });
+            if s_in && e_in {
+                // Both ends move: the arc moves whole (a full sweep has no chord to rebuild from).
+                (a.center.x, a.center.y) = (a.center.x + d.x, a.center.y + d.y);
+            } else if (s_in || e_in)
+                && let Some((r, _)) =
+                    cadcraft_geom::bulge_to_arc(s1, e1, keep_height(cadcraft_geom::arc_to_bulge(g.sweep()), s0.dist(e0), s1.dist(e1)))
+            {
+                (a.center.x, a.center.y) = (r.center.x, r.center.y);
+                (a.radius, a.start, a.end) = (r.radius, r.start, r.end);
+            }
+        }
+        // Control points inside the area move (AutoCAD).
+        EntityKind::Spline(sp) if sp.fit.is_empty() => sp.control.iter_mut().filter(|p| inside(**p)).for_each(|p| *p += d),
+        // A spline built from fit points: the fit points inside the area move and it is fitted
+        // through them again, its fit data kept (AutoCAD 2024). All of them inside, it moves.
+        EntityKind::Spline(sp) => {
+            if sp.fit.iter().all(|p| inside(*p)) {
+                sp.transform(&Mat3::translate(d));
+            } else if sp.fit.iter().any(|p| inside(*p)) {
+                let fit: Vec<Vec2> = sp.fit.iter().map(|p| if inside(*p) { *p + d } else { *p }).collect();
+                *sp = sp.refit(&fit, sp.closed);
             }
         }
         EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(mv),
@@ -97,8 +149,11 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
-        let hs = crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &fence);
-        let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
+        let hs = crate::select::select_fence_crossings_in(s.doc()?, &space, s.viewport_frozen(), &fence);
+        if d == Vec2::ZERO {
+            return Ok(json!({ "stretched": 0 }));
+        }
+        let moved = transform_entities_uncoupled(s, &hs, &Mat3::translate(d), false)?;
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
@@ -109,8 +164,25 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
         let bx = cadcraft_geom::Bounds2::new(*a, *b);
         (crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), bx, true), StretchArea::Box(bx))
     };
+    if d == Vec2::ZERO {
+        return Ok(json!({ "stretched": 0 }));
+    }
     add_mline_vertex_hits(s, &area, &mut hs);
     hs.retain(|h| !crate::cmd::curves::is_locked(s, *h));
+    // An image moves whole when its one grip is in the area: a locked position refuses the whole
+    // edit then, instead of moving it or dropping it from a mixed selection. A window that merely
+    // selects the image does not move it, so it does not refuse that edit.
+    let mut moving = Vec::new();
+    {
+        let doc = s.doc()?;
+        for h in &hs {
+            let Some(e) = doc.entity(*h) else { continue };
+            if matches!(e.kind, EntityKind::Image(_)) && e.kind.grips().first().is_some_and(|p| area.contains(*p)) {
+                moving.push(*h);
+            }
+        }
+    }
+    crate::image_lock::refuse_moved(s, &moving, false)?;
     let doc = s.doc_mut()?;
     let areas = [area];
     for h in &hs {
@@ -146,6 +218,10 @@ pub(super) struct StretchM {
     /// First corner of the window being drawn.
     corner: Option<Vec2>,
     base: Option<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a point refused at the second prompt changes what the session remembers.
+    base_displacement: Option<Vec2>,
 }
 
 impl StretchM {
@@ -176,7 +252,14 @@ impl StretchM {
     /// of two) the mode is dropped.
     fn finish_mode(&mut self, s: &mut Session, m: SelectMode) -> Result<()> {
         let space = s.space();
-        let Some(mut hs) = m.select_in(s.doc()?, &space, s.viewport_frozen()) else { return Ok(()) };
+        let drawing = s.doc()?;
+        let frozen = s.viewport_frozen();
+        let selected = if m.kind == SelectKind::Fence && m.pts.len() >= 2 {
+            Some(crate::select::select_fence_crossings_in(drawing, &space, frozen, &m.pts))
+        } else {
+            m.select_in(drawing, &space, frozen)
+        };
+        let Some(mut hs) = selected else { return Ok(()) };
         let crossing = match (m.kind, m.pts.first().zip(m.pts.get(1))) {
             (SelectKind::Crossing | SelectKind::CPolygon, _) => true,
             (SelectKind::Box, Some((a, b))) => b.x < a.x,
@@ -254,7 +337,8 @@ impl StretchM {
             Input::Text(t) | Input::Keyword(t) => {
                 self.corner = None;
                 let d = s.doc()?;
-                let store = d.space(&s.space());
+                let space = s.space();
+                let store = d.space(&space);
                 let frozen = s.viewport_frozen();
                 let word = t.trim().to_ascii_lowercase();
                 // `_C`, `_L`: the English name, as scripts write it.
@@ -273,9 +357,11 @@ impl StretchM {
                         None
                     }
                     "all" => Some(
-                        store.map(|st| st.iter().filter(|e| crate::select::selectable(d, e, frozen)).map(|e| e.handle).collect()).unwrap_or_default(),
+                        store
+                            .map(|st| st.iter().filter(|e| crate::select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect())
+                            .unwrap_or_default(),
                     ),
-                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, frozen)).map(|h| vec![h]).unwrap_or_default()),
+                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, &space, frozen)).map(|h| vec![h]).unwrap_or_default()),
                     "p" | "previous" => {
                         let st = s.state()?;
                         Some(st.drawn_in_viewport(&st.previous_selection))
@@ -301,8 +387,35 @@ impl StretchM {
     }
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
+        if d == Vec2::ZERO {
+            s.set_selection(Vec::new());
+            return Ok(Step::Done);
+        }
+        // Check every object is still in the drawing before any is written: one erased while
+        // STRETCH waited would otherwise leave the objects before it moved and the rest not.
+        let doc = s.doc()?;
+        if self.objs.iter().any(|h| doc.entity(*h).is_none()) {
+            return Err(bad("stretch", "an object selected for STRETCH is gone; nothing was moved"));
+        }
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
-        transform_entities(s, &whole, &Mat3::translate(d), false)?;
+        // Preflight the whole edit before any object changes, as the JSON path does. A whole
+        // selection moves an image with the object, and a window selection moves it when its one
+        // grip is inside a window (`stretch_entity`): both are direct placement edits, so one
+        // locked image refuses the edit here, before `transform_entities_uncoupled` or the window
+        // pass changes any object. The tolerance of the completion check never authorizes a move.
+        let mut moving: Vec<Handle> = Vec::new();
+        for h in &self.objs {
+            let Some(e) = doc.entity(*h) else { continue };
+            if !matches!(e.kind, EntityKind::Image(_)) {
+                continue;
+            }
+            let moves = self.whole.contains(h) || e.kind.grips().first().is_some_and(|p| self.windows.iter().any(|a| a.contains(*p)));
+            if moves {
+                moving.push(*h);
+            }
+        }
+        crate::image_lock::refuse_moved(s, &moving, false)?;
+        transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;
         for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
             let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
@@ -335,7 +448,7 @@ impl Interactive for StretchM {
                 Prompt { picks_one: self.removing, ..Prompt::new(if self.removing { "Remove objects" } else { "Select objects" }, Accept::POINT) }
             }
             (StretchPhase::Base, _) => Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement"]).default("Displacement"),
-            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0"),
+            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement(),
             (StretchPhase::Second, _) => Prompt::new("Specify second point or <use first point as displacement>", Accept::POINT).base_opt(self.base),
         }
     }
@@ -344,6 +457,7 @@ impl Interactive for StretchM {
             (StretchPhase::Select, i) => self.select(s, i),
             (StretchPhase::Base, Input::Point(p)) => {
                 self.base = Some(p);
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 self.phase = StretchPhase::Second;
                 Ok(Step::Continue)
             }
@@ -358,7 +472,10 @@ impl Interactive for StretchM {
             (StretchPhase::Displacement, Input::Point(p)) => self.apply(s, p),
             (StretchPhase::Displacement, Input::Enter) => Ok(Step::Done),
             (StretchPhase::Second, Input::Point(p)) => self.apply(s, p - self.base.unwrap_or(p)),
-            (StretchPhase::Second, Input::Enter) => self.apply(s, self.base.unwrap_or(Vec2::ZERO)),
+            (StretchPhase::Second, Input::Enter) => {
+                let d = self.base_displacement.or(self.base).unwrap_or(Vec2::ZERO);
+                self.apply(s, d)
+            }
             _ => Ok(Step::Continue),
         }
     }

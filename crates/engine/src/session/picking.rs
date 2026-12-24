@@ -8,6 +8,9 @@ impl Session {
     /// the next point, where the drag ends, closes it). Only while objects are being selected: no
     /// command running, or a command asking for objects. Returns whether a window was opened.
     pub fn begin_window(&mut self, corner: Vec2) -> bool {
+        // The drag comes after the value the frames are working out: that value answers its
+        // prompt first, and may be the corner of a window of its own or end the command.
+        self.lisp_settle_answer();
         let during_command = self.running.is_some();
         if !self.settings.pickdrag || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
             return false;
@@ -23,16 +26,41 @@ impl Session {
         (p - corner).rotate(twist).x < 0.0
     }
 
+    /// The corners, in drawing coordinates, of the selection window dragged from `corner` to `p`:
+    /// a rectangle aligned with the screen, so in a twisted view it is turned in the drawing.
+    pub fn window_corners(&self, corner: Vec2, p: Vec2) -> [Vec2; 4] {
+        let twist = self.state().map_or(0.0, |st| st.view().twist);
+        let d = (p - corner).rotate(twist);
+        [Vec2::new(0.0, 0.0), Vec2::new(d.x, 0.0), d, Vec2::new(0.0, d.y)].map(|v| corner + v.rotate(-twist))
+    }
+
+    /// The objects a selection window dragged from `corner` to `p` takes. At a twist that is a
+    /// whole number of quarter turns the window on screen is exactly the box between the two
+    /// corners, so it takes what the box takes; at any other twist it is a turned rectangle.
+    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
+        let crossing = self.window_is_crossing(corner, p);
+        let (space, frozen) = (self.space(), self.viewport_frozen());
+        let twist = self.state().map_or(0.0, |st| st.view().twist);
+        // The rounding a twist set as an angle in degrees carries.
+        let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
+        Ok(if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
+            select::select_window_in(self.doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+        } else {
+            select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+        })
+    }
+
     /// A click with no command running: pick/toggle objects or start a selection window.
     ///
     /// PICKADD on (the default): picks add to the selection and Shift removes. PICKADD off: each pick
     /// replaces the selection and Shift adds (Shift+pick on a selected object removes it).
     pub fn idle_click(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        // A click comes after the value the frames are working out, as every input does.
+        self.lisp_settle_answer();
         let space = self.space();
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
-            let crossing = self.window_is_crossing(pw.corner, p);
-            let hs = select::select_window_in(self.doc()?, &space, self.viewport_frozen(), Bounds2::new(pw.corner, p), crossing);
+            let hs = self.drag_window_hits(pw.corner, p)?;
             let hs = cmd::groups::expand(self, hs);
             let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
             if shift && pickadd {
@@ -114,6 +142,9 @@ impl Session {
     /// Pick `h` from the selection cycling list, as a click on it alone would have: into the
     /// command at "Select objects", else into the selection (Shift as for [`Self::idle_click`]).
     pub fn pick_cycled(&mut self, h: Handle, shift: bool) -> Result<()> {
+        // Whether a command takes the pick is known once the value the frames are working out
+        // has answered its prompt: that value can end the command.
+        self.lisp_settle_answer();
         // The list may be older than an undo or an erase.
         if self.doc()?.entity(h).is_none() {
             return Ok(());
@@ -144,6 +175,9 @@ impl Session {
     /// only: a later pick at the same point finds what lies there. Other prompts take the object
     /// as a pick.
     pub fn input_object(&mut self, h: Handle, at: Option<Vec2>) -> Result<()> {
+        // What the prompt takes is read once the value the frames are working out has answered
+        // its own prompt: the object is for the prompt after it.
+        self.lisp_settle_answer();
         let one = self.current_prompt().is_some_and(|p| p.accept.point && !p.accept.select && p.picks_objects());
         let p = if one { at.or_else(|| self.doc().ok().and_then(|d| group_10(d, d.entity(h)?))) } else { None };
         let Some(p) = p.filter(|p| p.is_finite()) else { return self.input(Input::Pick(vec![h])) };

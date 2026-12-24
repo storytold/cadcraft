@@ -22,11 +22,13 @@
 //! Fonts) are searched first: a font placed there wins over an installed one with the same file
 //! name.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Bounds2, Vec2};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::FileRef;
@@ -35,6 +37,8 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::{Run, Shaped};
 
+mod list;
+pub use list::{FontEntry, installed_fonts};
 #[cfg(not(target_arch = "wasm32"))]
 mod dirs;
 
@@ -65,6 +69,10 @@ impl Face {
         FontRef::from_index(&bytes, index).ok()?;
         Some(Face { bytes, index })
     }
+    /// The font file's bytes and this face's index in it (a collection holds several faces).
+    pub fn data(&self) -> (&Arc<Vec<u8>>, u32) {
+        (&self.bytes, self.index)
+    }
     pub(crate) fn font(&self) -> Option<FontRef<'_>> {
         FontRef::from_index(&self.bytes, self.index).ok()
     }
@@ -87,12 +95,17 @@ impl Face {
         self.font().is_some_and(|f| f.charmap().map(c).is_some())
     }
     /// The family name, as the font gives it (the typographic family, else the family when that
-    /// is missing or blank).
+    /// is missing or blank). A record that reads as blank (empty, or in an encoding that is not
+    /// decoded, such as a Mac name in Shift-JIS) is passed over for the next one with the same id.
     pub fn family_name(&self) -> Option<String> {
         let f = self.font()?;
         [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME].into_iter().find_map(|id| {
-            let s = f.localized_strings(id).next()?.to_string();
-            Some(s.chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|s| !s.trim().is_empty())
+            // At most MAX_NAME_RECORDS records per id, each read up to MAX_NAME_CHARS characters,
+            // as in `names`.
+            f.localized_strings(id).take(MAX_NAME_RECORDS).find_map(|s| {
+                let s = s.chars().take(MAX_NAME_CHARS).filter(|c| !c.is_control()).take(80).collect::<String>();
+                (!s.trim().is_empty()).then_some(s)
+            })
         })
     }
     /// How tall the glyph of `c` is, from its lowest to its highest point, in ems: `None` when the
@@ -313,6 +326,7 @@ struct Fallback {
 }
 
 /// Where a font file's bytes come from.
+#[derive(Clone)]
 enum Source {
     /// An installed font file, read on first use.
     File(PathBuf),
@@ -368,7 +382,26 @@ fn system_font_dirs() -> Vec<PathBuf> {
         // directory once and skips missing ones.
         dirs.extend(dirs::font_dirs(|k| std::env::var_os(k), dirs::read_config).into_iter().rev());
     }
+    add_font_store(&mut dirs, &craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from));
     dirs
+}
+
+/// Adds the craft-fonts store (where FontCraft installs fonts, shared by the Craft apps) to the
+/// search directories, last so it is read first like the user's other folders.
+///
+/// Inside a Flatpak, `XDG_DATA_HOME` points into the sandbox (`~/.var/app/<id>/data`), while the
+/// `xdg-data/craft-fonts` grant mounts the host's store at its host path, so the host's data
+/// folder is used there: `host_data_home` (`HOST_XDG_DATA_HOME`), else `~/.local/share`.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_font_store(dirs: &mut Vec<PathBuf>, env: &craft_font_catalog::FontEnv, host_data_home: Option<PathBuf>) {
+    let mut store_env = env.clone();
+    if env.flatpak {
+        store_env.xdg_data_home = host_data_home;
+    }
+    if let Some(store) = craft_font_catalog::font_store_dir(&store_env) {
+        dirs.retain(|d| *d != store);
+        dirs.push(store);
+    }
 }
 
 /// Every font file under [`system_font_dirs`], by lower-case file stem.
@@ -438,8 +471,10 @@ fn user_dirs() -> Vec<PathBuf> {
     dirs_lock().clone()
 }
 
-/// Counts changes to the set of fonts ([`set_font_dirs`], [`rescan`]): text drawn before a change
-/// may have been drawn with another font.
+/// Counts changes to what font lookups answer: the font set ([`set_font_dirs`], [`rescan`],
+/// [`register`]) and FONTALT and FONTFALLBACK ([`set_font_alt`], [`set_fallback_fonts`]). Text
+/// drawn before a change may have been drawn with another font; every change bumps it through
+/// [`changed`].
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The font set's change count (see [`GENERATION`]).
@@ -497,7 +532,8 @@ pub fn rescan() {
     g.user.clear();
     g.face_names.clear();
     drop(g);
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // The per-thread lookup caches start over too: the folders' fonts are gone from the shared tables.
+    changed();
     // SHX files in the same folders: the SHX font table looks there too.
     crate::shx::set_font_dirs(shx_dirs(&user_dirs()));
 }
@@ -835,6 +871,7 @@ pub fn register(name: &str, bytes: Vec<u8>) {
     g.registered.insert(k);
     g.resolved.clear();
     g.fallback = Fallback::default();
+    changed();
 }
 
 /// Register font bytes that live for the whole process under a name; they are copied only when
@@ -848,6 +885,7 @@ pub(crate) fn register_static(name: &str, bytes: &'static [u8]) {
     g.paths.insert(k, Source::Static(bytes));
     g.resolved.clear();
     g.fallback = Fallback::default();
+    changed();
 }
 
 /// Normalise a style font name ("arial.ttf", "Arial", "ARIALBD.TTF") to a lookup key.
@@ -867,9 +905,109 @@ fn is_stroke_name(k: &str) -> bool {
         || k == "romans"
 }
 
+/// Bumped whenever a font lookup can answer differently (a font registered, FONTALT or
+/// FONTFALLBACK changed), so the per-thread caches start over.
+static LOOKUP_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn changed() {
+    // Release: a thread that sees the new generation also sees what changed.
+    LOOKUP_GENERATION.fetch_add(1, Ordering::Release);
+    // The public count the drawing caches key on follows every change too.
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The generation now, taken before a lookup whose answer [`keep`] may cache.
+fn lookup_generation() -> u64 {
+    LOOKUP_GENERATION.load(Ordering::Acquire)
+}
+
+/// Changes whenever text may come out in other fonts than before: the outline font set changed
+/// ([`generation`]: folders, rescans), an outline font lookup can answer differently (a font
+/// registered, FONTALT or FONTFALLBACK changed), or the SHX font table did
+/// ([`crate::shx::generation`]). Callers that keep drawn text compare it to know when to draw it
+/// again.
+pub fn revision() -> [u64; 3] {
+    [generation(), lookup_generation(), crate::shx::generation()]
+}
+
+/// `f` on this thread's cache, only when lookups haven't changed since `seen` ([`lookup_generation`]
+/// before the lookup): an answer found while a font was being registered may be the old one, and
+/// is used once but not kept.
+fn keep(seen: u64, f: impl FnOnce(&mut Local)) {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        // Kept under `seen` itself: should lookups change after this check, the next lookup
+        // finds a newer generation and starts over without it.
+        if lookup_generation() != seen {
+            return;
+        }
+        if l.generation != seen {
+            *l = Local { generation: seen, ..Local::default() };
+        }
+        f(&mut l);
+    });
+}
+
+/// Most entries each per-thread cache holds before it starts over.
+const MAX_LOCAL: usize = 8192;
+
+/// Per-thread answers of [`find`] (by the name as given) and [`fallback_for`]. Display lists are
+/// built on all cores and look a font up for every text and a fallback for every character a
+/// text's font lacks (all of a CJK text's): through the shared tables each lookup took global
+/// locks, so text-heavy drawings spent most of their build waiting on them (#662, #666).
+#[derive(Default)]
+struct Local {
+    generation: u64,
+    find: HashMap<String, Option<Face>>,
+    fallback: HashMap<char, Option<Face>>,
+    /// FONTALT, asked for every text whose font isn't installed.
+    alt: Option<String>,
+    /// Glyph outlines, in front of the shared [`glyph_cache`] (whose lock every core reads).
+    glyphs: HashMap<GlyphCacheKey, Arc<GlyphOutline>>,
+    /// The points of the outlines in `glyphs`, held within [`MAX_LOCAL_GLYPH_POINTS`].
+    glyph_points: usize,
+}
+
+/// Most outline points each thread keeps in front of the shared cache: a part of its budget, since
+/// every core has its own and they keep outlines alive after the shared cache lets them go. An
+/// outline above a quarter of it is read from the shared cache each time.
+const MAX_LOCAL_GLYPH_POINTS: usize = MAX_SHAPED_POINTS / 16;
+
+thread_local! {
+    static LOCAL: RefCell<Local> = RefCell::new(Local::default());
+}
+
+/// `f` on this thread's cache, emptied first when lookups changed since it was filled.
+fn local<R>(f: impl FnOnce(&mut Local) -> R) -> R {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        let generation = lookup_generation();
+        if l.generation != generation {
+            *l = Local { generation, ..Local::default() };
+        }
+        f(&mut l)
+    })
+}
+
 /// A face of an installed (or registered) font by file name or family name. Stroke-font names
 /// (".shx", empty) return `None`.
 pub fn find(name: &str) -> Option<Face> {
+    if let Some(r) = local(|l| l.find.get(name).cloned()) {
+        return r;
+    }
+    let seen = lookup_generation();
+    let r = find_shared(name);
+    keep(seen, |l| {
+        if l.find.len() >= MAX_LOCAL {
+            l.find.clear();
+        }
+        l.find.insert(name.to_string(), r.clone());
+    });
+    r
+}
+
+/// [`find`] through the shared table.
+fn find_shared(name: &str) -> Option<Face> {
     let k = key(name);
     if is_stroke_name(&k) {
         return None;
@@ -906,6 +1044,12 @@ fn prefs() -> MutexGuard<'static, Prefs> {
     P.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held for the whole of every unit test that sets FONTALT or FONTFALLBACK and reads them back.
+/// The preferences are one process-wide value, and `cargo test` runs tests in parallel, so the
+/// per-call lock in [`prefs`] does not stop another test from changing a value in between.
+#[cfg(test)]
+pub(crate) static PREFS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// A font name setting: trimmed, capped, "." = none.
 fn clean_name(s: &str) -> String {
     let s = s.trim();
@@ -919,12 +1063,19 @@ fn split_list(s: &str) -> Vec<String> {
 /// FONTALT: the font used for a text style font that can't be found. Empty = the built-in
 /// stroke font.
 pub fn font_alt() -> String {
-    prefs().alt.clone()
+    if let Some(a) = local(|l| l.alt.clone()) {
+        return a;
+    }
+    let seen = lookup_generation();
+    let a = prefs().alt.clone();
+    keep(seen, |l| l.alt = Some(a.clone()));
+    a
 }
 
 /// Set FONTALT ("" or "." clears it).
 pub fn set_font_alt(name: &str) {
     prefs().alt = clean_name(name);
+    changed();
 }
 
 /// FONTFALLBACK: fonts tried first for characters a text's font lacks, comma-separated.
@@ -935,6 +1086,7 @@ pub fn fallback_fonts() -> String {
 /// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it).
 pub fn set_fallback_fonts(list: &str) {
     prefs().fallback = split_list(list);
+    changed();
 }
 
 /// Characters worth a fallback search (not spaces, controls or private-use code points).
@@ -949,6 +1101,22 @@ pub fn fallback_for(c: char) -> Option<Face> {
     if !wants_fallback(c) {
         return None;
     }
+    if let Some(r) = local(|l| l.fallback.get(&c).cloned()) {
+        return r;
+    }
+    let seen = lookup_generation();
+    let r = fallback_shared(c);
+    keep(seen, |l| {
+        if l.fallback.len() >= MAX_LOCAL {
+            l.fallback.clear();
+        }
+        l.fallback.insert(c, r.clone());
+    });
+    r
+}
+
+/// [`fallback_for`] through the shared tables.
+fn fallback_shared(c: char) -> Option<Face> {
     let (list, alt) = {
         let p = prefs();
         (p.fallback.clone(), p.alt.clone())
@@ -969,6 +1137,8 @@ pub fn fallback_for(c: char) -> Option<Face> {
 pub(crate) struct GlyphOutline {
     pub(crate) contours: Arc<[Vec<Vec2>]>,
     pub(crate) points: usize,
+    /// The extent of `contours`, found once as the outline is built (empty when it has none).
+    bounds: Bounds2,
     pub(crate) advance: f64,
     pub(crate) cap: f64,
     /// The font maps the character (false: the missing-glyph shape).
@@ -988,9 +1158,10 @@ enum GlyphKey {
 /// Cached glyph outlines keyed by (font bytes address, length, face, glyph). Fonts live for the
 /// whole process in the font table, so the address identifies them. A read-write lock: display
 /// lists are built on all cores and nearly every lookup is a hit, which a mutex serialized.
+type GlyphCacheKey = (usize, usize, u32, GlyphKey);
 #[derive(Default)]
 struct GlyphCache {
-    glyphs: HashMap<(usize, usize, u32, GlyphKey), Arc<GlyphOutline>>,
+    glyphs: HashMap<GlyphCacheKey, Arc<GlyphOutline>>,
     points: usize,
 }
 
@@ -1099,8 +1270,11 @@ impl OutlinePen for Pen {
 pub fn descent_ratio(face: &Face) -> Option<f64> {
     let f = face.font()?;
     let descent = -f64::from(f.metrics(Size::new(UPEM), LocationRef::default()).descent);
-    let r = descent / cap_height(&f);
-    (r.is_finite() && r > 0.0 && r < 2.0).then_some(r)
+    let r = descent / cached_cap_height(face, &f);
+    // The bound is on the descent itself (two ems is nonsense), not on its ratio to the cap
+    // height: a short "A" makes a sound descent a large ratio, and the glyphs are scaled by that
+    // same cap height.
+    (r.is_finite() && r > 0.0 && descent < 2.0 * f64::from(UPEM)).then_some(r)
 }
 
 /// Cap heights the installation pins for metric-compatible substitutes, from `CADCRAFT_CAP_HEIGHT`
@@ -1108,7 +1282,7 @@ pub fn descent_ratio(face: &Face) -> Option<f64> {
 /// the font it stands in for but not its cap height, so scaling by the substitute's own OS/2
 /// value draws text the size of the substitute, not of the requested font. Each entry names a
 /// substitute's PostScript name and the cap height to give it, in font units at 1000 per em: the
-/// cap height of the font it replaces, not its own.
+/// height of the "A" of the font it replaces, not of its own.
 fn cap_height_overrides() -> &'static HashMap<String, f64> {
     static OVERRIDES: OnceLock<HashMap<String, f64>> = OnceLock::new();
     OVERRIDES.get_or_init(|| parse_cap_height_overrides(&std::env::var("CADCRAFT_CAP_HEIGHT").unwrap_or_default()))
@@ -1127,13 +1301,48 @@ fn parse_cap_height_overrides(spec: &str) -> HashMap<String, f64> {
         .collect()
 }
 
-/// Cap height of a font in font units at 1000 units per em: the value `CADCRAFT_CAP_HEIGHT`
-/// pins for this font's PostScript name, else the OS/2 value, else the height of its "H",
-/// else an estimate from the ascent.
+/// A contour that encloses less area than this (font units squared, at 1000 units per em) is not
+/// part of a glyph's drawn shape: a hairline or a degenerate path (collinear points) encloses
+/// none. One unit squared is a sliver a thousandth of an em wide and an em long at most; the
+/// `f32` outline coordinates cannot add more error than a fraction of that to a real zero.
+const MIN_CONTOUR_AREA: f64 = 1.0;
+
+/// The signed area of a closed contour (shoelace formula), which is zero for a contour that
+/// encloses nothing.
+fn contour_area(c: &[Vec2]) -> f64 {
+    let Some(&last) = c.last() else { return 0.0 };
+    let (sum, _) = c.iter().fold((0.0, last), |(sum, prev), &p| (sum + prev.x * p.y - p.x * prev.y, p));
+    sum / 2.0
+}
+
+/// How high the outline of "A" reaches above the baseline, in font units at 1000 units per em:
+/// the top of the contours that enclose an area, so a stray zero-area contour above the letter
+/// does not count (that is not the `glyf` `yMax`). `None` when the face has no "A", it draws
+/// nothing, or the outline is too big to keep. Curves are flattened like every outline here, so
+/// an apex that is not an on-curve point is read a little below its true top by the flattening
+/// error, and the text is drawn from the same flattened outline, so its "A" still comes out exactly
+/// the text height. A contour that crosses itself and nets out to no area (a figure eight) counts
+/// as having none.
+fn a_outline_top(f: &FontRef) -> Option<f64> {
+    let gid = f.charmap().map('A')?;
+    let mut pen = Pen::default();
+    f.outline_glyphs().get(gid)?.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen).ok()?;
+    pen.flush();
+    let top = pen.contours.iter().filter(|c| contour_area(c).abs() >= MIN_CONTOUR_AREA).flatten().map(|p| p.y).reduce(f64::max)?;
+    (top.is_finite() && top > 0.0).then_some(top)
+}
+
+/// Cap height of a font in font units at 1000 units per em, which is what a text's height is:
+/// the value `CADCRAFT_CAP_HEIGHT` pins for this font's PostScript name, else the top of the
+/// outline of its "A" (#4123), else the OS/2 value, else the
+/// height of its "H", else an estimate from the ascent.
 fn cap_height(f: &FontRef) -> f64 {
     let named = f.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME).next().map(|s| norm(&s.to_string()));
     if let Some(height) = named.as_deref().and_then(|n| cap_height_overrides().get(n)) {
         return *height;
+    }
+    if let Some(top) = a_outline_top(f) {
+        return top.max(1.0);
     }
     let metrics = f.metrics(Size::new(UPEM), LocationRef::default());
     let measured = || {
@@ -1143,6 +1352,28 @@ fn cap_height(f: &FontRef) -> f64 {
     };
     let cap = metrics.cap_height.filter(|c| c.is_finite() && *c > 0.0).or_else(measured).unwrap_or(metrics.ascent * 0.72);
     f64::from(cap).max(1.0)
+}
+
+/// `cap_height` of `face`, computed once per face: it draws the outline of "A", which every
+/// glyph of the face would otherwise repeat. Keyed like the glyph cache; each entry holds the font
+/// bytes, so their address cannot be reused by another font while the entry stands. The few
+/// faces a drawing uses stay far below the bound.
+fn cached_cap_height(face: &Face, f: &FontRef) -> f64 {
+    const MAX_FACES: usize = 4096;
+    type Caps = HashMap<(usize, usize, u32), (Arc<Vec<u8>>, f64)>;
+    static CAPS: OnceLock<RwLock<Caps>> = OnceLock::new();
+    let caps = CAPS.get_or_init(Default::default);
+    let key = (face.bytes.as_ptr() as usize, face.bytes.len(), face.index);
+    if let Some((_, cap)) = caps.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        return *cap;
+    }
+    let cap = cap_height(f);
+    let mut caps = caps.write().unwrap_or_else(PoisonError::into_inner);
+    if caps.len() >= MAX_FACES {
+        caps.clear();
+    }
+    caps.insert(key, (face.bytes.clone(), cap));
+    cap
 }
 
 /// The outline of `c` in `face` (its missing-glyph shape when unmapped; empty when the face
@@ -1163,10 +1394,86 @@ pub fn glyph_contours(face: &Face, gid: u16) -> Arc<[Vec<Vec2>]> {
     glyph_by_id(face, u32::from(gid)).contours.clone()
 }
 
+/// The extent of [`glyph_contours`] in the same font units (empty for a glyph without ink), so
+/// renderers can test a placement against a view without visiting the outline's points.
+pub fn glyph_bounds(face: &Face, gid: u16) -> Bounds2 {
+    glyph_by_id(face, u32::from(gid)).bounds
+}
+
 /// Load or build a glyph outline with bounded flattening, retaining its advance even when contours are discarded.
 /// Cache insertion clears existing entries when the glyph-count or aggregate point allowance would be exceeded.
 fn outline(face: &Face, k: GlyphKey) -> Arc<GlyphOutline> {
     let key = (face.bytes.as_ptr() as usize, face.bytes.len(), face.index, k);
+    if let Some(g) = local(|l| l.glyphs.get(&key).cloned()) {
+        return g;
+    }
+    let g = outline_shared(face, key);
+    local(|l| l.keep_glyph(key, &g));
+    g
+}
+
+impl Local {
+    /// Keep an outline in front of the shared cache, within [`MAX_LOCAL`] entries and
+    /// [`MAX_LOCAL_GLYPH_POINTS`] points (started over when either would be passed); an outline
+    /// above a quarter of the points isn't kept.
+    fn keep_glyph(&mut self, key: GlyphCacheKey, g: &Arc<GlyphOutline>) {
+        if g.points > MAX_LOCAL_GLYPH_POINTS / 4 {
+            return;
+        }
+        if self.glyphs.len() >= MAX_LOCAL || self.glyph_points.saturating_add(g.points) > MAX_LOCAL_GLYPH_POINTS {
+            self.glyphs.clear();
+            self.glyph_points = 0;
+        }
+        if self.glyphs.insert(key, g.clone()).is_none() {
+            self.glyph_points = self.glyph_points.saturating_add(g.points);
+        }
+    }
+}
+
+/// Most faces whose hint-reliance is remembered; the memory is emptied when it would pass this.
+const MAX_TRICKY_FACES: usize = 64;
+
+/// A face's hinting instance, when its outlines are only right hinted, remembered by face.
+type TrickyEntry = (std::sync::Weak<Vec<u8>>, u32, Option<Arc<skrifa::outline::HintingInstance>>);
+
+/// The hinting instance for `face` at [`UPEM`] when the face is hint-reliant (FreeType calls
+/// these "tricky": DFKai-SB, MingLiU and other older CJK fonts build characters from parts that
+/// only their hinting program puts in place), run through the TrueType interpreter as the font
+/// expects. `None` for every other face, which is drawn unhinted as before. Finding out reads the
+/// name table and may checksum tables, so the answer is kept per face.
+fn tricky_hinting(face: &Face, outlines: &skrifa::outline::OutlineGlyphCollection) -> Option<Arc<skrifa::outline::HintingInstance>> {
+    use skrifa::outline::{Engine, HintingInstance, HintingOptions, Target};
+    static SEEN: OnceLock<Mutex<Vec<TrickyEntry>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Mutex::default);
+    let same = |(bytes, index, _): &TrickyEntry| *index == face.index && bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &face.bytes));
+    if let Some((_, _, h)) = seen.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|e| same(e)) {
+        return h.clone();
+    }
+    let hinting = outlines
+        .require_interpreter()
+        .then(|| {
+            HintingInstance::new(
+                outlines,
+                Size::new(UPEM),
+                LocationRef::default(),
+                HintingOptions { engine: Engine::Interpreter, target: Target::Mono },
+            )
+            .ok()
+        })
+        .flatten()
+        .map(Arc::new);
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.retain(|(bytes, _, _)| bytes.strong_count() > 0);
+    if seen.len() >= MAX_TRICKY_FACES {
+        seen.clear();
+    }
+    seen.push((Arc::downgrade(&face.bytes), face.index, hinting.clone()));
+    hinting
+}
+
+/// [`outline`] through the shared cache.
+fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
+    let k = key.3;
     if let Some(g) = glyph_cache().read().unwrap_or_else(PoisonError::into_inner).glyphs.get(&key) {
         return g.clone();
     }
@@ -1177,14 +1484,22 @@ fn outline(face: &Face, k: GlyphKey) -> Arc<GlyphOutline> {
     };
     let gid = mapped.unwrap_or_default();
     let mut pen = Pen::default();
-    if let Some(g) = f.outline_glyphs().get(gid) {
-        let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+    let outlines = f.outline_glyphs();
+    if let Some(g) = outlines.get(gid) {
+        // Hint-reliant ("tricky") faces such as DFKai-SB and MingLiU place a glyph's strokes with
+        // their hinting program: drawn unhinted, the parts of a character land in the wrong place.
+        let drawn = tricky_hinting(face, &outlines).is_some_and(|h| g.draw(DrawSettings::hinted(&h, true), &mut pen).is_ok());
+        if !drawn {
+            pen = Pen::default();
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
         pen.flush();
     }
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
-    let (cap, mapped, gid) = (cap_height(&f), mapped.is_some(), gid.to_u32());
+    let (cap, mapped, gid) = (cached_cap_height(face, &f), mapped.is_some(), gid.to_u32());
     let points = pen.contours.iter().map(Vec::len).sum();
-    let g = Arc::new(GlyphOutline { points, contours: pen.contours.into(), advance, cap, mapped, gid, face: Some(face.clone()) });
+    let bounds = Bounds2::from_points(pen.contours.iter().flatten().copied());
+    let g = Arc::new(GlyphOutline { points, bounds, contours: pen.contours.into(), advance, cap, mapped, gid, face: Some(face.clone()) });
     let mut cache = glyph_cache().write().unwrap_or_else(PoisonError::into_inner);
     if cache.glyphs.len() >= MAX_CACHED_GLYPHS || cache.points.saturating_add(points) > MAX_SHAPED_POINTS {
         cache.glyphs.clear();
@@ -1203,13 +1518,24 @@ pub(crate) fn fallback_glyph(c: char) -> Option<Arc<GlyphOutline>> {
     Some(glyph(&f, c)).filter(|g| g.mapped)
 }
 
-/// The glyph of `c` in `face`, or from a fallback font when `face` lacks it.
-fn glyph_or_fallback(face: &Face, c: char) -> Arc<GlyphOutline> {
+/// The glyph of `c` in `face`, or from a fallback font when `face` lacks it, and the character
+/// it shows: a character the face lacks is one of its [`crate::substitutes`] in the face when it
+/// has one, before a fallback font is tried.
+fn glyph_or_fallback(face: &Face, c: char, fallback: &dyn Fn(char) -> Option<Face>) -> (Arc<GlyphOutline>, char) {
     let g = glyph(face, c);
     if g.mapped || c.is_whitespace() {
-        return g;
+        return (g, c);
     }
-    fallback_glyph(c).unwrap_or(g)
+    if let Some(s) = crate::substitutes(c).iter().copied().find(|&s| face.has_glyph(s)) {
+        return (glyph(face, s), s);
+    }
+    (fallback(c).map(|f| glyph(&f, c)).filter(|fg| fg.mapped).unwrap_or(g), c)
+}
+
+/// Advance of `c` drawn as `g`, or by the stroke font when no font has it.
+fn advance(g: &GlyphOutline, c: char, h: f64, wf: f64) -> f64 {
+    let stand_in = if g.mapped { None } else { crate::stroke_stand_in_advance(c, h, wf) };
+    stand_in.unwrap_or(g.advance * h / g.cap * wf)
 }
 
 /// The [`crate::TextGlyph`] of a glyph placed like [`place_glyph`] does (its outline index is
@@ -1265,17 +1591,32 @@ pub(crate) fn place_glyph_at(g: &GlyphOutline, origin: Vec2, scale: f64, wf: f64
 
 /// Shape one line with a TrueType face: closed glyph contours grouped per glyph (baseline at
 /// y = 0, x from 0) plus `%%u`/`%%o` decorations as strokes. Text height = cap height.
-/// Characters the face lacks come from a fallback font, scaled to its own cap height.
+/// Characters the face lacks come from a fallback font, scaled to its own cap height; those no
+/// font has are drawn by the stroke font when it has them, at its advance and in
+/// [`Shaped::strokes`] rather than [`Shaped::glyphs`], else as the face's missing-glyph shape.
 pub fn shape(face: &Face, s: &str, height: f64, width_factor: f64, oblique: f64) -> Option<Shaped> {
     shape_dir(face, s, height, width_factor, oblique, None)
 }
 
 /// [`shape`] in the direction `base_rtl` (`None`: that of the line's first strong character).
 pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: f64, base_rtl: Option<bool>) -> Option<Shaped> {
+    shape_dir_with(face, s, height, width_factor, oblique, base_rtl, &fallback_for)
+}
+
+/// [`shape_dir`] using a caller-supplied fallback lookup (for isolated tests).
+pub(crate) fn shape_dir_with(
+    face: &Face,
+    s: &str,
+    height: f64,
+    width_factor: f64,
+    oblique: f64,
+    base_rtl: Option<bool>,
+    fallback: &dyn Fn(char) -> Option<Face>,
+) -> Option<Shaped> {
     face.font()?;
     // As in [`crate::shape_stroke_dir`]: a line asked to run right to left takes the bidi path.
     if (crate::complex::needed(s) || base_rtl == Some(true))
-        && let Some(sh) = crate::complex::shape(Some(face), s, height, width_factor, oblique, base_rtl)
+        && let Some(sh) = crate::complex::shape_with(Some(face), s, height, width_factor, oblique, base_rtl, fallback)
     {
         return Some(sh);
     }
@@ -1293,14 +1634,21 @@ pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: 
         if crate::bidi::is_format_control(c) {
             continue;
         }
-        let g = glyph_or_fallback(face, c);
+        let (g, shown) = glyph_or_fallback(face, c, fallback);
+        if !g.mapped
+            && let Some(adv) = crate::draw_stroke_stand_in(&mut out, c, x, h, wf, shear, &mut points_left)
+        {
+            spans.push((x, x + adv, under, over));
+            x += adv;
+            continue;
+        }
         if !c.is_whitespace()
             && let Some(contours) = place_glyph_budgeted(&g, x, h, wf, shear, &mut points_left)
         {
             // Even an empty mapped glyph needs a valid outline slot for text export.
-            out.push_glyph(contours, text_glyph(&g, c, x, h, wf, shear));
+            out.push_glyph(contours, text_glyph(&g, shown, x, h, wf, shear));
         }
-        let adv = g.advance * h / g.cap * wf;
+        let adv = advance(&g, c, h, wf);
         spans.push((x, x + adv, under, over));
         x += adv;
     }
@@ -1311,9 +1659,14 @@ pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: 
 
 /// Width of one line set in a TrueType face.
 pub fn width(face: &Face, s: &str, height: f64, width_factor: f64) -> Option<f64> {
+    width_with(face, s, height, width_factor, &fallback_for)
+}
+
+/// [`width`] using a caller-supplied fallback lookup (for isolated tests).
+pub(crate) fn width_with(face: &Face, s: &str, height: f64, width_factor: f64, fallback: &dyn Fn(char) -> Option<Face>) -> Option<f64> {
     face.font()?;
     if crate::complex::needed(s)
-        && let Some(sh) = crate::complex::shape(Some(face), s, height, width_factor, 0.0, None)
+        && let Some(sh) = crate::complex::shape_with(Some(face), s, height, width_factor, 0.0, None, fallback)
     {
         return Some(sh.width);
     }
@@ -1322,10 +1675,7 @@ pub fn width(face: &Face, s: &str, height: f64, width_factor: f64) -> Option<f64
         crate::decode_controls(s)
             .iter()
             .filter(|(c, _, _)| !crate::bidi::is_format_control(*c))
-            .map(|(c, _, _)| {
-                let g = glyph_or_fallback(face, *c);
-                g.advance * height / g.cap * wf
-            })
+            .map(|(c, _, _)| advance(&glyph_or_fallback(face, *c, fallback).0, *c, height, wf))
             .sum(),
     )
 }
@@ -1336,6 +1686,23 @@ pub fn layout_line(face: &Face, s: &str, height: f64, width_factor: f64, oblique
     let mut strokes: Vec<Vec<Vec2>> = sh.glyphs.into_iter().flatten().collect();
     strokes.extend(sh.strokes);
     Some(Run { strokes, width: sh.width })
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use super::*;
+
+    /// A character no font has is drawn by the stroke font when it has it (with the stroke
+    /// font's advance), else as the face's missing-glyph shape.
+    #[test]
+    fn stroke_font_draws_what_no_font_has() {
+        let missing = GlyphOutline { advance: 500.0, cap: 700.0, ..Default::default() };
+        let own = |c: char, g: &GlyphOutline| (advance(g, c, 2.0, 0.5) - g.advance * 2.0 / g.cap * 0.5).abs() < 1e-9;
+        assert!((advance(&missing, '\u{2300}', 2.0, 0.5) - crate::char_advance('\u{2300}')).abs() < 1e-9);
+        assert!(own('\u{E000}', &missing) && own(' ', &missing));
+        let mapped = GlyphOutline { mapped: true, ..missing };
+        assert!(own('\u{2300}', &mapped));
+    }
 }
 
 #[cfg(test)]
@@ -1354,17 +1721,84 @@ mod family_tests {
         assert!(available(crate::BUILTIN_FONT));
     }
 
+    /// A `name` table record: platform, encoding, language, name id, the string's bytes as stored.
+    type Record = (u16, u16, u16, u16, Vec<u8>);
+
+    /// A font file holding only a `name` table with `records`, which is all reading names parses.
+    fn font_with_names(records: &[Record]) -> Vec<u8> {
+        let count = u16::try_from(records.len()).unwrap();
+        let mut name: Vec<u8> = [0, count, 6 + 12 * count].into_iter().flat_map(u16::to_be_bytes).collect();
+        let mut strings = Vec::new();
+        for (platform, encoding, language, id, text) in records {
+            let (len, offset) = (u16::try_from(text.len()).unwrap(), u16::try_from(strings.len()).unwrap());
+            name.extend([*platform, *encoding, *language, *id, len, offset].into_iter().flat_map(u16::to_be_bytes));
+            strings.extend_from_slice(text);
+        }
+        name.extend(strings);
+        // TrueType table directory with one table record; the table follows at byte 28.
+        let mut font = 0x0001_0000u32.to_be_bytes().to_vec();
+        font.extend([1u16, 16, 0, 0].into_iter().flat_map(u16::to_be_bytes));
+        font.extend(b"name");
+        font.extend([0, 28, u32::try_from(name.len()).unwrap()].into_iter().flat_map(u32::to_be_bytes));
+        font.extend(name);
+        font
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+    }
+
     /// Reading a user font's names for a list keeps none of its bytes and uses none of the load
-    /// budget. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
+    /// budget. The font file is written here, so the check does not depend on which fonts are
+    /// installed. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn reading_a_user_fonts_names_keeps_no_font_bytes() {
-        let Some(src) = scan().into_values().find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf"))) else { return };
+        /// A folder of this test's own, made here so nothing else put it there first, and removed
+        /// with the font in it when the test ends, also when it fails.
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            /// Removes the folder and all it holds.
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut attempt = 0u32;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!("cadcraft-face-names-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        };
+        let path = dir.0.join("face.ttf");
+        std::fs::write(&path, font_with_names(&[(3, 1, 0x409, 1, utf16("Face Family"))])).unwrap();
         let mut db = Db::default();
         db.user.insert("face".into());
-        db.paths.insert("face".into(), Source::File(src));
-        assert!(db.face_names("face").is_some_and(|n| n.family.is_some()));
+        db.paths.insert("face".into(), Source::File(path));
+        let family = db.face_names("face").and_then(|n| n.family.clone());
+        assert_eq!(family.as_deref(), Some("Face Family"), "the names are read from the file");
         assert!(db.files.is_empty() && db.loaded_bytes == 0);
+    }
+
+    /// A family name is read past name records that read as blank: an empty Unicode-platform
+    /// record before the Mac and Windows names (the shape of some installed fonts), or a Mac name
+    /// in Shift-JIS, which is not decoded.
+    #[test]
+    fn a_family_name_is_read_past_blank_name_records() {
+        let family = |records: &[Record]| faces(&Arc::new(font_with_names(records))).first().and_then(Face::family_name);
+        let empty = (0, 0, 0, 1, Vec::new());
+        let mac = (1, 0, 0, 1, b"Face Family".to_vec());
+        let windows = (3, 1, 0x409, 1, utf16("Face Family"));
+        assert_eq!(family(&[empty.clone(), mac, windows.clone()]).as_deref(), Some("Face Family"));
+        // Fullwidth "MS" in Shift-JIS: Mac platform 1, Japanese encoding 1, language 11.
+        let sjis = |id| (1, 1, 11, id, vec![0x82, 0x6C, 0x82, 0x72]);
+        assert_eq!(family(&[sjis(1), windows]).as_deref(), Some("Face Family"));
+        // The typographic family still comes first when its first record reads as blank.
+        let typographic = [empty.clone(), sjis(16), (3, 1, 0x409, 1, utf16("Face")), (3, 1, 0x409, 16, utf16("Face Family"))];
+        assert_eq!(family(&typographic).as_deref(), Some("Face Family"));
+        assert_eq!(family(&[empty, (1, 0, 0, 1, b"  ".to_vec()), sjis(1)]), None, "no name that can be read");
     }
 
     /// One unreadable user font file with the family does not stop the search: the next file
@@ -1504,8 +1938,10 @@ mod cap_height_override_tests {
         assert_eq!(m.get(&norm("LiberationSans-Bold")), None);
     }
 
-    /// With no override for the face, `cap_height` walks its chain: the OS/2 value when the face
-    /// has one, else the height of its "H", else an estimate from the ascent. Uses the first of
+    /// With no override for the face, `cap_height` walks its chain: the top of the outline of the
+    /// face's "A", else the OS/2 value when the face has one, else the height of its "H", else an
+    /// estimate from the ascent (the synthetic faces in `tests/ttf_cap_height.rs` pin each step
+    /// and what differs between them; this reads a real face when one is installed). Uses the first of
     /// these common fonts that is installed (Windows, macOS and Linux each have one); skips
     /// without any. No override is in play: `CADCRAFT_CAP_HEIGHT` names other faces, and the
     /// test binary's env is read once — a face this test does not name stays unoverridden.
@@ -1524,6 +1960,8 @@ mod cap_height_override_tests {
         let got = cap_height(&f);
         let want = if cap_height_overrides().contains_key(&named) {
             return; // this installation pins the face: the override leg is covered by the parser tests
+        } else if let Some(top) = a_outline_top(&f) {
+            top
         } else if let Some(cap) = m.cap_height.filter(|c| c.is_finite() && *c > 0.0) {
             f64::from(cap)
         } else if let Some(h) = h_height() {
@@ -1599,6 +2037,254 @@ mod geometry_budget_tests {
         assert_eq!(shaped.glyphs, vec![contours]);
         assert!(shaped.text.is_empty());
     }
+
+    #[test]
+    fn diameter_stand_in_no_fallback_unconditional() {
+        let face = synthetic_face(&[('A', 500)]);
+        let no_fb = |_: char| None;
+        let expected_w = crate::char_advance('\u{2300}') * 10.0;
+        let stroke = crate::shape_stroke("\u{2300}", 10.0, 1.0, 0.0);
+
+        let ltr = shape_dir_with(&face, "%%c", 10.0, 1.0, 0.0, None, &no_fb).expect("LTR shapes");
+        assert_eq!(ltr.strokes, stroke.strokes);
+        assert!(ltr.glyphs.is_empty());
+        assert!((ltr.width - expected_w).abs() < 1e-9);
+
+        let w = width_with(&face, "%%c", 10.0, 1.0, &no_fb).expect("measures");
+        assert!((w - expected_w).abs() < 1e-9);
+
+        let rtl = shape_dir_with(&face, "%%c", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("RTL shapes");
+        assert!((rtl.width - expected_w).abs() < 1e-9);
+
+        let neg = shape_dir_with(&face, "%%c", 10.0, -1.0, 0.0, Some(true), &no_fb).expect("negative wf shapes");
+        assert!((neg.width + expected_w).abs() < 1e-9);
+
+        // After a letter on a right-to-left line: the sign is the stroke font's strokes, the
+        // letter the only outline, and that outline is not the face's missing-glyph box.
+        let mixed = shape_dir_with(&face, "A%%c", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("RTL shapes");
+        assert_eq!(mixed.strokes.len(), stroke.strokes.len(), "the stroke font's diameter sign");
+        assert_eq!(mixed.glyphs.len(), 1, "only the letter is an outline");
+        let notdef = shape_dir_with(&face, "\u{E000}", 10.0, 1.0, 0.0, None, &no_fb).expect("shapes");
+        assert!(notdef.glyphs.first().is_some_and(|box_| !mixed.glyphs.contains(box_)), "no missing-glyph box");
+        // Right-to-left puts the sign, the later character, to the left of the letter: all of
+        // its strokes end before the letter's outline starts.
+        let sign_right = mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        let letter_left = mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        assert!(sign_right.is_finite() && letter_left.is_finite(), "both the sign and the letter have points");
+        assert!(sign_right <= letter_left + 1e-9, "the sign ({sign_right}) is drawn left of the letter ({letter_left})");
+        // The same text left to right is the other way round, so the check can tell the two apart.
+        let ltr_mixed = shape_dir_with(&face, "A%%c", 10.0, 1.0, 0.0, Some(false), &no_fb).expect("LTR shapes");
+        let ltr_sign_left = ltr_mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let ltr_letter_right = ltr_mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(ltr_sign_left.is_finite() && ltr_letter_right.is_finite(), "both the sign and the letter have points");
+        assert!(ltr_sign_left >= ltr_letter_right - 1e-9, "left to right, the sign is right of the letter");
+    }
+
+    #[test]
+    fn diameter_mapped_fallback_precedence() {
+        let primary = synthetic_face(&[('A', 500)]);
+        let fallback_face = synthetic_face(&[('\u{2300}', 700)]);
+        let fb = |c: char| (c == '\u{2300}').then(|| fallback_face.clone());
+
+        let shaped = shape_dir_with(&primary, "%%c", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+        assert!(shaped.strokes.is_empty(), "mapped fallback avoids stroke stand-in");
+        assert_eq!(shaped.glyphs.len(), 1);
+        // The fallback face's own width for the sign.
+        let expected_w = width_with(&fallback_face, "\u{2300}", 10.0, 1.0, &|_| None).expect("measures");
+        assert!((shaped.width - expected_w).abs() < 1e-9);
+        assert!((width_with(&primary, "%%c", 10.0, 1.0, &fb).expect("measures") - expected_w).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stroke_stand_in_respects_point_budget() {
+        let face = synthetic_face(&[('A', 500)]);
+        let count: u32 = 727_273;
+        let s = "\u{2300}".repeat(count as usize);
+        let shaped = shape_dir_with(&face, &s, 10.0, 1.0, 0.0, None, &|_| None).expect("shapes");
+        let total_points: usize = shaped.strokes.iter().map(Vec::len).sum();
+        assert!(total_points <= MAX_SHAPED_POINTS, "retained {total_points} points, budget {MAX_SHAPED_POINTS}");
+        let expected_w = f64::from(count) * crate::char_advance('\u{2300}') * 10.0;
+        assert!((shaped.width - expected_w).abs() < 1e-3);
+    }
+}
+
+/// Build a minimal TrueType face mapping each `(char, advance)` pair (plus `.notdef` at gid 0).
+#[cfg(test)]
+pub(crate) fn synthetic_face(entries: &[(char, u16)]) -> Face {
+    fn push_u16(v: &mut Vec<u8>, x: u16) {
+        v.extend_from_slice(&x.to_be_bytes());
+    }
+    fn push_i16(v: &mut Vec<u8>, x: i16) {
+        v.extend_from_slice(&x.to_be_bytes());
+    }
+    fn glyph_rect(points: &[(i16, i16)]) -> Vec<u8> {
+        let (x_min, x_max) = points.iter().fold((0, 0), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+        let (y_min, y_max) = points.iter().fold((0, 0), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+        let mut v = Vec::new();
+        push_i16(&mut v, 1);
+        for x in [x_min, y_min, x_max, y_max] {
+            push_i16(&mut v, x);
+        }
+        push_u16(&mut v, u16::try_from(points.len().saturating_sub(1)).unwrap_or(0));
+        push_u16(&mut v, 0);
+        v.extend(std::iter::repeat_n(0x01, points.len()));
+        let mut last = 0;
+        for (x, _) in points {
+            push_i16(&mut v, x - last);
+            last = *x;
+        }
+        last = 0;
+        for (_, y) in points {
+            push_i16(&mut v, y - last);
+            last = *y;
+        }
+        if !v.len().is_multiple_of(2) {
+            v.push(0);
+        }
+        v
+    }
+
+    let num_glyphs = u16::try_from(1 + entries.len()).unwrap_or(1);
+    let notdef = glyph_rect(&[(0, 0), (500, 0), (500, 800), (0, 800)]);
+    let tri = glyph_rect(&[(0, 0), (250, 800), (500, 0)]);
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    push_u16(&mut loca, 0);
+    glyf.extend_from_slice(&notdef);
+    push_u16(&mut loca, u16::try_from(glyf.len() / 2).unwrap_or(0));
+    for _ in entries {
+        glyf.extend_from_slice(&tri);
+        push_u16(&mut loca, u16::try_from(glyf.len() / 2).unwrap_or(0));
+    }
+
+    let mut head = vec![0_u8; 54];
+    head[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5_u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
+    head[38..40].copy_from_slice(&(-200_i16).to_be_bytes());
+    head[40..42].copy_from_slice(&500_i16.to_be_bytes());
+    head[42..44].copy_from_slice(&800_i16.to_be_bytes());
+
+    let mut hhea = vec![0_u8; 36];
+    hhea[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&800_i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-200_i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0_u8; 32];
+    maxp[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut hmtx = Vec::new();
+    push_u16(&mut hmtx, 500);
+    push_i16(&mut hmtx, 0);
+    for (_, adv) in entries {
+        push_u16(&mut hmtx, *adv);
+        push_i16(&mut hmtx, 0);
+    }
+
+    let mut sorted: Vec<(u32, u32)> = entries.iter().enumerate().map(|(i, (c, _))| (u32::from(*c), u32::try_from(i + 1).unwrap_or(1))).collect();
+    sorted.sort_by_key(|(cp, _)| *cp);
+    let mut cmap = Vec::new();
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 1);
+    push_u16(&mut cmap, 3);
+    push_u16(&mut cmap, 10);
+    cmap.extend_from_slice(&12_u32.to_be_bytes());
+    let sub_len = u32::try_from(16 + sorted.len() * 12).unwrap_or(16);
+    push_u16(&mut cmap, 12);
+    push_u16(&mut cmap, 0);
+    cmap.extend_from_slice(&sub_len.to_be_bytes());
+    cmap.extend_from_slice(&0_u32.to_be_bytes());
+    cmap.extend_from_slice(&u32::try_from(sorted.len()).unwrap_or(0).to_be_bytes());
+    for (cp, gid) in sorted {
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&gid.to_be_bytes());
+    }
+
+    let tables: [(&[u8; 4], Vec<u8>); 7] =
+        [(b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+    let mut bytes = vec![0_u8; 12 + tables.len() * 16];
+    bytes[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    bytes[4..6].copy_from_slice(&u16::try_from(tables.len()).unwrap_or(0).to_be_bytes());
+    bytes[6..8].copy_from_slice(&64_u16.to_be_bytes());
+    bytes[8..10].copy_from_slice(&2_u16.to_be_bytes());
+    for (i, (tag, data)) in tables.iter().enumerate() {
+        while !bytes.len().is_multiple_of(4) {
+            bytes.push(0);
+        }
+        let record = 12 + i * 16;
+        let offset = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        bytes[record..record + 4].copy_from_slice(*tag);
+        bytes[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+        bytes[record + 12..record + 16].copy_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(data);
+    }
+    Face::new(Arc::new(bytes), 0).expect("synthetic face parses")
+}
+
+#[cfg(test)]
+mod local_cache_tests {
+    use super::*;
+
+    /// An answer looked up while lookups changed (a font registered meanwhile) is not kept: the
+    /// thread asks again instead of keeping a stale "not found".
+    #[test]
+    fn a_lookup_overtaken_by_a_change_is_not_kept() {
+        let seen = lookup_generation();
+        changed();
+        keep(seen, |l| l.alt = Some("stale".into()));
+        assert_ne!(local(|l| l.alt.clone()), Some("stale".to_string()));
+        let now = lookup_generation();
+        keep(now, |l| l.alt = Some("fresh".into()));
+        // Kept unless yet another change came in between (other tests may register fonts).
+        let cached = local(|l| l.alt.clone());
+        if lookup_generation() == now {
+            assert_eq!(cached, Some("fresh".to_string()));
+        }
+    }
+
+    /// Each thread's outlines stay within [`MAX_LOCAL_GLYPH_POINTS`], and an outline too large
+    /// for it isn't kept.
+    #[test]
+    fn a_threads_outlines_stay_within_their_point_budget() {
+        let mut l = Local::default();
+        let key = |i: u32| (0usize, 0usize, 0u32, GlyphKey::Id(i));
+        let big = MAX_LOCAL_GLYPH_POINTS / 8;
+        let g = Arc::new(GlyphOutline { points: big, cap: 1.0, ..Default::default() });
+        for i in 0..100 {
+            l.keep_glyph(key(i), &g);
+            assert!(l.glyph_points <= MAX_LOCAL_GLYPH_POINTS, "{}", l.glyph_points);
+            assert_eq!(l.glyph_points, l.glyphs.len() * big);
+        }
+        let huge = Arc::new(GlyphOutline { points: MAX_LOCAL_GLYPH_POINTS / 2, cap: 1.0, ..Default::default() });
+        l.keep_glyph(key(500), &huge);
+        assert!(!l.glyphs.contains_key(&key(500)), "an outline above a quarter of the budget isn't kept");
+    }
+
+    /// FONTALT, FONTFALLBACK and a registered font change what lookups answer, so each one moves
+    /// the generation that drawing caches (the Text Style preview, the canvas list) key on.
+    #[test]
+    fn a_lookup_change_moves_the_font_generation() {
+        let _prefs = PREFS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = "cadcraft-generation-registered.ttf";
+        let before = generation();
+        set_font_alt("cadcraft-generation-alt.ttf");
+        assert_ne!(generation(), before, "FONTALT");
+        let before = generation();
+        set_fallback_fonts("cadcraft-generation-fallback.ttf");
+        assert_ne!(generation(), before, "FONTFALLBACK");
+        let before = generation();
+        register(name, Vec::new());
+        assert_ne!(generation(), before, "a registered font");
+        set_font_alt("");
+        set_fallback_fonts("");
+        let mut g = lock();
+        g.files.remove(&key(name));
+        g.registered.remove(&key(name));
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1623,6 +2309,45 @@ mod scan_tests {
         assert!(dirs.iter().any(|d| d == std::path::Path::new("/usr/share/fonts")), "{dirs:?}");
     }
 
+    /// The craft-fonts store is searched on every platform, so fonts installed through FontCraft
+    /// show up without being copied into a system folder.
+    #[test]
+    fn the_craft_fonts_store_is_searched() {
+        let store = std::env::temp_dir().join("cadcraft-font-store-dirs");
+        let env = craft_font_catalog::FontEnv { font_store: Some(store.clone()), ..Default::default() };
+        let mut dirs = vec![PathBuf::from("/some/system/fonts")];
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![PathBuf::from("/some/system/fonts"), store.clone()]);
+        // A directory listed twice is kept once.
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs.iter().filter(|d| **d == store).count(), 1);
+    }
+
+    /// Inside a Flatpak the store is the host's one that the `xdg-data/craft-fonts` grant mounts,
+    /// not one in the sandbox's private `XDG_DATA_HOME`.
+    #[test]
+    fn a_flatpak_searches_the_hosts_craft_fonts_store() {
+        let home = std::env::temp_dir().join("cadcraft-flatpak-home");
+        let env = craft_font_catalog::FontEnv {
+            os: craft_font_catalog::Os::Unix,
+            home: Some(home.clone()),
+            xdg_data_home: Some(home.join(".var/app/ai.storyteller.cadcraft/data")),
+            flatpak: true,
+            ..Default::default()
+        };
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![home.join(".local/share").join("craft-fonts")]);
+        let host = std::env::temp_dir().join("cadcraft-flatpak-host-data");
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, Some(host.clone()));
+        assert_eq!(dirs, vec![host.join("craft-fonts")]);
+        // Outside a Flatpak, XDG_DATA_HOME is the user's own data folder.
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &craft_font_catalog::FontEnv { flatpak: false, ..env.clone() }, Some(host));
+        assert_eq!(dirs, vec![home.join(".var/app/ai.storyteller.cadcraft/data/craft-fonts")]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlink_back_up_the_tree_does_not_hide_the_other_font_directories() {
@@ -1642,5 +2367,89 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/sfnt.rs"]
+mod sfnt_support;
+
+#[cfg(test)]
+mod tricky_tests {
+    use super::*;
+
+    use super::sfnt_support as sfnt;
+
+    fn synthetic(program: &[u8]) -> Face {
+        let glyphs = [sfnt::notdef(), sfnt::glyph_with_program(&[vec![(0, 0), (100, 0), (100, 100), (0, 100)]], program)];
+        let bytes = sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &glyphs,
+            cmap: &[(0x41, 0x41, 1 - 0x41)],
+            advance: 1000,
+            lsb: 0,
+            metrics: 2,
+            fs_type: 0,
+            ink_box: [0, 0, 100, 100],
+            family: Some("DFKai-SB"),
+        });
+        Face::new(Arc::new(bytes), 0).expect("synthetic font parses")
+    }
+
+    fn unhinted_bounds(face: &Face) -> Bounds2 {
+        let f = face.font().expect("synthetic font parses");
+        let gid = f.charmap().map('A').expect("synthetic font maps A");
+        let mut pen = Pen::default();
+        if let Some(g) = f.outline_glyphs().get(gid) {
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
+        pen.flush();
+        Bounds2::from_points(pen.contours.iter().flatten().copied())
+    }
+
+    #[test]
+    fn synthetic_hint_reliant_glyph_program_moves_points_and_failure_falls_back() {
+        let shift_right = [0xB0, 1, 0xB8, 0x64, 0x00, 0x38, 0xB0, 2, 0xB8, 0x64, 0x00, 0x38];
+        let moved = synthetic(&shift_right);
+        let mut failing_program = shift_right.to_vec();
+        failing_program.push(0x21);
+        let failing = synthetic(&failing_program);
+        for face in [&moved, &failing] {
+            assert!(face.font().expect("synthetic font parses").outline_glyphs().require_interpreter());
+        }
+        let unhinted = unhinted_bounds(&moved);
+        assert!(glyph(&moved, 'A').bounds.width() > unhinted.width() * 4.0, "hinted {:?}, unhinted {unhinted:?}", glyph(&moved, 'A').bounds);
+        let fallen_back = glyph(&failing, 'A').bounds;
+        assert!(
+            (fallen_back.width() - unhinted.width()).abs() < 1.0 && (fallen_back.height() - unhinted.height()).abs() < 1.0,
+            "failed hinting {fallen_back:?}, unhinted {unhinted:?}"
+        );
+    }
+
+    /// A hint-reliant face (DFKai-SB, installed as `kaiu` on Windows) builds its characters from
+    /// parts that only its hinting program puts in place: drawn unhinted they huddle in a corner
+    /// of the character cell. Our outlines spread over the cell and stay inside it. Skips when the
+    /// font is not installed.
+    #[test]
+    fn hint_reliant_cjk_glyphs_fill_their_cell() {
+        let Some(face) = find("kaiu") else { return };
+        let Some(f) = face.font() else { return };
+        let outlines = f.outline_glyphs();
+        if !outlines.require_interpreter() {
+            return;
+        }
+        for c in "大中方戶地".chars() {
+            let Some(gid) = f.charmap().map(c) else { continue };
+            let mut pen = Pen::default();
+            if let Some(g) = outlines.get(gid) {
+                let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+            }
+            pen.flush();
+            let unhinted = Bounds2::from_points(pen.contours.iter().flatten().copied());
+            let g = glyph(&face, c);
+            let area = |b: &Bounds2| b.width() * b.height();
+            assert!(area(&g.bounds) > area(&unhinted) * 1.4, "{c}: hinted {:?}, unhinted {unhinted:?}", g.bounds);
+            assert!(g.bounds.min.x > -0.05 * g.advance && g.bounds.max.x < 1.05 * g.advance, "{c}: {:?} out of a cell {} wide", g.bounds, g.advance);
+        }
     }
 }
