@@ -151,3 +151,21 @@ fn entmod_keeps_the_link_to_a_polyline_drawn_back_to_its_start() {
         }
     }
 }
+
+/// Far from the origin a small move of a corner is still a changed outline: the hatch is unlinked
+/// there as it is near the origin, and its unchanged list still leaves it linked.
+#[test]
+fn entmod_far_from_the_origin_unlinks_a_loop_a_small_edit_changes() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    let rect = s.execute("rectang", &json!({ "p1": [1_000_000_000, 0], "p2": [1_000_000_010, 10] })).unwrap();
+    let r = s.execute("hatch", &json!({ "handles": [rect["handle"]], "pattern": "ANSI31", "associative": true })).unwrap();
+    let hatch = r["handle"].as_str().unwrap().to_string();
+    let linked = |s: &Session| hatch_of(&entity(s, &hatch)).loops.iter().any(|l| !l.sources.is_empty());
+    assert!(linked(&s), "the hatch is linked to the rectangle");
+    s.cmdline(&format!(r#"(setq e (entget (handent "{hatch}")))"#)).unwrap();
+    s.cmdline("(entmod e)").unwrap();
+    assert!(linked(&s), "the unchanged list");
+    s.cmdline("(entmod (subst '(10 1000000010.5 0.0) '(10 1000000010.0 0.0) e))").unwrap();
+    assert!(!linked(&s), "a corner moved by half a unit");
+}

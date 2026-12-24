@@ -1247,10 +1247,16 @@ fn without_closing_vertex(v: &[cadcraft_geom::PolyVertex]) -> &[cadcraft_geom::P
 }
 
 /// Whether two hatch loops have the same outline: the same vertices and bulges, within the
-/// rounding of a list that was read back.
+/// rounding of a list that was read back. A vertex may be off by a billionth of the loop's size,
+/// and by the rounding of a coordinate as far from the origin as the loop is; the distance from
+/// the origin alone does not widen that, so a small edit of a far loop is still a change.
 fn same_outline(a: &[cadcraft_geom::PolyVertex], b: &[cadcraft_geom::PolyVertex]) -> bool {
     let (a, b) = (without_closing_vertex(a), without_closing_vertex(b));
-    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.p.near(q.p, 1e-9 * (1.0 + p.p.len().max(q.p.len()))) && (p.bulge - q.bulge).abs() <= 1e-9)
+    let Some(first) = b.first() else { return a.is_empty() };
+    let size = b.iter().map(|v| v.p.dist(first.p)).fold(0.0, f64::max);
+    let far = b.iter().map(|v| v.p.len()).fold(0.0, f64::max);
+    let tol = 1e-9 * size + 4.0 * f64::EPSILON * far;
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.p.near(q.p, tol) && (p.bulge - q.bulge).abs() <= 1e-9)
 }
 
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
