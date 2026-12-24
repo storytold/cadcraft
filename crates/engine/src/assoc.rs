@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, LwPolyline, Space};
-use cadcraft_geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_geom::{Vec2, Vec3};
 
 /// Definition point names in the order they are tried.
 const POINTS: [&str; 5] = ["defpt", "p13", "p14", "p15", "p16"];
@@ -61,11 +61,11 @@ pub(crate) fn arc_segments(p: &LwPolyline) -> impl Iterator<Item = (usize, cadcr
 fn find_segment(p: &LwPolyline, arc: &cadcraft_geom::Arc, arrow: Option<f64>) -> Option<((bool, bool, f64), usize)> {
     let mut best: Option<((bool, bool, f64), usize)> = None;
     for (i, a) in arc_segments(p).filter(|(_, a)| same_circle((a.center, a.radius), (arc.center, arc.radius))) {
-        let (same, shared) = (same_arc(&a, arc), shared_sweep(&a, arc));
-        if !same && shared <= 1e-6 {
+        let shared = shared_sweep(&a, arc);
+        if shared <= 1e-6 * arc.sweep() {
             continue;
         }
-        let rank = (same, arrow.is_some_and(|x| a.contains_angle(x)), shared);
+        let rank = (same_arc(&a, arc), arrow.is_some_and(|x| a.contains_angle(x)), shared);
         if best.is_none_or(|(b, _)| rank > b) {
             best = Some((rank, i));
         }
@@ -206,7 +206,8 @@ fn same_kind(a: &AssocSnap, b: &AssocSnap) -> bool {
 /// dimension across a line broken in its middle stays where it was; any other is left as it was,
 /// so the dimension follows the object's new end when that end was cut off. Attachments at an
 /// angle on a circle or arc and at an intersection stay on the object; those on an arc segment go
-/// to what is left of that segment, and to the piece under the arrow when both sides are left.
+/// to what is left of that segment, and to the piece under the arrow when both sides are left; they
+/// are released when nothing is.
 /// [`update`] moves the definition points after the command.
 pub fn follow_pieces(d: &mut Drawing, old: &EntityKind, pieces: &[Handle]) {
     let Some(&h) = pieces.first() else { return };
@@ -218,7 +219,11 @@ pub fn follow_pieces(d: &mut Drawing, old: &EntityKind, pieces: &[Handle]) {
                 continue;
             }
             let arrow = arrow_angle(&dm.assoc);
-            let assoc: Vec<DimAssoc> = dm.assoc.iter().map(|a| on_piece(d, old, pieces, a, arrow).unwrap_or_else(|| a.clone())).collect();
+            // A link to an arc segment that is gone is released here: the next cut of the same
+            // command would take its number for the segment that has it now.
+            let gone = |a: &DimAssoc| a.handle == h && segment_of(&a.snap).is_some();
+            let assoc: Vec<DimAssoc> =
+                dm.assoc.iter().filter_map(|a| on_piece(d, old, pieces, a, arrow).or_else(|| (!gone(a)).then(|| a.clone()))).collect();
             if assoc != dm.assoc {
                 changes.push((e.handle, assoc));
             }
@@ -433,7 +438,16 @@ fn turned(dm: &Dimension, prev: Option<&Dimension>, after: &Drawing) -> Option<V
             *angle = circle_of(after, a.handle, segment)?.0.angle_to(p);
         }
     }
-    (assoc != dm.assoc && assoc.iter().all(on_object)).then_some(assoc)
+    // The ends of a diameter stay opposite; when one was dragged alone (a grip) nothing turned.
+    let apart = |links: &[DimAssoc]| {
+        let mut angles = links.iter().filter_map(|a| match a.snap {
+            AssocSnap::OnCircle { angle } | AssocSnap::OnSegment { angle, .. } => Some(angle),
+            _ => None,
+        });
+        angles.next().zip(angles.next()).map_or(1.0, |(a, b)| (a - b).cos())
+    };
+    let rigid = (apart(&assoc) - apart(&dm.assoc)).abs() < 1e-9;
+    (assoc != dm.assoc && rigid && assoc.iter().all(on_object)).then_some(assoc)
 }
 
 /// Whether an edit left the vertices of a polyline where they were but numbers them from another
@@ -448,30 +462,32 @@ fn reordered(before: &LwPolyline, after: &LwPolyline) -> bool {
     (0..n).filter(|&j| near(p[0].p, q[j].p)).any(|j| same(&|i| j + i) || same(&|i| j + n - i))
 }
 
-/// How far down an edit moved the vertex numbers of a closed polyline when it replaced one side
-/// (FILLET and CHAMFER across a side number the vertices from the first picked one). `None` when
-/// a vertex kept its number, or when the polyline was moved, turned or scaled as a whole.
-fn shifted(before: &LwPolyline, after: &LwPolyline) -> Option<usize> {
-    let (p, q) = (&before.vertices, &after.vertices);
-    let n = p.len();
-    if !before.closed || n != q.len() || p.iter().zip(q).any(|(a, b)| near(a.p, b.p)) {
-        return None;
-    }
-    let side = |v: &[PolyVertex], i: usize| v[i].p.dist(v[(i + 1) % n].p);
-    let length = |v: &[PolyVertex]| (0..n).map(|i| side(v, i)).sum::<f64>();
-    let (was, is) = (length(p), length(q));
-    if (0..n).all(|i| (side(p, i) / was - side(q, i) / is).abs() < 1e-6 && (p[i].bulge.abs() - q[i].bulge.abs()).abs() < 1e-6) {
-        return None;
-    }
-    // All vertices but the two ends of the new side are where they were.
-    (1..n).find(|&by| n > 3 && (0..n).filter(|&i| near(p[(i + by) % n].p, q[i].p)).count() + 2 >= n)
+/// Whether an edit moved, turned, mirrored or scaled a polyline as a whole.
+fn same_shape(before: &LwPolyline, after: &LwPolyline) -> bool {
+    let sides = |p: &LwPolyline| -> Vec<(f64, f64)> {
+        let next = p.vertices.iter().cycle().skip(1);
+        let all: Vec<_> = p.vertices.iter().zip(next).map(|(a, b)| (a.p.dist(b.p), a.bulge.abs())).collect();
+        let length: f64 = all.iter().map(|s| s.0).sum();
+        all.into_iter().map(|(side, bulge)| (side / length, bulge)).collect()
+    };
+    sides(before).iter().zip(sides(after)).all(|(a, b)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6)
 }
 
-/// Attachments to the arc segments of a polyline whose vertices got other numbers. When some
-/// were added or removed, each goes to what is left of its arc, and is dropped when nothing is.
-/// When they are in another order, it goes to the same arc; without one the polyline was moved
-/// onto its own vertices (MIRROR of a symmetric outline), which keeps their numbers. When one
-/// side was replaced, each goes along with the numbers.
+/// How far down an edit that replaced one side of a closed polyline moved the vertex numbers:
+/// FILLET and CHAMFER across a side number the vertices from the first picked one.
+fn shifted(before: &LwPolyline, after: &LwPolyline) -> usize {
+    let (p, q) = (&before.vertices, &after.vertices);
+    let n = p.len();
+    // All vertices but the two ends of the new side are where they were.
+    let fits = |by: usize| (0..n).filter(|&i| !near(p[(i + by) % n].p, q[i].p)).nth(2).is_none();
+    (0..n).find(|&by| before.closed && n > 3 && fits(by)).unwrap_or(0)
+}
+
+/// Attachments to the arc segments of a polyline whose vertices may have got other numbers: each
+/// goes to the same arc. Without one, it goes to what is left of its arc when vertices were added
+/// or removed, and is dropped when nothing is; with as many vertices, the arc itself was edited
+/// and it keeps its place in the outline. A polyline moved as a whole keeps its numbers, also
+/// where an arc comes to lie on another one, unless its outline came to lie on itself.
 fn follow_segments(assoc: &mut Vec<DimAssoc>, was: &Dimension, before: &Drawing, after: &Drawing) {
     let arrow = arrow_angle(assoc);
     assoc.retain_mut(|a| {
@@ -483,17 +499,18 @@ fn follow_segments(assoc: &mut Vec<DimAssoc>, was: &Dimension, before: &Drawing,
             return true;
         }
         let resized = p.vertices.len() != q.vertices.len() || p.closed != q.closed;
-        if !resized && !reordered(p, q) {
-            if let Some(by) = shifted(p, q) {
-                let n = q.vertices.len();
-                a.snap = on_segment(&a.snap, (segment + n - by) % n);
-            }
+        let reordered = !resized && reordered(p, q);
+        if !resized && !reordered && same_shape(p, q) {
             return true;
         }
         match segment_arc(p, segment).and_then(|arc| find_segment(q, &arc, arrow)) {
             Some(((same, ..), to)) if same || resized => a.snap = on_segment(&a.snap, to),
             _ if resized => return false,
-            _ => {}
+            _ if reordered => {}
+            _ => {
+                let n = q.vertices.len();
+                a.snap = on_segment(&a.snap, (segment + n - shifted(p, q)) % n);
+            }
         }
         true
     });

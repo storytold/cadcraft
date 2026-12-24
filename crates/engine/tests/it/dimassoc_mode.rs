@@ -394,7 +394,37 @@ fn a_radius_dimension_is_released_when_its_arc_is_removed() {
     assert_eq!((after.defpt, after.p15), (before.defpt, before.p15));
 }
 
-/// The same when another arc of the polyline is on the circle of the removed one.
+/// The same when an earlier cut of the same TRIM already gave the arc another number.
+#[test]
+fn a_radius_dimension_is_released_when_the_second_cut_removes_its_arc() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let pl = handle(&s.execute("pline", &json!({"vertices": [[0, 0], {"p": [10, 0], "bulge": 1}, {"p": [20, 0], "bulge": 1}, [60, 0]]})).unwrap());
+    let edges = [line(&mut s, [10, 5], [10, -10]).hex(), line(&mut s, [20, 5], [20, -10]).hex()];
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [15, -5], "at": [15, -10]})).unwrap());
+    let before = dimension(&s, d);
+    s.execute("trim", &json!({"fence": [[5, 2], [5, -2], [15, -2], [15, -8]], "edges": edges})).unwrap();
+    let after = dimension(&s, d);
+    assert!(after.assoc.is_empty(), "{after:?}");
+    assert_eq!((after.defpt, after.p15), (before.defpt, before.p15));
+}
+
+/// A diameter dimension with one end dragged off its place does not follow the circle as a chord.
+#[test]
+fn a_dragged_end_of_a_diameter_dimension_is_released() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let c = handle(&s.execute("circle", &json!({"center": [15, 0], "radius": 5})).unwrap());
+    let d = handle(&s.execute("dimdiameter", &json!({"handle": c.hex(), "at": [15, -10]})).unwrap());
+    let end = dimension(&s, d).defpt;
+    s.execute("grip.stretch", &json!({"handle": d.hex(), "index": 2, "to": [20, 0]})).unwrap();
+    assert!(dimension(&s, d).defpt != end, "the grip moves that end");
+    s.execute("scale", &json!({"handles": [c.hex()], "base": [15, 0], "factor": 2})).unwrap();
+    let links = dimension(&s, d).assoc;
+    assert!(links.iter().all(|a| a.point != "defpt"), "{links:?}");
+}
+
+/// Nor does it move to another arc of the polyline on the circle of the removed one.
 #[test]
 fn a_radius_dimension_does_not_move_to_the_opposite_arc_of_its_circle() {
     let mut s = Session::new();
