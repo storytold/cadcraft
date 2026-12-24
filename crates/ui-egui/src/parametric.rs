@@ -781,11 +781,7 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
 /// that entry and says why rather than quietly putting the value back.
 pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
-    let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(id.with("te")).desired_width(150.0));
-    let resp = match label {
-        Some(label) => resp.labelled_by(label),
-        None => resp.accessible_name(crate::tl!("Value")),
-    };
+    let resp = expr_editor(ui, id, &mut buf, label);
     // Focus from memory: `Response::has_focus` is false while the OS window is unfocused,
     // which dropped the pending edit (matches `palettes::edit_field`).
     if ui.memory(|m| m.has_focus(id.with("te"))) {
@@ -794,6 +790,34 @@ pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<e
         ui.data_mut(|d| d.remove::<String>(id));
     }
     (resp.lost_focus() && buf.trim() != value).then(|| buf.trim().to_string())
+}
+
+/// The same editor, with its buffer owned by a longer-lived draft rather than the widget.
+pub(crate) fn retained_expr_commit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    label: Option<egui::Id>,
+    buffer: &mut Option<String>,
+) -> Option<String> {
+    let pending = buffer.is_some();
+    let mut buf = buffer.take().unwrap_or_else(|| value.to_string());
+    let resp = expr_editor(ui, id, &mut buf, label);
+    if ui.memory(|m| m.has_focus(id.with("te"))) {
+        *buffer = (buf != value).then_some(buf);
+        None
+    } else {
+        // A field may have lost its focus during passes in which its panel was hidden.
+        ((pending || resp.lost_focus()) && buf.trim() != value).then(|| buf.trim().to_string())
+    }
+}
+
+fn expr_editor(ui: &mut egui::Ui, id: egui::Id, buf: &mut String, label: Option<egui::Id>) -> egui::Response {
+    let resp = ui.add(egui::TextEdit::singleline(buf).id(id.with("te")).desired_width(150.0));
+    match label {
+        Some(label) => resp.labelled_by(label),
+        None => resp.accessible_name(crate::tl!("Value")),
+    }
 }
 
 #[cfg(test)]

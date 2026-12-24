@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 
-use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds_cached};
+use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
@@ -96,9 +96,13 @@ struct Context {
     anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
     hidden_layers: Vec<String>,
-    /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
-    /// them ([`Drawing::text_height`]).
-    text_heights: Vec<u64>,
+    /// TEXTSIZE: with the text styles' fixed heights, what a text stored without a height measures
+    /// at ([`Drawing::text_height`]).
+    textsize: u64,
+    text_styles: Vec<TextStyle>,
+    /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension that moves its text off the
+    /// line measures as drawn ([`crate::select::pick_bounds`]).
+    fonts: [u64; 3],
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
     /// A drawing's pictures load just after it opens, while its index may be building ([`warm`]).
@@ -114,7 +118,9 @@ impl Context {
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
-            text_heights: text_heights(d).collect(),
+            textsize: textsize(d),
+            text_styles: d.text_styles.to_vec(),
+            fonts: cadcraft_fonts::ttf::revision(),
             ole: d.rasters.ole_keys().collect(),
         }
     }
@@ -128,7 +134,9 @@ impl Context {
             && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
-            && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.textsize == textsize(d)
+            && self.text_styles == *d.text_styles
+            && self.fonts == cadcraft_fonts::ttf::revision()
             && self.ole.iter().copied().eq(d.rasters.ole_keys())
     }
 }
@@ -148,10 +156,8 @@ pub struct SpatialIndex {
     len: usize,
 }
 
-/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
-/// fixed height.
-fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
-    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
+fn textsize(d: &Drawing) -> u64 {
+    d.header.f64("TEXTSIZE", 2.5).to_bits()
 }
 
 /// What annotative objects' bounds depend on besides the objects themselves.
@@ -192,8 +198,10 @@ impl SpatialIndex {
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text heights — is the same).
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text styles, fonts — is the same).
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
+        // Taken before measuring: a font found meanwhile makes the index stale.
+        let context = Context::of(d);
         let prev = prev.filter(|p| p.context.is_of(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
@@ -225,7 +233,7 @@ impl SpatialIndex {
         let tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()));
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
         let infinite = chunks.iter().flat_map(|(off, c)| c.infinite.iter().map(move |i| off + i)).collect();
-        SpatialIndex { store: store.clone(), context: Context::of(d), chunks, offsets, tree, infinite, len: offset as usize }
+        SpatialIndex { store: store.clone(), context, chunks, offsets, tree, infinite, len: offset as usize }
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {

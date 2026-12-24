@@ -289,8 +289,8 @@ fn viewports_at_different_scales_each_pick_what_they_draw() {
     assert!(picks(&at_50).0);
     let (hit, shown) = picks(&at_20);
     assert!(!hit, "the size another viewport draws");
-    // The text supports neither 1:20 nor 1:30: both show the same, so zooming from one such scale
-    // to the next keeps the drawing and its spatial index.
+    // The text supports neither 1:20 nor 1:30: both show the same, so the two viewports share one
+    // copy of the drawing.
     assert!(std::sync::Arc::ptr_eq(&shown, &picks(&at_30).1));
     assert!(picks(&at_50).0);
 }

@@ -191,18 +191,20 @@ impl RevcloudM {
             asking_style: false,
         }
     }
-    fn boundary(&self, extra: Option<Vec2>) -> Vec<Vec2> {
+    fn boundary(&self, s: &Session, extra: Option<Vec2>) -> Vec<Vec2> {
         let mut pts = self.pts.clone();
         pts.extend(extra);
         if self.kind == CloudKind::Rect
             && let (Some(a), Some(b)) = (pts.first().copied(), pts.get(1).copied())
         {
-            return rect_vertices(a, b).into_iter().map(|v| v.p).collect();
+            // Its sides run along the axes of the current UCS.
+            let dir = s.input_ucs().rotation();
+            return rect_vertices(Vec2::ZERO, (b - a).rotate(-dir)).into_iter().map(|v| a + v.p.rotate(dir)).collect();
         }
         pts
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
-        let b = self.boundary(None);
+        let b = self.boundary(s, None);
         match cloud_vertices(&b, self.arc_len, self.kind != CloudKind::Free, false) {
             Some(vs) => {
                 add_cloud(s, vs, self.calligraphy, self.arc_len, None)?;
@@ -343,11 +345,11 @@ impl Interactive for RevcloudM {
             _ => Ok(Step::Continue),
         }
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         if self.pts.is_empty() || self.object {
             return Vec::new();
         }
-        let b = self.boundary(Some(c));
+        let b = self.boundary(s, Some(c));
         match cloud_vertices(&b, self.arc_len, self.kind != CloudKind::Free, false) {
             Some(vs) if vs.len() < 2000 => vec![lwpoly(vs, true)],
             _ => {

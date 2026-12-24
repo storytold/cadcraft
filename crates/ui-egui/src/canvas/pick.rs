@@ -1,11 +1,21 @@
+use cadcraft_engine::cmd::WHEEL_NOTCH;
+
 use super::{CadApp, Handle, Input, Vec2};
 
 /// The vertical wheel scroll this frame that zooms, in points, read from the raw wheel events so
 /// each notch zooms by its whole step at once, as in standard CAD (#660). egui's smoothed delta
-/// spreads a notch over several frames, so quick notches lag behind the wheel. Units convert to
-/// points as egui does (a line is `line_scroll_speed` points, a page the view's height), and
-/// events egui turns into a pinch zoom (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does.
+/// spreads a notch over several frames, so quick notches lag behind the wheel. On the desktop,
+/// units convert to points as egui does (a line is `line_scroll_speed` points, a page the view's
+/// height). On the web, a browser that doesn't count in pixels sends 3 lines (Firefox's default) or
+/// 1 page for a notch, so those convert to one [`WHEEL_NOTCH`]. Events egui turns into a pinch zoom
+/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does.
 pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOptions, page: f32) -> f32 {
+    let (line, page) = if cfg!(target_arch = "wasm32") {
+        let notch = WHEEL_NOTCH as f32;
+        (notch / 3.0, notch)
+    } else {
+        (opts.line_scroll_speed, page)
+    };
     let points: f32 = events
         .iter()
         .filter_map(|e| match e {
@@ -14,7 +24,7 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
             {
                 let per = match unit {
                     egui::MouseWheelUnit::Point => 1.0,
-                    egui::MouseWheelUnit::Line => opts.line_scroll_speed,
+                    egui::MouseWheelUnit::Line => line,
                     egui::MouseWheelUnit::Page => page,
                 };
                 Some(delta.y * per)
