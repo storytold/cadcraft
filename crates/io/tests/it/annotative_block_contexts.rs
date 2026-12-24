@@ -469,6 +469,31 @@ fn a_dwg_keeps_the_reference_s_contexts() {
     }
 }
 
+/// A reference made annotative in CADCraft has no contexts: with the block's flag alone AutoCAD
+/// would scale it once more, so a DWG leaves that out, and CADCraft's own record keeps both.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_flags_no_block_whose_references_lack_contexts() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = read();
+    let mut e = (**d.entity(Handle(0x40)).unwrap()).clone();
+    let scale = d.scales.first().unwrap().clone();
+    cadcraft_doc::set_annotative(&mut e, true, &scale);
+    let new = d.add(&cadcraft_doc::Space::Model, e.common, e.kind).unwrap();
+    let flagged = |d: &Drawing| {
+        let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false };
+        let dwg = cadcraft_io::write_with(d, "x.dwg", &opts).unwrap();
+        let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()).into_owned();
+        let sign = records(&text).into_iter().find(|(k, t)| k == "BLOCK_RECORD" && get(t, 2) == Some("SIGN")).unwrap();
+        (sign.1.iter().any(|(c, v)| *c == 1001 && v == "AcadAnnotative"), cadcraft_io::read(&dwg, "x.dwg").unwrap())
+    };
+    let (flag, back) = flagged(&d);
+    assert!(!flag && back.block("SIGN").unwrap().annotative);
+    assert_eq!(back.entity(new).unwrap().common.anno_scales, [scale]);
+    d.model.remove(new);
+    assert!(flagged(&d).0, "the other reference has its contexts");
+}
+
 /// Every written ACDB_ANNOTATIONSCALES dictionary entry names a written context, and every
 /// written context is listed once.
 fn listed_contexts(text: &str) -> usize {

@@ -1180,6 +1180,25 @@ fn multileaders_without_leaders_keep_their_scales_through_dwg() {
     }
 }
 
+/// A scale whose name has another ratio in the drawing's list (that list was reset, or the object
+/// came from another drawing) comes back with its own ratio, and the object with its size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scales_that_differ_from_the_list_s_keep_their_ratio_through_dwg() {
+    let mut d = of_every_kind();
+    for s in &mut d.scales {
+        s.drawing_units *= 5.0;
+    }
+    for version in DWG_WITH_CONTEXTS {
+        let back = cadcraft_io::read(&save_dwg(&d, version), "x.dwg").unwrap();
+        for a in d.model.iter().filter(|e| cadcraft_doc::is_annotative(e)) {
+            let b = back.entity(a.handle).unwrap();
+            assert_eq!(a.common.anno_scales, b.common.anno_scales, "{version:?} {:?}", a.kind);
+            assert_eq!(paper_size(a), paper_size(b), "{version:?} {:?}", a.kind);
+        }
+    }
+}
+
 /// Another application's data in the extension dictionary of an annotative object stays there,
 /// next to the contexts.
 #[cfg(not(target_arch = "wasm32"))]

@@ -50,6 +50,22 @@ const MODELLED_XDICT_KEYS: &[&str] = &["ACAD_DIMASSOC", "ACAD_LAYERSTATES", "ACA
 /// when written ([`block_contexts`]).
 const CONTEXTS_KEY: &str = "ACDBCONTEXTDATAMANAGER";
 
+/// The annotative blocks (upper-case names) with an annotative reference that has no contexts:
+/// those inserted or made annotative in CADCraft, which writes only the contexts it read. Only a
+/// DWG (`bridge`) has to know them.
+pub(crate) fn blocks_missing_contexts(d: &Drawing, bridge: bool) -> HashSet<String> {
+    if !bridge {
+        return HashSet::new();
+    }
+    let lists_contexts = |o: &&ForeignObject| is_dictionary(&o.kind) && o.tags.iter().any(|t| t.code == 3 && up(&t.value) == CONTEXTS_KEY);
+    let with: HashSet<Handle> = d.foreign.objects.iter().filter(lists_contexts).map(|o| o.handle).collect();
+    let xdict = |e: &Entity| d.foreign.entities.get(&e.handle).and_then(|x| x.xdict);
+    all_entities(d)
+        .filter(|e| cadcraft_doc::is_annotative(e) && !xdict(e).is_some_and(|x| with.contains(&x)))
+        .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.to_ascii_uppercase()) } else { None })
+        .collect()
+}
+
 /// The handles of the drawing's block references.
 fn insert_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Insert(_))).map(|e| e.handle.hex()).collect()

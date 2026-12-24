@@ -49,9 +49,15 @@ pub(crate) fn has_contexts(e: &Entity) -> bool {
 
 /// Whether the DWG writer keeps the contexts of `e`. It (acadrust 0.6.9) writes a multileader's
 /// context without the flags that follow a leader count of 0, so nothing reads it back:
-/// CADCraft's own record keeps the scales of a multileader without leaders there.
-pub(crate) fn dwg_keeps_contexts(e: &Entity) -> bool {
-    !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty())
+/// CADCraft's own record keeps the scales of a multileader without leaders there. So it does
+/// those of an object with a scale whose name has another ratio in the drawing's list: a context
+/// names its scale only, and the object would come back at the list's ratio.
+pub(crate) fn dwg_keeps_contexts(d: &Drawing, e: &Entity) -> bool {
+    let other_ratio = |s: &AnnoScale| {
+        let listed = d.scales.iter().find(|x| x.is_valid() && x.name.eq_ignore_ascii_case(&s.name));
+        listed.is_some_and(|x| (x.factor() / s.factor() - 1.0).abs() > 1e-9)
+    };
+    !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty()) && !scales(d, e).0.iter().any(other_ratio)
 }
 
 /// The scales `e` is written at (valid, each name once) and which of them is the default: the
