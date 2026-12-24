@@ -1262,6 +1262,12 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
     if let Some(apps) = &xdata {
+        // The position lock is the picture's own data, and this list is raw xdata: a call that
+        // would add or remove it is refused whole, as the lock command is the only writer. A
+        // call that gives the same lock data back stays allowed.
+        if crate::image_lock::xdata_changes_lock(&old, apps.iter().map(|(app, groups)| (app.as_str(), Some(groups.as_slice())))) {
+            return Ok(Flow::Value(Value::Nil));
+        }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
         }
@@ -1275,6 +1281,20 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && new.attribs.is_empty()
     {
         new.attribs = was.attribs.clone();
+    }
+    // An image's position lock is the entity's own metadata, and entmod rebuilds the entity from
+    // a list that need not carry it. A locked placement is not changed through entmod at all
+    // (the lock command is the only way to unlock); otherwise the metadata is kept, so an
+    // ordinary value edit does not silently unlock the image.
+    if let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&old.kind, &kind)
+        && old.common.image_position_locked()
+    {
+        // The list is stored as given, so the comparison is exact: a requested value that
+        // differs at all is a different placement, however small the difference.
+        if !crate::image_lock::same_placement_exactly(was, now) {
+            return Ok(Flow::Value(Value::Nil));
+        }
+        common.set_image_position_locked(true);
     }
     // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
     // tables, which a list has not: they are kept from the leader, and a list that gives a

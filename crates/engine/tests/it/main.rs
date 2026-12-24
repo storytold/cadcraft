@@ -110,6 +110,7 @@ mod hatch_options;
 mod hatch_viewport_frozen;
 mod helix;
 mod hidden_grip_targets;
+mod image_position_lock;
 mod import_block_xdict;
 mod inquiry_keywords;
 mod inquiry_variables;
