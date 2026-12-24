@@ -41,8 +41,8 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
-      # The installer and pin craft-common-actions' gate-setup uses for its cargo tools (a prebuilt,
-      # checksum-verified binary), at the cargo-deny version pdfcraft's gate runs.
+      # step-security's mirror of taiki-e/install-action (a prebuilt, checksum-verified binary), at the
+      # cargo-deny version pdfcraft's gate runs.
       - name: Install cargo-deny
         id: install
         uses: step-security/taiki-e-install-action@v2.87.32
@@ -57,7 +57,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-      # Builds only xtask (std, serde_json and chrono).
+      # Builds only xtask and its dependencies.
       - name: Licence expressions and elections
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         run: cargo run --locked --package xtask -- licences

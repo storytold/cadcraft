@@ -2,17 +2,17 @@
 //! licence is on the `[licenses] allow` list in deny.toml (#1935), and the licence chosen from each
 //! `OR` is printed.
 //!
-//! craft-contrib's standards/licences.md allows an expression "when every identifier in it is on
-//! this list". An `OR` offers a choice of licences, so this step reads that rule within the option
-//! chosen (storytold/craft-contrib#83 asks the standard to say so): `A OR B` passes when every
-//! identifier of `A`, or every identifier of `B`, is allowed, and the first such option in the
-//! expression's order is the one elected and printed. Within that option, every licence joined by
-//! `AND` and every `WITH` exception must be on the list. It reads every package `cargo metadata`
-//! resolves (all targets; normal, build and dev dependencies) and parses its SPDX expression (`AND`,
-//! `OR`, `WITH`, parentheses, the deprecated `/` for `OR`, `+`, `LicenseRef-*`); an expression that
-//! can't be read fails. `MPL-2.0` follows its section of the standard: it is allowed only for a
-//! third-party crate used unmodified: crates.io or an explicitly verified upstream mirror. The step also records
-//! which option of each `OR` was taken, in the allowlist's spelling.
+//! craft-contrib's standards/licences.md allows an expression when every identifier in it is on the
+//! list or, with an `OR`, when one of its alternatives passes that test (RFC-0106): `A OR B` passes
+//! when every identifier of `A`, or every identifier of `B`, is allowed, and the first such option
+//! in the expression's order is the one elected and printed. Within that option, every licence
+//! joined by `AND` and every `WITH` exception must be on the list. It reads every package `cargo
+//! metadata` resolves (all targets; normal, build and dev dependencies) and parses its SPDX
+//! expression (`AND`, `OR`, `WITH`, parentheses, the deprecated `/` for `OR`, `+`, `LicenseRef-*`);
+//! an expression that can't be read fails. `MPL-2.0` follows its section of the standard: it is
+//! allowed only for a third-party crate used unmodified: crates.io or an explicitly verified
+//! upstream mirror. The step also records which option of each `OR` was taken, in the allowlist's
+//! spelling.
 
 use std::collections::BTreeSet;
 use std::fmt;
