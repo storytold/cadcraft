@@ -160,14 +160,19 @@ fn field_length_survives_a_save() {
     assert!(d.model.replace(reference));
     let mut p = pairs(&cadcraft_io::write(&d, "x.dxf").expect("dxf"));
     assert_eq!(field_lengths(&p), [None, None, None, None], "nothing to write before it is set");
-    // Another program's file: every attribute has field length 6, after an application-defined
-    // group with a 73 of its own.
+    // Another program's file: every attribute has field length 6. Application-defined groups
+    // with a 73 of their own are before it, one of them ahead of the subclass marker with a
+    // marker of its own.
     let marks: Vec<usize> = p.iter().enumerate().filter(|(_, (c, v))| *c == 100 && v.starts_with("AcDbAttribute")).map(|(i, _)| i).collect();
     for at in marks.into_iter().rev() {
         let flags = at + p[at..].iter().position(|(c, _)| *c == 70).expect("flags");
         p.insert(flags + 1, (73, "6".into()));
         for g in [(102, "{ACME_APP"), (73, "19"), (102, "}")].into_iter().rev() {
             p.insert(at + 1, (g.0, g.1.into()));
+        }
+        let marker = p[at].1.clone();
+        for g in [(102, "{ACME_APP"), (100, marker.as_str()), (73, "23"), (102, "}")].into_iter().rev() {
+            p.insert(at, (g.0, g.1.into()));
         }
     }
     let read = read_dxf(dxf_text(&p).as_bytes()).expect("read");

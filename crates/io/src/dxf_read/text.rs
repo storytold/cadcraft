@@ -19,7 +19,7 @@ pub(super) fn attrib_props(t: &T) -> AttribProps {
 /// whose own 73 is its line spacing style), outside any application-defined group.
 pub(super) fn attrib_modes(own: &[Tag]) -> AttribModes {
     let flags = own.iter().find(|t| t.code == 70).map(Tag::i64).unwrap_or(0);
-    let sub = own.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).unwrap_or(0);
+    let sub = outside_app(own).find(|(_, t)| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).map_or(0, |(i, _)| i);
     let rest = own.get(sub..).unwrap_or_default();
     let lock_position = rest.iter().position(|t| t.code == 2).is_some_and(|at| rest.iter().skip(at + 1).any(|t| t.code == 280 && t.i64() != 0));
     let field_length = outside_app(rest).find(|(_, t)| t.code == 73).and_then(|(_, t)| i16::try_from(t.i64()).ok()).unwrap_or(0);
