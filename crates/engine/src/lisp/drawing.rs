@@ -1238,13 +1238,12 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     Value::str(&name)
 }
 
-/// A hatch loop's vertices without a last one that repeats the first. A loop made from a polyline
-/// drawn back to its start has one, and a list read back does not.
+/// A hatch loop's vertices without the last ones that repeat the first. A loop made from a
+/// polyline drawn back to its start has them, and a list read back has one fewer.
 fn without_closing_vertex(v: &[cadcraft_geom::PolyVertex]) -> &[cadcraft_geom::PolyVertex] {
-    match v {
-        [first, rest @ .., last] if first.p.near(last.p, 1e-9) => &v[..=rest.len()],
-        _ => v,
-    }
+    let Some((first, rest)) = v.split_first() else { return v };
+    let repeats = rest.iter().rev().take_while(|w| w.p.near(first.p, 1e-9)).count();
+    &v[..v.len() - repeats]
 }
 
 /// Whether two hatch loops have the same outline: the same vertices and bulges, within the
