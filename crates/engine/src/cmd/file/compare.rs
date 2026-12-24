@@ -73,6 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
                  changed: [{handle, other, type, what}], counts: {added, removed, changed, common}, regions, truncated, message}",
             )
             .noundo()
+            .report_only()
             .interactive(|_| Ok(Box::new(CompareM))),
         CommandSpec::new("compare.next", "Next Change", |s, _| step(s, 1)).params("→ {region, of}: zoom to the next area with changes").noundo(),
         CommandSpec::new("compare.previous", "Previous Change", |s, _| step(s, -1)).params("→ {region, of}").noundo(),

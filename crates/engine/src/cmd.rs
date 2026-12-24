@@ -96,6 +96,9 @@ pub struct CommandSpec {
     pub interactive: Option<Factory>,
     /// Can run inside another command with a leading apostrophe.
     pub transparent: bool,
+    /// The result only describes existing objects: a caller that chains commands by the handles
+    /// they return (`{last}` in `cadcraft-cli run`) passes over it.
+    pub report_only: bool,
 }
 
 impl CommandSpec {
@@ -112,6 +115,7 @@ impl CommandSpec {
             undoable: true,
             interactive: None,
             transparent: false,
+            report_only: false,
         }
     }
     pub const fn menu(mut self, m: &'static [&'static str]) -> Self {
@@ -144,6 +148,10 @@ impl CommandSpec {
     }
     pub const fn transparent(mut self) -> Self {
         self.transparent = true;
+        self
+    }
+    pub const fn report_only(mut self) -> Self {
+        self.report_only = true;
         self
     }
     pub fn info(&self, s: &Session) -> CommandInfo {

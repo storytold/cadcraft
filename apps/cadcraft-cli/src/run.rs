@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 // A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
 // earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
 // `viewport.set {"handle":"{last}","scale":1}` changes viewport 100. Any other string is passed
-// through unchanged, and `--script` text is never rewritten.
+// through unchanged, and `--script` text is never rewritten. A command that only reports on
+// objects ([`cadcraft_engine::CommandSpec::report_only`]) leaves it as it was.
 
 /// Why a `run` step fails.
 #[derive(Debug, thiserror::Error)]
@@ -355,7 +356,9 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     bindings.clear();
                     binding_budget = Budget::default();
                 }
-                if let Some(h) = returned_handle(&s, &r) {
+                if !cadcraft_engine::find_command(&id).is_some_and(|c| c.report_only)
+                    && let Some(h) = returned_handle(&s, &r)
+                {
                     last_handle = Some(h);
                 }
                 if !r.is_null() {
