@@ -1420,12 +1420,12 @@ fn apply(
                 r.handle = repeat_handles.get(&(e.handle, k)).copied().unwrap_or_else(|| d.new_handle());
                 // A loop whose outline is repeated at this place follows that copy of it.
                 if let (EntityKind::Hatch(h), EntityKind::Hatch(src_h)) = (&mut r.kind, &e.kind) {
-                    for (l, sl) in h.loops.iter_mut().zip(&src_h.loops) {
-                        for (s, orig) in l.sources.iter_mut().zip(&sl.sources) {
-                            let same_place = arrays.get(orig).and_then(|o| o.get(k)) == Some(v);
-                            if let Some(rh) = repeat_handles.get(&(*orig, k)).filter(|_| same_place) {
-                                *s = *rh;
-                            }
+                    let loops = h.loops.iter_mut().zip(&src_h.loops).map(|(l, sl)| (&mut l.sources, &sl.sources));
+                    let open = h.open_loops.iter_mut().zip(&src_h.open_loops).map(|(l, sl)| (&mut l.sources, &sl.sources));
+                    for (s, orig) in loops.chain(open).flat_map(|(s, orig)| s.iter_mut().zip(orig)) {
+                        let same_place = arrays.get(orig).and_then(|o| o.get(k)) == Some(v);
+                        if let Some(rh) = repeat_handles.get(&(*orig, k)).filter(|_| same_place) {
+                            *s = *rh;
                         }
                     }
                 }
