@@ -2,7 +2,7 @@
 //! circles (TTR/TTT), length parametrisation of curves, spline splitting and picking helpers.
 
 use cadcraft_doc::{Entity, EntityKind, Handle, Prim};
-use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, circle_circle, line_circle, line_line_infinite};
+use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, Vec3, circle_circle, line_circle, line_line_infinite};
 
 use crate::{EngineError, Result, Session};
 
@@ -38,6 +38,37 @@ pub fn handle_param(p: &serde_json::Value, key: &str) -> Option<Handle> {
 /// Is the entity on a locked layer, or outside the working set while a block reference is edited in place (REFEDIT)?
 pub fn is_locked(s: &Session, h: Handle) -> bool {
     s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h))
+}
+
+// ---------------- JOIN and PEDIT's rule for a connected end ----------------
+
+/// Whether an object faces down: an arc or a polyline whose normal points down Z (a line faces up
+/// whatever its normal does). AutoCAD 2024 joins a line with normal 0,0,-1 to a polyline facing up,
+/// and no line to a polyline facing down (measured).
+pub(crate) fn faces_down(e: &Entity) -> bool {
+    !matches!(e.kind, EntityKind::Line(_)) && e.common.extrusion.z < 0.0
+}
+
+/// An object's two ends' world heights: a line's own Z, an arc's centre Z, a polyline's elevation
+/// (negated for one facing down); `(0, 0)` for anything else.
+pub(crate) fn end_heights(e: &Entity) -> (f64, f64) {
+    match &e.kind {
+        EntityKind::Line(l) => (l.a.z, l.b.z),
+        // An arc's centre is in world coordinates.
+        EntityKind::Arc(a) => (a.center.z, a.center.z),
+        // A polyline's elevation runs along its normal.
+        EntityKind::LwPolyline(p) => {
+            let z = if faces_down(e) { -p.elevation } else { p.elevation };
+            (z, z)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Whether two ends meet: in plan within `plan_tol` and, when `height_tol` is given, at the same
+/// height within it.
+pub(crate) fn ends_meet(p: (Vec2, f64), q: (Vec2, f64), plan_tol: f64, height_tol: Option<f64>) -> bool {
+    p.0.near(q.0, plan_tol) && height_tol.is_none_or(|tol| (p.1 - q.1).abs() < tol)
 }
 
 // ---------------- arc constructions ----------------
@@ -146,6 +177,43 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
         }
     }
     None
+}
+
+/// Why a picked point can't set the length of a vertical line.
+pub(crate) const VERTICAL_LINE: &str = "The line is vertical; give a length instead of a point.";
+
+/// A line from its fixed end to the end that LENGTHEN moves, in 3D: the moved end stays on the
+/// line's slope (#4484).
+#[derive(Clone, Copy)]
+pub(crate) struct LineRun {
+    from: Vec3,
+    along: Vec3,
+    pub(crate) len: f64,
+}
+
+impl LineRun {
+    /// `None` for a zero-length line, which has no direction, and for one whose length is out of
+    /// range.
+    pub(crate) fn new(from: Vec3, to: Vec3) -> Option<Self> {
+        let along = to - from;
+        let len = along.len();
+        (len > EPS && len.is_finite()).then_some(LineRun { from, along, len })
+    }
+
+    /// The moved end when the line is `len` long, `None` when it is out of range.
+    pub(crate) fn end_at(self, len: f64) -> Option<Vec3> {
+        let part = |v: f64| v / self.len * len;
+        let end = self.from + Vec3::new(part(self.along.x), part(self.along.y), part(self.along.z));
+        end.is_finite().then_some(end)
+    }
+
+    /// The length that puts the end above or below `q`'s foot on the line seen from above. `None`
+    /// for a vertical line, which is a point from there.
+    pub(crate) fn len_to(self, q: Vec2) -> Option<f64> {
+        let plan = self.along.xy();
+        let run = plan.len();
+        (run > EPS * self.len.max(1.0)).then(|| (q - self.from.xy()).dot(plan / run) * (self.len / run))
+    }
 }
 
 /// Signed bulge of the arc from `a` through `m` to `b` (0 when collinear).

@@ -409,7 +409,7 @@ fn plan(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge
     let tol = edge.gap / 20.0;
     let mut p = Plan::default();
     let mut stretches_total = 0;
-    for h in crate::select::select_fence_in(d, space, frozen, &trace) {
+    for h in crate::select::select_fence_crossings_in(d, space, frozen, &trace) {
         if h == edge.handle {
             continue;
         }
@@ -702,7 +702,7 @@ impl Interactive for ExtrimM {
         // One object selected beforehand is the cutting edge.
         if s.settings.pickfirst
             && let [h] = s.selection().as_slice()
-            && s.doc().ok().and_then(|d| d.entity(*h)).is_some_and(|e| edge_kind(&e.kind))
+            && s.try_doc().and_then(|d| d.entity(*h)).is_some_and(|e| edge_kind(&e.kind))
         {
             let h = *h;
             self.set_edge(s, h);

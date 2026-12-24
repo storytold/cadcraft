@@ -69,11 +69,10 @@ fn multileader_before_2007_is_leader_and_mtext() {
         assert_eq!(count(&back, |k| matches!(k, EntityKind::MLeader(_))), 0);
         assert_eq!(count(&back, |k| matches!(k, EntityKind::Leader(_))), 2);
         assert_eq!(count(&back, |k| matches!(k, EntityKind::MText(t) if t.contents == "NOTE")), 1);
-        // The leader lines end at the landing.
-        assert!(back.model.iter().all(|e| match &e.kind {
-            EntityKind::Leader(l) => l.vertices.last() == Some(&Vec3::new(5.0, 4.0, 0.0)),
-            _ => true,
-        }));
+        // The leader lines meet at the landing, and the first one runs along it to the text.
+        let ends: Vec<Vec3> =
+            back.model.iter().filter_map(|e| if let EntityKind::Leader(l) = &e.kind { l.vertices.last().copied() } else { None }).collect();
+        assert_eq!(ends, [Vec3::new(5.75, 4.0, 0.0), Vec3::new(5.0, 4.0, 0.0)], "{v:?}");
     }
 }
 

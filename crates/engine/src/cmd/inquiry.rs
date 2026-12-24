@@ -77,13 +77,13 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Format a distance with the drawing's `LUNITS` and `LUPREC` (decimal units, four places by
 /// default).
 fn fmt_d(s: &Session, v: f64) -> String {
-    let h = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
 }
 /// Format an angle with the drawing's `AUNITS` and `AUPREC` (decimal degrees, whole degrees by
 /// default).
 fn fmt_a(s: &Session, v: f64) -> String {
-    let h = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+    let h = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
     format_angle(v, h.0, h.1)
 }
 
@@ -406,12 +406,17 @@ fn list_text(s: &Session, h: Handle) -> String {
             }
         }
         EntityKind::Text(tx) => {
+            // The baseline start: for a justified text edited since, the stored insertion
+            // point is spent to the alignment point (the writer's recompute signal), so
+            // the start is the recomputed baseline, as UCS Object reports it.
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { tx.rotation };
+            let start = crate::cmd::ucs::text_origin(d, tx, rotation);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,
-                fmt_d(s, tx.insert.x),
-                fmt_d(s, tx.insert.y),
-                fmt_d(s, tx.insert.z),
+                fmt_d(s, start.x),
+                fmt_d(s, start.y),
+                fmt_d(s, start.z),
                 fmt_d(s, tx.height),
                 tx.value,
                 fmt_a(s, tx.rotation)
@@ -494,7 +499,7 @@ fn volume_text(s: &Session, v: f64) -> String {
 /// Format a volume as a number in the drawing's `LUPREC`. Engineering and architectural units
 /// show it as a decimal number, not in feet and inches.
 fn fmt_volume(s: &Session, v: f64) -> String {
-    let (u, p) = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, if matches!(u, 3 | 4) { 2 } else { u }, p)
 }
 
@@ -540,11 +545,10 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             let geoms: Vec<Polyline> =
                 kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
             let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+            // Nested as the fill nests them: loops may share an edge.
+            let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
             let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
+            for (g, depth) in geoms.iter().zip(depths) {
                 total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
                 total.1 += g.len();
             }
@@ -748,11 +752,20 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             found.push(v);
         };
         match &e.kind {
-            EntityKind::Text(t) => push("Text", t.value.clone(), t.insert, t.height, t.rotation, &t.style, None),
+            EntityKind::Text(t) => {
+                let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+                push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t, rotation), t.height, t.rotation, &t.style, None)
+            }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter().filter(|a| !a.invisible) {
-                    push("Attribute", a.text.value.clone(), a.text.insert, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                for a in i.attribs.iter().filter(|a| a.shown()) {
+                    // A multiline attribute is placed by its embedded MTEXT; a
+                    // single-line one by its baseline (recomputed when spent).
+                    let at = match a.multiline_text() {
+                        Some(m) => m.insert,
+                        None => crate::cmd::ucs::text_origin(&st.doc, &a.text, a.text.rotation),
+                    };
+                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }
             }
             EntityKind::MLeader(m) => {

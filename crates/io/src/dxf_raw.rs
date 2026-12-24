@@ -13,7 +13,7 @@
 //! owner is gone go with it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{
@@ -129,9 +129,9 @@ fn handle(s: &str) -> Option<Handle> {
     Handle::parse_hex(s).filter(|h| h.0 != 0)
 }
 
-/// Group codes whose values are handles of other objects (DXF Reference, group code ranges).
+/// Group codes whose values are handles of other objects ([`cadcraft_doc::foreign::is_handle_group`]).
 pub(crate) fn is_pointer(code: i32) -> bool {
-    matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
+    cadcraft_doc::foreign::is_handle_group(code)
 }
 
 /// The records of a run of tags: (type, index of the record's `0` group, groups after it).
@@ -152,7 +152,8 @@ fn split(tags: &[Tag]) -> Recs<'_> {
     out
 }
 
-type Recs<'a> = Vec<(&'a str, usize, &'a [Tag])>;
+type ReadRec<'a> = (&'a str, usize, &'a [Tag]);
+type Recs<'a> = Vec<ReadRec<'a>>;
 
 /// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
 #[derive(Default)]
@@ -184,6 +185,25 @@ fn head(tags: &[Tag]) -> Head {
         }
     }
     h
+}
+
+/// [`head`]'s handle, read as a handle ([`handle`]), without the rest of the head: the loops of
+/// reading that take only the handle run over every record of the file, and building each head
+/// (its texts, reactors and extension dictionary) was most of their time.
+fn record_handle(tags: &[Tag]) -> Option<Handle> {
+    let mut in_group = false;
+    for t in tags.iter().take_while(|t| t.code < 1000) {
+        match t.code {
+            102 => in_group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).is_some(),
+            5 | 105 if !in_group => {
+                if let Some(v) = t.str_ref() {
+                    return handle(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a record has any `102` group (reactors, an extension dictionary or an application's
@@ -234,8 +254,7 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
         }
     };
     // Attributes (written with new handles each time) by their reference and tag.
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
         put(head(t).handle, ("ATTRIB".into(), key));
     }
     for (kind, _, t) in tables {
@@ -316,6 +335,45 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
     }
     out
 }
+
+/// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
+/// itself (it follows the entity's copies), and the rest of its extra, boxed and only when there
+/// is any (most records have none, and every one is held until they are all read).
+struct EntityExtra {
+    handle: Handle,
+    xdata: Vec<RawTag>,
+    rest: Option<Box<ForeignExtra>>,
+}
+
+/// The extras ([`extra`]) of the entity records `records` whose handle is an entity of the
+/// drawing (`ents`), in the order of the records, leaving out those with none. Each takes a copy
+/// of its record's other applications' xdata, and a drawing exported from Revit tags nearly every
+/// one of its hundreds of thousands of objects: on native builds the records are read on all
+/// cores, and the result is the same as one after the other.
+fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &HashSet<String>) -> Vec<EntityExtra> {
+    let one = |(kind, _, t): &&ReadRec<'_>| {
+        let handle = record_handle(t)?;
+        let &unknown = ents.get(&handle)?;
+        let mut x = extra(kind, t, true, unknown, kept);
+        let xdata = std::mem::take(&mut x.xdata);
+        let rest = (!x.is_empty()).then(|| Box::new(x));
+        (!xdata.is_empty() || rest.is_some()).then_some(EntityExtra { handle, xdata, rest })
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        records.par_iter().with_min_len(PARALLEL_RECORDS).filter_map(one).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        records.iter().filter_map(one).collect()
+    }
+}
+
+/// Records [`entity_extras`] reads on one thread at least: fewer cost more to hand out than to read.
+/// Tests use it on every target, to size a run that is read on several threads where there are.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+const PARALLEL_RECORDS: usize = 512;
 
 /// The groups of an entity's AcDbEntity subclass (after `100 AcDbEntity`, up to the next `100`).
 fn entity_groups(tags: &[Tag]) -> &[Tag] {
@@ -413,13 +471,9 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
     if xdata.is_empty() {
         return;
     }
+    // One pass per store: nearly every entity of a file from some applications has their xdata.
     let mut give = |store: &mut cadcraft_doc::EntityStore| {
-        let hs: Vec<Handle> = store.iter().map(|e| e.handle).filter(|h| xdata.contains_key(h)).collect();
-        for h in hs {
-            if let Some(xd) = xdata.remove(&h) {
-                store.modify(h, |e| e.common.xdata = xd);
-            }
-        }
+        store.modify_each(|e| xdata.remove(&e.handle), |e, xd| e.common.xdata = xd);
     };
     give(&mut d.model);
     for l in &mut d.layouts {
@@ -482,20 +536,14 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     // Extras of entities, tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
-    for (kind, _, t) in blocks.iter().chain(&entities) {
-        if matches!(*kind, "BLOCK" | "ENDBLK") {
-            continue;
-        }
-        let Some(hh) = head(t).handle.as_deref().and_then(handle) else { continue };
-        let Some(&unknown) = ents.get(&hh) else { continue };
-        let mut x = extra(kind, t, true, unknown, &kept);
+    let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
+    for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
         // Xdata belongs to the entity itself (it follows the entity's copies).
-        let xd = std::mem::take(&mut x.xdata);
         if !xd.is_empty() {
             xdata_of.entry(hh).or_insert(xd);
         }
-        if !x.is_empty() {
-            f.entities.entry(hh).or_insert(x);
+        if let Some(x) = rest {
+            f.entities.entry(hh).or_insert(*x);
         }
     }
     put_xdata(d, xdata_of);
@@ -625,12 +673,14 @@ fn extension_dictionaries(
     dictionaries
 }
 
-/// Attributes' extension dictionaries (their annotation scale contexts), by attribute.
+/// Attributes' extension dictionaries (their annotation scale contexts) and other applications'
+/// xdata, by attribute: an attribute is not an entity of the drawing, so its xdata stays here.
 fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs), kept: &HashSet<String>) {
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
-        if let Some(xd) = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)) {
-            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict: Some(xd), ..ForeignExtra::default() });
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
+        let xdict = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x));
+        let xdata = foreign_xdata("ATTRIB", t);
+        if xdict.is_some() || !xdata.is_empty() {
+            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
     }
 }
@@ -942,21 +992,30 @@ fn constraint_nodes(sec: &[Tag]) -> Option<Vec<(usize, usize, bool)>> {
     Some(out)
 }
 
-/// The identities across saves (an attribute's handle is new each time) of ATTRIB records, in
-/// order: the reference's handle, the tag and the attribute's place among the reference's
-/// attributes with that tag (a block can have two attributes with one tag; reading and writing
-/// keep their order).
-fn attrib_keys<'a>(attribs: impl Iterator<Item = &'a [Tag]>) -> Vec<String> {
+/// The identities across saves (an attribute's handle is new each time) of the ATTRIB records
+/// among `recs` (type, groups, payload), in order: the reference's handle, the tag and the
+/// attribute's place among the reference's attributes with that tag (a block can have two
+/// attributes with one tag; reading and writing keep their order). An attribute belongs to the
+/// INSERT it follows, as the reader assigns it, whatever its own owner group says; only an
+/// attribute that follows no INSERT falls back to that group.
+fn attrib_keys<'a, T>(recs: impl Iterator<Item = (&'a str, &'a [Tag], T)>) -> Vec<(T, String)> {
     let mut seen: HashMap<String, usize> = HashMap::new();
-    attribs
-        .map(|t| {
-            let base = format!("{}/{}", head(t).owner.unwrap_or_default(), up(&val(t, 2).unwrap_or_default()));
-            let n = seen.entry(base.clone()).or_insert(0);
-            let key = format!("{base}/{n}");
-            *n += 1;
-            key
-        })
-        .collect()
+    let mut insert: Option<String> = None;
+    let mut out = Vec::new();
+    for (kind, t, payload) in recs {
+        match kind {
+            "INSERT" => insert = head(t).handle,
+            "ATTRIB" => {
+                let owner = insert.clone().or_else(|| head(t).owner).unwrap_or_default();
+                let base = format!("{owner}/{}", up(&val(t, 2).unwrap_or_default()));
+                let n = seen.entry(base.clone()).or_insert(0);
+                out.push((payload, format!("{base}/{n}")));
+                *n += 1;
+            }
+            _ => insert = None,
+        }
+    }
+    out
 }
 
 /// An attribute's identity ([`attrib_keys`]) split: its reference, tag and place among the
@@ -1520,8 +1579,8 @@ struct Rec {
 /// The written attributes' identities ([`attrib_keys`]), by record start.
 fn written_attribs(recs: &[Rec], tags: &[Tag]) -> HashMap<usize, String> {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
-    let attrib_recs: Vec<&Rec> = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS") && r.kind == "ATTRIB").collect();
-    attrib_recs.iter().map(|r| r.start).zip(attrib_keys(attrib_recs.iter().map(|r| body(r)))).collect()
+    let recs = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS"));
+    attrib_keys(recs.map(|r| (r.kind.as_str(), body(r), r.start))).into_iter().collect()
 }
 
 /// The kept annotation scale contexts of block references and their attributes, up to date with
@@ -1674,6 +1733,123 @@ fn is_unknown_assoc_action(tags: &[RawTag]) -> bool {
     assoc_action_marker(tags).is_some() && assoc_action_list(tags).is_none()
 }
 
+/// How a kept object depends on another in the dependency prune of [`finish`].
+#[derive(Clone, Copy)]
+enum Link {
+    /// The other is its `dependentOnObject`.
+    Target,
+    /// The other is its owner (group 330).
+    Owner,
+    /// Its owner is null and the other holds it by group 360.
+    Holder,
+    /// The other is an action of unknown form that names it.
+    Named,
+}
+
+/// Mark dropped in `alive_memo` the kept dependencies whose `dependentOnObject` is not written, and
+/// the kept objects whose owner, as [`owner_of`] finds it, is dropped, until nothing more goes.
+/// `objs`: the kept objects by handle; `own`: their group 330 owners; `hard`: their hard owners;
+/// `roles` and `entities`: the written roles and entities a target may name.
+fn prune_dependencies(
+    f: &Foreign,
+    objs: &HashMap<String, &ForeignObject>,
+    own: &HashMap<String, Option<String>>,
+    hard: &HashMap<String, Vec<String>>,
+    roles: &HashMap<ForeignKey, String>,
+    entities: &HashSet<String>,
+    alive_memo: &mut HashMap<String, bool>,
+) {
+    // A dependency stays while a written action of unknown form names it by group 330 or 360, or is
+    // its owner. That action's list and count stay as read, and only the dangling target becomes
+    // null. Each kept action is classified once, here.
+    let unknown_actions: HashSet<String> = f.objects.iter().filter(|o| is_unknown_assoc_action(&o.tags)).map(|o| o.handle.hex()).collect();
+    // What an object's fate depends on, by the object it names: when that one is dropped, the object
+    // is looked at again. Built once, so the prune takes time linear in the objects and their links
+    // whatever order a chain of them has in the file.
+    let mut watchers: HashMap<String, Vec<(String, Link)>> = HashMap::new();
+    // For each dependency: how many written actions of unknown form name it.
+    let mut named_by: HashMap<String, usize> = HashMap::new();
+    // For each object with a null owner and hard owners: how many of them are written.
+    let mut holders: HashMap<String, usize> = HashMap::new();
+    // Each dependency's target, read once.
+    let mut targets: HashMap<String, String> = HashMap::new();
+    let live = |m: &HashMap<String, bool>, h: &str| m.get(h) == Some(&true);
+    for o in f.objects.iter().filter(|o| live(alive_memo, &o.handle.hex())) {
+        let h = o.handle.hex();
+        if unknown_actions.contains(&h) {
+            let named: HashSet<String> =
+                o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 330 | 360)).map(|t| norm(&t.value)).collect();
+            for n in named {
+                *named_by.entry(n.clone()).or_default() += 1;
+                watchers.entry(h.clone()).or_default().push((n, Link::Named));
+            }
+        }
+        if let Some(t) = assoc_dependency_target(o) {
+            if objs.contains_key(&t) {
+                watchers.entry(t.clone()).or_default().push((h.clone(), Link::Target));
+            }
+            targets.insert(h.clone(), t);
+        }
+        match own.get(&h).cloned().flatten().filter(|o| o != "0") {
+            Some(owner) => watchers.entry(owner).or_default().push((h.clone(), Link::Owner)),
+            None => {
+                let owners = hard.get(&h).map(Vec::as_slice).unwrap_or_default();
+                if !owners.is_empty() {
+                    holders.insert(h.clone(), owners.iter().filter(|x| live(alive_memo, x)).count());
+                }
+                for x in owners {
+                    watchers.entry(x.clone()).or_default().push((h.clone(), Link::Holder));
+                }
+            }
+        }
+    }
+    // Every written object is looked at once, and again when its target or owner is dropped or when
+    // the last of its hard owners or naming actions is: at most four times, whatever the file holds.
+    let mut queue: VecDeque<String> = f.objects.iter().map(|o| o.handle.hex()).filter(|h| live(alive_memo, h)).collect();
+    while let Some(h) = queue.pop_front() {
+        if !live(alive_memo, &h) {
+            continue;
+        }
+        // The owner is found as for the first liveness pass ([`owner_of`]). A null-owner child goes
+        // with its hard owner, and a child with another live hard owner stays.
+        let owner_dropped = match own.get(&h).cloned().flatten().filter(|o| o != "0") {
+            Some(owner) => objs.contains_key(&owner) && !live(alive_memo, &owner),
+            None => holders.get(&h) == Some(&0),
+        };
+        let kept_by_unknown = named_by.get(&h).is_some_and(|&n| n > 0)
+            || own.get(&h).and_then(Option::as_deref).is_some_and(|owner| unknown_actions.contains(owner) && live(alive_memo, owner));
+        let dead_target = !kept_by_unknown
+            && targets.get(&h).is_some_and(|t| {
+                if objs.contains_key(t) {
+                    !live(alive_memo, t)
+                } else if let Some(role) = handle(t).and_then(|th| f.targets.get(&th)) {
+                    !roles.contains_key(role)
+                } else {
+                    !entities.contains(t)
+                }
+            });
+        if !(owner_dropped || dead_target) {
+            continue;
+        }
+        alive_memo.insert(h.clone(), false);
+        for (w, link) in watchers.get(&h).map(Vec::as_slice).unwrap_or_default() {
+            // A count matters only once it reaches zero.
+            let count = match link {
+                Link::Named => named_by.get_mut(w),
+                Link::Holder => holders.get_mut(w),
+                Link::Target | Link::Owner => None,
+            };
+            if let Some(n) = count {
+                *n = n.saturating_sub(1);
+                if *n > 0 {
+                    continue;
+                }
+            }
+            queue.push_back(w.clone());
+        }
+    }
+}
+
 /// Remaps the kept data's handles onto a written file.
 struct Map<'a> {
     f: &'a Foreign,
@@ -1687,6 +1863,13 @@ struct Map<'a> {
     entities: HashSet<String>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
     scales: &'a HashMap<String, ForeignKey>,
+    /// Handles records of the written file hold, kept objects' new handles included.
+    taken: HashSet<String>,
+    /// The first handle a new object can get, in this drawing or the file reopened: the drawing's
+    /// own seed, which the file carries and reopening starts from (#495), not the written header's,
+    /// which is above the records numbered here. Never in the band reserved from
+    /// [`cadcraft_doc::HANDLE_LIMIT`] up, whose seeds reading does not restore.
+    seed: u64,
 }
 
 impl Map<'_> {
@@ -1710,9 +1893,29 @@ impl Map<'_> {
         self.entities.contains(&v).then_some(v)
     }
 
-    /// A kept group with its handle remapped (a dangling one becomes null).
+    /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
+    /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
+    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
+    /// below the seed, where a new object could take it, now or once the file is reopened.
+    ///
+    /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
+    /// of the file stays as read, even above the seed, unless it named a kept object or a record that
+    /// is gone since, or a written record holds it now: a reader would take it for a reference to that
+    /// record, and a later save would renumber it. One that named a deleted entity stays as read.
     fn group(&self, r: &RawTag) -> Tag {
-        if is_pointer(r.code) { Tag::s(r.code, self.get(&r.value).unwrap_or_else(|| "0".into())) } else { tag(r) }
+        if !is_pointer(r.code) {
+            return tag(r);
+        }
+        let mapped = self.get(&r.value).unwrap_or_else(|| {
+            let v = norm(&r.value);
+            let named = self.raw.contains(&v) || handle(&v).is_some_and(|h| self.f.targets.contains_key(&h));
+            if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
+                return r.value.clone();
+            }
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            if r.code == 1005 && free { v } else { "0".into() }
+        });
+        Tag::s(r.code, mapped)
     }
 
     /// A `102 {NAME` group of the handles that still exist (nothing if none does).
@@ -1736,15 +1939,17 @@ impl Map<'_> {
             i += 1;
             if r.code == 102 && r.value.trim().starts_with('{') {
                 // A `{NAME` group is a handle list (`{ACAD_REACTORS 330 … }`) only when every
-                // group inside it is a reference. Application data groups also use 102 brackets
-                // with mixed values and their own closing form — the AcDs thumbnail schema's
+                // group inside it is a reference under one code. Application data groups also use 102
+                // brackets with mixed values and their own closing form — the AcDs thumbnail schema's
                 // `{ATTRRECORD 341 h 2 name 280 1 291 1 ATTRRECORD}` — and collapsing those into
                 // a handle list rewrote the handle under the LAST code read (291, a bool) and
-                // dropped the rest, which strict DXF readers reject. Those are written as read,
-                // references remapped, by the plain path below.
+                // dropped the rest, which strict DXF readers reject. References under different
+                // codes are a record too (a layer's linetype in one viewport: `335` viewport,
+                // `343` linetype). Those are written as read, references remapped, by the plain
+                // path below: a dangling one becomes null, so the others keep their places.
                 let end = (i..o.tags.len()).find(|&k| o.tags[k].code == 102).unwrap_or(o.tags.len());
                 let inner = &o.tags[i..end];
-                if !inner.is_empty() && !inner.iter().all(|n| is_pointer(n.code)) {
+                if inner.first().is_some_and(|f| !is_pointer(f.code) || inner.iter().any(|n| n.code != f.code)) {
                     out.push(tag(r));
                     continue;
                 }
@@ -1794,6 +1999,43 @@ impl Map<'_> {
 }
 
 /// The extras of a written record, if the drawing keeps any for it.
+/// The foreign-record key for a written BLOCK name: a renamed user block's
+/// extras live under its source name; a record keeping a renamed block's
+/// original name (a layout's) gets none of them.
+fn source_block_key(
+    written: &str,
+    renamed_out: &HashMap<String, String>,
+    renamed_src: &HashSet<String>,
+    layout_src: &HashMap<String, String>,
+) -> Option<String> {
+    let w = up(written);
+    // A layout record whose written name was allocated differently from its
+    // stored source name keeps its own source key (even when the written name
+    // was a renamed user block's source name).
+    if let Some(s) = layout_src.get(&w) {
+        return Some(s.clone());
+    }
+    if let Some(s) = renamed_out.get(&w) {
+        return Some(s.clone());
+    }
+    if renamed_src.contains(&w) {
+        return None;
+    }
+    Some(w)
+}
+
+/// Written→source block-name resolution for renamed blocks, as [`finish`]
+/// computes it: `out` maps an emitted name to its source name, `src` holds
+/// the source names a layout record may have kept, and `layout` maps a
+/// layout's written block name to its stored source name when the writer
+/// allocated it a different name.
+#[derive(Clone, Copy)]
+struct RenamedSource<'a> {
+    out: &'a HashMap<String, String>,
+    src: &'a HashSet<String>,
+    layout: &'a HashMap<String, String>,
+}
+
 fn extra_for<'a>(
     f: &'a Foreign,
     xd: &XdataOf,
@@ -1801,6 +2043,7 @@ fn extra_for<'a>(
     rec: &Rec,
     body: &[Tag],
     block: &str,
+    renamed: RenamedSource,
 ) -> Option<Cow<'a, ForeignExtra>> {
     match (rec.sec.as_str(), rec.kind.as_str()) {
         ("BLOCKS", "BLOCK") => f.records.get(&("BLOCK".to_string(), block.to_string())).map(Cow::Borrowed),
@@ -1810,7 +2053,11 @@ fn extra_for<'a>(
         ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, handle(&head(body).handle?)?),
         ("TABLES", kind) => {
             let name = up(&val(body, 2).unwrap_or_default());
-            f.records.get(&(kind.to_string(), name)).map(Cow::Borrowed)
+            // A BLOCK_RECORD's extras are keyed by the source block name, like
+            // the BLOCK record's: resolve through the rename plan (user blocks,
+            // dimension pictures and allocated layout names).
+            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed.out, renamed.src, renamed.layout)? } else { name };
+            f.records.get(&(kind.to_string(), key)).map(Cow::Borrowed)
         }
         _ => None,
     }
@@ -1887,25 +2134,61 @@ pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>
     }
 }
 
+/// How the writer renamed blocks for this write: user blocks colliding with a
+/// layout name, and dimension pictures allocated a fresh `*D` name. Raw-entity
+/// planning and foreign-extra lookups follow both maps to the written names.
+pub(crate) struct BlockRenames<'a> {
+    pub user: &'a HashMap<String, String>,
+    pub dim: &'a HashMap<String, String>,
+    /// Layout written block name → stored source block name, for layouts the
+    /// writer emitted under a different name (active `*Paper_Space` ownership,
+    /// collision renumbering).
+    pub layout: &'a HashMap<String, String>,
+}
+
+/// `finish`'s switches and rename maps, bundled to keep its signature small.
+pub(crate) struct FinishOpts<'a> {
+    pub modern: bool,
+    pub target_modern: bool,
+    pub strings: bool,
+    pub bridge: bool,
+    pub renames: BlockRenames<'a>,
+}
+
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
 /// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
-pub(crate) fn finish(
-    tags: &mut Vec<Tag>,
-    d: &Drawing,
-    reactors: &HashMap<Handle, Vec<String>>,
-    modern: bool,
-    target_modern: bool,
-    strings: bool,
-    bridge: bool,
-) -> HashSet<Handle> {
-    let f = d.foreign.as_ref();
+pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
+    let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let layout_src = renames.layout;
+    // The named page setups go into the dictionary the file had, when they changed.
+    let patched = crate::dxf_write::page_setups_foreign(d);
+    let f = patched.as_ref().unwrap_or(d.foreign.as_ref());
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
         return HashSet::new();
     }
+    // Written (output) name → source name for renamed user blocks, and the
+    // renamed source names themselves: foreign BLOCK extras are keyed by
+    // source name, so a renamed block looks its extras up there, while a
+    // layout record whose written name took a renamed block's source name
+    // resolves through its own layout source-name map instead.
+    let (renamed_out, renamed_src): (HashMap<String, String>, HashSet<String>) = {
+        let mut inv: HashMap<String, String> = HashMap::new();
+        let mut srcs: HashSet<String> = HashSet::new();
+        for b in d.blocks.values() {
+            // Dimension pictures rename through the allocator's own map (they
+            // are excluded from the user-block renames): their extras follow too.
+            if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
+                inv.insert(up(out), up(&b.name));
+                srcs.insert(up(&b.name));
+            }
+        }
+        (inv, srcs)
+    };
+    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src };
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -1916,7 +2199,13 @@ pub(crate) fn finish(
     for (h, k) in identities(&tables, &blocks, &entities, &objects) {
         roles.entry(k).or_insert(h);
     }
-    let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
+    // The roles by written name, before the source names are added: an unmodelled entity's owner
+    // is found by the name its space is written under, which a source role (a renamed block's
+    // original name) may also be, for another record (a layout that kept it).
+    let written_roles = roles.clone();
+    add_source_roles(&mut roles, d, &renames, layout_src);
+    // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
+    let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
     // doesn't write (appended below, in this order). A kept proxy's group 91 is renumbered to its
     // class's place here; a proxy whose class isn't written is dropped (#1812).
@@ -1930,7 +2219,7 @@ pub(crate) fn finish(
     // A proxy is dropped when its class isn't written, or when its strings have no place here.
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
-    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern);
+    let mut planned = plan_unknown(d, &recs, tags, &written_roles, modern, target_modern, renames);
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {
@@ -1955,7 +2244,7 @@ pub(crate) fn finish(
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags);
+    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
@@ -2030,60 +2319,7 @@ pub(crate) fn finish(
     // the kept objects whose owner, as [`owner_of`] finds it, is a dropped dependency. Leaving an
     // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
     let entities: HashSet<String> = all_entities(d).map(|e| e.handle.hex()).filter(|h| written.contains(h)).collect();
-    // A dependency stays when an action of unknown form names it by group 330 or 360, or is its
-    // owner. That action's list and count stay as read, and only the dangling target becomes null.
-    // Each kept action is classified once, here.
-    let unknown_actions: Vec<&ForeignObject> = f.objects.iter().filter(|o| is_unknown_assoc_action(&o.tags)).collect();
-    let unknown_handles: HashSet<String> = unknown_actions.iter().map(|o| o.handle.hex()).collect();
-    let unknown_refs: HashSet<String> = unknown_actions
-        .iter()
-        .flat_map(|o| o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 330 | 360)).map(|t| norm(&t.value)))
-        .collect();
-    let in_unknown_action =
-        |h: &str| unknown_refs.contains(h) || own.get(h).and_then(Option::as_deref).is_some_and(|owner| unknown_handles.contains(owner));
-    // Each pass that changes something drops at least one live object, so the loop ends.
-    loop {
-        let mut changed = false;
-        for o in &f.objects {
-            let h = o.handle.hex();
-            if alive_memo.get(&h) != Some(&true) || in_unknown_action(&h) {
-                continue;
-            }
-            let dead_target = assoc_dependency_target(o).is_some_and(|t| {
-                if objs.contains_key(&t) {
-                    alive_memo.get(&t) != Some(&true)
-                } else if let Some(role) = handle(&t).and_then(|th| f.targets.get(&th)) {
-                    !roles.contains_key(role)
-                } else {
-                    !entities.contains(&t)
-                }
-            });
-            if dead_target {
-                alive_memo.insert(h, false);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-        // The owner is found as for the first liveness pass ([`owner_of`]). A null-owner child goes
-        // with its hard owner, and a child with another live hard owner stays.
-        let mut cascade = true;
-        while cascade {
-            cascade = false;
-            for o in &f.objects {
-                let h = o.handle.hex();
-                if alive_memo.get(&h) != Some(&true) {
-                    continue;
-                }
-                let owner = owner_of(own.get(&h).cloned().flatten(), &h, &hard, |x| alive_memo.get(x) == Some(&true));
-                if owner.is_some_and(|owner| objs.contains_key(&owner) && alive_memo.get(&owner) != Some(&true)) {
-                    alive_memo.insert(h, false);
-                    cascade = true;
-                }
-            }
-        }
-    }
+    prune_dependencies(f, &objs, &own, &hard, &roles, &entities, &mut alive_memo);
     // New handles for the written kept objects, above every written handle and the seed.
     let mut fresh = Fresh::new(tags);
     // The entities of unmodeled types join the records only below, so their handles are not in
@@ -2101,7 +2337,17 @@ pub(crate) fn finish(
         }
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
-    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales };
+    let taken = written.iter().chain(alive.values()).cloned().collect();
+    let map = Map {
+        f,
+        alive,
+        raw: objs.keys().cloned().collect(),
+        roles,
+        entities,
+        scales: &rec.scales,
+        taken,
+        seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
+    };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
@@ -2137,7 +2383,14 @@ pub(crate) fn finish(
             record(&map, &ur, ub, x.as_deref(), Some(extra), false, &mut out);
         }
         out.extend(tags.get(r.start).cloned());
-        let x = extra_for(f, &xd, &attribs, r, b, &block);
+        // The rename resolution applies only to BLOCK records (whose extras are
+        // keyed by block name): entity records inside a renamed-away layout
+        // block keep their own handle-keyed extras.
+        let x = if r.kind == "BLOCK" {
+            source_block_key(&block, renamed.out, renamed.src, renamed.layout).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, renamed))
+        } else {
+            extra_for(f, &xd, &attribs, r, b, &block, renamed)
+        };
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
             out.extend(b.iter().map(|tag| {
@@ -2161,6 +2414,27 @@ pub(crate) fn finish(
     map.alive.keys().filter_map(|h| handle(h)).collect()
 }
 
+/// Renamed layout records and user blocks keep their source roles: a retained
+/// pointer to a source record resolves to the written record.
+fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, renames: &BlockRenames<'_>, layout_src: &HashMap<String, String>) {
+    for (written, source) in layout_src {
+        for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
+            if let Some(h) = roles.get(&(kind.to_string(), up(written))).cloned() {
+                roles.insert((kind.to_string(), source.clone()), h);
+            }
+        }
+    }
+    for b in d.blocks.values() {
+        if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
+            for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
+                if let Some(h) = roles.get(&(kind.to_string(), up(out))).cloned() {
+                    roles.insert((kind.to_string(), up(&b.name)), h);
+                }
+            }
+        }
+    }
+}
+
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
 /// layer states) as kept dictionary → the written one.
@@ -2170,6 +2444,7 @@ fn kept_dictionaries(
     attribs: &HashMap<usize, String>,
     recs: &[Rec],
     tags: &[Tag],
+    renamed: RenamedSource<'_>,
 ) -> (HashSet<String>, HashMap<String, String>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
@@ -2179,7 +2454,12 @@ fn kept_dictionaries(
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
         }
-        let Some(kept) = extra_for(f, xd, attribs, r, body(r), &block).and_then(|x| x.xdict) else { continue };
+        let kept = if r.kind == "BLOCK" {
+            source_block_key(&block, renamed.out, renamed.src, renamed.layout).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, renamed))
+        } else {
+            extra_for(f, xd, attribs, r, body(r), &block, renamed)
+        };
+        let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
         match head(body(r)).xdict {
             None => {
                 attached.insert(kept.hex());
@@ -2247,6 +2527,7 @@ fn plan_unknown(
     roles: &HashMap<ForeignKey, String>,
     modern: bool,
     target_modern: bool,
+    renames: BlockRenames,
 ) -> HashMap<usize, Vec<(String, Vec<Tag>)>> {
     let stored = d.foreign.data_store_entities();
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
@@ -2277,16 +2558,24 @@ fn plan_unknown(
     let mut stores: Vec<(&cadcraft_doc::EntityStore, Option<String>, bool, Option<usize>, &str)> = Vec::new();
     let model_end = layouts.first().and_then(|l| first_at(&l.entities)).or(ents_end);
     stores.push((&d.model, br("*Model_Space"), false, model_end, "ENTITIES"));
+    // The final allocated names, as the writer's block plan emitted them: a layout read
+    // under a numbered name (`*PAPER_SPACE229`) keeps it, and raw entities follow it there.
+    let names = cadcraft_doc::Layout::block_record_names(&layouts);
     for (i, l) in layouts.iter().enumerate() {
         if i == 0 {
             stores.push((&l.entities, br("*Paper_Space"), true, ents_end, "ENTITIES"));
         } else {
-            let name = format!("*Paper_Space{}", i - 1);
-            stores.push((&l.entities, br(&name), true, endblk(&name), "BLOCKS"));
+            let name = &names[i];
+            stores.push((&l.entities, br(name), true, endblk(name), "BLOCKS"));
         }
     }
     for b in d.blocks.values() {
-        stores.push((&b.entities, br(&b.name), false, endblk(&b.name), "BLOCKS"));
+        // A block renamed for a layout collision is written under its new name:
+        // its raw entities follow it there, not into the layout's block. User
+        // blocks rename through `block_renames`; dimension pictures (skipped
+        // there) through the allocator's own map.
+        let out_name = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))).map(|s| s.as_str()).unwrap_or(&b.name);
+        stores.push((&b.entities, br(out_name), false, endblk(out_name), "BLOCKS"));
     }
     for (store, owner, paper, end, sec) in stores {
         let (Some(owner), Some(end)) = (owner, end) else { continue };
@@ -2557,6 +2846,8 @@ fn add_appids(out: &mut Vec<Tag>, kept: &[String]) {
     }
     // New handles above the seed, which is then moved past them.
     let mut fresh = Fresh::new(out);
+    // An arbitrary handle saved as read ([`Map::group`]) names no record: these must not take its number.
+    fresh.used.extend(out.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0));
     let mut add = Vec::new();
     for app in &missing {
         add.extend([
@@ -2584,6 +2875,32 @@ fn seed_index(tags: &[Tag]) -> Option<usize> {
 /// The header's next free handle.
 fn seed(tags: &[Tag]) -> u64 {
     seed_index(tags).and_then(|i| tags.get(i)).and_then(|t| Handle::parse_hex(&t.str())).map_or(0, |h| h.0)
+}
+
+/// How far above the seed the DWG encoder may number the records it adds, far more than it does.
+const ENCODER_ROOM: u64 = 0x1_0000;
+
+/// Moves the header's next free handle past the arbitrary handles (320–329) saved as read just above
+/// it: the DWG encoder numbers the records it adds from there, and none of them may take the number of
+/// a handle that names no record ([`Map::group`]). Handles further up are out of its reach, and following
+/// them could use up the numbers left for new objects.
+pub(crate) fn seed_past_arbitrary_handles(tags: &mut [Tag]) {
+    let Some(at) = seed_index(tags) else { return };
+    let old = seed(tags);
+    let mut held: Vec<u64> = tags
+        .iter()
+        .filter(|t| matches!(t.code, 320..=329))
+        .filter_map(|t| Handle::parse_hex(&t.str()))
+        .map(|h| h.0)
+        .filter(|h| (old..cadcraft_doc::HANDLE_LIMIT).contains(h))
+        .collect();
+    held.sort_unstable();
+    let next = held.into_iter().fold(old, |next, h| if h.saturating_sub(next) < ENCODER_ROOM { h + 1 } else { next });
+    if next != old
+        && let Some(t) = tags.get_mut(at)
+    {
+        *t = Tag::s(5, format!("{next:X}"));
+    }
 }
 
 /// New handles for records added to written tags: above the seed and every handle written, and
@@ -2622,6 +2939,34 @@ fn max_handle(tags: &[Tag]) -> u64 {
 }
 
 #[cfg(test)]
+mod record_handle_tests {
+    use super::*;
+
+    /// `record_handle` reads the handle `head` does: the first `5` or `105` outside `102` groups,
+    /// trimmed, in any case, with `0` and text that is no handle read as none.
+    #[test]
+    fn record_handle_is_heads_handle() {
+        let s = |c: i32, v: &str| Tag::s(c, v);
+        let records: Vec<Vec<Tag>> = vec![
+            vec![s(5, "2A"), s(330, "1F")],
+            vec![s(5, " 002a "), s(330, "1F")],
+            vec![s(105, "ff")],
+            vec![s(5, "0")],
+            vec![s(5, "zz"), s(5, "2B")],
+            vec![s(102, "{ACAD_REACTORS"), s(5, "99"), s(330, "1"), s(102, "}"), s(5, "3C")],
+            vec![s(102, "{ACAD_XDICTIONARY"), s(360, "7"), s(102, "}")],
+            vec![s(102, "{APP"), s(5, "77"), s(102, "{NESTED"), s(102, "}"), s(5, "4D")],
+            vec![s(8, "0"), Tag::i(62, 1), s(5, "5E")],
+            vec![s(1001, "APP"), s(5, "6F")],
+            vec![],
+        ];
+        for r in &records {
+            assert_eq!(record_handle(r), head(r).handle.and_then(|h| handle(&h)), "{r:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod hard_owner_tests {
     use super::hard_owners;
 
@@ -2642,6 +2987,31 @@ mod hard_owner_tests {
         assert_eq!(holders.len(), count);
         for (i, holder) in holders.iter().enumerate() {
             assert_eq!(holder, &format!("{i:X}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod entity_extras_tests {
+    use super::*;
+
+    /// Enough records to be read on several threads: each extra comes back with its own record's
+    /// handle and xdata, in the records' order, and a record of no entity of the drawing gives none.
+    #[test]
+    fn extras_keep_their_records_and_order() {
+        let count = 20 * PARALLEL_RECORDS;
+        let tags: Vec<Vec<Tag>> =
+            (1..=count).map(|i| vec![Tag::s(5, format!("{i:X}")), Tag::s(8, "0"), Tag::s(1001, "APP"), Tag::s(1000, format!("v{i}"))]).collect();
+        let recs: Vec<ReadRec<'_>> = tags.iter().map(|t| ("LINE", 0, t.as_slice())).collect();
+        let records: Vec<&ReadRec<'_>> = recs.iter().collect();
+        // Every third record is no entity of the drawing.
+        let ents: HashMap<Handle, bool> = (1..=count).filter(|i| i % 3 != 0).map(|i| (Handle(i as u64), false)).collect();
+        let extras = entity_extras(&records, &ents, &HashSet::new());
+        let expected: Vec<usize> = (1..=count).filter(|i| i % 3 != 0).collect();
+        assert_eq!(extras.len(), expected.len());
+        for (x, i) in extras.iter().zip(expected) {
+            assert_eq!(x.handle, Handle(i as u64));
+            assert_eq!(x.xdata.last().map(|r| r.value.as_str()), Some(format!("v{i}").as_str()));
         }
     }
 }
