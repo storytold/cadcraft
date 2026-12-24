@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, LwPolyline, Space};
-use cadcraft_geom::{Vec2, Vec3};
+use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 
 /// Definition point names in the order they are tried.
 const POINTS: [&str; 5] = ["defpt", "p13", "p14", "p15", "p16"];
@@ -61,11 +61,11 @@ pub(crate) fn arc_segments(p: &LwPolyline) -> impl Iterator<Item = (usize, cadcr
 fn find_segment(p: &LwPolyline, arc: &cadcraft_geom::Arc, arrow: Option<f64>) -> Option<((bool, bool, f64), usize)> {
     let mut best: Option<((bool, bool, f64), usize)> = None;
     for (i, a) in arc_segments(p).filter(|(_, a)| same_circle((a.center, a.radius), (arc.center, arc.radius))) {
-        let shared = shared_sweep(&a, arc);
-        if shared <= 1e-6 {
+        let (same, shared) = (same_arc(&a, arc), shared_sweep(&a, arc));
+        if !same && shared <= 1e-6 {
             continue;
         }
-        let rank = (same_arc(&a, arc), arrow.is_some_and(|x| a.contains_angle(x)), shared);
+        let rank = (same, arrow.is_some_and(|x| a.contains_angle(x)), shared);
         if best.is_none_or(|(b, _)| rank > b) {
             best = Some((rank, i));
         }
@@ -448,10 +448,30 @@ fn reordered(before: &LwPolyline, after: &LwPolyline) -> bool {
     (0..n).filter(|&j| near(p[0].p, q[j].p)).any(|j| same(&|i| j + i) || same(&|i| j + n - i))
 }
 
+/// How far down an edit moved the vertex numbers of a closed polyline when it replaced one side
+/// (FILLET and CHAMFER across a side number the vertices from the first picked one). `None` when
+/// a vertex kept its number, or when the polyline was moved, turned or scaled as a whole.
+fn shifted(before: &LwPolyline, after: &LwPolyline) -> Option<usize> {
+    let (p, q) = (&before.vertices, &after.vertices);
+    let n = p.len();
+    if !before.closed || n != q.len() || p.iter().zip(q).any(|(a, b)| near(a.p, b.p)) {
+        return None;
+    }
+    let side = |v: &[PolyVertex], i: usize| v[i].p.dist(v[(i + 1) % n].p);
+    let length = |v: &[PolyVertex]| (0..n).map(|i| side(v, i)).sum::<f64>();
+    let (was, is) = (length(p), length(q));
+    if (0..n).all(|i| (side(p, i) / was - side(q, i) / is).abs() < 1e-6 && (p[i].bulge.abs() - q[i].bulge.abs()).abs() < 1e-6) {
+        return None;
+    }
+    // All vertices but the two ends of the new side are where they were.
+    (1..n).find(|&by| n > 3 && (0..n).filter(|&i| near(p[(i + by) % n].p, q[i].p)).count() + 2 >= n)
+}
+
 /// Attachments to the arc segments of a polyline whose vertices got other numbers. When some
 /// were added or removed, each goes to what is left of its arc, and is dropped when nothing is.
 /// When they are in another order, it goes to the same arc; without one the polyline was moved
-/// onto its own vertices (MIRROR of a symmetric outline), which keeps their numbers.
+/// onto its own vertices (MIRROR of a symmetric outline), which keeps their numbers. When one
+/// side was replaced, each goes along with the numbers.
 fn follow_segments(assoc: &mut Vec<DimAssoc>, was: &Dimension, before: &Drawing, after: &Drawing) {
     let arrow = arrow_angle(assoc);
     assoc.retain_mut(|a| {
@@ -464,6 +484,10 @@ fn follow_segments(assoc: &mut Vec<DimAssoc>, was: &Dimension, before: &Drawing,
         }
         let resized = p.vertices.len() != q.vertices.len() || p.closed != q.closed;
         if !resized && !reordered(p, q) {
+            if let Some(by) = shifted(p, q) {
+                let n = q.vertices.len();
+                a.snap = on_segment(&a.snap, (segment + n - by) % n);
+            }
             return true;
         }
         match segment_arc(p, segment).and_then(|arc| find_segment(q, &arc, arrow)) {

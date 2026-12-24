@@ -322,6 +322,37 @@ fn a_radius_dimension_turns_with_its_arc_at_survey_coordinates() {
     }
 }
 
+/// FILLET across a side of a closed polyline numbers its vertices from the first picked side. The
+/// dimension of another arc stays on it, and the one of the replaced arc shows the new radius.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_when_another_corner_is_filleted() {
+    let quarter = (std::f64::consts::PI / 8.0).tan();
+    let corners = [
+        json!([42, 2]),
+        json!({"p": [42, 15], "bulge": quarter}),
+        json!([37, 20]),
+        json!([0, 20]),
+        json!([0, 0]),
+        json!({"p": [40, 0], "bulge": quarter}),
+    ];
+    for first in 0..corners.len() {
+        let mut vertices = corners.to_vec();
+        vertices.rotate_left(first);
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let pl = handle(&s.execute("pline", &json!({"vertices": vertices, "closed": true})).unwrap());
+        let radius =
+            |s: &mut Session, on: [f64; 2]| handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": on, "at": [60, 10]})).unwrap());
+        let (kept, replaced) = (radius(&mut s, [40.5, 18.5]), radius(&mut s, [41.4, 0.6]));
+        let before = dimension(&s, kept);
+        s.execute("fillet", &json!({"h1": pl.hex(), "h2": pl.hex(), "p1": [20, 0], "p2": [42, 10], "radius": 3})).unwrap();
+        let (after, new) = (dimension(&s, kept), dimension(&s, replaced));
+        assert!(!after.assoc.is_empty() && !new.assoc.is_empty(), "from vertex {first}: {after:?} {new:?}");
+        assert!(after.defpt.xy().dist(before.defpt.xy()) < 1e-6 && after.p15.xy().dist(before.p15.xy()) < 1e-6, "from vertex {first}: {after:?}");
+        assert!((new.defpt.xy().dist(new.p15.xy()) - 3.0).abs() < 1e-6, "from vertex {first}: {new:?}");
+    }
+}
+
 /// When BREAK leaves both ends of an arc, the dimension goes with the end its arrow is on.
 #[test]
 fn a_radius_dimension_goes_with_the_piece_under_its_arrow() {
