@@ -163,7 +163,25 @@ pub fn tags(d: &Drawing, version: Version) -> Vec<Tag> {
 
 /// [`tags`], with the foreign objects the file keeps, by their handles in the drawing.
 fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false);
+    file_tags(d, version, keeps_old_visual_styles(d, version))
+}
+
+/// Whether a DXF of `version` keeps visual styles in the older layout. A 2013 or later file doesn't
+/// take them over from an earlier one, whose layout it would mix with its own (#4785). It keeps
+/// those that were read from a 2013 or later file, or from one that doesn't say its version:
+/// another program can write that layout there, as the DXF Reference has it.
+fn keeps_old_visual_styles(d: &Drawing, version: Version) -> bool {
+    version < Version::R2013 || d.foreign.version.as_deref().and_then(Version::for_acadver).is_none_or(|from| from >= Version::R2013)
+}
+
+/// The tags AutoLISP reads the drawing's non-graphic records from: a 2018 file's, with the visual
+/// styles such a file leaves out, which the drawing still has.
+pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
+    file_tags(d, Version::R2018, true).0
+}
+
+fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -238,7 +256,7 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
@@ -249,10 +267,27 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
+        }
+    }
+    lost
+}
+
+/// What a DXF of `version` leaves out because of visual styles in the older layout (#4785), counted
+/// by DXF type: those styles and what they own. Found by comparing what the writer keeps with and
+/// without them, so a style whose owner is gone, which is in no version's file, is not counted.
+pub fn dxf_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
+    use cadcraft_doc::foreign::old_visual_style;
+    let mut lost = craft_dwg::Unwritten::new();
+    if !keeps_old_visual_styles(d, version) && d.foreign.objects.iter().any(old_visual_style) {
+        let (_, with) = file_tags(d, version, true);
+        let (_, without) = file_tags(d, version, false);
+        for object in d.foreign.objects.iter().filter(|object| with.contains(&object.handle) && !without.contains(&object.handle)) {
+            let count = lost.entry(object.kind.trim().to_ascii_uppercase()).or_default();
+            *count = count.saturating_add(1);
         }
     }
     lost
@@ -292,7 +327,7 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
     match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
