@@ -301,7 +301,14 @@ impl Ellipse {
         let mb = ma * self.ratio;
         norm_angle((y / mb.max(EPS)).atan2(x / ma))
     }
+    /// The point of the ellipse (or elliptical arc) nearest to `p`: exact through craft-conic, and
+    /// on the tessellated curve for a degenerate ellipse, which craft-conic leaves to the app.
     pub fn closest(&self, p: Vec2) -> Vec2 {
+        let v = |v: Vec2| craft_conic::Vec2::new(v.x, v.y);
+        let exact = craft_conic::Ellipse { center: v(self.center), major: v(self.major), ratio: self.ratio, start: self.start, end: self.end };
+        if let Some(q) = exact.closest(v(p)) {
+            return Vec2::new(q.x, q.y);
+        }
         let mut pts = Vec::new();
         self.tessellate(self.major.len() * 1e-3, &mut pts);
         nearest_on_polyline(&pts, p).unwrap_or(self.center)

@@ -18,6 +18,9 @@ cadcraft-geom = { path = "crates/geom" }
 # DXF tags: the shared reader and writer (moved from crates/dxf; craft-libs#791).
 craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-dwg = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+# Exact ellipse kernel (storytold/craft-libs#5189). Pinned to that PR's head until it merges; the
+# craft-libs rev move then puts it on the same rev as the crates above.
+craft-conic = { git = "https://github.com/storytold/craft-libs", rev = "9b49aede88300910cf633db5996ff1ffa259a793" }
 craft-shx = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }

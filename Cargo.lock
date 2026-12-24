@@ -889,6 +889,7 @@ dependencies = [
 name = "cadcraft-geom"
 version = "0.22.1"
 dependencies = [
+ "craft-conic",
  "serde",
 ]
 
@@ -1510,6 +1511,11 @@ dependencies = [
 name = "craft-codepage"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+
+[[package]]
+name = "craft-conic"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=9b49aede88300910cf633db5996ff1ffa259a793#9b49aede88300910cf633db5996ff1ffa259a793"
 
 [[package]]
 name = "craft-control"
