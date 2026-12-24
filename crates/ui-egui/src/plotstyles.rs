@@ -156,7 +156,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Plot Style Manager"),
-        Dialog::new(crate::tl!("Plot Style Manager")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(760., 460.))),
+        Dialog::new(crate::tl!("Plot Style Manager")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(760., 640.))),
         |ui| {
             action = content(app, ctx, ui, Some(DIALOG_GRID_HEIGHT));
         },
@@ -662,7 +662,13 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
         // The same editor in the dialog and in the dock: it also lists the exact colours the
         // drawing uses that the table has no entry for yet.
         if let Ok(doc) = app.session.state() {
-            edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, grid_height);
+            // Keep the folder and the new-style row visible when the dialog is
+            // resized or the table controls wrap. The dock sizes its own grid.
+            let height = grid_height.map(|limit| {
+                let footer = 96.0 + if named { 40.0 } else { 0.0 } + if app.services.open_folder.is_some() { 30.0 } else { 0.0 };
+                (ui.clip_rect().bottom() - ui.cursor().top() - footer).clamp(120.0, limit)
+            });
+            edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, height);
         }
         if named {
             ui.separator();

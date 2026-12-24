@@ -45,9 +45,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     // A centred tool needs a stable hit target from its first frame. Seed the
     // height from the selected page, keeping the short pages compact.
     let height = match tab {
-        "files" => 516.0,
+        "files" => 470.0,
         "selection" => 460.0,
-        "display" | "preferences" => 410.0,
+        "display" => 410.0,
+        "preferences" => 362.0,
         _ => 344.0,
     };
     let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(WIDTH + 16.0, height)));
@@ -673,7 +674,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
         Dialog::new(crate::tl!("Visual Effect Settings"))
             .opened(Bind::bound(open))
             .resizable(true)
-            .overlay(|layer| layer.size(vec2(WIDTH + 16.0, 440.0))),
+            .overlay(|layer| layer.size(vec2(WIDTH + 16.0, 392.0))),
         |ui| {
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
