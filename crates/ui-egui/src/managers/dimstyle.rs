@@ -179,7 +179,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     } else if matches!(st.page, Page::List) {
         (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 405.0))))
     } else if matches!(st.page, Page::Compare) {
-        (egui::Id::unique((STATE, "compare")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 450.0))))
+        (egui::Id::unique((STATE, "compare")), dialog.resizable(true))
     } else {
         // Short pages need only the preview height. Long pages scroll the
         // settings column independently, leaving the action row in view.
@@ -696,6 +696,9 @@ fn combo(ui: &mut egui::Ui, id: egui::Id, label: &str, cur: &Value, options: Vec
 }
 
 fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, overrides: &Map<String, Value>) {
+    // The scroll area caps long comparisons. Let a short list of differences
+    // determine the window height while preserving space for the four columns.
+    ui.set_min_width(704.0);
     let mut names: Vec<String> = d.dim_styles.iter().map(|s| s.name.clone()).collect();
     // The current settings can be compared too: the current style with its overrides.
     if !overrides.is_empty() {
