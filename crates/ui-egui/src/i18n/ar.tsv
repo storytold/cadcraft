@@ -308,7 +308,7 @@
 	Enter angle of xline (0)	أدخل زاوية الخط الإرشادي (0)
 	Enter area of rectangle in current units	أدخل مساحة المستطيل بالوحدات الحالية
 	Enter attribute prompt	أدخل موجه السمة
-	Enter attribute tag name	أدخل اسم وسم السمة
+	Enter attribute tag name	أدخل اسم السمة
 	Enter attribute value	أدخل قيمة السمة
 	Enter block name	أدخل اسم الكتلة
 	Enter constraint type	أدخل نوع القيد
@@ -1753,8 +1753,8 @@ menu	View	عرض
 	Enter an option to change	أدخل خياراً لتغييره
 	Enter angle of xline (0) or	أدخل زاوية الخط الإرشادي (0) أو
 	Enter array type	أدخل نوع المصفوفة
-	Enter attribute tag	أدخل وسم السمة
-	Enter attribute tag specification	أدخل وسم السمة المطلوب
+	Enter attribute tag	أدخل اسم السمة
+	Enter attribute tag specification	أدخل اسم السمة المطلوب
 	Enter attribute value specification	أدخل قيمة السمة المطلوبة
 	Enter attribute visibility setting	أدخل إعداد ظهور السمات
 	Enter block name or select a block reference	أدخل اسم الكتلة أو اختر مرجع كتلة
@@ -1865,7 +1865,7 @@ menu	View	عرض
 	Enter new order	أدخل الرتبة الجديدة
 	Enter new prompt	أدخل الموجه الجديد
 	Enter new string	أدخل النص الجديد
-	Enter new tag	أدخل الوسم الجديد
+	Enter new tag	أدخل اسم السمة الجديد
 	Enter new text height	أدخل ارتفاع النص الجديد
 	Enter new text insertion point	أدخل نقطة الإدراج الجديدة للنص
 	Enter new text rotation angle	أدخل زاوية تدوير النص الجديدة
@@ -2537,8 +2537,8 @@ menu	View	عرض
 	Styles in use	أنماط قيد الاستخدام
 	Suppress arrows	إخفاء الأسهم الخارجية
 	Symbols and Arrows	رموز وأسهم
-	Tag	وسم
-	Tag: {tag}	وسم: {tag}
+	Tag	اسم السمة
+	Tag: {tag}	اسم السمة: {tag}
 	Text Settings	إعدادات النص
 	Text Style	نمط النص
 	Text Style Manager	مدير أنماط النص
@@ -2569,7 +2569,7 @@ menu	View	عرض
 	The style was not renamed: {reason}	لم تتم إعادة تسمية النمط: {reason}
 	The style {style} has been modified. Do you want to save your changes?	تم تعديل النمط {style}. هل تريد حفظ التغييرات؟
 	The table is removed from this drawing. Undo brings it back.	تتم إزالة الجدول من هذا الرسم. يمكنك استعادته بالتراجع.
-	The tag must not be empty or contain spaces	يجب ألا يكون الوسم فارغاً أو يحتوي على مسافات
+	The tag must not be empty or contain spaces	يجب ألا يكون اسم السمة فارغاً أو يحتوي على مسافات
 	The viewport of layout {name} is locked: unlock it to change its area	نافذة عرض التخطيط {name} مقفلة: ألغِ قفلها لتغيير منطقتها
 	The width factor must be above 0 and at most 100.	يجب أن يكون معامل العرض أكبر من 0 ولا يزيد على 100.
 	There is no file system here to open {file} from; choose the file instead.	لا يوجد هنا نظام ملفات لفتح {file} منه؛ اختر الملف بدلاً من ذلك.
