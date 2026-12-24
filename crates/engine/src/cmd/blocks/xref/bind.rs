@@ -147,6 +147,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
         }
     }
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
+    // Objects outside the bound blocks can name the renamed layers in their XDATA.
+    d.rename_xdata_layers(|n| get(Sym::Layer, n));
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
     let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
@@ -252,6 +254,10 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
+                // XDATA can name a layer the drawing doesn't have: there is nothing to bind.
+                if s == Sym::Layer && !taken(d, s, &n) {
+                    continue;
+                }
                 let to = xbind_in(d, s, &n, depth + 1)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }

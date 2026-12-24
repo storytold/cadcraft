@@ -220,6 +220,7 @@ impl Used {
     /// Note what `e` uses; returns the blocks it references.
     fn note(&mut self, e: &Entity) -> Vec<String> {
         self.layers.insert(up(&e.common.layer));
+        self.layers.extend(cadcraft_doc::xdata_layer_names(&e.common.xdata).map(up));
         self.linetypes.insert(up(&e.common.linetype));
         let mut blocks = Vec::new();
         match &e.kind {

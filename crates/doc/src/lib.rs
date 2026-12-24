@@ -23,6 +23,7 @@ mod refedit;
 mod store;
 mod tables;
 mod xclip;
+mod xdata_layers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,6 +51,7 @@ pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
+pub use xdata_layers::{xdata_layer_names, xdata_layer_names_mut};
 
 /// Handles at or above this are not followed: a file may name one (an object's handle, or its
 /// `$HANDSEED`), and the four billion handles above the limit stay free for the drawing's own

@@ -138,7 +138,31 @@ pub fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<Strin
             set.extend(u.graphics.iter().map(|g| g.common.layer.to_ascii_lowercase()));
         }
     }
+    set.extend(d.xdata_layers());
     set
+}
+
+/// Whether a layer can be made for the XDATA layer name `name`.
+pub(crate) fn can_make(name: &str) -> bool {
+    valid_name(name) && name.trim() == name
+}
+
+/// Make the layers `xdata` names that the drawing lacks, as the layer an object is put on is made:
+/// a command that writes XDATA must not leave it naming a layer the file won't hold.
+pub(crate) fn ensure_xdata_layers(d: &mut cadcraft_doc::Drawing, xdata: &[cadcraft_doc::RawTag]) {
+    for name in cadcraft_doc::xdata_layer_names(xdata).filter(|n| can_make(n)) {
+        d.ensure_layer(name);
+    }
+}
+
+/// The first layer name in the XDATA `xdata` that the drawing lacks and no layer can be made for.
+/// A name the object already carries (`had`, as a file can hold one) is let be.
+pub(crate) fn unusable_xdata_layer<'a>(
+    d: &cadcraft_doc::Drawing,
+    xdata: &'a [cadcraft_doc::RawTag],
+    had: &[cadcraft_doc::RawTag],
+) -> Option<&'a str> {
+    cadcraft_doc::xdata_layer_names(xdata).find(|n| !can_make(n) && d.layer(n).is_none() && !cadcraft_doc::xdata_layer_names(had).any(|h| h == *n))
 }
 
 pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {
@@ -308,6 +332,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         rename_in_states(d, &renames);
         notes = super::hatch::rename_traced_layers(d, &renames);
         d.rename_proxy_layer(&old, &nn);
+        d.rename_xdata_layers(|n| n.eq_ignore_ascii_case(&old).then(|| nn.clone()));
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
         }
@@ -368,7 +393,7 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
-        return Err(bad("layer.delete", "layer has objects on it"));
+        return Err(bad("layer.delete", "layer has objects on it or is named by xdata"));
     }
     d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
