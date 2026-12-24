@@ -31,6 +31,19 @@ impl HatchLoop {
     /// retained, so saving the loop as a polyline changes its geometry rather than only how
     /// the boundary is encoded.
     pub const SAMPLED_CURVE: i64 = 1 << 6;
+
+    /// The loop as a path of one edge, which [`HatchOpenLoop::moves_from`] and
+    /// [`HatchOpenLoop::transform`] take.
+    pub fn as_path(&self) -> HatchOpenLoop {
+        HatchOpenLoop { edges: vec![self.vertices.clone()], polyline: Some(!self.open), boundary_flags: 0, sources: self.sources.clone() }
+    }
+
+    /// Move a loop stored as open as it is, instead of filling it again from its objects (closed).
+    pub fn transform_open(&mut self, m: &Mat3) {
+        let mut path = self.as_path();
+        path.transform(m);
+        self.vertices = path.edges.into_iter().flatten().collect();
+    }
 }
 
 /// A boundary path stored as not closed (DXF group 92 bit 32): its edges are out of order or

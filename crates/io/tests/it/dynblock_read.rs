@@ -923,9 +923,8 @@ fn a_path_stored_as_open_is_closed_when_filled_again_from_its_polyline() {
     let polyline =
         "0 LWPOLYLINE\n5 36\n330 1D\n100 AcDbEntity\n8 0\n100 AcDbPolyline\n90 4\n70 1\n10 20\n20 -1\n10 36\n20 -1\n10 36\n20 1\n10 20\n20 1\n";
     let hatches = [hatch("3A", true, &rect, &["36"]), hatch("3B", false, &rect, &["36"])].concat().replace("72 0\n73 1\n", "72 0\n73 0\n");
-    let src = fixture()
-        .replace("71 1\n330 30\n1010 40", "71 2\n330 30\n330 36\n1010 40")
-        .replace("21 25\n31 0\n0 ENDBLK\n", &format!("21 25\n31 0\n{polyline}{hatches}0 ENDBLK\n"));
+    let still = fixture().replace("21 25\n31 0\n0 ENDBLK\n", &format!("21 25\n31 0\n{polyline}{hatches}0 ENDBLK\n"));
+    let src = still.replace("71 1\n330 30\n1010 40", "71 2\n330 30\n330 36\n1010 40");
     let (mut d, r) = door_reference(&src);
     let open = |d: &cadcraft_doc::Drawing| -> Vec<bool> {
         let b = d.block(&block_of(d, &r.hex())).unwrap();
@@ -937,6 +936,11 @@ fn a_path_stored_as_open_is_closed_when_filled_again_from_its_polyline() {
     let stretched = vec![(20.0, -1.0), (30.0, -1.0), (30.0, 1.0), (20.0, 1.0)];
     assert_eq!(hatch_loops(&d, r), [stretched, rect.to_vec()]);
     assert_eq!(open(&d), [false, true], "the hatch that isn't linked keeps its path as it was");
+    // A change that leaves the polyline as it was leaves the path open.
+    let (mut d, r) = door_reference(&still);
+    cadcraft_doc::dynblock::set_property(&mut d, r, "Width", "30").unwrap();
+    assert_eq!(hatch_loops(&d, r), [rect.to_vec(), rect.to_vec()]);
+    assert_eq!(open(&d), [true, true]);
 }
 
 #[test]

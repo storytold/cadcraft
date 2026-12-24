@@ -423,3 +423,54 @@ fn picking_the_hatch_takes_the_objects_of_its_open_paths() {
     s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
     assert_eq!(s.selection(), [h, square, line]);
 }
+
+/// Four corners stored as open (group 73 = 0), without the point that would close them.
+fn stored_open(s: &mut Session, h: Handle) {
+    change(s, h, |x| x.loops[0].open = true);
+}
+
+/// A path stored as open is closed only when it is filled again from a changed boundary, not when
+/// it goes along with it.
+#[test]
+fn a_path_stored_as_open_stays_open_when_it_goes_along_with_its_object() {
+    let edits: [(&str, Value); 5] = [
+        ("move", json!({ "from": [0, 0], "to": [3, 0] })),
+        ("rotate", json!({ "base": [0, 0], "angle": 30 })),
+        ("mirror", json!({ "p1": [0, 0], "p2": [1, 3], "erase": true })),
+        ("scale", json!({ "base": [1, 1], "factor": 2 })),
+        ("scale", json!({ "base": [1, 1], "x": 2, "y": 3 })),
+    ];
+    for (command, args) in edits {
+        let (mut s, [square, line, h]) = drawing();
+        stored_open(&mut s, h);
+        let was = hatch(&s, h).loops[0].vertices.clone();
+        let mut args = args.clone();
+        args["handles"] = json!([square.hex(), line.hex(), h.hex()]);
+        s.execute(command, &args).unwrap();
+        let x = hatch(&s, h);
+        assert!(x.loops[0].open, "{command} {args}");
+        assert!(x.associative && x.loops[0].sources == [square], "{command} {args}");
+        let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(square).unwrap().kind else { panic!() };
+        assert_ne!(x.loops[0].vertices, was);
+        let on = |v: &PolyVertex| p.vertices.iter().any(|w| w.p.near(v.p, 1e-9));
+        assert!(x.loops[0].vertices.len() == 4 && x.loops[0].vertices.iter().all(on), "{command} {args}");
+    }
+    // One corner moved: filled again, and closed as the polyline is.
+    let (mut s, [.., h]) = drawing();
+    stored_open(&mut s, h);
+    s.execute("stretch", &json!({ "window": [[9, 9], [11, 11]], "delta": [5, 5] })).unwrap();
+    let l = &hatch(&s, h).loops[0];
+    assert!(!l.open && l.vertices.iter().any(|v| v.p.near(Vec2::new(15.0, 15.0), 1e-9)), "{l:?}");
+}
+
+#[test]
+fn a_scale_xy_copy_of_a_path_stored_as_open_stays_open() {
+    for (x, y) in [(2, 2), (2, 3)] {
+        let (mut s, [square, line, h]) = drawing();
+        stored_open(&mut s, h);
+        s.execute("scale", &json!({ "handles": [square.hex(), line.hex(), h.hex()], "base": [0, 0], "x": x, "y": y, "copy": true })).unwrap();
+        let c = copied(&s, h);
+        assert!(c.loops[0].open && c.associative, "{x}, {y}");
+        assert!(c.loops[0].vertices.iter().any(|v| v.p.near(Vec2::new(20.0, 10.0 * f64::from(y)), 1e-9)), "{x}, {y}: {:?}", c.loops[0].vertices);
+    }
+}
