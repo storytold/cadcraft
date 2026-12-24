@@ -6486,3 +6486,33 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
     assert_eq!(firsts, [2.0, 4.0]);
 }
+
+/// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record
+/// has its number: not one the encoder adds either, the dictionaries a drawing doesn't have (#4685).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
+    crate::dwg_worker::allow_in_process();
+    // Past every number the save gives a record, the encoder's too.
+    let values: String = (0x1000..0x1800).map(|h| format!("320\n{h:X}\n")).collect();
+    let src = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nDEMO\n350\n11\n\
+         0\nXRECORD\n5\n11\n330\n10\n100\nAcDbXrecord\n280\n1\n{values}0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(src.as_bytes(), "x.dxf").unwrap();
+    let stored = |text: &str| -> Vec<String> {
+        let pairs = dxf_pairs(text);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "320").is_some()).expect("the XRECORD");
+        record.iter().filter(|p| p.0 == "320").map(|p| p.1.clone()).collect()
+    };
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&write_dwg(&d, Version::R2018).unwrap().0).unwrap()).unwrap();
+    let (read_in, kept) = (stored(&src), stored(&saved));
+    assert_eq!(kept, stored(&bridge), "the encoder changes no value");
+    let pairs = dxf_pairs(&saved);
+    let records: std::collections::HashSet<&str> = pairs.iter().filter(|p| p.0 == "5" || p.0 == "105").map(|p| p.1.as_str()).collect();
+    // The save clears a number that one of its records has, and only such a number.
+    let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
+    assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
+}
