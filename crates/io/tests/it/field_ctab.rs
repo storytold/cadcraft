@@ -995,6 +995,13 @@ fn an_extension_dictionary_linked_from_elsewhere_is_left_as_it_is() {
     assert_the_field_stays(&d);
 }
 
+#[test]
+fn an_edited_text_keeps_the_dictionary_its_xdata_names() {
+    let (mut d, h, dict) = one_field();
+    d.modify_entity(h, |e| e.common.xdata = vec![tag(1001, "MYAPP"), tag(1005, &dict.hex())]).unwrap();
+    assert_the_field_stays(&d);
+}
+
 /// A field linked from a group an entity keeps (a table cell of an entity CADCraft doesn't model,
 /// or a handle in another application's extended data) stays on its edited text.
 #[test]
