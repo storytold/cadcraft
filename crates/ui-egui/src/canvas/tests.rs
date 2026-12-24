@@ -318,6 +318,55 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
     assert!(smoothed < raw, "egui's smoothed delta lags behind: {smoothed} of {raw}");
 }
 
+/// While the wheel turns, the highlight stays as it was: the object under the pointer is picked
+/// again once the wheel has rested, or at once when the pointer moves.
+#[test]
+fn zooming_picks_under_the_pointer_again_once_the_wheel_rests() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("line", &serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let _ = app.session.zoom_extents();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
+        app.logic(&ctx);
+        let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+        ctx.run_ui(input, |ui| app.ui(ui)).textures_delta.clear();
+    };
+    frame(&mut app, Vec::new(), 0.0);
+    // Near enough to the line to pick it, and too far once the view is zoomed in on the pointer.
+    let reach = app.session.settings.pickbox.max(1.0) as f32 * 1.5;
+    let at = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0)) + vec2(0.0, -0.8 * reach);
+    frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.1);
+    let line = app.session.doc().unwrap().model.handles().first().copied();
+    assert_eq!(app.canvas.hover, line);
+    let scale = app.canvas.xf.unwrap().scale;
+    let notch = || wheel(egui::MouseWheelUnit::Line, 1.0, egui::Modifiers::NONE);
+    // Notches closer together than the rest: no pick, however long the wheel turns.
+    let mut time = 0.2;
+    for _ in 0..8 {
+        frame(&mut app, vec![notch()], time);
+        assert_eq!(app.canvas.hover, line, "at {time}");
+        time += ZOOM_REST * 0.75;
+    }
+    assert!(app.canvas.xf.unwrap().scale > scale * 1.5, "the view zoomed in at every notch");
+    frame(&mut app, Vec::new(), time + ZOOM_REST);
+    assert_eq!(app.canvas.hover, None, "the line is out of reach at this zoom");
+    // A pointer that moves is picked under at once, also just after a notch.
+    time += 1.0;
+    frame(&mut app, vec![notch()], time);
+    assert_eq!(app.canvas.hover, None);
+    let on_line = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0));
+    frame(&mut app, vec![egui::Event::PointerMoved(on_line)], time + 0.01);
+    assert_eq!(app.canvas.hover, line);
+    // So is a view that pans under the resting pointer just after a notch.
+    let state = app.session.state_mut().unwrap();
+    let view = state.view();
+    state.set_view_quiet(cadcraft_engine::View { center: view.center + Vec2::new(0.0, view.height / 4.0), ..view });
+    frame(&mut app, Vec::new(), time + 0.02);
+    assert_eq!(app.canvas.hover, None);
+}
+
 /// The text painted by one frame of the app at `pointer`.
 pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2) -> String {
     painted_text_with(app, ctx, pointer, egui::Modifiers::NONE)
@@ -872,6 +921,7 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
         other_name: String::new(),
         other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
         other_path: None,
+        xdata: false,
         added: Vec::new(),
         removed: Vec::new(),
         changed: Vec::new(),

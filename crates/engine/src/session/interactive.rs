@@ -599,7 +599,7 @@ impl Session {
             }
             Err(e) => {
                 // Invalid input: report and keep prompting (AutoCAD re-prompts).
-                self.echo(e.to_string());
+                self.refuse(e.to_string());
                 self.running = Some(run);
                 Ok(())
             }
@@ -629,7 +629,7 @@ impl Session {
         // routine (Esc, or the expression failed): it is no command of the routine's.
         let host = self.lisp_host_ends(self.suspended.is_some());
         if find_command(&run.id).is_some_and(|c| c.undoable)
-            && let Err(e) = self.refuse_non_finite(None, &run.started, &run.selection_before, &run.id)
+            && let Err(e) = self.refuse_non_finite_since(&run.started, &run.before, &run.selection_before, &run.id)
         {
             self.echo(e.to_string());
         }
@@ -660,6 +660,17 @@ impl Session {
             self.echo(m);
         }
         self.after_command(Some(&run.started), None, true);
+        // The passes above can leave what the command did not: a dimension's cached measurement
+        // with DIMLFAC applied can overflow. As in `execute`, the check runs on the drawing the
+        // command leaves behind (a no-op when the first check already put the drawing back). Both
+        // checks look for the command's bad objects since the drawing it opened on, and go back to
+        // the undo baseline, not to that drawing: an edit a program made meanwhile (`execute`
+        // advances the baseline) is accepted work and stays, unless the baseline holds a bad object.
+        if find_command(&run.id).is_some_and(|c| c.undoable)
+            && let Err(e) = self.refuse_non_finite_since(&run.started, &run.before, &run.selection_before, &run.id)
+        {
+            self.echo(e.to_string());
+        }
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
@@ -690,7 +701,7 @@ impl Session {
     /// The post-command passes, in order, run after every command — by [`Session::execute`] and
     /// when an interactive command finishes — so their edits land in the command's own undo step:
     /// group membership is pruned, constraints are inferred, purged and re-solved, and
-    /// associative dimensions and hatches follow their sources. A new pass is added here, once.
+    /// associative dimensions, hatches and room labels follow their sources. A new pass is added here, once.
     ///
     /// `before` is the drawing the command started from; `uid` (when known) is the document it
     /// started in, so associativity is not applied across a document switch; `ok` is false for a
@@ -702,6 +713,7 @@ impl Session {
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
+        cmd::blocks::roomtag::after_command(self, before, uid);
     }
 
     fn resume_suspended(&mut self) {
@@ -860,7 +872,27 @@ impl Session {
             common.color = cadcraft_doc::color::Color::True(cadcraft_doc::color::Rgb(0x2f, 0x6b, 0xff));
         }
         out.extend(kinds.into_iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k }));
+        self.preview_paper_lfac(&mut out);
         out
+    }
+
+    /// A preview has no stored handle, so the renderer measures it as in model space. In paper
+    /// space, give a previewed dimension the factor a negative DIMLFAC applies there, as an
+    /// override on the preview copy.
+    fn preview_paper_lfac(&self, ents: &mut [Entity]) {
+        let Ok(d) = self.doc() else { return };
+        if !self.space().is_paper() {
+            return;
+        }
+        for e in ents {
+            let cadcraft_doc::EntityKind::Dimension(dm) = &mut e.kind else { continue };
+            let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+            if st.linear_factor < 0.0 {
+                // Drop other spellings of DIMLFAC, so this one is the value applied.
+                dm.overrides.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != Some("linearFactor"));
+                dm.overrides.insert("linearFactor".into(), st.linear_factor_in(true).into());
+            }
+        }
     }
 
     /// The value the cursor would give at the active command's prompt (see

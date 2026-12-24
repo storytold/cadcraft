@@ -128,6 +128,8 @@ impl W {
     fn dimval(&mut self, code: i32, v: DimVal, xdata: bool) {
         match v {
             DimVal::Real(x) => self.f(if xdata { 1040 } else { code }, x),
+            DimVal::Angle(deg) if xdata => self.f(1040, deg.to_radians()),
+            DimVal::Angle(deg) => self.f(code, deg),
             DimVal::Int(i) => self.i(if xdata { 1070 } else { code }, i),
             DimVal::Str(t) => {
                 if xdata || !t.is_empty() {
@@ -173,10 +175,17 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
 /// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
 /// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
 /// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+/// Text inside an application's `102 {NAME` … `102 }` group is its own and is left as it is.
 fn capitalize_lookup_marker(tags: &mut [Tag]) {
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookUpParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -302,9 +311,16 @@ fn bridge_markers(tags: &mut [Tag]) {
             }
         }
     }
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookupParameter");
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookupParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -355,5 +371,26 @@ mod tests {
         assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
         capitalize_lookup_marker(&mut tags);
         assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
+
+    #[test]
+    fn an_applications_102_group_keeps_its_text_when_the_lookup_marker_is_spelled() {
+        let group = || {
+            vec![
+                Tag::s(0, "ACME_WIDGET"),
+                Tag::s(102, "{ACME"),
+                Tag::s(100, "acdbblocklookupparameter"),
+                Tag::s(102, "}"),
+                Tag::s(100, "acdbblocklookupparameter"),
+            ]
+        };
+        let mut tags = group();
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookUpParameter");
+        let mut tags = group();
+        bridge_markers(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookupParameter");
     }
 }

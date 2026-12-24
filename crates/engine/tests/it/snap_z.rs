@@ -367,4 +367,14 @@ fn an_arc_continues_at_the_level_of_the_last_end() {
             assert_eq!((s.doc().unwrap().model.iter().count(), level(&s)), (2, Some(5.0)), "{last:?} {go_on:?}");
         }
     }
+    // A polyline facing down keeps its elevation along its normal: the world height is negated.
+    for go_on in [&["arc", ""][..], &["arc.continue"]] {
+        let mut s = Session::new();
+        type_all(&mut s, &["pline", "0,0,5", "10,0", ""]);
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion.z = -1.0).unwrap();
+        type_all(&mut s, go_on);
+        type_all(&mut s, &["20,10"]);
+        assert_eq!((s.doc().unwrap().model.iter().count(), level(&s)), (2, Some(-5.0)), "{go_on:?}");
+    }
 }

@@ -22,6 +22,7 @@ pub(crate) mod groups;
 pub(crate) mod hatch;
 mod image;
 pub(crate) mod inquiry;
+pub use inquiry::hatch_area;
 pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
@@ -64,6 +65,7 @@ pub use txt2mtxt::Txt2MtxtOptions;
 mod ucs;
 mod utility;
 mod view;
+pub use view::WHEEL_NOTCH;
 
 pub mod curves;
 pub mod helpers;
