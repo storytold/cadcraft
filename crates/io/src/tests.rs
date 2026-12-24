@@ -6499,7 +6499,7 @@ fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
 
 /// A loop flagged as not closed may come first and carry source objects: skipping it consumes
 /// its edges and its 97/330 groups, so the closed loop after it is read whole, with its own
-/// source. Only bit 32 drops a loop: 32 alone too; other flags (outermost 16, none) keep it.
+/// source. Only bit 32 drops an open loop: 32 alone too; other flags (outermost 16, none) keep it.
 #[test]
 fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
@@ -6536,9 +6536,44 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     assert!(h.iter().all(|h| h.loops.is_empty()), "{h:?}");
 
     // Bit 32 alone drops a loop; 16 (outermost) and 0 keep theirs.
-    let h = read_hatches(&[hatch(&[(32, square(0.0, 1.0), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
+    let h = read_hatches(&[hatch(&[(32, open.clone(), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
     let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
     assert_eq!(firsts, [2.0, 4.0]);
+}
+
+/// A loop flagged as not closed whose edges do meet (#4907) is read as a closed one: also when its
+/// corners differ by rounding, or its edges are out of order, turned around or curved. One edge
+/// short, or running back along itself, it encloses nothing and is left out.
+#[test]
+fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let d = 1e-10;
+    let sides = [line(0.0, 0.0, 2.0, d), line(2.0, 0.0, 2.0 + d, 1.0), line(2.0, 1.0, 0.0, 1.0 - d), line(0.0, 1.0, d, 0.0)];
+    let mixed = [line(2.0, 1.0, 0.0, 1.0), line(0.0, 0.0, 2.0, 0.0), line(0.0, 0.0, 0.0, 1.0), line(2.0, 0.0, 2.0, 1.0)];
+    // The left half of a circle of radius 1 as an elliptic edge, and its diameter.
+    let half = ["72\n3\n10\n0\n20\n0\n11\n0\n21\n1\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string(), line(0.0, -1.0, 0.0, 1.0)];
+    let there_and_back = [line(0.0, 0.0, 2.0, 1.0), line(2.0, 1.0, 0.0, 0.0)];
+    let half_circle = std::f64::consts::FRAC_PI_2;
+    for (name, edges, area) in [
+        ("rounded corners", &sides[..], 2.0),
+        ("mixed edges", &mixed, 2.0),
+        ("half a circle", &half, half_circle),
+        ("three sides", &sides[..3], 0.0),
+        ("a line there and back", &there_and_back, 0.0),
+    ] {
+        let text = |flags: i32| {
+            format!(
+                "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n2\nSOLID\n70\n1\n91\n1\n92\n{flags}\n93\n{}\n{}97\n0\n75\n0\n98\n0\n0\nENDSEC\n0\nEOF\n",
+                edges.len(),
+                edges.concat()
+            )
+        };
+        let loops = |flags: i32| hatches(&read(text(flags).as_bytes(), "h.dxf").unwrap())[0].loops.clone();
+        let flagged = loops(33);
+        let got = cadcraft_doc::Region { loops: flagged.clone() }.area();
+        assert!((got - area).abs() < 0.01, "{name}: area {got}");
+        assert_eq!(flagged, if area > 0.0 { loops(1) } else { Vec::new() }, "{name}");
+    }
 }
 
 /// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record

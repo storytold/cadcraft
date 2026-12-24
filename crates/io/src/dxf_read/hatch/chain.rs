@@ -132,6 +132,29 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
     out
 }
 
+/// Whether the edges of a path meet end to end in closed runs, none left open, and a run encloses
+/// an area. Edges that only run back along themselves enclose none. `false` when the lookups pass
+/// their budget ([`CHECKS_PER_END`]).
+pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
+    let Some(frame) = Frame::of(points) else { return false };
+    let Some((order, run_ends)) = runs(&frame, points, edges, CHECKS_PER_END, None) else { return false };
+    let (mut from, mut encloses) = (0, false);
+    for to in run_ends {
+        let run = order.get(from..to).unwrap_or_default();
+        from = to;
+        let at = |placed: Option<&(usize, bool)>| placed.and_then(|&(edge, turned)| placed_ends(points, edges, edge, turned));
+        if !at(run.first()).zip(at(run.last())).is_some_and(|((start, _), (_, end))| end.near(start, frame.tol)) {
+            return false;
+        }
+        let mut vertices = Vec::new();
+        for &(edge, turned) in run {
+            append(&mut vertices, edges.get(edge).map_or(&[][..], |edge| edge_points(points, edge)), turned);
+        }
+        encloses |= cadcraft_geom::Polyline { vertices, closed: true }.area().abs() > frame.tol * frame.tol;
+    }
+    encloses
+}
+
 /// Whether a closed run has non-degenerate geometry (a curved arc with sagitta > `tol`, or
 /// vertices deviating from the chord through the farthest point by > `tol`).
 /// Recognizes self-intersecting loops such as bow-ties whose signed area cancels out, while

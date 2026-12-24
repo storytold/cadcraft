@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::common::T;
 use super::{Color, EntityKind, Gradient, Handle, Hatch, HatchLoop, PolyVertex, Rgb, Spline, Tag, Vec2};
 
@@ -76,12 +78,17 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // don't meet. It encloses nothing; joined into one polygon it would fill whatever lies
         // between its edges. Its data is still consumed, but its curves are read coarsely from
         // a spent allowance of their own, so they take nothing from the hatch's or the file's
-        // and don't count as a coarse read.
-        let not_closed = flags & 32 != 0;
+        // and don't count as a coarse read. Files also set the bit on loops whose edges do meet,
+        // and AutoCAD fills those (#4907): such a loop is read as any other.
+        let mut not_closed = flags & 32 != 0;
         let mut discarded = EdgeBudget { left: 0, cut: false };
         let (mut verts, sampled_curve) = if flags & 2 != 0 {
             (polyline_boundary(tags, &mut i)?, false)
         } else {
+            if not_closed {
+                let (points, edges, _) = boundary_edges(tags, &mut i.clone(), &mut discarded)?;
+                not_closed = !chain::closes(&points, &edges);
+            }
             edge_boundary(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?
         };
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
@@ -95,6 +102,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // no pixel size (group 47) with it — AutoCAD rejects the bit without one
         // (observed, #3664), and the writer clears it too (#3972).
         let stored = if has_pixel { flags } else { flags & !4 };
+        // Kept, the loop is closed.
+        let stored = stored & !32;
         // An elliptic or spline edge was read as sampled points, not as the exact curve.
         let stored = if sampled_curve { stored | HatchLoop::SAMPLED_CURVE } else { stored };
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
@@ -172,11 +181,17 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
 /// An edge path's vertices, and whether an elliptic or spline edge was sampled into them. Each
 /// edge is read on its own, then [`chain::chain`] joins them.
 fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, bool)> {
+    let (points, edges, sampled_curve) = boundary_edges(tags, index, budget)?;
+    Some((chain::chain(&points, &edges), sampled_curve))
+}
+
+/// The edges of an edge path, each read on its own: their points back to back, where each edge's
+/// are, and whether an elliptic or spline edge is among them.
+fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<Range<usize>>, bool)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
-    // Every edge's points back to back, and where each edge's are.
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
     let mut sampled_curve = false;
@@ -198,7 +213,7 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Op
             edges.push(start..points.len());
         }
     }
-    Some((chain::chain(&points, &edges), sampled_curve))
+    Some((points, edges, sampled_curve))
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {
