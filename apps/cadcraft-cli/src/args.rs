@@ -342,7 +342,7 @@ pub(crate) struct CommandsArgs {
 #[derive(Args)]
 pub(crate) struct SendArgs {
     /// The app's --control port (e.g. 127.0.0.1:7979)
-    #[arg(value_name = "HOST:PORT", value_parser = connect_addr)]
+    #[arg(value_name = "HOST:PORT", value_parser = send_addr)]
     pub(crate) addr: String,
     /// The control method, e.g. cmdline.state
     #[arg(value_parser = method)]
@@ -741,14 +741,26 @@ fn method_params(s: &str) -> Result<Value, ValueError> {
     if v.is_object() { Ok(v) } else { Err(ValueError::MethodParams) }
 }
 
-/// `mcp --connect` and `send`: an empty, flag-like or port-less address is an error, never a silent
-/// fall back to a headless session (#103). The host is not resolved here.
+/// `send`'s address: [`connect_addr`]'s rules, and no stray bracket or colon in the host. An IPv6
+/// address goes in brackets.
+fn send_addr(s: &str) -> Result<String, ValueError> {
+    let s = connect_addr(s)?;
+    let valid = if s.starts_with('[') {
+        s.parse::<std::net::SocketAddrV6>().is_ok()
+    } else {
+        s.rsplit_once(':').is_some_and(|(host, _)| !host.contains(['[', ']', ':']))
+    };
+    if valid { Ok(s) } else { Err(ValueError::Connect) }
+}
+
+/// `mcp --connect`: an empty, flag-like or port-less address is an error, never a silent fall back
+/// to a headless session (#103). The host is not resolved here.
 fn connect_addr(s: &str) -> Result<String, ValueError> {
     let s = s.trim();
     let valid = !s.starts_with('-')
         && s.rsplit_once(':').is_some_and(|(host, port)| {
             let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-            !host.is_empty() && !host.contains(['[', ']']) && port.parse::<u16>().is_ok()
+            !host.is_empty() && port.parse::<u16>().is_ok()
         });
     if valid { Ok(s.to_string()) } else { Err(ValueError::Connect) }
 }

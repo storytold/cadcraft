@@ -96,8 +96,10 @@ fn bad_arguments_are_usage_errors_and_nothing_is_sent() {
     listener.set_nonblocking(true).expect("nonblocking");
     let addr = listener.local_addr().expect("local addr").to_string();
     let addr = addr.as_str();
-    let missing = [&[][..], &["7979", "ping"], &["[:7979", "ping"], &["", "ping"], &[addr], &[addr, " "]];
-    for args in missing.into_iter().chain([&[addr, "ping", "[1]"][..], &[addr, "ping", "{"], &[addr, "ping", ""]]) {
+    let missing = [&[][..], &["7979", "ping"], &["", "ping"], &[addr], &[addr, " "]];
+    let malformed = ["[:7979", "127.0.0.1:1:7979", "::1:7979", "[::1:7979", "[127.0.0.1]:7979"].map(|a| [a, "ping"]);
+    let malformed = malformed.iter().map(|a| &a[..]);
+    for args in missing.into_iter().chain(malformed).chain([&[addr, "ping", "[1]"][..], &[addr, "ping", "{"], &[addr, "ping", ""]]) {
         let (code, out, err) = send(args);
         assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
     }
@@ -110,4 +112,10 @@ fn an_app_that_is_not_there_is_named() {
     let (code, out, err) = send(&[&addr, "ping"]);
     assert_eq!((code, out.as_str()), (1, ""));
     assert!(err.contains(&addr) && err.contains("--control PORT"), "{err}");
+    // A name and an IPv6 address in brackets are addresses too.
+    for host in ["localhost", "[::1]"] {
+        let addr = addr.replace("127.0.0.1", host);
+        let (code, _, err) = send(&[&addr, "ping"]);
+        assert_eq!(code, 1, "{addr}: {err}");
+    }
 }
