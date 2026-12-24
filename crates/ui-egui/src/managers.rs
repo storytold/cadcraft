@@ -23,6 +23,7 @@ mod dimstyle;
 mod named_vports;
 /// The Text Style dialog (STYLE) and dockable manager.
 pub(crate) mod textstyle;
+pub(crate) use textstyle::fonts as installed_fonts;
 
 /// Open a manager for a typed or menu-invoked command. `None` if `id` has no manager here or the
 /// call carries parameters.
