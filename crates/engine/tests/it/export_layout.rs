@@ -515,8 +515,9 @@ fn a_spline_a_little_over_the_edge_is_cut() {
     // Nothing of the curve shows past the right side of the viewport, at 7 on the sheet.
     let reach = |e: &Entity| match &e.kind {
         EntityKind::Spline(c) => {
-            let ends = (c.knots[c.degree], c.knots[c.control.len()]);
-            (0..=100_000).map(|i| c.eval(ends.0 + (ends.1 - ends.0) * f64::from(i) / 100_000.0).x).fold(f64::MIN, f64::max)
+            // Each knot span by itself: the bulge takes a very small part of the whole range.
+            let spans = c.knots[c.degree..=c.control.len()].windows(2);
+            spans.flat_map(|k| (0..=10_000).map(|i| c.eval(k[0] + (k[1] - k[0]) * f64::from(i) / 10_000.0).x)).fold(f64::MIN, f64::max)
         }
         EntityKind::Insert(ins) => ins.clip.iter().flat_map(|c| &c.points).map(|p| p.x).fold(f64::MIN, f64::max),
         _ => f64::MIN,
