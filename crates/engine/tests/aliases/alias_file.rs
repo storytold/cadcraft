@@ -112,10 +112,10 @@ fn valid_redefinitions_win_and_the_listing_stays_sorted() {
     assert_eq!(resolve_alias("line"), "line");
     assert_eq!(serde_json::to_string(&r["aliases"]).unwrap(), r#"{"zza":"line","zzz":"circle"}"#);
     let listing = s.execute("aliasedit", &json!({})).unwrap();
-    assert_eq!(listing, json!({ "aliases": aliases, "file": null, "loaded": 0, "warnings": [] }));
+    assert_eq!(listing, json!({ "aliases": aliases, "off": [], "file": null, "loaded": 0, "warnings": [] }));
 
     let empty = s.execute("aliasedit", &json!({ "text": "" })).unwrap();
-    assert_eq!(empty, json!({ "aliases": {}, "file": null, "loaded": 0, "warnings": [] }));
+    assert_eq!(empty, json!({ "aliases": {}, "off": [], "file": null, "loaded": 0, "warnings": [] }));
     assert_eq!(resolve_alias("zza"), "zza", "an empty import replaces the old set");
     assert_eq!(resolve_alias("zzz"), "zzz");
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
@@ -276,5 +276,40 @@ fn hostile_alias_files_never_panic() {
         assert!(s.execute("aliasedit", &p).is_err());
     }
     assert!(s.execute("reinit", &json!({ "file": "/no/such/file.pgp" })).is_err());
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+}
+
+#[test]
+fn a_built_in_alias_turned_off_starts_nothing_until_it_is_turned_on() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+    // -LAYER is an alias too, and does not fall back to LAYER.
+    s.execute("aliasedit", &json!({ "builtin": { "C": false, "-layer": false } })).unwrap();
+    assert_eq!(resolve_alias("c"), "c");
+    for typed in ["c", "_c", "-layer"] {
+        assert!(s.cmdline(typed).is_err(), "{typed}");
+    }
+    assert_eq!(resolve_alias("circle"), "circle");
+    // It stays off after a restart and after an alias file, which can't turn it on.
+    let saved = cadcraft_engine::cmd::file::alias_profile();
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+    assert_eq!(resolve_alias("c"), "circle", "clear turns it on");
+    cadcraft_engine::cmd::file::restore_aliases(&saved);
+    s.execute("aliasedit", &json!({ "text": "ZZL, *LINE" })).unwrap();
+    assert_eq!(resolve_alias("c"), "c");
+    // The user can still give the name to a command, and get the built-in one back.
+    s.execute("aliasedit", &json!({ "set": { "c": "copy" } })).unwrap();
+    assert_eq!(resolve_alias("c"), "copy");
+    s.execute("aliasedit", &json!({ "remove": ["c"], "builtin": { "c": true } })).unwrap();
+    assert_eq!(resolve_alias("c"), "circle");
+    // Command names and unknown names are not built-in aliases, in a call or in a saved profile.
+    for name in ["line", "zznone"] {
+        assert!(s.execute("aliasedit", &json!({ "builtin": { "a": false, name: false } })).is_err(), "{name}");
+        assert_eq!(resolve_alias("a"), "arc", "a refused call changes nothing");
+    }
+    cadcraft_engine::cmd::file::restore_aliases(&json!({ "aliases": {}, "off": ["line", "zznone", 3, "l"] }));
+    assert_eq!(s.execute("aliasedit", &json!({})).unwrap()["off"], json!(["l"]));
+    assert_eq!(resolve_alias("line"), "line");
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
 }
