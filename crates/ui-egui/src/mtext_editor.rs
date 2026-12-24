@@ -268,17 +268,18 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
 /// the selection's inline font, `base` the one shown without it.
 fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String> {
     let installed = crate::managers::installed_fonts(ui.ctx());
-    // Sorted by family. A name with a leading dot is a system font macOS keeps out of font lists.
-    let mut families: Vec<&str> = installed.iter().map(|e| e.family.as_str()).filter(|f| !f.starts_with('.')).collect();
+    // Sorted by family. A name with a leading dot is a system font macOS keeps out of font lists; one
+    // with a character of the MTEXT codes can't be written in them.
+    let listed = |f: &&str| !f.starts_with('.') && !f.contains([';', '|', '{', '}', '\\']);
+    let mut families: Vec<&str> = installed.iter().map(|e| e.family.as_str()).filter(listed).collect();
     families.dedup();
     if families.is_empty() {
         families.extend(FAMILIES);
     }
     let known = |f: &str| families.iter().any(|x| x.eq_ignore_ascii_case(f));
-    let shown = match font {
-        Some(f) if !known(f) && !cadcraft_fonts::ttf::available(f) => crate::tf!("{font} (not installed)", font = f),
-        f => f.unwrap_or(base).to_string(),
-    };
+    let shown = font.unwrap_or(base);
+    let shown =
+        if known(shown) || cadcraft_fonts::ttf::available(shown) { shown.to_string() } else { crate::tf!("{font} (not installed)", font = shown) };
     let search = egui::Id::unique("mtext_font_search");
     let mut picked = None;
     let list = egui::ComboBox::from_id_salt("mtext_font")
