@@ -353,6 +353,65 @@ fn a_radius_dimension_stays_on_its_arc_when_another_corner_is_filleted() {
     }
 }
 
+/// Moving vertices keeps the dimension on its own arc, also when another arc comes to lie where
+/// its arc was.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_when_another_arc_takes_its_place() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let vertices = json!([{"p": [0, 0], "bulge": 1}, [10, 0], {"p": [0, 20], "bulge": 1}, [10, 20], [30, 100]]);
+    let pl = handle(&s.execute("pline", &json!({"vertices": vertices})).unwrap());
+    let dim = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [5, -5], "at": [5, -8]})).unwrap());
+    s.execute("stretch", &json!({"handles": [pl.hex()], "window": [[-1, -1], [11, 21]], "delta": [0, -20]})).unwrap();
+    let dm = dimension(&s, dim);
+    assert!(!dm.assoc.is_empty() && dm.p15.xy().dist(Vec2::new(5.0, -25.0)) < 1e-6, "{dm:?}");
+}
+
+/// An outline turned onto its own vertices, with its arcs on other sides than before, takes each
+/// dimension along with its arc.
+#[test]
+fn radius_dimensions_stay_on_their_arcs_when_a_square_is_turned_a_quarter() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let square = json!([{"p": [-10, -10], "bulge": 1}, {"p": [10, -10], "bulge": 1}, [10, 10], [-10, 10]]);
+    let pl = handle(&s.execute("pline", &json!({"vertices": square, "closed": true})).unwrap());
+    let dims = [[0, -20], [20, 0]].map(|on| handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": on, "at": on})).unwrap()));
+    s.execute("rotate", &json!({"handles": [pl.hex()], "base": [0, 0], "angle": 90})).unwrap();
+    for (d, center) in dims.into_iter().zip([[10.0, 0.0], [0.0, 10.0]]) {
+        let dm = dimension(&s, d);
+        assert!(!dm.assoc.is_empty() && dm.defpt.xy().dist(Vec2::new(center[0], center[1])) < 1e-6, "{dm:?}");
+    }
+}
+
+/// Moving three of four vertices, two of them onto the other two, is not taken for the
+/// renumbering of a FILLET.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_when_three_vertices_move() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let vertices = json!([{"p": [0, 0], "bulge": 1}, [10, 0], [0, 20], [10, 20]]);
+    let pl = handle(&s.execute("pline", &json!({"vertices": vertices, "closed": true})).unwrap());
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [5, -5], "at": [5, -8]})).unwrap());
+    let around = json!([[-1, -1], [11, -1], [1, 21], [-1, 21]]);
+    s.execute("stretch", &json!({"handles": [pl.hex()], "polygon": around, "delta": [0, 20]})).unwrap();
+    let dm = dimension(&s, d);
+    assert!(!dm.assoc.is_empty() && dm.defpt.xy().dist(Vec2::new(5.0, 20.0)) < 1e-6, "{dm:?}");
+}
+
+/// REVERSE of an outline drawn there and back gives every vertex its old place again, but not
+/// every arc.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_when_a_line_drawn_back_is_reversed() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let pl = handle(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0], [0, 0]]})).unwrap());
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [5, -5], "at": [5, -8]})).unwrap());
+    s.execute("reverse", &json!({"handles": [pl.hex()]})).unwrap();
+    s.execute("move", &json!({"handles": [pl.hex()], "delta": [3, 0]})).unwrap();
+    let dm = dimension(&s, d);
+    assert!(!dm.assoc.is_empty() && dm.defpt.xy().dist(Vec2::new(8.0, 0.0)) < 1e-6, "{dm:?}");
+}
+
 /// When BREAK leaves both ends of an arc, the dimension goes with the end its arrow is on.
 #[test]
 fn a_radius_dimension_goes_with_the_piece_under_its_arrow() {
@@ -412,16 +471,20 @@ fn a_radius_dimension_is_released_when_the_second_cut_removes_its_arc() {
 /// A diameter dimension with one end dragged off its place does not follow the circle as a chord.
 #[test]
 fn a_dragged_end_of_a_diameter_dimension_is_released() {
-    let mut s = Session::new();
-    mode(&mut s, 2);
-    let c = handle(&s.execute("circle", &json!({"center": [15, 0], "radius": 5})).unwrap());
-    let d = handle(&s.execute("dimdiameter", &json!({"handle": c.hex(), "at": [15, -10]})).unwrap());
-    let end = dimension(&s, d).defpt;
-    s.execute("grip.stretch", &json!({"handle": d.hex(), "index": 2, "to": [20, 0]})).unwrap();
-    assert!(dimension(&s, d).defpt != end, "the grip moves that end");
-    s.execute("scale", &json!({"handles": [c.hex()], "base": [15, 0], "factor": 2})).unwrap();
-    let links = dimension(&s, d).assoc;
-    assert!(links.iter().all(|a| a.point != "defpt"), "{links:?}");
+    // The upper end is dragged a quarter turn, and by a small angle of a very large circle.
+    for (radius, angle) in [(5.0, 0.0), (1e6, std::f64::consts::FRAC_PI_2 + 4e-5)] {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let c = handle(&s.execute("circle", &json!({"center": [0, 0], "radius": radius})).unwrap());
+        let d = handle(&s.execute("dimdiameter", &json!({"handle": c.hex(), "at": [0, -2.0 * radius]})).unwrap());
+        let end = dimension(&s, d).defpt;
+        let to = Vec2::from_angle(angle) * radius;
+        s.execute("grip.stretch", &json!({"handle": d.hex(), "index": 2, "to": [to.x, to.y]})).unwrap();
+        assert!(dimension(&s, d).defpt != end, "the grip moves that end");
+        s.execute("scale", &json!({"handles": [c.hex()], "base": [0, 0], "factor": 2})).unwrap();
+        let links = dimension(&s, d).assoc;
+        assert!(links.iter().all(|a| a.point != "defpt"), "{radius}: {links:?}");
+    }
 }
 
 /// Nor does it move to another arc of the polyline on the circle of the removed one.
