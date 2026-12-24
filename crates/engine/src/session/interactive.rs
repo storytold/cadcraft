@@ -660,6 +660,14 @@ impl Session {
             self.echo(m);
         }
         self.after_command(Some(&run.before), None, true);
+        // The passes above can leave what the command did not: a dimension's cached measurement
+        // with DIMLFAC applied can overflow. As in `execute`, the check runs on the drawing the
+        // command leaves behind (a no-op when the first check already put the drawing back).
+        if find_command(&run.id).is_some_and(|c| c.undoable)
+            && let Err(e) = self.refuse_non_finite(None, &run.before, &run.selection_before, &run.id)
+        {
+            self.echo(e.to_string());
+        }
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
