@@ -15,18 +15,21 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("audit", "Audit", run_audit)
             .menu(&["File", "Drawing Utilities", "Audit"])
             .params("{fix?: bool} → {errors, fixed, issues: [{kind, location, handle?, message, fix}], message, warnings?: file read notes}")
+            .report_only()
             .interactive(|_| Ok(Box::new(Audit))),
         CommandSpec::new("recover", "Recover...", run_recover)
             .menu(&["File", "Drawing Utilities", "Recover..."])
             .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, warnings?: file read notes, view_refused: too large to fit in a view, saved_view: opened on a view that was set for it}")
             .enabled(always)
             .noundo()
+            .report_only()
             .interactive(|_| Ok(Box::new(Recover))),
         CommandSpec::new("drawingrecovery", "Drawing Recovery Manager...", run_drawingrecovery)
             .menu(&["File", "Drawing Utilities", "Drawing Recovery Manager..."])
             .params("{action?: list|open|discard (default list), path? (one of the listed files)} → {files: [{path, drawing, modified, bytes}]} | (open: as RECOVER)")
             .enabled(always)
-            .noundo(),
+            .noundo()
+            .report_only(),
     ]
 }
 
