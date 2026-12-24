@@ -347,7 +347,8 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                         *src = map[src];
                     }
                     for l in &mut fill.open_loops {
-                        l.sources = l.sources.iter().filter_map(|src| map.get(src).copied()).collect();
+                        // Linked to all of its objects or to none: some alone aren't what it came from.
+                        l.sources = l.sources.iter().map(|src| map.get(src).copied()).collect::<Option<_>>().unwrap_or_default();
                     }
                     return;
                 }

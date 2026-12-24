@@ -239,3 +239,20 @@ fn an_unequal_scale_copy_past_the_number_range_changes_nothing() {
     assert_eq!(s.doc().unwrap().model.iter().count(), 3, "no copy was made");
     assert!(r.is_err());
 }
+
+#[test]
+fn an_unequal_scale_copy_of_some_of_a_paths_objects_is_not_linked() {
+    let (mut s, [square, line, h]) = drawing();
+    let other = handle(&s.execute("line", &json!({ "points": [[20, 10], [25, 10]] })).unwrap()["handles"][0]);
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![line, other]);
+    for (all, links) in [(false, 0), (true, 2)] {
+        let mut handles = vec![square.hex(), line.hex(), h.hex()];
+        if all {
+            handles.push(other.hex());
+        }
+        s.execute("scale", &json!({ "handles": handles, "base": [0, 0], "x": 2, "y": 1, "copy": true })).unwrap();
+        let x = copied(&s, h);
+        assert_eq!(x.open_loops[0].sources.len(), links, "all selected: {all}");
+        s.execute("undo", &json!({})).unwrap();
+    }
+}
