@@ -339,6 +339,16 @@ pub(crate) fn cut(e: &mut Entity) {
     }
 }
 
+/// `e` with a dead link made to look the same whether it was cut once or sealed (a refresh seals
+/// the in-block label of a copy), so two copies of one label compare equal. A live link stays as it
+/// is.
+pub(crate) fn dead_alike(e: &mut Entity) {
+    if let Some(mut link) = Link::of(e).filter(|l| l.cuts > 0) {
+        link.cuts = 1;
+        link.write(e);
+    }
+}
+
 /// Link `e`, which was [`cut`] once, to the copy of its outline when that is in `copies` (old
 /// handle to new). A link that was dead before stays dead.
 fn revive(e: &mut Entity, copied: impl Fn(Handle) -> Option<Handle>) {

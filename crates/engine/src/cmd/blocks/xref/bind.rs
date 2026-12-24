@@ -287,9 +287,14 @@ fn same_text_style(existing: &TextStyle, record: &TextStyle) -> bool {
     same_record(existing, &TextStyle { last_height: existing.last_height, ..record.clone() })
 }
 
-/// Whether two objects are the same apart from their handles.
+/// Whether two objects are the same apart from their handles, and apart from how often a room
+/// label's dead link was cut (a copy that a refresh sealed matches a freshly bound one).
 fn same_object(a: &Entity, b: &Entity) -> bool {
-    let data = |e: &Entity| serde_json::to_value((&e.common, without_handles(&e.kind))).ok();
+    let data = |e: &Entity| {
+        let mut e = e.clone();
+        roomtag::dead_alike(&mut e);
+        serde_json::to_value((&e.common, without_handles(&e.kind))).ok()
+    };
     matches!((data(a), data(b)), (Some(a), Some(b)) if same_data(&a, &b))
 }
 
@@ -456,6 +461,21 @@ mod tests {
         let x = 1e12_f64;
         assert!(same_data(&x.into(), &x.next_up().into()));
         assert!(!same_data(&x.into(), &(x + 0.5).into()));
+    }
+
+    #[test]
+    fn a_sealed_room_label_is_the_copy_of_a_cut_one() {
+        let label = |own: &str| {
+            let mut e = Entity::new(Handle(5), EntityKind::Insert(cadcraft_doc::Insert::default()));
+            let tag = |code, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+            cadcraft_doc::set_xdata_app(&mut e.common.xdata, "CADCRAFT_ROOMTAG", Some(&[tag(1005, "A"), tag(1000, own), tag(1000, "AREA")]));
+            e
+        };
+        // Cut once by the first bind, sealed by a refresh, cut once again by the second bind.
+        assert!(same_object(&label("-7"), &label("--7")));
+        // A live link, or another label's, is not the same.
+        assert!(!same_object(&label("7"), &label("-7")));
+        assert!(!same_object(&label("-8"), &label("--7")));
     }
 
     #[test]
