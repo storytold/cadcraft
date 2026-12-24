@@ -599,7 +599,7 @@ impl Session {
             }
             Err(e) => {
                 // Invalid input: report and keep prompting (AutoCAD re-prompts).
-                self.echo(e.to_string());
+                self.refuse(e.to_string());
                 self.running = Some(run);
                 Ok(())
             }
