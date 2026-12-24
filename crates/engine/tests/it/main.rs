@@ -77,6 +77,7 @@ mod dimassoc_saved;
 mod dimoverride_locked;
 mod dimstyle_cli;
 mod dimtedit_prompts;
+mod document_session;
 mod drafting_spacing;
 mod draw_prompts;
 mod draworder;

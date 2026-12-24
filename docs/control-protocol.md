@@ -87,7 +87,7 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `ui.focus` | | Activate the native window. Does not assign focus to a widget. |
 | `ui.screenshot` | `{path?}` | PNG of the window (needs a presented frame). Bounded: at most 4 queued/in-flight/completed requests, 64 MiB per image and 64 MiB total (completed but undrained images still count), an 8 s deadline, and cancellation when the document or keyboard focus changes while the request is outstanding. A queued request adopts the settled window size when issued. After issue, a change in window size, scale, OS window focus, minimization or occlusion cancels it. Every reply carries `request`; failures include `ok:false,error`. Files are written only after the deadline and identity checks pass. Without `path`, each request gets a unique PNG in a private owner-only per-process directory under the temp dir (created exclusively; an existing symlink is never followed), so concurrent app instances cannot collide; the caller owns those files and should remove them when done. In the web build there is no file system: `path` is ignored and the PNG comes back inline (`pngBase64`, `width`, `height`, `bytes`). |
 | `ui.render` | `{path?, width?, height?, fit?, window?, background?, plot_style?}` | Headless render. `fit` (default true) frames the whole drawing; `false` uses the current view; `window` `[[x0, y0], [x1, y1]]` shows just that area (drawing units). `background`: `"dark"` (the canvas; the default without a plot style), `"white"` (the default with one, as a plot prints on paper), `"paper"` or `"#rrggbb"`; colour 7 is drawn white on a dark background and black on a light one, as on a plot. `plot_style`: a plot style table, built-in (`monochrome.ctb` prints every colour black, `grayscale.ctb` grey; `default.ctb`, `default.stb`, `monochrome.stb`) or one the drawing holds; `"none"` (or `""`) draws every object with its own properties, also in a layout whose page setup shows plot styles (without `plot_style` such a layout draws with its table, as on screen). An unknown `background` or `plot_style` is refused. Replies `{pngBase64, width, height, bytes, path?}`. |
-| `app.open` / `app.save` / `app.quit` | `{path}` | File operations. |
+| `app.open` / `app.save` / `app.quit` | `app.open {path}`, `app.save {path?, version?, binary?, portableFonts?, overwrite?}` | Omit `path` to save in place. A null or empty path is refused. Save As options (`version`, `binary`, `portableFonts`) require a file path. `app.open` warns when another instance holds a fresh drawing lock. `app.save` refuses to overwrite a locked drawing without `overwrite: true`, even through a symbolic link. |
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
 
@@ -96,6 +96,16 @@ in the nested `params.params` object, using `engine.execute` as the top-level me
 includes `open` and `document.bytes`, and the UI commands in the desktop app's catalog.
 `drawing.inspect` is also an engine command, but has an explicit top-level method; a dotted
 command id alone does not make it a protocol method.
+
+Use `engine.execute` with `{"command": "document.list"}` to list the open drawings.
+Each entry in `documents` has an `index`, session `uid`, `path`, `title`, `modified` and `current`.
+Pass both `index` and `uid` to `close` or `document.switch` to guard against a change in tab order.
+
+The same lock check applies to `qsave` and `saveas` through `engine.execute` and the command
+line. A refusal names the holder and reports any change detected on disk. Save a copy under
+a different name, or pass `overwrite: true` only if you intend to replace the file.
+The window ignores its own lock. A person saving through the window gets a warning about
+another instance's lock, even when the file has not changed on disk.
 
 For example, inspect the drawing and list commands directly, then open a drawing and get its
 DXF bytes through `engine.execute` (one request per line):

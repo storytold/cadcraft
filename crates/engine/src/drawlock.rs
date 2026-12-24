@@ -1,14 +1,14 @@
 //! Drawing locks: who has a drawing open (WHOHAS), for drawings shared on a network folder (#540).
 //!
-//! While a drawing opened from a file is open, the app keeps a small lock file beside it,
+//! While a drawing opened from a file is open, the app keeps a small lock file beside its resolved target,
 //! `.<file name>.cadcraft-lock`, holding who opened it (user, computer, app instance, when).
 //! The file's modification time is its heartbeat: the app touches it every [`HEARTBEAT_SECS`],
 //! and a lock not touched for [`STALE_SECS`] belongs to an app that is no longer running (a crash
 //! leaves it behind, and it is then ignored and taken over).
 //!
-//! A lock only informs: opening a drawing someone else has open says so on the command line and
-//! in the status bar, and the drawing opens anyway (their lock stays theirs). Only lock files of
-//! this app instance are ever deleted. The format is CADCraft's own (JSON), not AutoCAD's `.dwl`.
+//! Opening a locked drawing warns and leaves the other instance's lock alone. A person at the
+//! window can save with a warning. Automated saves require explicit permission to overwrite.
+//! Only locks owned by this app instance are deleted. The lock file uses CADCraft's JSON format.
 
 use std::path::{Path, PathBuf};
 
@@ -77,7 +77,7 @@ pub use native::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::time::{Duration, Instant, SystemTime};
 
     use super::{HEARTBEAT_SECS, Holder, MAX_LOCK_BYTES, Path, PathBuf, STALE_SECS, lock_path, lockable};
@@ -110,10 +110,39 @@ mod native {
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
     }
 
-    /// The holder of the lock on `drawing` while its lock is fresh (touched within
-    /// [`STALE_SECS`]); `None` when there is no lock, it is stale or it isn't one of ours.
+    /// Choose the same drawing for a file and its symlinks. Never resolve a held path again
+    /// to touch or release it, since the link can change while the drawing is open.
+    fn target(drawing: &Path) -> PathBuf {
+        std::fs::canonicalize(drawing).unwrap_or_else(|_| drawing.to_owned())
+    }
+
+    /// The fresh lock on the drawing, including locks an older window wrote beside an alias.
     pub fn holder(drawing: &Path) -> Option<Holder> {
+        holder_seen_by(drawing, None)
+    }
+
+    /// Another window's lock takes precedence over ours if both spellings have locks.
+    pub(crate) fn holder_seen_by(drawing: &Path, own: Option<&str>) -> Option<Holder> {
+        crate::file_access::check_read(drawing).ok()?;
+        holder_for(&target(drawing), [drawing], own)
+    }
+
+    fn holder_for<'a>(resolved: &'a Path, aliases: impl IntoIterator<Item = &'a Path>, own: Option<&str>) -> Option<Holder> {
+        let paths = std::iter::once(resolved).chain(aliases.into_iter().filter(|p| *p != resolved));
+        let mut ours = None;
+        for h in paths.filter_map(holder_at) {
+            if Some(h.instance.as_str()) != own {
+                return Some(h);
+            }
+            ours = Some(h);
+        }
+        ours
+    }
+
+    /// Read just this sidecar. It can be a link, so authorizing the drawing alone is insufficient.
+    fn holder_at(drawing: &Path) -> Option<Holder> {
         let lock = lock_path(drawing);
+        crate::file_access::check_read(&lock).ok()?;
         let meta = std::fs::metadata(&lock).ok()?;
         if !meta.is_file() || meta.len() > MAX_LOCK_BYTES {
             return None;
@@ -170,7 +199,7 @@ mod native {
         let lock = lock_path(drawing);
         if lock.exists() {
             // Taken meanwhile by another app (its lock is fresh again): leave it.
-            if holder(drawing).is_some_and(|o| o.instance != h.instance) {
+            if holder_at(drawing).is_some_and(|o| o.instance != h.instance) {
                 return Ok(false);
             }
             write(drawing, h)?;
@@ -226,10 +255,13 @@ mod native {
     pub struct Locks {
         /// How often held locks are touched and others' locks looked at again.
         beat: Duration,
+        /// Original path and resolved target per tab. A newly opened tab can follow a
+        /// replacement symlink while the earlier one keeps its original lock.
+        targets: HashMap<u64, (String, PathBuf)>,
         /// Drawings this app holds the lock of, with when it was last touched.
-        held: HashMap<String, Instant>,
+        held: HashMap<PathBuf, Instant>,
         /// Drawings open here that someone else holds, with when that was last checked.
-        others: HashMap<String, Instant>,
+        others: HashMap<PathBuf, Instant>,
         /// What to tell the user (someone else has a drawing open), taken by [`Locks::take_notes`].
         notes: Vec<String>,
     }
@@ -243,7 +275,7 @@ mod native {
     impl Locks {
         /// Locks touched (and others' looked at again) every `beat` instead of [`HEARTBEAT_SECS`].
         pub fn with_heartbeat(beat: Duration) -> Self {
-            Locks { beat, held: HashMap::new(), others: HashMap::new(), notes: Vec::new() }
+            Locks { beat, targets: HashMap::new(), held: HashMap::new(), others: HashMap::new(), notes: Vec::new() }
         }
 
         /// Bring the locks in line with the drawings open in `s`: take the lock of a drawing just
@@ -251,57 +283,77 @@ mod native {
         /// [`HEARTBEAT_SECS`], take over a lock its holder let go stale, and release the locks of
         /// drawings no longer open here (closed, or saved under another name).
         pub fn sync(&mut self, s: &Session, instance: &str) {
-            let open: HashSet<String> = s.docs.iter().filter_map(|d| d.path.clone()).filter(|p| lockable(p)).collect();
-            let gone: Vec<String> = self.held.keys().filter(|p| !open.contains(*p)).cloned().collect();
-            for p in gone {
-                release(Path::new(&p), instance);
-                self.held.remove(&p);
+            // A frame processing queued agent input can be confined to just one folder.
+            // Leave unrelated tabs and their sidecars for a normal window frame.
+            let confined = crate::file_access::current().is_some();
+            let paths: HashMap<_, _> = s.docs.iter().filter_map(|d| d.path.as_deref().filter(|p| lockable(p)).map(|p| (d.uid, p))).collect();
+            self.targets.retain(|id, (p, _)| paths.get(id) == Some(&p.as_str()));
+            for (id, p) in paths {
+                if confined && crate::file_access::check_read(p).is_err() {
+                    continue;
+                }
+                self.targets.entry(id).or_insert_with(|| (p.to_owned(), target(Path::new(p))));
             }
-            self.others.retain(|p, _| open.contains(p));
+            // Check every spelling for older locks, but claim and release once per target.
+            let mut open: HashMap<&Path, Vec<&str>> = HashMap::new();
+            for (p, resolved) in self.targets.values() {
+                open.entry(resolved).or_default().push(p);
+            }
+            self.held.retain(|p, _| {
+                let keep = open.contains_key(p.as_path()) || (confined && crate::file_access::check_write(lock_path(p)).is_err());
+                if !keep {
+                    release(p, instance);
+                }
+                keep
+            });
+            self.others.retain(|p, _| open.contains_key(p.as_path()));
             let beat = self.beat;
-            for p in open {
-                let path = Path::new(&p);
-                if let Some(at) = self.held.get(&p) {
+            for (path, aliases) in open {
+                if confined && crate::file_access::check_write(lock_path(path)).is_err() {
+                    continue;
+                }
+                if let Some(at) = self.held.get_mut(path) {
                     if at.elapsed() < beat {
                         continue;
                     }
                     // Still ours? Another app may have taken it over (this one was asleep past
                     // STALE_SECS): then it is theirs, and noted below.
-                    if holder(path).is_none_or(|h| h.instance == instance) {
+                    if holder_at(path).is_none_or(|h| h.instance == instance) {
                         // A lock removed meanwhile (by hand, a sync tool) is written again.
                         if touch(path).is_err() {
                             let _ = write(path, &me(instance));
                         }
-                        self.held.insert(p, Instant::now());
+                        *at = Instant::now();
                         continue;
                     }
-                    self.held.remove(&p);
+                    self.held.remove(path);
                 }
-                if let Some(at) = self.others.get(&p)
+                if let Some(at) = self.others.get(path)
                     && at.elapsed() < beat
                 {
                     continue;
                 }
-                match holder(path) {
+                let Some(&original) = aliases.first() else { continue };
+                match holder_for(path, aliases.iter().map(Path::new), Some(instance)) {
                     Some(h) if h.instance != instance => {
-                        if !self.others.contains_key(&p) {
-                            self.notes.push(also_open(path, &p, &h));
+                        if !self.others.contains_key(path) {
+                            self.notes.push(also_open(Path::new(original), original, &h));
                         }
-                        self.others.insert(p, Instant::now());
+                        self.others.insert(path.to_owned(), Instant::now());
                     }
                     _ => match claim(path, &me(instance)) {
                         // Another app took it first: tell the user as for a lock found.
                         Ok(false) => {
-                            if let Some(h) = holder(path).filter(|h| h.instance != instance) {
-                                self.notes.push(also_open(path, &p, &h));
+                            if let Some(h) = holder_at(path).filter(|h| h.instance != instance) {
+                                self.notes.push(also_open(Path::new(original), original, &h));
                             }
-                            self.others.insert(p, Instant::now());
+                            self.others.insert(path.to_owned(), Instant::now());
                         }
                         // No lock, a stale one or our own: now ours (a folder we can't write
                         // to just gets no lock).
                         _ => {
-                            self.others.remove(&p);
-                            self.held.insert(p, Instant::now());
+                            self.others.remove(path);
+                            self.held.insert(path.to_owned(), Instant::now());
                         }
                     },
                 }
@@ -323,9 +375,10 @@ mod native {
         /// The app is closing: release every lock it holds.
         pub fn release_all(&mut self, instance: &str) {
             for (p, _) in self.held.drain() {
-                release(Path::new(&p), instance);
+                release(&p, instance);
             }
             self.others.clear();
+            self.targets.clear();
         }
     }
 

@@ -67,6 +67,8 @@ impl CadApp {
             autosave::set_savefilepath(&default_dir.to_string_lossy());
         }
         let saver = autosave::Autosaver::new(autosave::instance_id());
+        // The session skips its own drawing lock in the open/save warning (#4583).
+        self.session.lock_instance = Some(saver.instance.clone());
         let dir = std::path::PathBuf::from(autosave::savefilepath());
         autosave::prune_locks(&dir);
         self.recovery.items = autosave::recoverable(&dir, &saver.instance);

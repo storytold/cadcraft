@@ -561,3 +561,116 @@ fn headless_output_survives_the_history_trim() {
     fill(&mut h);
     assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
 }
+
+/// Install the real file formats for a headless test (the app installs them; a unit test must).
+fn install_io() {
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
+        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
+        plot: None,
+    });
+    cadcraft_engine::cmd::file::set_write_as(|d, n, o| {
+        cadcraft_io::write_with(d, n, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
+    });
+}
+
+/// #4583: an agent can open a locked file, but must explicitly opt in to replacing it.
+#[test]
+fn open_warns_and_saving_over_another_apps_lock_requires_overwrite() {
+    install_io();
+    let dir = std::env::temp_dir().join(format!("cc-mcp-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Locked.dxf");
+    std::fs::write(&file, cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap()).unwrap();
+    let path = file.to_string_lossy().to_string();
+    let mut s = Server::new(Box::new(Headless::default()));
+
+    // No lock: no warning.
+    let r = tool(&mut s, "open", json!({"path": path}));
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
+
+    // A fresh lock by another instance.
+    let lock = dir.join(".Locked.dxf.cadcraft-lock");
+    let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(&lock, serde_json::to_vec(&json!({"user": "anna", "host": "WS1", "instance": "9-other", "opened": opened})).unwrap()).unwrap();
+    let r = tool(&mut s, "open", json!({"path": path}));
+    let w = r["warnings"].as_array().unwrap();
+    assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna on WS1")), "{r}");
+    let before = std::fs::read(&file).unwrap();
+    tool(&mut s, "execute", json!({"command": "line", "params": {"points": [[0, 0], [1, 2]]}}));
+    for (name, arguments) in [
+        ("save", json!({})),
+        ("save", json!({"path": path, "overwrite": false})),
+        ("execute", json!({"command": "saveas", "params": {"path": path}})),
+        ("execute", json!({"command": "qsave"})),
+    ] {
+        let r = call(&mut s, 9, "tools/call", json!({"name": name, "arguments": arguments}));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let message = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains("anna on WS1") && message.contains("overwrite"), "{message}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    let r = tool(&mut s, "save", json!({"overwrite": true}));
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("anna on WS1")), "{r}");
+    assert_ne!(std::fs::read(&file).unwrap(), before);
+    // Both reasons for refusing the next save must reach the caller.
+    std::fs::write(&file, b"saved elsewhere").unwrap();
+    let r = call(&mut s, 10, "tools/call", json!({"name": "save", "arguments": {}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let message = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("changed on disk") && message.contains("anna on WS1"), "{message}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"saved elsewhere");
+    // Save As to a free path is still possible. The lock also protects a different target.
+    let copy = dir.join("Copy.dxf");
+    tool(&mut s, "save", json!({"path": copy}));
+    assert!(copy.exists());
+    let r = call(&mut s, 11, "tools/call", json!({"name": "save", "arguments": {"path": path}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"saved elsewhere");
+    tool(&mut s, "execute", json!({"command": "saveas", "params": {"path": path, "overwrite": true}}));
+    let saved = std::fs::read(&file).unwrap();
+    assert_eq!(cadcraft_io::read(&saved, "Locked.dxf").unwrap().model.len(), 1);
+    assert!(lock.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4579: the save tool takes the Save As options with a path, advertises them, and refuses them
+/// without a path instead of silently saving in the drawing's own version.
+#[test]
+fn save_takes_a_version_with_a_path() {
+    install_io();
+    let dir = std::env::temp_dir().join(format!("cc-mcp-savever-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("V.dxf");
+    std::fs::write(&file, cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap()).unwrap();
+    let mut s = Server::new(Box::new(Headless::default()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let save = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "save").unwrap();
+    assert!(save["inputSchema"]["properties"].get("version").is_some(), "{save}");
+    tool(&mut s, "open", json!({"path": file.to_string_lossy()}));
+    let out = dir.join("V2000.dxf");
+    let r = tool(&mut s, "save", json!({"path": out.to_string_lossy(), "version": 2000}));
+    assert_eq!(r["version"], "2000", "{r}");
+    let bytes = std::fs::read_to_string(&out).unwrap();
+    assert!(bytes.contains("AC1015"), "R2000 DXF: {}", &bytes[..bytes.len().min(200)]);
+    // Without a path the Save As options are refused, not silently dropped.
+    let r = call(&mut s, 7, "tools/call", json!({"name": "save", "arguments": {"version": 2000}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("need a `path`"), "{r}");
+    // An explicitly invalid destination must never fall back to saving the active file.
+    tool(&mut s, "execute", json!({"command": "line", "params": {"points": [[1, 2], [3, 4]]}}));
+    let r = call(&mut s, 8, "tools/call", json!({"name": "save", "arguments": {"path": null, "version": 2000}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let r = call(&mut s, 9, "tools/call", json!({"name": "save", "arguments": {"path": null, "overwrite": true}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let r =
+        call(&mut s, 10, "tools/call", json!({"name": "execute", "arguments": {"command": "qsave", "params": {"path": null, "overwrite": true}}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), bytes);
+    // Omitting the path deliberately still saves in place.
+    tool(&mut s, "save", json!({"overwrite": true, "version": null}));
+    assert_ne!(std::fs::read_to_string(&out).unwrap(), bytes);
+    let _ = std::fs::remove_dir_all(&dir);
+}

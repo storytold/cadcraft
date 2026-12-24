@@ -575,7 +575,11 @@ const HEADLESS_METHODS: &[(&str, &str, &str)] = &[
     ("drawing.inspect", "{entities?, limit?}", "Drawing summary and entities with handles and geometry."),
     ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Render the drawing; replies pngBase64."),
     ("app.open", "{path}", "Open a drawing."),
-    ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
+    (
+        "app.save",
+        "{path?, version?, binary?, portableFonts?, overwrite?}",
+        "Omit path to save in place. version, binary and portableFonts require a file path. A changed or locked drawing requires overwrite: true.",
+    ),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
 ];
@@ -724,7 +728,7 @@ impl Headless {
                 s.execute("open", &json!({ "path": path })).map_err(|e| e.to_string())
             }
             "app.save" => {
-                let id = if p.get("path").is_some() { "saveas" } else { "qsave" };
+                let id = cadcraft_engine::cmd::file::app_save_command(p)?;
                 s.execute(id, p).map_err(|e| e.to_string())
             }
             "ui.screenshot" => Err("no UI in headless mode; use render".into()),
