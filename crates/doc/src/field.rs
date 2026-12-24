@@ -54,7 +54,7 @@ struct Expanded {
 }
 
 /// The steps of reading fields taken so far (see [`Foreign::field_in`]), each by handle. The
-/// `FIELD` objects are all read and put together at once ([`Foreign::make_fields`]), so which of
+/// `FIELD` objects that texts link are all read and put together at once ([`Foreign::make_fields`]), so which of
 /// them fit in [`EXPANDED_FLOOR`] and [`EXPANDED_PER_PARSED`] does not depend on which are
 /// looked up first. Both the memory and the copying stay in proportion to the file.
 #[derive(Debug, Default)]
@@ -63,9 +63,9 @@ pub(crate) struct FieldCache {
     dictionaries: HashMap<Handle, Option<Handle>>,
     /// The `FIELD` object each field dictionary holds for the text.
     field_dictionaries: HashMap<Handle, Option<Handle>>,
-    /// What each `FIELD` object that can be read shows (with no [`TextField::loaded`], which is
-    /// each text's own); `None` until the first lookup.
-    fields: Option<HashMap<Handle, TextField>>,
+    /// What each `FIELD` object a text links shows (with no [`TextField::loaded`], which is each
+    /// text's own), `None` for one that cannot be read; not made until the first lookup.
+    fields: Option<HashMap<Handle, Option<TextField>>>,
     /// The bytes read from the field objects.
     parsed: usize,
     /// The bytes made by putting children's texts into them.
@@ -375,7 +375,7 @@ pub struct TextField {
     /// The text the field showed when the file was saved (group 301).
     pub cached: Arc<str>,
     /// What the text read as when the file was loaded, for a field with no cached text of its
-    /// own: the field shows only while the text still has it (an empty text counts). `None` when
+    /// own (or one that could not be read then): the field shows only while the text still has it (an empty text counts). `None` when
     /// it is not known.
     pub loaded: Option<String>,
 }
@@ -385,6 +385,21 @@ impl Foreign {
     /// must not scan the objects), which is rebuilt once when the objects changed since.
     fn object(&self, h: Handle) -> Option<&ForeignObject> {
         self.objects.get(self.object_index.position(&self.objects, h)?)
+    }
+
+    /// Whether the text entity `entity` links a field, whether or not [`Self::text_field`] can
+    /// read it: that depends on the limits, and an edit of the text takes the field out anyway.
+    pub fn has_text_field(&self, entity: Handle) -> bool {
+        self.entities.get(&entity).and_then(|x| x.xdict).is_some_and(|x| self.links_field(x))
+    }
+
+    /// [`Self::has_text_field`] for the attribute [`Self::attrib_field`] names.
+    pub fn has_attrib_field(&self, insert: Handle, tag: &str, nth: usize) -> bool {
+        self.records.get(&attrib_key(insert, tag, nth)).and_then(|x| x.xdict).is_some_and(|x| self.links_field(x))
+    }
+
+    fn links_field(&self, xdict: Handle) -> bool {
+        self.object_index.fields(&self.objects, |cache| self.field_object(xdict, cache)).is_some()
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
@@ -739,30 +754,38 @@ impl Foreign {
     /// field: each object is read once ([`crate::foreign::ObjectIndex::fields`]).
     fn field_in(&self, xdict: Handle) -> Option<TextField> {
         self.object_index.fields(&self.objects, |cache| {
-            let fields = *cache
-                .dictionaries
-                .entry(xdict)
-                .or_insert_with(|| self.object(xdict).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")).map(|(_, _, h)| h));
-            let fields = fields?;
-            let field = *cache.field_dictionaries.entry(fields).or_insert_with(|| self.field_dictionary_text(fields).map(|o| o.handle));
-            let field = field?;
-            if cache.fields.is_none() {
+            let field = self.field_object(xdict, cache)?;
+            // Also made again for a field a text has come to link since.
+            if !cache.fields.as_ref().is_some_and(|made| made.contains_key(&field)) {
                 let made = self.make_fields(cache);
                 cache.fields = Some(made);
             }
-            cache.fields.as_ref()?.get(&field).cloned()
+            cache.fields.as_ref()?.get(&field)?.clone()
         })
     }
 
-    /// Every `FIELD` object as looked up, with the codes of its children put in, in handle order.
-    /// One whose code would pass [`MAX_CODE`], or does not fit in what is left of the budget, has
-    /// none: its text shows as stored, as with any field that cannot be read. Fields that share a
-    /// code and children are put together once between them.
-    fn make_fields(&self, cache: &mut FieldCache) -> HashMap<Handle, TextField> {
-        let mut handles: Vec<Handle> = self.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("FIELD")).map(|o| o.handle).collect();
+    /// The `FIELD` object the extension dictionary `xdict` holds for the text.
+    fn field_object(&self, xdict: Handle, cache: &mut FieldCache) -> Option<Handle> {
+        let fields =
+            *cache.dictionaries.entry(xdict).or_insert_with(|| self.object(xdict).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")).map(|(_, _, h)| h));
+        let fields = fields?;
+        *cache.field_dictionaries.entry(fields).or_insert_with(|| self.field_dictionary_text(fields).map(|o| o.handle))
+    }
+
+    /// Every `FIELD` object an entity or record links as looked up, with the codes of its
+    /// children put in, in handle order; the others take nothing from the budget. One whose code
+    /// would pass [`MAX_CODE`], or does not fit in what is left of the budget, has none: its text
+    /// shows as stored, as with any field that cannot be read. Fields that share a code and
+    /// children are put together once between them.
+    fn make_fields(&self, cache: &mut FieldCache) -> HashMap<Handle, Option<TextField>> {
+        cache.parsed = 0;
+        cache.expanded = 0;
+        let xdicts = self.entities.values().chain(self.records.values()).filter_map(|x| x.xdict);
+        let mut handles: Vec<Handle> = xdicts.filter_map(|x| self.field_object(x, cache)).collect();
         handles.sort_unstable_by_key(|h| h.0);
         handles.dedup();
-        // All read first: the budget is that of the whole file.
+        // All read first: the budget is that of all of them.
+        let mut made: HashMap<Handle, Option<TextField>> = handles.iter().map(|&h| (h, None)).collect();
         let mut children = HashMap::new();
         let mut read = Vec::new();
         for h in handles {
@@ -781,7 +804,6 @@ impl Foreign {
         }
         let budget = EXPANDED_FLOOR.saturating_add(EXPANDED_PER_PARSED.saturating_mul(cache.parsed));
         let mut expansions: HashMap<(Arc<str>, Arc<[Handle]>), Option<Expanded>> = HashMap::new();
-        let mut made = HashMap::new();
         for (h, parsed) in read {
             let expanded = expansions
                 .entry((parsed.code.clone(), parsed.children.clone()))
@@ -793,7 +815,7 @@ impl Foreign {
             if let Some(cached) = cached
                 && !code.is_empty()
             {
-                made.insert(h, TextField { code, cached, loaded: None });
+                made.insert(h, Some(TextField { code, cached, loaded: None }));
             }
         }
         made

@@ -1024,10 +1024,10 @@ fn fields_over_the_budget_do_not_depend_on_the_order_of_lookups() {
     assert!(forward[0].is_some() && forward[99].is_none(), "the budget runs out");
 }
 
-/// A field left out for the budget is like one whose code is too long: edited or not, its text
-/// is saved the same way.
+/// An edit of a text whose field is left out for the budget, or whose code is too long, is kept:
+/// the field goes, as one that can be read does.
 #[test]
-fn an_edited_text_of_a_field_over_the_budget_is_saved_like_one_of_a_field_too_long() {
+fn an_edited_text_of_a_field_over_the_budget_drops_the_field_as_one_of_a_field_too_long_does() {
     // Field 100's code passes the limit by itself.
     let mut file = differing_fields_file(101, |i| format!("{i} "));
     let long = format!("3\n{0}\n2\n{0}100 ", "z".repeat(40_000));
@@ -1046,8 +1046,51 @@ fn an_edited_text_of_a_field_over_the_budget_is_saved_like_one_of_a_field_too_lo
     }
     let again = read(crate::write_dxf(&d).as_bytes(), "x.dxf").unwrap();
     let kept = |h| again.foreign.entities.get(&h).is_some_and(|x| x.xdict.is_some());
-    assert_eq!((kept(over), kept(too_long)), (true, true));
+    assert_eq!((kept(over), kept(too_long)), (false, false));
+    for h in [over, too_long] {
+        assert!(matches!(again.entity(h).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO"));
+    }
     assert_eq!(shown, [false, false], "neither is a field we can read");
+}
+
+/// A field left out for the budget may fit once the fields are worked out again: an edit of its
+/// text still shows.
+#[test]
+fn an_edit_over_the_budget_still_shows_once_the_field_fits() {
+    // No text of the child's own: only what the text read as at load tells an edit.
+    let file = differing_fields_file(101, |i| format!("{i} ")).replacen("301\nMODEL\n0\nENDSEC", "301\n\n0\nENDSEC", 1);
+    let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    let over = texts[99];
+    assert!(d.foreign.text_field(over).is_none());
+    d.modify_entity(over, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            t.value = "HELLO".into();
+        }
+    })
+    .unwrap();
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    for &h in &texts[..60] {
+        foreign.drop_text_field(h);
+    }
+    let field = d.foreign.text_field(over).expect("it fits now");
+    assert_eq!(field.text_for("HELLO", "Model"), None);
+    assert!(field.text_for("MODEL", "Model").is_some(), "unedited, it is evaluated");
+}
+
+/// Fields no text links take nothing from the budget.
+#[test]
+fn orphan_fields_do_not_use_up_the_budget() {
+    use std::fmt::Write as _;
+    let mut orphans = String::from("0\nSECTION\n2\nOBJECTS\n");
+    for i in 0..100 {
+        let _ = write!(orphans, "0\nFIELD\n5\n{:X}\n330\n3000\n2\n{i} %<\\_FldIdx 0>%\n90\n1\n360\nF2\n97\n0\n301\n\n", 0x100 + i);
+    }
+    let file = many_parent_fields_file(1).replacen("0\nSECTION\n2\nOBJECTS\n", &orphans, 1);
+    let d = read(file.as_bytes(), "x.dxf").unwrap();
+    assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 102, "the orphans are kept");
+    let text = d.model.iter().next().unwrap().handle;
+    assert!(d.foreign.text_field(text).is_some());
 }
 
 /// Many small fields can name one long child: what is kept of them must not be a copy of the

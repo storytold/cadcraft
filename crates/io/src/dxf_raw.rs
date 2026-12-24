@@ -686,8 +686,9 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
-/// What each text whose field has no cached text read as at load, the empty text too: the field
-/// shows only while its text still reads so ([`cadcraft_doc::field::TextField::loaded`]). A text
+/// What each text whose field has no cached text, or cannot be read, read as at load, the empty
+/// text too: the field shows only while its text still reads so
+/// ([`cadcraft_doc::field::TextField::loaded`]), and an edited text is saved without it. A text
 /// longer than the field code limit is not recorded.
 fn keep_text_values(f: &mut Foreign, d: &Drawing) {
     let mut values = Vec::new();
@@ -698,14 +699,17 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
             EntityKind::AttDef(a) => &a.text.value,
             _ => continue,
         };
-        if value.len() <= cadcraft_doc::field::MAX_CODE && f.text_field(e.handle).is_some_and(|x| x.cached.is_empty()) {
+        if value.len() <= cadcraft_doc::field::MAX_CODE && f.has_text_field(e.handle) && f.text_field(e.handle).is_none_or(|x| x.cached.is_empty()) {
             values.push((e.handle, value.clone()));
         }
     }
     f.text_values.extend(values);
     let mut values = Vec::new();
     for_each_attrib(d, |insert, tag, nth, value| {
-        if value.len() <= cadcraft_doc::field::MAX_CODE && f.attrib_field(insert, tag, nth).is_some_and(|x| x.cached.is_empty()) {
+        if value.len() <= cadcraft_doc::field::MAX_CODE
+            && f.has_attrib_field(insert, tag, nth)
+            && f.attrib_field(insert, tag, nth).is_none_or(|x| x.cached.is_empty())
+        {
             values.push((cadcraft_doc::field::attrib_key(insert, tag, nth), value.to_string()));
         }
     });
