@@ -1,0 +1,94 @@
+//! A hatch's own `entget` list makes the hatch again: `entmod` takes it and `entmake` copies it
+//! (#4784).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::doc::{Entity, EntityKind, Handle, Hatch};
+use serde_json::json;
+
+/// An associative ANSI31 hatch inside a rectangle (`round`: inside a circle, whose boundary has
+/// bulges), and its handle.
+fn hatched(round: bool) -> (Session, String) {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    if round {
+        s.execute("circle", &json!({ "center": [5, 5], "radius": 5 })).unwrap();
+    } else {
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+    }
+    let r = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31", "associative": true })).unwrap();
+    let hatch = r["handle"].as_str().unwrap().to_string();
+    (s, hatch)
+}
+
+fn entity(s: &Session, h: &str) -> Entity {
+    Entity::clone(s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap())
+}
+
+fn hatch_of(e: &Entity) -> &Hatch {
+    match &e.kind {
+        EntityKind::Hatch(h) => h,
+        other => panic!("not a hatch: {other:?}"),
+    }
+}
+
+/// Whether a LISP call answered something other than nil.
+fn answers(s: &mut Session, code: &str) -> bool {
+    s.execute("lisp", &json!({ "code": code })).unwrap()["value"] != "nil"
+}
+
+/// The vertices of a hatch's first loop, rounded and in order of x then y.
+fn corners(h: &Hatch) -> Vec<(i64, i64)> {
+    let mut v: Vec<_> = h.loops.first().into_iter().flat_map(|l| l.vertices.iter().map(|v| (v.p.x.round() as i64, v.p.y.round() as i64))).collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn entmod_takes_a_hatchs_own_list_and_keeps_its_boundary() {
+    for round in [false, true] {
+        let (mut s, hatch) = hatched(round);
+        let before = entity(&s, &hatch);
+        assert!(answers(&mut s, &format!(r#"(entmod (entget (handent "{hatch}")))"#)), "round {round}: the unchanged list");
+        let after = entity(&s, &hatch);
+        let (was, now) = (hatch_of(&before), hatch_of(&after));
+        let outline = |h: &Hatch| h.loops.iter().map(|l| l.vertices.clone()).collect::<Vec<_>>();
+        assert_eq!(outline(now), outline(was), "round {round}: the same boundary");
+        // The hatch still follows the object it was made from.
+        let sources = |h: &Hatch| h.loops.iter().map(|l| l.sources.clone()).collect::<Vec<_>>();
+        assert!(sources(was).iter().any(|l| !l.is_empty()), "round {round}: the hatch is linked to its boundary object");
+        assert_eq!(sources(now), sources(was), "round {round}");
+        // An edit of the list changes the hatch: its pattern scale (41) and its layer (8).
+        let edit =
+            format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst (cons 8 "FILL") (assoc 8 e) (subst (cons 41 3.0) (assoc 41 e) e)))"#);
+        assert!(answers(&mut s, &edit), "round {round}: an edited list");
+        let edited = entity(&s, &hatch);
+        assert!(hatch_of(&edited).scale > now.scale, "round {round}");
+        assert_eq!(edited.common.layer, "FILL", "round {round}");
+    }
+}
+
+#[test]
+fn entmake_copies_a_hatch_from_its_list() {
+    let (mut s, hatch) = hatched(false);
+    let count = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Hatch(_))).count();
+    assert!(answers(&mut s, &format!(r#"(entmake (entget (handent "{hatch}")))"#)));
+    assert_eq!(count(&s), 2);
+    let copy = s.doc().unwrap().model.iter().last().unwrap().clone();
+    assert_eq!(corners(hatch_of(&copy)), corners(hatch_of(&entity(&s, &hatch))));
+}
+
+/// A boundary given as edges, each end a point of the list: the hatch has the rectangle they draw.
+#[test]
+fn entmake_reads_a_hatchs_edges_from_list_points() {
+    let (mut s, _) = hatched(false);
+    let edges = [[0, 0, 20, 0], [20, 0, 20, 30], [20, 30, 0, 30], [0, 30, 0, 0]]
+        .map(|[x0, y0, x1, y1]| format!("(72 . 1) (10 {x0}.0 {y0}.0) (11 {x1}.0 {y1}.0)"))
+        .join(" ");
+    let list = format!(
+        r#"(entmake '((0 . "HATCH") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbHatch") (10 0.0 0.0 0.0) (210 0.0 0.0 1.0) (2 . "SOLID") (70 . 1) (71 . 0) (91 . 1) (92 . 1) (93 . 4) {edges} (97 . 0) (75 . 0) (76 . 1) (98 . 0)))"#
+    );
+    assert!(answers(&mut s, &list));
+    let made = s.doc().unwrap().model.iter().last().unwrap().clone();
+    assert_eq!(corners(hatch_of(&made)), [(0, 0), (0, 30), (20, 0), (20, 30)]);
+}

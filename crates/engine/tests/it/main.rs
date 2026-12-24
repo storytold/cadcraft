@@ -148,6 +148,7 @@ mod lin_pat_files;
 mod lisp_answer_by_frames;
 mod lisp_corpus;
 mod lisp_entmake_style;
+mod lisp_entmod_hatch;
 mod lisp_findfile;
 mod lisp_getangle_inputs;
 mod lisp_getenv_roots;

@@ -1306,6 +1306,16 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
     }
+    // The objects a hatch's loops were made from are not in its list (which objects still
+    // stand by the hatch is the drawing's to say, not one entity's): they are kept loop by loop
+    // while the list has as many loops as the hatch, so an associative hatch stays linked.
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
+        && new.loops.len() == was.loops.len()
+    {
+        for (l, kept) in new.loops.iter_mut().zip(&was.loops).filter(|(l, _)| l.sources.is_empty()) {
+            l.sources.clone_from(&kept.sources);
+        }
+    }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d
