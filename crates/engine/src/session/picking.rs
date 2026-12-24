@@ -113,14 +113,12 @@ impl Session {
 
     /// A press with no command running where nothing is presented to pick, as on an unrendered
     /// part of the active viewport: a coverage miss, so it does nothing (it must not open an
-    /// implied window from a hit that was never confirmed). A press closing an open window keeps
-    /// [`Self::idle_press`]'s behaviour.
-    pub fn idle_press_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
+    /// implied window from a hit that was never confirmed), and an open window is cancelled
+    /// instead of completed against geometry the viewport has not drawn.
+    pub fn idle_press_empty(&mut self, _p: Vec2, _shift: bool) -> Result<()> {
         self.lisp_settle_answer();
         self.idle_press_state = None;
-        if self.pending_window.is_some() {
-            return self.idle_press(p, shift);
-        }
+        self.pending_window = None;
         Ok(())
     }
 
@@ -135,19 +133,20 @@ impl Session {
     /// A press at `p` that must not pick an object there (an unrendered part of the active
     /// viewport): with nothing waiting it is [`Self::idle_click_empty`]; at a command or Lisp
     /// prompt its pick is empty, so a Lisp routine answers or reports a missed pick and a
-    /// single-object command sees no hit without testing live geometry.
+    /// single-object command sees no hit without testing live geometry. At a selection prompt it
+    /// starts no implied window and cancels any open one instead of completing it against live
+    /// geometry.
     pub fn click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
         if self.running.is_none() && self.lisp_prompt().is_none() {
             return self.idle_click_empty(p, shift);
         }
         self.lisp_settle_answer();
-        if self.lisp_prompt().is_none()
-            && self.pending_window.is_none()
-            && self.select_mode.is_none()
-            && self.current_prompt().is_some_and(|q| q.accept.select)
-        {
-            // A coverage miss is not a confirmed empty hit: it must not open an implied window
-            // (which a drag would complete against live geometry the viewport has not drawn).
+        if self.lisp_prompt().is_none() && self.select_mode.is_none() && self.current_prompt().is_some_and(|q| q.accept.select) {
+            // A coverage miss is not a confirmed empty hit: it starts no implied window (which a
+            // drag would complete against live geometry the viewport has not drawn), and it
+            // cancels an open window instead of completing it against that geometry.
+            self.pending_window = None;
+            self.idle_press_state = None;
             return Ok(());
         }
         self.empty_pick = true;
@@ -345,6 +344,39 @@ mod tests {
         let mut s = Session::new();
         s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
         assert!(s.pending_window.is_none(), "an uncovered idle click does not open an implied window");
+    }
+
+    /// A coverage miss while a selection window or typed selection mode is collecting cancels the
+    /// window or drops the point instead of completing against live geometry.
+    #[test]
+    fn an_uncovered_press_cancels_an_open_window_instead_of_selecting_unseen_geometry() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.idle_press(Vec2::new(-1.0, -1.0), false).unwrap();
+        assert!(s.pending_window.is_some());
+        s.idle_press_empty(Vec2::new(11.0, 1.0), false).unwrap();
+        assert!(s.pending_window.is_none(), "the coverage miss cancelled the window");
+        assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("select").unwrap();
+        s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+        assert!(s.pending_window.is_some());
+        s.input_point_empty(Vec2::new(11.0, 1.0)).unwrap();
+        assert!(s.pending_window.is_none(), "the coverage miss cancelled the command's window");
+        assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
+        assert!(s.running.is_some(), "the selection command still waits");
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("select").unwrap();
+        s.input(Input::Keyword("Window".into())).unwrap();
+        s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+        s.input_point_empty(Vec2::new(11.0, 1.0)).unwrap();
+        assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
+        assert_eq!(s.select_mode.as_ref().map(|m| m.pts.len()), Some(1), "the coverage miss dropped the point, keeping the typed mode waiting");
+        assert!(s.running.is_some(), "the selection command still waits for a drawn point");
     }
 
     #[test]

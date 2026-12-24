@@ -418,6 +418,10 @@ impl Session {
         }
     }
 
+    /// Handle selection input at a "Select objects" prompt: typed selection words start
+    /// [`Session::select_mode`], `_L`/`_ALL`/`_P` become picks, and a point on empty space starts
+    /// a selection window. A coverage-miss point from an undrawn area of the active viewport drops
+    /// the open window and the point without selecting live geometry.
     fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {
         // The command's own prompt: a typed selection mode only applies at its "Select objects".
         let Some(prompt) = self.running.as_ref().map(|r| r.machine.prompt(self)) else { return Ok(Some(input)) };
@@ -427,6 +431,13 @@ impl Session {
         // ERASE and EXPLODE take proxies too (see `select::ProxyPicking`). Set before a typed selection
         // mode (`W`, `C`, `F`, ...) collects its points, which reach `select_mode_input` below.
         let _proxies = select::ProxyPicking::allow(self.running.as_ref().is_some_and(|r| matches!(r.id.as_str(), "erase" | "explode")));
+        if self.click_is_empty() && matches!(input, Input::Point(_)) {
+            // A coverage miss is in an area the active viewport has not drawn: complete no window
+            // and record no point against live geometry, keeping any typed selection mode waiting
+            // for a point that is actually drawn.
+            self.pending_window = None;
+            return Ok(None);
+        }
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }

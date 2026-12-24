@@ -1021,6 +1021,17 @@ fn update_canvas_cursor(
 /// new zoom may have to draw a large block again: one for each notch made zooming stutter.
 const ZOOM_REST: f64 = 0.12;
 
+/// The object under `world` within the pick aperture at `scale`, when selection preview shows it.
+fn hover_object(app: &CadApp, world: Vec2, scale: f64) -> Option<Handle> {
+    let st = app.session.state().ok()?;
+    let filter = app.session.settings.previewfilter;
+    let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
+    cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), world, ap)
+        .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)))
+}
+
+/// Update the hovered object, selection-cycling badge and related keyboard state for the pointer
+/// this frame (`raw_world` is the pointer in drawing units at `scale`).
 fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option<Pos2>, raw_world: Option<Vec2>, scale: f64) {
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
@@ -1061,12 +1072,9 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
             if zooming && view != app.canvas.hover_world {
                 ui.ctx().request_repaint_after_secs(rest as f32);
             } else if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
-                && let (Some(w), Ok(st)) = (raw_world, app.session.state())
+                && let Some(w) = raw_world
             {
-                let filter = app.session.settings.previewfilter;
-                let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-                app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
-                    .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
+                app.canvas.hover = hover_object(app, w, scale);
                 app.canvas.hover_at = hover_pos;
                 app.canvas.hover_world = view;
             }
@@ -1095,6 +1103,38 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         app.canvas.cycle_badge = false;
         app.canvas.cycle_badge_at = None;
     }
+}
+
+/// Refresh the pointer-derived state after paint adopts a projection different from the one input
+/// was sampled with. Input is not replayed: clicks and keys already ran against the geometry that
+/// was on screen, while the resting pointer's cursor, snap, hover and cycling state belong to the
+/// installed geometry drawn now.
+fn refresh_pointer_for_projection(app: &mut CadApp, ctx: &egui::Context, inside: bool, hover_pos: Option<Pos2>, xf: &Xf) -> Option<Vec2> {
+    let raw_world = hover_pos.filter(|_| inside).map(|p| xf.to_world(p));
+    let dyn_frame = crate::cmdline::entry_frame(app);
+    track_cursor(app, raw_world, xf, ctx, dyn_frame);
+    // The view changed under any open cycling list or Shift+Space highlight.
+    app.canvas.cycle = None;
+    app.canvas.hover_cycle = None;
+    let selecting = app.session.previews_selection();
+    let covered = raw_world.is_none_or(|w| content_covers_model(app, w));
+    if inside && selecting && app.session.pending_window.is_none() && covered && raw_world.is_some() {
+        app.canvas.hover = raw_world.and_then(|w| hover_object(app, w, xf.scale));
+        app.canvas.hover_at = hover_pos;
+        app.canvas.hover_world = raw_world.map(|w| (w, xf.scale));
+    } else {
+        app.canvas.hover = None;
+        app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
+    }
+    if inside {
+        app.canvas.cycle_badge = covered && raw_world.is_some_and(|w| app.session.cycling_badge(w));
+        app.canvas.cycle_badge_at = hover_pos;
+    } else {
+        app.canvas.cycle_badge = false;
+        app.canvas.cycle_badge_at = None;
+    }
+    raw_world
 }
 
 struct PressContext {
@@ -1178,7 +1218,14 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 // PICKDRAG off: a window takes two clicks, a drag doesn't close it (#1032).
                 if app.session.settings.pickdrag && p.released_as_drag(pos, now) && p.opened_window && app.session.pending_window.is_some() {
                     let end = xf.to_world(pos);
-                    let done = if app.session.prompting() { app.session.input(Input::Point(end)) } else { app.session.idle_click(end, mods.shift) };
+                    let covered = content_covers_model(app, end);
+                    let done = if app.session.prompting() {
+                        if covered { app.session.input(Input::Point(end)) } else { app.session.input_point_empty(end) }
+                    } else if covered {
+                        app.session.idle_click(end, mods.shift)
+                    } else {
+                        app.session.idle_click_empty(end, mods.shift)
+                    };
                     if let Err(e) = done {
                         app.session.echo(e.to_string());
                     }
@@ -1316,6 +1363,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         Err(_) => (xf, None),
     };
     let xf = interaction_xf(app, xf, &xf_paper, active_vp.as_ref());
+    let scale = xf.scale;
     app.canvas.xf = Some(xf);
     // A clipped active viewport's outline (picks and its heavy border follow it).
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
@@ -1660,6 +1708,9 @@ fn selection_band(session: &cadcraft_engine::Session, c: Vec2) -> Option<(Vec2, 
     }
 }
 
+/// Paint the drawing area, its contents, previews, highlights and pointer overlays for one frame.
+/// Adopting a completed background layout build here refreshes pointer-derived state for the
+/// projection it installs before those overlays are drawn.
 fn paint_canvas(frame: CanvasPaint<'_>) {
     let CanvasPaint {
         app,
@@ -1679,7 +1730,6 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         hover_pos,
         raw_world,
     } = frame;
-    let scale = xf.scale;
     painter.rect_filled(rect, 0.0, t.canvas);
     let t0 = crate::now_ms();
     let mut views = vec![(xf_paper.world_bounds(), 1.0 / xf_paper.scale)];
@@ -1691,8 +1741,12 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     // Adopting a completed rebuild during this paint changes the projection the installed list
     // embeds; draw the frame's overlays with that same projection, not the one from before it.
     let live = active_vp.as_ref().and_then(|vp| projection_xf(&xf_paper, vp)).unwrap_or(xf);
-    let xf = interaction_xf(app, live, &xf_paper, active_vp.as_ref());
+    let adopted = interaction_xf(app, live, &xf_paper, active_vp.as_ref());
+    let projection_changed = adopted.center != xf.center || adopted.scale != xf.scale || adopted.twist != xf.twist;
+    let xf = adopted;
+    let scale = xf.scale;
     app.canvas.xf = Some(xf);
+    let raw_world = if projection_changed { refresh_pointer_for_projection(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
     let surround = crate::theme::SHEET_SURROUND;
     let (bg, paper_rect) = match sheet {
