@@ -495,6 +495,60 @@ fn xbind_layer_reuses_equal_local_definitions_across_commands() {
 }
 
 #[test]
+fn xbind_block_reuses_an_equal_copy_across_commands_and_reopening() {
+    hooks();
+    let dir = folder("xbind-block-repeat");
+    // Grove places Tree. A DWG save changes its hatch (the boundary object isn't in the block) and
+    // the last digit of its xline's direction.
+    let mut source = site();
+    let mut grove = Block::new("Grove");
+    let hatch = json!({ "type": "hatch", "pattern": "SOLID", "solid": true, "associative": true, "loops": [{
+        "vertices": [{ "p": { "x": 0, "y": 0 }, "bulge": 0 }, { "p": { "x": 1, "y": 0 }, "bulge": 0 }, { "p": { "x": 1, "y": 1 }, "bulge": 0 }],
+        "sources": [999],
+    }] });
+    let d = std::f64::consts::FRAC_1_SQRT_2;
+    let xline = json!({ "type": "xLine", "base": { "x": 0, "y": 0, "z": 0 }, "dir": { "x": d, "y": d, "z": 0 } });
+    for kind in [insert("Tree", 1.0), serde_json::from_value(hatch).unwrap(), serde_json::from_value(xline).unwrap()] {
+        grove.entities.push(Entity::new(source.new_handle(), kind));
+    }
+    source.blocks.insert("Grove".into(), Arc::new(grove));
+    save(&source, &dir.join("site.dxf"));
+
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        let mut host = host_with(&[("site.dxf", false)]);
+        // A different local block has the name Tree would take first.
+        host.blocks.insert("SITE$0$TREE".into(), Arc::new(Block::new("SITE$0$TREE")));
+        save(&host, &path);
+        let bind = |s: &mut Session| {
+            let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
+            (r["bound"][0].as_str().unwrap().to_string(), s.doc().unwrap().blocks.len())
+        };
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let first = bind(&mut s);
+        assert_eq!(first.0, "site$0$Grove", "{ext}");
+        assert!(s.doc().unwrap().block("site$1$Tree").is_some(), "{ext}");
+        assert_eq!(bind(&mut s), first, "{ext}: nothing added");
+        s.execute("qsave", &json!({})).unwrap();
+        let mut reopened = Session::new();
+        open(&mut reopened, &path);
+        assert_eq!(bind(&mut reopened), first, "{ext}: nothing added after reopening");
+    }
+
+    // A changed nested block gets a new number, and so does the block placing it.
+    let mut tree = Block::new("Tree");
+    tree.entities.push(Entity::new(Handle(0x50), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 2.0 })));
+    source.blocks.insert("Tree".into(), Arc::new(tree));
+    save(&source, &dir.join("site.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &dir.join("host.dxf"));
+    let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
+    assert_eq!(r["bound"], json!(["site$1$Grove"]));
+    assert!(s.doc().unwrap().block("site$2$Tree").is_some());
+}
+
+#[test]
 fn bind_makes_the_xref_part_of_the_drawing() {
     hooks();
     let dir = folder("bind");
