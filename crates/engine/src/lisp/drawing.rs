@@ -987,6 +987,12 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
     }
 }
 
+/// Whether an entity can be given the linetype `name`: ByLayer, ByBlock or one with an LTYPE
+/// record.
+fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
+    ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1001,6 +1007,9 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    if !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     if let Some((_, ents)) = ctx.env.pending_block.as_mut() {
         // Into the block being defined; it is added to the drawing, with handles and the layers
         // its entities name, at ENDBLK (a refused or dropped definition leaves nothing behind).
@@ -1243,6 +1252,10 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     };
     // entmod changes an entity, never its type.
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    // A linetype without a record isn't given to an entity; one it already names is left as it is.
+    if !common.linetype.eq_ignore_ascii_case(&old.common.linetype) && !known_linetype(ctx, &common.linetype) {
         return Ok(Flow::Value(Value::Nil));
     }
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
