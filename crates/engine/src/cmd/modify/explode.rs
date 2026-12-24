@@ -403,6 +403,8 @@ fn explode_in(
     pieces: impl Fn(&cadcraft_doc::Drawing, &Entity) -> Option<Vec<Entity>>,
 ) -> Result<Vec<Handle>> {
     let mut out = Vec::new();
+    // The block's objects that became pieces, and those pieces.
+    let mut copies = Vec::new();
     for h in hs {
         if crate::cmd::curves::is_locked(s, *h) {
             continue;
@@ -418,7 +420,10 @@ fn explode_in(
             if own_pieces {
                 p.common.xdata.clear();
             }
-            p.handle = d.new_handle();
+            let from = std::mem::replace(&mut p.handle, d.new_handle());
+            if !own_pieces {
+                copies.push((from, p.handle));
+            }
             out.push(p.handle);
             if let Some(st) = d.space_mut(space) {
                 st.push(p);
@@ -428,6 +433,7 @@ fn explode_in(
             names.erased(&removed);
         }
     }
+    crate::cmd::merge::copy_representations(s, &copies)?;
     s.set_selection(Vec::new());
     Ok(out)
 }

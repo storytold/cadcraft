@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 
 use super::helpers::{line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::modify::transform_entities_paired;
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, point_param, point_req, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -135,12 +134,16 @@ pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: Ar
     let src_name = d.anonymous_block_name("*U");
     let mut src = Block::new(&src_name);
     let to_local = Mat3::translate(-base);
+    let mut copies = Vec::new();
     for mut e in ents {
-        e.handle = d.new_handle();
+        let from = std::mem::replace(&mut e.handle, d.new_handle());
+        copies.push((from, e.handle));
         e.kind.transform(&to_local);
         src.entities.push(e);
     }
     d.blocks.insert(src_name.clone(), Arc::new(src));
+    super::merge::copy_representations(s, &copies)?;
+    let d = s.doc_mut()?;
     p.source = src_name;
     let items = p.item_entities(d).ok_or_else(|| other("The array parameters are not valid."))?;
     let name = d.anonymous_block_name("*U");
@@ -338,13 +341,9 @@ fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) ->
         return Err(super::modify::ole_refusal());
     }
     super::modify::say_skipped(s, hs);
-    // Clip partners are discovered once for the whole command, not per copy.
-    let pairs = super::modify::clip_pairs(s, hs);
-    let mut n = 0;
-    for m in &mats {
-        n += transform_entities_paired(s, hs, m, true, &pairs)?.len();
-    }
-    Ok(n)
+    let mut made = Vec::new();
+    super::modify::copy_by_each(s, hs, mats, &mut made)?;
+    Ok(made.len())
 }
 
 /// The objects transformed by each matrix, for the preview.

@@ -526,6 +526,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         flags: src.flags,
         block_name: None,
     });
+    super::merge::copy_representations(s, &copies.into_iter().collect::<Vec<_>>())?;
     Ok(json!({ "name": to }))
 }
 

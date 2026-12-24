@@ -1,6 +1,6 @@
 use super::break_join::{join, join_makes_circle};
 use super::explode::explode;
-use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
+use super::transform::{at_elevation, copy_by_each, erase, say_skipped, scale_entities, transform_entities};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
     mirror_entities, mirror_kind, number,
@@ -291,15 +291,10 @@ impl SelectThen {
                 self.copy_array = CopyArray::Off;
                 say_skipped(s, &self.objs);
                 let mut made = Vec::new();
-                for k in 1..n {
-                    match transform_entities_quiet(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
-                        Ok(hs) => made.extend(hs),
-                        Err(e) => {
-                            // The items made so far are a placement Undo takes back.
-                            self.copies.push(made);
-                            return Err(e);
-                        }
-                    }
+                if let Err(e) = copy_by_each(s, &self.objs, (1..n).map(|k| Mat3::translate(step * f64::from(k))), &mut made) {
+                    // The items made so far are a placement Undo takes back.
+                    self.copies.push(made);
+                    return Err(e);
                 }
                 made
             }

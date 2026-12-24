@@ -328,6 +328,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     let edits = stretched(s, hot, others, delta);
     let d = s.doc_mut()?;
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for (h, ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
@@ -335,6 +336,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             if let Some(st) = d.space_mut(&sp) {
                 st.push(Entity { handle: nh, ..ne });
                 out.push(nh);
+                copies.push((h, nh));
             }
         } else {
             d.modify_entity(h, |e| {
@@ -344,6 +346,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             out.push(h);
         }
     }
+    super::merge::copy_representations(s, &copies)?;
     Ok(out)
 }
 
