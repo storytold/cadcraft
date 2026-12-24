@@ -28,8 +28,11 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
             if !h.associative {
                 continue;
             }
-            for s in h.loops.iter().flat_map(|l| &l.sources).chain(h.open_loops.iter().filter(|l| is_written(l)).flat_map(|l| &l.sources)) {
-                if *s != e.handle && st.contains(*s) {
+            let beside = |s: &Handle| *s != e.handle && st.contains(*s);
+            // An open path is linked to all of its objects or to none: some alone aren't what it came from.
+            let open = h.open_loops.iter().filter(|l| is_written(l) && l.sources.iter().all(beside));
+            for s in h.loops.iter().flat_map(|l| &l.sources).chain(open.flat_map(|l| &l.sources)) {
+                if beside(s) {
                     let r = out.entry(*s).or_default();
                     let own = e.handle.hex();
                     if !r.contains(&own) {
@@ -734,13 +737,16 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
 }
 
 /// The source boundary objects of one path of an associative hatch (the ones still beside it, in
-/// its space or block, which carry the hatch as a reactor).
-fn hatch_sources(w: &mut W, e: &Entity, h: &cadcraft_doc::Hatch, sources: &[Handle]) {
+/// its space or block, which carry the hatch as a reactor). `all`: none unless all of them are.
+fn hatch_sources(w: &mut W, e: &Entity, h: &cadcraft_doc::Hatch, sources: &[Handle], all: bool) {
     let own = e.handle.hex();
-    let sources: Vec<String> =
+    let mut found: Vec<String> =
         sources.iter().filter(|s| h.associative && w.reactors.get(*s).is_some_and(|r| r.contains(&own))).map(|s| s.hex()).collect();
-    w.i(97, sources.len() as i64);
-    for s in &sources {
+    if all && found.len() < sources.len() {
+        found.clear();
+    }
+    w.i(97, found.len() as i64);
+    for s in &found {
         w.s(330, s);
     }
 }
@@ -837,7 +843,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(42, v.bulge);
                 }
             }
-            hatch_sources(w, e, h, &l.sources);
+            hatch_sources(w, e, h, &l.sources, false);
         }
         for (l, edges) in &open_loops {
             // As read, but for undocumented bits; bit 32 says that the path isn't closed.
@@ -861,7 +867,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     edge.write(w);
                 }
             }
-            hatch_sources(w, e, h, &l.sources);
+            hatch_sources(w, e, h, &l.sources, true);
         }
         w.i(75, i64::from(h.style));
         // Pattern type: 0 for a user-defined hatch (its lines come from its angle, spacing and

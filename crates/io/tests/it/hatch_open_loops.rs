@@ -246,15 +246,16 @@ fn an_open_path_of_more_than_a_million_edges_is_read_whole() {
     assert_eq!((l.edges.len(), l.sources.as_slice()), (1, &[Handle(0x1A0)][..]));
 }
 
+/// Whether an object names the hatch among its reactors.
+fn named(dxf: &str) -> bool {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    lines.windows(3).any(|w| w == ["{ACAD_REACTORS", "330", "1A1"])
+}
+
 /// The objects of a path that isn't written don't name the hatch either.
 #[test]
 fn an_object_of_a_path_left_out_has_no_reactor() {
     let mut d = read_dxf(drawing(1, &[path(33, &open_edges(), &["1A0"])]).as_bytes()).unwrap();
-    // Whether an object names the hatch among its reactors.
-    let named = |dxf: &str| {
-        let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
-        lines.windows(3).any(|w| w == ["{ACAD_REACTORS", "330", "1A1"])
-    };
     assert!(named(&write_dxf(&d)), "a written path's object names the hatch");
     let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle).unwrap();
     d.space_mut(&Space::Model).unwrap().modify(h, |e| {
@@ -276,4 +277,18 @@ fn a_far_edge_leaves_the_tilt_of_the_others() {
     let d = read_dxf(in_plane(&drawing(1, &[path(33, &edges, &[])]), (0.0, -0.6, 0.8)).as_bytes()).unwrap();
     let e = &hatch(&d).open_loops[0].edges[0];
     assert!(((e[1].p.y - e[0].p.y).abs() - 0.8).abs() < 1e-9, "seen from above: {e:?}");
+}
+
+/// Some of a path's objects alone aren't what it came from: with one gone, a save links it to none.
+#[test]
+fn a_path_with_an_object_missing_is_saved_without_links() {
+    for (sources, links) in [(vec!["1A0"], 1), (vec!["1A0", "1AF"], 0)] {
+        let d = read_dxf(drawing(1, &[path(33, &open_edges(), &sources)]).as_bytes()).unwrap();
+        assert_eq!(hatch(&d).open_loops[0].sources.len(), sources.len());
+        let text = write_dxf(&d);
+        let of_path: Vec<_> = boundary(&text).into_iter().filter(|(c, _)| matches!(c, 97 | 330)).collect();
+        assert_eq!(of_path.len(), 1 + links, "{of_path:?}");
+        assert_eq!(of_path[0].1, links.to_string());
+        assert_eq!(named(&text), links > 0, "the object left names the hatch only when linked");
+    }
 }
