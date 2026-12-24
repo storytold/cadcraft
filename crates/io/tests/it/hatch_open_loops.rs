@@ -179,20 +179,35 @@ fn half_circle_last(flags: i64, closed: i64) -> String {
     format!("92\n{flags}\n72\n1\n73\n{closed}\n93\n3\n10\n0\n20\n0\n42\n0\n10\n2\n20\n0\n42\n0\n10\n2\n20\n2\n42\n1\n97\n0\n")
 }
 
-/// In a tilted plane arcs become chords. Whether a polyline path has a side back to its first
-/// point is its own closed flag (73), not whether the path is flagged as not closed (92 bit 32).
+/// In a tilted plane arcs become chords. Whether a polyline path that is only kept has a side back
+/// to its first point is its own closed flag (73), not whether the path is flagged as not closed
+/// (92 bit 32). A filled path is filled up to that side either way.
 #[test]
-fn a_tilted_path_keeps_the_last_side_its_flag_says() {
+fn a_tilted_path_keeps_the_arc_of_its_last_side() {
     let n = (0.0, 0.6, 0.8);
     let d = read_dxf(in_plane(&drawing(1, &[half_circle_last(34, 1)]), n).as_bytes()).unwrap();
     let l = &hatch(&d).open_loops[0];
     assert_eq!(l.polyline, Some(true));
     assert!(l.edges[0].len() > 8, "the arc of the last side: {:?}", l.edges[0]);
 
+    let d = read_dxf(in_plane(&drawing(1, &[half_circle_last(34, 0)]), n).as_bytes()).unwrap();
+    let l = &hatch(&d).open_loops[0];
+    assert_eq!((l.polyline, l.edges[0].len()), (Some(false), 3), "no last side: {:?}", l.edges[0]);
+
     let d = read_dxf(in_plane(&drawing(1, &[half_circle_last(2, 0)]), n).as_bytes()).unwrap();
     let l = &hatch(&d).loops[0];
-    assert!(l.open);
-    assert_eq!(l.vertices.len(), 3, "no last side: {:?}", l.vertices);
+    assert!(l.open, "still stored as not closed");
+    assert!(l.vertices.len() > 8, "the arc it is filled up to: {:?}", l.vertices);
+}
+
+/// Nor may a far open path decide it for another one, in a hatch that fills nothing.
+#[test]
+fn a_far_open_path_leaves_the_tilt_of_another_one() {
+    let near = path(33, &[line((0.0, 0.0), (0.0, 1.0))], &[]);
+    let far = path(33, &[line((1e9, 0.0), (1e9 + 1.0, 0.0))], &[]);
+    let d = read_dxf(in_plane(&drawing(1, &[near, far]), (0.0, -0.6, 0.8)).as_bytes()).unwrap();
+    let e = &hatch(&d).open_loops[0].edges[0];
+    assert!(((e[1].p.y - e[0].p.y).abs() - 0.8).abs() < 1e-9, "seen from above: {e:?}");
 }
 
 /// Whether a small tilt shows is judged against the size of what is looked at: an open path far
