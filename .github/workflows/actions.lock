@@ -6,7 +6,7 @@ workflows:
     '.github/workflows/ast-grep.yml': []
     '.github/workflows/cache-prune.yml':
         - 'step-security/harden-runner@v2.24.1'
-        - 'storytold/craft-common-actions@5c6d94042c1d334c751ab24ed46e149043a02acd'
+        - 'storytold/craft-common-actions@c8902faed67eb8edb748cd663c1ed2afef0dcb86'
     '.github/workflows/ci.yml': []
     '.github/workflows/freebsd.yml': []
     '.github/workflows/house-rules.yml': []
@@ -35,8 +35,8 @@ dependencies:
         commit: 'sha1-2729a7c62761011636927c1fdd6ae297c79cf96c'
         owner_id: 88700172
         repo_id: 422287306
-    'storytold/craft-common-actions@5c6d94042c1d334c751ab24ed46e149043a02acd':
+    'storytold/craft-common-actions@c8902faed67eb8edb748cd663c1ed2afef0dcb86':
         ref: 'main'
-        commit: 'sha1-5c6d94042c1d334c751ab24ed46e149043a02acd'
+        commit: 'sha1-c8902faed67eb8edb748cd663c1ed2afef0dcb86'
         owner_id: 76897702
         repo_id: 1414429108

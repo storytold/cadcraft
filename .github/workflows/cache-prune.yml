@@ -30,5 +30,5 @@ jobs:
           egress-policy: audit
       # A failed pass warns; the next run's prune deletes what it missed.
       - name: Prune replaced cache entries
-        uses: storytold/craft-common-actions/actions/cache-prune@5c6d94042c1d334c751ab24ed46e149043a02acd # main
+        uses: storytold/craft-common-actions/actions/cache-prune@c8902faed67eb8edb748cd663c1ed2afef0dcb86 # main
         continue-on-error: true
