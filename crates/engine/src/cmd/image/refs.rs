@@ -62,8 +62,11 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             Ok(list)
         }
         "reload" | "r" => {
-            let pats = patterns(p, cmd)?.unwrap_or_else(|| vec!["*".into()]);
-            let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
+            // No `names` is every image, also beside one named `*`, which `*` given names.
+            let found = match patterns(p, cmd)? {
+                Some(pats) => resolve(&definitions(s.doc()?), &pats, cmd)?,
+                None => definitions(s.doc()?),
+            };
             let files: Vec<String> = found.iter().map(|(_, f)| f.clone()).collect();
             let (read, notes) = load(s, &files, true)?;
             report(s, &files, Some(&read), notes)
@@ -416,15 +419,16 @@ impl Interactive for DashImageM {
             }
             Stage::Names(op) => {
                 let op = *op;
-                let names = match text(&i) {
-                    Some(t) => t,
-                    None if matches!(op, "?" | "reload") => "*".into(),
-                    None => return Ok(Step::Done),
+                let names = match (text(&i), op) {
+                    (Some(t), "path") => {
+                        self.stage = Stage::NewPath(t);
+                        return Ok(Step::Continue);
+                    }
+                    (Some(t), _) => json!(t),
+                    // Enter: no `names`, so every image.
+                    (None, "?" | "reload") => Value::Null,
+                    (None, _) => return Ok(Step::Done),
                 };
-                if op == "path" {
-                    self.stage = Stage::NewPath(names);
-                    return Ok(Step::Continue);
-                }
                 if let Some(r) = run_option(s, &json!({ "option": op, "names": names }))?
                     && op == "?"
                 {

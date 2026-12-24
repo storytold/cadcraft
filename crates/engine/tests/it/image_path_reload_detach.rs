@@ -143,6 +143,30 @@ fn enter_at_the_reload_names_prompt_reloads_every_image() {
     assert_ne!(row(&mut s, "logo")["pixels"], before, "the file was read again: {:?}", s.log);
 }
 
+/// An image may be named `*`: without `names` (Enter at the prompt) every image is still read
+/// again and listed, while `*` given names that image.
+#[test]
+fn every_image_is_reloaded_and_listed_beside_one_named_star() {
+    let dir = folder("star");
+    std::fs::write(dir.join("a.png"), png(4)).unwrap();
+    std::fs::write(dir.join("b.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    put(&mut s, "a.png", "*");
+    put(&mut s, "b.png", "b");
+    let r = s.execute("image", &json!({ "option": "reload" })).unwrap();
+    assert_eq!(r["images"].as_array().map(Vec::len), Some(2), "{r}");
+
+    let before = row(&mut s, "b")["pixels"].clone();
+    std::fs::write(dir.join("b.png"), png(8)).unwrap();
+    s.cmdline("-image reload ").unwrap();
+    assert_ne!(row(&mut s, "b")["pixels"], before, "Enter read b again: {:?}", s.log);
+    s.cmdline("-image ? ").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Total image(s): 2")), "{:?}", s.log);
+
+    let r = s.execute("image", &json!({ "option": "reload", "names": "*" })).unwrap();
+    assert_eq!(r["images"].as_array().map(Vec::len), Some(1), "{r}");
+}
+
 #[test]
 fn reload_keeps_the_pixels_of_an_image_whose_file_cant_be_read() {
     let dir = folder("reload-keeps");

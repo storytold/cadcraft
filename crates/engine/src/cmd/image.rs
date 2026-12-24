@@ -53,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["im"])
             .params(
                 "{option?: \"?\"|path|reload|detach (none: list), names?: \"A,B*\" (image names, each matched exactly, else as a pattern: * any run, \
-                 ? one character, # one digit; required for path and detach, default * for reload and ?), path? (path: the file the images are read \
+                 ? one character, # one digit; required for path and detach; none for reload and ?: every image), path? (path: the file the images are read \
                  from, and they take the name it already has in the drawing; a relative path is relative to this drawing's folder)} → {images: \
                  [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h], reloaded? (reload: whether the file was read \
                  again; if not, the pixels loaded before stay)}], notes?: [what could not be loaded]} | {detached: [names], erased: number of images \
