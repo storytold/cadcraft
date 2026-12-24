@@ -51,7 +51,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     // that show apart in any direction are never merged); 0 = full detail.
     let stretch = max_scale(&ctx.xf);
     let px = if stretch > 1e-12 { b.opts.min_dash / 2.0 / stretch } else { 0.0 };
-    // (Lines between the sides of open paths have no boundary to fill in their place.)
+    // (Lines between the sides of open paths have no boundary to fill in their place: too many of
+    // them are thinned out instead, see `Family::sweep`.)
     let dense = b.opts.fill && sides.is_empty() && reads_solid(ctx.d, h, px);
     if filled || dense {
         if b.opts.fill {
@@ -807,9 +808,17 @@ impl Family<'_> {
         // Captured tile edges can have many tightly spaced rows, each with a long empty gap.
         // Reject empty rows by dash phase before walking or sorting any boundary edges.
         let sparse = matches!(self.dashes, [ink, gap] if *ink >= 0. && -*gap > hi.x - lo.x) && !solid_line;
-        if many_rows && (!sparse || k1.abs_diff(k0) >= *work) {
+        let too_many = many_rows && (!sparse || k1.abs_diff(k0) >= *work);
+        // On screen, a boundary with closed paths only is filled where the lines run together
+        // ([`reads_solid`]). Between the sides of open paths there is nothing to fill, so some of
+        // the rows stand for all of them: about one to a pixel. (Rows of far apart dashes, not too
+        // many to go through, are kept: thinned out, their marks would go.)
+        let run_together = solid_line && self.spacing < SOLID_SPACING_PX * px;
+        let thinned = px > 0.0 && !self.sides.is_empty() && (too_many || run_together);
+        if too_many && !thinned {
             return;
         }
+        let (first, step) = if thinned { thin_rows(k0, k1, max_lines, px / self.spacing) } else { (k0, 1) };
         // Each scanline visits every boundary edge and sorts the intersections. Charge both the
         // traversal and an n*ceil(log2(n)) upper bound for sorting, scaled to one unit per eight
         // operations, whether or not any dash is made.
@@ -821,7 +830,7 @@ impl Family<'_> {
                 return;
             }
             let offset = shift_per_line * k as f64;
-            if many_rows {
+            if many_rows && !thinned {
                 *work -= 1;
                 let phase = (lo.x - offset).rem_euclid(pat_len);
                 if phase > self.dashes[0] && pat_len - phase > hi.x - lo.x {
@@ -899,6 +908,17 @@ impl Family<'_> {
             }
         }
     }
+}
+
+/// The first row and the step that thin rows `k0..=k1` to one in `per_pixel` or more, at most
+/// `max_lines` of them. The same rows are taken wherever the view is; at least one is.
+fn thin_rows(k0: i64, k1: i64, max_lines: i64, per_pixel: f64) -> (i64, usize) {
+    let rows = k1.saturating_sub(k0).max(1);
+    let step = (per_pixel.ceil() as i64).max(rows / max_lines.max(1) + 1);
+    let first = k0.saturating_add((step - k0.rem_euclid(step)) % step);
+    // A path smaller than a pixel may lie between two of them.
+    let first = if first > k1 { k0 + rows / 2 } else { first };
+    (first, usize::try_from(step).unwrap_or(usize::MAX))
 }
 
 /// The x positions where the boundary loops and the `sides` of open paths cross the horizontal line

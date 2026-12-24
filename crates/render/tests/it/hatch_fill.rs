@@ -359,3 +359,54 @@ fn a_path_stored_as_open_still_counts_in_the_plotted_extents() {
         assert!(l.bounds.min.near(Vec2::ZERO, 1e-9) && l.bounds.max.near(Vec2::new(110.0, 110.0), 1e-9), "{pattern}: {:?}", l.bounds);
     }
 }
+
+/// Rows far closer than a pixel, more than are ever swept, between the sides of an open path: there
+/// is no boundary to fill in their place, so on screen some of them are drawn, spread over the
+/// whole height. Beside a closed path too, and with the pattern's rows starting far away.
+#[test]
+fn a_very_dense_pattern_between_open_sides_is_thinned_not_dropped() {
+    let cup = path(&[(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)], true);
+    let beside = path(&[(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0)], false);
+    let view = Bounds2::new(Vec2::ZERO, Vec2::new(1.0, 1.0));
+    for (name, loops, origin, view, pixel) in [
+        ("in view", vec![cup.clone()], 0.0, Some(view), 0.001),
+        ("no view", vec![cup.clone()], 0.0, None, 0.001),
+        ("beside a closed path", vec![cup.clone(), beside], 0.0, Some(view), 0.001),
+        ("rows from far away", vec![cup.clone()], -1234.5, Some(view), 0.001),
+        ("smaller than a pixel", vec![cup.clone()], -1234.5, None, 7.0),
+        // Not too many to sweep, but still several to a pixel.
+        ("ten rows to a pixel", vec![cup], 0.0, Some(view), 0.0011),
+    ] {
+        let spacing = if name == "ten rows to a pixel" { 1.1e-4 } else { 1e-6 };
+        let pattern_lines = vec![PatternLine { angle: 0.0, origin: (0.0, origin), delta: (0.0, spacing), dashes: vec![] }];
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(Hatch { pattern_lines, ..hatch("DENSE", loops) })).expect("add");
+        let l = build(&d, &Space::Model, &Options { view, min_dash: 2.0 * pixel, ..Options::default() });
+        assert!(l.prims.iter().all(|p| p.kind == Kind::Polyline), "{name}: nothing is filled");
+        let ys: Vec<f64> = l.prims.iter().filter_map(|p| Some(l.points(p).first()?.y)).collect();
+        if pixel > 1.0 {
+            assert_eq!(ys.len(), 1, "{name}");
+            continue;
+        }
+        assert!((500..=1100).contains(&ys.len()), "{name}: {} rows", ys.len());
+        let (lo, hi) = ys.iter().fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(*y), hi.max(*y)));
+        assert!(lo < 0.01 && hi > 0.99, "{name}: rows from {lo} to {hi}");
+    }
+}
+
+/// Rows closer than a pixel whose dashes are far apart don't run together: between open sides too,
+/// each dash is drawn.
+#[test]
+fn a_sparse_pattern_between_open_sides_keeps_its_dashes() {
+    let cup = path(&[(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)], true);
+    let dashes = |min_dash: f64| {
+        let line = PatternLine { angle: 0.0, origin: (0.0, 0.0005), delta: (0.0101, 0.001), dashes: vec![0.01, -0.99] };
+        let mut d = Drawing::new_imperial();
+        let h = Hatch { pattern_lines: vec![line], ..hatch("SPARSE", vec![cup.clone()]) };
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).expect("add");
+        build(&d, &Space::Model, &Options { min_dash, ..Options::default() }).prims.len()
+    };
+    let all = dashes(0.0);
+    assert!(all >= 900, "{all}");
+    assert_eq!(dashes(2.0 * 0.01), all, "on screen, ten rows to a pixel");
+}
