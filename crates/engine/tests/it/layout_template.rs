@@ -381,8 +381,12 @@ fn two_layouts_of_one_name_both_come() {
     let mut s = Session::new();
     let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": "One" }));
     let d = s.doc().unwrap();
-    let ends = |n: &str| of_kind(d.layout(n).unwrap(), |k| matches!(k, EntityKind::Line(l) if l.b.x > 5.0)).len();
-    assert_eq!(ends("One") + ends("One (2)"), 1, "{r}");
+    let ends = |n: &str| -> Vec<f64> {
+        d.layout(n).unwrap().entities.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect()
+    };
+    // As opening the file shows them: what both hold is read onto the first.
+    assert_eq!((ends("One"), ends("One (2)")), (vec![3.0, 7.0], vec![]), "{r}");
+    assert_eq!(r["layouts"].as_array().unwrap().len(), 2, "{r}");
 }
 
 /// A reference whose file is gone from the template's folder shows this drawing's file of the same
