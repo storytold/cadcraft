@@ -347,12 +347,17 @@ impl Interactive for DashImageM {
     fn name(&self) -> &'static str {
         "-IMAGE"
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
+        // Typed at the command line, the line is the name or path, spaces and all. A script reads
+        // one up to a space, as it reads any input, so `-image path logo "site plans/a.png"` fits on
+        // one line and the next line is the next command; quotes keep one with spaces whole. (A
+        // script hands a free-text prompt the rest of its line.)
+        let text = if s.in_script { Accept { number: true, ..Accept::TEXT } } else { Accept::TEXT };
         match &self.stage {
             Stage::Option => Prompt::new("Enter an option", crate::cmd::curves::KW).kw(&["?", "Path", "Reload", "Detach"]).default("?"),
-            Stage::Names("?") => Prompt::new("Enter image name(s) to list", Accept::TEXT).default("*"),
-            Stage::Names(op) => Prompt::new(format!("Enter image name(s) to {op}"), Accept::TEXT),
-            Stage::NewPath(names) => Prompt::new(format!("Enter new path for \"{names}\""), Accept::TEXT),
+            Stage::Names("?") => Prompt::new("Enter image name(s) to list", text).default("*"),
+            Stage::Names(op) => Prompt::new(format!("Enter image name(s) to {op}"), text),
+            Stage::NewPath(names) => Prompt::new(format!("Enter new path for \"{names}\""), text),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

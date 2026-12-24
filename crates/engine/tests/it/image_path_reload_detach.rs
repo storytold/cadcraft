@@ -426,3 +426,17 @@ fn a_name_is_matched_exactly_before_it_is_read_as_a_pattern() {
     assert_eq!(r["detached"], json!(["plan#"]), "{r}");
     assert_ne!(row(&mut s, "plan1"), Value::Null, "the image the pattern would match stays");
 }
+
+#[test]
+fn a_script_gives_the_inputs_on_one_line_and_goes_on() {
+    let dir = folder("script");
+    std::fs::create_dir_all(dir.join("site plans")).unwrap();
+    std::fs::write(dir.join("site plans").join("north logo.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    put(&mut s, "old/logo.png", "logo");
+    s.script("-image path logo \"site plans/north logo.png\"\nLINE 0,0 5,5\n\n").unwrap();
+    let r = row(&mut s, "logo");
+    assert_eq!((r["path"].clone(), r["status"].clone()), (json!("site plans/north logo.png"), json!("Loaded")), "{:?}", s.log);
+    let lines = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+    assert_eq!(lines, 1, "the next line is the next command: {:?}", s.log);
+}
