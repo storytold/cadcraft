@@ -50,7 +50,13 @@ impl Default for Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Self {
-        Layer { name: name.into(), ..Default::default() }
+        Layer { name: name.into(), plot: !Self::never_plots(name), ..Default::default() }
+    }
+    /// Whether the layer called `name` can never be plotted: Defpoints, without regard to case.
+    /// AutoCAD 2025 refuses to open a DXF whose Defpoints record lacks 290 = 0 (issue #4384), so
+    /// no command or file may leave that layer plottable.
+    pub fn never_plots(name: &str) -> bool {
+        name.eq_ignore_ascii_case("Defpoints")
     }
     pub fn visible(&self) -> bool {
         self.on && !self.frozen
@@ -116,6 +122,9 @@ pub struct TextStyle {
     pub big_font: String,
     /// 0 = not fixed.
     pub height: f64,
+    /// The height last used with the style (group 42), which AutoCAD offers for the next text; kept for
+    /// saving, CADCraft does not use it.
+    pub last_height: f64,
     pub width_factor: f64,
     pub oblique: f64,
     pub backwards: bool,
@@ -131,6 +140,7 @@ impl Default for TextStyle {
             font: "CADCraft Stroke".into(),
             big_font: String::new(),
             height: 0.0,
+            last_height: 0.2,
             width_factor: 1.0,
             oblique: 0.0,
             backwards: false,
@@ -901,6 +911,52 @@ impl Default for PageSetup {
     }
 }
 
+/// A named page setup: plot settings saved under a name (a PLOTSETTINGS object, Autodesk DXF
+/// Reference, PLOTSETTINGS: group 1 is its "Page Setup name"). A layout or a plot can take it by
+/// name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedPageSetup {
+    pub name: String,
+    /// A page setup for the Model tab (PLOTSETTINGS group 70 bit 1024, "ModelType"); otherwise
+    /// one for layouts.
+    #[serde(default)]
+    pub model: bool,
+    pub page: PageSetup,
+    /// The PLOTSETTINGS object it was read from, with the name and kind it had there; `None` for
+    /// a setup made in CADCraft. Saving writes that object back as read while the setup is
+    /// unchanged, and keeps its xdata, extension dictionary and reactors when it changes. It
+    /// names an object of this drawing's file: clear it on a setup copied from another drawing.
+    #[serde(skip)]
+    pub file: Option<FileNamedPageSetup>,
+}
+
+/// Where a [`NamedPageSetup`] came from in its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileNamedPageSetup {
+    /// The PLOTSETTINGS object's handle in the file (a kept object of [`crate::Foreign`]).
+    pub handle: crate::Handle,
+    /// The name (dictionary key) it was read with; for an object listed under several keys, the
+    /// first of them.
+    pub name: String,
+    /// The Model kind it was read with.
+    pub model: bool,
+    /// The page it was read with. A save compares the setup's page with this one, and writes a
+    /// changed page over this one's baselines (its kept groups, plot flags, paper convention and
+    /// standard scale, the last two while they still describe the page), so what CADCraft doesn't
+    /// model stays its own, whatever page the setup was given since.
+    pub page: PageSetup,
+}
+
+/// The named page setups a drawing read from its file ([`crate::Drawing::file_page_setups`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePageSetups {
+    /// The `ACAD_PLOTSETTINGS` dictionary's handle in the file.
+    pub dictionary: crate::Handle,
+    /// The PLOTSETTINGS objects read as named page setups, in the dictionary's order.
+    pub objects: Vec<crate::Handle>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilePlotSettings {
     /// Groups after AcDbPlotSettings and before AcDbLayout, including unmodeled fields.
@@ -938,6 +994,11 @@ pub struct Layout {
     /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<i64>,
+    /// The layout's block record name as the file had it (`*Paper_Space` for the active
+    /// layout, numbered `*PAPER_SPACE229` style for the others); `None` for a layout
+    /// CADCraft made, written under its layout-order name instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name: Option<String>,
 }
 
 impl Layout {
@@ -952,7 +1013,62 @@ impl Layout {
             ucs_previous: Vec::new(),
             limits: None,
             flags: None,
+            block_name: None,
         }
+    }
+
+    /// The name this layout's block record is written under: the file's own name when read
+    /// (numbered paper-space names survive a save), else the layout-order name for its
+    /// index in [`crate::Drawing::paper_space_layouts`]. The active layout (index 0) always
+    /// owns `*Paper_Space` — a reader takes it as the active layout — so a stored name is
+    /// only kept for a layout that is not active, and a stored `*Paper_Space` on one that
+    /// is not takes the numbered fallback instead. `*Model_Space` is reserved for the
+    /// model layout (fixed by the writer, whatever a caller stored here), so a stored
+    /// `*Model_Space` on a paper layout takes the numbered fallback too.
+    pub fn block_record_name(&self, index: usize) -> String {
+        if index == 0 {
+            return "*Paper_Space".to_string();
+        }
+        match &self.block_name {
+            Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("*Paper_Space") && !name.eq_ignore_ascii_case("*Model_Space") => {
+                name.clone()
+            }
+            _ => format!("*Paper_Space{}", index - 1),
+        }
+    }
+
+    /// The block record names for `layouts` (in [`crate::Drawing::paper_space_layouts`]
+    /// order), unique case-insensitively: each layout's [`Layout::block_record_name`], with
+    /// a collision (a stored name another layout already took, once the active layout owns
+    /// `*Paper_Space`) renumbered to the smallest free numbered name. A layout that falls
+    /// back to a numbered name never takes one a later layout has stored: the stored names
+    /// are reserved first. The one allocation both the writer's block plan and raw-entity
+    /// export must agree on.
+    pub fn block_record_names(layouts: &[&Layout]) -> Vec<String> {
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // The stored names, first come first kept (the active layout owns `*Paper_Space`).
+        let mut names: Vec<Option<String>> = layouts
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let stored = i == 0 || l.block_name.as_deref().is_some_and(|n| l.block_record_name(i).eq_ignore_ascii_case(n));
+                stored.then(|| l.block_record_name(i)).filter(|n| taken.insert(n.to_ascii_uppercase()))
+            })
+            .collect();
+        for (i, name) in names.iter_mut().enumerate() {
+            if name.is_none() {
+                // The layout-order name when it is free, else the smallest free numbered name.
+                let order = i.saturating_sub(1);
+                let mut n = if taken.contains(&format!("*PAPER_SPACE{order}")) { 0 } else { order };
+                while taken.contains(&format!("*PAPER_SPACE{n}")) {
+                    n += 1;
+                }
+                let fresh = format!("*Paper_Space{n}");
+                taken.insert(fresh.to_ascii_uppercase());
+                *name = Some(fresh);
+            }
+        }
+        names.into_iter().flatten().collect()
     }
 }
 

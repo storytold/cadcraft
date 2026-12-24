@@ -149,7 +149,7 @@ pub(super) fn parse_entities(
         let paper = t.i(67) == Some(1);
         let handle = tags.iter().find(|t| t.code == 5).and_then(Tag::str_ref).and_then(Handle::parse_hex);
         if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
-            rx.paper_views_dropped.push((owner.clone(), paper, rx.block.clone()));
+            rx.paper_views_dropped.push((rx.block_owner.clone(), owner.clone(), paper, rx.block.clone()));
         }
         let mut kindent = entity_with_table_budget(kind, tags, table_cells_left, &mut rx.curves, rx.from_dwg);
         if let Some((c, _)) = kindent.as_mut()
@@ -222,6 +222,45 @@ pub(super) fn parse_entities(
     Ok(out)
 }
 
+/// A BLOCK marker's name, resolved: an unnamed block (blank marker, blank BLOCK_RECORD)
+/// takes the generated name indexed for its owner record, so the xref-path pass and the
+/// block pass agree on the name the block is kept under.
+fn resolved_block_name(
+    t: &T,
+    brs: &HashMap<String, String>,
+    generated_seq: &mut HashMap<String, usize>,
+    reserved: &std::collections::HashSet<String>,
+) -> String {
+    let name = t.s(2).unwrap_or_default();
+    if !name.is_empty() {
+        return name;
+    }
+    let owner = block_owner(t);
+    if let Some(n) = brs.get(&owner).cloned().filter(|n| !n.is_empty()) {
+        return n;
+    }
+    // Indexed by the owner handle, with a per-suffix counter fallback: a file with
+    // no block handles (no 330, no BLOCK_RECORD) would otherwise give every blank
+    // block the name `$TD_AUDIT_GENERATED_()` and all but the last would be lost.
+    // A generated candidate that an explicit BLOCK marker in the file already
+    // carries is skipped the same way, so the two never share a name.
+    let seq = generated_seq.entry(owner.clone()).or_insert(0);
+    loop {
+        let suffix = if *seq == 0 { owner.clone() } else { format!("{owner}#{}", *seq) };
+        *seq += 1;
+        let candidate = format!("$TD_AUDIT_GENERATED_({suffix})");
+        if !reserved.contains(&candidate.to_ascii_uppercase()) {
+            return candidate;
+        }
+    }
+}
+
+/// A BLOCK marker's owner handle (its BLOCK_RECORD), normalized for lookup: the first
+/// 330 outside reactor groups.
+fn block_owner(t: &T) -> String {
+    crate::dxf_ext::owner(t.0).unwrap_or_default().trim().to_ascii_uppercase()
+}
+
 /// Read the BLOCKS section: the xref paths of external blocks, then each block's entities.
 pub(super) fn read_blocks(
     tags: &[Tag],
@@ -233,12 +272,21 @@ pub(super) fn read_blocks(
     reserved_handles: &HashSet<Handle>,
 ) -> Result<Vec<BlockDef>> {
     let recs = record_slices(tags);
+    // Both passes resolve blank names with the same per-suffix counters and the
+    // same reserved set (every explicit BLOCK name in the file, gathered into
+    // `rx` before the tables pass), so they agree: the xref pass resolves every
+    // BLOCK marker, not only xref ones.
+    let mut generated_seq: HashMap<String, usize> = HashMap::new();
     for (k, tg) in &recs {
         let t = T(tg);
-        if k == "BLOCK" && t.i(70).unwrap_or(0) & 4 != 0 {
-            rx.xref_paths.insert(t.s(2).unwrap_or_default().to_ascii_uppercase(), t.s(1).unwrap_or_default());
+        if k == "BLOCK" {
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &rx.explicit_block_names);
+            if t.i(70).unwrap_or(0) & 4 != 0 {
+                rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
+            }
         }
     }
+    generated_seq.clear();
     let mut blocks = Vec::new();
     let mut n = 0;
     let mut i = 0;
@@ -254,7 +302,7 @@ pub(super) fn read_blocks(
         rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
-            let name = t.s(2).unwrap_or_default();
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &rx.explicit_block_names);
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.
@@ -265,6 +313,7 @@ pub(super) fn read_blocks(
             }
             let body = recs.get(i + 1..j).unwrap_or(&[]);
             rx.block = Some(name.to_ascii_uppercase());
+            rx.block_owner = Some(block_owner(&t));
             // The BLOCK record's own tags count too, and the ENDBLK record's: the writer emits a
             // fixed header and footer without them.
             let foreign = |tg: &[Tag]| tg.iter().any(|x| x.code == 1001 || (x.code == 102 && x.str().starts_with("{ACAD_XDICTIONARY")));
@@ -285,8 +334,9 @@ pub(super) fn read_blocks(
                 rx.partial_blocks.insert(name.to_ascii_uppercase());
             }
             rx.block = None;
+            rx.block_owner = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
-            blocks.push((name, base, description, ents, xref));
+            blocks.push((name, base, description, ents, xref, block_owner(&t)));
             rx.records_done = rx.records_done.saturating_add(usize::from(j < recs.len()));
             i = j + 1;
         } else {
@@ -347,6 +397,7 @@ fn limits(t: &T) -> Option<(Vec2, Vec2)> {
 /// layout that takes paper-space entities without an owner.
 pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: &Rx) -> (HashMap<String, String>, String) {
     let mut paper_block_for: HashMap<String, String> = HashMap::new();
+    let mut generated_seq: HashMap<String, usize> = HashMap::new();
     layout_objs.sort_by_key(|l| l.1);
     for (name, order, br, page, limits, flags) in layout_objs.iter() {
         if name.eq_ignore_ascii_case("Model") {
@@ -354,10 +405,34 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
             d.model_layout_flags = *flags;
             continue;
         }
-        d.layouts.push(Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) });
+        let mut layout = Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) };
         if let Some(bname) = rx.brs.get(br) {
-            paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
+            // A LAYOUT whose 330 points at the *Model_Space record is malformed:
+            // model space is not a layout's block, so the layout takes no block
+            // name and model entities stay in model space. A blank record name is
+            // held under its generated name, indexed by this record's handle (with
+            // a per-handle counter when the handle itself is blank), so two blank
+            // layouts never share an empty key.
+            if !bname.eq_ignore_ascii_case("*Model_Space") {
+                let bname = if bname.is_empty() {
+                    let key = br.trim().to_ascii_uppercase();
+                    let seq = generated_seq.entry(key.clone()).or_insert(0);
+                    loop {
+                        let suffix = if *seq == 0 { key.clone() } else { format!("{key}#{}", *seq) };
+                        *seq += 1;
+                        let cand = format!("$TD_AUDIT_GENERATED_({suffix})");
+                        if !rx.explicit_block_names.contains(&cand.to_ascii_uppercase()) {
+                            break cand;
+                        }
+                    }
+                } else {
+                    bname.clone()
+                };
+                layout.block_name = Some(bname.clone());
+                paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
+            }
         }
+        d.layouts.push(layout);
     }
     if d.layouts.is_empty() {
         d.layouts.push(Layout::new("Layout1", 1));
@@ -421,7 +496,7 @@ pub(super) fn place_blocks(
 ) -> Result<()> {
     let mut layers = LayerSet::new(d);
     let layout_at = layout_positions(d);
-    for (name, base, description, ents, xref) in blocks {
+    for (name, base, description, ents, xref, owner) in blocks {
         let up = name.to_ascii_uppercase();
         if up == "*MODEL_SPACE" {
             room_to_place(ents.len(), rx.entities_refused_past)?;
@@ -431,8 +506,14 @@ pub(super) fn place_blocks(
             }
             continue;
         }
-        if up.starts_with("*PAPER_SPACE") {
-            let lname = paper_block_for.get(&up).map_or(first_layout, String::as_str);
+        // A layout's own block record routes to that layout whatever its name
+        // (a blank record's generated name included, and a marker spelled
+        // differently from its record): select it by owner handle first, then
+        // by name. Ordinary unnamed blocks keep their generated names in the
+        // block table under their marker name.
+        let owner_layout = rx.brs.get(&owner).and_then(|n| paper_block_for.get(&n.to_ascii_uppercase())).cloned();
+        if up.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(&up) || owner_layout.is_some() {
+            let lname = owner_layout.as_deref().or_else(|| paper_block_for.get(&up).map(String::as_str)).unwrap_or(first_layout);
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 room_to_place(ents.len(), rx.entities_refused_past)?;
                 for (_, _, e) in ents {
@@ -487,11 +568,83 @@ pub(super) fn place_blocks(
     Ok(())
 }
 
+/// Point blank-name INSERTs at the drawing's one unnamed block, when there is
+/// exactly one: a blank group 2 identifies no target among several generated
+/// names, so with more than one (or none) the reference stays blank rather
+/// than guessing. Named INSERTs are untouched.
+pub(super) fn remap_blank_inserts(
+    blocks: &mut [BlockDef],
+    entities: &mut [(Option<String>, bool, Entity)],
+    paper_block_for: &HashMap<String, String>,
+    brs: &HashMap<String, String>,
+    explicit: &std::collections::HashSet<String>,
+) {
+    // Candidates are the generated-name blocks `place_blocks` keeps in the block
+    // table: a layout's own unnamed block routes into its layout instead, so it
+    // must not count toward (or win) the one-target rule. A block the file named
+    // explicitly (even with a generated-style name) is not a candidate either.
+    let mut generated: Vec<String> = blocks
+        .iter()
+        .filter(|(name, _, _, _, _, owner)| {
+            name.starts_with("$TD_AUDIT_GENERATED_(")
+                && !explicit.contains(&name.to_ascii_uppercase())
+                && !paper_block_for.contains_key(&name.to_ascii_uppercase())
+                && !brs.get(owner).is_some_and(|n| paper_block_for.contains_key(&n.to_ascii_uppercase()))
+        })
+        .map(|(n, ..)| n.clone())
+        .collect();
+    generated.sort();
+    generated.dedup();
+    let [target] = generated.as_slice() else { return };
+    let target = target.clone();
+    let target_up = target.to_ascii_uppercase();
+    // Reference graph among block definitions (upper-case names), with blank
+    // references counted as edges to the target: remapping a blank INSERT
+    // inside a block the target can already reach would close a cycle
+    // (the block rendering itself, forever), so those stay blank.
+    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, _, _, ents, _, _) in blocks.iter() {
+        let from = name.to_ascii_uppercase();
+        for (_, _, e) in ents {
+            if let EntityKind::Insert(i) = &e.kind {
+                let to = if i.block.is_empty() { target_up.clone() } else { i.block.to_ascii_uppercase() };
+                edges.entry(from.clone()).or_default().push(to);
+            }
+        }
+    }
+    // Everything the target can reach (itself included), computed once:
+    // a blank INSERT in any of those blocks would close a cycle if remapped.
+    let mut reachable: HashSet<String> = HashSet::new();
+    {
+        let mut stack = vec![target_up.clone()];
+        while let Some(n) = stack.pop() {
+            if reachable.insert(n.clone()) {
+                stack.extend(edges.get(&n).into_iter().flatten().cloned());
+            }
+        }
+    }
+    let fix = |ents: &mut [(Option<String>, bool, Entity)], container: Option<&str>| {
+        for (_, _, e) in ents {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && i.block.is_empty()
+                && !container.is_some_and(|c| reachable.contains(c))
+            {
+                i.block = target.clone();
+            }
+        }
+    };
+    fix(entities, None);
+    for b in blocks.iter_mut() {
+        let container = b.0.to_ascii_uppercase();
+        fix(&mut b.3, Some(&container));
+    }
+}
+
 /// The layout an entity record belongs to: paper space when flagged (67=1) or owned by a
 /// `*PAPER_SPACE` block, else `None` for model space.
 fn paper_layout(owner: Option<String>, paper: bool, rx: &Rx, paper_block_for: &HashMap<String, String>, first_layout: &str) -> Option<String> {
     let owner_name = owner.and_then(|o| rx.brs.get(&o.trim().to_ascii_uppercase()).cloned()).map(|n| n.to_ascii_uppercase());
-    let to_paper = paper || owner_name.as_deref().is_some_and(|n| n.starts_with("*PAPER_SPACE"));
+    let to_paper = paper || owner_name.as_deref().is_some_and(|n| n.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(n));
     to_paper.then(|| owner_name.and_then(|n| paper_block_for.get(&n).cloned()).unwrap_or_else(|| first_layout.to_string()))
 }
 
@@ -525,12 +678,28 @@ pub(super) fn place_entities(
 pub(super) fn dropped_paper_views(rx: &Rx, paper_block_for: &HashMap<String, String>, first_layout: &str) -> std::collections::HashSet<String> {
     rx.paper_views_dropped
         .iter()
-        .filter_map(|(owner, paper, block)| match block {
-            // In a paper-space block the sheet is that block's layout, where `place_blocks` puts
-            // the block's other entities, whatever its owner group says.
-            Some(b) if b.starts_with("*PAPER_SPACE") => Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string())),
-            Some(_) => None,
-            None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
+        .filter_map(|(block_owner, owner, paper, block)| {
+            // The enclosing BLOCK's owner record first, as `place_blocks` routes the
+            // block: a marker spelled differently from its layout's record still
+            // attributes the sheet to that layout. The viewport's own owner is only
+            // a fallback (it may have no 330 at all).
+            if let Some(l) = block_owner.as_ref().and_then(|o| rx.brs.get(o)).and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned()) {
+                return Some(l);
+            }
+            match block {
+                // In a paper-space block the sheet is that block's layout, where `place_blocks` puts
+                // the block's other entities, whatever its owner group says. A generated-name
+                // layout's block is identified by its layout association (by name, or by the
+                // owner record when the marker spells it differently).
+                Some(b) if b.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(b) => {
+                    Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string()))
+                }
+                // An ordinary block keeps its viewports (place_blocks does not route
+                // it to a layout), whatever the viewport's owner names: no sheet
+                // attribution, so the layout's viewport IDs still normalize.
+                Some(_) => None,
+                None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
+            }
         })
         .collect()
 }
@@ -608,7 +777,11 @@ pub(super) fn apply_sortents(
     // last of them (which decided its order anyway); repeated tables made import quadratic.
     let target = |owner: &String| {
         let up = brs.get(owner)?.to_ascii_uppercase();
-        Some(if up.starts_with("*PAPER_SPACE") { paper_for.get(&up).cloned().unwrap_or_else(|| first_layout.to_string()) + "\0paper" } else { up })
+        Some(if up.starts_with("*PAPER_SPACE") || paper_for.contains_key(&up) {
+            paper_for.get(&up).cloned().unwrap_or_else(|| first_layout.to_string()) + "\0paper"
+        } else {
+            up
+        })
     };
     let last: HashMap<String, usize> = tables.iter().enumerate().filter_map(|(i, (owner, _))| Some((target(owner)?, i))).collect();
     let layout_at = layout_positions(d);
@@ -625,7 +798,7 @@ pub(super) fn apply_sortents(
         };
         if up == "*MODEL_SPACE" {
             d.model.sort_by_key(key);
-        } else if up.starts_with("*PAPER_SPACE") {
+        } else if up.starts_with("*PAPER_SPACE") || paper_for.contains_key(&up) {
             let lname = paper_for.get(&up).map(String::as_str).unwrap_or(first_layout);
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 l.entities.sort_by_key(key);
@@ -646,7 +819,7 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
     // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
     // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
     let mut defs: HashMap<String, HashMap<String, Common>> = HashMap::new();
-    for (name, _, _, ents, _) in blocks.iter() {
+    for (name, _, _, ents, _, _) in blocks.iter() {
         let mut by_tag: HashMap<String, Common> = HashMap::new();
         for (_, _, e) in ents {
             if let EntityKind::AttDef(a) = &e.kind {
@@ -677,7 +850,7 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
             }
         }
     };
-    for (_, _, _, ents, _) in blocks.iter_mut() {
+    for (_, _, _, ents, _, _) in blocks.iter_mut() {
         ents.iter_mut().for_each(|(_, _, e)| drop_in(e));
     }
     entities.iter_mut().for_each(|(_, _, e)| drop_in(e));
