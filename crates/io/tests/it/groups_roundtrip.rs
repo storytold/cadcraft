@@ -101,7 +101,7 @@ type Links = std::collections::BTreeMap<String, Vec<String>>;
 /// The GROUP objects of a DXF, by handle, with their members (340), the reactors (330 in
 /// `{ACAD_REACTORS`) of every record, and the entities' handles.
 #[cfg(not(target_arch = "wasm32"))]
-fn groups_and_reactors(dxf: &[u8]) -> (Links, Links, Vec<String>) {
+pub(crate) fn groups_and_reactors(dxf: &[u8]) -> (Links, Links, Vec<String>) {
     let tags = craft_dxf::parse(dxf).expect("parse");
     let (mut groups, mut reactors, mut entities) = (Links::new(), Links::new(), Vec::new());
     for s in craft_dxf::sections(&tags).iter().filter(|s| matches!(s.name.as_str(), "BLOCKS" | "ENTITIES" | "OBJECTS")) {
@@ -167,33 +167,88 @@ fn a_group_keeps_the_members_kept_as_raw_records() {
     }
 }
 
+/// The entity types CADCraft doesn't model that the DWG library has a form for.
+#[cfg(not(target_arch = "wasm32"))]
+const DWG_FORMS: [&str; 36] = [
+    "3DSOLID",
+    "REGION",
+    "BODY",
+    "SURFACE",
+    "PLANESURFACE",
+    "EXTRUDEDSURFACE",
+    "LOFTEDSURFACE",
+    "REVOLVEDSURFACE",
+    "SWEPTSURFACE",
+    "NURBSURFACE",
+    "MESH",
+    "OLEFRAME",
+    "OLE2FRAME",
+    "ARCALIGNEDTEXT",
+    "RTEXT",
+    "SHAPE",
+    "MPOLYGON",
+    "ARC_DIMENSION",
+    "LARGE_RADIAL_DIMENSION",
+    "PDFUNDERLAY",
+    "DWFUNDERLAY",
+    "DGNUNDERLAY",
+    "LIGHT",
+    "CAMERA",
+    "SECTIONOBJECT",
+    "SECTIONLINE",
+    "DRAWINGVIEW",
+    "ACDBVIEWREPBLOCKREFERENCE",
+    "POSITIONMARKER",
+    "GEOPOSITIONMARKER",
+    "COORDINATION_MODEL",
+    "NAVISWORKSMODEL",
+    "ACDBPOINTCLOUD",
+    "POINTCLOUD",
+    "ACDBPOINTCLOUDEX",
+    "POINTCLOUDEX",
+];
+
 /// #4808: a group in a DWG names every member the DWG holds, also of the types CADCraft doesn't
-/// model, and none that the DWG library left out (a type it doesn't know, here by its letter case).
+/// model, and none that the DWG library left out: a type it doesn't know (here by its letter
+/// case), or one it reads in no block, on a second layout. What the DWG holds outside the group (a
+/// `3DLINE`, which becomes a line) doesn't name it either.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_group_in_a_dwg_names_the_raw_members_the_dwg_holds() {
     cadcraft_io::dwg_worker::allow_in_process();
-    let kinds = ["MESH", "mesh", "LIGHT", "SHAPE", "PLANESURFACE", "PDFUNDERLAY", "ARC_DIMENSION", "MPOLYGON", "POINTCLOUDEX", "ole2frame"];
     let mut dxf = String::from("0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n2A\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n");
-    let mut members = String::from("340\n2A\n");
-    for (i, kind) in kinds.iter().enumerate() {
+    for (i, kind) in DWG_FORMS.iter().chain(&["mesh", "ole2frame", "3DLINE"]).enumerate() {
         dxf += &format!("0\n{kind}\n5\n{:X}\n100\nAcDbEntity\n8\n0\n", 0x100 + i);
-        members += &format!("340\n{:X}\n", 0x100 + i);
     }
-    dxf += "0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n\
-         0\nDICTIONARY\n5\nC\n3\nACAD_GROUP\n350\nD\n0\nDICTIONARY\n5\nD\n330\nC\n3\nMIXED\n350\n30\n\
-         0\nGROUP\n5\n30\n330\nD\n300\nkept\n70\n0\n71\n1\n";
-    dxf += &format!("{members}0\nENDSEC\n0\nEOF\n");
-    let d = cadcraft_io::read_dxf(dxf.as_bytes()).expect("read");
+    dxf += "0\nENDSEC\n0\nEOF\n";
+    let read = cadcraft_io::read_dxf(dxf.as_bytes()).expect("read");
+    let mut d = Drawing::new_metric();
+    let second = Space::Paper(d.layouts[1].name.clone());
+    for e in read.model.iter() {
+        for space in [&Space::Model, &second] {
+            d.add(space, e.common.clone(), e.kind.clone()).expect("an entity");
+        }
+    }
+    let members = d.model.iter().chain(d.layouts[1].entities.iter()).map(|e| e.handle).collect();
+    d.groups.push(Group { name: "MIXED".into(), description: String::new(), selectable: true, members });
     for version in [Version::R2004, Version::R2010, Version::R2018] {
         let dwg = cadcraft_io::write_with(&d, "mixed.dwg", &SaveOptions { version: Some(version), ..Default::default() }).expect("write");
-        let (groups, _, entities) = groups_and_reactors(&craft_dwg::dwg_to_dxf(&dwg).expect("a DXF of the DWG"));
-        let named = groups.values().next().expect("the group");
-        let held: Vec<&String> = entities
-            .iter()
-            .filter(|h| *h == "2A" || u64::from_str_radix(h, 16).is_ok_and(|h| (0x100..0x100 + kinds.len() as u64).contains(&h)))
-            .collect();
-        assert_eq!(named.iter().collect::<Vec<_>>(), held, "{version:?}");
-        assert!(named.len() > kinds.len() / 2, "{version:?}: {named:?}");
+        let (groups, reactors, entities) = groups_and_reactors(&craft_dwg::dwg_to_dxf(&dwg).expect("a DXF of the DWG"));
+        let (group, named) = groups.first_key_value().expect("the group");
+        assert!(named.iter().all(|h| entities.contains(h)), "{version:?}: {named:?}");
+        for h in &entities {
+            assert_eq!(reactors[h].contains(group), named.contains(h), "{version:?}: {h}");
+        }
+        for e in d.model.iter().chain(d.layouts[1].entities.iter()) {
+            let listed = match &e.kind {
+                EntityKind::Unknown(u) => DWG_FORMS.contains(&u.dxf_type.as_str()),
+                _ => true,
+            };
+            let h = e.handle.hex();
+            assert_eq!(named.contains(&h), listed && entities.contains(&h), "{version:?}: {h} {:?}", e.kind);
+        }
+        // Nothing of a known type is missing from model space.
+        let held = d.model.iter().filter(|e| named.contains(&e.handle.hex())).count();
+        assert_eq!(held, DWG_FORMS.len() + 1, "{version:?}: {named:?}");
     }
 }

@@ -322,9 +322,13 @@ fn a_proxy_stays_in_its_group() {
         ("a.dxf", Version::R2000, 2),
     ] {
         let options = SaveOptions { version: Some(version), ..Default::default() };
-        let r = cadcraft_io::read(&cadcraft_io::write_with(&drawing, name, &options).unwrap(), name).unwrap();
-        let group = &r.groups[0];
-        assert_eq!(group.members.len(), kept, "{name} {version:?}");
-        assert!(group.members.iter().all(|h| r.entity(*h).is_some()), "{name} {version:?}");
+        let file = cadcraft_io::write_with(&drawing, name, &options).unwrap();
+        let r = cadcraft_io::read(&file, name).unwrap();
+        assert_eq!(r.groups[0].members.len(), kept, "{name} {version:?}");
+        // CADCraft skips a member that isn't there, so the group's own list is read as well.
+        let dxf = if name.ends_with(".dwg") { craft_dwg::dwg_to_dxf(&file).unwrap() } else { file };
+        let (groups, _, entities) = super::groups_roundtrip::groups_and_reactors(&dxf);
+        let named = groups.values().next().unwrap();
+        assert!(named.len() == kept && named.iter().all(|h| entities.contains(h)), "{name} {version:?}: {named:?}");
     }
 }
