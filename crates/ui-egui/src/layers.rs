@@ -341,8 +341,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
             });
             ui.separator();
-            // A fixed-height table: the window keeps its size instead of growing to the screen.
-            let avail = 330.0;
+            // The overlay can scroll the entire form. Reserve the summary row
+            // before sizing the table so it stays visible below the scrollbar.
+            let footer = ui.text_style_height(&egui::TextStyle::Small) + 4.0 * ui.spacing().item_spacing.y;
+            let avail = (ui.clip_rect().bottom() - ui.cursor().top() - footer).clamp(90.0, 330.0);
             ui.horizontal_top(|ui| {
                 // Cap the row: the vertical separator below takes all the height it is offered, and a
                 // resizable window offers its whole previous height, so the window grew every frame (#29).

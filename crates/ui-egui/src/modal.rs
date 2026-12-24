@@ -27,6 +27,7 @@ pub(crate) fn notice(ctx: &Context, canvas: Option<egui::Rect>, key: &'static st
     let mut ui = Ui::new(ctx.clone(), Id::unique(key), UiBuilder::new());
     let shown = Dialog::new(title)
         .automation_key(key)
+        .theme(crate::framework::dialog_theme())
         .modeless()
         .initial_focus(craft::ui::runtime::focus::Initial::Keep)
         .first_place(canvas.unwrap_or_else(|| ctx.content_rect()).center_top(), egui::Align2::CENTER_TOP)

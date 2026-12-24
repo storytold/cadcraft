@@ -73,16 +73,16 @@ pub fn install(ctx: &egui::Context, forced_x11: bool, frame: Option<Decision>) -
 }
 
 /// Use CADCraft's existing interface palette in both the shared widgets and the
-/// surrounding drawing tools. Keep one definition so the runtime can cache it.
-fn cad_root() -> RootEnv {
+/// surrounding drawing tools. Keep one definition per surface for the token cache.
+fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
     use crate::theme::Tokens;
     use craft::theme::{ColorToken as C, ModePins, Pins, Rgba, ThemeDef, ThemeId};
 
-    fn colors(t: Tokens) -> Pins {
+    fn colors(t: Tokens, dialog: bool) -> Pins {
         [
             (C::SurfaceBackground, t.chrome_dark),
             (C::SurfaceChrome, t.chrome),
-            (C::SurfacePanel, t.panel),
+            (C::SurfacePanel, if dialog { t.chrome } else { t.panel }),
             (C::SurfaceRaised, t.chrome),
             (C::SurfaceSunken, t.field),
             (C::SurfaceControl, t.control),
@@ -107,23 +107,47 @@ fn cad_root() -> RootEnv {
         .collect()
     }
 
-    static THEME: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
-    let theme = THEME.get_or_init(|| {
-        let mut theme = craft::theme::builtins().iter().find(|t| t.id == ThemeId::suite_default())?.clone();
-        theme.id = ThemeId::parse("cadcraft.interface").ok()?;
-        theme.name = "CADCraft".into();
-        theme
-            .shape
-            .get_or_insert(craft::theme::ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None })
-            .button_radius = Some(5.0);
-        theme.pins = ModePins { dark: colors(Tokens::DARK), light: colors(Tokens::LIGHT) };
-        Some(Arc::new(theme))
-    });
+    static ROOT: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
+    static DIALOG: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
+    let cache = if dialog { &DIALOG } else { &ROOT };
+    cache
+        .get_or_init(|| {
+            let mut theme = craft::theme::builtins().iter().find(|t| t.id == ThemeId::suite_default())?.clone();
+            theme.id = ThemeId::parse(if dialog { "cadcraft.dialog" } else { "cadcraft.interface" }).ok()?;
+            theme.name = "CADCraft".into();
+            theme
+                .shape
+                .get_or_insert(craft::theme::ShapeSeed {
+                    radius: None,
+                    radius_offset: None,
+                    button_radius: None,
+                    edge: None,
+                    knob: None,
+                    wells: None,
+                })
+                .button_radius = Some(5.0);
+            theme.pins = ModePins { dark: colors(Tokens::DARK, dialog), light: colors(Tokens::LIGHT, dialog) };
+            Some(Arc::new(theme))
+        })
+        .clone()
+}
+
+/// Craft uses the panel token for both docked palettes and floating dialogs.
+/// CADCraft uses its window fill for the latter, including in light mode.
+pub(crate) fn dialog_theme() -> craft::ui::contract::ThemeScope {
+    let scope = craft::ui::contract::ThemeScope::new();
+    match cad_theme(true) {
+        Some(theme) => scope.theme(theme),
+        None => scope,
+    }
+}
+
+fn cad_root() -> RootEnv {
     let mut root = RootEnv::new().density(craft::theme::Size::Compact);
     root.values.set(craft::ui::buttons::PushButtonLook::Filled);
     root.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid).flat());
-    match theme {
-        Some(theme) => root.library_theme(theme.clone()),
+    match cad_theme(false) {
+        Some(theme) => root.library_theme(theme),
         None => root,
     }
 }
