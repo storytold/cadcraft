@@ -20,7 +20,7 @@ use crate::image_lock::{self, ImageStore};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most image files loaded per drawing.
-const MAX_IMAGE_FILES: usize = 1000;
+pub(crate) const MAX_IMAGE_FILES: usize = 1000;
 /// Largest image file read (bytes).
 const MAX_IMAGE_BYTES: u64 = 256 << 20;
 /// Longest base64 text taken for `data`: what a file of [`MAX_IMAGE_BYTES`] encodes to.
@@ -366,15 +366,11 @@ pub(crate) fn let_go(d: &mut Drawing, mut files: BTreeSet<String>) {
     }
 }
 
-/// The images of `d`, the drawing in `file`, whose files are found from there: each path with the file's full one. For no
-/// more of them than are loaded at once folders are searched for the name in other letter case.
-fn full_names(d: &Drawing, file: Option<&str>) -> BTreeMap<String, String> {
-    let find = |n: usize, path: &str| {
-        use super::blocks::xref::{find_file, find_file_as_spelled};
-        let found = if n < MAX_IMAGE_FILES { find_file(path, file) } else { find_file_as_spelled(path, file) };
-        found?.to_str().map(str::to_string)
-    };
-    paths(d).iter().enumerate().filter_map(|(n, path)| Some((path.clone(), find(n, path)?))).collect()
+/// The images of `d`, the drawing in `file`, whose files are found from there: each path with the file's full one, with no more
+/// than `searches` of folders for a name in other letter case.
+fn full_names(d: &Drawing, file: Option<&str>, searches: &mut usize) -> BTreeMap<String, String> {
+    let mut find = |path: &str| super::blocks::xref::find_file_within(path, file, searches)?.to_str().map(str::to_string);
+    paths(d).into_iter().filter_map(|path| Some((path.clone(), find(&path)?))).collect()
 }
 
 /// The place `path`, saved in the drawing in `file`, names, whether or not there is a file.
@@ -401,9 +397,9 @@ fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
 }
 
 /// Name in full the images of `d`, read from `file` to be shown in another drawing as an xref: from the folder of that one
-/// a relative path is another file, or none.
-pub(crate) fn name_in_full(d: &mut Drawing, file: &str) {
-    let names = full_names(d, Some(file));
+/// a relative path is another file, or none. `searches` is shared by the xrefs of one load.
+pub(crate) fn name_in_full(d: &mut Drawing, file: &str, searches: &mut usize) {
+    let names = full_names(d, Some(file), searches);
     rename_files(d, &names);
 }
 
@@ -416,7 +412,8 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
     let full = |found: &BTreeMap<String, String>, path: &str, from: Option<&str>| {
         found.get(path).cloned().or_else(|| place(path, from)?.to_str().map(str::to_string))
     };
-    let in_source = full_names(source, Some(file));
+    let mut searches = MAX_IMAGE_FILES;
+    let in_source = full_names(source, Some(file), &mut searches);
     let mut theirs: BTreeMap<String, String> = BTreeMap::new();
     // Each name there with its file: one picture can have several.
     let mut spelled: BTreeMap<String, String> = BTreeMap::new();
@@ -430,7 +427,7 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
             theirs.entry(f).or_insert(path);
         }
     }
-    let here = full_names(d, host);
+    let here = full_names(d, host, &mut searches);
     let name = |path: String| {
         // Gone here and there under one name: nothing tells the two apart.
         if !here.contains_key(&path) && gone.contains(&path) {

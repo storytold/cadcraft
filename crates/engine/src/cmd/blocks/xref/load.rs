@@ -134,6 +134,8 @@ struct Ctx {
     bytes: u64,
     /// Messages about nested xrefs.
     notes: Vec<String>,
+    /// The folders that may still be searched for the images of the xrefs, by names in other letter case.
+    image_searches: usize,
 }
 
 /// Decoded sources for one traversal. Only keep the drawing *before* loading children:
@@ -474,7 +476,7 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
 impl Ctx {
     fn new(host: Option<&str>) -> Self {
         let host_file = host.map(Path::new).filter(|p| p.file_name().is_some());
-        Ctx { chain: host_file.map(canonical).into_iter().collect(), ..Self::default() }
+        Ctx { chain: host_file.map(canonical).into_iter().collect(), image_searches: crate::cmd::image::MAX_IMAGE_FILES, ..Self::default() }
     }
 }
 
@@ -540,7 +542,7 @@ fn fetch(
     cx.chain.push(canon);
     // Before the nested xrefs come in: theirs are named from their own folders.
     if let Some(file) = file.to_str() {
-        crate::cmd::image::name_in_full(&mut x, file);
+        crate::cmd::image::name_in_full(&mut x, file, &mut cx.image_searches);
     }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
@@ -876,5 +878,22 @@ mod tests {
         assert!(got.editing.is_none());
         let ArrayKind::Rect(r) = got.kind else { panic!("not a rectangular array") };
         assert_eq!((r.cols, r.rows), (3, 2));
+    }
+
+    /// A name found as it is spelled costs no search of its folder, and one that is not there costs one while any are left.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_folder_is_searched_only_while_searches_last() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-find-within-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Seal.png"), "").unwrap();
+        let host = dir.join("job.dxf").to_string_lossy().into_owned();
+        let mut searches = 1;
+        let mut found = |name: &str| (super::super::find_file_within(name, Some(&host), &mut searches).is_some(), searches);
+        assert_eq!(found("Seal.png"), (true, 1));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("Seal.png"), (true, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
