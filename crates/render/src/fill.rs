@@ -39,7 +39,8 @@ pub struct FlatFill {
 }
 
 /// Flatten `loops`, as finely as [`MAX_FILL_EDGES`] allows, and measure what [`triangulate_evenodd`] fills. `None` when they
-/// have more edges than that, or the fill leaves part of the region out.
+/// have more edges than that, or the fill leaves part of the region out. Past [`MAX_CROSSING_CUTS`] crossings the area is that
+/// of what is drawn, which is only near the exact one.
 pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
     if loops.iter().map(|l| l.vertices.len()).sum::<usize>() > MAX_FILL_EDGES {
         return None;
@@ -63,7 +64,12 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
         let mut left = 2 * MAX_FILL_EDGES + 1;
         let mut flat: Vec<Vec<Vec2>> = Vec::with_capacity(loops.len());
         for l in loops {
-            flat.push(l.tessellate_within(tol, &mut left).iter().map(|p| *p - origin).collect());
+            let mut points: Vec<Vec2> = l.tessellate_within(tol, &mut left).iter().map(|p| *p - origin).collect();
+            // A closed loop ends on its first point, which is no edge more.
+            if points.len() > 1 && points.first().zip(points.last()).is_some_and(|(a, b)| a.near(*b, 1e-9)) {
+                points.pop();
+            }
+            flat.push(points);
             if left == 0 {
                 return None;
             }
