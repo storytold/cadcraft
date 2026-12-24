@@ -96,7 +96,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("attentry_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
                     for (i, (row, value)) in entry.rows.iter().zip(st.values.iter_mut()).enumerate() {
-                        let shown = if row.prompt.is_empty() { row.tag.as_str() } else { row.prompt.as_str() };
+                        let shown = if row.prompt.is_empty() { row.tag.as_str() } else { crate::i18n::t(&row.prompt) };
                         let label = ui.label(shown).on_hover_text(crate::tf!("Tag: {tag}", tag = row.tag));
                         let field = egui::TextEdit::singleline(value)
                             .id(egui::Id::unique(("attentry_value", entry.drawing, entry.command, i)))
