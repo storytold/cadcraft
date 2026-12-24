@@ -6,6 +6,7 @@ mod matching;
 mod prompts;
 mod setbylayer;
 mod state_prompts;
+pub(crate) mod walk;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Layer, Lineweight};
@@ -55,6 +56,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(setbylayer::SetByLayer::default()))),
         CommandSpec::new("layiso", "Isolate Layer", run_layiso).menu(&["Format", "Layer Tools", "Isolate Layer"]).params("{handles?}"),
         CommandSpec::new("layuniso", "Unisolate Layer", run_layuniso).menu(&["Format", "Layer Tools", "Unisolate Layer"]),
+        CommandSpec::new("laywalk", "Browse Layers...", walk::run_laywalk)
+            .alias(&["-laywalk"])
+            .menu(&["Format", "Layer Tools", "Browse Layers..."])
+            .params("{layers?: name, pattern such as A-*, or a list of them (these stay on, the other layers go off; without it nothing changes)} → {shown, changed} or {layers: [{name, objects, shown}]}")
+            .interactive(|_| Ok(Box::new(walk::Walk::default()))),
         CommandSpec::new("layfrz", "Freeze Layer", |s, p| set_obj_layers(s, p, |l| l.frozen = true))
             .menu(&["Format", "Layer Tools", "Freeze Layer"])
             .params("{handles?}")

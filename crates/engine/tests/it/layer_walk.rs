@@ -1,0 +1,203 @@
+//! LAYWALK shows chosen layers in the drawing area and leaves the drawing alone until it is told
+//! to keep them.
+
+use std::sync::Arc;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::Drawing;
+use serde_json::json;
+
+/// Layers A-WALL (two lines), A-DOOR (one line, frozen), B-TEXT (off, with nothing on it) and 0
+/// (one line), with A-WALL current.
+fn session() -> Session {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+    for (name, n) in [("A-DOOR", 1), ("B-TEXT", 0), ("A-WALL", 2)] {
+        s.execute("layer.new", &json!({ "name": name, "current": true })).unwrap();
+        for i in 0..n {
+            s.execute("line", &json!({ "points": [[0, i + 1], [1, i + 1]] })).unwrap();
+        }
+    }
+    s.execute("layer.set", &json!({ "name": "A-DOOR", "frozen": true })).unwrap();
+    s.execute("layer.set", &json!({ "name": "B-TEXT", "on": false })).unwrap();
+    s
+}
+
+fn visible(d: &Drawing) -> Vec<String> {
+    let mut v: Vec<String> = d.layers.iter().filter(|l| l.on && !l.frozen && l.name != "Defpoints").map(|l| l.name.clone()).collect();
+    v.sort();
+    v
+}
+
+fn shown(s: &Session) -> Vec<String> {
+    visible(&s.shown_doc().unwrap())
+}
+
+fn doc(s: &Session) -> Arc<Drawing> {
+    s.state().unwrap().doc.clone()
+}
+
+#[test]
+fn walking_shows_layers_and_leaving_changes_nothing() {
+    let mut s = session();
+    let before = doc(&s);
+    let undo = s.state().unwrap().undo.len();
+    for end in ["", "X"] {
+        s.cmdline("LAYWALK").unwrap();
+        assert_eq!(shown(&s), visible(&before), "the drawing as it is until a layer is chosen");
+        // A name in any case, a frozen layer, a pattern, a list.
+        for (typed, want) in
+            [("a-wall", vec!["A-WALL"]), ("A-DOOR", vec!["A-DOOR"]), ("a-*", vec!["A-DOOR", "A-WALL"]), ("0,B-TEXT", vec!["0", "B-TEXT"])]
+        {
+            s.cmdline(typed).unwrap();
+            assert_eq!(shown(&s), want, "{typed}");
+            // What a save or an autosave writes meanwhile.
+            assert!(Arc::ptr_eq(&doc(&s), &before), "{typed}: the drawing itself is as it was");
+        }
+        s.cmdline(end).unwrap();
+        assert!(s.running.is_none(), "{end:?} ends it");
+        assert_eq!(shown(&s), visible(&before));
+    }
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("0").unwrap();
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(shown(&s), visible(&before));
+    assert!(Arc::ptr_eq(&doc(&s), &before));
+    assert_eq!(s.state().unwrap().undo.len(), undo, "looking is no undo step");
+}
+
+#[test]
+fn next_and_previous_go_through_the_layers_by_name() {
+    let mut s = session();
+    s.cmdline("LAYWALK").unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..doc(&s).layers.len() {
+        s.cmdline("N").unwrap();
+        let mut now: Vec<String> = s.shown_doc().unwrap().layers.iter().filter(|l| l.on && !l.frozen).map(|l| l.name.clone()).collect();
+        assert_eq!(now.len(), 1, "one layer at a time");
+        seen.append(&mut now);
+    }
+    let mut sorted = seen.clone();
+    sorted.sort_by_key(|n| n.to_lowercase());
+    sorted.dedup();
+    assert_eq!(seen, sorted, "each layer once, by name");
+    s.cmdline("N").unwrap();
+    assert_eq!(shown(&s), ["0"], "past the last comes the first");
+    s.cmdline("R").unwrap();
+    s.cmdline("R").unwrap();
+    s.cmdline("N").unwrap();
+    s.cmdline("N").unwrap();
+    assert_eq!(shown(&s), ["0"], "Previous goes back the way Next came");
+}
+
+#[test]
+fn a_held_layer_stays_in_view_and_is_stepped_over() {
+    let mut s = session();
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("H").unwrap();
+    assert!(s.running.is_some(), "nothing chosen to hold: it asks again");
+    s.cmdline("A-WALL").unwrap();
+    s.cmdline("H").unwrap();
+    s.cmdline("0").unwrap();
+    assert_eq!(shown(&s), ["0", "A-WALL"]);
+    for _ in 0..doc(&s).layers.len() {
+        s.cmdline("N").unwrap();
+        let now = s.shown_doc().unwrap();
+        assert!(now.layer("A-WALL").unwrap().on);
+        assert!(now.layers.iter().filter(|l| l.on && !l.frozen).count() > 1, "the held layer is not a step of its own");
+    }
+    // Hold again lets it go.
+    s.cmdline("A-WALL").unwrap();
+    s.cmdline("H").unwrap();
+    s.cmdline("0").unwrap();
+    assert_eq!(shown(&s), ["0"]);
+}
+
+#[test]
+fn a_name_no_layer_has_is_refused_and_the_view_stays() {
+    let mut s = session();
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("A-WALL").unwrap();
+    s.cmdline("0,NOPE").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("NOPE")));
+    assert_eq!(shown(&s), ["A-WALL"], "not half of the list");
+    assert!(s.running.is_some());
+}
+
+#[test]
+fn picking_objects_chooses_their_layers_from_the_whole_drawing() {
+    let mut s = session();
+    let wall = doc(&s).model.iter().find(|e| e.common.layer == "A-WALL").unwrap().handle;
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("0").unwrap();
+    s.cmdline("P").unwrap();
+    assert_eq!(shown(&s), ["0", "A-WALL"], "objects are picked in the drawing as it is");
+    s.input(cadcraft_engine::Input::Pick(vec![wall])).unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(shown(&s), ["A-WALL"]);
+    assert!(s.selection().is_empty(), "the pick only names a layer");
+    // Enter without a pick goes back to what was on show.
+    s.cmdline("P").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(shown(&s), ["A-WALL"]);
+}
+
+#[test]
+fn keep_leaves_the_layers_on_as_one_step() {
+    let mut s = session();
+    let before = visible(&doc(&s));
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("K").unwrap();
+    assert!(s.running.is_some(), "nothing chosen yet to keep");
+    s.cmdline("A-DOOR,0").unwrap();
+    s.cmdline("K").unwrap();
+    assert!(s.running.is_none());
+    let d = doc(&s);
+    assert_eq!(visible(&d), ["0", "A-DOOR"], "a frozen layer that is kept is thawed");
+    let current = d.header.str("CLAYER", "0");
+    assert!(d.layer(&current).unwrap().on, "the current layer went off, so a layer that is on took over: {current}");
+    s.undo().unwrap();
+    assert_eq!(visible(&doc(&s)), before);
+    s.redo().unwrap();
+    s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(visible(&doc(&s)), before, "Previous Layer brings them back too");
+}
+
+#[test]
+fn the_json_form_lists_and_keeps() {
+    let mut s = session();
+    let before = doc(&s);
+    let r = s.execute("laywalk", &json!({})).unwrap();
+    let row = |n: &str| r["layers"].as_array().unwrap().iter().find(|l| l["name"] == n).unwrap().clone();
+    assert_eq!((row("A-WALL")["objects"].as_u64(), row("A-WALL")["shown"].as_bool()), (Some(2), Some(true)));
+    assert_eq!((row("A-DOOR")["objects"].as_u64(), row("A-DOOR")["shown"].as_bool()), (Some(1), Some(false)));
+    assert_eq!(row("B-TEXT")["objects"].as_u64(), Some(0));
+    for bad in
+        [json!({ "layers": ["0", "NOPE"] }), json!({ "layers": [] }), json!({ "layers": "" }), json!({ "layers": 3 }), json!({ "layers": [1] })]
+    {
+        assert!(s.execute("laywalk", &bad).is_err(), "{bad}");
+    }
+    assert!(Arc::ptr_eq(&doc(&s), &before), "listing and refusals change nothing");
+    s.execute("laywalk", &json!({ "layers": "a-*" })).unwrap();
+    assert_eq!(visible(&doc(&s)), ["A-DOOR", "A-WALL"]);
+    let kept = doc(&s);
+    let r = s.execute("laywalk", &json!({ "layers": ["A-WALL", "A-DOOR"] })).unwrap();
+    assert_eq!(r["changed"], false);
+    assert!(Arc::ptr_eq(&doc(&s), &kept), "the same layers again are no step");
+}
+
+/// An edit made while the command runs (a program's, or a transparent command's) shows, and a
+/// layer it renames or deletes is no longer one of those chosen.
+#[test]
+fn an_edit_during_the_walk_is_on_show() {
+    let mut s = session();
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("0,A-WALL").unwrap();
+    s.execute("layer.new", &json!({ "name": "C-NEW" })).unwrap();
+    assert!(s.shown_doc().unwrap().layer("C-NEW").is_some_and(|l| !l.on));
+    s.execute("layer.set", &json!({ "name": "A-WALL", "newName": "A-WALL2" })).unwrap();
+    assert_eq!(shown(&s), ["0"]);
+    s.cmdline("K").unwrap();
+    assert_eq!(visible(&doc(&s)), ["0"]);
+}

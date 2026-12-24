@@ -42,6 +42,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
         "rename" => crate::renamedlg::dialog(app, ctx, &mut open),
         "array" => crate::arraydlg::dialog(app, ctx, &mut open),
+        crate::laywalkdlg::DIALOG => crate::laywalkdlg::dialog(app, ctx, &mut open),
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "find" => crate::finddlg::dialog(app, ctx, &mut open),
         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),

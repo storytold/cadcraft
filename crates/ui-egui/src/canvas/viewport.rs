@@ -86,6 +86,7 @@ pub(super) struct VpFrame {
 pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context) -> Option<VpFrame> {
     let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
     let stencil = stencil_clip(app);
+    let doc = app.session.shown_doc().ok()?;
     let c = &mut app.canvas.vp;
     let Some((st, (h, vp, clip))) = app.session.state().ok().and_then(|st| Some((st, split_viewport(st, stencil)?))) else {
         // Not working in a viewport drawn apart: let the geometry go.
@@ -101,7 +102,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     };
     let px = 1.0 / xf_paper.scale.max(1e-300);
     let band = px.max(1e-300).log2().floor() as i32;
-    let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, h, band, lwdisplay, transparency);
+    let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&doc) as usize, h, band, lwdisplay, transparency);
     let now = crate::now_ms();
     let view = (vp.view_center, vp.view_height);
     if view != c.last_view {
@@ -145,7 +146,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             view_twist: 0.0,
             view_center: cadcraft_geom::Vec2::ZERO,
         };
-        c.list = cadcraft_render::viewport_content(&st.doc, &st.space, h, area, &opts);
+        c.list = cadcraft_render::viewport_content(&doc, &st.space, h, area, &opts);
         c.key = Some(key);
         c.view = view;
         c.twist = vp.view_twist();

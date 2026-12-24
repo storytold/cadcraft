@@ -67,6 +67,7 @@ pub mod icons;
 pub mod keys;
 pub mod layers;
 pub mod layout_mode;
+pub mod laywalkdlg;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -469,6 +470,8 @@ pub struct CadApp {
     rename_dlg: Option<renamedlg::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
+    /// The Browse Layers window while open ([`laywalkdlg`]).
+    pub lay_walk: Option<laywalkdlg::State>,
     /// The Edit Attributes dialog ([`attedit`]).
     pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -595,6 +598,7 @@ impl CadApp {
             hatch_dlg: None,
             rename_dlg: None,
             array_dlg: None,
+            lay_walk: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
@@ -832,7 +836,7 @@ impl CadApp {
         if text.trim().is_empty()
             && !self.session.prompting()
             && let Some(name) = self.session.last_command.clone()
-            && arraydlg::owns_repeat(&name)
+            && (arraydlg::owns_repeat(&name) || name == laywalkdlg::DIALOG)
         {
             self.start(&name);
             return None;

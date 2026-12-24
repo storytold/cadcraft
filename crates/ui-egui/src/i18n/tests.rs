@@ -192,6 +192,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "attdefdlg",
         "mtext_editor",
         "layers",
+        "laywalkdlg",
         "managers",
         "bedit",
         "palettes",

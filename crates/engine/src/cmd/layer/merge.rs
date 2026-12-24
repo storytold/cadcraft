@@ -30,7 +30,7 @@ fn names_param(p: &Value, key: &str) -> Vec<String> {
     }
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(super) fn plural(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
@@ -237,7 +237,7 @@ enum Stage {
 /// Keyword-only prompt.
 const KW: Accept = Accept { point: false, number: false, text: false, select: false, enter: true };
 /// A layer name (may contain spaces); numbers are names too.
-const NAME: Accept = Accept { number: true, ..Accept::TEXT };
+pub(super) const NAME: Accept = Accept { number: true, ..Accept::TEXT };
 
 /// The LAYMRG and LAYDEL prompt sequence.
 pub(super) struct LayerRemove {
