@@ -55,3 +55,28 @@ fn truncated_dxf_clipboard_does_not_replace_a_complete_copy() {
     assert!(clipboard::load_system_text(&mut empty, &marked.replace('\n', "\r\n")));
     assert_eq!(empty.clipboard.len(), 2);
 }
+
+#[test]
+fn interactive_paste_cancels_if_the_clipboard_changes_before_placement() {
+    use cadcraft_engine::Input;
+    use cadcraft_engine::geom::Vec2;
+
+    for command in ["pasteclip", "pasteblock"] {
+        let mut s = Session::new();
+        let first = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let second = s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+        s.execute("copyclip", &json!({"handles": [first["handles"][0]]})).unwrap();
+        s.start(command).unwrap();
+        let point = Vec2::new(100.0, 100.0);
+        assert!(s.drag(point).is_some());
+        // A programmatic copy can replace the clipboard without ending the active prompt.
+        s.execute("copybase", &json!({"handles": [second["handles"][0]], "base": [5, 5]})).unwrap();
+        assert!(s.running.is_some());
+        assert!(s.drag(point).is_none());
+        assert!(s.preview(point).is_empty());
+        s.input(Input::Point(point)).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 2, "{command} must not insert the newer copy");
+        assert!(s.log.iter().any(|line| line.contains("Paste cancelled")));
+    }
+}
