@@ -896,12 +896,14 @@ fn simplify_loop(segs: Vec<Segment>, tol: f64) -> Polyline {
     Polyline { vertices, closed: true }
 }
 
-fn build_arrangement(a_shifted: &[Polyline], b_shifted: &[Polyline], tol: f64) -> Result<(Vec<ArrEdge>, usize), BoolError> {
+/// The pieces the loops cut each other into, how many points they join, and the most area that joining points and edges
+/// closer than `tol` can have added or taken.
+fn build_arrangement(a_shifted: &[Polyline], b_shifted: &[Polyline], tol: f64) -> Result<(Vec<ArrEdge>, usize, f64), BoolError> {
     let mut segs = Vec::new();
     extract_presplit_segments(a_shifted, tol, &mut segs)?;
     extract_presplit_segments(b_shifted, tol, &mut segs)?;
     if segs.is_empty() {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), 0, 0.0));
     }
 
     let split_params = collect_split_params(&segs, tol)?;
@@ -921,6 +923,12 @@ fn build_arrangement(a_shifted: &[Polyline], b_shifted: &[Polyline], tol: f64) -
     let mut welder = VertexWelder::new(tol);
     let mut bucket_map: HashMap<(usize, usize), Vec<ArrEdge>> = HashMap::new();
     let mut arr_edges: Vec<ArrEdge> = Vec::new();
+    let mut lost = 0.0;
+    // Smaller moves are rounding.
+    let moved = |from: &Segment, to: &Segment| {
+        let far = [0.0, 0.5, 1.0].iter().map(|&t| from.at(t).dist(to.at(t))).fold(0.0, f64::max);
+        if far > tol * 1e-3 { far * from.len() } else { 0.0 }
+    };
 
     for piece in raw_pieces {
         let u = welder.snap(piece.start());
@@ -936,15 +944,18 @@ fn build_arrangement(a_shifted: &[Polyline], b_shifted: &[Polyline], tol: f64) -
             let rev = snapped.reversed();
             ArrEdge { u: v, v: u, seg: rev, bb: rev.bounds() }
         };
+        let piece = if u < v { piece } else { piece.reversed() };
         let list = bucket_map.entry((canon.u, canon.v)).or_default();
-        if list.iter().any(|existing| edges_duplicate(&existing.seg, &canon.seg, tol)) {
+        if let Some(existing) = list.iter().find(|existing| edges_duplicate(&existing.seg, &canon.seg, tol)) {
+            lost += moved(&piece, &existing.seg);
             continue;
         }
+        lost += moved(&piece, &canon.seg);
         list.push(canon);
         arr_edges.push(canon);
     }
 
-    Ok((arr_edges, welder.verts.len()))
+    Ok((arr_edges, welder.verts.len(), lost))
 }
 
 fn edges_duplicate(a: &Segment, b: &Segment, tol: f64) -> bool {
@@ -1257,7 +1268,7 @@ pub fn boolean_regions(a: &[Polyline], b: &[Polyline], op: BoolOp) -> Result<Vec
 
         let a_shifted = shift_loops(&ca, -origin);
         let b_shifted = shift_loops(&cb, -origin);
-        let (arr_edges, vertex_count) = build_arrangement(&a_shifted, &b_shifted, tol)?;
+        let (arr_edges, vertex_count, _) = build_arrangement(&a_shifted, &b_shifted, tol)?;
         if arr_edges.is_empty() {
             continue;
         }
@@ -1274,7 +1285,8 @@ pub fn boolean_regions(a: &[Polyline], b: &[Polyline], op: BoolOp) -> Result<Vec
 /// The area inside an odd number of `loops`, as a hatch fills them: they may overlap, share edges
 /// and cross each other or themselves, and arcs are measured as arcs. The pieces the loops cut each
 /// other into are added up by which side of each is inside. [`BoolError::TooComplex`] past the
-/// limits of [`boolean_regions`], and when the pieces found don't close.
+/// limits of [`boolean_regions`], when the pieces found don't close, and when loops are so thin for their length that joining
+/// points as close as rounding puts them could change the area.
 pub fn even_odd_area(loops: &[Polyline]) -> Result<f64, BoolError> {
     if !all_finite(loops) {
         return Err(BoolError::NonFinite);
@@ -1285,15 +1297,16 @@ pub fn even_odd_area(loops: &[Polyline]) -> Result<f64, BoolError> {
     if work.fold(0, usize::saturating_add) > MAX_INPUT_SEGMENTS * MAX_INPUT_SEGMENTS {
         return Err(BoolError::TooComplex);
     }
-    let mut total = 0.0;
+    let (mut total, mut lost) = (0.0, 0.0);
     for (cluster, _) in clusters {
         let Some((origin, scale, tol)) = cluster_frame(cluster.iter()) else { continue };
         let shifted = shift_loops(&cluster, -origin);
-        let (edges, vertex_count) = build_arrangement(&shifted, &[], tol)?;
+        let (edges, vertex_count, moved) = build_arrangement(&shifted, &[], tol)?;
         if !loops_meet(&shifted, &edges, vertex_count) {
             total += nested_area(&shifted)?;
             continue;
         }
+        lost += moved;
         let (sides, _) = classify_half_edges(&edges, vertex_count, &shifted, &[], BoolOp::Union, scale)?;
         // As many pieces must arrive at each point as leave it, or the area between them is not known.
         let mut open = vec![0_i64; vertex_count];
@@ -1309,7 +1322,7 @@ pub fn even_odd_area(loops: &[Polyline]) -> Result<f64, BoolError> {
             return Err(BoolError::TooComplex);
         }
     }
-    Ok(total)
+    if lost > total.abs() * 1e-6 { Err(BoolError::TooComplex) } else { Ok(total) }
 }
 
 /// Whether loops touch, share an edge or cross, themselves or each other: then other than two
@@ -1410,7 +1423,12 @@ mod tests {
         assert!(near(area(&holes), 10_000.0 - 400.0 * PI), "{}", area(&holes));
         holes.push(circle_poly(Vec2::new(100.0, 50.0), 2.0));
         assert!(near(area(&holes), 10_000.0 - 400.0 * PI), "{}", area(&holes));
-        // The same loop twice encloses nothing.
+        // Too thin for its length to be told from a line: refused, not measured as nothing.
+        assert_eq!(even_odd_area(&[rect(0.0, 0.0, 1e6, 1e-4)]), Err(BoolError::TooComplex));
+        // The same loop twice encloses nothing, also when it starts elsewhere.
+        let quarter =
+            Polyline { vertices: (0..2).map(|i| PolyVertex::with_bulge(Vec2::new(0.0, 1.0 - 2.0 * f64::from(i)), 1.0)).collect(), closed: true };
+        assert!(near(area(&[circle_poly(Vec2::ZERO, 1.0), quarter]), 0.0));
         assert!(near(area(&[rect(0.0, 0.0, 3.0, 3.0), rect(0.0, 0.0, 3.0, 3.0)]), 0.0));
     }
 

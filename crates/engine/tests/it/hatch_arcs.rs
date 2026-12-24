@@ -305,6 +305,9 @@ fn area_of_boundaries_that_cross_is_what_is_filled() {
     assert!(close(a, 9.0 + 12.0 - 2.0 * 2.0) && close(per, 12.0 + 14.0), "{a} {per}");
     let (a, _) = measured(&mut s, &[("pline", json!({ "points": [[0, 0], [2, 2], [2, 0], [0, 2]], "closed": true }))]);
     assert!(close(a, 2.0), "{a}");
+    // Very long and thin.
+    let (a, _) = measured(&mut s, &[("rectang", json!({ "p1": [0, 0], "p2": [1e6, 1e-4] }))]);
+    assert!(close(a, 100.0), "{a}");
     // A disc half over a square's edge: the arcs stay exact.
     let (a, _) =
         measured(&mut s, &[("rectang", json!({ "p1": [0, 0], "p2": [100, 100] })), ("circle", json!({ "center": [100, 50], "radius": 20 }))]);
@@ -336,6 +339,18 @@ fn area_of_thousands_of_boundaries_that_cross_is_what_is_filled() {
     let row: Vec<_> = (0..n).map(|i| square(f64::from(i))).collect();
     assert!(row.iter().map(Vec::len).sum::<usize>() > bool2d::MAX_INPUT_SEGMENTS);
     let (a, want) = (area(row), f64::from(n) * 2.25 - f64::from(n - 1) * 2.0 * 0.75);
+    assert!((a - want).abs() < want * 1e-9, "{a} {want}");
+    // A square with as many thin rings in it. Drawn with straight edges their circles cross, but they don't.
+    let circle = |x: f64, y: f64, r: f64, turn: f64| {
+        let at = |a: f64| PolyVertex::with_bulge(Vec2::new(x + r * a.cos(), y + r * a.sin()), 1.0);
+        vec![at(turn), at(turn + PI)]
+    };
+    let mut rings = vec![[(-5.0, -5.0), (300.0, -5.0), (300.0, 300.0), (-5.0, 300.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec()];
+    for i in 0..n {
+        let (x, y) = (f64::from(i % 90) * 3.0, f64::from(i / 90) * 3.0);
+        rings.extend([circle(x, y, 1.0, 0.0), circle(x, y, 0.9999, 0.02)]);
+    }
+    let (a, want) = (area(rings), 305.0 * 305.0 - f64::from(n) * PI * (1.0 - 0.9999 * 0.9999));
     assert!((a - want).abs() < want * 1e-9, "{a} {want}");
 }
 

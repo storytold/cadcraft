@@ -530,20 +530,16 @@ pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)
     let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
     // Nested as the fill nests them: loops may share an edge.
     let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
-    let nested = |areas: Vec<f64>| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { a.abs() } else { -a.abs() }).sum() };
-    let by_nesting = nested(geoms.iter().map(Polyline::area).collect());
+    let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
+    let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
     let perimeter = geoms.iter().map(Polyline::len).sum();
     // That is the area unless loops cross each other or themselves. Then what they cut each other
     // into is measured, or how much crossing changes the area of the flattened loops when they are
     // too many or too fine for that.
     let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
-        // Coarser each time until they are few enough to fill; the arcs' own areas stay exact.
-        (0..7).find_map(|step| {
-            let flat: Vec<Vec<Vec2>> =
-                if step == 0 { polys.clone() } else { geoms.iter().map(|g| g.tessellate(1e-3 * 10_f64.powf(f64::from(step) / 2.0))).collect() };
-            let fill = cadcraft_render::evenodd_area(&flat)?;
-            Some(by_nesting + fill - nested(flat.iter().map(|l| cadcraft_geom::shoelace(l)).collect()))
-        })
+        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let change = flat.filled - nested(&flat.loops);
+        (change.abs() > flat.slack).then_some(by_nesting + change)
     });
     // A difference this small is rounding.
     let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);

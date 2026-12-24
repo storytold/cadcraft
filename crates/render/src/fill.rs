@@ -1,7 +1,7 @@
 //! Polygon filling: even-odd regions to triangles (slab decomposition), wide polylines.
 
 use cadcraft_doc::LwPolyline;
-use cadcraft_geom::{MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, Vec2};
+use cadcraft_geom::{Arc, Bounds2, MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, Vec2, arc_segments};
 
 use crate::pen::MITER_LIMIT;
 
@@ -28,13 +28,53 @@ pub(crate) fn triangulate_evenodd_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool
     triangulate_within(loops, MAX_FILL_POINTS, Rule::EvenOdd)
 }
 
-/// The area [`triangulate_evenodd`] fills, `None` when a cap left part of the region out.
-pub fn evenodd_area(loops: &[Vec<Vec2>]) -> Option<f64> {
+/// Closed loops flattened and filled ([`flat_fill`]).
+pub struct FlatFill {
+    /// The area inside an odd number of them.
+    pub filled: f64,
+    /// The area of each on its own.
+    pub loops: Vec<f64>,
+    /// How much the first can be off from the others only because loops that don't cross do once their arcs are flattened.
+    pub slack: f64,
+}
+
+/// Flatten `loops`, as finely as [`MAX_FILL_EDGES`] allows, and measure what [`triangulate_evenodd`] fills. `None` when they
+/// have more edges than that, or the fill leaves part of the region out.
+pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
+    if loops.iter().map(|l| l.vertices.len()).sum::<usize>() > MAX_FILL_EDGES {
+        return None;
+    }
     // About a point of the loops' own: far from the origin the triangles would round.
-    let origin = *loops.iter().find_map(|l| l.first())?;
-    let local: Vec<Vec<Vec2>> = loops.iter().map(|l| l.iter().map(|p| *p - origin).collect()).collect();
-    let (triangles, whole) = triangulate_evenodd_whole(&local);
-    whole.then(|| triangles.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum())
+    let origin = loops.iter().find_map(|l| l.vertices.first())?.p;
+    let bb = loops.iter().fold(Bounds2::EMPTY, |bb, l| bb.union(&l.bounds()));
+    let finest = (bb.width().max(bb.height()) * 1e-7).min(1e-3);
+    let arcs: Vec<Arc> =
+        loops.iter().flat_map(Polyline::segments).filter_map(|s| if let Segment::Arc { arc, .. } = s { Some(arc) } else { None }).collect();
+    // At most twice the area between an arc and its chords: each chord's is r²(θ - sin θ)/2, less than r²θ³/12.
+    let off = |a: &Arc, tol: f64| {
+        let step = a.sweep() / arc_segments(a.radius, a.sweep(), tol) as f64;
+        a.len() * a.radius * step * step / 6.0
+    };
+    // Lines are the same at any tolerance.
+    let tries = if arcs.is_empty() { 1 } else { 14 };
+    (0..tries).find_map(|n| {
+        let tol = finest * 10_f64.powf(f64::from(n) / 2.0);
+        let mut left = MAX_FILL_EDGES + 1;
+        let mut flat: Vec<Vec<Vec2>> = Vec::with_capacity(loops.len());
+        for l in loops {
+            flat.push(l.tessellate_within(tol, &mut left).iter().map(|p| *p - origin).collect());
+            if left == 0 {
+                return None;
+            }
+        }
+        let (triangles, whole) = triangulate_evenodd_whole(&flat);
+        let filled = triangles.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum();
+        whole.then(|| FlatFill {
+            filled,
+            loops: flat.iter().map(|l| cadcraft_geom::shoelace(l).abs()).collect(),
+            slack: arcs.iter().map(|a| off(a, tol)).sum(),
+        })
+    })
 }
 
 /// [`triangulate_evenodd_whole`] for the non-zero region: what any loop winds around, so loops
