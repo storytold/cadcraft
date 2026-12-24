@@ -19,6 +19,8 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
+mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
 /// The scale rows of the Plot dialog and the Page Setup Manager.
@@ -64,6 +66,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             PLOT_GEN.fetch_add(1, Ordering::Relaxed);
             plot_dialog(id == "exportpdf")
         }
+        "multiplot" | "mp" => {
+            multiplot::open(app);
+            return Some(Ok(Value::Null));
+        }
         _ => return None,
     };
     app.ui.dialog = Some(dialog.into());
@@ -84,6 +90,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "csettings" => constraint_settings(app, ctx, open),
         "namedvports" => named_vports::dialog(app, ctx, open),
         "plot" | "exportpdf" => plot(app, ctx, open, name == "exportpdf"),
+        "multiplot" => multiplot::dialog(app, ctx, open),
         _ => {
             *open = false;
             None
@@ -887,6 +894,35 @@ fn device_label(page: &cadcraft_doc::PageSetup) -> &str {
     if page.device.trim().is_empty() { "None" } else { page.device.as_str() }
 }
 
+/// The device the Plot dialog sends for `page`: its saved device when this machine has it.
+/// A file's Model page may name a plotter that is not installed here (an AutoCAD `.pc3` name),
+/// which the engine refuses as unknown: that Model page plots to PDF (`"None"`), as Model did
+/// before it kept a page setup. A system printer still being listed is kept, so the plot waits
+/// for it and finds it.
+fn plot_device(page: &cadcraft_doc::PageSetup) -> &str {
+    let label = device_label(page);
+    if label == "None" || cadcraft_engine::cmd::plotters::find_device(label).is_some() {
+        return label;
+    }
+    // A file's Model page may name an AutoCAD plotter (a `.pc3` file): it is no device of this
+    // machine, listed or not, so that Model page plots to PDF ("None").
+    if label.to_ascii_lowercase().ends_with(".pc3") {
+        return "None";
+    }
+    // Another name still being listed may be a system printer: keep it so the plot waits for it.
+    if cadcraft_engine::cmd::plotters::system_printers_pending() { label } else { "None" }
+}
+
+/// `page`'s paper when it is a standard paper of the page's own size. A printer paper named like
+/// a standard size but of another size (a `B5` of 182 by 257 mm, while `B5` names the ISO sheet)
+/// is no standard sheet: the plot draws the printer's own size.
+fn standard_paper(page: &cadcraft_doc::PageSetup) -> Option<&'static cadcraft_render::paper::PaperSize> {
+    const SAME_MM: f64 = 0.5;
+    let ps = cadcraft_render::paper::paper_size(&page.paper)?;
+    let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+    ((w - ps.width_mm).abs() <= SAME_MM && (h - ps.height_mm).abs() <= SAME_MM).then_some(ps)
+}
+
 /// A page setup's plot style table, or `"None"`.
 fn style_label(page: &cadcraft_doc::PageSetup) -> &str {
     if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "None" } else { page.plot_style_table.as_str() }
@@ -1245,38 +1281,83 @@ struct PlotState {
     offset_mm: [f64; 2],
 }
 
-/// The page setup a plot of `target` starts from: the layout's, or model-space defaults (fitted
-/// extents on A4 in metric drawings, ANSI A otherwise).
+/// The page setup a plot of `target` starts from: the layout's, or Model's saved page setup
+/// (Apply to Model, or a file's Model layout), else model-space defaults (fitted extents on A4 in
+/// metric drawings, ANSI A otherwise).
 fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup {
     if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
         let mut page = l.page.clone();
         page.plot_area = "layout".into();
         return page;
     }
-    // Model remembers only its plot style table.
-    let plot_style_table = d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
-    let mut page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, plot_style_table, ..Default::default() };
-    if cadcraft_render::paper::metric_length_unit(d)
-        && let Some(a4) = cadcraft_render::paper_size("A4")
-    {
-        page.paper = a4.name.into();
-        page.width_mm = a4.width_mm;
-        page.height_mm = a4.height_mm;
+    cadcraft_render::paper::model_page(d)
+}
+
+/// A saved Model window (Apply to Model) that passes the engine's 1e-9 size test; `None` when
+/// Model has no usable saved window and starts from the drawing extents.
+fn saved_model_window(page: &cadcraft_doc::PageSetup) -> Option<[f64; 4]> {
+    let [x1, y1, x2, y2] = page.plot_window;
+    let usable = page.plot_area == "window" && [x1, y1, x2, y2].iter().all(|v| v.is_finite()) && (x1 - x2).abs() > 1e-9 && (y1 - y2).abs() > 1e-9;
+    usable.then_some([x1, y1, x2, y2])
+}
+
+/// The drawing extents as the view turned by `view_twist` shows them, as a Model window: the
+/// window corners (drawing coordinates, square to that view) and the view's twist. Plotting the
+/// two with that twist shows the extents turned with the view (#3401).
+fn view_extents_window(d: &cadcraft_doc::Drawing, view_twist: f64) -> ([f64; 4], f64) {
+    let mut ext = d.extents(&cadcraft_doc::Space::Model);
+    if ext.is_empty() {
+        ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
     }
-    page
+    let t = view_twist;
+    let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
+    let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
+    ([lo.x, lo.y, hi.x, hi.y], t)
+}
+
+/// The window corners, twist (radians) and centring a Model dialog starts from: a saved Model
+/// window (Apply to Model) comes back with its corners when its size passes the engine's 1e-9
+/// test, in drawing coordinates with no view twist of its own; otherwise the drawing extents as
+/// the view turned by `view_twist` shows them, the window square to that view. Centring is the
+/// saved one (centred by default).
+fn model_placement(d: &cadcraft_doc::Drawing, page: &cadcraft_doc::PageSetup, view_twist: f64) -> ([f64; 4], f64, bool) {
+    if let Some(window) = saved_model_window(page) {
+        // A saved window is in drawing coordinates, with no view twist of its own.
+        return (window, 0.0, page.center);
+    }
+    let (window, twist) = view_extents_window(d, view_twist);
+    (window, twist, page.center)
+}
+
+/// Point the Plot dialog at `target`: its page setup, and for Model its window, twist and
+/// centring, so choosing Model after a layout cannot keep the layout's defaults (nor an old
+/// window twist over the world extents) and overwrite the saved values on Apply to Model.
+fn set_plot_target(d: &cadcraft_doc::Drawing, st: &mut PlotState, target: &str, view_twist: f64, export: bool) {
+    st.page = start_page(d, target, export);
+    st.target = target.to_string();
+    if target == "Model" {
+        let (window, twist, center) = model_placement(d, &st.page, view_twist);
+        st.window = window;
+        st.twist = twist;
+        st.center = center;
+    }
 }
 
 /// [`plot_page`], and for Export to PDF as `exportpdf` alone plots it, on the sheet as it is: the
 /// layout's device, which the dialog does not show, has no say in the papers. The area is the saved
 /// window or extents, if any, and Fit to paper counts only for those, not for a whole sheet.
+/// An export writes a PDF file whatever device Model's saved page names too: no printer of it
+/// prints and no file type of its own (PNG, say) names the file.
 fn start_page(d: &cadcraft_doc::Drawing, target: &str, export: bool) -> cadcraft_doc::PageSetup {
     let mut page = plot_page(d, target);
-    if export && let Some(l) = d.layouts.iter().find(|l| l.name == target) {
-        let saved = cadcraft_render::paper::saved_plot(&l.page);
+    if export {
         page.device.clear();
-        page.scale_to_fit = saved.fit;
-        if saved.window.is_some() || l.page.plot_area.eq_ignore_ascii_case("extents") {
-            page.plot_area = l.page.plot_area.to_ascii_lowercase();
+        if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
+            let saved = cadcraft_render::paper::saved_plot(&l.page);
+            page.scale_to_fit = saved.fit;
+            if saved.window.is_some() || l.page.plot_area.eq_ignore_ascii_case("extents") {
+                page.plot_area = l.page.plot_area.to_ascii_lowercase();
+            }
         }
     }
     page
@@ -1365,20 +1446,40 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("device".into(), json!("None"));
                 o.insert("output".into(), json!("png"));
                 o.insert("resolution".into(), json!(dpi));
-                o.insert("width".into(), json!(page.width_mm));
-                o.insert("height".into(), json!(page.height_mm));
+                // A standard paper of the page's own size keeps its name, so the sheet draws in
+                // the paper's units (inches on ANSI and ARCH sheets); a sheet of the user's own
+                // size, or a printer paper named like a standard size but of another size (a
+                // `B5` of 182 by 257 mm), goes by its size, as OK plots it.
+                if let Some(ps) = standard_paper(page) {
+                    o.insert("paper".into(), json!(ps.name));
+                } else {
+                    o.insert("width".into(), json!(page.width_mm));
+                    o.insert("height".into(), json!(page.height_mm));
+                }
                 o.insert("margins".into(), json!(page.margins_mm));
             }
-            // A sheet of the user's own size goes by its size and margins: no paper has its name.
+            // A standard sheet goes by its paper name with the page's own margins: plot_options
+            // keeps those margins over the device paper's and keeps the paper's units, so OK
+            // and Preview plot the same sheet and scale. A sheet of the user's own size goes by
+            // its size and margins: no paper has its name.
             None => {
-                o.insert("device".into(), json!(if device { page.device.as_str() } else { "None" }));
+                // A Model page whose saved plotter is not installed here (a file's `.pc3` name)
+                // plots to PDF, as Model did before it kept a page setup.
+                let named = if st.target == "Model" {
+                    plot_device(page)
+                } else if device {
+                    page.device.as_str()
+                } else {
+                    "None"
+                };
+                o.insert("device".into(), json!(named));
                 if custom_sheet(page) {
                     o.insert("width".into(), json!(page.width_mm));
                     o.insert("height".into(), json!(page.height_mm));
-                    o.insert("margins".into(), json!(page.margins_mm));
                 } else {
                     o.insert("paper".into(), json!(page.paper));
                 }
+                o.insert("margins".into(), json!(page.margins_mm));
             }
         }
         // Model always says its table, "None" too: the plot otherwise uses the one Model remembers.
@@ -1394,9 +1495,11 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 }
             }
             if !page.scale_to_fit {
-                // The dialog's scale is in the paper's units. Only a paper plotted by its name keeps
-                // them: a device's and the preview's go by their size, in millimetres.
-                let by_name = !device && o.contains_key("paper");
+                // The dialog's scale is in the paper's units. A sheet sent by its paper name keeps
+                // them (the plot keeps a standard paper's name, ANSI and ARCH in inches); one
+                // sent by its size (the preview of a sheet with no standard name, a device's own
+                // paper) goes by its size, in millimetres.
+                let by_name = o.contains_key("paper");
                 let unit_mm = if by_name { 1.0 } else { cadcraft_render::paper::model_unit_mm(page) };
                 o.insert("scale".into(), json!(page.scale * unit_mm));
             }
@@ -1478,6 +1581,44 @@ fn apply_params(st: &PlotState) -> Value {
     params
 }
 
+/// The `modelpagesetup` parameters of the Plot dialog's Apply to Model: the page the dialog shows
+/// for Model, with its placement, plot area and window.
+fn model_apply_params(st: &PlotState) -> Value {
+    let page = &st.page;
+    let mut params = json!({
+        "landscape": page.landscape,
+        "scaleToFit": page.scale_to_fit,
+        "lineweights": page.lineweights,
+        "plotTransparency": page.plot_transparency,
+        "plotStyleTable": style_label(page),
+        "center": st.center,
+        "plotArea": page.plot_area,
+        "displayPlotStyles": page.show_plot_styles,
+    });
+    if let Some(o) = params.as_object_mut() {
+        o.insert("device".into(), json!(plot_device(page)));
+        if custom_sheet(page) {
+            // Its device, size and margins: no paper has its name.
+            o.insert("width".into(), json!(page.width_mm));
+            o.insert("height".into(), json!(page.height_mm));
+        } else {
+            o.insert("paper".into(), json!(page.paper));
+        }
+        o.insert("margins".into(), json!(page.margins_mm));
+        if !page.scale_to_fit {
+            o.insert("scale".into(), json!(page.scale));
+        }
+        if page.plot_area == "window" {
+            let [x1, y1, x2, y2] = st.window;
+            o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+            // The twist of the view the window was picked in: the engine saves the window in
+            // drawing coordinates (its bounds turned back by this twist), not the view's box.
+            o.insert("twist".into(), json!(st.twist.to_degrees()));
+        }
+    }
+    params
+}
+
 /// Whether the dialog's page is a sheet of the user's own size: no paper of its device (no
 /// standard size without one), so a plot or a page setup gets its size, not its name.
 fn custom_sheet(page: &cadcraft_doc::PageSetup) -> bool {
@@ -1520,35 +1661,26 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     if kept.is_none() {
         set_temp(ctx, PLOT_NOW, false);
     }
+    let view_twist = cadcraft_engine::cmd::plotters::view_twist(&app.session);
     let mut st = kept.unwrap_or_else(|| {
         let target = app.session.layout_space().tab_name().to_string();
-        let mut ext = d.extents(&cadcraft_doc::Space::Model);
-        if ext.is_empty() {
-            ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
-        }
-        // The extents as the model view shows them: in a turned view the window is square to the screen (#3401).
-        let t = cadcraft_engine::cmd::plotters::view_twist(&app.session);
-        let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
-        let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
-        PlotState {
-            generation,
-            export,
-            uid,
-            page: start_page(d, &target, export),
-            sheets: vec![target.clone()],
-            target,
-            window: [lo.x, lo.y, hi.x, hi.y],
-            twist: t,
-            center: true,
-            offset_mm: [0.0, 0.0],
-            copies: 1,
-        }
+        let page = start_page(d, &target, export);
+        // A saved Model window (Apply to Model) comes back with its corners and centring; without
+        // one the extents as the view shows them (#3401), whatever the target starts on.
+        let (window, twist, center) = if target == "Model" {
+            model_placement(d, &page, view_twist)
+        } else {
+            let (window, twist) = view_extents_window(d, view_twist);
+            (window, twist, true)
+        };
+        PlotState { generation, export, uid, page, sheets: vec![target.clone()], target, window, twist, center, offset_mm: [0.0, 0.0], copies: 1 }
     });
     let before = st.clone();
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     let current = app.session.layout_space().tab_name().to_string();
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-        st.page = start_page(d, &st.target, export);
+        let target = st.target.clone();
+        set_plot_target(d, &mut st, &target, view_twist, export);
     }
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1578,6 +1710,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     // OK clicked in this frame, apart from a Print... that waited: it plots every ticked sheet.
     let mut clicked = false;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
+    let mut open_multiplot = false;
     let mut menu = None;
     let center = ctx.content_rect().center();
     let window = egui::Window::new(title).id(egui::Id::unique("Plot")).open(open).collapsible(false).resizable(false);
@@ -1587,8 +1720,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             let menu = egui::ComboBox::from_id_salt("plot_layout").selected_text(shown(&st.target)).width(190.0).show_ui(ui, |ui| {
                 for n in &targets {
                     if ui.selectable_label(*n == st.target, shown(n)).clicked() && (*n != st.target || st.sheets.len() > 1) {
-                        st.page = start_page(d, n, export);
-                        st.target = n.clone();
+                        set_plot_target(d, &mut st, n, view_twist, export);
                         st.sheets = vec![n.clone()];
                     }
                 }
@@ -1626,7 +1758,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                         toggle_sheet(&mut st.sheets, &targets, n, on);
                         // The target stays one of the ticked sheets: the dialog edits and previews it.
                         if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-                            st.page = start_page(d, &st.target, export);
+                            let target = st.target.clone();
+                            set_plot_target(d, &mut st, &target, view_twist, export);
                         }
                     }
                 }
@@ -1708,16 +1841,22 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             ok = false;
         }
         ui.horizontal(|ui| {
-            let hover = if model {
-                crate::tl!("Remember this plot style table for Model")
+            let (label, hover) = if model {
+                (crate::tl!("Apply to Model"), crate::tl!("Save these settings for Model space"))
             } else {
-                crate::tl!("Save these settings in the layout's page setup")
+                (crate::tl!("Apply to Layout"), crate::tl!("Save these settings in the layout's page setup"))
             };
             // With several sheets ticked there is no one page setup to save. Export to PDF keeps
             // none: the papers it offers may not be the ones the layout's printer has.
-            if !several && !export && ui.add_enabled(sized, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(hover).clicked() {
-                action = Some(("pagesetup", apply_params(&st)));
+            if !several && !export && ui.add_enabled(sized, egui::Button::new(label)).on_hover_text(hover).clicked() {
+                action = Some(if model { ("modelpagesetup", model_apply_params(&st)) } else { ("pagesetup", apply_params(&st)) });
             }
+            // Export to PDF saves this dialog's sheet: the batch dialog belongs to Plot only.
+            open_multiplot = !export
+                && ui
+                    .add_enabled(sized, egui::Button::new(crate::tl!("Multi-Plot")))
+                    .on_hover_text(crate::tl!("Open the batch plot dialog for multiple sheets"))
+                    .clicked();
             preview = ui
                 .add_enabled(sized, egui::Button::new(crate::tl!("Preview")))
                 .on_hover_text(crate::tl!("The sheet as these settings plot it"))
@@ -1737,6 +1876,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         }
     });
     set_temp(ctx, "plot_state", st.clone());
+    if open_multiplot {
+        multiplot::open(app);
+        *open = false;
+        return action;
+    }
     // An OK clicked in this frame is the user's own: it plots what the dialog holds, every ticked
     // sheet, whether or not a Print... waited with it.
     if clicked {
@@ -1810,10 +1954,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
         // plotter of that name, say) asks for one. The file type follows that device too.
-        // Several sheets always make a PDF file; Export to PDF names no device, so it does too.
-        let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        // Several sheets always make a PDF file; Export to PDF names no device (Model's saved
+        // device, a PNG or a printer, has no say in an export), so it does too.
+        let found = if export { None } else { cadcraft_engine::cmd::plotters::find_device(&st.page.device) };
         let printer = !several && found.as_ref().is_some_and(|d| d.system);
-        let ext = if several { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
+        let ext = if several || export { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
         // Also with one sheet left (a plot from the preview): a file name of an image format is
         // refused, as it is for the several sheets, rather than plotted as that image.
         if several && let Some(o) = params.as_object_mut() {
@@ -2021,19 +2166,25 @@ mod plot_dialog_tests {
         assert!(st.page.margins_mm.iter().any(|m| *m > 0.0), "the paper's printable area");
         apply_page_change(&mut st.page, "plotStyleTable", &json!("monochrome.ctb"));
         let p = plot_params(&st, None);
-        assert_eq!((p["device"].as_str(), p["paper"].as_str()), (Some("CADCraft PNG"), Some(st.page.paper.as_str())));
+        assert_eq!(p["device"].as_str(), Some("CADCraft PNG"));
+        assert_eq!(p["paper"], json!(st.page.paper), "a standard sheet keeps its paper name and units: {p}");
+        assert!(p.get("width").is_none() && p.get("height").is_none(), "the paper names its size: {p}");
+        assert_eq!(p["margins"], json!(st.page.margins_mm));
         assert_eq!(p["plotStyleTable"], json!("monochrome.ctb"));
         // The preview plots the same sheet to PNG, whatever the device.
         let q = plot_params(&st, Some(150.0));
         assert_eq!((q["output"].as_str(), q["device"].as_str()), (Some("png"), Some("None")));
-        assert_eq!(q["width"].as_f64(), Some(st.page.width_mm));
+        assert_eq!(q["paper"], json!(st.page.paper));
+        assert!(q.get("width").is_none());
         assert_eq!(q["margins"], json!(st.page.margins_mm));
-        // Back to no device: a standard paper, no device sent.
+        // Back to no device: the same paper name and margins, no size.
         apply_page_change(&mut st.page, "device", &json!("None"));
         apply_page_change(&mut st.page, "paper", &json!("A3"));
         let p = plot_params(&st, None);
-        let a3 = cadcraft_render::paper_size("A3").unwrap().name;
-        assert_eq!((p["device"].as_str(), p["paper"].as_str()), (Some("None"), Some(a3)));
+        assert_eq!(p["device"].as_str(), Some("None"));
+        assert_eq!(p["paper"], json!(cadcraft_render::paper_size("A3").unwrap().name));
+        assert!(p.get("width").is_none() && p.get("height").is_none(), "{p}");
+        assert_eq!(p["margins"], json!(st.page.margins_mm));
         apply_page_change(&mut st.page, "plotStyleTable", &json!("None"));
         // Model says "None", or the plot would use the table Model remembers; a layout's plot
         // without a table leaves it to the layout's page setup.
@@ -2088,6 +2239,31 @@ mod plot_dialog_tests {
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
         let params = plot_params(&st, None);
         assert!(params.get("center").is_none() && params.get("offset").is_none(), "layout plots retain their page setup mapping");
+    }
+
+    /// Apply to Model sends the whole model-space page setup, and the next Plot dialog starts
+    /// from what it saved.
+    #[test]
+    fn apply_to_model_saves_the_whole_model_page_setup() {
+        let mut st = state("Model");
+        apply_page_change(&mut st.page, "paper", &json!("A3"));
+        apply_page_change(&mut st.page, "landscape", &json!(true));
+        apply_page_change(&mut st.page, "scaleToFit", &json!(false));
+        apply_page_change(&mut st.page, "scale", &json!(0.5));
+        apply_page_change(&mut st.page, "plotArea", &json!("window"));
+        st.window = [1.0, 2.0, 300.0, 200.0];
+        let p = model_apply_params(&st);
+        assert_eq!(p["paper"], json!(cadcraft_render::paper_size("A3").unwrap().name));
+        assert_eq!((p["landscape"].as_bool(), p["scaleToFit"].as_bool(), p["scale"].as_f64()), (Some(true), Some(false), Some(0.5)));
+        assert_eq!(p["plotArea"], json!("window"));
+        assert_eq!(p["window"], json!([[1.0, 2.0], [300.0, 200.0]]));
+        assert_eq!(p["center"], json!(true));
+        let mut s = Session::new();
+        s.execute("modelpagesetup", &p).unwrap();
+        let page = plot_page(s.doc().unwrap(), "Model");
+        assert_eq!(page.paper, st.page.paper);
+        assert_eq!((page.landscape, page.scale_to_fit, page.scale), (true, false, 0.5));
+        assert_eq!((page.plot_area.as_str(), page.plot_window), ("window", [1.0, 2.0, 300.0, 200.0]));
     }
 
     #[test]
@@ -2371,6 +2547,187 @@ mod plot_dialog_tests {
             apply_page_change(&mut st.page, "size", &bad);
             assert_eq!((st.page.width_mm, st.page.height_mm), (300.0, 2000.0), "{bad}");
         }
+    }
+
+    /// A standard Model sheet with a plotter device keeps its saved margins: OK sends the paper
+    /// name with those margins, and plot_options keeps them over the device paper's, so the saved
+    /// plot matches the preview. The name also keeps an inch paper's units and the chosen printer
+    /// paper.
+    #[test]
+    fn a_standard_model_sheet_keeps_its_saved_margins() {
+        let mut st = state("Model");
+        apply_page_change(&mut st.page, "device", &json!("CADCraft PNG"));
+        apply_page_change(&mut st.page, "paper", &json!("A4"));
+        st.page.margins_mm = [12.0, 13.0, 14.0, 15.0];
+        let ok = plot_params(&st, None);
+        let preview = plot_params(&st, Some(150.0));
+        assert_eq!(ok["device"].as_str(), Some("CADCraft PNG"));
+        assert_eq!(ok["paper"], json!(cadcraft_render::paper_size("A4").unwrap().name));
+        assert!(ok.get("width").is_none(), "{ok}");
+        assert_eq!(ok["margins"], json!([12.0, 13.0, 14.0, 15.0]));
+        assert_eq!(preview["paper"], ok["paper"], "OK and Preview use the same paper");
+        assert_eq!(preview["margins"], ok["margins"], "OK and Preview use the same margins");
+    }
+
+    /// A saved Model window smaller than the engine's 1e-9 size test falls back to the extents;
+    /// choosing Model after a layout restores the saved window and centring.
+    #[test]
+    fn choosing_model_restores_the_saved_window_and_centring() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(100.0, 50.0, 0.0) }),
+        )
+        .unwrap();
+        d.model_page = Some(cadcraft_doc::PageSetup {
+            plot_area: "window".into(),
+            plot_window: [10.0, 20.0, 60.0, 40.0],
+            center: false,
+            ..cadcraft_doc::PageSetup::default()
+        });
+        let mut st = state("Layout1");
+        assert_ne!(st.target, "Model");
+        assert!(st.center, "a layout starts centred");
+        set_plot_target(&d, &mut st, "Model", 0.0, false);
+        assert_eq!(st.target, "Model");
+        assert_eq!(st.window, [10.0, 20.0, 60.0, 40.0]);
+        assert_eq!(st.twist, 0.0, "a saved window has no view twist");
+        assert!(!st.center, "the saved centring is loaded, not the layout's true");
+        // A window the engine would reject (corners 1e-10 apart) falls back to the extents.
+        d.model_page.as_mut().unwrap().plot_window = [10.0, 20.0, 10.0 + 1e-10, 40.0];
+        set_plot_target(&d, &mut st, "Model", 0.0, false);
+        assert_eq!(st.window, [0.0, 0.0, 100.0, 50.0]);
+        assert_eq!(st.twist, 0.0);
+        // Opening the dialog on Model also restores them from the start.
+        let page = plot_page(&d, "Model");
+        let (window, twist, center) = model_placement(&d, &page, 0.0);
+        assert_eq!(window, [0.0, 0.0, 100.0, 50.0]);
+        assert_eq!(twist, 0.0);
+        assert!(!center);
+    }
+
+    /// Choosing Model with no saved window sets the extents as the view shows them, with that
+    /// view's twist: an old window twist is replaced, never left over the world extents.
+    #[test]
+    fn choosing_model_without_a_saved_window_replaces_an_old_twist() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(100.0, 50.0, 0.0) }),
+        )
+        .unwrap();
+        let mut st = state("Layout1");
+        st.twist = 30f64.to_radians();
+        set_plot_target(&d, &mut st, "Model", 0.0, false);
+        assert_eq!(st.window, [0.0, 0.0, 100.0, 50.0], "the world extents in an unturned view");
+        assert_eq!(st.twist, 0.0, "no old twist stays over the world extents");
+        // In a turned view the extents are the window square to that view, with its twist.
+        let t = 45f64.to_radians();
+        st.twist = 30f64.to_radians();
+        set_plot_target(&d, &mut st, "Model", t, false);
+        assert!((st.twist - t).abs() < 1e-12, "the view's twist replaces the old one: {}", st.twist);
+        let seen = cadcraft_geom::Bounds2::from_points(
+            [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)].map(|(x, y)| cadcraft_geom::Vec2::new(x, y).rotate(t)),
+        );
+        let [x1, y1, x2, y2] = st.window;
+        let turned = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::new(x1, y1).rotate(t), cadcraft_geom::Vec2::new(x2, y2).rotate(t));
+        assert!(
+            turned.min.dist(seen.min) < 1e-9 && turned.max.dist(seen.max) < 1e-9,
+            "the window turns back to the view's extents: {turned:?} vs {seen:?}"
+        );
+    }
+
+    /// Apply to Model of a window picked in a view turned 45 degrees saves the world box of the
+    /// turned rectangle (all four corners), not the pick's two corners: a 100 x 50 pick keeps its
+    /// area instead of becoming a 106 x 35 box, and a square pick is not refused for no height.
+    #[test]
+    fn apply_to_model_saves_the_world_box_of_a_window_picked_in_a_turned_view() {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 45})).unwrap();
+        let quarter = 45f64.to_radians();
+        for (name, (w, h), want) in [("100 x 50", (100.0, 50.0), 106.066), ("square", (100.0, 100.0), 141.421)] {
+            set_temp(&ctx, "plot_state", state("Model"));
+            pick_plot_window(&mut app, &ctx);
+            let corner = cadcraft_geom::Vec2::new(w, h).rotate(-quarter);
+            app.session.cmdline("0,0").unwrap();
+            app.session.cmdline(&format!("{},{}", corner.x, corner.y)).unwrap();
+            plot_window_resume(&mut app, &ctx);
+            let st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+            assert_eq!(st.page.plot_area, "window", "{name}");
+            assert!((st.twist - quarter).abs() < 1e-12, "{name}: the pick keeps the view's twist");
+            let p = model_apply_params(&st);
+            assert!((p["twist"].as_f64().unwrap() - 45.0).abs() < 1e-9, "{name}: the twist is sent with the corners: {p}");
+            app.session.execute("modelpagesetup", &p).unwrap_or_else(|e| panic!("{name}: Apply to Model refused: {e}"));
+            let page = plot_page(app.session.doc().unwrap(), "Model");
+            let [x1, y1, x2, y2] = page.plot_window;
+            assert!(
+                (x2 - x1 - want).abs() < 0.01 && (y2 - y1 - want).abs() < 0.01,
+                "{name}: the saved window is the turned rectangle's world box: {x1},{y1} .. {x2},{y2}"
+            );
+        }
+    }
+
+    /// A file's Model page may name a plotter this machine does not have (an AutoCAD `.pc3`):
+    /// OK and Apply to Model plot to PDF as Model did before it kept a page setup, instead of
+    /// failing with "unknown plotter".
+    #[test]
+    fn a_model_page_naming_an_uninstalled_plotter_plots_to_pdf() {
+        let mut st = state("Model");
+        st.page.device = "DWG To PDF.pc3".into();
+        let ok = plot_params(&st, None);
+        assert_eq!(ok["device"].as_str(), Some("None"), "{ok}");
+        assert!(ok.get("output").is_none_or(|o| o == "pdf"), "no PNG device names the output: {ok}");
+        let apply = model_apply_params(&st);
+        assert_eq!(apply["device"].as_str(), Some("None"), "{apply}");
+        cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+            read: |_, _| Err("no reader in tests".into()),
+            write: |_, _| Err("no writer in tests".into()),
+            plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
+        });
+        let mut s = Session::new();
+        s.doc_mut().unwrap().model_page = Some(st.page.clone());
+        s.execute("modelpagesetup", &apply).unwrap();
+        assert_eq!(plot_page(s.doc().unwrap(), "Model").device, "None");
+        let r = s.execute("plot", &ok).expect("the Model plot names no unknown plotter");
+        assert_eq!(r["format"], "pdf");
+        // A layout's own saved device keeps its rule: only Model's saved plotter falls back.
+        st.target = "Layout1".into();
+        st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
+        st.page.device = "DWG To PDF.pc3".into();
+        assert_eq!(plot_params(&st, None)["device"].as_str(), Some("DWG To PDF.pc3"));
+    }
+
+    /// A printer paper named like a standard size but of another size (a `B5` of 182 by 257 mm,
+    /// where `B5` names the ISO 176 by 250 sheet) previews at the printer's own size, as OK plots
+    /// it, instead of showing the standard sheet.
+    #[test]
+    fn a_printer_paper_of_a_standard_name_previews_its_own_size() {
+        let mut st = state("Model");
+        st.page.paper = "B5".into();
+        st.page.width_mm = 182.0;
+        st.page.height_mm = 257.0;
+        st.page.margins_mm = [12.0; 4];
+        let preview = plot_params(&st, Some(150.0));
+        assert!(preview.get("paper").is_none(), "the printer's B5 is not the ISO B5 sheet: {preview}");
+        assert_eq!((preview["width"].as_f64(), preview["height"].as_f64()), (Some(182.0), Some(257.0)));
+        assert_eq!(preview["margins"], json!([12.0, 12.0, 12.0, 12.0]));
+        let d = cadcraft_doc::Drawing::new_metric();
+        let sheet_of = |p: &Value| {
+            let o = cadcraft_io::pdf::PdfOptions::from_json(p);
+            cadcraft_io::pdf::page_for(&d, &cadcraft_doc::Space::Model, &o).unwrap()
+        };
+        let pv = sheet_of(&preview);
+        let ok = sheet_of(&plot_params(&st, None));
+        assert_eq!((pv.width_mm, pv.height_mm), (182.0, 257.0));
+        assert_eq!((ok.width_mm, ok.height_mm), (pv.width_mm, pv.height_mm), "Preview and OK plot the same sheet");
+        // Under the standard sheet's real name it previews by its name, with the paper's units.
+        st.page.paper = "B5 (JIS)".into();
+        let preview = plot_params(&st, Some(150.0));
+        assert_eq!(preview["paper"], json!(cadcraft_render::paper_size("JIS B5").unwrap().name));
+        assert!(preview.get("width").is_none(), "{preview}");
     }
 
     #[test]

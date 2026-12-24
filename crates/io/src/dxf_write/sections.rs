@@ -751,11 +751,13 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         w.s(3, &l.name);
         w.s(350, layout_handles.get(i).cloned().unwrap_or_default());
     }
-    // A new drawing has no saved Model page setup: write the drawing extents fitted to the
-    // paper (plot type 1, scaled to fit), as PLOT does. The default page's "layout" area is
-    // plot type 5, "Layout information" (DXF Reference, PLOTSETTINGS group 74), which means
-    // nothing for model space: another program's Plot dialog then shows no plot area or scale.
-    let model_page = PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..PageSetup::default() };
+    // A new drawing has no saved Model page setup: write the same default page a Model plot
+    // starts from (the drawing extents fitted and centred on ISO A4 in a metric drawing, ANSI A
+    // otherwise), as PLOT does. Its paper units stay unset to follow MEASUREMENT, as other
+    // drawings without a saved Model page do. The default page's "layout" area is plot type 5,
+    // "Layout information" (DXF Reference, PLOTSETTINGS group 74), which means nothing for model
+    // space: another program's Plot dialog then shows no plot area or scale.
+    let model_page = PageSetup { paper_mm: None, ..cadcraft_render::paper::default_model_page(d) };
     layout_obj(
         w,
         LayoutWriteContext { drawing: d, dictionary: layout_dict, ucs_names: &ucs_names },

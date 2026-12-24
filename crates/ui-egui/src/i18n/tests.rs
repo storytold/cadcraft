@@ -657,6 +657,8 @@ fn plot_dialog_follows_the_interface_language() {
     crate::framework::install_headless(&ctx);
     app.logic(&ctx);
     let text = render(&mut app, &ctx);
+    // The dialog opens on Model. Its Apply button reads "Apply to Model" (English until
+    // craft-i18n has that string); a layout's reads the translated "Apply to Layout" below.
     for source in [
         "Plot",
         "Printer/plotter",
@@ -674,7 +676,6 @@ fn plot_dialog_follows_the_interface_language() {
         "Plot object lineweights",
         "Plot transparency",
         "Preview",
-        "Apply to Layout",
     ] {
         let shown = tr("pt-BR", source);
         assert_ne!(shown, source, "pt-BR translates {source:?}");
@@ -682,6 +683,17 @@ fn plot_dialog_follows_the_interface_language() {
         assert!(text.lines().any(|line| line == shown), "{source:?} as {shown:?} in {text}");
     }
     assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
+    // On a layout the button is the layout's own, translated.
+    let mut layout = CadApp::new(Session::new(), Services::default());
+    layout.session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    layout.ui.interface_language = Preference::parse("pt-BR").unwrap();
+    layout.ui.dialog = Some("plot".into());
+    layout.logic(&ctx);
+    let text = render(&mut layout, &ctx);
+    let shown = tr("pt-BR", "Apply to Layout");
+    assert_ne!(shown, "Apply to Layout", "pt-BR translates Apply to Layout");
+    assert!(text.lines().any(|line| line == shown), "Apply to Layout as {shown:?} in {text}");
+    assert_eq!(layout.ui.dialog.as_deref(), Some("plot"));
 }
 
 /// The letters of every catalog have glyphs in both UI families. Latin, Cyrillic and Greek come

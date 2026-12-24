@@ -85,7 +85,7 @@ pub struct PdfOptions {
     pub center: Option<bool>,
     /// X/Y plot offset in millimetres from the printable area's lower-left corner, used when not centred.
     pub offset: Option<[f64; 2]>,
-    /// Plot object lineweights. Default: the layout's setting; on for model space.
+    /// Plot object lineweights. Default: the sheet's page setup (a layout's, or Model's saved setup).
     pub lineweights: Option<bool>,
     /// Flate-compress the content stream.
     pub compress: bool,
@@ -101,6 +101,10 @@ pub struct PdfOptions {
     /// The PLOT Display rectangle is already in the turned view's coordinates.
     /// Other windows without a [`PdfOptions::twist`] are in world coordinates and turn with the drawing.
     pub window_in_view: bool,
+    /// Model space only: the plot area the options name (`extents`, `display`, `limits` or
+    /// `window`), when the caller gave one. An explicit area is kept as chosen: saved defaults
+    /// (a saved Model window) only fill in a plot that omits the area.
+    pub plot_area: Option<String>,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
     /// With `layers`: objects on layers that are off are plotted on PDF layers that start
@@ -153,6 +157,7 @@ impl Default for PdfOptions {
             window: None,
             twist: None,
             window_in_view: false,
+            plot_area: None,
             layers: true,
             include_off_layers: false,
             links: Vec::new(),
@@ -170,9 +175,8 @@ impl Default for PdfOptions {
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
-    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
-    /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
-    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// window, the view it is square to), plotArea?, margins?: [l, b, r, t] (mm),
+    /// hyperlinks?: bool, plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -200,6 +204,7 @@ impl PdfOptions {
             window: window(v.get("window")),
             twist: num("twist").map(f64::to_radians),
             window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
+            plot_area: v.get("plotArea").and_then(Value::as_str).map(str::to_string),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
@@ -293,12 +298,15 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
             .map(|pg| {
                 let w = window(pg.get("window")).ok_or_else(|| IoError::Format("each page needs a `window` with two corners".into()))?;
                 let mut po = PdfOptions::from_json(&serde_json::json!({
-                    "paper": pg.get("paper"), "landscape": pg.get("landscape"), "scale": pg.get("scale"),
+                    "paper": pg.get("paper"), "width": pg.get("width"), "height": pg.get("height"),
+                    "landscape": pg.get("landscape"), "scale": pg.get("scale"),
                     "plotStyleTable": opts.get("plotStyleTable"), "lineweights": opts.get("lineweights"),
                     "margins": opts.get("margins"), "text": opts.get("text"),
                 }));
                 po.window = Some(w);
                 po.fit = Some(true);
+                // Each page of a book is its frame centred on its paper, whatever Model's saved setup.
+                po.center = Some(true);
                 po.compress = o.compress;
                 // Sheet frames are world-aligned: plot each in plan, so neither the live Model
                 // view nor the saved tile turns the page (an explicit zero twist is no twist).
@@ -363,9 +371,16 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         page.height_mm = ps.height_mm;
     }
     if let Some((w, h)) = o.paper_mm {
-        page.paper = format!("User ({w:.2} x {h:.2} MM)");
+        // A size that comes with a standard paper's name of that size keeps the paper's name (and
+        // with it the paper's units: inches on ANSI and ARCH sheets); a size alone is a User sheet.
+        let standard = o.paper.as_deref().and_then(paper::paper_size);
+        let (short, long) = (w.min(h), w.max(h));
+        let named = standard.is_some_and(|ps| (short - ps.width_mm).abs() <= 0.5 && (long - ps.height_mm).abs() <= 0.5);
         page.width_mm = w.min(MAX_SHEET_MM);
         page.height_mm = h.min(MAX_SHEET_MM);
+        if !named {
+            page.paper = format!("User ({w:.2} x {h:.2} MM)");
+        }
     }
     if let Some(l) = o.landscape {
         page.landscape = l;
@@ -603,37 +618,75 @@ struct SheetPage {
     label: String,
 }
 
-/// `o` with a layout's saved page setup filled in where the options don't say: its plot window,
-/// scale to fit or saved scale, and centring (#2493). Explicit options win; model space has no
-/// saved setup.
+/// `o` with the sheet's saved page setup filled in where the options don't say: a layout's
+/// plot window, scale to fit or saved scale, and centring (#2493), and the saved Model page
+/// setup (Apply to Model, or a file's Model layout) for model space. Explicit options win.
 pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
     let mut o = o.clone();
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
+    let page = match space.layout() {
+        Some(n) => d.layout(n).map(|l| &l.page),
+        // The default Model page CADCraft writes for a drawing with no saved setup is no setup.
+        None => d.model_page.as_ref().filter(|p| paper::model_page_saved(d, p)),
+    };
+    let Some(page) = page else { return o };
+    let saved = paper::saved_plot(page);
     // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot of the sheet.
+    // A paper-space layout is plotted over its own sheet, not a window; a Model window the
+    // caller passed is kept, and a Model plot that omitted its area inherits the saved window.
     if o.fit == Some(false) && o.scale.is_none() {
-        o.window = None;
+        if space.is_paper() {
+            o.window = None;
+        } else if o.window.is_none() && o.plot_area.is_none() {
+            o.window = saved.window;
+        }
         return o;
     }
-    let saved = paper::saved_plot(page);
-    // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
-    o.window = saved.window;
-    // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
-    if o.fit.is_none() && o.scale.is_none() && saved.fit {
-        o.fit = Some(true);
+    if space.is_paper() {
+        // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
+        o.window = saved.window;
+        // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
+        if o.fit.is_none() && o.scale.is_none() && saved.fit {
+            o.fit = Some(true);
+        }
+        if o.scale.is_none() {
+            o.scale = saved.scale;
+        }
+        // A layout's extents are placed on the printable area like model space (#3821): centred or
+        // at the saved plot offset. A whole-sheet plot stays unplaced whatever the flags say.
+        o.extents = saved.extents;
+        if saved.window.is_some() || saved.extents {
+            // An explicit offset without a `center` is placed there: it wins over the saved centring.
+            if o.center.is_none() {
+                o.center = Some(saved.center && o.offset.is_none());
+            }
+            // The saved plot offset is in millimetres, as the options' offset is.
+            if o.offset.is_none() && o.center == Some(false) {
+                o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
+            }
+        }
+        return o;
+    }
+    // Model space: the saved Model page setup fills what the options don't say. Its
+    // scale-to-fit / fixed scale decides the fit, since model space otherwise always fits.
+    // The saved window is a default only: an explicit plot area (e.g. Extents) keeps its own
+    // area instead of being clipped to the saved window.
+    if o.window.is_none() && o.plot_area.is_none() {
+        o.window = saved.window;
+    }
+    if o.fit.is_none() && o.scale.is_none() {
+        o.fit = Some(page.scale_to_fit);
     }
     if o.scale.is_none() {
         o.scale = saved.scale;
     }
-    o.extents = saved.extents;
-    if saved.window.is_some() || saved.extents {
-        // An explicit offset without a `center` is placed there: it wins over the saved centring.
-        if o.center.is_none() {
-            o.center = Some(saved.center && o.offset.is_none());
-        }
-        // The saved plot offset is in millimetres, as the options' offset is.
-        if o.offset.is_none() && o.center == Some(false) {
-            o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
-        }
+    // Model space always places its plot, so the saved centring and plot offset follow the same
+    // rule as a layout's saved window or extents: an explicit offset without a `center` is
+    // placed there, and the saved offset is in millimetres.
+    if o.center.is_none() {
+        o.center = Some(saved.center && o.offset.is_none());
+    }
+    if o.offset.is_none() && o.center == Some(false) {
+        o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
     }
     o
 }
@@ -684,7 +737,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let half_turn = page.file_paper.is_some_and(|kept| saved_half_turn_fits(&page, kept));
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
-    let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
+    let lineweights = o.lineweights.unwrap_or(page.lineweights);
     let plot_style_table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(std::sync::Arc::new);
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
@@ -1717,6 +1770,106 @@ mod saved_setup_tests {
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
     }
 
+    /// A Model plot with no options starts from Model's saved page setup: its window, fixed
+    /// scale and centring, and its lineweights (off when saved off).
+    #[test]
+    fn a_model_plot_uses_its_saved_page_setup_by_default() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        d.model_page = Some(PageSetup {
+            paper: "ISO A3 (297.00 x 420.00 MM)".into(),
+            width_mm: 297.0,
+            height_mm: 420.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 100.0, 50.0],
+            scale_to_fit: false,
+            scale: 0.25,
+            center: true,
+            lineweights: false,
+            ..PageSetup::default()
+        });
+        let sheet_of = |d: &Drawing, opts: serde_json::Value| sheet(d, &Space::Model, &PdfOptions::from_json(&opts), &[]).unwrap();
+        let saved = sheet_of(&d, json!({}));
+        assert!((saved.map.s - 0.25).abs() < 1e-12, "the saved fixed scale: {}", saved.map.s);
+        assert!(saved.map.from.dist(Vec2::new(50.0, 25.0)) < 1e-9, "the saved window centred: {:?}", saved.map.from);
+        // Explicit options override the saved setup.
+        let explicit = sheet_of(&d, json!({"scale": 0.5, "window": [[0.0, 0.0], [100.0, 50.0]], "fit": false}));
+        assert!((explicit.map.s - 0.5).abs() < 1e-12, "an explicit scale wins: {}", explicit.map.s);
+        // Saved lineweights off reach the plot, as asking for lineweights off explicitly does.
+        let mut thick = d.clone();
+        let wide = Common { lineweight: cadcraft_doc::Lineweight::Mm100(100), ..Common::default() };
+        thick.add(&Space::Model, wide, EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(90.0, 40.0, 0.0) })).unwrap();
+        let with_saved = pdf(&thick, &Space::Model, &PdfOptions::from_json(&json!({}))).unwrap();
+        let off = pdf(&thick, &Space::Model, &PdfOptions::from_json(&json!({"lineweights": false}))).unwrap();
+        let on = pdf(&thick, &Space::Model, &PdfOptions::from_json(&json!({"lineweights": true}))).unwrap();
+        assert_eq!(with_saved, off, "the saved lineweights: false applies");
+        assert_ne!(on, off, "lineweights on draws the wide line differently");
+    }
+
+    /// A saved Model window is a default only: an explicit plot area (Extents) is kept instead
+    /// of being clipped to the saved window, and an explicit Model window stays on the 1:1 path
+    /// (`fit: false` without a `scale`).
+    #[test]
+    fn explicit_model_area_and_window_beat_the_saved_model_window() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        d.model_page = Some(PageSetup {
+            paper: "ISO A3 (297.00 x 420.00 MM)".into(),
+            width_mm: 297.0,
+            height_mm: 420.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 20.0, 10.0],
+            scale_to_fit: true,
+            scale: 1.0,
+            center: true,
+            ..PageSetup::default()
+        });
+        let sheet_of = |opts: serde_json::Value| sheet(&d, &Space::Model, &PdfOptions::from_json(&opts), &[]).unwrap();
+        // Default call: the saved window is used and centred (10, 5).
+        let saved = sheet_of(json!({}));
+        assert!(saved.map.from.dist(Vec2::new(10.0, 5.0)) < 1e-9, "the saved window: {:?}", saved.map.from);
+        // An explicit Extents choice plots the whole drawing (0,0)-(100,50), centred at (50,25).
+        let extents = sheet_of(json!({"plotArea": "extents"}));
+        assert!(extents.map.from.dist(Vec2::new(50.0, 25.0)) < 1e-9, "explicit extents: {:?}", extents.map.from);
+        // An explicit window with fit off and no scale (the 1:1 override) keeps the window.
+        let window = sheet_of(json!({"plotArea": "window", "window": [[40.0, 0.0], [60.0, 10.0]], "fit": false}));
+        assert!(window.map.from.dist(Vec2::new(50.0, 5.0)) < 1e-9, "explicit window: {:?}", window.map.from);
+        assert_eq!(window.map.s, 1.0, "1:1 as asked");
+        // 1:1 with the area omitted still uses the saved Model window (the area was not overridden).
+        let plain = sheet_of(json!({"fit": false}));
+        assert!(plain.map.from.dist(Vec2::new(10.0, 5.0)) < 1e-9, "saved window at 1:1: {:?}", plain.map.from);
+        assert_eq!(plain.map.s, 1.0, "1:1 as asked");
+    }
+
+    /// A book page on a fallback (custom, unnamed) paper takes the measured width and height
+    /// through the per-page parser; a standard paper keeps its name.
+    #[test]
+    fn book_pages_keep_custom_dimensions_and_standard_paper_names() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(400.0, 80.0, 0.0) })).unwrap();
+        let window = json!([[0.0, 0.0], [500.0, 100.0]]);
+        let custom =
+            plot(&d, &Space::Model, &json!({"width": 100.0, "height": 500.0, "landscape": true, "window": window, "margins": [0, 0, 0, 0]})).unwrap();
+        let book = plot(
+            &d,
+            &Space::Model,
+            &json!({"pages": [{"window": window, "width": 100.0, "height": 500.0, "landscape": true}], "margins": [0, 0, 0, 0]}),
+        )
+        .unwrap();
+        assert_eq!(book, custom, "the custom page size reaches the page");
+        let standard = plot(
+            &d,
+            &Space::Model,
+            &json!({"pages": [{"window": window, "paper": "ISO A4 (210.00 x 297.00 MM)", "landscape": true}], "margins": [0, 0, 0, 0]}),
+        )
+        .unwrap();
+        assert!(standard.starts_with(b"%PDF"), "a standard-paper page still resolves by name");
+    }
+
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.
     #[test]
     fn an_explicit_scale_overrides_the_saved_scale_to_fit() {
@@ -1895,5 +2048,50 @@ mod extents_placement_tests {
             let m = map(&d, json!({}));
             assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "plot area {area}");
         }
+    }
+
+    /// Model's saved page setup places its plot with the same centring and plot offset rule as a
+    /// layout's saved window or extents: an explicit offset without a `center` is used instead of
+    /// the saved one, and the saved offset is in millimetres.
+    #[test]
+    fn a_saved_model_page_places_the_plot_at_its_plot_offset() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(30.0, 40.0, 0.0), b: Vec3::new(230.0, 150.0, 0.0) })).unwrap();
+        d.model_page = Some(PageSetup {
+            paper: "ISO A3 (297.00 x 420.00 MM)".into(),
+            width_mm: 297.0,
+            height_mm: 420.0,
+            landscape: true,
+            margins_mm: MARGINS,
+            plot_area: "extents".into(),
+            scale_to_fit: true,
+            center: false,
+            plot_offset: [12.0, 7.0],
+            ..PageSetup::default()
+        });
+        let sheet_of = |opts: serde_json::Value| sheet(&d, &Space::Model, &PdfOptions::from_json(&opts), &[]).unwrap();
+        let page = page_for(&d, &Space::Model, &PdfOptions::from_json(&json!({}))).unwrap();
+        let printable_min = Sheet::from_page(&page, paper::page_unit_mm(&d, &page)).printable.min;
+        // Not centred: the plot area's corner sits at the printable corner plus the saved offset.
+        let saved = sheet_of(json!({}));
+        assert!(!o_center(&d, json!({})), "the saved centring is off");
+        assert!(
+            saved.map.to.dist(printable_min + Vec2::new(12.0, 7.0)) < 1e-9,
+            "the saved offset: {:?}, want {:?}",
+            saved.map.to,
+            printable_min + Vec2::new(12.0, 7.0)
+        );
+        // An explicit offset without `center` wins over the saved offset.
+        let explicit = sheet_of(json!({"offset": [20.0, 30.0]}));
+        assert!(explicit.map.to.dist(printable_min + Vec2::new(20.0, 30.0)) < 1e-9, "the call's offset: {:?}", explicit.map.to);
+        // `center: true` keeps the sheet centred despite the saved offset.
+        let centred = sheet_of(json!({"center": true}));
+        let sheet = Sheet::from_page(&page, paper::page_unit_mm(&d, &page));
+        assert!(centred.map.to.dist(sheet.printable.center()) < 1e-9, "centred at {:?}", centred.map.to);
+    }
+
+    /// Whether the resolved options for `opts` centre the plot.
+    fn o_center(d: &Drawing, opts: serde_json::Value) -> bool {
+        with_saved_setup(d, &Space::Model, &PdfOptions::from_json(&opts)).center.unwrap_or(true)
     }
 }

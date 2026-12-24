@@ -145,13 +145,40 @@ pub fn model_unit_mm(page: &PageSetup) -> f64 {
     }
 }
 
-/// The page a model-space plot starts from: ISO A4 in a drawing whose length unit is metric,
-/// ANSI A otherwise, with the plot style table Model remembers. Model space keeps no other page
-/// settings, so the plot takes its sheet (and its units) from here unless the caller picks
-/// another paper.
+/// The model-space plot areas a Model plot accepts (Model has no `layout` area, and a file's
+/// `view` means nothing to PLOT).
+const MODEL_PLOT_AREAS: [&str; 4] = ["extents", "display", "limits", "window"];
+
+/// The page a model-space plot starts from: the saved Model page setup (Apply to Model, or a
+/// file's Model layout) when one was chosen, else ISO A4 in a drawing whose length unit is
+/// metric, ANSI A otherwise. A Model page that only carries the default sheet CADCraft writes (a
+/// drawing saved without a saved Model setup) or the remembered plot style table is not a saved
+/// setup: it still gets the default sheet with that table. An imported Model area PLOT cannot
+/// use (`view`, `layout`) becomes the extents, so the Plot dialog never starts on an area a plot
+/// refuses; paper units follow the paper.
 pub fn model_page(d: &Drawing) -> PageSetup {
-    let mut page =
-        PageSetup { plot_style_table: d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default(), ..PageSetup::default() };
+    let mut page = match &d.model_page {
+        Some(saved) if model_page_saved(d, saved) => saved.clone(),
+        saved => {
+            let mut page = default_model_page(d);
+            if let Some(t) = saved.as_ref().map(|p| p.plot_style_table.clone()) {
+                page.plot_style_table = t;
+            }
+            page
+        }
+    };
+    if !MODEL_PLOT_AREAS.iter().any(|a| page.plot_area.eq_ignore_ascii_case(a)) {
+        page.plot_area = "extents".into();
+    }
+    apply_model_paper_units(&mut page);
+    page
+}
+
+/// The page a model-space plot uses when the drawing has no saved Model page setup: ISO A4 in a
+/// drawing whose length unit is metric, ANSI A otherwise, plotting the extents fitted to the
+/// paper and centred (with no plot style table).
+pub fn default_model_page(d: &Drawing) -> PageSetup {
+    let mut page = PageSetup { plot_area: "extents".into(), scale_to_fit: true, center: true, ..PageSetup::default() };
     if let Some(p) = paper_size(if metric_length_unit(d) { "A4" } else { "ANSI A" }) {
         page.paper = p.name.into();
         page.width_mm = p.width_mm;
@@ -159,6 +186,58 @@ pub fn model_page(d: &Drawing) -> PageSetup {
     }
     apply_model_paper_units(&mut page);
     page
+}
+
+/// The page an earlier CADCraft wrote when Model had no saved page setup and what `set_model_table`
+/// gave Model before Apply to Model: the extents scaled to fit, not centred, on ANSI A. The DXF
+/// reader turns it back into the default page (see [`is_legacy_default_model_page`]): on disk it
+/// cannot be told from an explicit Apply to Model that only unticked Center on an inch drawing,
+/// which keeps its paper units (`paper_mm`), while the old default wrote none.
+fn legacy_default_model_page() -> PageSetup {
+    PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..PageSetup::default() }
+}
+
+/// Whether `page` is the legacy default Model page an earlier CADCraft wrote into saved drawings.
+/// Only the DXF reader uses this, to drop that page when reading a file; in a drawing it is an
+/// ordinary page setup (an Apply to Model that only unticked Center on an inch drawing).
+pub fn is_legacy_default_model_page(page: &PageSetup) -> bool {
+    same_plot_sheet(page, &legacy_default_model_page())
+}
+
+/// Whether `page` and `base` describe the same sheet and the same plot settings. The remembered
+/// plot style table and the fields kept from a file (`file_*`, `paper_mm`, `image_origin`) are
+/// left out: they do not choose a sheet.
+fn same_plot_sheet(a: &PageSetup, b: &PageSetup) -> bool {
+    const SAME_MM: f64 = 1e-6;
+    let near = |x: f64, y: f64| (x - y).abs() <= SAME_MM;
+    let device = |p: &PageSetup| {
+        let d = p.device.trim();
+        if d.is_empty() || d.eq_ignore_ascii_case("None") { String::new() } else { d.to_ascii_lowercase() }
+    };
+    device(a) == device(b)
+        && a.paper == b.paper
+        && near(a.width_mm, b.width_mm)
+        && near(a.height_mm, b.height_mm)
+        && a.margins_mm.iter().zip(b.margins_mm.iter()).all(|(x, y)| near(*x, *y))
+        && a.landscape == b.landscape
+        && a.plot_area.eq_ignore_ascii_case(&b.plot_area)
+        && a.plot_window.iter().zip(b.plot_window.iter()).all(|(x, y)| near(*x, *y))
+        && a.scale_to_fit == b.scale_to_fit
+        && near(a.scale, b.scale)
+        && a.center == b.center
+        && a.lineweights == b.lineweights
+        && a.show_plot_styles == b.show_plot_styles
+        && a.plot_transparency == b.plot_transparency
+}
+
+/// Whether Model's saved page setup chooses anything beyond its remembered plot style table.
+/// `false` for the default page CADCraft writes for Model when no setup was saved (so a saved
+/// and reopened drawing plots as it did before saving), `true` for a page set with Apply to Model
+/// or `modelpagesetup`. The legacy default page is not compared here: after reading an old file
+/// the DXF reader replaces it with the default page, so an explicit Apply to Model with the same
+/// sheet and settings (Center unticked on an inch drawing) is kept.
+pub fn model_page_saved(d: &Drawing, page: &PageSetup) -> bool {
+    !same_plot_sheet(page, &default_model_page(d))
 }
 
 /// Set a model-space plot's paper units once its paper is known: the paper's own units decide
@@ -369,6 +448,50 @@ mod tests {
         assert_eq!(page.paper, "ANSI A (8.50 x 11.00 Inches)");
         assert!((page.width_mm - 215.9).abs() < 1e-9 && (page.height_mm - 279.4).abs() < 1e-9);
         assert_eq!(page.paper_mm, Some(false), "ANSI A in an imperial drawing is in inches");
+    }
+
+    /// The default Model page CADCraft writes for a drawing with no saved setup is not a saved
+    /// page setup; a chosen sheet or setting is.
+    #[test]
+    fn the_written_default_model_page_is_not_a_saved_setup() {
+        let d = Drawing::new_imperial();
+        let default = default_model_page(&d);
+        assert!(!model_page_saved(&d, &default));
+        // On an inch drawing, unticking Center only gives the legacy default page's shape: it is
+        // a saved choice (the DXF reader handles the old default written into files).
+        let uncentred = PageSetup { center: false, ..default.clone() };
+        assert!(is_legacy_default_model_page(&uncentred), "same shape as the old default");
+        assert!(model_page_saved(&d, &uncentred), "an explicit Center unticked is kept");
+        let mut picked = d.clone();
+        picked.model_page = Some(uncentred);
+        assert!(!model_page(&picked).center, "Model starts from the saved centring");
+        // A remembered plot style table alone does not make the default page a saved setup.
+        let styled = PageSetup { plot_style_table: "monochrome.ctb".into(), ..default.clone() };
+        assert!(!model_page_saved(&d, &styled));
+        let mut with_table = d.clone();
+        with_table.model_page = Some(styled);
+        let page = model_page(&with_table);
+        assert_eq!(page.plot_style_table, "monochrome.ctb", "the table is kept");
+        assert!(page.center, "the sheet is the default one");
+        // Any chosen setting makes it a saved Model page setup.
+        let m = Drawing::new_metric();
+        let dm = default_model_page(&m);
+        for chosen in [
+            PageSetup { paper: "ISO A3 (297.00 x 420.00 MM)".into(), width_mm: 297.0, height_mm: 420.0, ..dm.clone() },
+            PageSetup { lineweights: false, ..dm.clone() },
+            PageSetup { center: false, ..dm.clone() },
+            PageSetup { scale_to_fit: false, scale: 0.5, ..dm.clone() },
+            PageSetup { plot_area: "window".into(), plot_window: [0.0, 0.0, 10.0, 10.0], ..dm.clone() },
+            PageSetup { plot_transparency: true, ..dm.clone() },
+            PageSetup { device: "CADCraft PNG".into(), ..dm.clone() },
+            PageSetup { margins_mm: [0.0; 4], ..dm.clone() },
+        ] {
+            assert!(model_page_saved(&m, &chosen), "a chosen setup is saved: {chosen:?}");
+        }
+        // A saved page setup is what model_page starts from.
+        let mut s = m.clone();
+        s.model_page = Some(PageSetup { paper: "ISO A3 (297.00 x 420.00 MM)".into(), width_mm: 297.0, height_mm: 420.0, ..dm });
+        assert_eq!(model_page(&s).paper, "ISO A3 (297.00 x 420.00 MM)");
     }
 
     #[test]
