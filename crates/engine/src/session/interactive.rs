@@ -722,12 +722,16 @@ impl Session {
             self.running = Some(outer);
             let mut pending = std::mem::take(&mut self.suspended_input);
             // Points given in another drawing or space do not come back; a typed selection mode
-            // starts over.
+            // starts over. Neither does the point they were measured from, and a `'CAL` value
+            // meant to complete them: it would be taken as a pick of its own.
             if pending.space != self.pick_space() {
                 pending.point_mods.clear();
                 pending.window = None;
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
+                }
+                if pending.last_point.take().is_some() {
+                    self.cal_answer = None;
                 }
             }
             self.point_mods = pending.point_mods;
@@ -743,10 +747,11 @@ impl Session {
     }
 
     /// Where a picked point lands: the document, the drawing the Block Editor has on show in it,
-    /// its tab and the MSPACE viewport entered.
-    fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>)> {
+    /// its tab and the MSPACE viewport entered, and how many space switches have been made
+    /// ([`Session::space_switches`]): a round trip to the same space is not the same stay in it.
+    fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
         let st = self.state().ok()?;
-        Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h)))
+        Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h), self.space_switches))
     }
 
     /// Take what is pending at the prompt, for a transparent command to run inside it.

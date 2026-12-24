@@ -191,6 +191,46 @@ fn a_tab_switch_inside_a_transparent_command_drops_the_pending_points() {
     }
 }
 
+/// A switch of space made while a transparent command runs clears the live window; one that ends in
+/// the space it started in does not bring the saved window back, nor the point it was measured
+/// from, and a `'CAL` value meant to complete it is not taken as a pick.
+#[test]
+fn a_space_switch_inside_a_transparent_command_drops_the_pending_points() {
+    use cadcraft_engine::{doc::EntityKind, doc::Space, geom::Vec2};
+    let layout = serde_json::json!({ "name": "Layout1" });
+    let switches: [&[&str]; 2] = [&["Model", "Layout1"], &["pspace"]];
+    for switch in switches {
+        for (pending, transparent, answer, then, end) in [
+            ("ERASE W -100,-100", "'ZOOM", "W 0,0 10,10\n", "5,5\n\n\n", (3.0, 3.0)),
+            ("ERASE W -100,-100", "'CAL", "[2,2]\n", "\n", (3.0, 3.0)),
+            ("LINE 0,0 M2P 10,10", "'ZOOM", "W 0,0 10,10\n", "20,20\n\n", (20.0, 20.0)),
+        ] {
+            let mut s = Session::new();
+            s.execute("layout.set", &layout).unwrap();
+            if pending.starts_with("ERASE") {
+                s.script("LINE 2,2 3,3\n\n").unwrap();
+            }
+            s.script(&format!("{pending} {transparent}\n")).unwrap();
+            for step in switch {
+                match *step {
+                    "pspace" => s.execute("pspace", &serde_json::Value::Null).unwrap(),
+                    name => s.execute("layout.set", &serde_json::json!({ "name": name })).unwrap(),
+                };
+            }
+            s.script(answer).unwrap();
+            s.script(then).unwrap();
+            // With nothing picked, ERASE keeps asking for objects.
+            if transparent == "'CAL" {
+                s.cancel();
+            }
+            assert!(s.running.is_none(), "{switch:?} {pending} {transparent}: {}", s.prompt_text());
+            let store = s.doc().unwrap().space(&Space::Paper("Layout1".into())).unwrap();
+            let ends: Vec<Vec2> = store.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+            assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(end.0, end.1), 1e-9)), "{switch:?} {pending} {transparent}: {ends:?}");
+        }
+    }
+}
+
 /// Opening, closing or switching the Block Editor puts another drawing on show in the same space:
 /// the points pending from the one before do not come back.
 #[test]

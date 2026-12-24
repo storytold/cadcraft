@@ -174,6 +174,7 @@ fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     st.mspace = Some(pick);
     st.selection.clear();
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     s.echo("MSPACE");
     Ok(json!({ "viewport": pick.hex() }))
 }
@@ -186,6 +187,7 @@ fn run_pspace(s: &mut Session, _p: &Value) -> Result<Value> {
     st.mspace = None;
     st.selection.clear();
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     Ok(json!({ "space": "paper" }))
 }
 
