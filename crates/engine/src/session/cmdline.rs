@@ -372,12 +372,13 @@ fn quoted_names(typed: &str) -> Option<String> {
     (names.quoted && !names.open && !names.bad).then_some(names.text)
 }
 
-/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. A quote
-/// that is never closed is an ordinary character.
+/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes that
+/// are never closed or hold no name are ordinary characters: kept together, `"a b,*"` would be a
+/// list with every name in it.
 fn next_name(rest: &str) -> (&str, Option<&str>) {
     let names = typed_names(rest, true);
     match names.end {
-        _ if !names.quoted || names.open => next_token(rest),
+        _ if !names.quoted || names.open || names.bad => next_token(rest),
         Some(i) => (&rest[..i], rest.get(i + 1..)),
         None => (rest, None),
     }

@@ -151,7 +151,8 @@ fn a_quoted_layer_name_keeps_its_spaces_on_a_line_and_in_a_script() {
 
     // Quotes that hold no name are read as typed. They match nothing and use the prompt up, so the
     // blank after them does not take its default (every layer at PURGE, the current one at Color).
-    for name in ["\"\"", "\"Wall,Door\"", "\"Wall"] {
+    // A space inside them ends the input: the `*` after it is no name to purge.
+    for name in ["\"\"", "\"Wall,Door\"", "\"Wall", "\"Wall Exit,*,Door\""] {
         for line in [format!("-PURGE LA {name}  N"), format!("-LAYER C 1 {name} "), format!("SETVAR CLAYER {name} ")] {
             let mut s = session();
             let before = s.doc().unwrap().layers.clone();
