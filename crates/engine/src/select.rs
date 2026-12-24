@@ -1698,6 +1698,15 @@ pub fn pick_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture:
     pick_with(d, space, &ix, frozen, p, aperture)
 }
 
+/// The chord tolerance a pick with `aperture` measures at: a quarter of the aperture or finer,
+/// the same over each twofold zoom. The hit geometry kept between picks belongs to a tolerance
+/// ([`hit_geom_cache`]): following the zoom exactly, every wheel notch would make all of it again.
+fn pick_tolerance(aperture: f64) -> f64 {
+    let quarter = aperture / 4.0;
+    // The power of two from the exponent bits: `log2` rounds up to it just below one.
+    if quarter.is_normal() && quarter > 0.0 { f64::from_bits(quarter.to_bits() & f64::INFINITY.to_bits()) } else { quarter }
+}
+
 /// Candidates [`pick_with`] takes from the tree and sorts; with more, it reads the index topmost
 /// first instead (see [`SpatialIndex::top_down`]).
 const PICK_SORTED_MAX: usize = 1024;
@@ -1739,7 +1748,7 @@ pub(crate) fn pick_scanning(
         let view = &mut *view.borrow_mut();
         selectable(d, space, e, frozen)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, aperture / 4.0, aperture) <= aperture
+            && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture) <= aperture
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -1792,7 +1801,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
         .filter(|(e, known)| {
             selectable(d, space, e, frozen)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
-                && entity_distance_in(d, e, &mut view, p, aperture / 4.0, aperture) <= aperture
+                && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
         })
         .map(|(e, _)| e.handle)
         .collect()
@@ -4030,6 +4039,25 @@ mod hit_geom_cache_tests {
             clip: None,
         };
         d.add(space, Common::default(), EntityKind::Insert(insert)).unwrap()
+    }
+
+    /// Picks at every zoom level within a factor of two share the kept geometry, and it is never
+    /// coarser than a quarter of the aperture.
+    #[test]
+    fn a_small_zoom_keeps_the_hit_geometry() {
+        for step in 0..200 {
+            let aperture = 1e-3 * 1.14f64.powi(step);
+            let tol = pick_tolerance(aperture);
+            assert!(tol <= aperture / 4.0 && tol > aperture / 8.0 * (1.0 - 1e-12), "{tol} for {aperture}");
+        }
+        // Just under a power of two, where a rounded logarithm lands on it.
+        let under = 4096.0_f64.next_down();
+        assert!(pick_tolerance(under) <= under / 4.0);
+        assert_eq!(pick_tolerance(4.0), pick_tolerance(7.9));
+        assert_ne!(pick_tolerance(4.0), pick_tolerance(8.0));
+        for odd in [0.0, f64::MIN_POSITIVE / 2.0, f64::INFINITY] {
+            assert_eq!(pick_tolerance(odd), odd / 4.0);
+        }
     }
 
     /// An annotative block reference draws at the annotation scale in model space and 1:1 in a
