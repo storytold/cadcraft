@@ -249,7 +249,9 @@ fn report(s: &mut Session, files: &[String]) -> Result<Value> {
     Ok(json!({ "images": rows }))
 }
 
-/// Typed text without the quotes around it, or `None` for Enter.
+/// Typed text without the quotes around it, or `None` for Enter. A line typed at one of these
+/// free-text prompts reaches it as typed, quotes included; on one line with the command, the
+/// command line has already taken them off.
 fn text(i: &Input) -> Option<String> {
     match i {
         Input::Text(t) | Input::Keyword(t) => {

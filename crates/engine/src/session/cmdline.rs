@@ -242,7 +242,7 @@ impl Session {
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
     /// input (two spaces in a row, a space at the end of a line, an empty line) is Enter. At
     /// free-text prompts spaces are part of the text, and an input in double quotes keeps its
-    /// spaces (a file name). Lines starting with `;` are comments.
+    /// spaces and loses the quotes (a file name). Lines starting with `;` are comments.
     ///
     /// A script cannot run a script: the SCRIPT command (or another `cmd {json}` call) inside a
     /// running one is refused, so two files that run each other cannot recurse until the stack dies.
@@ -285,8 +285,9 @@ fn lisp_expression(t: &str) -> bool {
 
 /// The next command-line input in `rest` and what follows it: up to a space or tab, except that
 /// a LISP expression runs to its closing parenthesis (including comments and quoted strings),
-/// and a double-quoted input keeps the spaces inside it. The prompt removes the quotes. With no
-/// closing quote, spaces split the input as usual.
+/// and an input in double quotes keeps the spaces inside it and is passed on without its quotes,
+/// whatever prompt it answers (`"site plans/a.png"` is `site plans/a.png`). With no closing
+/// quote, spaces split the input as usual; `""` stays as it is.
 fn next_token(rest: &str) -> (&str, Option<&str>) {
     match lisp_token_end(rest) {
         Some(Some(end)) => {
@@ -297,11 +298,17 @@ fn next_token(rest: &str) -> (&str, Option<&str>) {
         // Unbalanced: all of it (the reader reports the error).
         Some(None) => (rest, None),
         None => {
-            // A quoted input ends at the first space or tab after its closing quote.
-            let from = rest.strip_prefix('"').and_then(|r| r.find('"')).map_or(0, |close| close + 2);
-            match rest[from..].find([' ', '\t']) {
+            // A quoted input ends at the first space or tab after its closing quote (at `close`).
+            let close = rest.strip_prefix('"').and_then(|r| r.find('"')).map(|i| i + 1);
+            let from = close.map_or(0, |c| c + 1);
+            let (tok, more) = match rest[from..].find([' ', '\t']) {
                 Some(i) => (&rest[..from + i], Some(&rest[from + i + 1..])),
                 None => (rest, None),
+            };
+            match close {
+                // The whole input is in the quotes, and there is something in them.
+                Some(c) if c > 1 && tok.len() == c + 1 => (&rest[1..c], more),
+                _ => (tok, more),
             }
         }
     }
@@ -389,6 +396,21 @@ mod tests {
         s.cmdline("(getpoint)").unwrap();
         assert!(!s.space_is_text("(+ 1"));
         s.cancel();
+    }
+
+    /// A quoted input reaches any command's prompt whole and without its quotes, not only -IMAGE's:
+    /// a layer name with a space, typed on one line.
+    #[test]
+    fn a_quoted_input_reaches_the_prompt_without_its_quotes() {
+        let mut s = Session::new();
+        s.cmdline("-LAYER M \"North wall\" ").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        let d = s.doc().unwrap();
+        assert!(d.layer("North wall").is_some(), "{:?}", s.log);
+        assert_eq!(d.header.str("CLAYER", "0"), "North wall");
+        // Not closed, or more after the closing quote: spaces split it as before.
+        assert_eq!(next_token("\"a b"), ("\"a", Some("b")));
+        assert_eq!(next_token("\"a b\"c d"), ("\"a b\"c", Some("d")));
     }
 
     /// SOLİD is the keys of Solid at HATCH's pattern prompt, which takes no scale; once a loaded
