@@ -61,7 +61,15 @@ pub(crate) fn placed_tool<R>(
         .id(id)
         .theme(crate::framework::dialog_theme())
         .modeless()
-        .overlay(|layer| layer.focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity))
+        .overlay(|mut layer| {
+            // Keep the same working area below the ruled title. Only the opening
+            // sizes we supply need the extra room. Craft measures the other forms.
+            if let Some(size) = &mut layer.size {
+                let env = craft::ui::runtime::env::Env::of(&host);
+                size.y += 2.0 * env.tokens.tokens().space.gap.stack;
+            }
+            layer.focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
+        })
         .show(&mut host, |ui, _| {
             style.show(ui, id.with("form"), |ui| {
                 body(ui);

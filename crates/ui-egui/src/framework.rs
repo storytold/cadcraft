@@ -80,13 +80,6 @@ fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
 
     fn colors(mode: egui::Theme, dialog: bool) -> Pins {
         let t = Tokens::of(mode);
-        let band = match mode {
-            egui::Theme::Dark => egui::Visuals::dark(),
-            egui::Theme::Light => egui::Visuals::light(),
-        }
-        .widgets
-        .open
-        .weak_bg_fill;
         [
             (C::SurfaceBackground, t.chrome_dark),
             (C::SurfaceChrome, t.chrome),
@@ -106,8 +99,7 @@ fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
             (C::AccentSolid, t.accent),
             (C::AccentSoft, t.tab_active),
             (C::AccentBorder, t.accent),
-            // The dialog header uses the hover token for the title band.
-            (C::StateHover, if dialog { band } else { t.control_hover }),
+            (C::StateHover, t.control_hover),
             (C::StatePressed, t.accent),
             (C::StateSelected, t.select_bg),
             (C::StateDisabledFill, t.panel),
@@ -172,7 +164,9 @@ pub(crate) fn select<'a, T: craft::behavior::Value + 'static>(
 fn cad_root() -> RootEnv {
     let mut root = RootEnv::new().density(craft::theme::Size::Compact);
     root.sizes = cad_sizes();
-    root.values.set(craft::ui::dialog::DialogHeaderLook::Band);
+    // The ruled header leaves room below the close action. Match that gap to
+    // the space inside the top border so the button sits midway to the divider.
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Ruled);
     root.values.set(craft::ui::dialog::DialogTitleAlign::Centre);
     root.values.set(craft::ui::tabs::DialogTabLook::Filled);
     root.values.set(craft::ui::choice::ChoiceLook::Well);
