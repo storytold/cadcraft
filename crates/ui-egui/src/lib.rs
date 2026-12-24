@@ -1085,11 +1085,7 @@ impl CadApp {
                 // that command. The files stay queued, and the next pass after it ends goes on.
                 Some(false) => return,
                 None => {
-                    let why =
-                        if started { "the drawing the launch files started in was closed" } else { "the drawing it was named with did not open" };
-                    for f in std::mem::take(&mut self.launch_lisp).files {
-                        self.session.echo(format!("{}: not loaded, {why}", f.display()));
-                    }
+                    self.discard_launch_lisp(started);
                     return;
                 }
             }
@@ -1099,12 +1095,36 @@ impl CadApp {
         if !started {
             self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
         }
+        let mut first = true;
         while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
+            // A file may have switched or closed drawings as it loaded: the next one goes into the
+            // target again, waits while a command runs elsewhere, or is not loaded once it is closed.
+            if !first {
+                match self.select_launch_drawing() {
+                    Some(true) => {}
+                    Some(false) => break,
+                    None => {
+                        self.discard_launch_lisp(true);
+                        return;
+                    }
+                }
+            }
+            first = false;
             let f = self.launch_lisp.files.remove(0);
             self.open_path(&f);
         }
         if self.launch_lisp.files.is_empty() {
             self.launch_lisp = LaunchLisp::default();
+        }
+    }
+
+    /// Drop the queued launch files without loading them, and say so for each on the command line.
+    /// `started`: the drawing the first file was tried in was closed, rather than a drawing named
+    /// at launch not opening.
+    fn discard_launch_lisp(&mut self, started: bool) {
+        let why = if started { "the drawing the launch files started in was closed" } else { "the drawing it was named with did not open" };
+        for f in std::mem::take(&mut self.launch_lisp).files {
+            self.session.echo(format!("{}: not loaded, {why}", f.display()));
         }
     }
 
