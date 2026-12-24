@@ -406,12 +406,17 @@ fn list_text(s: &Session, h: Handle) -> String {
             }
         }
         EntityKind::Text(tx) => {
+            // The baseline start: for a justified text edited since, the stored insertion
+            // point is spent to the alignment point (the writer's recompute signal), so
+            // the start is the recomputed baseline, as UCS Object reports it.
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { tx.rotation };
+            let start = crate::cmd::ucs::text_origin(d, tx, rotation);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,
-                fmt_d(s, tx.insert.x),
-                fmt_d(s, tx.insert.y),
-                fmt_d(s, tx.insert.z),
+                fmt_d(s, start.x),
+                fmt_d(s, start.y),
+                fmt_d(s, start.z),
                 fmt_d(s, tx.height),
                 tx.value,
                 fmt_a(s, tx.rotation)
@@ -509,6 +514,30 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
+/// Area of what a hatch fills and the length of its loops; `None` when comparing every loop with every
+/// other would take more than `max_work` (loops × vertices).
+pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
+    // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
+    // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
+    // that are the same boundary cancel), each measured exactly with its arcs.
+    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
+    if kept.len().saturating_mul(vertices) > max_work {
+        return None;
+    }
+    let geoms: Vec<Polyline> =
+        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    // Nested as the fill nests them: loops may share an edge.
+    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let mut total = (0.0, 0.0);
+    for (g, depth) in geoms.iter().zip(depths) {
+        total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
+        total.1 += g.len();
+    }
+    Some(total)
+}
+
 /// Area and perimeter of a closed object (AREA's Object option).
 pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
     let d = s.doc()?;
@@ -532,24 +561,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => {
-            // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
-            // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-            // that are the same boundary cancel), each measured exactly with its arcs.
-            let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
-            let geoms: Vec<Polyline> =
-                kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-            let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
-                total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-                total.1 += g.len();
-            }
-            total
-        }
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -748,11 +760,20 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             found.push(v);
         };
         match &e.kind {
-            EntityKind::Text(t) => push("Text", t.value.clone(), t.insert, t.height, t.rotation, &t.style, None),
+            EntityKind::Text(t) => {
+                let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+                push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t, rotation), t.height, t.rotation, &t.style, None)
+            }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
                 for a in i.attribs.iter().filter(|a| a.shown()) {
-                    push("Attribute", a.text.value.clone(), a.text.insert, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                    // A multiline attribute is placed by its embedded MTEXT; a
+                    // single-line one by its baseline (recomputed when spent).
+                    let at = match a.multiline_text() {
+                        Some(m) => m.insert,
+                        None => crate::cmd::ucs::text_origin(&st.doc, &a.text, a.text.rotation),
+                    };
+                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }
             }
             EntityKind::MLeader(m) => {

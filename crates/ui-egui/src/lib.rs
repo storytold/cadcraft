@@ -21,6 +21,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod agents;
 pub mod aliasdlg;
 pub mod animation;
+pub mod attdefdlg;
 pub mod attedit;
 pub mod attentry;
 pub mod autosave;
@@ -46,6 +47,7 @@ pub mod hatchdlg;
 mod line_editor;
 mod mtext_editor;
 mod panel_state;
+mod renamedlg;
 pub mod spacemouse;
 pub mod switch;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
@@ -55,6 +57,7 @@ pub mod xrefs;
 
 pub mod blocks_palette;
 
+pub mod clipgrips;
 pub mod dyngrips;
 pub mod dyninput;
 pub mod gpu;
@@ -63,6 +66,7 @@ pub mod i18n;
 pub mod icons;
 pub mod keys;
 pub mod layers;
+pub mod layout_mode;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -248,7 +252,13 @@ impl Default for UiState {
 #[derive(Default)]
 pub struct Services {
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Select a native CADCraft plot-style JSON file.
+    pub pick_plot_style_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Save a native CADCraft plot-style JSON file.
+    pub pick_plot_style_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
+    /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
+    pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
     /// Where set, the file dialogs are shown with this instead of calling `pick_open` /
     /// `pick_save` / `pick_lisp` (which must still be set, to say which dialogs there are), and
     /// the answer is acted on in a later frame ([`CadApp::pick_then`]). macOS needs it: a panel run modally
@@ -276,12 +286,16 @@ pub struct Services {
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
 
-/// The file dialog to show: Open, Save with the suggested file name, APPLOAD's `.lsp` picker or
-/// ALIASEDIT's `.pgp` picker, starting in the given folder (empty for the default one).
+/// The file dialog to show: Open, PDFIMPORT's PDF picker, Save with the suggested file name,
+/// APPLOAD's `.lsp` picker or ALIASEDIT's `.pgp` picker, starting in the given folder (empty
+/// for the default one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Open,
+    Pdf,
     Save(String),
+    PlotStyleOpen,
+    PlotStyleSave(String),
     Lisp(String),
     Pgp(String),
 }
@@ -306,6 +320,16 @@ struct PendingPick {
     then: PickDone,
 }
 
+/// The LISP files a launch named, until they are loaded ([`CadApp::open_lisp_files_after_reads`]).
+#[derive(Default)]
+struct LaunchLisp {
+    files: Vec<std::path::PathBuf>,
+    /// The drawings that were being read when the files were queued, in launch order: the ones
+    /// the files were named with. Empty when nothing was being read, and the files load into the
+    /// active drawing.
+    drawings: Vec<std::path::PathBuf>,
+}
+
 pub struct CadApp {
     pub system_languages: Vec<String>,
     /// Whether the operating system shows animations, as the host reads it; `None` when the OS
@@ -316,6 +340,9 @@ pub struct CadApp {
     /// Whether the host has a native menu bar: off where the menus stay in the window
     /// ([`Self::set_native_menus`]).
     pub native_menus: bool,
+    /// Where an Alt tap stands, with the keys and buttons down: letting go of Alt with nothing else
+    /// having happened shows a hidden menu bar ([`menus::alt_shows_menu_bar`]).
+    pub(crate) alt_tap: menus::AltTap,
     pub session: Session,
     pub ui: UiState,
     /// The interface's own preferences from the Options dialog ([`options`]).
@@ -335,6 +362,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
+    launch_lisp: LaunchLisp,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -390,11 +419,8 @@ pub struct CadApp {
     pub frame_cap: Option<gpu::FrameCap>,
     /// Language whose interface fonts are installed (`None` until the first frame).
     fonts_language: Option<&'static str>,
-    /// The scripts of the names shown the fonts were installed for, and the name-font loads they
-    /// include (`None` until the first frame): a Korean layer name, a Thai drawing name.
-    fonts_names: Option<(theme::Scripts, u64)>,
-    /// The names last scanned for their scripts (a fingerprint), and those scripts.
-    font_names: Option<(u64, theme::Scripts)>,
+    /// Font-table generation last installed (`None` until the first frame).
+    fonts_generation: Option<u64>,
     /// Language last given to egui (and so to the AccessKit root; `None` until the first frame).
     shown_language: Option<&'static str>,
     /// The theme last installed into egui (`None` until the first frame).
@@ -432,6 +458,7 @@ pub struct CadApp {
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
+    rename_dlg: Option<renamedlg::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Edit Attributes dialog ([`attedit`]).
@@ -445,6 +472,44 @@ pub struct CadApp {
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
+    /// The Attribute Definition dialog ([`attdefdlg`]).
+    pub attdef: attdefdlg::State,
+}
+
+/// The numeric keypad's decimal key types a point at the command line, whatever the system's
+/// language: with a German (or any decimal-comma) layout it sends a comma, and a comma separates
+/// coordinates here (`10,20`), so `2,5` typed on the keypad would be a point instead of a number.
+/// The main keyboard's comma stays. Only [`cmdline::keyboard`] passes events through this, and only
+/// while the prompt reads numbers or points: text prompts, text fields, dialogs and lists of names
+/// keep a keypad comma a comma.
+///
+/// The keypad key is told apart by its physical key: egui-winit (desktop) maps none for
+/// `KeyCode::NumpadDecimal`, and of the other keys that could type a comma only the ISO/JIS extra
+/// keys (`IntlBackslash`, `IntlRo`, `IntlYen`) share that. So a comma key press without a physical
+/// key, followed by a typed comma, is the keypad's. A release in between doesn't change that; any
+/// other event does. The web shell reads the DOM code `NumpadDecimal` as `Period`, the same as the
+/// main point key, so there the two can't be told apart and nothing changes.
+#[derive(Default)]
+pub struct NumpadDecimal {
+    armed: bool,
+}
+
+impl NumpadDecimal {
+    /// Pass the next event through: the keypad's comma becomes a point when `numeric` (the prompt
+    /// in force when its text arrives reads numbers or points), and stays a comma otherwise.
+    pub fn step(&mut self, e: &mut egui::Event, numeric: bool) {
+        match e {
+            egui::Event::Key { key: egui::Key::Comma, physical_key: None, pressed: true, .. } => self.armed = true,
+            egui::Event::Key { pressed: false, .. } => {}
+            egui::Event::Text(t) if self.armed && t == "," => {
+                if numeric {
+                    *t = ".".into();
+                }
+                self.armed = false;
+            }
+            _ => self.armed = false,
+        }
+    }
 }
 
 impl CadApp {
@@ -458,6 +523,7 @@ impl CadApp {
             system_animations: None,
             system_cursor_default: false,
             native_menus: cfg!(target_os = "macos"),
+            alt_tap: menus::AltTap::default(),
             session,
             ui: UiState::default(),
             options: options::UiOptions::default(),
@@ -470,6 +536,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
+            launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -496,8 +563,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             frame_cap: None,
             fonts_language: None,
-            fonts_names: None,
-            font_names: None,
+            fonts_generation: None,
             shown_language: None,
             shown_theme: None,
             shown_follows_system: false,
@@ -517,6 +583,7 @@ impl CadApp {
             autosave_notice: None,
             alias_dlg: None,
             hatch_dlg: None,
+            rename_dlg: None,
             array_dlg: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
@@ -524,6 +591,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
+            attdef: attdefdlg::State::default(),
         }
     }
 
@@ -559,6 +627,9 @@ impl CadApp {
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
             Pick::Open => self.services.pick_open.is_some(),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
+            Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
+            Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
@@ -591,6 +662,9 @@ impl CadApp {
         }
         let path = match &pick {
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
+            Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
@@ -778,7 +852,17 @@ impl CadApp {
             } else {
                 name
             };
-            if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
+            if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+                // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
+                // say the name was not used rather than drop it unseen. `name` is the command as it
+                // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
+                if self.services.no_file_system
+                    && name.trim_start_matches(['_', '.']) == "open"
+                    && let Some(file) = text.trim_start().get(first.len()..).and_then(open_arg)
+                {
+                    self.session.echo(crate::tf!("There is no file system here to open {file} from; choose the file instead.", file = file));
+                }
                 return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
@@ -871,7 +955,7 @@ impl CadApp {
             self.quickcalc.load_prefs(calculator);
         }
         if let Some(prefs) = v.get("spacemouse") {
-            let _ = self.spacemouse.load_settings(prefs);
+            self.spacemouse.load_prefs(prefs);
         }
         if let Some(t) = v.get("theme").and_then(Value::as_str).and_then(theme::ThemePref::parse) {
             self.ui.theme = t;
@@ -965,6 +1049,63 @@ impl CadApp {
         }
     }
 
+    /// Load LISP files named at launch once the drawings named with them have been read. A routine
+    /// lives in the drawing that was active when it was loaded, so with a read still running the
+    /// files wait for [`Self::finish_opening`], which loads them into the first of those drawings
+    /// (in launch order) that opened, switching to it when another is active. When none opened (the
+    /// reads failed or were cancelled) the files are not loaded, and the command line says so:
+    /// the stand-in or another drawing is not the one they were named with. With no read running
+    /// they load at once into the active drawing.
+    pub fn open_lisp_files_after_reads(&mut self, files: impl IntoIterator<Item = std::path::PathBuf>) {
+        self.launch_lisp.files.extend(files);
+        if self.opening.busy() {
+            self.launch_lisp.drawings = self.opening.paths();
+        }
+        self.load_pending_lisp();
+    }
+
+    /// Load the files [`Self::open_lisp_files_after_reads`] kept, unless a read is still running.
+    /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
+    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on.
+    fn load_pending_lisp(&mut self) {
+        if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
+            return;
+        }
+        if !self.launch_lisp.drawings.is_empty() && !self.select_launch_drawing() {
+            let files = std::mem::take(&mut self.launch_lisp.files);
+            self.launch_lisp.drawings.clear();
+            for f in files {
+                self.session.echo(format!("{}: not loaded, the drawing it was named with did not open", f.display()));
+            }
+            return;
+        }
+        // The drawing's startup files come first, as they do before a routine of the first frame.
+        self.session.lisp_tick();
+        while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
+            let f = self.launch_lisp.files.remove(0);
+            self.open_path(&f);
+        }
+        if self.launch_lisp.files.is_empty() {
+            self.launch_lisp.drawings.clear();
+        }
+    }
+
+    /// Make the first drawing the launch named that is open the active one. False when none is
+    /// open (it failed, was cancelled, or was closed since).
+    fn select_launch_drawing(&mut self) -> bool {
+        let docs = &self.session.docs;
+        let target = self
+            .launch_lisp
+            .drawings
+            .iter()
+            .find_map(|p| docs.iter().position(|d| d.path.as_deref().is_some_and(|dp| opening::same_path(Path::new(dp), p))));
+        let Some(index) = target else { return false };
+        if self.session.state().is_ok_and(|s| s.uid == docs[index].uid) {
+            return true;
+        }
+        self.run("document.switch", json!({"index": index})).is_ok()
+    }
+
     /// OPEN typed at the command line with the file to open (`OPEN C:\plans\big.dwg`, or the JSON
     /// form with only a path, `open {"path": "…"}`): read in the background as File ▸ Open reads it
     /// ([`Self::open_path`]), so a large drawing doesn't freeze the window. False, and the line runs
@@ -978,7 +1119,8 @@ impl CadApp {
     }
 
     /// Add the files whose background read has finished; report the ones that failed as a failed
-    /// OPEN is reported. Called every frame.
+    /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
+    /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
         for (path, outcome) in self.opening.poll() {
             // A drawing may have been opened or saved at this path while the read was pending.
@@ -1000,6 +1142,7 @@ impl CadApp {
             }
             self.opened(r);
         }
+        self.load_pending_lisp();
     }
 
     /// Cancel the drawings being read in the background (the Opening card's Cancel, or Esc with
@@ -1040,8 +1183,13 @@ impl CadApp {
     /// Load a LISP file: its routine runs and may wait for the user (APPLOAD typed or from the
     /// menu runs this way too).
     fn load_lisp(&mut self, name: &str, text: &str) {
+        // A refused file (no drawing open, a routine running, a syntax error) shows in the status
+        // bar too: the Start page has no command line. Not through `open_failed`, which would also
+        // report it to a page embedding the web app as a file that couldn't be opened.
         if let Err(e) = self.session.lisp_load(name, text, false) {
-            self.session.echo(e.to_string());
+            let e = e.to_string();
+            self.session.echo(e.clone());
+            self.set_status(e);
         }
     }
 
@@ -1133,32 +1281,6 @@ impl CadApp {
         recent.truncate(RECENT_FILES);
     }
 
-    /// The scripts of the names the interface shows (drawing titles and their layers, layouts and
-    /// blocks) that need a font beyond the interface language's. The names are scanned again only
-    /// when a drawing changes (a new revision, or a new drawing), opens or closes.
-    fn name_scripts(&mut self) -> theme::Scripts {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        for d in &self.session.docs {
-            (d.uid, d.revision, std::sync::Arc::as_ptr(&d.doc) as usize, &d.title).hash(&mut h);
-        }
-        let key = h.finish();
-        if let Some((k, s)) = self.font_names
-            && k == key
-        {
-            return s;
-        }
-        let mut s = theme::Scripts::NONE;
-        for d in &self.session.docs {
-            s |= theme::Scripts::of(&d.title);
-            for name in d.doc.layers.iter().map(|l| &l.name).chain(d.doc.layouts.iter().map(|l| &l.name)).chain(d.doc.blocks.keys()) {
-                s |= theme::Scripts::of(name);
-            }
-        }
-        self.font_names = Some((key, s));
-        s
-    }
-
     /// Consume asynchronous work on every logic callback, including hidden `run_logic` ticks.
     ///
     /// Consume-based queues and screenshot settlement run on **every** call, whichever pass
@@ -1179,6 +1301,7 @@ impl CadApp {
         capture::drain(self, ctx);
         self.gpu_fault_tick(ctx);
         managers::plot_window_resume(self, ctx);
+        managers::textstyle::forget_draft_of_other_drawing(self, ctx);
         hatchdlg::resume(self);
         wblock::resume(self);
         // What follows is frame work, once per layout frame or hidden tick.
@@ -1316,14 +1439,14 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
-        let names = (self.name_scripts(), theme::fonts_generation());
-        if self.fonts_language != Some(language) || self.fonts_names != Some(names) {
+        let generation = cadcraft_fonts::ttf::generation();
+        if self.fonts_language != Some(language) || self.fonts_generation != Some(generation) {
             if self.fonts_language != Some(language) {
                 drawing_fonts::install(ctx);
             }
-            theme::install_fonts_for(ctx, language, names.0);
+            theme::install_fonts(ctx, language);
             self.fonts_language = Some(language);
-            self.fonts_names = Some(names);
+            self.fonts_generation = Some(generation);
         }
         // The AccessKit root carries the language the interface is actually shown in; egui copies
         // it onto the root node at the end of the pass.
@@ -1362,6 +1485,7 @@ impl CadApp {
 
     /// Input-derived work, once per layout frame.
     fn ui_input(&mut self, ctx: &egui::Context) {
+        menus::alt_shows_menu_bar(self, ctx);
         menus::shortcuts(self, ctx);
         self.zoom_keys(ctx, egui::ViewportId::ROOT);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1513,7 +1637,7 @@ pub fn now_ms() -> f64 {
 }
 
 /// A LISP source file, by its name.
-fn is_lisp_file(name: impl AsRef<Path>) -> bool {
+pub fn is_lisp_file(name: impl AsRef<Path>) -> bool {
     name.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("lsp"))
 }
 
@@ -1523,10 +1647,20 @@ fn typed_open_path(line: &str) -> Option<String> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
+    open_line_path(line)
+}
+
+/// The file an `OPEN <path>` or `open {"path": "…"}` line names, on every target.
+fn open_line_path(line: &str) -> Option<String> {
     let (name, rest) = line.trim().split_once(char::is_whitespace)?;
     if !name.trim_start_matches(['_', '.']).eq_ignore_ascii_case("open") {
         return None;
     }
+    open_arg(rest)
+}
+
+/// The file the rest of an OPEN line (`<path>` or `{"path": "…"}`) names.
+fn open_arg(rest: &str) -> Option<String> {
     let rest = rest.trim();
     let path = if rest.starts_with('{') {
         let v: Value = serde_json::from_str(rest).ok()?;
@@ -1559,8 +1693,8 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// Frames until the interface fonts have every glyph of `text` (faces for names load off the
-    /// UI thread), at most about five seconds.
+    /// Frames until the interface fonts have every glyph of `text` (the on-demand loader adds the
+    /// face for a script after the frame that draws it), at most about five seconds.
     fn fonts_show(a: &mut CadApp, ctx: &egui::Context, text: &str) -> bool {
         for _ in 0..500 {
             frame(a, ctx, None);
@@ -1572,9 +1706,9 @@ mod tests {
         false
     }
 
-    /// A Latin-named drawing in an English interface with a Korean layer name: the scan finds
-    /// Hangul and a font that shows it is installed (when one is installed on this machine);
-    /// renaming it away drops the need. Names are scanned again only when the drawings change.
+    /// A Latin-named drawing in an English interface with a Hangul layer name: the app's own
+    /// frames draw the name and the on-demand loader (`SystemCandidates`) registers a covering
+    /// font, when one is installed on this machine, without the font stack being installed again.
     #[test]
     fn a_layer_name_brings_the_font_its_script_needs() {
         let mut a = app();
@@ -1582,45 +1716,26 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE), "English interface, Latin names");
-        let rename = |a: &mut CadApp, name: &str| {
-            if let Some(d) = a.session.docs.first_mut() {
-                let mut doc = (*d.doc).clone();
-                if let Some(l) = doc.layers.first_mut() {
-                    l.name = name.into();
-                }
-                d.doc = std::sync::Arc::new(doc);
+        assert_eq!(a.fonts_language, Some("en"));
+        assert!(craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "no on-demand font before drawing non-Latin text");
+        let installed_generation = a.fonts_generation;
+        if let Some(d) = a.session.docs.first_mut() {
+            let mut doc = (*d.doc).clone();
+            if let Some(l) = doc.layers.first_mut() {
+                l.name = "도면 레이어".into();
             }
-        };
-        rename(&mut a, "도면 레이어");
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the Layers palette needs Hangul");
-        if cadcraft_fonts::ttf::fallback_for('한').is_some() {
-            assert!(fonts_show(&mut a, &ctx, "도면"), "the layer name shows its characters, not boxes");
+            d.doc = std::sync::Arc::new(doc);
         }
-        let scanned = a.font_names;
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.font_names, scanned, "no change, no new scan");
-        // Installing again for a name's script (and when its face arrives) reuses the language's
-        // fonts read before: the UI and CJK font files aren't read on the UI thread again.
-        let reads = theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get);
-        rename(&mut a, "แผนผัง");
-        frame(&mut a, &ctx, None);
-        frame(&mut a, &ctx, None);
-        assert_eq!(theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get), reads, "the language's fonts are reused");
-        rename(&mut a, "도면 레이어");
-        frame(&mut a, &ctx, None);
-        rename(&mut a, "Walls");
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE));
-        // An edit in place through `doc_mut` keeps the drawing's pointer; the scan still sees it.
-        let before = a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap();
-        if let Some(l) = a.session.doc_mut().unwrap().layers.first_mut() {
-            l.name = "도면 레이어".into();
+        let name = "도면 레이어";
+        let needs_on_demand = ctx.fonts_mut(|f| !f.has_glyphs(&theme::body(), name));
+        let has_hangul = craft_ui::fonts::FontCandidates::files(&craft_ui::fonts::SystemCandidates, "Hang", None).into_iter().any(|p| p.is_file());
+        if has_hangul {
+            assert!(fonts_show(&mut a, &ctx, name), "the layer name shows its characters, not boxes");
+            if needs_on_demand {
+                assert!(!craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
+            }
+            assert_eq!(a.fonts_generation, installed_generation, "the font stack is not installed again for a name");
         }
-        assert_eq!(a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap(), before, "edited in place");
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the in-place rename is scanned");
     }
 
     /// One real UI frame whose first pass asks egui for a second layout pass, as a popup or a

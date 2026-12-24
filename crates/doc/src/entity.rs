@@ -54,11 +54,11 @@ pub use xdata::{
 };
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
-pub use common::{Common, Handle, Lineweight, RawTag, Transparency};
+pub use common::{Common, Handle, IMAGE_LOCK_APP, IMAGE_LOCK_PAYLOAD, Lineweight, RawTag, Transparency, xdata_locks_position};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
 pub use dim::{AssocSnap, DimAssoc, DimBreak, DimKind, DimMarks, Dimension, Inspection, JoggedRadius, Leader, MLeader};
 pub use fill::{Gradient, Hatch, HatchLoop};
-pub use layout::{Image, Table, TableCell, Viewport, ViewportUcs};
+pub use layout::{Image, KeptTable, Table, TableCell, Viewport, ViewportUcs};
 pub use proxy::{ProxyTables, TableOrder, proxy_entities};
 pub use text::{HAlign, MText, MTextBackground, MTextColumnType, MTextColumns, Text, VAlign};
 pub use wipeout::Wipeout;

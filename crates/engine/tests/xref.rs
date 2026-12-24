@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::geom::Vec3;
+use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
 use serde_json::json;
 
@@ -17,9 +17,18 @@ mod temp_dir;
 
 use temp_dir::TempDir;
 
+thread_local! {
+    static CHILD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn hooks() {
     set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
+        read: |b, name| {
+            if Path::new(name).ends_with("shared.dxf") {
+                CHILD_READS.set(CHILD_READS.get() + 1);
+            }
+            cadcraft_io::read(b, name).map_err(|e| e.to_string())
+        },
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: None,
     });
@@ -295,6 +304,43 @@ fn overlays_do_not_load_in_the_drawings_that_reference_their_host() {
 }
 
 #[test]
+fn shared_source_decodes_once_but_expands_for_each_branch() {
+    hooks();
+    CHILD_READS.set(0);
+    let dir = folder("shared");
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("left.dxf", false), ("right.dxf", false)]), &host);
+    for parent in ["left.dxf", "right.dxf"] {
+        save(&host_with(&[("shared.dxf", false)]), &dir.join(parent));
+    }
+    // The edge back to left is circular under left, but legal under right.
+    let mut child = host_with(&[("left.dxf", false), ("overlay.dxf", true)]);
+    child.layers.push(Layer { name: "Walls".into(), ..Layer::default() });
+    line(&mut child, "Walls", (0., 0.), (1., 1.));
+    save(&child, &dir.join("shared.dxf"));
+    save(&site(), &dir.join("overlay.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &host);
+    assert_eq!(CHILD_READS.get(), 1);
+    for parent in ["left", "right"] {
+        let key = format!("{parent}|shared");
+        assert_eq!(objects(&s, &key), child.model.len());
+        assert!(has_layer(&s, &format!("{key}|Walls")));
+        assert_eq!(objects(&s, &format!("{key}|overlay")), 0);
+    }
+    assert_eq!(objects(&s, "left|shared|left"), 0);
+    assert!(objects(&s, "right|shared|left") > 0);
+    assert_eq!(objects(&s, "right|shared|left|shared"), 0);
+
+    line(&mut child, "Walls", (2., 2.), (3., 3.));
+    save(&child, &dir.join("shared.dxf"));
+    let mut reopened = Session::new();
+    open(&mut reopened, &host);
+    assert_eq!(CHILD_READS.get(), 2);
+    assert_eq!(objects(&reopened, "right|shared"), child.model.len());
+}
+
+#[test]
 fn circular_and_deeply_nested_references_are_bounded() {
     hooks();
     let dir = folder("cycle");
@@ -324,6 +370,30 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert_eq!(status(&t, "f1"), Some(XrefStatus::Loaded));
     let depth = t.doc().unwrap().blocks.keys().map(|k| k.matches('|').count()).max().unwrap_or(0);
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
+}
+
+/// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
+#[test]
+fn a_layer_state_follows_the_layers_bind_renames() {
+    hooks();
+    let dir = folder("bind-layer-state");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound, linetype) in [(false, "site$0$Walls", "site$0$Fence"), (true, "Walls", "Fence")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        s.execute("layerstate.save", &json!({ "name": "PRESET" })).unwrap();
+        let saved = s.doc().unwrap().layer("site|Walls").unwrap().color;
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layer.set", &json!({ "name": bound, "color": 5, "linetype": "Continuous" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "PRESET" })).unwrap();
+        let l = s.doc().unwrap().layer(bound).unwrap();
+        assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
+    }
 }
 
 #[test]
@@ -376,6 +446,70 @@ fn bind_makes_the_xref_part_of_the_drawing() {
     open(&mut u, &host2);
     u.execute("-xref", &json!({ "option": "unload" })).unwrap();
     assert!(u.execute("-xref", &json!({ "option": "bind" })).is_err());
+}
+
+/// A host with a layer Hidden and an xref "part": a 20 x 20 square, and a 10 x 10 one inside it on
+/// "part|Hidden", which the active viewport freezes. Returns the reference's handle too.
+fn frozen_part(dir: &TempDir) -> (Session, String) {
+    let mut part = Drawing::new_metric();
+    for (layer, a, b) in [("0", 0.0, 20.0), ("Hidden", 5.0, 15.0)] {
+        for (p, q) in [((a, a), (b, a)), ((b, a), (b, b)), ((b, b), (a, b)), ((a, b), (a, a))] {
+            line(&mut part, layer, p, q);
+        }
+    }
+    let hidden = || Layer { name: "Hidden".into(), ..Layer::default() };
+    part.layers.push(hidden());
+    save(&part, &dir.join("part.dxf"));
+    let host = dir.join("host.dxf");
+    let mut d = Drawing::new_metric();
+    d.layers.push(hidden());
+    save(&d, &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("xattach", &json!({ "path": "part.dxf", "at": [0, 0] })).unwrap();
+    let xref = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let v = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap()["viewports"][0].clone();
+    s.execute("vplayer", &json!({ "handles": [v], "freeze": ["part|Hidden"] })).unwrap();
+    s.execute("mspace", &json!({ "handle": v })).unwrap();
+    (s, xref)
+}
+
+/// Whether the drawing's hatch is associative, and its left edge, width and height.
+fn hatch_fill(s: &Session) -> (bool, [f64; 3]) {
+    let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    (h.associative, [b.min.x, b.width(), b.height()].map(f64::round))
+}
+
+/// A hatch made in a viewport that hides a layer of the xref is still traced without that layer
+/// when Bind merges it into the host's layer of the same name.
+#[test]
+fn bind_into_a_layer_of_the_host_keeps_a_hatch_made_without_it() {
+    hooks();
+    let (mut s, xref) = frozen_part(&folder("bind-hatch"));
+    s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap();
+    s.execute("-xref", &json!({ "option": "bind", "insert": true })).unwrap();
+    s.execute("move", &json!({ "handles": [xref], "from": [0, 0], "to": [100, 0] })).unwrap();
+    assert_eq!(hatch_fill(&s), (true, [100.0, 20.0, 20.0]));
+}
+
+/// The hatch's boundary also has a block of the host on that layer, which the viewport shows: no
+/// layers left out give the hatch any more, so it keeps its shape and lets go of its objects.
+#[test]
+fn bind_into_a_layer_the_hatch_also_uses_unlinks_it_as_it_is() {
+    hooks();
+    let (mut s, xref) = frozen_part(&folder("bind-hatch-shared"));
+    let wall = s.execute("line", &json!({ "points": [[-5, 12], [25, 12]] })).unwrap()["handles"][0].clone();
+    s.execute("properties.set", &json!({ "handles": [wall], "layer": "Hidden" })).unwrap();
+    s.execute("block", &json!({ "name": "WALL", "base": [0, 0], "handles": [wall] })).unwrap();
+    let wall = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "WALL")).unwrap().handle.hex();
+    s.execute("hatch", &json!({ "points": [[10, 6]], "pattern": "ANSI31" })).unwrap();
+    assert_eq!(hatch_fill(&s), (true, [0.0, 20.0, 12.0]));
+    s.execute("-xref", &json!({ "option": "bind", "insert": true })).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", s.log);
+    s.execute("move", &json!({ "handles": [xref, wall], "from": [0, 0], "to": [100, 0] })).unwrap();
+    assert_eq!(hatch_fill(&s), (false, [0.0, 20.0, 12.0]));
 }
 
 #[test]

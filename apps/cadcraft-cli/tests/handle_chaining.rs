@@ -42,6 +42,34 @@ fn viewport_set_after_mview_uses_the_returned_handle() {
     assert_eq!(vp[0]["scale"].as_f64(), Some(1.0), "{set}");
 }
 
+/// A `--commands` file's entries share the same `{last}` handle chain as `--cmd` steps.
+#[test]
+fn commands_file_entries_keep_last_handle_chaining() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-cli-commands-last-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cmds.json");
+    let commands = serde_json::json!([
+        {"command": "layout.set", "params": {"name": "Layout1"}},
+        {"command": "mview", "params": {"p1": [20, 20], "p2": [200, 150]}},
+        {"command": "viewport.set", "params": {"handle": "{last}", "scale": 1}}
+    ]);
+    std::fs::write(&path, serde_json::to_string_pretty(&commands).unwrap()).unwrap();
+    let out = run(&["run", "--metric", "--commands", path.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let mview = stdout.lines().find(|l| l.contains("\"viewports\"")).unwrap_or_else(|| panic!("no mview result in {stdout:?}"));
+    let created: serde_json::Value = serde_json::from_str(mview).expect("mview result is JSON");
+    let handle = created["viewports"].as_array().and_then(|a| a.first()).and_then(|h| h.as_str()).expect("a viewport handle");
+    assert!(handle.eq_ignore_ascii_case("100"), "{mview}");
+    let set = stdout.lines().find(|l| l.contains("\"viewHeight\"")).unwrap_or_else(|| panic!("no viewport.set result in {stdout:?}"));
+    let vp: serde_json::Value = serde_json::from_str(set).expect("viewport.set result is JSON");
+    assert_eq!(vp[0]["handle"].as_str(), Some(handle), "viewport.set changed the viewport `{handle}`: {set}");
+    assert_eq!(vp[0]["scale"].as_f64(), Some(1.0), "{set}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `{last}` with no handle to fill in is a clear error, not the token reaching the command.
 #[test]
 fn last_without_an_earlier_handle_is_an_error() {
@@ -222,4 +250,50 @@ fn ordinary_values_are_not_placeholders() {
     let saved = std::fs::read_to_string(&out_dxf).expect("saved DXF");
     assert!(saved.contains("last and {last}"), "the text is stored literally");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closing a non-active drawing does not change the active drawing UID, so `{last}` is preserved.
+#[test]
+fn last_is_preserved_when_closing_a_non_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"new {"metric":true}"#,
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"close {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
+}
+
+/// Switching to the already-active drawing (case-insensitive `DOCUMENT.SWITCH`) keeps `{last}`.
+#[test]
+fn last_is_preserved_when_document_switch_targets_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"DOCUMENT.SWITCH {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
 }

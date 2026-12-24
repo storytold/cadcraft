@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::helpers::{line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::modify::transform_entities_quiet;
+use super::modify::transform_entities_paired;
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, point_param, point_req, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -119,6 +119,9 @@ fn assoc_default(s: &Session) -> bool {
 pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: ArrayParams) -> Result<Handle> {
     let d = s.doc()?;
     let objs: Vec<Handle> = objs.iter().copied().filter(|h| !super::curves::is_locked(s, *h)).collect();
+    // An associative array moves its sources into a new definition, so a locked picture among
+    // them would leave its space while still locked. Separate arrays only copy, and are allowed.
+    crate::image_lock::refuse_moved(s, &objs, false)?;
     let ents: Vec<Entity> = objs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("No objects to array (objects on locked layers are left out)."));
@@ -338,9 +341,11 @@ fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) ->
         return Err(super::modify::ole_refusal());
     }
     super::modify::say_skipped(s, hs);
+    // Clip partners are discovered once for the whole command, not per copy.
+    let pairs = super::modify::clip_pairs(s, hs);
     let mut n = 0;
     for m in &mats {
-        n += transform_entities_quiet(s, hs, m, true)?.len();
+        n += transform_entities_paired(s, hs, m, true, &pairs)?.len();
     }
     Ok(n)
 }
@@ -725,6 +730,7 @@ impl RectM {
             rotate: false,
             center: None,
             between: None,
+            edit: false,
         }
     }
 
@@ -1170,6 +1176,7 @@ impl PolarM {
             rotate: self.rotate,
             center: Some(self.center),
             between: Some(self.between()),
+            edit: false,
         }
     }
 
@@ -1185,7 +1192,7 @@ impl PolarM {
         let levels = if v.associative { v.levels } else { 1 };
         check_size(s, v.rows.saturating_mul(v.items).saturating_mul(levels), self.objs.len())?;
         // The Angle between field derives the fill; an edited Fill angle always wins.
-        let between_changed = v.between.is_some_and(|b| !b.is_finite() || (b - self.between()).abs() > 1e-9);
+        let between_changed = v.between.is_some_and(|b| !b.is_finite() || b != self.between());
         let fill_changed = (v.fill - self.fill).abs() > 1e-9;
         let fill = match v.between {
             Some(b) if between_changed && !fill_changed => fill_for_between(v.items, b)?,
