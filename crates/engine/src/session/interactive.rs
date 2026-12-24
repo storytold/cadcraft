@@ -721,7 +721,8 @@ impl Session {
             self.echo(format!("Resuming {} command.", outer.id.to_ascii_uppercase()));
             self.running = Some(outer);
             let mut pending = std::mem::take(&mut self.suspended_input);
-            // Points given in another space do not come back; a typed selection mode starts over.
+            // Points given in another drawing or space do not come back; a typed selection mode
+            // starts over.
             if pending.space != self.pick_space() {
                 pending.point_mods.clear();
                 pending.window = None;
@@ -741,10 +742,11 @@ impl Session {
         }
     }
 
-    /// Where a picked point lands: the drawing, its tab and the MSPACE viewport entered.
-    fn pick_space(&self) -> Option<(u64, Space, Option<Handle>)> {
+    /// Where a picked point lands: the document, the drawing the Block Editor has on show in it,
+    /// its tab and the MSPACE viewport entered.
+    fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>)> {
         let st = self.state().ok()?;
-        Some((st.uid, st.space.clone(), st.active_viewport().map(|(h, _)| h)))
+        Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h)))
     }
 
     /// Take what is pending at the prompt, for a transparent command to run inside it.

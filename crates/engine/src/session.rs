@@ -21,7 +21,7 @@ pub(crate) use picking::group_10;
 #[derive(Default)]
 pub(crate) struct PendingInput {
     /// Where the points below were given ([`Session::pick_space`]).
-    space: Option<(u64, Space, Option<Handle>)>,
+    space: Option<(u64, u64, Space, Option<Handle>)>,
     point_mods: Vec<pointmod::Frame>,
     window: Option<PendingWindow>,
     select_mode: Option<select::SelectMode>,

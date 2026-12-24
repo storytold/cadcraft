@@ -190,3 +190,38 @@ fn a_tab_switch_inside_a_transparent_command_drops_the_pending_points() {
         assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(end.0, end.1), 1e-9)), "{pending}: {ends:?}");
     }
 }
+
+/// Opening, closing or switching the Block Editor puts another drawing on show in the same space:
+/// the points pending from the one before do not come back.
+#[test]
+fn the_block_editor_inside_a_transparent_command_drops_the_pending_points() {
+    use cadcraft_engine::{doc::EntityKind, geom::Vec2};
+    let json = |v: &str| serde_json::from_str::<serde_json::Value>(v).unwrap();
+    // The block the editor starts on, and what a program runs while ZOOM does.
+    for (from, id, params) in [(None, "bedit", r#"{"name": "A"}"#), (Some("A"), "bclose", "{}"), (Some("A"), "bedit", r#"{"name": "B"}"#)] {
+        for (pending, then, end) in [
+            ("ERASE -100,-100", "5,5\n\n", (3.0, 3.0)),
+            ("ERASE W -100,-100", "5,5\n\n\n", (3.0, 3.0)),
+            ("LINE 0,0 M2P 10,10", "20,20\n\n", (20.0, 20.0)),
+        ] {
+            let mut s = Session::new();
+            s.script("LINE 2,2 3,3\n\n").unwrap();
+            for name in ["A", "B"] {
+                s.execute("bedit", &serde_json::json!({ "name": name, "create": true })).unwrap();
+                s.script("LINE 2,2 3,3\n\n").unwrap();
+                s.execute("bclose", &json("{}")).unwrap();
+            }
+            if let Some(name) = from {
+                s.execute("bedit", &serde_json::json!({ "name": name })).unwrap();
+            }
+            s.script(&format!("{pending} 'ZOOM\n")).unwrap();
+            s.execute(id, &json(params)).unwrap();
+            s.script("W 0,0 10,10\n").unwrap();
+            s.script(then).unwrap();
+            assert!(s.running.is_none(), "{id} {pending}: {}", s.prompt_text());
+            let ends: Vec<Vec2> =
+                s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+            assert!(ends.last().is_some_and(|e| e.near(Vec2::new(end.0, end.1), 1e-9)), "{from:?} {id} {pending}: {ends:?}");
+        }
+    }
+}
