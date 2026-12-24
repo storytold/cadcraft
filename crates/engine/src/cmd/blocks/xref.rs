@@ -11,8 +11,9 @@ pub(crate) mod load;
 
 use std::sync::Arc;
 
+use cadcraft_doc::read_control::{ReadControl, ReadStage};
 use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, XrefStatus};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use self::load::{Outcome, Sym};
@@ -49,6 +50,45 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// What [`load_read`] did.
+#[derive(Default)]
+pub(crate) struct LoadedOnRead {
+    out: Vec<Outcome>,
+    /// Each xref's base point as the host's file has it (loading takes the referenced drawing's).
+    bases: Vec<(String, Vec3)>,
+}
+
+/// Load the xrefs of `d`, just read from `path` and not yet in a session, on the thread that reads
+/// it: `control` is told, and stops it between files and where the format reader checks it.
+pub(crate) fn load_read(d: &mut Drawing, path: Option<&str>, control: &ReadControl) -> LoadedOnRead {
+    if control.cancelled() || xrefs(d).all(|b| b.xref_status == XrefStatus::Unloaded) {
+        return LoadedOnRead::default();
+    }
+    control.stage(ReadStage::LoadingXrefs);
+    let bases = xrefs(d).map(|b| (b.name.clone(), b.base)).collect();
+    LoadedOnRead { out: load::load_all(d, path, Some(control)), bases }
+}
+
+/// Drawing `i` was opened with its xrefs already in ([`load_read`]), so framed
+/// with them. Where that is too large for a view, it is framed without them, as [`after_open`]
+/// leaves it.
+pub(crate) fn opened_with(s: &mut Session, i: usize, loaded: &LoadedOnRead) {
+    let px = s.viewport_px;
+    if let Some(st) = s.docs.get_mut(i).filter(|st| st.open_fit_refused && xrefs(&st.doc).next().is_some()) {
+        let mut host = (*st.doc).clone();
+        for b in host.blocks.values_mut().filter(|b| b.xref_path.is_some()) {
+            let base = loaded.bases.iter().find(|(name, _)| *name == b.name).map_or(b.base, |(_, base)| *base);
+            let b = Arc::make_mut(b);
+            (b.entities, b.base) = (EntityStore::new(), base);
+        }
+        let twist = st.model_view().twist;
+        if let Some(v) = crate::view::open_fit(host.extents(&cadcraft_doc::Space::Model), twist, px) {
+            st.set_model_view_quiet(v);
+        }
+    }
+    echo_all(s, &loaded.out);
+}
+
 /// Load the xrefs of drawing `i`, just opened (OPEN): the opened state counts as saved, and the
 /// view frames the drawing with them, unless the drawing opened on the view it was saved at.
 /// When the drawing with its xrefs is too large for a view, the view stays as OPEN left it and
@@ -66,7 +106,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     let host_too_large = st.view_refused();
     // Room labels corrected on opening are a change to save.
     let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
-    let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
+    let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref(), None);
     if unchanged {
         st.saved = st.doc.clone();
     }

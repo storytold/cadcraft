@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, read_file_with, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
+use cadcraft_engine::doc::read_control::ReadControl;
 use cadcraft_engine::doc::{
     Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, TextStyle, XrefStatus,
 };
@@ -249,6 +250,33 @@ fn reload_unload_path_and_detach() {
     assert!(d.model.iter().all(|e| !matches!(&e.kind, EntityKind::Insert(_))));
     assert!(d.layers.iter().all(|l| !l.name.contains('|')));
     assert!(s.execute("-xref", &json!({ "option": "reload", "names": "site" })).is_err(), "nothing left to reload");
+}
+
+/// A drawing read for the window has its xrefs once the read is done (#1625): adding it to the
+/// session reads no file, and leaves the drawing as OPEN does, framed with them.
+#[test]
+fn a_background_read_loads_the_xrefs_and_opening_reads_no_more() {
+    hooks();
+    let dir = folder("background");
+    save(&site(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save_without_view(&host_with(&[("site.dxf", false), ("gone.dxf", false)]), &host);
+    let mut plain = Session::new();
+    open(&mut plain, &host);
+
+    let read = read_file_with(&host, &ReadControl::new()).unwrap();
+    std::fs::remove_file(dir.join("site.dxf")).unwrap();
+    let mut s = Session::new();
+    s.finish_open(read).unwrap();
+    assert_eq!(status(&s, "site"), Some(XrefStatus::Loaded), "{:?}", s.log);
+    assert_eq!(objects(&s, "site"), 2);
+    assert!(has_layer(&s, "site|Walls"));
+    assert_eq!(status(&s, "gone"), Some(XrefStatus::NotFound));
+    let st = s.state().unwrap();
+    assert!(!st.is_dirty(), "nothing to save");
+    assert_eq!(st.view(), plain.state().unwrap().view(), "framed with the xref");
+    let said = |s: &Session| s.log.iter().filter(|l| l.contains("site") || l.contains("gone")).cloned().collect::<Vec<_>>();
+    assert_eq!(said(&s), said(&plain));
 }
 
 #[test]
@@ -944,6 +972,56 @@ fn an_xref_too_large_for_the_view_keeps_the_view_and_says_so() {
     assert!((v.center.x - 50.0).abs() < 1e-6 && v.center.y.abs() < 1e-6, "{v:?}");
     assert!(v.height > 50.0 && v.height < 100.0, "{v:?}");
     assert_eq!(s.log.iter().filter(|m| *m == TOO_LARGE).count(), 1, "{:?}", s.log);
+
+    // Opened in the background, the xref is in before the drawing is first framed.
+    let mut b = Session::new();
+    b.viewport_px = s.viewport_px;
+    let r = b.finish_open(read_file_with(&path, &ReadControl::new()).unwrap()).unwrap();
+    assert_eq!((&r["view_refused"], b.state().unwrap().view()), (&json!(true), v), "{:?}", b.log);
+    assert_eq!(b.log.iter().filter(|m| *m == TOO_LARGE).count(), 1, "{:?}", b.log);
+}
+
+/// The same with a clip that hides the inside of its boundary, whose place depends on the xref's
+/// base point: the host alone has the base point of its own file, not the referenced drawing's.
+#[test]
+fn a_clipped_xref_too_large_for_the_view_frames_the_host_alike_in_the_background() {
+    use cadcraft_engine::doc::geom::Vec2;
+    use cadcraft_engine::doc::{ClipBoundary, HVal};
+    hooks();
+    let dir = folder("too-large-clipped");
+    let mut far = Drawing::new_metric();
+    far.header.set("INSBASE", HVal::Point(Vec3::new(500.0, 500.0, 0.0)));
+    line(&mut far, "0", (-1.5e308, -1.5e308), (1.5e308, 1.5e308));
+    save(&far, &dir.join("far.dxf"));
+    for base in [Vec3::ZERO, Vec3::new(-40.0, -30.0, 0.0)] {
+        let mut host = Drawing::new_metric();
+        line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
+        let mut b = Block::new("far");
+        (b.xref_path, b.base) = (Some("far.dxf".into()), base);
+        host.blocks.insert("far".into(), Arc::new(b));
+        let mut e = insert("far", 0.0);
+        if let EntityKind::Insert(i) = &mut e {
+            i.clip = Some(ClipBoundary { points: vec![Vec2::ZERO, Vec2::new(50.0, 50.0)], enabled: true, inverted: true });
+        }
+        let h = host.new_handle();
+        host.model.push(Entity::new(h, e));
+        let path = dir.join("host.dxf");
+        save_without_view(&host, &path);
+
+        let sessions = [false, true].map(|background| {
+            let mut s = Session::new();
+            s.viewport_px = (1500.0, 1000.0);
+            if background {
+                s.finish_open(read_file_with(&path, &ReadControl::new()).unwrap()).unwrap();
+            } else {
+                s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+            }
+            assert_eq!(s.log.iter().filter(|m| *m == TOO_LARGE).count(), 1, "{:?}", s.log);
+            s
+        });
+        let [plain, background] = sessions.each_ref().map(|s| s.state().unwrap().view());
+        assert_eq!(plain, background, "base {base:?}");
+    }
 }
 
 /// A drawing with no saved view and an ordinary xref far larger than the host (#3833 review):

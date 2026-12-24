@@ -7,8 +7,8 @@
 
 use std::sync::Mutex;
 
-use cadcraft_doc::Drawing;
 use cadcraft_doc::read_control::{ReadControl, ReadStage};
+use cadcraft_doc::{Block, Drawing};
 use cadcraft_engine::cmd::file::{IoHooks, OPEN_CANCELLED, read_file, read_file_with, set_controlled_read, set_io};
 
 /// The names the plain reader ([`IoHooks::read`]) was given. Tests run in parallel, so each
@@ -29,7 +29,15 @@ fn controlled(_bytes: &[u8], name: &str, control: &ReadControl) -> Result<Drawin
     if name.contains("cancel-inside") {
         control.cancel();
     }
-    Ok(Drawing::new_metric())
+    let mut d = Drawing::new_metric();
+    if name.contains("two-xrefs") {
+        for file in ["one-cancel-inside.dxf", "two-cancel-inside.dxf"] {
+            let mut b = Block::new(file);
+            b.xref_path = Some(file.into());
+            d.blocks.insert(file.into(), std::sync::Arc::new(b));
+        }
+    }
+    Ok(d)
 }
 
 fn install() {
@@ -100,8 +108,26 @@ fn a_read_cancelled_while_the_reader_runs_is_reported_as_cancelled() {
     install();
     let dir = Dir::new("inside");
     let p = dir.file("cancel-inside.dxf");
-    let e = read_file_with(&p, &ReadControl::new()).err().expect("the drawing read after the cancel is dropped");
+    let control = ReadControl::new();
+    let e = read_file_with(&p, &control).err().expect("the drawing read after the cancel is dropped");
+    assert_eq!(control.progress().0, ReadStage::ReadingRecords, "it goes no further");
     assert!(e.ends_with(OPEN_CANCELLED) && e.contains("cancel-inside.dxf"), "named like any failed open: {e}");
+}
+
+/// Cancelled while the first of its xrefs is read: the other is not, and nothing opens (#1625).
+#[test]
+fn a_read_cancelled_among_the_xrefs_reads_no_more_of_them() {
+    install();
+    let dir = Dir::new("xrefs");
+    let p = dir.file("two-xrefs.dxf");
+    dir.file("one-cancel-inside.dxf");
+    dir.file("two-cancel-inside.dxf");
+    let control = ReadControl::new();
+    let e = read_file_with(&p, &control).err().expect("a cancelled read is an error");
+    assert!(e.ends_with(OPEN_CANCELLED) && e.contains("two-xrefs.dxf"), "{e}");
+    assert_eq!(control.progress(), (ReadStage::LoadingXrefs, None));
+    let read = read_by(&CONTROLLED_NAMES, "one-cancel-inside") + read_by(&CONTROLLED_NAMES, "two-cancel-inside");
+    assert_eq!(read, 1, "the xref being read when the cancel came");
 }
 
 #[test]

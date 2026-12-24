@@ -1,8 +1,9 @@
 //! Opening drawings without freezing the window (#694). A file is read and decoded on a worker
-//! thread (the slow part of OPEN, which needs no session); the UI shows an "Opening ..." card with
-//! a spinner, the elapsed time, the stage the read has reached (with how far through it, where the
-//! stage can say) and a Cancel button (#3830). The finished drawing is added to the session on
-//! the UI thread. The web build has no threads and opens synchronously.
+//! thread, with the xrefs it attaches (the slow part of OPEN, which needs no session); the UI
+//! shows an "Opening ..." card with a spinner, the elapsed time, the stage the read has reached
+//! (with how far through it, where the stage can say) and a Cancel button (#3830). The finished
+//! drawing is added to the session on the UI thread. The web build has no threads and opens
+//! synchronously.
 //!
 //! Cancelling lets go of the read at once: the card goes, the job is forgotten, so its result is
 //! never added and the same file can be opened again straight away. The reader is told to stop
@@ -74,9 +75,11 @@ impl Opening {
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         let reader = control.clone();
+        // The automation folders in force here hold for the drawing and the xrefs it loads.
+        let roots = cadcraft_engine::file_access::current();
         let spawned = std::thread::Builder::new().name("cadcraft-open".into()).spawn(move || {
             // Nobody listens any more once the open was cancelled: the result is dropped here.
-            let _ = tx.send(read(&p, &reader));
+            let _ = tx.send(cadcraft_engine::file_access::confine(roots.as_ref(), || read(&p, &reader)));
         });
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
@@ -180,6 +183,7 @@ fn stage_text(stage: ReadStage) -> &'static str {
         ReadStage::ParsingDxf => crate::tl!("Reading the DXF"),
         ReadStage::ReadingRecords => crate::tl!("Reading objects"),
         ReadStage::Finishing => crate::tl!("Putting the drawing together"),
+        ReadStage::LoadingXrefs => crate::tl!("Loading external references"),
     }
 }
 
@@ -293,6 +297,39 @@ mod tests {
         Err(format!("stand-in read of {}", path.display()))
     }
 
+    /// A reader that answers with what the automation folders say about a file beside the one read.
+    fn asks_for_a_neighbour(path: &Path, _: &ReadControl) -> Outcome {
+        Err(match cadcraft_engine::file_access::check_read(path.with_file_name("outside.dxf")) {
+            Ok(()) => "allowed".into(),
+            Err(_) => "refused".into(),
+        })
+    }
+
+    /// The automation folders in force when the open starts hold on the thread that reads it, for
+    /// the files the drawing refers to.
+    #[test]
+    fn the_reader_keeps_the_automation_folders_the_open_started_with() {
+        let dir = temp("roots");
+        let inside = dir.join("inside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(dir.join("outside.dxf"), "x").unwrap();
+        let roots = cadcraft_engine::file_access::AutomationRoots::new(Some(&inside), None).unwrap();
+        let answer = |roots: Option<&std::sync::Arc<_>>| {
+            let mut o = super::Opening::default();
+            cadcraft_engine::file_access::confine(roots, || o.start_with(&dir.join("host.dxf"), asks_for_a_neighbour));
+            let t = Instant::now();
+            loop {
+                if let Some((_, Err(e))) = o.poll().pop() {
+                    return e;
+                }
+                assert!(t.elapsed() < Duration::from_secs(10), "the reader never answered");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert_eq!((answer(roots.as_ref()), answer(None)), ("refused".into(), "allowed".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn seen(path: &Path) -> Option<bool> {
         let t = Instant::now();
         loop {
@@ -390,7 +427,14 @@ mod tests {
         assert!(line.contains(&format!("{:.0}", f * 100.0)), "and says how far through it: {line}");
         o.cancel_all();
         // Each stage after the start says something of its own.
-        let stages = [ReadStage::ReadingFile, ReadStage::ConvertingDwg, ReadStage::ParsingDxf, ReadStage::ReadingRecords, ReadStage::Finishing];
+        let stages = [
+            ReadStage::ReadingFile,
+            ReadStage::ConvertingDwg,
+            ReadStage::ParsingDxf,
+            ReadStage::ReadingRecords,
+            ReadStage::Finishing,
+            ReadStage::LoadingXrefs,
+        ];
         let words: std::collections::HashSet<&str> = stages.iter().map(|s| super::stage_text(*s)).collect();
         assert_eq!(words.len(), stages.len());
         assert!(!words.contains(""));
