@@ -164,7 +164,7 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
     g.get(i).copied().ok_or_else(|| bad(cmd, "no such grip"))
 }
 
-/// The displayed grip's planar point and its Z, when the entity has one.
+/// The displayed grip's planar point and its world height, when the entity has one.
 pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
     let kind = d.anno_shown_in(e, view);
     let Some(point) = kind.grips().get(index).copied() else {
@@ -172,7 +172,9 @@ pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: O
         let EntityKind::Insert(i) = &e.kind else { return None };
         return Some((shown_grips(d, e, view).get(index).copied()?, Some(i.insert.z)));
     };
-    Some((point, grip_z(&kind, index)))
+    // The elevation of a polyline or hatch runs along its normal: negated for one facing down.
+    let down = e.common.extrusion.z < 0.0 && matches!(kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+    Some((point, grip_z(&kind, index).map(|z| if down { -z } else { z })))
 }
 
 /// 3D base point for SCALE: explicit `base` (with optional Z or ELEVATION), or the selected grip's

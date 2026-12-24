@@ -192,7 +192,10 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
-        e.kind.scale_heights(base.z, f);
+        // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
+        // height's negative, so the base point's height is negated too.
+        let down = e.common.extrusion.z < 0.0 && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+        e.kind.scale_heights(if down { -base.z } else { base.z }, f);
         e.common.thickness *= f;
         if let Some(d) = &originals {
             crate::assoc::refresh_copy(e, d);
