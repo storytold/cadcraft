@@ -306,8 +306,48 @@ fn an_answer_to_another_request_leaves_the_open_paste_on_its_copy() {
     timed_frame(&mut app, &ctx, vec![Event::Paste(foreign)], &mut now, 0.1);
     assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"), "the open paste is not restarted");
     app.cmdline("20,30");
-    assert!(
-        !app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))),
-        "the paste placed the copy it was started on, or was cancelled, but not the other window's"
-    );
+    let model = &app.session.doc().unwrap().model;
+    assert!(!model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the other window's circle is not placed");
+    assert_eq!(model.len(), 2, "the copy the paste started on is placed: the stale answer did not replace it");
+}
+
+/// Two answers in one frame, the first to an abandoned request and the second (plain text) to the one
+/// that started the open paste: the first one's objects are not given to that paste.
+#[test]
+fn objects_of_an_older_answer_are_not_given_to_the_paste_a_later_answer_owns() {
+    use cadcraft_doc::EntityKind;
+    let mut now = 0.0;
+    let (mut app, ctx, foreign) = paste_open_on_own_copy(&mut now);
+    app.session.cancel();
+    app.start("pasteclip");
+    timed_frame(&mut app, &ctx, Vec::new(), &mut now, 0.01);
+    timed_frame(&mut app, &ctx, Vec::new(), &mut now, 0.7);
+    timed_frame(&mut app, &ctx, vec![Event::Paste(foreign), Event::Paste("text from another program".into())], &mut now, 0.1);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    app.cmdline("20,30");
+    let model = &app.session.doc().unwrap().model;
+    assert!(!model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))));
+    assert_eq!(model.len(), 2, "the paste placed its own copy");
+}
+
+/// A late incomplete DXF that answers the request whose wait started the open paste ends that paste
+/// with a message; a command started since is left alone.
+#[test]
+fn late_incomplete_foreign_answer_cancels_the_paste_it_owns_only() {
+    let mut now = 0.0;
+    let (mut app, ctx, foreign) = paste_open_on_own_copy(&mut now);
+    let mut cut = foreign.clone();
+    cut.truncate(cut.rfind("0\nEOF").expect("a complete DXF ends in EOF"));
+    timed_frame(&mut app, &ctx, vec![Event::Paste(cut.clone())], &mut now, 1.0);
+    assert!(app.session.running.is_none(), "the older copy is not placed after a clipboard that could not be read");
+    assert!(app.session.log.iter().any(|l| l.contains("Paste cancelled")));
+
+    // The paste was ended by something else first: the answer cancels nothing.
+    let mut now = 0.0;
+    let (mut app, ctx, _) = paste_open_on_own_copy(&mut now);
+    app.session.cancel();
+    app.start("copybase");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copybase"));
+    timed_frame(&mut app, &ctx, vec![Event::Paste(cut)], &mut now, 1.0);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copybase"), "an unrelated command keeps running");
 }

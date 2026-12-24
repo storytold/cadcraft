@@ -133,8 +133,6 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     let shift = ctx.input(|i| i.modifiers.shift);
     let own = ctx.input_mut(|i| std::mem::take(&mut i.events));
     let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
-    // Whether an earlier event of this frame replaced the clipboard with another window's objects.
-    let mut loaded = false;
     let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
@@ -162,6 +160,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // request; otherwise it answers one whose command is gone and pastes nothing. With
                 // no such request it is an ordinary Ctrl+V.
                 let (answered, held) = take_answer(app);
+                // Whether this text made another window's objects the clipboard.
+                let mut loaded = false;
                 // The text is the system clipboard's either way, so a stale answer still counts.
                 if clipboard::incomplete_system_text(&text) {
                     recover_incomplete_dxf(app, local_copy.as_ref(), &text, answered, held, paste_cmd(), &mut out);
@@ -180,16 +180,10 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     // its local-object fallback is its concern.
                     true
                 } else {
-                    let h = hash(&text);
-                    if last_hash == Some(h) && !app.session.clipboard.is_empty() {
-                        true
-                    } else if clipboard::load_system_text(&mut app.session, &text) {
-                        last_hash = Some(h);
-                        loaded = true;
-                        true
-                    } else {
-                        false
-                    }
+                    let keep = protects_open_paste(app, held.is_none(), answered);
+                    let drawing;
+                    (drawing, loaded) = system_drawing(app, &text, &mut last_hash, keep);
+                    drawing
                 };
                 if held.is_none() && answered.is_some() {
                     adopt_late_answer(app, loaded, answered);
@@ -304,6 +298,35 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     out
 }
 
+/// Whether a paste prompt is open, running or suspended under a transparent command.
+fn paste_prompt_open(app: &CadApp) -> bool {
+    [&app.session.running, &app.session.suspended].into_iter().flatten().any(|r| paste_id(&r.id).is_some_and(|id| id != "pasteorig"))
+}
+
+/// Whether the answer to request `answered` (no held command asked for it) must leave the clipboard
+/// as it is: a paste prompt is open that is not the one that request started, and it places the
+/// copy it started on.
+fn protects_open_paste(app: &CadApp, unheld: bool, answered: Option<u64>) -> bool {
+    let owner = answered.map(|request| (request, app.session.commands_started));
+    let open = paste_prompt_open(app);
+    unheld && owner.is_some() && app.paste.fallback != owner && open
+}
+
+/// The text of a `Paste` that is not a local copy's marker: whether it is drawing objects, and
+/// whether they are another window's, now the clipboard, as this text made them (loaded now, or
+/// by an earlier answer with the same text). `keep` leaves the clipboard unchanged.
+fn system_drawing(app: &mut CadApp, text: &str, last_hash: &mut Option<u64>, keep: bool) -> (bool, bool) {
+    let h = hash(text);
+    if *last_hash == Some(h) && !app.session.clipboard.is_empty() {
+        (true, app.session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_none()))
+    } else if !keep && clipboard::load_system_text(&mut app.session, text) {
+        *last_hash = Some(h);
+        (true, true)
+    } else {
+        (false, false)
+    }
+}
+
 /// A late answer that loaded another window's objects, to the request whose wait ran out and
 /// started the paste now open with this window's copy: that prompt holds the replaced copy and
 /// would cancel at the click, so it takes the newer objects (it shows and places them). Only the
@@ -327,6 +350,7 @@ fn recover_incomplete_dxf(
     out: &mut Vec<ShortcutAction>,
 ) {
     if held.is_none() && answered.is_some() {
+        cancel_open_fallback(app, local_copy, text, answered);
         return;
     }
     let Some(copy) = local_copy.filter(|copy| copy.marked_dxf(text) && copy.matches_session(&app.session)) else {
@@ -340,6 +364,20 @@ fn recover_incomplete_dxf(
             }
         }
         p => out.push(ShortcutAction::RecoveredPaste { id: p.map_or(id, |p| p.id), serial: copy.serial }),
+    }
+}
+
+/// A late incomplete DXF answers the request whose wait ran out and started the paste now open on
+/// this window's copy: unless it is that copy's own cut-short mirror, the system clipboard holds
+/// something this window cannot paste, so that paste ends with a message instead of placing the
+/// older copy. A paste or command started since is left alone.
+fn cancel_open_fallback(app: &mut CadApp, local_copy: Option<&LocalCopy>, text: &str, answered: Option<u64>) {
+    let owner = answered.map(|request| (request, app.session.commands_started));
+    let open = paste_prompt_open(app);
+    let own = local_copy.is_some_and(|copy| copy.marked_dxf(text) && copy.matches_session(&app.session));
+    if open && !own && owner.is_some() && app.paste.fallback == owner {
+        app.session.echo(crate::i18n::t("Incomplete system clipboard DXF. Paste cancelled."));
+        app.session.cancel();
     }
 }
 
