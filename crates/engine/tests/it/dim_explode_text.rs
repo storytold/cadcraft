@@ -81,3 +81,32 @@ fn exploded_dimension_keeps_the_text_below_the_line() {
         assert!(above_side * below_side < 0.0, "{cmd}: one on each side of the dimension line, {texts:?}");
     }
 }
+
+/// Braces and a backslash in the part below the line are text, and stay text in its MTEXT, and a
+/// second line stays one: read back, the MTEXT says what the dimension draws below its line.
+#[test]
+fn exploded_text_below_the_line_keeps_its_braces_and_backslashes() {
+    let mut s = Session::new();
+    let p = json!({"p1": [0, 0], "p2": [40, 0], "at": [20, 10], "text": "<>\\X\\{REF\\} A\\\\B\\PC"});
+    let r = s.execute("dimlinear", &p).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let drawn = match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Dimension(dm) => cadcraft_engine::render::dimension_in(s.doc().unwrap(), dm),
+        k => panic!("not a dimension: {k:?}"),
+    };
+    let (below, _) = drawn.below.expect("the dimension has text below its line");
+    assert!(below.contains('{') && below.contains('}') && below.contains('\\') && below.contains('\n'), "drawn below the line: {below:?}");
+    s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+    let texts: Vec<String> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::MText(m) => Some(m.contents.clone()),
+            _ => None,
+        })
+        .collect();
+    let exploded = texts.last().expect("the MTEXT of the part below");
+    assert_eq!(cadcraft_engine::fonts::plain_mtext(exploded), below, "the MTEXT {exploded:?}");
+}

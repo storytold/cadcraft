@@ -102,6 +102,20 @@ impl DimGeometry {
         }
         out
     }
+    /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
+    /// its codes. [`Self::mtext_code`], with a backslash and braces written as the characters they
+    /// are and a line break as `\P`, so that MTEXT reads none of them as formatting.
+    pub fn mtext_plain(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 2);
+        for c in text.chars() {
+            match c {
+                '\\' | '{' | '}' => out.extend(['\\', c]),
+                '\n' => out.push_str("\\P"),
+                c => out.push(c),
+            }
+        }
+        Self::mtext_code(&out)
+    }
     /// A dimension line that is a curve sampled into points: drawn as the run, but not a
     /// straight piece of the dimension.
     fn curve(&mut self, l: Vec<Vec2>) {
