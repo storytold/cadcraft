@@ -155,7 +155,8 @@ fn split(tags: &[Tag]) -> Recs<'_> {
 type ReadRec<'a> = (&'a str, usize, &'a [Tag]);
 type Recs<'a> = Vec<ReadRec<'a>>;
 
-/// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
+/// A record's handle, owner, reactors and extension dictionary (groups before its xdata). The
+/// group names are matched in any case, as [`unknown_entity`] does when it leaves them out.
 #[derive(Default)]
 struct Head {
     handle: Option<String>,
@@ -171,7 +172,7 @@ fn head(tags: &[Tag]) -> Head {
     for t in tags.iter().take_while(|t| t.code < 1000) {
         match (t.code, group.as_deref()) {
             (102, _) => {
-                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(str::to_string);
+                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(up);
                 h.has_reactors |= group.as_deref() == Some("ACAD_REACTORS");
             }
             (_, Some("ACAD_REACTORS")) => h.reactors.extend(t.str_ref().map(norm)),
@@ -1518,7 +1519,10 @@ fn strip_entries(tags: &mut Vec<RawTag>, of_insert: bool) {
 
 /// An entity of a type CADCraft doesn't model, as read, with its handle, owner, space and layer
 /// from the drawing. Its reactors, extension dictionary and xdata are added by [`finish`] (they
-/// are kept with the drawing's other foreign data); its references are remapped there too.
+/// are kept with the drawing's other foreign data); its references are remapped there too. An
+/// application's own `102 {NAME` groups are kept as read, like those of unknown objects; the
+/// handles inside them are remapped by [`finish`] with the entity's other references. A kept group
+/// still open at the end of the entity is closed there.
 pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) -> Vec<Tag> {
     let kind = up(&u.dxf_type);
     if STRUCTURAL.contains(&kind.as_str()) || u.dxf_type.trim() != u.dxf_type {
@@ -1526,17 +1530,40 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
     }
     let mut out = vec![Tag::s(0, u.dxf_type.clone()), Tag::s(5, e.handle.hex()), Tag::s(330, owner)];
     let fixed = out.len();
-    let mut in_group = false;
+    // Inside a `102 {NAME` group: whether it is dropped (reactors and extension dictionary are
+    // written by `finish`) or kept as it is (an application's own group).
+    let mut in_group: Option<bool> = None;
     let mut owner_seen = false;
     let mut layer = false;
     let mut paper_done = !paper;
     for r in u.tags.iter().take_while(|r| r.code < 1000) {
-        match r.code {
-            102 => {
-                in_group = r.value.trim().starts_with('{');
-                continue;
+        if r.code == 102 {
+            let v = r.value.trim();
+            let skip = match in_group {
+                Some(skip) => skip,
+                // A stray `102 }` outside any group is dropped.
+                None => v.strip_prefix('{').is_none_or(|n| matches!(up(n).as_str(), "ACAD_REACTORS" | "ACAD_XDICTIONARY")),
+            };
+            if v.starts_with('{') && in_group.is_none() {
+                in_group = Some(skip);
+            } else if !v.starts_with('{') {
+                // `}`, a closer that names its group (`ATTRRECORD}`), or any other 102 value that
+                // doesn't open a group: where every scan of the written tags (`drop_groups`,
+                // `outside_groups`, `head`) ends a group too, so they agree on what is inside it.
+                in_group = None;
             }
-            _ if in_group => continue,
+            if !skip {
+                out.push(tag(r));
+            }
+            continue;
+        }
+        if let Some(skip) = in_group {
+            if !skip {
+                out.push(tag(r));
+            }
+            continue;
+        }
+        match r.code {
             5 | 67 => continue,
             // After a subclass marker, 330 can be proxy data even without a source owner.
             100 => owner_seen = true,
@@ -1557,6 +1584,9 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
             paper_done = true;
         }
     }
+    if in_group == Some(false) {
+        out.push(Tag::s(102, "}"));
+    }
     let mut lead = Vec::new();
     if !paper_done {
         lead.push(Tag::i(67, 1));
@@ -1566,6 +1596,18 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
     }
     out.splice(fixed..fixed, lead);
     out
+}
+
+/// Leave out the `102 {NAME` groups of an entity written by [`unknown_entity`].
+fn drop_groups(tags: &mut Vec<Tag>) {
+    let mut open = false;
+    tags.retain(|t| {
+        if t.code == 102 {
+            open = t.str().trim().starts_with('{');
+            return false;
+        }
+        !open
+    });
 }
 
 /// A written record: section, type, the index of its `0` group and the end of its groups.
@@ -2220,6 +2262,11 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
     let mut planned = plan_unknown(d, &recs, tags, &written_roles, modern, target_modern, renames);
+    // The DWG bridge's reader skips a group it doesn't know up to a plain `102 }`, so after a named
+    // closer it would lose the records that follow. It doesn't keep these groups anyway.
+    if bridge {
+        planned.values_mut().flatten().for_each(|(_, t)| drop_groups(t));
+    }
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {
@@ -2644,7 +2691,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
     let has_book = b.iter().take(xdata_at).any(|t| t.code == 430);
     let handle_at = b.iter().position(|t| matches!(t.code, 5 | 105));
     // A kept extension dictionary follows the reactors group, as the DXF reference orders them.
-    let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim() == "{ACAD_REACTORS").and_then(|s| {
+    let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim().eq_ignore_ascii_case("{ACAD_REACTORS")).and_then(|s| {
         let rest = b.get(s + 1..)?;
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
@@ -2676,7 +2723,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         }
         if t.code == 102 {
             match t.str().trim() {
-                "{ACAD_REACTORS" => in_reactors = true,
+                v if v.eq_ignore_ascii_case("{ACAD_REACTORS") => in_reactors = true,
                 "}" if in_reactors => {
                     in_reactors = false;
                     out.extend(adds.iter().map(|a| Tag::s(330, a.clone())));
@@ -2935,12 +2982,42 @@ impl Fresh {
 
 /// The largest handle of a record (groups 5 and 105).
 fn max_handle(tags: &[Tag]) -> u64 {
-    tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).max().unwrap_or(0)
+    outside_groups(tags).filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).max().unwrap_or(0)
+}
+
+/// The tags of written records that are not inside a `102 {NAME` group, where a `5` or `105` is an
+/// application's data, not a record's handle.
+pub(crate) fn outside_groups(tags: &[Tag]) -> impl Iterator<Item = &Tag> {
+    let mut in_group = false;
+    tags.iter().filter(move |t| {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            _ => {}
+        }
+        !in_group
+    })
 }
 
 #[cfg(test)]
 mod record_handle_tests {
     use super::*;
+
+    #[test]
+    fn max_handle_leaves_out_group_payload() {
+        let tags = [
+            Tag::s(5, "30"),
+            Tag::s(102, "{ACME"),
+            Tag::s(5, "DEADBEEF"),
+            Tag::s(102, "ACME}"),
+            Tag::s(105, "31"),
+            // A group left open ends with its record.
+            Tag::s(102, "{ACME"),
+            Tag::s(0, "LINE"),
+            Tag::s(5, "32"),
+        ];
+        assert_eq!(max_handle(&tags), 0x32);
+    }
 
     /// `record_handle` reads the handle `head` does: the first `5` or `105` outside `102` groups,
     /// trimmed, in any case, with `0` and text that is no handle read as none.

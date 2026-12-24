@@ -8,6 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::template::{self, Param};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_io::Format;
 use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
@@ -209,6 +210,16 @@ impl Background {
 /// it trims leading and trailing whitespace from each "command"; an empty or whitespace-only ID is
 /// still a usage error (exit 2). The file is UTF-8, or UTF-16 with a byte-order mark (as Windows
 /// PowerShell 5.1 writes with `>`), and is limited to 16 MiB.
+/// With --commands, --params-file F.json loads a JSON object of template parameters (also UTF-8 or
+/// UTF-16 with a byte-order mark, at most 16 MiB) and repeatable --param K=V adds or overrides them
+/// (a valid JSON value, otherwise a string); both require --commands. In an entry's params, a
+/// JSON string that is solely "{{name}}" takes that parameter's typed value, and "{{expression}}"
+/// evaluates bounded arithmetic (+ - * /, parentheses, numeric parameters and pi). An entry may
+/// also carry "as": "name" (keeps its last returned handle) or "append_to": "group" (appends all
+/// returned handles); a later params string of exactly "{ref:name}" is replaced by the handle or
+/// handle array. Only placeholders written directly in the template are replaced; parameter
+/// values from --param / --params-file stay literal and are forwarded unchanged even if their
+/// text is "{last}" or "{ref:name}".
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -220,7 +231,22 @@ impl Background {
     --cmd 'mview {"p1":[20,20],"p2":[200,150]}'        prints {"viewports":["100"]}
     --cmd 'viewport.set {"handle":"{last}","scale":1}' changes viewport 100
   It works in any parameter, at any depth (e.g. "handles":["{last}"]); every other string is
-  passed unchanged. With no earlier returned handle the run fails and says so."#)]
+  passed unchanged. With no earlier returned handle the run fails and says so.
+
+--commands templates:
+  --params-file F.json is a JSON object of parameters; --param K=V parses K's value as JSON when
+  valid, otherwise keeps it as a string, and overrides the file on the same key. Both need
+  --commands.
+  In an entry's params, a string solely "{{name}}" takes the parameter's typed JSON value; a
+  string solely "{{expression}}" evaluates + - * /, parentheses, numeric parameters and pi.
+  Missing variables, non-numeric operands, syntax errors, division by zero and non-finite results
+  are usage errors (exit 2) before any drawing opens.
+  An entry may set "as": "name" (its last returned handle) or "append_to": "group" (all returned
+  handles appended to a group), then a later params value of exactly "{ref:name}" is replaced by
+  the handle string or a JSON array of handles. Bindings reset when the active drawing changes,
+  like "{last}". Every entry is checked before any step runs.
+  Only placeholders written directly in the template are replaced; "{last}" or "{ref:name}" text
+  supplied through --param or --params-file is literal data, passed unchanged at any depth."#)]
 pub(crate) struct RunArgs {
     #[arg(value_name = "FILE", help = open_help())]
     pub(crate) files: Vec<PathBuf>,
@@ -242,6 +268,12 @@ pub(crate) struct RunArgs {
     /// A JSON file with an array of {"command": "...", "params": {...}} entries to run in order
     #[arg(long, value_name = "F.json", conflicts_with_all = ["script", "script_file", "cmd"])]
     pub(crate) commands: Option<PathBuf>,
+    /// A template parameter K=V for --commands; repeatable, overrides --params-file
+    #[arg(long, value_name = "K=V", action = ArgAction::Append, value_parser = param_arg, requires = "commands")]
+    pub(crate) param: Vec<Param>,
+    /// A JSON object file of template parameters for --commands
+    #[arg(long, value_name = "F.json", requires = "commands")]
+    pub(crate) params_file: Option<PathBuf>,
     #[arg(long, value_name = "OUT.dxf", help = save_help())]
     pub(crate) save: Option<PathBuf>,
     #[arg(long, value_name = "OUT.png", help = export_help())]
@@ -256,7 +288,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) in_place: bool,
     #[command(flatten)]
-    pub(crate) settings: Settings,
+    pub(crate) settings: Box<Settings>,
     /// The drawings, in command-line order, set by [`parse`].
     #[arg(skip)]
     pub(crate) drawings: Vec<Drawing>,
@@ -467,6 +499,8 @@ pub(crate) enum ValueError {
     Tolerance(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
     WhenClosed(String),
+    #[error(transparent)]
+    Param(#[from] template::ParamError),
 }
 
 /// Why `parse` refuses flags clap accepted: clap prints it as a usage error (exit 2).
@@ -487,6 +521,9 @@ enum UsageError {
     /// The output is the `--commands` file, which is never a drawing target (even with `--in-place`).
     #[error("{} is the --commands input file, so the result would overwrite it: choose another output", .0.display())]
     OutIsCommands(PathBuf),
+    /// The output is the `--params-file`, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --params-file input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsParamsFile(PathBuf),
     /// The automation roots confine the headless server; a running app enforces its own access.
     #[error(
         "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
@@ -503,6 +540,7 @@ impl UsageError {
             | Self::BackgroundNeedsOutput
             | Self::OutIsInput(_)
             | Self::OutIsCommands(_)
+            | Self::OutIsParamsFile(_)
             | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
@@ -528,6 +566,11 @@ pub(crate) fn parse_window(text: &str) -> Result<Bounds2, WindowError> {
     let w = Bounds2 { min: Vec2::new(x0, y0), max: Vec2::new(x1, y1) };
     cadcraft_io::check_window(&w)?;
     Ok(w)
+}
+
+/// `run --param K=V`: a valid template parameter name and its JSON-or-string value.
+fn param_arg(s: &str) -> Result<Param, ValueError> {
+    template::parse_param(s).map_err(ValueError::from)
 }
 
 /// `run --cmd 'id {json}'`: the id up to the first space, then JSON parameters (default `{}`).
@@ -619,6 +662,11 @@ fn out_is_input(cli: &Cli) -> Option<UsageError> {
                 && let Some(out) = outs.into_iter().flatten().find(|out| same(cmds, out))
             {
                 return Some(UsageError::OutIsCommands(out.clone()));
+            }
+            if let Some(params) = &r.params_file
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(params, out))
+            {
+                return Some(UsageError::OutIsParamsFile(out.clone()));
             }
             if !r.in_place {
                 let inputs: Vec<&PathBuf> = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None }).collect();
