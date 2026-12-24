@@ -79,6 +79,7 @@ pub mod plotstyles;
 pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
+pub mod saveas;
 pub mod shortcut_menus;
 pub mod theme;
 pub mod title_bar;
@@ -150,7 +151,8 @@ pub struct UiState {
     /// The format Save As suggests: "dxf" or "dwg", for new drawings and opened files alike.
     pub save_format: SaveFormat,
     /// The version ("2000" … "2018") Save As and Export write DXF and DWG files in, for every
-    /// drawing, an opened one too. Save (QSAVE) of an opened file keeps that file's version.
+    /// drawing, an opened one too; the Save As dialog starts from it. Save (QSAVE) of an opened
+    /// file keeps that file's version.
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
@@ -212,6 +214,7 @@ impl SaveFormat {
 }
 
 impl Default for UiState {
+    /// The interface as a first start shows it: every panel and bar on, the default save format and version.
     fn default() -> Self {
         UiState {
             docking: docking::default_workspace(),
@@ -362,6 +365,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// The Save As dialog's choices while it is open ([`saveas`]).
+    pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
     pub integrated_titlebar: bool,
@@ -536,6 +541,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
+            saveas: None,
             launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
             title_bar: None,
