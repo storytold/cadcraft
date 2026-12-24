@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoDraw, Block, Dimension, Drawing, Entity, EntityKind, EntityStore, HVal, Handle, Insert, Layer, Line, LwPolyline, MLeader, Space, TagKey,
-    Viewport, ViewportBounds, XrefStatus, anno_draw,
+    AnnoDraw, Block, Dimension, Drawing, Entity, EntityKind, EntityStore, HVal, Handle, Insert, Layer, Layout, Line, LwPolyline, MLeader, Space,
+    TagKey, Unknown, Viewport, ViewportBounds, XrefStatus, anno_draw,
 };
 use cadcraft_geom::{Bounds2, PolyVertex, Vec2, Vec3};
 use serde_json::{Value, json};
@@ -40,8 +40,9 @@ const CMD: &str = "exportlayout";
 
 /// Most viewports of a layout that are drawn, and so exported ([`cadcraft_render`]).
 const MAX_VIEWPORTS: usize = 256;
-/// Most objects the new drawing may take (a hostile file can show the same model space through
-/// hundreds of viewports), and most corners of the clips around those that cross an edge.
+/// Most objects the export may make (a hostile file can show the same model space through hundreds
+/// of viewports), and most corners of the clips around those that cross an edge. The blocks of the
+/// drawing that it takes along as they are don't count: there is one of each, as in the drawing.
 const MAX_OBJECTS: usize = 1_000_000;
 const MAX_CLIP_POINTS: usize = 8_000_000;
 
@@ -52,7 +53,7 @@ const MAX_LOOKED: usize = 50_000_000;
 pub(super) fn spec() -> CommandSpec {
     CommandSpec::new(CMD, "Export Layout to Model...", run)
         .menu(&["File", "Export Layout to Model..."])
-        .params("{path: .dwg or .dxf file to create, name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], leftOut?: {objects, viewports}}")
+        .params("{path: .dwg or .dxf file to create, name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], attached?: [xref names it still needs], leftOut?: {objects, viewports}}")
         .interactive(|_| Ok(Box::new(ExportM::default())))
 }
 
@@ -65,6 +66,8 @@ struct Report {
     clipped: usize,
     /// External references whose objects became the new drawing's own.
     bound: Vec<String>,
+    /// Those the new drawing refers to still.
+    attached: Vec<String>,
     /// Objects of another application without a picture, and viewports past [`MAX_VIEWPORTS`].
     lost_objects: usize,
     lost_viewports: usize,
@@ -222,11 +225,43 @@ impl View {
                     EntityKind::Insert(ins) => own(self, ins) || self.touches(d, &ins.block, depth + 1),
                     EntityKind::Dimension(Dimension { block: Some(b), .. }) => self.touches(d, b, depth + 1),
                     EntityKind::MLeader(MLeader { block: Some(ins), .. }) => own(self, ins) || self.touches(d, &ins.block, depth + 1),
+                    EntityKind::Unknown(u) => self.touches_picture(d, u, depth),
                     _ => false,
                 }
         });
         self.touched.insert(key, found);
         found
+    }
+
+    /// [`Self::touches`] for what another application's object draws.
+    fn touches_picture(&mut self, d: &Drawing, u: &Unknown, depth: usize) -> bool {
+        !u.is_ole_frame()
+            && u.graphics.iter().any(|g| {
+                self.is_frozen(&g.common.layer)
+                    || self.layer(&g.common.layer).is_some()
+                    || matches!(&g.kind, EntityKind::Insert(ins) if self.touches(d, &ins.block, depth + 1))
+            })
+    }
+
+    /// What another application's object draws, as this view shows it.
+    fn picture(&mut self, d: &Drawing, made: &mut Made, u: &Unknown, depth: usize) -> Result<Vec<Entity>> {
+        let mut parts = Vec::new();
+        for g in &u.graphics {
+            // Layer 0 in the picture is the object's, as in a block.
+            if g.common.layer != "0" && self.is_frozen(&g.common.layer) {
+                continue;
+            }
+            let mut g = g.clone();
+            if g.common.layer != "0"
+                && let Some(l) = self.layer(&g.common.layer)
+            {
+                g.common.layer.clone_from(l);
+            }
+            self.parts(d, made, &mut g, depth + 1)?;
+            parts.push(g);
+        }
+        made.room(parts.len())?;
+        Ok(parts)
     }
 
     /// The block to use for `name` as this view shows it: a copy without the objects on layers
@@ -279,6 +314,13 @@ impl View {
             EntityKind::Dimension(Dimension { block: Some(b), .. }) => self.swap(d, made, b, depth)?,
             EntityKind::MLeader(MLeader { block: Some(ins), .. }) => {
                 self.attributes(d, ins, depth == 0) | self.swap(d, made, &mut ins.block, depth)?
+            }
+            // The object writes itself as it was read, so what it draws here takes its place.
+            EntityKind::Unknown(u) if depth < cadcraft_doc::MAX_BLOCK_DEPTH && self.touches_picture(d, u, depth) => {
+                let parts = self.picture(d, made, u, depth)?;
+                let block = made.block("*U", Vec3::ZERO, parts);
+                e.kind = EntityKind::Insert(Insert { block, ..Default::default() });
+                true
             }
             _ => false,
         })
@@ -401,7 +443,7 @@ fn clipped(made: &mut Made, mut e: Entity, region: &Region) -> Result<Entity> {
         t.value.clone_from(&a.tag);
         e.kind = EntityKind::Text(t);
     }
-    let common = place::around();
+    let common = place::around(&e.common);
     let handle = e.handle;
     let block = made.block("*U", Vec3::ZERO, vec![e]);
     Ok(Entity { handle, common, kind: EntityKind::Insert(Insert { block, clip: Some(clip), ..Default::default() }) })
@@ -416,21 +458,33 @@ fn within(k: &EntityKind, area: &Bounds2) -> Option<EntityKind> {
 }
 
 /// How far an object may draw past its box: the box of text, and of what holds text, is a guess
-/// that wide letters go far beyond.
+/// that wide letters go far beyond, and that of a spline is measured at some of its points.
 fn slack(k: &EntityKind, b: &Bounds2, scale: f64) -> f64 {
     match k {
         EntityKind::Line(_)
         | EntityKind::Arc(_)
         | EntityKind::Circle(_)
         | EntityKind::Ellipse(_)
-        | EntityKind::Spline(_)
         | EntityKind::Hatch(_)
         | EntityKind::Solid(_)
         | EntityKind::Image(_)
         | EntityKind::Wipeout(_) => 0.0,
         EntityKind::LwPolyline(p) => region::width(p) * scale,
+        EntityKind::Spline(_) => 0.05 * b.width().max(b.height()),
         _ => b.width().max(b.height()),
     }
+}
+
+/// The viewports of `layout` that the export shows, and how many it leaves out ([`MAX_VIEWPORTS`]).
+fn viewports(d: &Drawing, layout: &Layout) -> (HashSet<Handle>, usize) {
+    let on_sheet = |e: &&Arc<Entity>| matches!(&e.kind, EntityKind::Viewport(vp) if vp.id != 1) && e.common.visible && !d.is_hidden_object(e.handle);
+    let all: Vec<Handle> = layout.entities.iter().filter(on_sheet).map(|e| e.handle).collect();
+    (all.iter().copied().take(MAX_VIEWPORTS).collect(), all.len().saturating_sub(MAX_VIEWPORTS))
+}
+
+/// The sheet's own view, whose frozen layers hide the sheet's objects.
+fn main_view(layout: &Layout) -> Option<Handle> {
+    layout.entities.iter().find(|e| matches!(&e.kind, EntityKind::Viewport(vp) if vp.id == 1)).map(|e| e.handle)
 }
 
 /// The drawing EXPORTLAYOUT writes for layout `name` of `src`.
@@ -439,11 +493,14 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
     let layout = src.layout(name).ok_or_else(|| bad(CMD, format!("no layout \"{name}\"")))?;
     let page_mm = cadcraft_render::paper::page_unit_mm(src, &layout.page);
     let paper_dashes = src.header.i64("PSLTSCALE", 1) != 0;
+    let (through, left_out) = viewports(src, layout);
+    report.lost_viewports = left_out;
+    let main = main_view(layout);
     let own: Vec<OwnLayers> = layout
         .entities
         .iter()
         .filter_map(|e| match &e.kind {
-            EntityKind::Viewport(vp) => Some(OwnLayers::of(src, e.handle, vp)),
+            EntityKind::Viewport(vp) if through.contains(&e.handle) || main == Some(e.handle) => Some(OwnLayers::of(src, e.handle, vp)),
             _ => None,
         })
         .collect();
@@ -480,24 +537,16 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
 
     let layout = d.layout(name).ok_or_else(|| bad(CMD, format!("no layout \"{name}\"")))?;
     let mut job = Job { d: &d, paper_dashes, made, out: Vec::new(), lost: HashSet::new(), looked: 0, tests: 0, report };
-    // The layers the sheet's own view freezes hide the sheet's objects.
-    let main = layout.entities.iter().find(|e| matches!(&e.kind, EntityKind::Viewport(vp) if vp.id == 1)).and_then(|e| views.get(&e.handle));
-    let frozen = main.map(|v| v.frozen.clone()).unwrap_or_default();
+    let frozen = main.and_then(|h| views.get(&h)).map(|v| v.frozen.clone()).unwrap_or_default();
     let mut sheet = View::new(0, frozen, HashMap::new());
     // The layers it freezes don't hide the borders of the other viewports.
     let border_view = View::new(0, HashSet::new(), HashMap::new());
-    let mut seen = 0usize;
     for e in layout.entities.iter() {
         let EntityKind::Viewport(vp) = &e.kind else {
             job.sheet(&mut sheet, e)?;
             continue;
         };
-        if vp.id == 1 || !e.common.visible || d.is_hidden_object(e.handle) {
-            continue;
-        }
-        seen += 1;
-        if seen > MAX_VIEWPORTS {
-            job.report.lost_viewports += 1;
+        if !through.contains(&e.handle) {
             continue;
         }
         if cadcraft_render::viewport_clip(&d, e.handle, vp).is_none() && shown(&d, &border_view, e) {
@@ -534,6 +583,8 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
     report.objects = out.len();
     let mut new = wblock::with_objects(&w, out.into_iter());
     new.plot_style_tables = src.plot_style_tables.clone();
+    report.attached = new.blocks.values().filter(|b| b.xref_path.is_some() && !b.name.contains('|')).map(|b| b.name.clone()).collect();
+    report.attached.sort();
     settings(&mut new, page_mm);
     Ok((new, report))
 }
@@ -632,8 +683,8 @@ impl Job<'_> {
                     let on_sheet = Bounds2::from_points(b.corners().map(|p| placing.matrix().apply(p)));
                     let slack = if matches!(e.kind, EntityKind::Point(_)) { point_size * scale } else { slack(&e.kind, &on_sheet, scale) };
                     match region.find(&on_sheet.expand(slack), &mut self.tests) {
-                        // Its box is a guess: see what it draws.
-                        Where::Across if slack > 0.0 => self.drawn(&placing, &frozen, &region, e),
+                        // Its box is a guess: see what it draws. Trimming looks closer at a spline.
+                        Where::Across if slack > 0.0 && !matches!(e.kind, EntityKind::Spline(_)) => self.drawn(&placing, &frozen, &region, e),
                         place => place,
                     }
                 }
@@ -759,6 +810,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         if !report.bound.is_empty() {
             s.echo(format!("External references are part of the new drawing: {}.", report.bound.join(", ")));
             o.insert("bound".into(), json!(report.bound));
+        }
+        if !report.attached.is_empty() {
+            s.echo(format!("Still external references, whose files the new drawing needs: {}.", report.attached.join(", ")));
+            o.insert("attached".into(), json!(report.attached));
         }
         if report.lost_objects + report.lost_viewports > 0 {
             s.echo(format!(

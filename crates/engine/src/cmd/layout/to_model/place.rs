@@ -23,10 +23,12 @@ pub(super) struct Placing {
     sheet: bool,
 }
 
-/// Properties for a block reference around an object that keep the look its ByBlock properties
-/// have outside a block. It is on layer 0, so what is on layer 0 in it stays there.
-pub(super) fn around() -> Common {
+/// Properties for a block reference around an object with properties `own`, that keep the look its
+/// ByBlock properties have outside a block. It is on the object's layer: layer 0 can be frozen, and
+/// what is on layer 0 in it is only seen on layer 0 then.
+pub(super) fn around(own: &Common) -> Common {
     Common {
+        layer: own.layer.clone(),
         color: Color::Index(7),
         linetype: "Continuous".into(),
         lineweight: Lineweight::Default,
@@ -82,8 +84,8 @@ impl Placing {
     fn put_at(&self, d: &Drawing, view: &mut View, made: &mut Made, mut e: Entity, depth: usize) -> Result<Option<Entity>> {
         e.common.anno_scales.clear();
         e.common.anno_moves.clear();
-        // A dimension's own block is made anew below.
-        if self.sheet || !matches!(e.kind, EntityKind::Dimension(_)) {
+        // A dimension's own block, and the picture of another application's object, are made below.
+        if !matches!(e.kind, EntityKind::Unknown(_)) && (self.sheet || !matches!(e.kind, EntityKind::Dimension(_))) {
             view.parts(d, made, &mut e, depth)?;
         }
         if let Some(l) = view.layer(&e.common.layer) {
@@ -92,7 +94,7 @@ impl Placing {
         if let EntityKind::Unknown(u) = &e.kind
             && !u.is_ole_frame()
         {
-            return self.picture(view, made, &e.common, u);
+            return self.picture(d, view, made, (&e.common, u), depth);
         }
         if self.sheet {
             if let EntityKind::Dimension(dm) = &mut e.kind {
@@ -186,13 +188,14 @@ impl Placing {
     /// The point an object is scaled about when it goes on the sheet inside a block drawn at the
     /// viewport's scale, because it has no size of its own to change: a feature control frame
     /// (its size is its style's), a point drawn at a fixed size, an OLE object that can't turn,
-    /// and in a turned view a table (it has no angle) and an ordinate dimension (it measures along
-    /// the axes).
+    /// and in a turned view a table (it has no angle), an ordinate dimension (it measures along the
+    /// axes) and a multileader with a short line to its text or block (it is drawn level).
     fn whole(&self, d: &Drawing, k: &EntityKind) -> Option<Vec3> {
         match k {
             EntityKind::Tolerance(t) => Some(t.insert),
             EntityKind::Table(t) => self.turned().then_some(t.insert),
             EntityKind::Dimension(dm) => (matches!(dm.kind, DimKind::Ordinate { .. }) && self.turned()).then_some(dm.p13),
+            EntityKind::MLeader(m) => (m.dogleg != 0.0 && self.turned()).then_some(m.landing),
             EntityKind::Point(p) => point_size(d).map(|_| p.p),
             EntityKind::Unknown(u) if u.is_ole_frame() && !cadcraft_doc::ole_frame_accepts(&self.m) => {
                 let b = cadcraft_geom::Bounds2::from_points(cadcraft_doc::ole_frame(&u.tags)?);
@@ -233,7 +236,7 @@ impl Placing {
             return Ok(Entity { handle: e.handle, kind: self.reference(block, p.p), common: e.common });
         }
         made.room(1)?;
-        let common = Common { ltscale: self.dashes_inside, ..around() };
+        let common = Common { ltscale: self.dashes_inside, ..around(&e.common) };
         let handle = e.handle;
         let block = made.block("*U", base, vec![e]);
         Ok(Entity { handle, common, kind: self.reference(block, base) })
@@ -241,21 +244,11 @@ impl Placing {
 
     /// Another application's object as a block of the picture it brought with it. Layer 0 and
     /// ByBlock in the picture stand for the object's own, as in a block.
-    fn picture(&self, view: &mut View, made: &mut Made, common: &Common, u: &Unknown) -> Result<Option<Entity>> {
-        let mut parts: Vec<Entity> = Vec::new();
-        for g in u.graphics.iter().filter(|g| g.common.layer == "0" || !view.is_frozen(&g.common.layer)) {
-            let mut g = g.clone();
-            if g.common.layer != "0"
-                && let Some(l) = view.layer(&g.common.layer)
-            {
-                g.common.layer.clone_from(l);
-            }
-            parts.push(g);
-        }
+    fn picture(&self, d: &Drawing, view: &mut View, made: &mut Made, (common, u): (&Common, &Unknown), depth: usize) -> Result<Option<Entity>> {
+        let parts = view.picture(d, made, u, depth)?;
         if parts.is_empty() {
             return Ok(None);
         }
-        made.room(parts.len())?;
         let mut common = common.clone();
         common.ltscale *= self.dashes_inside;
         let block = made.block("*U", Vec3::ZERO, parts);

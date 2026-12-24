@@ -1,7 +1,7 @@
 //! EXPORTLAYOUT: the new drawing's model space looks like the layout.
 
 use cadcraft_engine::cmd::file::set_image_decoder;
-use cadcraft_engine::doc::{Drawing, EntityKind, Handle, Space, Viewport};
+use cadcraft_engine::doc::{Drawing, Entity, EntityKind, Handle, Space, Viewport};
 use cadcraft_engine::{Input, Session};
 use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::raster::{RasterOptions, View, render};
@@ -407,4 +407,132 @@ fn the_command_line_asks_for_the_file_and_offers_to_open_it() {
     assert!(s.current_prompt().is_none());
     assert_eq!(s.docs.len(), open + 1, "the new drawing is open");
     assert!(s.doc().unwrap().model.len() > 20);
+}
+
+/// A block made for the export goes with the layer of the object in it: layer 0 can be frozen.
+#[test]
+fn a_frozen_layer_0_hides_nothing_else() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    run(&mut s, "layer.new", json!({ "name": "Walls", "color": 1, "current": true }));
+    run(&mut s, "solid", json!({ "points": [[-5, 2], [6, 2], [-5, 5], [6, 5]] }));
+    run(&mut s, "tolerance", json!({ "at": [3, 9], "symbol": "position", "tol1": "%%c0.1(M)", "datums": ["A"] }));
+    run(&mut s, "layer.set", json!({ "name": "0", "frozen": true }));
+    viewport(&mut s, [1.0, 1.0], [9.0, 7.0], [8.0, 6.0], 0.5);
+    let (r, new) = export(&mut s, &dir, "frozen.dxf");
+    assert_eq!(r["clipped"], 1, "{r}");
+    assert_same_picture(s.doc().unwrap(), &new);
+}
+
+/// The short line between a multileader and its text turns with the view.
+#[test]
+fn a_multileader_turns_with_its_viewport() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    run(&mut s, "mleader", json!({ "points": [[2, 2], [6, 7], [7, 7]], "text": "Lens" }));
+    look_at_leader(&mut s);
+    let h = viewport(&mut s, [1.0, 1.0], [9.0, 7.0], [7.0, 6.0], 0.6);
+    look(&mut s, h, |vp| vp.twist = std::f64::consts::FRAC_PI_2);
+    let (_, new) = export(&mut s, &dir, "leader.dxf");
+    assert_same_picture(s.doc().unwrap(), &new);
+}
+
+/// Make the short line of the multileaders long enough to compare.
+fn look_at_leader(s: &mut Session) {
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { unreachable!() };
+            m.dogleg = 2.0;
+            m.text.as_mut().unwrap().insert.x += 2.0;
+        })
+        .unwrap();
+}
+
+/// The picture another application's object brought with it, whole or inside a block, leaves out
+/// what a viewport freezes, in the blocks it refers to as well.
+#[test]
+fn pictures_of_other_objects_follow_the_viewports_layers() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    objects(&mut s);
+    let common = |layer: &str| cadcraft_engine::doc::Common { layer: layer.into(), ..Default::default() };
+    let insert = |block: &str, x: f64, y: f64| {
+        let insert = cadcraft_geom::Vec3::new(x, y, 0.0);
+        EntityKind::Insert(cadcraft_engine::doc::Insert { block: block.into(), insert, ..Default::default() })
+    };
+    let picture = |x: f64| {
+        let line = cadcraft_engine::doc::Line { a: cadcraft_geom::Vec3::new(x, 40.0, 0.0), b: cadcraft_geom::Vec3::new(x + 6.0, 44.0, 0.0) };
+        let part = |layer: &str, kind| Entity { handle: Handle(0), common: common(layer), kind };
+        let graphics = vec![part("Doors", EntityKind::Line(line)), part("0", insert("ROOM", x, 40.0)), part("Walls", insert("DOOR", x, 46.0))];
+        EntityKind::Unknown(cadcraft_engine::doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics })
+    };
+    let d = s.doc_mut().unwrap();
+    d.add(&Space::Model, common("Walls"), picture(2.0)).unwrap();
+    let mut block = cadcraft_engine::doc::Block::new("PROXY");
+    block.entities.push(Entity { handle: Handle(0xf000), common: common("Walls"), kind: picture(0.0) });
+    d.blocks.insert("PROXY".into(), std::sync::Arc::new(block));
+    d.add(&Space::Model, common("Walls"), insert("PROXY", 14.0, 0.0)).unwrap();
+    let a = viewport(&mut s, [0.5, 0.5], [5.0, 7.0], [12.0, 44.0], 0.17);
+    run(&mut s, "vplayer", json!({ "handle": a.hex(), "freeze": ["Doors"], "colors": { "Walls": 6 } }));
+    let (_, new) = export(&mut s, &dir, "proxies.dxf");
+    assert_same_picture(s.doc().unwrap(), &new);
+}
+
+/// A curve given as very many short pieces is cut at the edge as any other.
+#[test]
+fn a_dense_polyline_is_trimmed() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    let n = 40_000;
+    let vertices: Vec<[f64; 2]> = (0..=n).map(|i| f64::from(i) / f64::from(n)).map(|t| [-5.0 + 12.0 * t, 5.0 + (t * 9.0).sin()]).collect();
+    run(&mut s, "pline", json!({ "vertices": vertices }));
+    viewport(&mut s, [1.0, 1.0], [9.0, 7.0], [8.0, 6.0], 0.5);
+    let (r, new) = export(&mut s, &dir, "dense.dxf");
+    assert_eq!((&r["trimmed"], &r["clipped"]), (&json!(1), &json!(0)), "{r}");
+    assert_same_picture(s.doc().unwrap(), &new);
+}
+
+/// A curve's box is measured at some of its points only: one that ends just past them, beyond the
+/// viewport's edge, is still cut there.
+#[test]
+fn a_spline_a_little_over_the_edge_is_cut() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    // Most of the parameter range is spent at the ends, so the bulge between is measured coarsely.
+    let control = [[0.0, 0.0], [0.0, 1.0], [0.0, 3.0], [8.0, 5.0], [4.0, 9.0], [0.0, 11.0], [0.0, 12.0]].map(|[x, y]| Vec2::new(x, y)).to_vec();
+    let knots = vec![0.0, 0.0, 0.0, 1000.0, 1000.01, 1000.02, 1000.03, 2000.0, 2000.0, 2000.0];
+    let curve = cadcraft_geom::Spline { degree: 2, knots, control, ..Default::default() };
+    let far = (0..=100_000).map(|i| curve.eval(1000.0 + 0.03 * f64::from(i) / 100_000.0).x).fold(0.0, f64::max);
+    let measured = curve.bounds().max.x;
+    assert!(far - measured > 1e-3, "the case this test is about: {far} and {measured}");
+    s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Spline(curve)).unwrap();
+    let edge = (far + measured) / 2.0;
+    viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [edge - 7.5, 6.0], 0.4);
+    let (r, _) = export(&mut s, &dir, "spline.dxf");
+    assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
+}
+
+/// A reference that is not loaded can't become part of the new drawing: the answer names it.
+#[test]
+fn a_reference_that_stays_attached_is_named() {
+    let dir = TempDir::new("exportlayout");
+    let mut site = session();
+    run(&mut site, "circle", json!({ "center": [5, 5], "radius": 3 }));
+    run(&mut site, "saveas", json!({ "path": dir.path_str("site.dxf") }));
+    let mut s = session();
+    run(&mut s, "saveas", json!({ "path": dir.path_str("host.dxf") }));
+    run(&mut s, "xattach", json!({ "path": "site.dxf", "at": [0, 0] }));
+    run(&mut s, "line", json!({ "points": [[0, 0], [9, 9]] }));
+    viewport(&mut s, [1.0, 1.0], [9.0, 7.0], [5.0, 5.0], 0.5);
+    run(&mut s, "saveas", json!({ "path": dir.path_str("host.dxf") }));
+    let (r, _) = export(&mut s, &dir, "whole.dxf");
+    assert!(r.get("attached").is_none(), "{r}");
+    std::fs::remove_file(dir.join("site.dxf")).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "open", json!({ "path": dir.path_str("host.dxf") }));
+    let (r, _) = export(&mut s, &dir, "part.dxf");
+    assert_eq!((r.get("bound"), &r["attached"]), (None, &json!(["site"])), "{r}");
+    assert!(s.log.iter().any(|l| l.contains("site") && l.contains("needs")), "{:?}", s.log);
 }

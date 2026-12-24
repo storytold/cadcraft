@@ -1,13 +1,15 @@
 //! File > Export Layout to Model...: the save dialog, then the question whether to open the file.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_ui_egui::{CadApp, Services};
 use serde_json::json;
+
+use crate::temp_dir::TempDir;
 
 /// The hooks the other modules of this binary install, so whichever runs first works.
 fn hooks() {
@@ -39,28 +41,14 @@ fn prompt(app: &CadApp) -> String {
     app.session.current_prompt().map(|p| p.message).unwrap_or_default()
 }
 
-/// A file of the test's own, removed when the test ends.
-struct File(PathBuf);
-
-impl File {
-    fn new(name: &str) -> File {
-        File(std::env::temp_dir().join(format!("cadcraft-export-layout-{}-{name}", std::process::id())))
-    }
-}
-
-impl Drop for File {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 #[test]
 fn the_dialogs_file_is_written_and_opened_on_request() {
-    let file = File::new("new.dwg");
-    let (mut app, asked) = app(Some(&file.0));
+    let dir = TempDir::new("export-layout");
+    let file = dir.join("new.dwg");
+    let (mut app, asked) = app(Some(&file));
     app.start("exportlayout");
     assert!(asked.borrow().iter().all(|n| n.contains("Layout1") && !n.contains(['/', '\\'])), "a file name: {asked:?}");
-    assert!(file.0.exists(), "{:?}", app.session.log);
+    assert!(file.exists(), "{:?}", app.session.log);
     assert!(prompt(&app).starts_with("Open the new drawing"), "{}", prompt(&app));
     app.cmdline("");
     assert!(!app.session.prompting());
@@ -69,36 +57,38 @@ fn the_dialogs_file_is_written_and_opened_on_request() {
     app.start("exportlayout");
     app.cmdline("y");
     assert_eq!(app.session.docs.len(), 2);
-    assert_eq!(app.session.state().unwrap().path.as_deref(), file.0.to_str());
+    assert_eq!(app.session.state().unwrap().path.as_deref(), file.to_str());
 }
 
 /// The dialog asked before giving a file that is there; it did not for one whose extension the
 /// command adds.
 #[test]
 fn replacing_a_file_is_asked_once() {
-    let file = File::new("old.dwg");
-    std::fs::write(&file.0, "older").unwrap();
-    let (mut picked, _) = app(Some(&file.0));
+    let dir = TempDir::new("export-layout");
+    let file = dir.join("old.dwg");
+    std::fs::write(&file, "older").unwrap();
+    let (mut picked, _) = app(Some(&file));
     picked.start("exportlayout");
     assert!(prompt(&picked).starts_with("Open the new drawing"), "{}", prompt(&picked));
-    assert_ne!(std::fs::read(&file.0).unwrap(), b"older");
+    assert_ne!(std::fs::read(&file).unwrap(), b"older");
 
-    std::fs::write(&file.0, "older").unwrap();
-    let (mut bare, _) = app(Some(&file.0.with_extension("")));
+    std::fs::write(&file, "older").unwrap();
+    let (mut bare, _) = app(Some(&file.with_extension("")));
     bare.start("exportlayout");
     assert!(prompt(&bare).contains("already exists"), "{}", prompt(&bare));
-    assert_eq!(std::fs::read(&file.0).unwrap(), b"older");
+    assert_eq!(std::fs::read(&file).unwrap(), b"older");
 }
 
 /// A sheet with nothing on it: the reason shows, and no prompt is left behind.
 #[test]
 fn a_refused_export_says_why() {
-    let file = File::new("none.dwg");
-    let (mut app, _) = app(Some(&file.0));
+    let dir = TempDir::new("export-layout");
+    let file = dir.join("none.dwg");
+    let (mut app, _) = app(Some(&file));
     app.session.execute("layout.new", &json!({ "name": "Empty", "viewport": false })).unwrap();
     app.session.execute("layout.set", &json!({ "name": "Empty" })).unwrap();
     app.start("exportlayout");
-    assert!(!app.session.prompting() && !file.0.exists());
+    assert!(!app.session.prompting() && !file.exists());
     assert!(app.status.as_ref().is_some_and(|s| format!("{s:?}").contains("nothing to export")), "{:?}", app.status);
 }
 

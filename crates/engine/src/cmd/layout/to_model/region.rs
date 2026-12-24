@@ -94,7 +94,8 @@ impl Region {
             return None;
         }
         let edges: Vec<(Line, Bounds2)> = self.edges().map(|l| (l, Bounds2::from_points([l.a, l.b]))).collect();
-        let mut inside = false;
+        // How much lies inside. A little of it may only be where the object touches the outline.
+        let mut inside = 0.0;
         let mut longest: Option<(f64, Vec2)> = None;
         for line in &lines {
             // Where the outline crosses the line, as distances along it.
@@ -115,15 +116,12 @@ impl Region {
             stops.sort_by(f64::total_cmp);
             for (from, to) in stops.iter().zip(stops.iter().skip(1)) {
                 let len = to - from;
-                if len <= 4.0 * tol {
-                    continue;
-                }
                 let mid = (from + to) / 2.0;
                 let n = walk.partition_point(|(start, _)| *start <= mid).saturating_sub(1);
                 let Some((start, l)) = walk.get(n) else { continue };
                 let p = l.at(((mid - start) / l.len().max(f64::MIN_POSITIVE)).clamp(0.0, 1.0));
                 if self.holds(p, 2.0 * tol) {
-                    inside = true;
+                    inside += len;
                 } else if longest.is_none_or(|(l, _)| len > l) {
                     longest = Some((len, p));
                 }
@@ -131,7 +129,7 @@ impl Region {
         }
         Some(match longest {
             None => Found::AllInside,
-            Some(_) if !inside => Found::AllOutside,
+            Some(_) if inside <= 4.0 * tol => Found::AllOutside,
             Some((_, p)) => Found::Part(p),
         })
     }
