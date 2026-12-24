@@ -940,10 +940,9 @@ impl<'a> Builder<'a> {
     /// is spent and the parts left are not joined.
     #[cfg(not(target_arch = "wasm32"))]
     fn join(&mut self, parts: Vec<DisplayList>) {
-        let points = |l: &DisplayList| l.verts.len().saturating_add(l.tris.len());
         for part in parts {
             if self.list.prims.len().saturating_add(part.prims.len()) > self.max_prims
-                || points(&self.list).saturating_add(points(&part)) > self.max_points
+                || self.list.held_points().saturating_add(part.held_points()) > self.max_points
             {
                 self.spend();
                 return;

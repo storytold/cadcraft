@@ -4781,3 +4781,35 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
         assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
     }
 }
+
+/// The unpainted areas of open hatch paths take room in a list as painted ones do: clipped copies
+/// of them stop at the list's limits and say so to the caller, and what follows finds no room.
+#[test]
+fn unpainted_areas_count_against_the_list_limits() {
+    use crate::viewports::{Clip, Limits, append_clipped, append_clipped_keep};
+    let corner = |x: f64| [Vec2::new(x, 0.0), Vec2::new(x + 0.5, 0.0), Vec2::new(x, 0.5)];
+    let src = DisplayList { unpainted: (0..100).flat_map(|i| corner(f64::from(i))).collect(), ..DisplayList::default() };
+    let all = Clip::Rect(Bounds2::new(Vec2::new(-1.0, -1.0), Vec2::new(200.0, 1.0)));
+    for (name, append) in [("plain", append_clipped as fn(&mut DisplayList, &DisplayList, &Clip, Limits) -> bool), ("kept", append_clipped_keep)] {
+        let mut dst = DisplayList::default();
+        assert!(append(&mut dst, &src, &all, Limits { points: 300, prims: 10 }) && !dst.truncated, "{name}: all of it fits");
+        assert!(!append(&mut dst, &src, &all, Limits { points: 450, prims: 10 }), "{name}: half of it fits");
+        assert!(dst.truncated && dst.unpainted.len() == 450, "{name}: {}", dst.unpainted.len());
+        assert!(!Limits { points: 450, prims: 10 }.room(&mut dst, 1), "{name}: no room is left");
+        assert!(Limits { points: 451, prims: 10 }.room(&mut dst, 1), "{name}: room for one point");
+    }
+}
+
+/// An unpainted area cut by an outline whose own triangles stop short may lose a part, and says so
+/// as a painted one does.
+#[test]
+fn an_unpainted_area_cut_by_an_incomplete_outline_says_so() {
+    let strips = crate::clip::PolyClip::new(&crate::fill::tests::lattice(512)).unwrap();
+    let square = |x: f64, y: f64, s: f64| {
+        let (a, b, c, d) = (Vec2::new(x, y), Vec2::new(x + s, y), Vec2::new(x + s, y + s), Vec2::new(x, y + s));
+        DisplayList { unpainted: vec![a, b, c, a, c, d], ..DisplayList::default() }
+    };
+    assert!(crate::clip_list(&square(999.9, 1000.0, 0.2), &strips).truncated, "across an edge, past the triangles");
+    let whole = crate::clip_list(&square(0.3, 0.1, 0.1), &strips);
+    assert!(!whole.truncated && whole.unpainted.len() == 6, "wholly inside");
+}

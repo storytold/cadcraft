@@ -213,6 +213,14 @@ impl DisplayList {
     }
 }
 
+impl DisplayList {
+    /// The points the list holds, which its limits count: polyline vertices and the corners of
+    /// painted and unpainted triangles.
+    pub(crate) fn held_points(&self) -> usize {
+        self.verts.len().saturating_add(self.tris.len()).saturating_add(self.unpainted.len())
+    }
+}
+
 /// Append `src` to `dst`: its primitives index into `dst`'s vertex and triangle arrays.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {

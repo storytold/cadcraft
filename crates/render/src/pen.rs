@@ -91,7 +91,7 @@ pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points:
     let mut budget = MAX_PATTERN_CELLS;
     for (i, pen) in pens.iter().enumerate() {
         let Some(p) = list.prims.get(i).copied() else { break };
-        let room = max_points.saturating_sub(list.verts.len().saturating_add(list.tris.len()));
+        let room = max_points.saturating_sub(list.held_points());
         let out = match p.kind {
             Kind::Polyline if pen.shapes_lines() && p.lw > WIDE_MM => {
                 let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
@@ -475,6 +475,10 @@ mod tests {
             assert_eq!(cut.prims[1..], built.prims[1..], "{extra}");
             assert!(cut.pens.is_empty(), "{extra}: the pens are used up");
         }
+        // Unpainted areas take room too.
+        let mut cut = DisplayList { unpainted: vec![Vec2::ZERO; 3], ..built.clone() };
+        apply_within(&mut cut, 1.0, points(&built) + first);
+        assert!(cut.truncated && cut.prims == built.prims, "no room beside the unpainted area");
         // A fill pattern without room stays a solid fill.
         let checker = Pen { fill: FillStyle::Checkerboard, ..Pen::default() };
         let built = styled([Pen::default(), Pen::default(), Pen::default(), checker]);

@@ -231,7 +231,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // own list but not the layout's would stop the append part-way and spend the build, leaving
     // out contents and layout objects whose plain lines fit.
     let limits = b.limits();
-    let room = limits.points.saturating_sub(b.list.verts.len().saturating_add(b.list.tris.len()));
+    let room = limits.points.saturating_sub(b.list.held_points());
     pen::apply_within(&mut sub.list, unit_mm, room);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
@@ -296,7 +296,7 @@ impl Limits {
     /// Whether `list` has room for one more primitive of `n` points; when it has none, the list
     /// is marked truncated.
     pub(crate) fn room(self, list: &mut DisplayList, n: usize) -> bool {
-        let ok = list.prims.len() < self.prims && list.verts.len().saturating_add(list.tris.len()).saturating_add(n) <= self.points;
+        let ok = list.prims.len() < self.prims && list.held_points().saturating_add(n) <= self.points;
         if !ok {
             list.truncated = true;
         }
@@ -306,7 +306,7 @@ impl Limits {
     /// The room `list` has left: what a clip appending to it may produce.
     fn left(self, list: &DisplayList) -> clip::Cap {
         let pieces = self.prims.saturating_sub(list.prims.len());
-        let points = if pieces == 0 { 0 } else { self.points.saturating_sub(list.verts.len().saturating_add(list.tris.len())) };
+        let points = if pieces == 0 { 0 } else { self.points.saturating_sub(list.held_points()) };
         clip::Cap { points, pieces }
     }
 }
@@ -332,8 +332,7 @@ pub(crate) enum Clip<'a> {
 /// Append `src` to `dst`, clipped to `clip`, within `limits`; false once a piece did not fit
 /// (`dst` is then marked truncated and nothing after that piece is appended).
 pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
-    append_unpainted(dst, &src.unpainted, clip, limits);
-    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits))
+    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits)) && append_unpainted(dst, &src.unpainted, clip, limits)
 }
 
 /// Append `src` to `dst` clipped to `clip` within `limits`, keeping each primitive's plot style
@@ -342,7 +341,6 @@ pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Cl
 pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
     let texts: std::collections::HashMap<usize, &PlotText> =
         src.texts.iter().filter(|t| t.prim != PlotText::NONE && t.prim != PlotText::CLIPPED).map(|t| (t.prim as usize, t)).collect();
-    append_unpainted(dst, &src.unpainted, clip, limits);
     for (i, p) in src.prims.iter().enumerate() {
         let first = dst.prims.len();
         let fits = clip_prim(dst, src, p, clip, limits);
@@ -371,25 +369,29 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
             return false;
         }
     }
-    true
+    append_unpainted(dst, &src.unpainted, clip, limits)
 }
 
-/// Carry `src`'s unpainted areas into `dst`, clipped as fills are.
-fn append_unpainted(dst: &mut DisplayList, src: &[Vec2], clip: &Clip, limits: Limits) {
+/// Carry `src`'s unpainted areas into `dst`, clipped as fills are; false when part of them did not
+/// fit.
+fn append_unpainted(dst: &mut DisplayList, src: &[Vec2], clip: &Clip, limits: Limits) -> bool {
     if src.is_empty() {
-        return;
+        return true;
     }
     let max = limits.left(dst).points;
     let (cut, all) = match clip {
         Clip::Rect(rect) => clip::clip_triangles_within(src, rect, max),
-        Clip::Poly(c) => c.clip_triangles_within(src, max),
+        Clip::Poly(c) => {
+            dst.truncated |= c.may_leave_out(src);
+            c.clip_triangles_within(src, max)
+        }
         Clip::Outside(c) => c.clip_triangles_outside_within(src, max),
     };
     for q in &cut {
         dst.bounds.add(*q);
     }
     dst.unpainted.extend(cut);
-    whole(dst, all);
+    whole(dst, all)
 }
 
 /// Append primitive `p` of `src` to `dst`, clipped to `clip`, within `limits`; false when a piece
