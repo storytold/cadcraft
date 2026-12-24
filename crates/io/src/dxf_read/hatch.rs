@@ -87,16 +87,16 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // The most edges read. A path kept for the save is kept whole, as the writer writes its
         // curves as any number of lines: the tags of the file are its limit.
         let most = if not_closed { i64::MAX } else { 1_000_000 };
-        let (points, edges, closed) = if polyline {
+        let (points, edges, closed, sampled_curve) = if polyline {
             let (points, closed) = polyline_boundary(tags, &mut i, most)?;
             let whole = 0..points.len();
-            (points, vec![whole], closed)
+            (points, vec![whole], closed, false)
         } else {
             let mut open = EdgeBudget { left: curves.open_left, cut: false };
-            let (points, edges) = edge_boundary(tags, &mut i, most, if not_closed { &mut open } else { &mut budget })?;
+            let (points, edges, sampled_curve) = edge_boundary(tags, &mut i, most, if not_closed { &mut open } else { &mut budget })?;
             curves.open_left = open.left;
             budget.cut |= open.cut;
-            (points, edges, true)
+            (points, edges, true, sampled_curve)
         };
         let sources = boundary_sources(tags, &mut i);
         // Stored as read (#4061), except Derived (4) cleared when the hatch brought
@@ -113,6 +113,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         if closed && verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
         }
+        // An elliptic or spline edge was read as sampled points, not as the exact curve.
+        let stored = if sampled_curve { stored | HatchLoop::SAMPLED_CURVE } else { stored };
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), open: !closed, sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
@@ -189,15 +191,21 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize, most: i64) -> Option<(Vec<
     Some((vertices, closed))
 }
 
-/// An edge path's points, each edge read on its own and all back to back, and where each edge's
-/// are. [`chain::chain`] joins them.
-fn edge_boundary(tags: &[Tag], index: &mut usize, most: i64, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<std::ops::Range<usize>>)> {
+/// An edge path's points, each edge read on its own and all back to back, where each edge's are,
+/// and whether an elliptic or spline edge was sampled into them. [`chain::chain`] joins them.
+fn edge_boundary(
+    tags: &[Tag],
+    index: &mut usize,
+    most: i64,
+    budget: &mut EdgeBudget,
+) -> Option<(Vec<PolyVertex>, Vec<std::ops::Range<usize>>, bool)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, most) as usize;
     *index += 1;
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
+    let mut sampled_curve = false;
     for _ in 0..count {
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
@@ -209,13 +217,14 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, most: i64, budget: &mut EdgeBu
             4 => spline_edge(tags, index, &mut edge, budget),
             _ => {}
         }
+        sampled_curve |= matches!(kind, 3 | 4) && !edge.is_empty();
         if !edge.is_empty() {
             let start = points.len();
             points.append(&mut edge);
             edges.push(start..points.len());
         }
     }
-    Some((points, edges))
+    Some((points, edges, sampled_curve))
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {

@@ -271,9 +271,11 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
 /// point well inside it: loops may share an edge, so a point on the boundary can read as on either
 /// side, and a point just inside an outer loop's edge can be in an island drawn against that edge.
 /// Of two loops that fill the same area the first counts as the larger. Each loop is tested about its
-/// own first vertex: far from the world origin the point inside it could round onto an edge.
+/// own first vertex: far from the world origin the point inside it could round onto an edge. A hatch
+/// can have thousands of islands side by side, so the extents are compared before the loops.
 pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
     let areas: Vec<f64> = loops.iter().map(|l| filled_area(l)).collect();
+    let boxes: Vec<Bounds2> = loops.iter().map(|l| Bounds2::from_points(l.iter().copied())).collect();
     let mut local: Vec<Vec2> = Vec::new();
     loops
         .iter()
@@ -288,11 +290,14 @@ pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
             set_local(&mut local, l);
             let Some(p) = interior_point(&local) else { return 0 };
             let larger = |j: usize, other: &f64| other.total_cmp(area).then(i.cmp(&j)).is_gt();
+            // Taken about the same origin as the loops, so that both round alike.
+            let reaches = |b: &Bounds2| Bounds2 { min: b.min - origin, max: b.max - origin }.contains(p);
             let mut encloses = |o: &[Vec2]| {
                 set_local(&mut local, o);
                 point_in_polygon(&local, p)
             };
-            loops.iter().zip(&areas).enumerate().filter(|(j, (o, other))| *j != i && larger(*j, other) && encloses(o)).count()
+            let others = loops.iter().zip(&areas).zip(&boxes).enumerate();
+            others.filter(|(j, ((o, other), b))| *j != i && larger(*j, other) && reaches(b) && encloses(o)).count()
         })
         .collect()
 }

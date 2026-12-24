@@ -1939,15 +1939,17 @@ impl Map<'_> {
             i += 1;
             if r.code == 102 && r.value.trim().starts_with('{') {
                 // A `{NAME` group is a handle list (`{ACAD_REACTORS 330 … }`) only when every
-                // group inside it is a reference. Application data groups also use 102 brackets
-                // with mixed values and their own closing form — the AcDs thumbnail schema's
+                // group inside it is a reference under one code. Application data groups also use 102
+                // brackets with mixed values and their own closing form — the AcDs thumbnail schema's
                 // `{ATTRRECORD 341 h 2 name 280 1 291 1 ATTRRECORD}` — and collapsing those into
                 // a handle list rewrote the handle under the LAST code read (291, a bool) and
-                // dropped the rest, which strict DXF readers reject. Those are written as read,
-                // references remapped, by the plain path below.
+                // dropped the rest, which strict DXF readers reject. References under different
+                // codes are a record too (a layer's linetype in one viewport: `335` viewport,
+                // `343` linetype). Those are written as read, references remapped, by the plain
+                // path below: a dangling one becomes null, so the others keep their places.
                 let end = (i..o.tags.len()).find(|&k| o.tags[k].code == 102).unwrap_or(o.tags.len());
                 let inner = &o.tags[i..end];
-                if !inner.is_empty() && !inner.iter().all(|n| is_pointer(n.code)) {
+                if inner.first().is_some_and(|f| !is_pointer(f.code) || inner.iter().any(|n| n.code != f.code)) {
                     out.push(tag(r));
                     continue;
                 }
@@ -2873,6 +2875,32 @@ fn seed_index(tags: &[Tag]) -> Option<usize> {
 /// The header's next free handle.
 fn seed(tags: &[Tag]) -> u64 {
     seed_index(tags).and_then(|i| tags.get(i)).and_then(|t| Handle::parse_hex(&t.str())).map_or(0, |h| h.0)
+}
+
+/// How far above the seed the DWG encoder may number the records it adds, far more than it does.
+const ENCODER_ROOM: u64 = 0x1_0000;
+
+/// Moves the header's next free handle past the arbitrary handles (320–329) saved as read just above
+/// it: the DWG encoder numbers the records it adds from there, and none of them may take the number of
+/// a handle that names no record ([`Map::group`]). Handles further up are out of its reach, and following
+/// them could use up the numbers left for new objects.
+pub(crate) fn seed_past_arbitrary_handles(tags: &mut [Tag]) {
+    let Some(at) = seed_index(tags) else { return };
+    let old = seed(tags);
+    let mut held: Vec<u64> = tags
+        .iter()
+        .filter(|t| matches!(t.code, 320..=329))
+        .filter_map(|t| Handle::parse_hex(&t.str()))
+        .map(|h| h.0)
+        .filter(|h| (old..cadcraft_doc::HANDLE_LIMIT).contains(h))
+        .collect();
+    held.sort_unstable();
+    let next = held.into_iter().fold(old, |next, h| if h.saturating_sub(next) < ENCODER_ROOM { h + 1 } else { next });
+    if next != old
+        && let Some(t) = tags.get_mut(at)
+    {
+        *t = Tag::s(5, format!("{next:X}"));
+    }
 }
 
 /// New handles for records added to written tags: above the seed and every handle written, and
