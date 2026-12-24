@@ -377,7 +377,7 @@ mod tests {
                 Tag::s(102, "{ACME"),
                 Tag::s(100, "acdbblocklookupparameter"),
                 Tag::s(102, "}"),
-                Tag::s(100, "AcDbBlockLookupParameter"),
+                Tag::s(100, "acdbblocklookupparameter"),
             ]
         };
         let mut tags = group();
