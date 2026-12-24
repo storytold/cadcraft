@@ -1,5 +1,8 @@
 //! What a scroll over the drawing does: a mouse wheel zooms, also one its driver smooths, and
 //! fingers on a trackpad pan, or zoom with ⇧ for panning when Options say so.
+//!
+//! The zoom modifier here is `COMMAND`, not `CTRL`: only macOS names a scroll's source, and on Linux
+//! craft-ui turns a Ctrl scroll by points into a pinch, so the scroll itself would not arrive.
 
 use cadcraft_engine::{Session, View};
 use cadcraft_ui_egui::{CadApp, Services};
@@ -57,10 +60,10 @@ const STILL: (f64, f64) = (0.0, 0.0);
 #[test]
 fn a_wheel_zooms_once_when_ctrl_is_let_go_during_the_scroll() {
     let mut h = harness();
-    let [held, let_go] = [Modifiers::CTRL, Modifiers::NONE].map(|last| {
+    let [held, let_go] = [Modifiers::COMMAND, Modifiers::NONE].map(|last| {
         for phase in [Phase::Start, Phase::Move] {
             let (unit, delta) = (egui::MouseWheelUnit::Point, vec2(0.0, 20.0));
-            h.input_mut().events.push(egui::Event::MouseWheel { unit, delta, phase, source: Source::Wheel, modifiers: Modifiers::CTRL });
+            h.input_mut().events.push(egui::Event::MouseWheel { unit, delta, phase, source: Source::Wheel, modifiers: Modifiers::COMMAND });
         }
         scroll(&mut h, Source::Wheel, Phase::Move, vec2(0.0, 20.0), last).0
     });
@@ -113,7 +116,7 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
     assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
 
     // Ctrl zooms like a pinch until the fingers lift: no pan with it, also after Ctrl is let go.
-    let both = Modifiers::CTRL | Modifiers::SHIFT;
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
     scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, both);
     for modifiers in [both, Modifiers::SHIFT] {
         let (_, pan) = scroll(&mut h, Source::Trackpad, Phase::Move, vec2(20.0, 20.0), modifiers);
@@ -122,15 +125,15 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
 
     // Fingers that rest long enough for egui to forget Ctrl go on zooming.
     h.run_steps(8);
-    assert!(scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::CTRL).0 >= 1.0);
-    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::CTRL).0 > 1.0);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::COMMAND).0 >= 1.0);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::COMMAND).0 > 1.0);
     h.run_steps(8);
     assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
 
     // Letting go of Ctrl does not stop the zoom without animation effects either.
     h.state_mut().run("options", json!({ "animations": "off" })).unwrap();
-    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::CTRL);
-    for modifiers in [Modifiers::CTRL, Modifiers::NONE] {
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::COMMAND);
+    for modifiers in [Modifiers::COMMAND, Modifiers::NONE] {
         assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), modifiers).0 > 1.0, "{modifiers:?}");
     }
     // A diagonal Ctrl scroll whose directions cancel out zooms by nothing; it does not pan instead.
