@@ -1,6 +1,6 @@
 //! #3213, with the real DXF and DWG readers and writers: a drawing read from a 2013 DXF (AC1027)
 //! exported or saved as a 2000 DXF or DWG says AC1015, and a plain export keeps the drawing's own
-//! version.
+//! version. A multileader in an old version is written the same way at every save.
 //!
 //! In its own test binary, not `tests/it`, because it installs the real io hooks. The hooks are
 //! process-wide and set once (`set_io` and `set_write_as` keep the first value), so in `tests/it`
@@ -106,4 +106,59 @@ fn a_2013_drawing_exports_and_saves_as_a_2000_dwg() {
     assert_eq!(dwg_version(&std::fs::read(&copy).unwrap()), "AC1015");
     s.execute("open", &json!({ "path": copy })).unwrap();
     assert_eq!(radii(&s), [5.0]);
+}
+
+/// A session with one multileader.
+fn mleader_session() -> Session {
+    let mut s = Session::new();
+    s.execute("mleader", &json!({ "points": [[0, 0], [5, 5]], "text": "NOTE" })).unwrap();
+    s
+}
+
+/// Whether the DXF at `path` holds a MULTILEADER.
+fn holds_mleader(path: &str) -> bool {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().map(str::trim);
+    std::iter::from_fn(|| Some((lines.next()?, lines.next()?))).any(|p| p == ("0", "MULTILEADER"))
+}
+
+/// Saving as an older version makes that the drawing's version, but not the version its
+/// multileaders were read in: a second save breaks them into LEADER and MTEXT as the first did.
+#[test]
+fn a_multileader_saved_as_2000_is_written_the_same_way_every_time() {
+    install();
+    let dir = TempDir::new("mleader-saveas");
+    let (file, copy) = (dir.path_str("plan.dxf"), dir.path_str("plan-2000.dxf"));
+    let mut s = mleader_session();
+    let twice = |s: &mut Session, what: &str| {
+        for n in ["first", "second"] {
+            s.execute("saveas", &json!({ "path": copy, "version": "2000" })).unwrap();
+            assert!(!holds_mleader(&copy), "{what}, the {n} save");
+        }
+        s.execute("qsave", &json!({})).unwrap();
+        assert!(!holds_mleader(&copy), "{what}, saved again");
+    };
+    // Made here, then read from a 2018 file.
+    s.execute("saveas", &json!({ "path": file })).unwrap();
+    twice(&mut s, "a new drawing");
+    assert!(holds_mleader(&file));
+    s.execute("open", &json!({ "path": file })).unwrap();
+    twice(&mut s, "a 2018 drawing");
+}
+
+/// WBLOCK writes in the source's version: a 2004 file's multileader stays one.
+#[test]
+fn wblock_from_a_2004_drawing_keeps_its_multileader() {
+    install();
+    let dir = TempDir::new("mleader-wblock");
+    let (file, out) = (dir.path_str("plan.dxf"), dir.path_str("part.dxf"));
+    let mut s = mleader_session();
+    s.execute("saveas", &json!({ "path": file, "version": "2007" })).unwrap();
+    let old = std::fs::read_to_string(&file).unwrap().replacen("AC1021", "AC1018", 1);
+    std::fs::write(&file, old).unwrap();
+    s.execute("open", &json!({ "path": file })).unwrap();
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).unwrap().handle.hex();
+    s.execute("wblock", &json!({ "path": out, "handles": [h] })).unwrap();
+    assert_eq!(header_version(&std::fs::read_to_string(&out).unwrap()), "AC1018");
+    assert!(holds_mleader(&out));
 }

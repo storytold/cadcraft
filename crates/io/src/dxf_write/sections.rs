@@ -1855,7 +1855,12 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    let mleader_as_read = target < Version::R2007 && crate::save_version(d) <= target;
+    // R2000 is the oldest version written, so every target has the CLASSES section a MULTILEADER needs.
+    // The DWG writer leaves the MLEADERSTYLEs out of an R2000 file (acadrust's
+    // `prepare_legacy_document`), and a multileader needs its style.
+    let keeps_styles = !bridge || target >= Version::R2004;
+    let mleader_as_read =
+        target < Version::R2007 && keeps_styles && d.foreign.mleaders.as_deref().and_then(Version::for_acadver).is_some_and(|read| read <= target);
     let mut cx = Ctx {
         paper_views: paper_views(d),
         target,

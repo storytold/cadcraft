@@ -633,7 +633,10 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         .map(|(h, k)| (h, k.clone()))
         .take(MAX_OBJECTS)
         .collect();
-    if !f.is_empty() || !f.handles.is_empty() {
+    if all_entities(d).any(|e| matches!(e.kind, EntityKind::MLeader(_))) {
+        f.mleaders = file_version(secs);
+    }
+    if !f.is_empty() || !f.handles.is_empty() || f.mleaders.is_some() {
         d.foreign = Arc::new(f);
     }
 }

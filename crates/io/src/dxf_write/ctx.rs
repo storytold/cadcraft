@@ -77,10 +77,11 @@ pub(super) struct Ctx {
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
-    /// Multileaders are written as MULTILEADER before 2007 too when the drawing is saved in the
-    /// version its file declares or a newer one (not a down-conversion): R2000 and 2004 files
-    /// hold MULTILEADER entities (ACadSharp's `sample_AC1015_ascii.dxf`,
-    /// `sample_AC1018_ascii.dxf`), so such a file keeps them instead of getting LEADER + MTEXT.
+    /// Multileaders are written as MULTILEADER before 2007 too: the file the drawing was read from
+    /// held them ([`cadcraft_doc::foreign::Foreign::mleaders`]) in this version or an older one.
+    /// Autodesk's help has multileaders "display as proxy objects in versions prior to AutoCAD LT
+    /// 2008" ("About Working with Drawings in Earlier Versions"), and R2000 and 2004 files hold
+    /// MULTILEADER entities (ACadSharp's `sample_AC1015_ascii.dxf`, `sample_AC1018_ascii.dxf`).
     pub(super) mleader_as_read: bool,
     pub(super) modern_table_values: bool,
     /// The text is for the DWG bridge, which reads a table's cells in either form.
@@ -137,8 +138,8 @@ impl Ctx {
         };
         t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
     }
-    /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later, or the
-    /// version a drawing that had them was read from); otherwise older files get LEADER +
+    /// Whether multileaders are written as MULTILEADER: from 2007 (AC1021), and before it in a
+    /// drawing whose file had them ([`Ctx::mleader_as_read`]). Other files before 2007 get LEADER +
     /// MTEXT/INSERT.
     pub(super) fn native_mleader(&self) -> bool {
         self.target >= Version::R2007 || self.mleader_as_read

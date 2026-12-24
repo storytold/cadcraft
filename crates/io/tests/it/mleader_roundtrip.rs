@@ -1,6 +1,7 @@
 //! Multileaders are saved as native MULTILEADER entities (with their MLEADERSTYLE) and read
 //! back as multileaders (#459), instead of being broken into LEADER + MTEXT / INSERT.
 
+use cadcraft_doc::color::{Color, Rgb};
 use cadcraft_doc::*;
 use cadcraft_geom::Vec3;
 
@@ -271,56 +272,100 @@ fn multileader_through_dwg() {
     assert_eq!(*got[0], m);
 }
 
-/// A drawing read from an R2000 or 2004 file keeps its multileaders when it is saved in that
-/// version or a newer one: those files hold MULTILEADER entities and MLEADERSTYLE objects
-/// (ACadSharp's `sample_AC1015_ascii.dxf` and `sample_AC1018_ascii.dxf` have 15 each), and
-/// breaking them into LEADER + MTEXT lost them on every save. Saving down to an older version
-/// than the file's still breaks them up.
-#[test]
-fn a_2000_or_2004_drawing_keeps_its_multileaders_in_its_own_version() {
-    let drawing = |acadver: &str| {
-        let mut d = Drawing::new_metric();
-        d.header.set_str("ACADVER", acadver);
-        d.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
-        d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_size: 0.3, ..MLeaderStyle::default() });
-        d.add(&Space::Model, Common::default(), EntityKind::MLeader(text_mleader())).unwrap();
-        d
-    };
-    let save = |d: &Drawing, v: cadcraft_io::Version| {
-        let opts = cadcraft_io::SaveOptions { version: Some(v), binary: false };
-        let text = String::from_utf8(cadcraft_io::write_with(d, "x.dxf", &opts).unwrap()).unwrap();
-        let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
-        (text, back)
-    };
-    let native = |text: &str| text.lines().map(str::trim).collect::<Vec<_>>().chunks(2).any(|p| p == ["0", "MULTILEADER"]);
-    for (acadver, v) in [("AC1015", cadcraft_io::Version::R2000), ("AC1015", cadcraft_io::Version::R2004), ("AC1018", cadcraft_io::Version::R2004)] {
-        let (text, back) = save(&drawing(acadver), v);
-        assert!(native(&text), "{acadver} saved as {v:?}: a MULTILEADER is written");
-        assert_eq!(mleaders(&back).len(), 1, "{acadver} saved as {v:?}");
-        assert!(!back.model.iter().any(|e| matches!(e.kind, EntityKind::Leader(_) | EntityKind::MText(_))), "{acadver} saved as {v:?}: no pieces");
+/// A drawing with one multileader `m`, read from a DXF that names `acadver` (none: no `$ACADVER`).
+fn read_with(m: &MLeader, acadver: Option<&str>) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
+    d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_size: 0.3, ..MLeaderStyle::default() });
+    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m.clone())).unwrap();
+    let (text, _) = roundtrip(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| l.trim() == "$ACADVER").unwrap();
+    let version: Vec<&str> = acadver.map_or_else(Vec::new, |v| vec![lines[at - 1], lines[at], lines[at + 1], v]);
+    let file = [&lines[..at - 1], &version, &lines[at + 3..]].concat().join("\n") + "\n";
+    let d = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
+    assert_eq!(mleaders(&d).len(), 1);
+    d
+}
+
+/// `d` saved as `name` in version `v` and read back.
+fn saved(d: &Drawing, name: &str, version: cadcraft_io::Version, binary: bool) -> Drawing {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let bytes = cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: Some(version), binary }).unwrap();
+    cadcraft_io::read(&bytes, name).unwrap()
+}
+
+/// The multileader is still one, of its style, and nothing it breaks into is there.
+fn whole(d: &Drawing) -> bool {
+    let pieces = d.model.iter().any(|e| matches!(e.kind, EntityKind::Leader(_) | EntityKind::MText(_)));
+    let one = matches!(mleaders(d)[..], [m] if m.style == "Callout");
+    assert_ne!(one, pieces, "either whole or in pieces; styles {:?}", mleaders(d).iter().map(|m| &m.style).collect::<Vec<_>>());
+    one && d.mleader_styles.iter().any(|s| s.name == "Callout" && s.arrow_size == 0.3)
+}
+
+/// The file names a multileader is saved to: DWG where its bridge is built (#2526).
+fn files() -> Vec<(&'static str, bool)> {
+    let mut names = vec![("x.dxf", false), ("x.dxf", true)];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push(("x.dwg", false));
     }
-    // Down to R2000 from 2004, or from a newer drawing: LEADER + MTEXT as before.
-    for acadver in ["AC1018", "AC1032"] {
-        let (text, back) = save(&drawing(acadver), cadcraft_io::Version::R2000);
-        assert!(!native(&text), "{acadver} saved as R2000");
-        assert!(mleaders(&back).is_empty() && back.model.iter().any(|e| matches!(e.kind, EntityKind::Leader(_))), "{acadver} saved as R2000");
+    names
+}
+
+/// A drawing whose R2000 or 2004 file held multileaders keeps them when it is saved in that version
+/// or a newer one, and gets LEADER + MTEXT in an older one or when its file names no version. So
+/// does an R2000 DWG, which is written without the multileader's style.
+#[test]
+fn a_file_from_before_2007_that_held_multileaders_keeps_them() {
+    use cadcraft_io::Version::{R2000, R2004, R2018};
+    let m = text_mleader();
+    let cases = [
+        (Some("AC1015"), R2000, true),
+        (Some("AC1015"), R2004, true),
+        (Some("AC1015"), R2018, true),
+        (Some("AC1018"), R2004, true),
+        (Some("AC1018"), R2000, false),
+        (Some("AC1032"), R2004, false),
+        (None, R2000, false),
+        // Before R2000 (R14): saved as R2000, the oldest version written.
+        (Some("AC1014"), R2000, true),
+    ];
+    for (acadver, version, keeps) in cases {
+        let d = read_with(&m, acadver);
+        for (name, binary) in files() {
+            let back = saved(&d, name, version, binary);
+            let keeps = keeps && (name, version) != ("x.dwg", R2000);
+            assert_eq!(whole(&back), keeps, "{acadver:?} saved as {version:?} {name}, binary {binary}");
+            if keeps {
+                // What that file gives is saved the same way again.
+                assert!(whole(&saved(&back, name, version, binary)), "{acadver:?}, {version:?} {name}: the second time");
+            }
+        }
     }
 }
 
-/// The same through a 2004 DWG save.
-#[cfg(not(target_arch = "wasm32"))]
+/// The background behind a multileader's text is saved with it, a colour or the drawing window's.
 #[test]
-fn a_2004_drawing_keeps_its_multileaders_through_a_2004_dwg() {
-    cadcraft_io::dwg_worker::allow_in_process();
-    let mut d = Drawing::new_metric();
-    d.header.set_str("ACADVER", "AC1018");
-    d.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
-    d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_size: 0.3, ..MLeaderStyle::default() });
-    d.add(&Space::Model, Common::default(), EntityKind::MLeader(text_mleader())).unwrap();
-    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
-    let dwg = cadcraft_io::write_with(&d, "x.dwg", &opts).unwrap();
-    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-    assert_eq!(mleaders(&back).len(), 1, "{:?}", back.model.iter().map(|e| e.kind.dxf_name()).collect::<Vec<_>>());
+fn the_background_of_a_multileaders_text_is_kept() {
+    use cadcraft_io::Version::{R2000, R2004, R2018};
+    let backgrounds = [
+        MTextBackground { mask: 1, color: Some(Color::Index(3)), scale: 1.25 },
+        MTextBackground { mask: 1, color: Some(Color::True(Rgb(10, 120, 250))), scale: 2.0 },
+        MTextBackground { mask: 3, color: None, scale: 1.5 },
+    ];
+    for bg in backgrounds {
+        let mut m = text_mleader();
+        m.text.as_mut().unwrap().background = Some(bg.clone());
+        let d = read_with(&m, Some("AC1015"));
+        for (name, binary) in files() {
+            // An R2000 DWG gets the pieces; a multileader is in a 2004 one.
+            for version in [if name == "x.dwg" { R2004 } else { R2000 }, R2018] {
+                let back = saved(&d, name, version, binary);
+                let got = mleaders(&back)[0].text.as_ref().unwrap().background.clone();
+                assert_eq!(got.as_ref(), Some(&bg), "{version:?} {name}, binary {binary}");
+            }
+        }
+    }
 }
 
 /// The leaders a multileader becomes in a 2004 file, read back from DXF and from DWG. The DWG
@@ -341,7 +386,7 @@ fn leaders_in_2004(m: MLeader) -> Vec<Vec<Leader>> {
     names.into_iter().map(leaders).collect()
 }
 
-/// Versions before 2007 have no MULTILEADER: its leaders keep the landing line in front of the
+/// A drawing made here gets no MULTILEADER before 2007: its leaders keep the landing line in front of the
 /// text, on the text's side, and the multileader's arrowhead size.
 #[test]
 fn an_older_version_keeps_the_landing_and_the_arrow_size() {

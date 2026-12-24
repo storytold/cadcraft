@@ -12,7 +12,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MLeader, MLeaderStyle, MText};
+use cadcraft_color::{Color, Rgb};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MLeader, MLeaderStyle, MText, MTextBackground};
 use cadcraft_geom::Vec3;
 use craft_dxf::Tag;
 
@@ -29,6 +30,31 @@ const MAX_ATTRIBS: usize = 4096;
 const BYBLOCK: i64 = -1_056_964_608;
 /// No background colour (0xC8000000).
 const NO_COLOR: i64 = -939_524_096;
+
+/// A colour as the 32-bit value a multileader's groups hold: the kind in the high byte (0xC0
+/// ByLayer, 0xC1 ByBlock, 0xC2 true colour, 0xC3 index), the rest its red, green and blue or its
+/// index.
+fn raw_color(c: Color) -> i64 {
+    let raw = match c {
+        Color::ByLayer => 0xC000_0000,
+        Color::ByBlock => 0xC100_0000,
+        Color::True(rgb) => 0xC200_0000 | rgb.to_u32(),
+        Color::Index(i) => 0xC300_0000 | u32::from(i),
+    };
+    i64::from(raw.cast_signed())
+}
+
+/// The colour [`raw_color`] gives `raw` for; `None` for no colour and other kinds.
+fn color_of_raw(raw: i64) -> Option<Color> {
+    let [kind, r, g, b] = u32::try_from(raw & 0xFFFF_FFFF).ok()?.to_be_bytes();
+    match kind {
+        0xC0 => Some(Color::ByLayer),
+        0xC1 => Some(Color::ByBlock),
+        0xC2 => Some(Color::True(Rgb(r, g, b))),
+        0xC3 => Some(Color::Index(b)),
+        _ => None,
+    }
+}
 
 /// Data of a multileader that needs the file's objects: its MLEADERSTYLE handle and the values
 /// of its block attributes by ATTDEF handle (all upper case).
@@ -109,6 +135,12 @@ struct Parsed {
     block_scale_ctx: P,
     block_rotation_ctx: Option<f64>,
     roots: Vec<Root>,
+    /// The text's background: on (292), its colour (91, see [`raw_color`]), its border as a factor
+    /// of the text height (141), and whether it is the drawing window's colour instead (291).
+    fill: Option<bool>,
+    fill_color: Option<i64>,
+    fill_scale: Option<f64>,
+    fill_window: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -198,6 +230,10 @@ fn parse(tags: &[Tag]) -> Parsed {
                 171 => p.side = Some(t.i64()),
                 174 => p.left_attach = Some(t.i64()),
                 175 => p.right_attach = Some(t.i64()),
+                292 => p.fill = Some(t.i64() != 0),
+                91 => p.fill_color = Some(t.i64()),
+                141 => p.fill_scale = finite(f),
+                291 => p.fill_window = Some(t.i64() != 0),
                 296 => p.has_block = Some(t.i64() != 0),
                 341 => p.block_ctx = handle(t),
                 15 | 25 | 35 => {
@@ -310,7 +346,7 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
             line_spacing: pos(p.line_spacing).unwrap_or(1.0),
             line_spacing_exact: p.line_spacing_style == Some(2),
             columns: None,
-            background: None,
+            background: background(&p),
         }
     });
     let block = has_block.then(|| {
@@ -339,6 +375,21 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
         spline: p.leader_type == Some(2),
         block,
     }
+}
+
+/// The background of the text, as an MTEXT has it. The DXF Reference ("MLeader Context Data Group
+/// Codes") names 291 "Is Text Background Color On" and 292 "Is Text Background Fill On". In
+/// ACadSharp's `sample_AC1032_ascii.dxf` three multileaders have a colour and 291 on with 292 off,
+/// and the graphics stored with them have no background, so 292 is the switch. That 291 stands for
+/// the window's colour, as bit 2 of an MTEXT's group 90 does, is read from the two pairs of flags
+/// being alike: no file at hand has both on.
+fn background(p: &Parsed) -> Option<MTextBackground> {
+    if p.fill != Some(true) {
+        return None;
+    }
+    let color = p.fill_color.and_then(color_of_raw).filter(|_| p.fill_window != Some(true));
+    let mask = if color.is_some() { 1 } else { 3 };
+    Some(MTextBackground { mask, color, scale: p.fill_scale.filter(|s| *s >= 1.0).unwrap_or(1.5) })
 }
 
 /// The MText attachment point (1..=9) of the text: its column from the text side (171), its
@@ -520,11 +571,14 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
         i(&mut t, 90, BYBLOCK);
         i(&mut t, 171, align + 1);
         i(&mut t, 172, 1);
-        i(&mut t, 91, NO_COLOR);
-        f(&mut t, 141, 1.5);
+        // The background, off without one (see [`background`]).
+        let bg = x.background.as_ref().filter(|b| b.mask & 3 != 0);
+        let window = bg.is_some_and(|b| b.mask & 2 != 0 || b.color.is_none());
+        i(&mut t, 91, bg.filter(|_| !window).and_then(|b| b.color).map_or(NO_COLOR, raw_color));
+        f(&mut t, 141, bg.map(|b| b.scale).filter(|s| s.is_finite()).map_or(1.5, |s| s.clamp(1.0, 5.0)));
         i(&mut t, 92, 0);
-        i(&mut t, 291, 0);
-        i(&mut t, 292, 0);
+        i(&mut t, 291, i64::from(window));
+        i(&mut t, 292, i64::from(bg.is_some()));
         i(&mut t, 173, 0);
         i(&mut t, 293, 0);
         f(&mut t, 142, 0.0);
