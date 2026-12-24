@@ -145,6 +145,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         let saved = st.saved.clone();
         st.restore_drawing(saved);
     }
+    let labels = crate::cmd::blocks::roomtag::refresh_opened(&mut st.doc).opening_notes();
     if copy && !st.is_dirty() {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
         st.saved = Arc::new((*st.doc).clone());
@@ -153,6 +154,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     if view_refused {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
+    labels.into_iter().for_each(|n| s.echo(n));
     let mut r = audit_result(s, &report)?;
     r["index"] = json!(i);
     r["uid"] = json!(uid);

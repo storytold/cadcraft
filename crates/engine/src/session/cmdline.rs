@@ -149,6 +149,8 @@ impl Session {
             crate::keyboard::greek_fold(tt)
                 .and_then(|_| cmd::hatch::pattern_named(tt))
                 .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
+        } else if prompt.takes_block && self.running.as_ref().is_some_and(|r| r.id == "roomtag") {
+            self.try_doc().and_then(|d| cmd::blocks::block_entry(d, tt)).map(|(key, _)| key.clone()).or_else(|| self.greek_block_name(tt))
         } else if prompt.takes_block {
             self.layout_block_name(tt)
         } else {

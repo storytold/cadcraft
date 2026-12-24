@@ -14,7 +14,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 mod arcs;
 mod loops;
 mod regions;
-mod shapes;
+pub(crate) mod shapes;
 mod usage;
 
 /// The inquiry commands: distances, points, listing, area, time and status, the drawing and
