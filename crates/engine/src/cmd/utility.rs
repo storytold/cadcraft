@@ -292,7 +292,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         None => d.space(&space).map(|st| st.handles()).unwrap_or_default(),
     };
     let mut found: Vec<Value> = Vec::new();
-    let mut total = 0;
+    let mut total: u64 = 0;
     let mut edits: Vec<(Handle, EntityKind)> = Vec::new();
     for h in hs {
         let Some(e) = d.entity(h) else { continue };
@@ -328,11 +328,12 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     apply(&mut t.contents)
                 }
             }
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().for_each(|c| apply(&mut c.text)),
+            // A formula cell's text is computed, so recalculation would discard a replacement in it.
+            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
             _ => {}
         }
         if hits > 0 {
-            total += hits;
+            total += hits as u64;
             let (text, at, len) = snippet.unwrap_or_default();
             found.push(json!({
                 "handle": h.hex(),
@@ -347,8 +348,22 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Replacing leaves the objects that can't be edited as they are, and counts only what it changes;
+    // finding lists them all.
+    let (free, left_out) = super::props::LeftOut::split(s, edits.iter().map(|(h, _)| *h).collect())?;
+    if free.len() < edits.len() {
+        let free: std::collections::HashSet<Handle> = free.into_iter().collect();
+        edits.retain(|(h, _)| free.contains(h));
+        found.retain(|v| v["handle"].as_str().and_then(Handle::parse_hex).is_some_and(|h| free.contains(&h)));
+        total = found.iter().filter_map(|v| v["count"].as_u64()).sum();
+    }
     let n = edits.len();
-    if rep.is_some() {
+    if rep.is_none() {
+        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
+        s.set_selection(sel);
+    } else if !edits.is_empty() {
+        // With nothing to edit, `doc_mut` must not run: it would record an empty undo step.
+        let hs: Vec<Handle> = edits.iter().map(|(h, _)| *h).collect();
         let doc = s.doc_mut()?;
         for (h, k) in edits {
             doc.modify_entity(h, |e| {
@@ -358,12 +373,15 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
-    } else {
-        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
-        s.set_selection(sel);
+        // Formula cells show a result computed from other cells, which may have just changed.
+        super::table::recalc(s, Some(hs))?;
     }
-    let msg =
+    let mut msg =
         if rep.is_some() { format!("{total} replacement(s) in {n} object(s)") } else { format!("{total} match(es) in {} object(s)", found.len()) };
+    if let Some(note) = left_out.note(n) {
+        msg.push_str(". ");
+        msg.push_str(&note);
+    }
     Ok(json!({ "matches": found, "total": total, "message": msg }))
 }
 

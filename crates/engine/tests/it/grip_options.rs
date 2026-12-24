@@ -4,7 +4,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
 fn line(s: &mut Session, a: [f64; 2], b: [f64; 2]) -> Handle {
@@ -306,6 +306,63 @@ fn line_and_arc_lengthen_and_radius() {
 }
 
 #[test]
+fn lengthen_from_a_grip_follows_a_sloped_line() {
+    // (0, 0, 0) to (3, 0, 4): 5 long, 3 of it in plan (#4484).
+    let sloped = |to_x: f64| {
+        let mut s = Session::new();
+        let h = line(&mut s, [0.0, 0.0], [3.0, 0.0]);
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Line(l) = &mut e.kind {
+                    l.b.x = to_x;
+                    l.b.z = 4.0;
+                }
+            })
+            .unwrap();
+        s.set_selection(vec![h]);
+        (s, h)
+    };
+    let check = |s: &Session, h: Handle, a: [f64; 3], b: [f64; 3]| match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Line(l) => {
+            for (got, want) in [(l.a, a), (l.b, b)] {
+                assert!((got - Vec3::new(want[0], want[1], want[2])).len() < 1e-9, "{l:?}");
+            }
+        }
+        k => panic!("not a line: {k:?}"),
+    };
+    // A typed change in length, from either end.
+    let (mut s, h) = sloped(3.0);
+    s.start_grip_edit(&[(h, 2)]).unwrap();
+    typed(&mut s, &["L", "5"]);
+    check(&s, h, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    typed(&mut s, &["L", "5"]);
+    check(&s, h, [-3.0, 0.0, -4.0], [6.0, 0.0, 8.0]);
+    // A picked point is in plan, so the end goes above it.
+    let (mut s, h) = sloped(3.0);
+    s.start_grip_edit(&[(h, 2)]).unwrap();
+    typed(&mut s, &["L", "6,1"]);
+    check(&s, h, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]);
+    // A vertical line takes a length, but no point.
+    let (mut s, h) = sloped(0.0);
+    let p = |k: &str, v: serde_json::Value| json!({ "handle": h.hex(), "index": 2, "option": "lengthen", k: v });
+    let e = s.execute("grip.option", &p("to", json!([5, 0]))).unwrap_err().to_string();
+    assert!(e.contains("give a length instead of a point"), "{e}");
+    // The middle grip has no Lengthen, by a length either.
+    let e = s.execute("grip.option", &json!({ "handle": h.hex(), "index": 1, "option": "lengthen", "to": [5, 0] })).unwrap_err().to_string();
+    assert!(e.contains("doesn't apply"), "{e}");
+    s.start_grip_edit(&[(h, 2)]).unwrap();
+    s.cmdline("L").unwrap();
+    let _ = s.cmdline("5,0");
+    assert!(s.log.iter().any(|l| l.contains("give a length instead of a point")), "{:?}", s.log);
+    s.cancel();
+    check(&s, h, [0.0, 0.0, 0.0], [0.0, 0.0, 4.0]);
+    s.execute("grip.option", &p("value", json!(2))).unwrap();
+    check(&s, h, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);
+}
+
+#[test]
 fn grip_option_json_form() {
     let mut s = Session::new();
     let h = pline(&mut s, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false);
@@ -324,4 +381,25 @@ fn grip_option_json_form() {
     ] {
         assert!(s.execute("grip.option", &p).is_err(), "{p}");
     }
+}
+
+#[test]
+fn a_scale_copy_whose_measurement_overflows_is_refused_before_it_is_added() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
+    // 100 long is still finite with this factor, 200 long is not.
+    s.execute("setvar", &json!({"name":"DIMLFAC", "value":1.5e306})).unwrap();
+    let r = s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap();
+    let d = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.set_selection(vec![a, d]);
+    let count = s.doc().unwrap().model.iter().count();
+    s.start_grip_edit(&[(a, 0)]).unwrap();
+    // SCALE in Copy mode, by 2: the copy is refused and nothing was ever in the drawing.
+    typed(&mut s, &["", "", "", "C"]);
+    assert!(s.cmdline("2").is_ok());
+    assert_eq!(s.doc().unwrap().model.iter().count(), count, "no copy was added");
+    assert!(s.running.is_some(), "the grip edit goes on at its prompt");
+    typed(&mut s, &["X"]);
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.iter().count(), count);
 }

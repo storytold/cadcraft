@@ -318,6 +318,55 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
     assert!(smoothed < raw, "egui's smoothed delta lags behind: {smoothed} of {raw}");
 }
 
+/// While the wheel turns, the highlight stays as it was: the object under the pointer is picked
+/// again once the wheel has rested, or at once when the pointer moves.
+#[test]
+fn zooming_picks_under_the_pointer_again_once_the_wheel_rests() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("line", &serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let _ = app.session.zoom_extents();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
+        app.logic(&ctx);
+        let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+        ctx.run_ui(input, |ui| app.ui(ui)).textures_delta.clear();
+    };
+    frame(&mut app, Vec::new(), 0.0);
+    // Near enough to the line to pick it, and too far once the view is zoomed in on the pointer.
+    let reach = app.session.settings.pickbox.max(1.0) as f32 * 1.5;
+    let at = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0)) + vec2(0.0, -0.8 * reach);
+    frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.1);
+    let line = app.session.doc().unwrap().model.handles().first().copied();
+    assert_eq!(app.canvas.hover, line);
+    let scale = app.canvas.xf.unwrap().scale;
+    let notch = || wheel(egui::MouseWheelUnit::Line, 1.0, egui::Modifiers::NONE);
+    // Notches closer together than the rest: no pick, however long the wheel turns.
+    let mut time = 0.2;
+    for _ in 0..8 {
+        frame(&mut app, vec![notch()], time);
+        assert_eq!(app.canvas.hover, line, "at {time}");
+        time += ZOOM_REST * 0.75;
+    }
+    assert!(app.canvas.xf.unwrap().scale > scale * 1.5, "the view zoomed in at every notch");
+    frame(&mut app, Vec::new(), time + ZOOM_REST);
+    assert_eq!(app.canvas.hover, None, "the line is out of reach at this zoom");
+    // A pointer that moves is picked under at once, also just after a notch.
+    time += 1.0;
+    frame(&mut app, vec![notch()], time);
+    assert_eq!(app.canvas.hover, None);
+    let on_line = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0));
+    frame(&mut app, vec![egui::Event::PointerMoved(on_line)], time + 0.01);
+    assert_eq!(app.canvas.hover, line);
+    // So is a view that pans under the resting pointer just after a notch.
+    let state = app.session.state_mut().unwrap();
+    let view = state.view();
+    state.set_view_quiet(cadcraft_engine::View { center: view.center + Vec2::new(0.0, view.height / 4.0), ..view });
+    frame(&mut app, Vec::new(), time + 0.02);
+    assert_eq!(app.canvas.hover, None);
+}
+
 /// The text painted by one frame of the app at `pointer`.
 pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2) -> String {
     painted_text_with(app, ctx, pointer, egui::Modifiers::NONE)
@@ -763,6 +812,31 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }
 
+/// The hovered object follows what is under a resting pointer: another drawing made active, or
+/// the object moved away from under it, repicks without the pointer moving.
+#[test]
+fn a_resting_pointer_repicks_after_a_drawing_switch_or_an_edit() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    /// What is hovered after a frame with the pointer resting on the line's middle.
+    fn hover(app: &mut CadApp, ctx: &egui::Context) -> Option<Handle> {
+        let (at, on_line) = (Some(Pos2::new(200.0, 150.0)), Some(Vec2::new(50.0, 0.0)));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(app, ui, true, at, on_line, 2.0));
+        output.textures_delta.clear();
+        app.canvas.hover
+    }
+    assert_eq!(hover(&mut app, &ctx), Some(line), "the line is under the pointer");
+    app.run("new", serde_json::json!({})).unwrap();
+    assert_eq!(hover(&mut app, &ctx), None, "the new drawing is empty, yet the other drawing's line stayed hovered");
+    crate::menus::activate(&mut app, "document.prev");
+    assert_eq!(hover(&mut app, &ctx), Some(line), "back on the first drawing, its line is under the pointer again");
+    app.session.execute("move", &serde_json::json!({ "handles": [line.hex()], "delta": [0, 500] })).unwrap();
+    assert_eq!(hover(&mut app, &ctx), None, "the line moved away from under the pointer, yet stayed hovered");
+}
+
 /// With grid snap on, the crosshair steps onto the snap grid at a point prompt before the first
 /// point is picked, where it followed the pointer freely until a click (#3940). With snap off it
 /// follows the pointer.
@@ -788,6 +862,81 @@ fn grid_snap_holds_the_crosshair_on_the_grid_at_a_point_prompt() {
     app.session.settings.snapmode = false;
     track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
     assert_eq!(crosshair_at(&app, &xf, hover), hover, "with snap off the crosshair follows the pointer");
+}
+
+/// On a layout tab the aids are drawn over the white sheet and the grey surround around it, and no
+/// one ink holds 3:1 on both. A line that runs off the sheet is split at its edge: the part over
+/// the sheet gets the sheet's ink, the rest the surround's, and together the regions cover the
+/// whole clip, none twice.
+#[test]
+fn aids_crossing_the_sheet_edge_take_the_ink_of_the_surface_under_each_part() {
+    let ctx = egui::Context::default();
+    let clip = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let painter = egui::Painter::new(ctx, egui::LayerId::background(), clip);
+    let t = Tokens::get();
+    let paper = Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 400.0));
+    let mut seen = Vec::new();
+    AidSurface { model: t.canvas, paper: Some(paper) }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    let area: f32 = seen.iter().map(|(r, _)| r.width() * r.height()).sum();
+    assert_eq!(area, clip.width() * clip.height(), "the regions cover the clip exactly: {seen:?}");
+    for (i, (a, _)) in seen.iter().enumerate() {
+        for (b, _) in &seen[i + 1..] {
+            let o = a.intersect(*b);
+            assert!(o.width() <= 0.0 || o.height() <= 0.0, "regions overlap: {a:?} {b:?}");
+        }
+    }
+    let sheet = t.aids_over(t.paper);
+    let around = Tokens::aids_over_sheet_surround();
+    for (r, ink) in &seen {
+        let over_sheet = paper.contains_rect(*r);
+        assert_eq!(*ink, if over_sheet { sheet } else { around }, "{r:?}");
+    }
+    assert!(seen.iter().any(|(r, _)| paper.contains_rect(*r)) && seen.len() == 5, "the sheet and four strips of surround: {}", seen.len());
+
+    // Off the sheet entirely, or with no sheet, nothing is split.
+    let mut seen = Vec::new();
+    AidSurface { model: t.canvas, paper: Some(Rect::from_min_size(pos2(900.0, 0.0), vec2(10.0, 10.0))) }
+        .paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    assert_eq!(seen, vec![(clip, around)]);
+    let mut seen = Vec::new();
+    AidSurface { model: t.canvas, paper: None }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    assert_eq!(seen, vec![(clip, t.aids_over(t.canvas))]);
+}
+
+/// While a comparison is shown it dims the sheet and the surround alike, so the aids are drawn as
+/// on a drawing area with no sheet; with no comparison, or one made for another drawing or
+/// another tab, the sheet stays.
+#[test]
+fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let paper = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "no comparison");
+    let (uid, space) = {
+        let st = app.session.state().unwrap();
+        (st.uid, st.space.clone())
+    };
+    let cmp = |uid, space| cadcraft_engine::cmd::file::compare::Comparison {
+        uid,
+        space,
+        other_name: String::new(),
+        other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
+        other_path: None,
+        xdata: false,
+        added: Vec::new(),
+        removed: Vec::new(),
+        changed: Vec::new(),
+        common: 0,
+        truncated: false,
+        regions: Vec::new(),
+        at: None,
+    };
+    app.session.compare = Some(cmp(uid, space.clone()));
+    assert_eq!(aid_paper(&app, Some(paper)), None, "the comparison for this drawing and tab dims the sheet");
+    assert!(compare::shown(&app).is_some());
+    app.session.compare = Some(cmp(uid + 1, space));
+    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another drawing is not drawn");
+    app.session.compare = Some(cmp(uid, cadcraft_doc::Space::Paper("Layout1".into())));
+    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another tab is not drawn");
 }
 
 /// The crosshair takes its ink from the surface under where it is drawn: held on a grid point on

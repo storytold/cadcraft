@@ -131,6 +131,12 @@ pub struct Prompt {
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_block: bool,
+    /// The prompt asks for a name, or a list of them, where Space ends the input: a name with
+    /// spaces is typed in double quotes (`"Wall Exit",Doors`), as in a script. The quotes are not
+    /// part of the name. A name that is empty, holds a comma, begins or ends with a space, or is
+    /// followed by text other than a comma is not read so: it is taken as typed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quoted_names: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
@@ -203,6 +209,11 @@ impl Prompt {
     /// The visual chooser the UI can show (the `picker` field).
     pub fn picker(mut self, p: Picker) -> Self {
         self.picker = Some(p);
+        self
+    }
+    /// Asks for names that may be typed in double quotes (the `quoted_names` field).
+    pub fn quoted_names(mut self) -> Self {
+        self.quoted_names = true;
         self
     }
     /// Takes a block's name besides its keywords (the `takes_block` field).

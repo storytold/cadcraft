@@ -1,11 +1,12 @@
 //! The dimension variables added for fit, suppression, fixed extension lines, tolerance
 //! justification, angular zeros, arc symbols, leader arrows, linetypes, lineweights and the jog
 //! angle survive DXF: in DIMSTYLE records (group codes of the DXF Reference) and as per-dimension
-//! `ACAD` DSTYLE overrides. Linetypes are LTYPE handles; DIMJOGANG is in radians in the file.
+//! `ACAD` DSTYLE overrides. Linetypes are LTYPE handles. DIMJOGANG is in degrees in
+//! DIMSTYLE group 50, and in radians in xdata and `$DIMJOGANG`.
 
 use cadcraft_doc::{Common, DimKind, DimStyle, Dimension, Drawing, EntityKind, Linetype, Space};
 use cadcraft_geom::Vec3;
-use cadcraft_io::{read_dxf, write_dxf};
+use cadcraft_io::{SaveOptions, Version, read_dxf, write_dxf};
 
 fn styled() -> DimStyle {
     DimStyle {
@@ -131,4 +132,87 @@ fn header_jog_angle_is_read_in_degrees_and_hostile_values_are_dropped() {
     let st = back.dim_style("Detail").unwrap();
     assert_eq!((st.dim_linetype.as_str(), st.jog_angle, st.fit), ("", 45.0, 3), "{st:?}");
     assert_eq!(st.ext_linetype1, "CENTER");
+}
+
+/// [`drawing`] as a 2018 DXF, whose "Detail" style has its 30° jog angle in group 50.
+fn dxf_2018() -> String {
+    let opts = SaveOptions { version: Some(Version::R2018), binary: false };
+    String::from_utf8(cadcraft_io::write_with(&drawing(), "x.dxf", &opts).unwrap()).unwrap()
+}
+
+/// `text` without the style's `CADCRAFT` "DIMVARS" xdata, which holds only the jog angle in radians.
+fn without_jog_xdata(text: &str) -> String {
+    let lines: Vec<&str> = text.split("\r\n").collect();
+    let at = lines.windows(4).position(|w| w.iter().map(|s| s.trim()).eq(["1001", "CADCRAFT", "1000", "DIMVARS"])).expect("DIMVARS xdata");
+    let end = at + lines[at..].iter().position(|s| s.trim() == "}").expect("end of the list");
+    assert_eq!(lines[at + 4..end].iter().map(|s| s.trim()).collect::<Vec<_>>()[..5], ["1002", "{", "1070", "50", "1040"]);
+    assert_eq!(end - at, 11, "the jog angle is the only entry");
+    [&lines[..at], &lines[end + 1..]].concat().join("\r\n")
+}
+
+#[test]
+fn jog_angle_is_also_written_in_radians_in_xdata_from_2004() {
+    // A CADCraft that reads group 50 as radians applies the xdata over it, so it keeps the angle.
+    let text = dxf_2018();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = lines.windows(4).position(|w| w == ["1001", "CADCRAFT", "1000", "DIMVARS"]).expect("DIMVARS xdata");
+    let entry = lines[at..].windows(4).find(|w| w[0] == "1070" && w[1] == "50").expect("jog angle entry");
+    assert_eq!(entry[2], "1040");
+    assert!((entry[3].parse::<f64>().unwrap() - 30f64.to_radians()).abs() < 1e-9, "{}", entry[3]);
+    // The group is still degrees, and a reader finds the angle from either.
+    let read = |t: &str| read_dxf(t.as_bytes()).unwrap().dim_style("Detail").unwrap().jog_angle;
+    assert!((read(&text) - 30.0).abs() < 1e-9);
+    assert!((read(&without_jog_xdata(&text)) - 30.0).abs() < 1e-9);
+    let no_group = text.replacen("\r\n 50\r\n30.0\r\n", "\r\n 50\r\n1e300\r\n", 1);
+    assert_ne!(no_group, text);
+    assert!((read(&no_group) - 30.0).abs() < 1e-9);
+    // A group edited by another program wins over the xdata it left as it was.
+    let edited = text.replacen("\r\n 50\r\n30.0\r\n", "\r\n 50\r\n60.0\r\n", 1);
+    assert_ne!(edited, text);
+    assert!((read(&edited) - 60.0).abs() < 1e-9);
+    // A default angle needs no xdata.
+    let mut plain = drawing();
+    plain.dim_styles.iter_mut().for_each(|s| s.jog_angle = 45.0);
+    let opts = SaveOptions { version: Some(Version::R2018), binary: false };
+    let text = String::from_utf8(cadcraft_io::write_with(&plain, "x.dxf", &opts).unwrap()).unwrap();
+    assert!(!text.contains("DIMVARS"));
+}
+
+#[test]
+fn jog_angle_saved_in_radians_in_a_group_still_reads() {
+    // CADCraft wrote group 50 in radians before #4757, and no xdata.
+    let text = without_jog_xdata(&dxf_2018());
+    let detail = |value: &str| {
+        let old = text.replacen("\r\n 50\r\n30.0\r\n", &format!("\r\n 50\r\n{value}\r\n"), 1);
+        assert_ne!(old, text);
+        read_dxf(old.as_bytes()).unwrap().dim_style("Detail").unwrap().clone()
+    };
+    for deg in [5.0, 30.0, 60.0, 90.0_f64] {
+        assert_eq!(detail(&deg.to_radians().to_string()), DimStyle { jog_angle: deg, ..styled() });
+    }
+    // An angle no style takes in either unit keeps the default.
+    for value in ["0.0", "2.0", "120.0", "-30.0", "1e300"] {
+        assert_eq!(detail(value), DimStyle { jog_angle: 45.0, ..styled() }, "{value}");
+    }
+}
+
+#[test]
+fn header_jog_angle_is_written_in_radians() {
+    let text = dxf_2018();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = lines.iter().position(|l| *l == "$DIMJOGANG").expect("$DIMJOGANG is written");
+    let jog = lines[at + 2].parse::<f64>().unwrap();
+    assert!((jog - 45f64.to_radians()).abs() < 1e-9, "{jog}");
+}
+
+/// The DXF a DWG is read through has group 50 in degrees too. The DWG is made from our 2018 DXF
+/// without the xdata, so the angle is in its DIMSTYLE object, not in CADCraft's xdata.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dwg_style_jog_angle_is_read() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dwg = craft_dwg::dxf_to_dwg_as(without_jog_xdata(&dxf_2018()).as_bytes(), Version::R2018.code()).unwrap();
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    let jog = back.dim_style("Detail").unwrap().jog_angle;
+    assert!((jog - 30.0).abs() < 1e-6, "{jog}");
 }

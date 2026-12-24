@@ -8,7 +8,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io, set_write_as};
 use cadcraft_engine::doc::{Common, EntityKind, RawTag, Space, Unknown};
 use cadcraft_ui_egui::save_changed::Choice;
-use cadcraft_ui_egui::{CadApp, Services, closing, menus, save_loss};
+use cadcraft_ui_egui::{CadApp, Services, closing, menus, save_loss, saveas};
 use serde_json::json;
 
 /// The same hooks the other modules of this binary install, so whichever runs first, reading and
@@ -122,6 +122,8 @@ fn save_as_in_the_question_keeps_their_file() {
 
     menus::activate(&mut app, "qsave");
     app.answer_save_changed(Choice::SaveAs);
+    // Save As asks the file type and version first; its Save… opens the picker.
+    saveas::save(&mut app);
     assert!(app.save_changed.is_none());
     assert_eq!(on_disk(&path), THEIRS, "their file stays");
     assert_eq!(on_disk(&mine), WRITTEN, "the drawing went to the new file");
@@ -136,6 +138,8 @@ fn save_as_onto_the_same_file_asks_too() {
     std::fs::write(&path, THEIRS).unwrap();
 
     menus::activate(&mut app, "saveas");
+    // Save As asks the file type and version first; its Save… opens the picker.
+    saveas::save(&mut app);
     assert!(app.shows_modal(), "Save As onto the drawing's own file asks");
     assert_eq!(on_disk(&path), THEIRS);
 

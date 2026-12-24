@@ -362,6 +362,7 @@ fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, columns: &[Strin
 
 /// Extract; write `file` and insert a table at `at` when given.
 fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Option<Vec2>, title: Option<&str>) -> Result<Value> {
+    crate::cmd::file::update_room_labels(s)?;
     let found = found(s, p, o)?;
     let (columns, rows) = table(&found, o);
     let mut r = json!({
