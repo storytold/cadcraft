@@ -73,7 +73,7 @@ pub mod machines;
 pub mod options;
 
 use cadcraft_doc::Handle;
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -329,6 +329,34 @@ pub(crate) fn point_req(cmd: &str, p: &Value, key: &str) -> Result<Vec2> {
 }
 pub(crate) fn points_param(p: &Value, key: &str) -> Option<Vec<Vec2>> {
     p.get(key)?.as_array()?.iter().map(point_value).collect()
+}
+/// [`point_value`] keeping the height: the third number of `[x,y,z]` or of text `x,y,z`, or the
+/// `z` of `{x,y,z}`, and 0 without one. `None` when `v` is no point. A Z that is not a finite
+/// number, or an array of more than three, is refused rather than dropped.
+pub(crate) fn point3_value(cmd: &str, key: &str, v: &Value) -> Result<Option<Vec3>> {
+    let Some(p) = point_value(v) else { return Ok(None) };
+    let z = match v {
+        Value::Array(a) if a.len() > 3 => return Err(bad(cmd, format!("`{key}`: a point is [x, y] or [x, y, z]"))),
+        Value::Array(a) => a.get(2),
+        Value::String(s) => return Ok(crate::prompt::parse_point3_with(s, Vec3::ZERO, &Default::default())),
+        other => other.get("z"),
+    };
+    let Some(z) = z else { return Ok(Some(p.to3(0.0))) };
+    match z.as_f64().filter(|z| z.is_finite()) {
+        Some(z) => Ok(Some(p.to3(z))),
+        None => Err(bad(cmd, format!("`{key}`: the Z of a point must be a finite number, got {z}"))),
+    }
+}
+/// [`points_param`] keeping each point's height ([`point3_value`]). `None` when `key` is no list
+/// of points.
+pub(crate) fn points3_param(cmd: &str, p: &Value, key: &str) -> Result<Option<Vec<Vec3>>> {
+    let Some(a) = p.get(key).and_then(Value::as_array) else { return Ok(None) };
+    let mut out = Vec::with_capacity(a.len());
+    for (i, v) in a.iter().enumerate() {
+        let Some(q) = point3_value(cmd, &format!("{key}[{i}]"), v)? else { return Ok(None) };
+        out.push(q);
+    }
+    Ok(Some(out))
 }
 /// Handles from `handles` (hex strings or numbers), `handle`, or else the current selection. A
 /// `handle`/`handles` that can't be read is an error, never a silent fall back to the selection.
