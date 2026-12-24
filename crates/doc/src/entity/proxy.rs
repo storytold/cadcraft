@@ -106,18 +106,27 @@ impl Unknown {
 
     /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives
     /// (at most [`MAX_BYTES`]): in an ACAD_PROXY_ENTITY the first after the `AcDbProxyEntity`
-    /// marker, in another kept entity the one in its `AcDbEntity` part.
+    /// marker, in another kept entity the one in its `AcDbEntity` part. A 92 or 160 inside an
+    /// application's `102 {NAME` … `102 }` group is that application's data, not the size.
     fn graphics_size_group(&self) -> Option<(usize, usize)> {
-        let at = if self.dxf_type.eq_ignore_ascii_case("ACAD_PROXY_ENTITY") {
-            let from = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbProxyEntity").map_or(0, |m| m + 1);
-            self.tags.iter().skip(from).position(|t| t.code == 92 || t.code == 160).map(|i| from + i)
+        let (from, to_marker) = if self.dxf_type.eq_ignore_ascii_case("ACAD_PROXY_ENTITY") {
+            (self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbProxyEntity").map_or(0, |m| m + 1), false)
         } else {
             // The groups of the AcDbEntity subclass, up to the entity's own subclass marker.
-            self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbEntity").and_then(|m| {
-                let own = &self.tags[m + 1..];
-                own.iter().take_while(|t| t.code != 100).position(|t| t.code == 92 || t.code == 160).map(|i| m + 1 + i)
-            })
-        }?;
+            (self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbEntity")? + 1, true)
+        };
+        let mut in_group = false;
+        let at = (from..self.tags.len()).take_while(|&i| !(to_marker && self.tags[i].code == 100)).find(|&i| {
+            let t = &self.tags[i];
+            match t.code {
+                102 => {
+                    in_group = t.value.trim().starts_with('{');
+                    false
+                }
+                92 | 160 => !in_group,
+                _ => false,
+            }
+        })?;
         let size = self.tags.get(at).and_then(|t| t.value.trim().parse::<usize>().ok()).unwrap_or(0).min(MAX_BYTES);
         Some((at, size))
     }
@@ -1416,6 +1425,28 @@ mod tests {
             ..u.clone()
         };
         assert_eq!(marked.proxy_graphics_bytes(), [1, 2, 3]);
+        // A 92 inside an application's `102 {NAME` group is its own data, not the size, and the
+        // 310 groups after it are not read as graphics.
+        let grouped = Unknown {
+            tags: vec![
+                tag(100, "AcDbEntity"),
+                tag(102, "{ACME"),
+                tag(92, "2"),
+                tag(310, "EEEE"),
+                tag(102, "ACME}"),
+                tag(100, "AcDbProxyEntity"),
+                tag(92, "3"),
+                tag(310, "010203"),
+            ],
+            ..u.clone()
+        };
+        assert_eq!(grouped.proxy_graphics_bytes(), [1, 2, 3]);
+        let entity_part = Unknown {
+            dxf_type: "ACME_WIDGET".into(),
+            tags: vec![tag(100, "AcDbEntity"), tag(102, "{ACME"), tag(92, "2"), tag(310, "EEEE"), tag(102, "}"), tag(100, "AcDbWidget")],
+            ..u.clone()
+        };
+        assert!(entity_part.proxy_graphics_bytes().is_empty());
         // A size far past the data gives the data there is.
         let short = Unknown { tags: vec![tag(92, "16000000"), tag(310, "0102")], ..u };
         assert_eq!(short.proxy_graphics_bytes(), [1, 2]);

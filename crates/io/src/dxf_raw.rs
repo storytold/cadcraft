@@ -2675,7 +2675,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
     let has_book = b.iter().take(xdata_at).any(|t| t.code == 430);
     let handle_at = b.iter().position(|t| matches!(t.code, 5 | 105));
     // A kept extension dictionary follows the reactors group, as the DXF reference orders them.
-    let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim() == "{ACAD_REACTORS").and_then(|s| {
+    let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim().eq_ignore_ascii_case("{ACAD_REACTORS")).and_then(|s| {
         let rest = b.get(s + 1..)?;
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
@@ -2707,7 +2707,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         }
         if t.code == 102 {
             match t.str().trim() {
-                "{ACAD_REACTORS" => in_reactors = true,
+                v if v.eq_ignore_ascii_case("{ACAD_REACTORS") => in_reactors = true,
                 "}" if in_reactors => {
                     in_reactors = false;
                     out.extend(adds.iter().map(|a| Tag::s(330, a.clone())));
