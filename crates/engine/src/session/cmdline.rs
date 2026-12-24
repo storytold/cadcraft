@@ -292,6 +292,12 @@ impl Session {
         if self.running.is_none() || self.lisp_prompt().is_some() || self.lisp_waiting() {
             return Ok(());
         }
+        // A pending point modifier (TK tracking, FROM, a snap override, …) owns the next input:
+        // an injected Enter would go to it — committing a tracked point as geometry, say —
+        // instead of to LINE/PLINE, so leave the line to it exactly as at the prompt.
+        if !self.point_mods.is_empty() {
+            return Ok(());
+        }
         let was = self.running.as_ref().map(|r| r.id.clone()).unwrap_or_default();
         if !matches!(was.as_str(), "line" | "pline") {
             return Ok(());
@@ -314,6 +320,12 @@ impl Session {
         if prompt.match_keyword(word).is_some() || prompt.match_keyword(name).is_some() {
             return Ok(());
         }
+        // A snap override word answers the point prompt (`typed_modifier` takes it there), even
+        // where the word is also a command (INSERT, CEN, END…): dispatching it as a command
+        // would steal a point answer the running command is waiting for.
+        if crate::pointmod::parse_snap(word).is_some() {
+            return Ok(());
+        }
         // Option words that are also commands (LINE's Close, prompts' Undo) stay answers to the
         // running command even where it does not offer them yet; they must not close the drawing
         // or undo in the middle of a script. `C` is Close's own letter at these prompts, and
@@ -325,7 +337,11 @@ impl Session {
         if self.parse_typed_point3(word, self.last_point3()).is_some() || word.parse::<f64>().is_ok() {
             return Ok(());
         }
-        if cmd::find_command(&cmd::resolve_alias(name)).is_none() {
+        // A LISP-defined command (`c:NAME`) and a bare system variable name start a command at
+        // the idle prompt too (`start_from` dispatches both), so they end LINE/PLINE here as well
+        // instead of being typed into the open line as invalid points.
+        let is_sysvar = !word.starts_with(['_', '.', '-']) && crate::sysvars::get(self, &name.to_ascii_uppercase()).is_some();
+        if cmd::find_command(&cmd::resolve_alias(name)).is_none() && self.lisp_command(&lower).is_none() && !is_sysvar {
             return Ok(());
         }
         self.input(Input::Enter)?;

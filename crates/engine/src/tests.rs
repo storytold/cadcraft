@@ -1181,6 +1181,50 @@ fn script_a_command_after_a_radius_prompt_does_not_take_the_default_radius() {
 }
 
 #[test]
+fn script_insert_snap_word_still_answers_the_line_prompt() {
+    // At a point prompt `INSERT` is the insertion-point snap override, not the block command:
+    // the word and the point after it still answer LINE, as they did before #2711.
+    let mut s = Session::new();
+    let drawn = s.execute("line", &json!({"points": [[20, 20], [30, 20]]})).unwrap();
+    let h = drawn["handles"][0].as_str().unwrap().to_string();
+    s.execute("block", &json!({"name": "B", "base": [20, 20], "handles": [h], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [20, 20]})).unwrap();
+    s.script("line 0,0\ninsert\n20,20\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Block Reference", "Line"]);
+}
+
+#[test]
+fn script_pending_tracking_is_left_alone_by_the_next_command_line() {
+    // While a TK tracking frame is pending, the next line is tracking's input, not a new
+    // command: no Enter is injected into it (which would commit the tracked point as a
+    // segment), and `circle …` is refused there exactly as at the prompt.
+    let mut s = Session::new();
+    s.script("line 0,0 10,0\ntk\n20,10\ncircle 15,15 6\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line"]);
+    let p = s.current_prompt().unwrap();
+    assert!(p.message.contains("tracking"), "{}", p.message);
+}
+
+#[test]
+fn script_lisp_defined_command_ends_the_open_line() {
+    // A `c:` command defined in LISP starts at the idle prompt, so it ends the open LINE
+    // here too instead of being typed into it as an invalid point.
+    let mut s = Session::new();
+    s.script("(defun c:mycircle () (command \"_.CIRCLE\" '(15 15) 6) (princ))\nline 0,0 10,0\nmycircle\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line", "Circle"]);
+}
+
+#[test]
+fn script_bare_variable_name_ends_the_open_line() {
+    // A bare system variable name runs SETVAR at the idle prompt, so it ends the open LINE
+    // here as well and the value that follows sets the variable.
+    let mut s = Session::new();
+    s.script("line 0,0 10,0\northomode\n1\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line"]);
+    assert_eq!(crate::sysvars::get(&s, "ORTHOMODE"), Some(json!(1)));
+}
+
+#[test]
 fn script_next_command_waits_for_a_yielding_lisp_routine() {
     // The routine yields while the LINE it started is mid-argument; the CIRCLE line must not
     // cancel it: the routine finishes its own line first, then CIRCLE runs.
