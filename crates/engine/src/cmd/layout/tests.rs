@@ -484,6 +484,36 @@ fn fake_plot(d: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Ve
 }
 
 #[test]
+fn a_typed_plot_keeps_the_file_out_of_the_history_where_there_is_no_file_system() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    assert!(io().and_then(|h| h.plot).is_some(), "every test that installs hooks gives them a plotter");
+    // `publish` answers with one `data` per sheet, `pdfbook` with one per book.
+    let lines = [r#"plot {"paper":"A4"}"#, r#"print {}"#, r#"-plot {}"#, r#"exportpdf {}"#, r#"publish {}"#, r#"pdfbook {}"#];
+    for line in lines {
+        for no_file_system in [false, true] {
+            let mut s = session_with_model();
+            s.execute("rectang", &json!({"p1": [0, 0], "p2": [420, 297]})).unwrap(); // a sheet frame for PDFBOOK
+            s.no_file_system = no_file_system;
+            let mark = s.log_mark();
+            s.cmdline(line).unwrap();
+            let history = s.log_since(mark).join("\n");
+            assert!(history.contains("\"bytes\""), "{line}: the plot is reported: {history}");
+            // A script or the control channel reads `data` from the history of a desktop session.
+            assert_eq!(history.contains("\"data\""), !no_file_system, "{line}: {history}");
+            assert_eq!(history.contains("\"path\""), no_file_system, "{line}: how to get the file: {history}");
+        }
+    }
+    // The call itself still returns the file.
+    let mut s = session_with_model();
+    s.no_file_system = true;
+    assert!(s.execute("plot", &json!({})).unwrap()["data"].is_string());
+}
+
+#[test]
 fn plot_goes_through_the_hook() {
     super::super::file::set_io(super::super::file::IoHooks {
         read: |_, _| Err("no reader in tests".into()),
