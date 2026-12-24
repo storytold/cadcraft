@@ -173,6 +173,32 @@ fn queued_launch_lisp_files_stay_with_the_drawing_the_first_one_ran_in() {
     }
 }
 
+/// Going back to the drawing of the first file does not end a command started in another drawing:
+/// the files wait until it ends.
+#[test]
+fn queued_launch_lisp_files_wait_for_a_command_running_in_another_drawing() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-busy");
+    let first = dir.file("first.lsp", b"(setq p (getpoint \"\nPick: \"))");
+    let second = dir.file("second.lsp", b"(setq b 1)");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let started = app.session.state().unwrap().uid;
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&first), std::path::PathBuf::from(&second)]);
+    app.session.cancel();
+    app.session.new_drawing(false);
+    let other = app.session.state().unwrap().uid;
+    app.session.cmdline("LINE").unwrap();
+    assert!(app.session.running.is_some(), "LINE waits for a point");
+    app.finish_opening();
+    assert_eq!(app.session.state().unwrap().uid, other, "no switch while a command runs there");
+    assert!(app.session.running.is_some(), "the command was not ended");
+    assert!(app.session.lisp_var("B").as_number().is_none());
+
+    app.session.cancel();
+    app.finish_opening();
+    assert_eq!(app.session.state().unwrap().uid, started, "back once the command ended");
+    assert_eq!(app.session.lisp_var("B").as_number(), Some(1.0));
+}
+
 /// When the drawing a launch named does not open, its LISP files are not run in the stand-in.
 #[test]
 fn a_launch_lisp_file_is_not_loaded_when_its_drawing_does_not_open() {

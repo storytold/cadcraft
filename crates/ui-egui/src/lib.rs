@@ -1070,18 +1070,29 @@ impl CadApp {
 
     /// Load the files [`Self::open_lisp_files_after_reads`] kept, unless a read is still running.
     /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
-    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on.
+    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on. They also
+    /// stay queued while another drawing than their target is active with a command running, since
+    /// switching back would end it.
     fn load_pending_lisp(&mut self) {
         if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
             return;
         }
         let started = self.launch_lisp.target.is_some();
-        if (started || !self.launch_lisp.drawings.is_empty()) && !self.select_launch_drawing() {
-            let why = if started { "the drawing the launch files started in was closed" } else { "the drawing it was named with did not open" };
-            for f in std::mem::take(&mut self.launch_lisp).files {
-                self.session.echo(format!("{}: not loaded, {why}", f.display()));
+        if started || !self.launch_lisp.drawings.is_empty() {
+            match self.select_launch_drawing() {
+                Some(true) => {}
+                // Another drawing is active and a command is running in it: the switch would end
+                // that command. The files stay queued, and the next pass after it ends goes on.
+                Some(false) => return,
+                None => {
+                    let why =
+                        if started { "the drawing the launch files started in was closed" } else { "the drawing it was named with did not open" };
+                    for f in std::mem::take(&mut self.launch_lisp).files {
+                        self.session.echo(format!("{}: not loaded, {why}", f.display()));
+                    }
+                    return;
+                }
             }
-            return;
         }
         // The drawing's startup files come first, as they do before a routine of the first frame.
         self.session.lisp_tick();
@@ -1099,8 +1110,10 @@ impl CadApp {
 
     /// Make the drawing the launch files go into the active one: the one the first of them was
     /// tried in, and before that the first drawing the launch named that is open. False when it is
-    /// not open (it failed, was cancelled, or was closed since).
-    fn select_launch_drawing(&mut self) -> bool {
+    /// not open (it failed, was cancelled, or was closed since): `None`. `Some(false)` when another
+    /// drawing is active and a command is running there, since the switch would end that command:
+    /// the caller waits and tries again. A command left running in the target itself does not wait.
+    fn select_launch_drawing(&mut self) -> Option<bool> {
         let docs = &self.session.docs;
         let target = match self.launch_lisp.target {
             Some(uid) => docs.iter().position(|d| d.uid == uid),
@@ -1110,11 +1123,14 @@ impl CadApp {
                 .iter()
                 .find_map(|p| docs.iter().position(|d| d.path.as_deref().is_some_and(|dp| opening::same_path(Path::new(dp), p)))),
         };
-        let Some(index) = target else { return false };
+        let index = target?;
         if self.session.state().is_ok_and(|s| s.uid == docs[index].uid) {
-            return true;
+            return Some(true);
         }
-        self.run("document.switch", json!({"index": index})).is_ok()
+        if self.session.running.is_some() {
+            return Some(false);
+        }
+        self.run("document.switch", json!({"index": index})).is_ok().then_some(true)
     }
 
     /// OPEN typed at the command line with the file to open (`OPEN C:\plans\big.dwg`, or the JSON
