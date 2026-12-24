@@ -19,7 +19,7 @@ use crate::image_lock::{self, ImageStore};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most image files loaded per drawing.
-const MAX_IMAGE_FILES: usize = 1000;
+pub(crate) const MAX_IMAGE_FILES: usize = 1000;
 /// Largest image file read (bytes).
 const MAX_IMAGE_BYTES: u64 = 256 << 20;
 /// Longest base64 text taken for `data`: what a file of [`MAX_IMAGE_BYTES`] encodes to.

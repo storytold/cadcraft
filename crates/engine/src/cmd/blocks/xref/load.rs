@@ -227,7 +227,7 @@ fn canonical(p: &Path) -> PathBuf {
 /// relative one against the host's folder), then its file name in the host's folder. Both
 /// separators work everywhere. A path stored in a drawing goes through [`doc_path::resolve`]
 /// (the refusal is returned); a path the user just `chosen` is used as given.
-fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
+pub(super) fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
     let path = path.trim();
     let mut out = Vec::new();
     let mut refused = None;
@@ -867,5 +867,22 @@ mod tests {
         assert!(got.editing.is_none());
         let ArrayKind::Rect(r) = got.kind else { panic!("not a rectangular array") };
         assert_eq!((r.cols, r.rows), (3, 2));
+    }
+
+    /// A name found as it is spelled costs no search of its folder, and one that is not there costs one while any are left.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_folder_is_searched_only_while_searches_last() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-find-within-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Seal.png"), "").unwrap();
+        let host = dir.join("job.dxf").to_string_lossy().into_owned();
+        let mut searches = 1;
+        let mut found = |name: &str| (super::super::find_file_within(name, Some(&host), &mut searches).is_some(), searches);
+        assert_eq!(found("Seal.png"), (true, 1));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("Seal.png"), (true, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

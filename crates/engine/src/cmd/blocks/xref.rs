@@ -102,6 +102,17 @@ pub(crate) fn find_file(path: &str, host: Option<&str>) -> Option<std::path::Pat
     load::find(path, host.map(std::path::Path::new), false).ok()
 }
 
+/// [`find_file`], searching folders for the name in other letter case only while `searches` lasts: a hostile drawing can
+/// name any number of files that are not there, each of them a whole folder to go through.
+pub(crate) fn find_file_within(path: &str, host: Option<&str>, searches: &mut usize) -> Option<std::path::PathBuf> {
+    let (files, _) = load::candidates(path, host.map(std::path::Path::new), false);
+    let spelled = files.into_iter().find(|p| crate::file_access::check_read(p).is_ok() && p.is_file());
+    spelled.or_else(|| {
+        *searches = searches.checked_sub(1)?;
+        find_file(path, host)
+    })
+}
+
 /// The open drawing's path (xref paths are relative to its folder).
 fn host(s: &Session) -> Option<String> {
     s.state().ok().and_then(|st| st.path.clone())
