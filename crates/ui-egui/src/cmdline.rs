@@ -190,12 +190,13 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
         seen_ids.insert(c.id);
     }
 
-    // 3. Alias prefix matches (for commands not yet added): the user's aliases (ALIASEDIT) and the
-    //    built-in ones. A built-in alias the user gave to another command is not offered for its
-    //    old command, since Enter would run the user's.
+    // 3. Alias prefix matches: every one of the user's aliases (ALIASEDIT, PGP import), and one
+    //    built-in alias per command not yet added. A built-in alias the user gave to another
+    //    command is not offered for its old command, since Enter would run the user's.
     //    A user alias is looked up as typed too: with the Greek-layout fallback `p` holds the Latin
     //    keys, and an alias the user named in Greek would be missed.
-    let mut alias_matches: Vec<(String, &'static cadcraft_engine::CommandSpec)> = Vec::new();
+    // The flag marks a user alias.
+    let mut alias_matches: Vec<(String, &'static cadcraft_engine::CommandSpec, bool)> = Vec::new();
     let as_typed = prefix.to_ascii_lowercase();
     let mut user_aliases = cadcraft_engine::cmd::file::user_aliases_starting_with(&p);
     if as_typed != p {
@@ -204,9 +205,11 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
     for (alias, id) in user_aliases {
         if let Some(c) = cadcraft_engine::cmd::find_command(&id)
             && !c.id.contains('.')
-            && !seen_ids.contains(c.id)
+            // The exact match above already shows `p`; a command's own name wins over an alias.
+            && alias != p
+            && cadcraft_engine::cmd::find_command(&alias).is_none()
         {
-            alias_matches.push((alias, c));
+            alias_matches.push((alias, c, true));
         }
     }
     for c in cadcraft_engine::command_specs() {
@@ -216,12 +219,12 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
         let matching_alias =
             c.aliases.iter().copied().filter(|a| a.starts_with(&p) && cadcraft_engine::cmd::resolve_alias(a) == c.id).min_by_key(|a| (a.len(), *a));
         if let Some(alias) = matching_alias {
-            alias_matches.push((alias.to_string(), c));
+            alias_matches.push((alias.to_string(), c, false));
         }
     }
-    alias_matches.sort_by(|(a, c), (b, d)| (a.chars().count(), a.as_str(), c.id).cmp(&(b.chars().count(), b.as_str(), d.id)));
-    for (alias, c) in alias_matches {
-        if seen_ids.insert(c.id) {
+    alias_matches.sort_by(|(a, c, _), (b, d, _)| (a.chars().count(), a.as_str(), c.id).cmp(&(b.chars().count(), b.as_str(), d.id)));
+    for (alias, c, user) in alias_matches {
+        if seen_ids.insert(c.id) || user {
             out.push(Suggestion {
                 id: c.id.to_ascii_uppercase(),
                 display: format!("{} ({})", alias.to_uppercase(), c.id.to_ascii_uppercase()),
@@ -1184,6 +1187,22 @@ mod tests {
         assert_eq!(moved.first().map(|s| s.id.as_str()), Some("XLINE"), "{moved:?}");
         // EXPLODE's other aliases (XP, XPLODE) still match the prefix; only the moved X is gone.
         assert!(!moved.iter().any(|s| s.display == "X (EXPLODE)"), "{moved:?}");
+    }
+
+    /// Several user aliases of one command are each listed, also once one of them is typed in full.
+    #[test]
+    fn autocomplete_lists_every_user_alias_of_a_command() {
+        let _alone = crate::aliasdlg::lock_alias_store();
+        let mut session = Session::empty();
+        session.execute("aliasedit", &serde_json::json!({ "set": { "spec": "mirror", "specchia": "mirror", "specchio": "mirror" } })).unwrap();
+        let typed = suggestions("spe", &|_| false);
+        let whole = suggestions("spec", &|_| false);
+        session.execute("aliasedit", &serde_json::json!({ "remove": ["spec", "specchia", "specchio"] })).unwrap();
+        for found in [&typed, &whole] {
+            for display in ["SPEC (MIRROR)", "SPECCHIA (MIRROR)", "SPECCHIO (MIRROR)"] {
+                assert_eq!(found.iter().filter(|s| s.id == "MIRROR" && s.display == display).count(), 1, "{display}: {found:?}");
+            }
+        }
     }
 
     /// A user alias named in Greek is offered while its beginning is typed, though the
