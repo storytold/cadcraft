@@ -497,7 +497,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         let h = doc.new_handle();
         put(doc, &r, to_host(&to_world, e, h))?;
         if working {
-            r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false });
+            r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false, attached: false });
         } else {
             r.ghosts.push((h, e.handle));
         }
@@ -594,11 +594,11 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             if let Some(cur) = cur {
                 let c = doc.new_handle();
                 put(doc, &r, to_host(&r.to_world, cur, c))?;
-                r.items.push(WorkItem { copy: c, source: Some(src), imported: false });
+                r.items.push(WorkItem { copy: c, source: Some(src), imported: false, attached: false });
                 added += 1;
             }
         } else {
-            r.items.push(WorkItem { copy: *h, source: None, imported: true });
+            r.items.push(WorkItem { copy: *h, source: None, imported: true, attached: false });
             added += 1;
         }
     }
@@ -717,7 +717,7 @@ struct Written {
 }
 
 /// Replace the block's objects by the working set (and move the drawing objects added to it
-/// into the block). Returns the number of objects the block has now, and which of them were the drawing's.
+/// into the block). Returns the number of objects the block has now, and which of them were the drawing's or attached.
 fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>)> {
     // A drawing object REFSET added keeps its handle and owning space until this save moves it into
     // the definition. One that became locked while it stood in the edit would change both under its
@@ -767,7 +767,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
             let h = nd.new_handle();
             ents.push(to_block(&inv, &c, h));
             moved.push(i.copy);
-            if i.imported {
+            if i.imported || i.attached {
                 added.insert(h);
             }
         }
@@ -794,7 +794,8 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
 
 /// The images of the edited block of `nd` that came from the xref's drawing `src` and still name the file they did in
 /// `before`, the drawing before the edit was committed: by handle, each with its name in `src`. So do those the edit made
-/// that name such a file, as a copy does, but not those that were `added` from the drawing: there the name is its own.
+/// that name such a file, as a copy does, but not those that were `added` from the drawing or attached: there the name is
+/// from the drawing's folder, and so it is taken to be for a copy when both have it.
 fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
     let path = |st: &EntityStore, h: Handle| match &st.get(h)?.kind {
         EntityKind::Image(i) => Some(i.path.clone()),
@@ -814,6 +815,11 @@ fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<
         }
         by_file.entry(file).or_insert(name);
     }
+    for h in added {
+        if let Some(file) = path(&now.entities, *h) {
+            by_file.remove(&file);
+        }
+    }
     let sources: HashSet<Handle> = x.sources.iter().map(|(h, _)| *h).collect();
     for e in now.entities.iter().filter(|e| !sources.contains(&e.handle) && !added.contains(&e.handle)) {
         if let EntityKind::Image(i) = &e.kind
@@ -826,7 +832,7 @@ fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<
 }
 
 /// Write the edited block of `nd` (committed; it was `before`, and its file is `host`) into xref source `x`.
-/// `added` are the block's objects that were the drawing's own.
+/// `added` are the block's objects that were the drawing's own or attached.
 fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, host: Option<&str>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
@@ -1227,7 +1233,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     if !new.is_empty()
         && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut()
     {
-        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false }));
+        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false, attached: id == "imageattach" }));
     }
     None
 }

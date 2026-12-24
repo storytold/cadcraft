@@ -227,7 +227,7 @@ fn canonical(p: &Path) -> PathBuf {
 /// relative one against the host's folder), then its file name in the host's folder. Both
 /// separators work everywhere. A path stored in a drawing goes through [`doc_path::resolve`]
 /// (the refusal is returned); a path the user just `chosen` is used as given.
-fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
+pub(super) fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
     let path = path.trim();
     let mut out = Vec::new();
     let mut refused = None;

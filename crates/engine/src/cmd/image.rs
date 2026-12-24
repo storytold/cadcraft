@@ -350,11 +350,11 @@ pub(crate) fn let_go(d: &mut Drawing, mut files: BTreeSet<String>) {
 }
 
 /// The images of `d`, the drawing in `file`, whose files are found from there: each path with the file's full one. For no
-/// more of them than are loaded at once every place is searched; for the rest only the one the path says.
+/// more of them than are loaded at once folders are searched for the name in other letter case.
 fn full_names(d: &Drawing, file: Option<&str>) -> BTreeMap<String, String> {
-    let there = |p: &std::path::PathBuf| crate::file_access::check_read(p).is_ok() && p.is_file();
     let find = |n: usize, path: &str| {
-        let found = if n < MAX_IMAGE_FILES { super::blocks::xref::find_file(path, file) } else { place(path, file).filter(there) };
+        use super::blocks::xref::{find_file, find_file_as_spelled};
+        let found = if n < MAX_IMAGE_FILES { find_file(path, file) } else { find_file_as_spelled(path, file) };
         found?.to_str().map(str::to_string)
     };
     paths(d).iter().enumerate().filter_map(|(n, path)| Some((path.clone(), find(n, path)?))).collect()
@@ -401,12 +401,15 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
     };
     let in_source = full_names(source, Some(file));
     let mut theirs: BTreeMap<String, String> = BTreeMap::new();
+    // Each name there with its file: one picture can have several.
+    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
     let mut gone: BTreeSet<String> = BTreeSet::new();
     for path in paths(source) {
         if !in_source.contains_key(&path) {
             gone.insert(path.clone());
         }
         if let Some(f) = full(&in_source, &path, Some(file)) {
+            spelled.insert(path.clone(), f.clone());
             theirs.entry(f).or_insert(path);
         }
     }
@@ -417,6 +420,9 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
             return None;
         }
         let f = full(&here, &path, host)?;
+        if spelled.get(&path) == Some(&f) {
+            return None;
+        }
         Some((path, theirs.get(&f).cloned().unwrap_or(f)))
     };
     let names = paths(d).into_iter().filter_map(name).collect();

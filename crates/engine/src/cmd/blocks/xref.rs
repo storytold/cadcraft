@@ -98,6 +98,12 @@ pub(crate) fn find_file(path: &str, host: Option<&str>) -> Option<std::path::Pat
     load::find(path, host.map(std::path::Path::new), false).ok()
 }
 
+/// [`find_file`] by the name exactly as it is spelled: no folder is searched for one in other letter case.
+pub(crate) fn find_file_as_spelled(path: &str, host: Option<&str>) -> Option<std::path::PathBuf> {
+    let (files, _) = load::candidates(path, host.map(std::path::Path::new), false);
+    files.into_iter().find(|p| crate::file_access::check_read(p).is_ok() && p.is_file())
+}
+
 /// The open drawing's path (xref paths are relative to its folder).
 fn host(s: &Session) -> Option<String> {
     s.state().ok().and_then(|st| st.path.clone())
