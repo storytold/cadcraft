@@ -2,7 +2,7 @@
 
 **Stage: pre-alpha** · next: alpha, when the six rows of the [alpha gate](docs/roadmap.md#alpha-gate) pass (five fail today; the gate was revised on 2026-11-19 and its hours are not re-estimated yet)
 
-> **Last reviewed:** 2026-11-19 · **Last updated:** 2026-12-11 · **Change:** minor (Upcoming updated for the startup reports closed on 2026-12-02 to 2026-12-11, #3686 merged and #3216; previously minor: Upcoming updated for what merged from 2026-11-25 to 2026-12-01; previously minor: Upcoming updated for what merged from 2026-11-21 to 2026-11-25; previously minor: Upcoming updated for what merged on 2026-11-19 and 2026-11-20; previously major: alpha gate revised from user reports: six rows, Windows first; Upcoming re-ranked into three priority tiers; previously minor: re-audit against main 41d9b5e95) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (partial re-score against main 00ac0202 and Upcoming refreshed; previously minor: Upcoming updated for the startup reports closed on 2026-12-02 to 2026-12-11, #3686 merged and #3216; previously minor: Upcoming updated for what merged from 2026-11-25 to 2026-12-01; previously minor: Upcoming updated for what merged from 2026-11-21 to 2026-11-25; previously minor: Upcoming updated for what merged on 2026-11-19 and 2026-11-20; previously major: alpha gate revised from user reports: six rows, Windows first; Upcoming re-ranked into three priority tiers; previously minor: re-audit against main 41d9b5e95) · **Target:** Autodesk AutoCAD 2027
 
 CADCraft targets full parity with AutoCAD (2D drafting first, then annotation, layouts and
 plotting, DWG, parametrics and 3D), plus what AutoCAD doesn't have: agent control over MCP, a
@@ -16,16 +16,16 @@ doesn't start on older graphics hardware, large or foreign DWG files that are re
 wrong, clicks lost while the mouse moves, layouts in the wrong units, and a menu bar or panels that
 can't be brought back. Drafting, dimensioning and annotating a sheet nearly passes. Dynamic-block
 authoring, editing an xref in place and exact ellipse and spline geometry had almost no reports behind
-them and moved to the beta checklist. Ready for real work (≈ 38%, not re-scored since 2026-10-10) is
+them and moved to the beta checklist. Ready for real work (≈ 39%, partly re-scored on 2026-12-24) is
 also under the ~40% alpha bar. Beta is ≈ 600–930 h away.
 
 ## Headline numbers
 
 | Number | Value | Kind |
 |---|---|---|
-| Feature breadth (AutoCAD for Mac menu items with a live command) | **50%** (245 / 491 at the 2026-10-10 re-measure, including UI-only commands; not re-measured since; the generated checklist counts engine commands only and now reads 298 / 491; 2D menus only ≈ 65%) | measured ([parity-checklist.md](docs/parity-checklist.md) + UI-only commands) |
-| Ready for real work | **≈ 38%** | estimated ([target-app-parity.md](docs/target-app-parity.md)) |
-| Mainstream practitioner (2D drafter) | **≈ 28%** (lower than the full number: file exchange, stability and interaction discounts multiply) | estimated ([target-app-parity.md](docs/target-app-parity.md#mainstream-practitioner)) |
+| Feature breadth (AutoCAD for Mac menu items with a live command) | **62%** (306 / 491 on 2026-12-24, engine commands only; 233 by the same rule on 2026-10-10; 2D menus only ≈ 65% on 2026-10-10, not re-measured) | measured ([parity-checklist.md](docs/parity-checklist.md)) |
+| Ready for real work | **≈ 39%** | estimated ([target-app-parity.md](docs/target-app-parity.md)) |
+| Mainstream practitioner (2D drafter) | **≈ 29%** (lower than the full number: file exchange, stability and interaction discounts multiply) | estimated ([target-app-parity.md](docs/target-app-parity.md#mainstream-practitioner)) |
 | Essentials user | **≈ 46%** | estimated ([target-app-parity.md](docs/target-app-parity.md#essentials-user)) |
 | Remaining to alpha | **≈ 125–190 h** (estimated 2026-10-10 for the previous gate; not re-estimated for the revised one) | estimated |
 | Remaining to beta | **≈ 600–930 h** (≈ 150–250 h elapsed with 4–6 agents) | estimated |
@@ -35,8 +35,8 @@ also under the ~40% alpha bar. Beta is ≈ 600–930 h away.
 
 | Audience | Ready % | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---:|---|---|
-| Full target (ready for real work) | ≈ 38% | ≈ 1,150–1,850 h (≈ 70% parallelises across 4–6 agents: ≈ 300–480 h elapsed) | 3D kernel (300–450 h), DWG/DXF and other formats, AutoLISP and ecosystem, blocks/xrefs/dynamic blocks, localization |
-| Mainstream practitioner (2D drafter) | ≈ 28% | ≈ 570–880 h (≈ 70% parallelises: ≈ 150–240 h elapsed) | lossless DWG exchange and a real-file corpus, precision input (tracking, dynamic input), 2D geometry precision, blocks/xrefs, annotation depth, stability backlog |
+| Full target (ready for real work) | ≈ 39% | ≈ 1,150–1,850 h (≈ 70% parallelises across 4–6 agents: ≈ 300–480 h elapsed) | 3D kernel (300–450 h), DWG/DXF and other formats, AutoLISP and ecosystem, blocks/xrefs/dynamic blocks, localization |
+| Mainstream practitioner (2D drafter) | ≈ 29% | ≈ 570–880 h (≈ 70% parallelises: ≈ 150–240 h elapsed) | lossless DWG exchange and a real-file corpus, precision input (tracking, dynamic input), 2D geometry precision, blocks/xrefs, annotation depth, stability backlog |
 | Essentials user | ≈ 46% | ≈ 140–225 h (≈ 50% parallelises across 3 agents: ≈ 60–110 h elapsed) | stubbed options in basic draw/modify commands, opening DWGs people send, launch/stability fixes, plot dialog, context menus and dynamic input |
 
 Hours are subsets (essentials ⊂ mainstream ⊂ full) and use the calibration in [target-app-parity.md](docs/target-app-parity.md#remaining-effort-and-how-it-was-calibrated): ≈ 25 commands
@@ -52,8 +52,8 @@ Hours are Opus 5.5 agent wall-clock hours, calibrated on this repo's own build: 
 
 | Dimension | Parity | Remaining (h) | Doc |
 |---|---:|---|---|
-| Features (depth, weighted by use) | 41% | 735–1,115 | [target-app-parity.md](docs/target-app-parity.md#by-feature-area-the-features-dimension) |
-| UI/UX fidelity | 43% | 100–160 | [ui-parity.md](docs/ui-parity.md) |
+| Features (depth, weighted by use) | 42% | 735–1,115 | [target-app-parity.md](docs/target-app-parity.md#by-feature-area-the-features-dimension) |
+| UI/UX fidelity | 48% | 100–160 | [ui-parity.md](docs/ui-parity.md) |
 | File formats | 30% | 170–280 | [file-format-parity.md](docs/file-format-parity.md) |
 | Hardware | 45% | 15–25 | [hardware-parity.md](docs/hardware-parity.md) |
 | Localization | 5% | 60–100 | [localization-parity.md](docs/localization-parity.md) |
@@ -71,12 +71,12 @@ Hours are Opus 5.5 agent wall-clock hours, calibrated on this repo's own build: 
 | Modify | 50% | 40–60 | [gaps.md](docs/gaps.md#features) |
 | Geometry precision | 40% | 70–110 | [geometry-parity.md](docs/geometry-parity.md) |
 | Layers and properties | 70% | 10–15 | [gaps.md](docs/gaps.md#features) |
-| Dimensions | 45% | 25–35 | [gaps.md](docs/gaps.md#features) |
-| Text and MTEXT | 35% | 30–45 | [gaps.md](docs/gaps.md#features) |
+| Dimensions | 50% | 25–35 | [gaps.md](docs/gaps.md#features) |
+| Text and MTEXT | 40% | 30–45 | [gaps.md](docs/gaps.md#features) |
 | Leaders, tables, fields | 25% | 25–35 | [gaps.md](docs/gaps.md#features) |
 | Hatch and gradients | 35% | 15–25 | [gaps.md](docs/gaps.md#features) |
 | Blocks, attributes, xrefs, groups | 25% | 80–120 | [gaps.md](docs/gaps.md#features) |
-| Layouts, viewports, plotting | 35% | 35–50 | [gaps.md](docs/gaps.md#features) |
+| Layouts, viewports, plotting | 40% | 35–50 | [gaps.md](docs/gaps.md#features) |
 | Inquiry and utilities | 30% | 30–45 | [gaps.md](docs/gaps.md#features) |
 | Parametric constraints | 50% | 20–30 | [geometry-parity.md](docs/geometry-parity.md) |
 | 3D modelling and rendering | 2% | 300–450 | [gaps.md](docs/gaps.md#features) |
@@ -84,7 +84,7 @@ Hours are Opus 5.5 agent wall-clock hours, calibrated on this repo's own build: 
 
 ## Languages
 
-AutoCAD 2027 for Mac ships 8 interface languages; CADCraft ships English plus twenty catalogs
+AutoCAD 2027 for Mac ships 8 interface languages; CADCraft ships English plus 25 catalog files (2026-12-24); the twenty listed here on 2026-12-01 were
 (Ukrainian, Brazilian Portuguese, German, Spanish, Czech, Russian, French, Simplified Chinese, Italian, Korean, Swedish, Arabic, Greek, Hungarian, Turkish, Bosnian, Georgian, Vietnamese, Polish and Tamil; Tamil needs an installed Tamil font or a build with the craft-fonts face, and without one the interface stays in English). Detail: [localization-parity.md](docs/localization-parity.md).
 
 | Language | Status | UI translated |
@@ -112,28 +112,26 @@ already written and waiting in a pull request lands before new work starts, whoe
 and the beta checklist are in [docs/roadmap.md](docs/roadmap.md).
 
 **1. Urgent: security fixes, leaks, crashes and lost work.**
-- The open findings of the security audit (#1922, #1925, #1931, #1932 and #1935 of #1919–#1935; the others are closed): check each against the input limits that
+- The open findings of the security audit (#1922, #1925, #1931 and #1935 of #1919–#1935; the others are closed): check each against the input limits that
   landed on 2026-11-11, close what is fixed and fix the rest. A crafted handle that makes new entities
   overwrite existing ones (#1921) is fixed by #1276.
-- A saved file that crashes AutoCAD 2021 (#3303); dimension text lost on save (#3299) was fixed on 2026-11-20.
+- A saved DWG that crashed AutoCAD 2021 (#3303; open, can't be reproduced, the file is gone); dimension text lost on save (#3299) was fixed on 2026-11-20.
 - Crashes and hangs with a reproduction: the web build on a large DXF (#1603; bounded by #3594 and
-  #3622, still open), a DWG with 3D content (#2174), startup on older Intel Macs (#2146; #3686, merged 2026-12-11, leaves out wgpu's indirect-call validation and waits for a reporter, asked on 2026-12-11; the other startup
-  reports, #1724, #1631, #3222 and #1780, are closed).
+  #3622, still open), a DWG with 3D content (#2174). The startup reports (#1724, #1631, #3222, #1780 and #2146) are closed.
 
 **2. Parity with AutoCAD: the alpha gate rows, then the beta checklist (apart from its items named under tier 3).**
 - It starts on common hardware: the automatic fallback renderer landed (#3685; `CADCRAFT_STENCIL=0`
   is the manual switch since #3336); confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780), not on Windows;
-  older Intel Macs wait for a reporter (#2146, asked on 2026-12-11; #3686, merged 2026-12-11, leaves out wgpu's indirect-call validation).
-- It opens the DWG and DXF files people already have: large files (#3102, #2633, #1088), layouts and
-  paper units (#1672, #2836), and a corpus of real files run in CI.
-- Saving loses nothing and other CAD programs open the result (#2904, #1687, #3234, #2632).
+  the reporter of #2146 says 0.22.1 starts on their older Intel Mac (the likely fix is #3686).
+- It opens the DWG and DXF files people already have: large files (#3102, #2633, #1088; the 172 MB file of #3102 now opens, slowly), and a corpus of real files run in CI.
+- Saving loses nothing and other CAD programs open the result (#3303, #2632).
 - Input feels like AutoCAD for Windows: the fixes for clicks while the mouse moves, right-click and
   Space as Enter, and double-click text editing landed (#3307, #3345); waiting for the reporters to
-  confirm, and table cells are left (#842).
+  confirm (#4330 closes a long fast press-drag window), and table cells are left (#842).
 - The prompt options that still say "not available yet" (gaps F1).
-- Layouts print at scale on a system printer; the menu bar and panels can be restored since
-  #3308.
-- 586 pull requests are open (2026-12-01; 602 on 2026-11-25). About 230 were mergeable, passed CI and were small; they are
+- Layouts print at scale on a system printer (#3899; no measured print of a layout sheet is
+  reported); restoring the whole interface takes Options ▸ Reset (#3308), not yet one command.
+- 576 pull requests are open (2026-12-24; 586 on 2026-12-01, when about 230 were mergeable, passed CI and were small). They are
   reviewed and landed in this order, the longest-waiting authors first within a row.
 
 **3. Lower priority: affects fewer people and nothing breaks without it.**
@@ -159,6 +157,7 @@ REFEDIT (#818), XCLIP (#2354), dynamic block references (#838–#883), and the D
 
 | Date | Entry |
 |---|---|
+| 2026-12-24 | Partial re-score against main 00ac0202: menu breadth 306/491; Dimensions 45% → 50%, Text and MTEXT 35% → 40%, Layouts 35% → 40%, precision input 40% → 50%, UI/UX 43% → 48%; ready for real work ≈ 38% → 39%, mainstream ≈ 28% → 29%, essentials ≈ 46% not re-scored. Alpha gate unchanged: five of six rows fail |
 | 2026-12-19 | Merged from the deep-dive series: DIMALTTZ (286) and DIMUPT (288) dimension style fields (#4053), hatch loop flags and boundary sources (#4071), PICKSTYLE hatch selection with its boundaries (#4051), and centred-text baseline reporting in UCS, LIST and TEXTS (#4086) |
 | 2026-12-17 | Stroke font glyphs re-derived from the published Hershey Simplex tables under the Hershey use notice, replacing the measurement-derived table (#4054, closes #4048); the text-extents advance bounds derive from the stroke table |
 | 2026-12-11 | In review, not in the current acadrust pin: DWG dimension-variable overrides carried on `DimensionBase` — the `ACAD DSTYLE` override list through the DXF reader/writer and DWG EED, R14 null style-handle dimensions synthesised from the header's current variables plus DIMSTYLEDATA, and EXPLODE using the effective style (storytold/acadrust#5), and block-record DesignCenter unit gating in storytold/acadrust#27 |
@@ -183,6 +182,7 @@ REFEDIT (#818), XCLIP (#2354), dynamic block references (#838–#883), and the D
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | Partial re-score and Upcoming refresh against main 00ac0202; no alpha gate verdict changed |
 | 2026-12-11 | minor | Upcoming: the fallback renderer is confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780); #3686 (merged 2026-12-11) leaves out wgpu's indirect-call validation and waits for a reporter on an older Intel Mac (#2146, asked on 2026-12-11); #3216 is no longer listed under printing (the shrink came from a PDF reader's page scaling). No verdict changed |
 | 2026-12-01 | minor | Upcoming updated for the merges of 2026-11-25 to 2026-12-01 (REFEDIT on xrefs, the automatic fallback renderer, TRIM/EXTEND highlight and EXTRIM, SCALE Reference, QLEADER, OFFSETGAPTYPE, FILLET/CHAMFER with polylines, spreadsheet paste as a TABLE, groups and draw order, New Layout from Area, drawing locks and WHOHAS, what saves keep, web display-list bounds, security-audit fixes, the shared UI framework); languages list now twenty catalogs (Polish, Tamil); pull-request count 602 → 586; percentages and hours not re-scored |
 | 2026-11-25 | minor | Upcoming updated for the merges of 2026-11-21 to 2026-11-25 (PDF import, dynamic block reference actions, proxy graphics, what saves keep, Array window, ATTDIA, system clipboard paste, macOS opening from Finder, WBLOCK dialog, Generate Boundary); #3299 fixed; pull-request count 661 → 602; percentages and hours not re-scored |
