@@ -495,13 +495,31 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
         let factors = before.dim_styles.iter().map(|st| (&st.name, st.linear_factor));
         let restyled = factors.ne(d.dim_styles.iter().map(|st| (&st.name, st.linear_factor)));
         let stores = std::iter::once((&d.model, false)).chain(d.layouts.iter().map(|l| (&l.entities, true)));
+        // The earlier dimensions by handle, built on the first dimension met: a handle search per
+        // dimension would walk the chunks of the whole drawing. The model comes first, as in
+        // `Drawing::entity`.
+        let earlier = std::cell::OnceCell::new();
         for (store, paper) in stores {
             for e in store.iter() {
                 let EntityKind::Dimension(dm) = &e.kind else { continue };
-                let prev = match before.entity(e.handle).map(|x| &x.kind) {
-                    Some(EntityKind::Dimension(p)) => Some(p),
+                let earlier: &std::collections::HashMap<Handle, (&Arc<Entity>, bool)> = earlier.get_or_init(|| {
+                    let mut map = std::collections::HashMap::new();
+                    let stores = std::iter::once((&before.model, false)).chain(before.layouts.iter().map(|l| (&l.entities, true)));
+                    for (store, was_paper) in stores {
+                        for x in store.iter().filter(|x| matches!(x.kind, EntityKind::Dimension(_))) {
+                            map.entry(x.handle).or_insert((x, was_paper));
+                        }
+                    }
+                    map
+                });
+                let found = earlier.get(&e.handle);
+                let prev = found.and_then(|(x, _)| match &x.kind {
+                    EntityKind::Dimension(p) => Some(p),
                     _ => None,
-                };
+                });
+                // The same entity in the same space, with no style factor changed, cannot have
+                // another measurement or DIMLFAC.
+                let same = !restyled && found.is_some_and(|(x, was_paper)| Arc::ptr_eq(x, e) && *was_paper == paper);
                 // Its objects changed, or the command moved an attachment (BREAK and TRIM move them
                 // to new pieces, which a later pick of the same TRIM may reshape again).
                 let touched = dm.assoc.iter().any(|a| {
@@ -513,8 +531,10 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 // A command that moved the dimension's points along with its objects leaves
                 // nothing to follow, but the cached measurement still has to be refreshed.
                 if let Some((nd, carry)) = followed.or_else(|| {
-                    let prev = prev?;
-                    let was_paper = !before.model.contains(e.handle);
+                    let (prev, was_paper) = (prev?, found?.1);
+                    if same {
+                        return None;
+                    }
                     refresh_stale(prev, dm, d, paper, factor_changed((prev, before, was_paper), (dm, d, paper), restyled))
                 }) {
                     changes.push((e.handle, nd, carry));
