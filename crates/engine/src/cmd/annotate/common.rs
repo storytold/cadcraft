@@ -61,18 +61,19 @@ fn add_dim_with_auto_assoc(s: &mut Session, k: EntityKind, auto_assoc: bool) -> 
     {
         dm.assoc = crate::assoc::reassociate(s.doc()?, &s.space(), dm);
     }
+    add_measured(s, k)
+}
+
+/// Add a dimension whose associations are already set, with its own measurement and automatic text
+/// position, and make it the one DIMCONTINUE and DIMBASELINE go on from.
+pub(super) fn add_measured(s: &mut Session, mut k: EntityKind) -> Result<Handle> {
     // The measurement is what the DXF/DWG writer computes from the geometry (group 42); filling it
     // in now means queries show it before the drawing is saved and reopened (#2421).
+    // So is the text position the writer puts in group 11 when the user has not placed the text.
     if let EntityKind::Dimension(dm) = &mut k
         && let Ok(d) = s.doc()
     {
-        let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-        let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
-        dm.measurement = g.measurement;
-        // The text position the writer puts in group 11 when the user has not placed the text.
-        if !dm.user_text_pos {
-            dm.text_mid = g.text_pos.to3(0.0);
-        }
+        crate::assoc::remeasure(dm, d, s.space().is_paper());
     }
     let h = s.add_dimension(k)?;
     s.last_dim = Some(h);

@@ -80,7 +80,7 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
         Some(fields) => (fields.remove("docking"), fields.remove("dockingVersion")),
         None => (None, None),
     };
-    let current = version.and_then(|version| version.as_u64()).is_some_and(|version| version >= u64::from(cadcraft_ui_egui::docking::LAYOUT_VERSION));
+    let current = version.and_then(|version| version.as_u64()).is_some_and(cadcraft_ui_egui::docking::supports_layout_version);
     let mut ui: UiState = serde_json::from_value(fields).map_err(|error| format!("{}: invalid workspace: {error}", path.display()))?;
     if let Some(docking) = docking.filter(|_| current)
         && let Ok(docking) = serde_json::from_value::<cadcraft_ui_egui::docking::Workspace>(docking)
@@ -125,18 +125,46 @@ fn write(path: &Path, workspace: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Prefer the newest earlier layout to the original unversioned file.
+fn workspace_paths(root: &Path, version: u32) -> (PathBuf, Vec<PathBuf>) {
+    let primary = root.join(format!("workspace-v{version}.json"));
+    let fallbacks =
+        (1..version).rev().map(|v| root.join(format!("workspace-v{v}.json"))).chain(std::iter::once(root.join("workspace.json"))).collect();
+    (primary, fallbacks)
+}
+
 impl Workspace {
-    /// The workspace file in the settings directory `config_dir`; without one nothing is kept.
+    /// Keep a new layout in its own file. Older builds may write their own files after a
+    /// downgrade, but cannot overwrite the new panel arrangement. Import an earlier file once.
     pub fn load(config_dir: Option<&Path>) -> (Self, Option<UiState>, Option<String>) {
-        Self::at(config_dir.map(|root| root.join("workspace.json")))
+        let (path, fallbacks) = config_dir.map_or((None, Vec::new()), |root| {
+            let (primary, fallbacks) = workspace_paths(root, cadcraft_ui_egui::docking::LAYOUT_VERSION);
+            (Some(primary), fallbacks)
+        });
+        Self::at_with_fallback(path, fallbacks)
     }
 
+    #[cfg(test)]
     fn at(path: Option<PathBuf>) -> (Self, Option<UiState>, Option<String>) {
-        let result = path.as_deref().map(read).transpose().map(Option::flatten);
+        Self::at_with_fallback(path, Vec::new())
+    }
+
+    fn at_with_fallback(path: Option<PathBuf>, fallbacks: Vec<PathBuf>) -> (Self, Option<UiState>, Option<String>) {
+        let mut result = path.as_deref().map(read).transpose().map(Option::flatten);
+        let mut imported = false;
+        for fallback in fallbacks {
+            if !matches!(&result, Ok(None)) {
+                break;
+            }
+            result = read(&fallback);
+            imported = matches!(&result, Ok(Some(_)));
+        }
         match result {
             Ok(ui) => {
                 let initial = ui.as_ref().cloned().unwrap_or_default();
-                (Self { path, last_attempt: snapshot(&initial).ok(), read_failed: false, pending_write_error: None, last_write: None }, ui, None)
+                // Even an unchanged import needs its own snapshot on the first save (or exit).
+                let last_attempt = if imported { None } else { snapshot(&initial).ok() };
+                (Self { path, last_attempt, read_failed: false, pending_write_error: None, last_write: None }, ui, None)
             }
             Err(error) => (
                 Self { path, last_attempt: None, read_failed: true, pending_write_error: None, last_write: None },
@@ -239,6 +267,70 @@ mod tests {
         transient_only.start_tab = false;
         first.save_if_changed(&transient_only, Instant::now()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn versioned_workspace_survives_an_older_build_saving_its_layout() {
+        use cadcraft_ui_egui::docking::Panel;
+        let directory = temp_dir();
+        let legacy = directory.join("workspace.json");
+        let mut previous = UiState::default();
+        previous.show_toolbar = false;
+        let mut old_record = snapshot(&previous).unwrap();
+        old_record["dockingVersion"] = json!(2);
+        write(&legacy, &old_record).unwrap();
+
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, previous.docking);
+        assert!(!restored.show_toolbar);
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.ui = restored;
+        app.run("ui.panel.textstyles", Value::Null).unwrap();
+        store.save_on_exit(&app.ui).unwrap();
+        assert!(app.ui.docking.layout().contains(&Panel::TextStyles));
+        // The old application still owns its original file and may change it after a downgrade.
+        previous.show_toolbar = true;
+        let mut old_record = snapshot(&previous).unwrap();
+        old_record["dockingVersion"] = json!(2);
+        write(&legacy, &old_record).unwrap();
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        assert_eq!(restored.unwrap().docking, app.ui.docking);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn unchanged_workspace_import_is_saved_and_newest_version_is_preferred() {
+        let directory = temp_dir();
+        let legacy = directory.join("workspace.json");
+        let original = UiState::default();
+        write(&legacy, &snapshot(&original).unwrap()).unwrap();
+        let mut previous = original.clone();
+        previous.show_toolbar = false;
+        let older = directory.join("workspace-v2.json");
+        write(&older, &snapshot(&previous).unwrap()).unwrap();
+        let (path, fallbacks) = workspace_paths(&directory, 3);
+        let (mut store, restored, error) = Workspace::at_with_fallback(Some(path.clone()), fallbacks);
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert!(!restored.show_toolbar);
+        let legacy_bytes = fs::read(&legacy).unwrap();
+        let older_bytes = fs::read(&older).unwrap();
+        store.save_if_changed(&restored, Instant::now()).unwrap();
+        assert!(path.is_file(), "even an unchanged import is written");
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+        assert_eq!(fs::read(&older).unwrap(), older_bytes);
+        write(&older, &snapshot(&original).unwrap()).unwrap();
+        let (next, fallbacks) = workspace_paths(&directory, 4);
+        let (mut store, restored, error) = Workspace::at_with_fallback(Some(next.clone()), fallbacks);
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert!(!restored.show_toolbar, "v4 imports v3, not v2 or the legacy file");
+        store.save_on_exit(&restored).unwrap();
+        assert!(next.is_file());
         fs::remove_dir_all(directory).unwrap();
     }
 
