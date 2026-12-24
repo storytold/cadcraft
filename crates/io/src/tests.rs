@@ -5197,6 +5197,33 @@ fn kept_xrecord_application_group_roundtrips_as_read() {
     assert!(!out.contains("291\n2"), "no handle may be written under a bool code");
 }
 
+/// A group of references under different codes (a layer's linetype in one viewport: 335 the
+/// viewport, 343 the linetype) keeps each code, and both places when one object is gone. A
+/// handle list still drops what is gone.
+#[test]
+fn kept_xrecord_group_of_references_keeps_each_code() {
+    let dxf = "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nTD_OVERRIDES\n350\n20\n\
+0\nXRECORD\n5\n20\n102\n{ACAD_REACTORS\n330\n99\n330\n21\n102\n}\n330\nC\n100\nAcDbXrecord\n280\n1\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n22\n102\n}\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n99\n102\n}\n\
+0\nXRECORD\n5\n21\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nViewport\n\
+0\nXRECORD\n5\n22\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nLinetype\n\
+0\nENDSEC\n0\nEOF\n";
+    let p = dxf_pairs(&write_dxf(&read_dxf(dxf.as_bytes()).expect("read")));
+    let records = dxf_records(&p, "XRECORD");
+    let handle = |name: &str| records.iter().find(|r| group(r, "1") == Some(name)).and_then(|r| group(r, "5")).expect("target kept");
+    let (viewport, linetype) = (handle("Viewport"), handle("Linetype"));
+    let kept = records.iter().find(|r| group(r, "335").is_some()).expect("override kept");
+    // What each `{NAME` group of the record holds.
+    let held = |name: &str| -> Vec<Vec<(&str, &str)>> {
+        let starts = kept.iter().enumerate().filter(|(_, (c, v))| c == "102" && v == name).map(|(i, _)| i + 1);
+        starts.map(|i| kept[i..].iter().take_while(|(c, _)| c != "102").map(|(c, v)| (c.as_str(), v.as_str())).collect()).collect()
+    };
+    assert_eq!(held("{ADSK_LYR_LINETYPE_OVERRIDE"), [[("335", viewport), ("343", linetype)], [("335", viewport), ("343", "0")]]);
+    assert_eq!(held("{ACAD_REACTORS"), [[("330", viewport)]]);
+}
+
 // ---------- plot transparency ----------
 
 /// A black line under a red solid at `percent` transparency (drawn after it, so on top).
