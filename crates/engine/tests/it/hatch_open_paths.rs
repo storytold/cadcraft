@@ -157,7 +157,8 @@ fn a_copy_is_not_linked_to_the_object_of_the_first_path() {
             };
             let copy = new.into_iter().find(|n| matches!(s.doc().unwrap().entity(*n).unwrap().kind, EntityKind::Hatch(_))).unwrap();
             let x = hatch(&s, copy);
-            assert!(!x.open_loops[0].sources.contains(&line), "paste {paste}, {closed_path}: {:?}", x.open_loops[0].sources);
+            // Neither COPY nor a paste links a copied hatch to the copied objects, closed path or not.
+            assert!(x.open_loops[0].sources.is_empty() && !x.associative, "paste {paste}, {closed_path}: {:?}", x.open_loops[0].sources);
             assert_eq!(hatch(&s, h).open_loops[0].sources, [line], "the first hatch keeps its link");
         }
     }
