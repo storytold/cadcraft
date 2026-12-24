@@ -124,10 +124,16 @@ fn repeated(here: &[&str], there: &[&str], dx: f64) -> Value {
     s.execute("compare", &json!({"document": "drawing1"})).unwrap()
 }
 
+/// The attribute changes as (tag, old, new): "old" and "new" must both be there, each a string or
+/// null (`None`).
 fn changes(r: &Value) -> Vec<(String, Option<String>, Option<String>)> {
     let list = entry(r, "Block Reference")["detail"]["attribs"].as_array().cloned().unwrap_or_default();
-    let s = |v: &Value| v.as_str().map(str::to_owned);
-    list.iter().map(|a| (a["tag"].as_str().unwrap().to_owned(), s(&a["old"]), s(&a["new"]))).collect()
+    let s = |a: &Value, k: &str| match a.get(k) {
+        Some(Value::Null) => None,
+        Some(Value::String(v)) => Some(v.clone()),
+        v => panic!("attribute {k} must be a string or null, is {v:?} in {r}"),
+    };
+    list.iter().map(|a| (a["tag"].as_str().unwrap().to_owned(), s(a, "old"), s(a, "new"))).collect()
 }
 
 #[test]
@@ -170,6 +176,31 @@ fn a_text_that_moved_says_so() {
             .unwrap();
     });
     assert_eq!(entry(&r, "Text")["detail"]["moved"], true, "{r}");
+}
+
+#[test]
+fn a_new_value_of_justified_text_that_stays_in_place_is_not_a_move() {
+    // A value edit of justified text moves the stored insertion point to the alignment point (the
+    // writer then recomputes the baseline); the text is still placed by the same point.
+    let mut s = Session::new();
+    s.execute("text", &json!({"at": [0, 10], "height": 1, "text": "Note", "justify": "MC"})).unwrap();
+    let h = handle_of(&s, "Text");
+    // As read from a file: the insertion point is the computed start of the baseline.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.insert = Vec3::new(-2.0, 9.5, 0.0)
+            }
+        })
+        .unwrap();
+    let d: Drawing = s.doc().unwrap().clone();
+    s.open_drawing(d, "B", None);
+    s.execute("properties.set", &json!({"handles": [h.hex()], "text": "A longer note"})).unwrap();
+    let r = s.execute("compare", &json!({"document": "drawing1"})).unwrap();
+    let d = &entry(&r, "Text")["detail"];
+    assert_eq!(d["text"]["new"], "A longer note", "{r}");
+    assert!(d.get("moved").is_none(), "{r}");
 }
 
 #[test]

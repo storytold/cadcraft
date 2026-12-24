@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use crate::doc::geom::Vec3;
-use crate::doc::{Attrib, Entity, EntityKind};
+use crate::doc::{Attrib, Entity, EntityKind, HAlign, Text, VAlign};
 
 use super::rounded;
 
@@ -17,6 +17,16 @@ fn apart(a: Vec3, b: Vec3) -> bool {
 
 fn differ(a: f64, b: f64) -> bool {
     rounded(a) != rounded(b)
+}
+
+/// The point a TEXT is placed by (`Text::justify_point`, with its elevation): a value edit of
+/// justified text moves the stored insertion point to the alignment point for the writer to
+/// recompute the baseline, which leaves the text where it was.
+fn placed(t: &Text) -> Vec3 {
+    match (t.halign, t.valign) {
+        (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => t.insert,
+        _ => t.align_pt.unwrap_or(t.insert),
+    }
 }
 
 fn old_new(old: &str, new: &str) -> Value {
@@ -33,7 +43,7 @@ pub(super) fn detail(here: &Entity, there: &Entity, props: bool) -> Value {
             if a.value != b.value {
                 o.insert("text".into(), old_new(&b.value, &a.value));
             }
-            if apart(a.insert, b.insert) {
+            if apart(placed(a), placed(b)) {
                 o.insert("moved".into(), true.into());
             }
         }
