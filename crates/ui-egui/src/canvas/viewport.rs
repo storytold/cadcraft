@@ -140,6 +140,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             transparency,
             on_screen: true,
             cancel: None,
+            clip_frames: false,
             view_twist: 0.0,
             view_center: cadcraft_geom::Vec2::ZERO,
         };
