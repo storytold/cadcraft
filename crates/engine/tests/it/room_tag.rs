@@ -5732,10 +5732,13 @@ fn a_whole_xref_edit_writes_back_only_model_space_labels() {
 }
 
 /// A whole xref edited in place rewrites only the labels of objects the edit worked on: a label and
-/// outline left out of the working set keep what the file says, even out of date.
+/// outline left out of the working set keep what the file says, even out of date. An outline
+/// stretched before it and its label were taken out of the set is written back stretched, and so is
+/// the label's area.
 #[test]
 fn a_whole_xref_edit_leaves_the_labels_it_did_not_work_on_as_they_are() {
-    for leave in [true, false] {
+    // (taken out of the working set, the second room stretched before that)
+    for (leave, edited) in [(true, false), (false, false), (true, true)] {
         let temp = TempDir::new("roomtag-xref-left-out");
         let mut d = plain();
         let first = room(&mut d, 0.0, 0.0);
@@ -5754,6 +5757,9 @@ fn a_whole_xref_edit_leaves_the_labels_it_did_not_work_on_as_they_are() {
         let mut s = reopen(&host);
         let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
         run(&mut s, "refedit", json!({"handle":x.hex()}));
+        if edited {
+            widen(&mut s, 10_000.0, 0.0);
+        }
         if leave {
             let r = s.doc().unwrap().refedit.clone().unwrap();
             let sources = r.xref.as_ref().unwrap().sources.clone();
@@ -5765,9 +5771,13 @@ fn a_whole_xref_edit_leaves_the_labels_it_did_not_work_on_as_they_are() {
         widen(&mut s, 0.0, 0.0);
         run(&mut s, "refclose", json!({}));
         let file = written(&path);
-        let second_label = if leave { "1.00 m²" } else { "20.00 m²" };
+        let second_label = match (leave, edited) {
+            (_, true) => "24.00 m²",
+            (true, false) => "1.00 m²",
+            (false, false) => "20.00 m²",
+        };
         let shown = [shown_in(&file, None, t1), shown_in(&file, None, t2)];
-        assert_eq!(shown, ["24.00 m²", second_label].map(String::from), "leave: {leave} {:?}", s.log);
+        assert_eq!(shown, ["24.00 m²", second_label].map(String::from), "leave: {leave} edited: {edited} {:?}", s.log);
     }
 }
 

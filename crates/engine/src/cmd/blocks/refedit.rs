@@ -614,8 +614,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                     format!("{} is open in another drawing tab: close it there first; the edit stays open (REFCLOSE Discard ends it)", x.file),
                 ));
             }
+            // The block as the edit found it (the drawing open is not committed yet): what tells
+            // the objects taken out of the working set with edits from those taken out as they were.
+            let before = s.doc()?.blocks.get(&r.block).cloned();
             // The file first: when it can't be written the edit stays open (Discard ends it).
-            written = Some(write_back(&nd, &r, x)?);
+            written = Some(write_back(&nd, &r, x, before.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
@@ -722,8 +725,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
 
 // ---------------- writing an xref back ----------------
 
-/// Write the edited block of `nd` (committed) into xref source `x`.
-fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
+/// Write the edited block of `nd` (committed) into xref source `x`. `before` is the block as the
+/// edit found it.
+fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -740,7 +744,7 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     unchanged(file, x, read_as)?;
     // What the file's labels hold is told apart before the edit, which can change their samples.
     // Only the labels of objects the edit worked on: the rest of the file stays as it was.
-    let mut worked = working_handles(r, x);
+    let mut worked = working_handles(r, x, before);
     super::roomtag::receive_source(&mut src, x.block.as_deref(), &worked);
     let (dropped, added) = put_edit(nd, r, x, &mut src)?;
     worked.extend(added);
@@ -794,11 +798,20 @@ fn unchanged(file: &std::path::Path, x: &XrefSource, now: Option<load::Stamp>) -
 }
 
 /// The handles, in the xref's file, of the objects the edit worked on: those of its working set
-/// (also one erased during the edit). An object taken out of the set (REFSET Remove) is carried
-/// through as it is.
-fn working_handles(r: &RefEdit, x: &XrefSource) -> HashSet<Handle> {
+/// (also one erased during the edit), and those taken out of the set (REFSET Remove) with edits,
+/// which are written back with them. One taken out as it was (`before` holds the block as the edit
+/// found it) is carried through as it is.
+fn working_handles(r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> HashSet<Handle> {
     let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
-    r.items.iter().filter_map(|i| i.source).filter_map(|h| map.get(&h).copied()).collect()
+    let inv = r.to_world.inverse();
+    // A released object went to the drawing and back: one left alone is the block's own object
+    // through the same two transforms.
+    let changed = |e: &Entity| match (before.and_then(|b| b.entities.get(e.handle)), &inv) {
+        (Some(orig), Some(inv)) => *e != to_block(inv, &to_host(&r.to_world, orig, e.handle), e.handle),
+        _ => true,
+    };
+    let released = r.released.iter().filter(|e| changed(e)).map(|e| e.handle);
+    r.items.iter().filter_map(|i| i.source).chain(released).filter_map(|h| map.get(&h).copied()).collect()
 }
 
 /// Put the edited block of `nd` (committed) into `src`, the xref's drawing as read: its objects
