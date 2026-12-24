@@ -157,6 +157,42 @@ fn on_piece(d: &Drawing, old: &EntityKind, pieces: &[Handle], a: &DimAssoc) -> O
     })
 }
 
+/// Correct the attachments of the dimensions among `ents`, the placed copies of a block's objects,
+/// to other objects of `ents`: rotated, a point of a circle is at another angle, and a mirrored arc
+/// starts at its other end. A point that isn't on its object is no longer attached.
+pub(crate) fn resnap(d: &Drawing, ents: &mut [Entity]) {
+    let dims: Vec<usize> =
+        ents.iter().enumerate().filter(|(_, e)| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|(i, _)| i).collect();
+    if dims.is_empty() {
+        return;
+    }
+    let at: std::collections::HashMap<Handle, usize> = ents.iter().enumerate().map(|(i, e)| (e.handle, i)).collect();
+    for i in dims {
+        let Some(EntityKind::Dimension(dm)) = ents.get(i).map(|e| &e.kind) else { continue };
+        let snapped = |a: &DimAssoc| {
+            let p = def_point(dm, &a.point)?.xy();
+            let kind = &ents.get(*at.get(&a.handle)?)?.kind;
+            let snap = match &a.snap {
+                // Two lines still cross where they did; `d` doesn't have the other one yet.
+                AssocSnap::Intersection { .. } => a.snap.clone(),
+                snap if snap_on(d, kind, snap).is_some_and(|q| close(p, q)) => snap.clone(),
+                AssocSnap::OnCircle { .. } => {
+                    let center = snap_on(d, kind, &AssocSnap::Center)?;
+                    let snap = AssocSnap::OnCircle { angle: center.angle_to(p) };
+                    snap_on(d, kind, &snap).filter(|q| close(p, *q))?;
+                    snap
+                }
+                snap => candidates(kind).into_iter().find(|(s, q)| same_kind(snap, s) && close(p, *q))?.0,
+            };
+            Some(DimAssoc { snap, ..a.clone() })
+        };
+        let assoc = dm.assoc.iter().filter_map(snapped).collect();
+        if let Some(EntityKind::Dimension(dm)) = ents.get_mut(i).map(|e| &mut e.kind) {
+            dm.assoc = assoc;
+        }
+    }
+}
+
 /// An object point exactly at `p` (an endpoint, vertex, centre or midpoint) to attach to.
 pub fn find_snap(d: &Drawing, space: &Space, p: Vec2) -> Option<(Handle, AssocSnap)> {
     if !p.is_finite() {

@@ -1,7 +1,7 @@
 //! WBLOCK (its JSON form) and -WBLOCK at the command line: objects, a block or the whole drawing
 //! written to a drawing file.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
@@ -179,12 +179,10 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
-    let ents: Vec<Entity> = ents.collect();
-    let old: Vec<Handle> = ents.iter().map(|e| e.handle).collect();
-    let mut copies = Vec::new();
-    for (old, mut e) in old.into_iter().zip(with_new_handles(&mut d, ents.into_iter())) {
+    let mut ents: Vec<Entity> = ents.collect();
+    let copies = renumber(&mut d, &mut ents);
+    for mut e in ents {
         super::roomtag::cut(&mut e);
-        copies.push((old, e.handle));
         d.model.push(e);
     }
     super::roomtag::relink(&mut d, &copies);
@@ -192,27 +190,23 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     d
 }
 
-/// `ents` with new handles of `d`, and their links to each other following ([`relink`]).
-pub(super) fn with_new_handles(d: &mut Drawing, ents: impl Iterator<Item = Entity>) -> Vec<Entity> {
-    let mut copies = HashMap::new();
-    let mut out: Vec<Entity> = Vec::new();
-    for mut e in ents {
-        let handle = d.new_handle();
-        copies.insert(e.handle, handle);
-        e.handle = handle;
-        out.push(e);
-    }
+/// Give `ents` new handles of `d`, their links to each other following ([`relink`]). Returns the
+/// old and the new handle of each.
+pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Handle)> {
+    let copies: Vec<(Handle, Handle)> = ents.iter_mut().map(|e| (std::mem::replace(&mut e.handle, d.new_handle()), e.handle)).collect();
     // Once every object has its new handle: a link can name an object that comes later.
-    for e in &mut out {
-        relink(&mut e.kind, &copies);
-    }
-    out
+    relink(ents, &copies.iter().copied().collect());
+    copies
 }
 
-/// Point the links of an associative dimension or hatch at the `copies` (old handle to
-/// new) of the objects it follows. A dimension point whose object has no copy is no longer
-/// attached, and a hatch that misses any of its boundary objects is no longer associative.
-fn relink(kind: &mut EntityKind, copies: &HashMap<Handle, Handle>) {
+/// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
+/// handle to new) of the objects they follow. A dimension point whose object has no copy is no
+/// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
+pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+    ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
+}
+
+fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
     match kind {
         EntityKind::Dimension(dm) => dm.assoc.retain_mut(|a| {
             let Some(&to) = copies.get(&a.handle) else { return false };
