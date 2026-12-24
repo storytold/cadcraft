@@ -67,6 +67,23 @@ fn a_path_filled_again_from_its_object_keeps_its_last_side() {
     assert!(!l.open || first.near(last, 1e-9), "stored open with {} points and no last side", l.vertices.len());
 }
 
+/// HATCHGENERATEBOUNDARY draws a closed polyline, so the point that repeats the first one to draw
+/// the last side of a path stored open is not a corner of it.
+#[test]
+fn a_generated_boundary_has_no_repeated_corner() {
+    let (mut s, [_, _, h]) = drawing();
+    change(&mut s, h, |x| {
+        let first = x.loops[0].vertices[0];
+        x.loops[0].vertices.push(first);
+        x.loops[0].open = true;
+    });
+    let made = s.execute("hatchgenerateboundary", &json!({ "handles": [h.hex()] })).unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(handle(&made["handles"][0])).unwrap().kind else { panic!("{made}") };
+    assert!(p.closed);
+    assert_eq!(p.vertices.len(), 4);
+    assert_eq!(hatch(&s, h).loops[0].vertices.len(), 5, "the hatch keeps its path as stored");
+}
+
 #[test]
 fn a_command_that_leaves_the_path_and_its_object_alone_keeps_the_link() {
     let (mut s, [square, line, h]) = drawing();

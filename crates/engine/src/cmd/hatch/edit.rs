@@ -66,7 +66,15 @@ pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Va
             // The elevation runs along the hatch's normal: one facing down Z (mirrored) lies at its
             // negative, where the polyline, facing up, goes.
             let z = if e.common.extrusion.z < 0.0 { -x.elevation } else { x.elevation };
-            loops.extend(x.loops.iter().map(|l| (l.vertices.clone(), z)));
+            loops.extend(x.loops.iter().map(|l| {
+                let mut vs = l.vertices.clone();
+                // A path stored open draws its last side by repeating its first point; the closed
+                // polyline has that side anyway.
+                if l.open && vs.len() > 1 && vs[0].p.near(vs[vs.len() - 1].p, 1e-9) {
+                    vs.pop();
+                }
+                (vs, z)
+            }));
         }
     }
     if !found {
