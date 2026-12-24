@@ -39,6 +39,15 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
 /// (128) per face that names them (the others draw nothing and are dropped, as on read). Counts
 /// and indices are 16-bit groups (71–74), and no index is above the vertex count: a mesh too large
 /// for them is written as its 3D faces rather than with numbers cut short.
+/// Two numbers with the same bits: unlike `==`, -0.0 differs from 0.0 and a NaN equals itself.
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+fn same2(a: (f64, f64), b: (f64, f64)) -> bool {
+    same(a.0, b.0) && same(a.1, b.1)
+}
+
 fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, owner: &str, paper: bool, cx: &Ctx) {
     let faces: Vec<&[i32; 4]> = m.faces.iter().filter(|f| m.face3d(f).is_some()).collect();
     let max = usize::try_from(i16::MAX).unwrap_or(usize::MAX);
@@ -822,14 +831,17 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             for pl in lines {
                 // Lines read from a file and not touched since write back the file's own numbers
                 // (#4586): deriving them again from the unit-scale form drifts in the last digit.
+                // Compared bit for bit: a signed-zero edit is an edit, and a derived NaN that is
+                // unchanged still matches itself.
                 if let Some(f) = pl.file.as_ref().filter(|f| {
-                    f.derived.0 == pl.angle
-                        && f.derived.1 == pl.origin
-                        && f.derived.2 == pl.delta
-                        && f.derived.3 == pl.dashes
-                        && f.hatch_angle == h.angle
-                        && f.hatch_scale == k
-                        && f.hatch_origin == (h.origin.x, h.origin.y)
+                    same(f.derived.0, pl.angle)
+                        && same2(f.derived.1, pl.origin)
+                        && same2(f.derived.2, pl.delta)
+                        && f.derived.3.len() == pl.dashes.len()
+                        && f.derived.3.iter().zip(&pl.dashes).all(|(a, b)| same(*a, *b))
+                        && same(f.hatch_angle, h.angle)
+                        && same(f.hatch_scale, k)
+                        && same2(f.hatch_origin, (h.origin.x, h.origin.y))
                 }) {
                     w.f(53, f.angle_deg);
                     w.f(43, f.base.0);
