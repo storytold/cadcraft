@@ -1,6 +1,7 @@
 //! REFEDIT, REFSET and REFCLOSE: editing a block reference in place (#813).
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::{Common, Drawing, Entity, EntityKind, Handle, Insert, Line, Space};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
@@ -1103,8 +1104,14 @@ fn typed_refclose_says_once_what_discard_kept() {
     assert_eq!(s.log.iter().filter(|l| l.contains("were kept")).count(), 1, "{:?}", s.log);
 }
 
+/// `entmake` and `entget` need the entity codec. It is process-wide, so a test run alone must install it.
+fn codec() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+}
+
 #[test]
 fn discard_keeps_what_was_drawn_once_an_entmade_object_was_added() {
+    codec();
     let (mut s, a, _) = setup();
     s.execute("refedit", &json!({ "handle": a })).unwrap();
     let before = placed(&s);
@@ -1131,6 +1138,7 @@ fn discard_keeps_what_was_pasted_from_an_object_lisp_then_erased() {
 
 #[test]
 fn discard_keeps_what_was_pasted_from_an_object_lisp_then_changed() {
+    codec();
     let (mut s, a, _) = setup();
     let outside = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
     s.cmdline("(setq e (entlast))").unwrap();
