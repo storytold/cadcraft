@@ -52,7 +52,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("image", "Raster Images", run_image)
             .alias(&["im"])
             .params(
-                "{option?: \"?\"|path|reload|detach (none: list), names?: \"A,B*\" (image names; required for path and detach, default * for reload and ?),                  path? (path: the file the images are read from; a relative path is relative to this drawing's folder)} → {images: [{name, path, foundAt,                  status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]} | {detached: [names], erased: number of images removed}",
+                "{option?: \"?\"|path|reload|detach (none: list), names?: \"A,B*\" (image names, each matched exactly, else as a pattern: * any run, \
+                 ? one character, # one digit; required for path and detach, default * for reload and ?), path? (path: the file the images are read \
+                 from, and they take the name it already has in the drawing; a relative path is relative to this drawing's folder)} → {images: \
+                 [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h], reloaded? (reload: whether the file was read \
+                 again; if not, the pixels loaded before stay)}], notes?: [what could not be loaded]} | {detached: [names], erased: number of images \
+                 removed}; path and detach refuse images on locked layers, in an xref, and during REFEDIT",
             )
             .noundo(),
         CommandSpec::new("-image", "Raster Images", |s, p| refs::run(s, p, "-image"))
