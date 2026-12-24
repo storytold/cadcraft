@@ -178,6 +178,32 @@ fn a_reference_turned_about_its_insertion_point_ends_the_link() {
     assert!(hatch(&s, h).open_loops[0].sources.is_empty());
 }
 
+/// Mirrored about its own line a straight path keeps its points, but the reference it came from is
+/// turned over.
+#[test]
+fn mirroring_everything_about_the_path_keeps_the_link() {
+    let (mut s, [square, line, h]) = drawing();
+    s.execute("block", &json!({ "name": "BREAK", "base": [20, 0], "handles": [line.hex()], "keep": "delete" })).unwrap();
+    let r = handle(&s.execute("insert", &json!({ "name": "BREAK", "at": [20, 0] })).unwrap()["handle"]);
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![r]);
+    let all = json!([square.hex(), r.hex(), h.hex()]);
+    s.execute("mirror", &json!({ "handles": all, "p1": [20, 0], "p2": [20, 1], "erase": true })).unwrap();
+    assert_eq!(hatch(&s, h).open_loops[0].sources, [r]);
+}
+
+/// A cut in a multiline is measured in lengths: one shorter by 2 pi is another cut, not the same angle.
+#[test]
+fn a_multiline_cut_shorter_by_a_full_turn_ends_the_link() {
+    let (mut s, [.., h]) = drawing();
+    let args = json!({ "points": [[0, 30], [20, 30]], "justification": "zero", "scale": 2 });
+    let m = handle(&s.execute("mline", &args).unwrap()["handle"]);
+    s.execute("mledit", &json!({ "tool": "ca", "handle": m.hex(), "p1": [2, 30], "p2": [10, 30] })).unwrap();
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![m]);
+    let from = 10.0 - std::f64::consts::TAU;
+    s.execute("mledit", &json!({ "tool": "wa", "handle": m.hex(), "p1": [from, 30], "p2": [12, 30] })).unwrap();
+    assert!(hatch(&s, h).open_loops[0].sources.is_empty());
+}
+
 #[test]
 fn turning_mirroring_or_scaling_everything_keeps_the_link() {
     let edits: [(&str, Value); 3] = [
