@@ -258,8 +258,9 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
-/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
+/// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
+/// ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -269,7 +270,7 @@ pub(in crate::cmd) struct LeftOut {
 impl LeftOut {
     /// `hs` without the objects that can't be edited, each object once, and how many those were. A
     /// handle that names no object is an error, before anything changes.
-    fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+    pub(in crate::cmd) fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
@@ -338,6 +339,18 @@ impl LeftOut {
     /// `changed` objects, and a `message` saying so when any were: after the command's own
     /// message, when `r` has one.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
+        let note = self.note(changed);
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if let Some(note) = note {
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain([note]).collect::<Vec<_>>().join(" ")));
+        }
+    }
+
+    /// What to say about the objects left out by a command that changed `changed` objects; nothing
+    /// when none were.
+    pub(in crate::cmd) fn note(&self, changed: usize) -> Option<String> {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -352,12 +365,7 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let Some(o) = r.as_object_mut() else { return };
-        o.insert("locked".into(), json!(self.locked + self.outside));
-        if !notes.is_empty() {
-            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
-            o.insert("message".into(), json!(said.into_iter().chain(notes).collect::<Vec<_>>().join(" ")));
-        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
