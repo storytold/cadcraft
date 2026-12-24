@@ -272,6 +272,11 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
                     .map(|(l, _)| l)
             };
             let Some(t) = target else { continue };
+            // Refused whatever the edges are, so without looking for them.
+            if crate::cmd::curves::is_locked(s, t) {
+                last_err = apply_against(s, t, x, extending, edges, &[], quick).err().or(last_err);
+                continue;
+            }
             let set = match &mut edge_set {
                 Some(set) => set,
                 none => none.insert(EdgeSet::gather(s, edges, None)?),
@@ -969,16 +974,47 @@ mod tests {
         assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Ellipse(_))), "cut at the edge, not erased");
     }
 
-    /// A window near a text, but not on it, comes on every move of the cursor: it must not walk
-    /// the drawing for edges nothing will meet.
+    /// With a negative weight a spline runs far outside its control points, past where it is
+    /// flattened to.
     #[test]
-    fn a_window_that_crosses_nothing_does_not_gather_the_edges() {
+    fn a_fence_keeps_an_edge_that_only_a_spline_with_a_negative_weight_meets() {
         let mut s = Session::new();
-        s.execute("text", &json!({ "at": [0, 0], "height": 1, "text": "I          I" })).unwrap();
-        for p in [json!({ "crossing": [[4, 0.4], [4.1, 0.5]] }), json!({ "crossing": [[400, 0], [401, 1]] })] {
+        let d = s.doc_mut().unwrap();
+        let h = d.new_handle();
+        let spline = cadcraft_doc::geom::Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control: vec![Vec2::new(-0.01, 0.0), Vec2::new(0.0, 0.01), Vec2::new(0.01, 0.0)],
+            weights: vec![1.0, -0.91, 0.83],
+            ..Default::default()
+        };
+        d.model.push(Entity::new(h, EntityKind::Spline(spline)));
+        s.execute("line", &json!({ "points": [[-1, -7.6], [1, -7.6]] })).unwrap();
+        s.execute("trim", &json!({ "mode": "quick", "fence": [[-1, -0.2], [0, -0.2]] })).unwrap();
+        assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Spline(_))), "cut at the edge, not erased");
+    }
+
+    /// A window across the box of a text, but not on its letters, comes on every move of the
+    /// cursor: it must not walk the drawing for edges nothing will meet. Nor must a fence across a locked object.
+    #[test]
+    fn a_pick_that_can_change_nothing_does_not_gather_the_edges() {
+        let mut s = Session::new();
+        s.execute("text", &json!({ "at": [0, 0], "height": 1, "text": "LEVEL il." })).unwrap();
+        s.execute("line", &json!({ "points": [[200, 0], [210, 0]] })).unwrap();
+        let d = s.doc_mut().unwrap();
+        d.layers.push(cadcraft_doc::Layer { name: "Fixed".into(), locked: true, ..Default::default() });
+        let line = d.model.iter().last().unwrap().handle;
+        d.modify_entity(line, |e| e.common.layer = "Fixed".into()).unwrap();
+        for p in [
+            json!({ "fence": [[7, -3], [7, 3]] }),
+            json!({ "crossing": [[7, -3], [7, 3]] }),
+            json!({ "crossing": [[400, 0], [401, 1]] }),
+            json!({ "mode": "quick", "fence": [[205, -1], [205, 1]] }),
+        ] {
             GATHERED.set(0);
             assert!(s.execute("trim", &p).is_err());
             assert_eq!(GATHERED.get(), 0, "{p}");
         }
+        assert!(s.doc().unwrap().entity(line).is_some(), "a locked object stays");
     }
 }

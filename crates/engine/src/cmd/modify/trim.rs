@@ -46,14 +46,16 @@ struct EdgeObject {
 
 /// The box within which `seg` can meet anything: wider than its own by a millionth of its size, far
 /// more than `intersect_ext` lets a crossing lie past an end (a billionth of a line's length, less on
-/// an arc) or lets two curves that touch miss each other by, at the coordinates drawings have.
+/// an arc) or lets two curves that touch miss each other by. That second gap also grows with the
+/// coordinates (`touch_tol` in `modify2/trimext.rs`), so far from the origin the box does too.
 fn reach(seg: &Segment) -> Bounds2 {
     let b = seg.bounds();
     let size = match seg {
         Segment::Line(l) => l.len(),
         Segment::Arc { arc, .. } => arc.radius,
     };
-    b.expand(size * 1e-6)
+    let far = [b.min.x, b.min.y, b.max.x, b.max.y].into_iter().map(f64::abs).fold(0.0, f64::max);
+    b.expand(size * 1e-6 + far * 1e-14)
 }
 
 #[cfg(test)]
@@ -133,6 +135,10 @@ impl<'a> EdgeSet<'a> {
     /// The edges a trim of object `h`, of shape `kind`, can meet: all but its own that come near it.
     pub(crate) fn cutting(&self, h: Handle, kind: &EntityKind) -> Vec<Segment> {
         let prims = kind.prims();
+        // With a weight that is not positive the curve can leave the box of its control points.
+        if prims.iter().any(|p| matches!(p, Prim::Spline(sp) if !sp.weights.iter().all(|w| *w > 0.0))) {
+            return self.bounding(h);
+        }
         let own = prims.iter().flat_map(prim_to_segments).fold(Bounds2::EMPTY, |b, sg| b.union(&reach(&sg)));
         // Splines and ellipses are flattened here and cut as the curves they are: with room to spare.
         // The box takes in what flattening steps over: a span of a spline with thousands, which its
