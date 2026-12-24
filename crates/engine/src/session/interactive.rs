@@ -326,8 +326,11 @@ impl Session {
         {
             let inputs = self.inputs;
             let r = self.typed(&a);
-            // A distance that a point modifier takes (`<90`, TK) is no input of its own.
-            if self.inputs == inputs {
+            // A value a point modifier takes (`<90`, TK, FROM) is no input of its own. A point
+            // that completes the angle override has gone to the command, and the routine carries
+            // on; a modifier still pending took the value as part of the point it is working out,
+            // and the routine's pause still waits for that point.
+            if self.inputs == inputs && self.point_mods.is_empty() {
                 self.lisp_after_command_input();
             }
             return r;
@@ -722,17 +725,19 @@ impl Session {
             self.running = Some(outer);
             let mut pending = std::mem::take(&mut self.suspended_input);
             // Points given in another drawing or space do not come back; a typed selection mode
-            // starts over. Neither does the point they were measured from, and a `'CAL` value
-            // meant to complete them: it would be taken as a pick of its own.
+            // starts over. Neither does the point they were measured from, nor a `'CAL` value
+            // meant to complete any of them (a window corner, the point of a modifier that still
+            // waits for it, a modifier with no point yet): it would be taken as a pick of its own.
             if pending.space != self.pick_space() {
+                if !pending.point_mods.is_empty() || pending.window.is_some() || pending.select_mode.is_some() {
+                    self.cal_answer = None;
+                }
                 pending.point_mods.clear();
                 pending.window = None;
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
                 }
-                if pending.last_point.take().is_some() {
-                    self.cal_answer = None;
-                }
+                pending.last_point = None;
             }
             self.point_mods = pending.point_mods;
             self.pending_window = pending.window;

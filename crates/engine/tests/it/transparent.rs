@@ -231,6 +231,40 @@ fn a_space_switch_inside_a_transparent_command_drops_the_pending_points() {
     }
 }
 
+/// A `'CAL` value meant for a point modifier that still waits for its point is no point of the
+/// command once a switch of space has dropped the modifier.
+#[test]
+fn a_space_switch_drops_a_cal_value_meant_for_a_point_modifier() {
+    use cadcraft_engine::{doc::EntityKind, doc::Space, geom::Vec2};
+    let layout = serde_json::json!({ "name": "Layout1" });
+    for (pending, answer) in [("LINE 0,0 FROM", "[10,10]"), ("LINE 0,0 .X", "[7,1]"), ("LINE 0,0 M2P", "[7,1]"), ("LINE 0,0 TK", "[7,1]")] {
+        let mut s = Session::new();
+        s.execute("layout.set", &layout).unwrap();
+        s.script(&format!("{pending} 'CAL\n")).unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+        s.execute("layout.set", &layout).unwrap();
+        s.script(&format!("{answer}\n")).unwrap();
+        // LINE still waits for its second point.
+        s.cancel();
+        let store = s.doc().unwrap().space(&Space::Paper("Layout1".into())).unwrap();
+        let ends: Vec<Vec2> = store.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+        assert!(ends.is_empty(), "{pending}: {ends:?}");
+    }
+}
+
+/// A value a point modifier takes as a part of the point it works out (a tracking distance) does not
+/// answer the pause of the routine that waits for that point.
+#[test]
+fn a_cal_value_taken_by_tracking_leaves_the_pause_waiting() {
+    let mut s = Session::new();
+    s.cmdline("(command \"_.LINE\" \"0,0\" \"TK\" \"10,10\" pause pause \"\")").unwrap();
+    for t in ["'CAL", "5", "", "2,5"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(lines(&s), 2);
+}
+
 /// Opening, closing or switching the Block Editor puts another drawing on show in the same space:
 /// the points pending from the one before do not come back.
 #[test]
