@@ -784,6 +784,23 @@ fn textstyle_panel_accepts_a_mixed_fraction_typed_key_by_key() {
 }
 
 #[test]
+fn a_hidden_panel_forgets_its_draft_after_a_visit_to_another_drawing() {
+    let mut h = app_harness();
+    open_full_height_textstyle_panel(&mut h);
+    type_uncommitted(&mut h, "Height", "2");
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("new", json!({})).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("ui.panel.textstyles", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!enabled(&h, "Apply"), "the draft belonged to the visit before the switch");
+    assert_eq!(style(&h, "Standard").height, 0.0);
+}
+
+#[test]
 fn textstyle_panel_validates_uncommitted_text_on_reopening() {
     let mut h = app_harness();
     open_full_height_textstyle_panel(&mut h);

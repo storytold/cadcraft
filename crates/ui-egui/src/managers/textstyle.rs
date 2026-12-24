@@ -461,6 +461,18 @@ fn reset_for_drawing(st: &mut State, uid: u64) {
     }
 }
 
+/// Drops the draft and field buffers once another drawing is active, whether or not the editor is
+/// drawn: a draft kept while the panel is hidden must not come back after a visit to another
+/// drawing. Run on every logic pass.
+pub(crate) fn forget_draft_of_other_drawing(app: &CadApp, ctx: &egui::Context) {
+    let Ok(doc_state) = app.session.state() else { return };
+    let Some(mut st) = super::temp::<State>(ctx, STATE) else { return };
+    if st.doc_uid != doc_state.uid {
+        reset_for_drawing(&mut st, doc_state.uid);
+        super::set_temp(ctx, STATE, st);
+    }
+}
+
 /// Escape dismisses only the innermost editor page, preserving pending style edits.
 fn cancel_inner_page(st: &mut State) -> bool {
     if st.confirm.take().is_some() || st.new_name.take().is_some() || st.renaming.take().is_some() {
