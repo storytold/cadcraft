@@ -1145,6 +1145,23 @@ fn an_edited_attribute_keeps_a_field_that_has_a_cached_text() {
     }
 }
 
+/// Fields no text links, as those of table cells, still add their bytes to the budget.
+#[test]
+fn unlinked_fields_add_to_the_budget() {
+    use std::fmt::Write as _;
+    let linked = differing_fields_file(80, |i| format!("{i} "));
+    let mut unlinked = String::from("0\nSECTION\n2\nOBJECTS\n");
+    for i in 0..10 {
+        let _ = write!(unlinked, "0\nFIELD\n5\n{:X}\n330\n3000\n2\n{i} {}\n90\n0\n97\n0\n301\n\n", 0x100 + i, "y".repeat(65_000));
+    }
+    let fit = |file: &str| {
+        let d = read(file.as_bytes(), "x.dxf").unwrap();
+        d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count()
+    };
+    assert!(fit(&linked) < 80, "the linked fields alone do not make room for all of them");
+    assert_eq!(fit(&linked.replacen("0\nSECTION\n2\nOBJECTS\n", &unlinked, 1)), 80);
+}
+
 /// Fields no text links take nothing from the budget.
 #[test]
 fn orphan_fields_do_not_use_up_the_budget() {

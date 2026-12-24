@@ -797,31 +797,25 @@ impl Foreign {
     }
 
     /// Every `FIELD` object an entity or record links as looked up, with the codes of its
-    /// children put in, in handle order. The budget comes from the bytes of those fields and of
-    /// every field they reach as a child; others add nothing to it. One whose code
-    /// would pass [`MAX_CODE`], or does not fit in what is left of the budget, has none: its text
-    /// shows as stored, as with any field that cannot be read. Fields that share a code and
-    /// children are put together once between them.
+    /// children put in, in handle order. The budget comes from the bytes of every `FIELD` object
+    /// of the file, linked or not (table cells have fields no text links), but only the linked
+    /// ones spend it. One whose code would pass [`MAX_CODE`], or does not fit in what is left of
+    /// the budget, has none: its text shows as stored, as with any field that cannot be read.
+    /// Fields that share a code and children are put together once between them.
     fn make_fields(&self, cache: &mut FieldCache) -> HashMap<Handle, Option<TextField>> {
         cache.parsed = 0;
         cache.expanded = 0;
         let xdicts = self.entities.values().chain(self.records.values()).filter_map(|x| x.xdict);
-        let mut handles: Vec<Handle> = xdicts.filter_map(|x| self.field_object(x, cache)).collect();
+        let linked: HashSet<Handle> = xdicts.filter_map(|x| self.field_object(x, cache)).collect();
+        let mut made: HashMap<Handle, Option<TextField>> = linked.iter().map(|&h| (h, None)).collect();
+        let mut handles: Vec<Handle> = self.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("FIELD")).map(|o| o.handle).collect();
         handles.sort_unstable_by_key(|h| h.0);
         handles.dedup();
-        // All read first: the budget is that of all of them and of every field under them. The
-        // linked ones come first in the queue, and only they are expanded.
-        let mut made: HashMap<Handle, Option<TextField>> = handles.iter().map(|&h| (h, None)).collect();
-        let linked = handles.len();
-        let mut seen: HashSet<Handle> = handles.iter().copied().collect();
-        let mut queue = handles;
+        // All read first: the budget is that of the whole file. Only the linked ones are expanded.
         let mut children = HashMap::new();
         let mut read = Vec::new();
-        let mut i = 0;
-        while let Some(h) = queue.get(i).copied() {
-            i += 1;
-            let field = self.object(h).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"));
-            let Some(parsed) = field.and_then(|o| self.parse_field(o)) else { continue };
+        for h in handles {
+            let Some(parsed) = self.object(h).and_then(|o| self.parse_field(o)) else { continue };
             cache.parsed += parsed.code.len() + parsed.own.len() + parsed.children.len() * size_of::<Handle>();
             for &c in parsed.children.iter() {
                 children.entry(c).or_insert_with(|| {
@@ -831,11 +825,8 @@ impl Foreign {
                     }
                     child
                 });
-                if seen.insert(c) {
-                    queue.push(c);
-                }
             }
-            if i <= linked {
+            if linked.contains(&h) {
                 read.push((h, parsed));
             }
         }
