@@ -117,19 +117,26 @@ fn saved_view(d: &Drawing) -> Vec<f64> {
     ISO.iter().map(|(code, _)| value(*code).unwrap_or_else(|| panic!("group {code}"))).collect()
 }
 
-fn assert_iso(d: &Drawing, format: &str) {
-    for ((code, want), got) in ISO.iter().zip(saved_view(d)) {
+/// Checks that `d` saves the groups of [`ISO`], with those in `changed` replaced.
+fn assert_iso(d: &Drawing, changed: &[(i32, &str)], format: &str) {
+    for ((code, value), got) in ISO.iter().zip(saved_view(d)) {
+        let want = changed.iter().find(|(c, _)| c == code).map_or(*value, |(_, v)| *v);
         assert!((got - want.parse::<f64>().unwrap()).abs() < 1e-9, "{format}: group {code} is {got}, not {want}");
     }
 }
 
 #[test]
 fn a_3d_view_is_saved_as_the_file_gave_it() {
-    let d = iso_view(&[]);
-    assert_iso(&d, "DXF");
     cadcraft_io::dwg_worker::allow_in_process();
-    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
-    assert_iso(&cadcraft_io::read(&dwg, "x.dwg").unwrap(), "DWG");
+    // Perspective and front clipping; then also back clipping (4) and front clip not at the eye (16).
+    for mode in ["3", "23"] {
+        let changed = [(71, mode)];
+        let d = iso_view(&changed);
+        assert_iso(&d, &changed, "DXF");
+        let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+        assert_iso(&cadcraft_io::read(&dwg, "x.dwg").unwrap(), &changed, "DWG");
+    }
+    let d = iso_view(&[]);
     // On screen it is still the plan view of the same record.
     let plan = iso_view(&[(11, "0"), (21, "0"), (31, "1")]);
     assert_eq!((d.views[0].center, d.views[0].twist), (plan.views[0].center, plan.views[0].twist));
