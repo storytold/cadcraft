@@ -211,13 +211,15 @@ fn fillet_polyline_replaces_the_arcs_at_its_corners() {
 }
 
 /// A fillet too large to take an arc's place leaves the arc, and not the sharp corner beside it,
-/// nor the one after a corner that does not fit beside the arc.
+/// nor the one after a corner that does not fit beside the arc, nor the arc before one that stays.
 #[test]
 fn fillet_polyline_fillets_the_corners_beside_an_arc_that_stays() {
     for (script, radius, after) in [
         ("PLINE 0,0 10,0 10,5 A 9,6 L 0,6 \n", 3.5, vec![3.5, 1.0]),
         ("PLINE 0,0 10,0 10,9 A 9,10 L 7,10 \n", 6.0, vec![6.0, 1.0]),
         ("PLINE 0,0 15,0 A 20,5 L 20,10 10,10 10,30 \n", 6.0, vec![5.0, 6.0]),
+        // The last segment, tested after the one between the arcs, leaves the second no room.
+        ("PLINE 0,0 19,0 A 20,1 L 20,9 A 19,10 L 17,10 \n", 6.0, vec![6.0, 1.0]),
         // It is the closing segment, tested last, that leaves the arc no room.
         ("PLINE 12,0 A 20,8 L 20,10 14,10 14,60 60,60 60,-40 30,-40 11.5,0 C\n", 4.0, vec![8.0, 4.0, 4.0, 4.0, 4.0, 4.0]),
     ] {

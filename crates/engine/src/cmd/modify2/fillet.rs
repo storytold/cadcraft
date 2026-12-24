@@ -148,10 +148,26 @@ struct PlineCorner {
 }
 
 impl PlineCorner {
+    /// Whether this is an arc's corner that a fillet, or radius 0, may still take.
+    fn takes_arc(&self) -> bool {
+        self.turn.is_some() && self.arc_end.is_some()
+    }
+
+    /// How far from `p` the segments stop when the corner is left as it is.
+    fn old_cut(&self) -> (f64, f64) {
+        self.arc_end.map_or((0.0, 0.0), |e| (self.p.dist(self.start.p), self.p.dist(e.p)))
+    }
+
+    /// The least room the corner can end up taking: an arc may yet stay or give way.
+    fn least_cut(&self) -> (f64, f64) {
+        let old = self.old_cut();
+        if self.takes_arc() { (self.cut.0.min(old.0), self.cut.1.min(old.1)) } else { self.cut }
+    }
+
     /// Leave the corner as it is.
     fn keep(&mut self) {
         self.turn = None;
-        self.cut = self.arc_end.map_or((0.0, 0.0), |e| (self.p.dist(self.start.p), self.p.dist(e.p)));
+        self.cut = self.old_cut();
     }
 }
 
@@ -214,19 +230,32 @@ pub(crate) fn fillet_polyline(s: &mut Session, h: Handle, r: f64) -> Result<usiz
     // spares the corner beside them; an arc that stays may leave its other neighbour less room than
     // its fillet would have, so until none is dropped. Then the corners left, beside the arcs that stay.
     let segments = if pl.closed { m } else { m - 1 };
-    let fits = |corners: &[PlineCorner], i: usize| {
-        let (after, before) = (corners.get(i).map_or(0.0, |c| c.cut.1), corners.get((i + 1) % m).map_or(0.0, |c| c.cut.0));
-        after + before <= point(i).dist(point(i + 1)) + 1e-9
-    };
+    let room = |i: usize, after: f64, before: f64| after + before <= point(i).dist(point(i + 1)) + 1e-9;
+    let fits =
+        |corners: &[PlineCorner], i: usize| room(i, corners.get(i).map_or(0.0, |c| c.cut.1), corners.get((i + 1) % m).map_or(0.0, |c| c.cut.0));
     let mut dropped = true;
     while dropped {
         dropped = false;
+        // An arc stays if its fillet does not fit even beside the least its neighbour can take.
         for i in 0..segments {
-            if fits(&corners, i) {
-                continue;
+            let j = (i + 1) % m;
+            let (Some(a), Some(b)) = (corners.get(i), corners.get(j)) else { continue };
+            let stays = [(i, a.takes_arc() && !room(i, a.cut.1, b.least_cut().0)), (j, b.takes_arc() && !room(i, a.least_cut().1, b.cut.0))];
+            for (k, stay) in stays {
+                if let Some(c) = corners.get_mut(k).filter(|_| stay) {
+                    c.keep();
+                    dropped = true;
+                }
             }
+        }
+        if dropped {
+            continue;
+        }
+        // Then two arcs whose fillets do not fit together both stay, a pair at a time.
+        let takes_arc = |k: usize| corners.get(k).is_some_and(PlineCorner::takes_arc);
+        if let Some(i) = (0..segments).find(|&i| !fits(&corners, i) && takes_arc(i) && takes_arc((i + 1) % m)) {
             for k in [i, (i + 1) % m] {
-                if let Some(c) = corners.get_mut(k).filter(|c| c.turn.is_some() && c.arc_end.is_some()) {
+                if let Some(c) = corners.get_mut(k) {
                     c.keep();
                     dropped = true;
                 }
