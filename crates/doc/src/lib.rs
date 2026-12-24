@@ -46,7 +46,7 @@ pub use ole::{
 pub use plotstyle::*;
 pub use plotter::*;
 pub use raster::{OleKey, Raster, Rasters, RastersRef};
-pub use refedit::{RefEdit, WorkItem, XrefSource};
+pub use refedit::{Originals, RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};

@@ -9,10 +9,40 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
 
 use cadcraft_geom::Mat3;
 
-use crate::{Drawing, Entity, Handle, Space};
+use crate::{Drawing, Entity, EntityStore, Handle, Space};
+
+/// The entities of model space and the layouts as REFEDIT found them (the stores share their
+/// chunks with the drawing's). Set once, at REFEDIT.
+#[derive(Clone)]
+pub struct Originals(Arc<Vec<EntityStore>>);
+
+impl Originals {
+    pub fn of(d: &Drawing) -> Originals {
+        Originals(Arc::new(std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect()))
+    }
+    /// Whether the drawing held `h` when the edit began.
+    pub fn contains(&self, h: Handle) -> bool {
+        self.0.iter().any(|s| s.contains(h))
+    }
+}
+
+/// The same snapshot, not equal entities: comparing drawings must not walk it.
+impl PartialEq for Originals {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Debug for Originals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Originals({} entities)", self.0.iter().map(EntityStore::len).sum::<usize>())
+    }
+}
 
 /// One object of the working set.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,10 +74,17 @@ pub struct RefEdit {
     pub to_world: Mat3,
     /// The working set.
     pub items: Vec<WorkItem>,
-    /// The new objects of this edit that REFCLOSE Discard removes while they are in the working
-    /// set: made by a command during the edit, and not out of a drawing object. REFSET Remove
+    /// The objects made by a command during this edit. REFCLOSE Discard removes those in the
+    /// working set when that can lose nothing the drawing had before the edit. REFSET Remove
     /// leaves a handle here, so an object added back is still a new one.
     pub created: HashSet<Handle>,
+    /// What the drawing held when the edit began.
+    pub originals: Originals,
+    /// A command that began before this edit changed the drawing and ended during it.
+    pub begun_outside: bool,
+    /// REFSET added an object that was neither made by a command during the edit nor in the
+    /// drawing when it began (LISP `entdel` brought it back).
+    pub added_later: bool,
     /// The rest of the block as faded copies: (copy, block object).
     pub ghosts: Vec<(Handle, Handle)>,
     /// Block objects taken out of the working set with their edits (block coordinates, the block
@@ -86,6 +123,23 @@ pub struct XrefSource {
 }
 
 impl RefEdit {
+    /// Whether every object `d` held when the edit began is in it still, as it was. The edited
+    /// reference, hidden by the edit, is compared as it was shown.
+    pub fn originals_untouched(&self, d: &Drawing) -> bool {
+        self.originals.0.iter().flat_map(EntityStore::iter).all(|was| {
+            d.entity(was.handle).is_some_and(|now| {
+                if Arc::ptr_eq(was, now) {
+                    return true;
+                }
+                if was.handle != self.insert {
+                    return was == now;
+                }
+                let mut shown = (**now).clone();
+                shown.common.visible = was.common.visible;
+                shown == **was
+            })
+        })
+    }
     /// Whether `h` is a working set object.
     pub fn is_working(&self, h: Handle) -> bool {
         self.items.iter().any(|i| i.copy == h)

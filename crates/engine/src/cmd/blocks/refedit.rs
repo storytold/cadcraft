@@ -7,7 +7,9 @@
 //! faded (XFADECTL). Objects drawn while editing join the working set. REFSET adds objects to or
 //! removes them from it. REFCLOSE writes the working set back into the block definition, so every
 //! reference to the block shows the change, or discards the edit: the block's copies and the
-//! objects made during the edit go, drawing objects added with REFSET stay.
+//! objects made during the edit go, drawing objects added with REFSET stay. The new objects stay
+//! too when one of them might hold the only copy of something the drawing had before (see
+//! [`close`]).
 //!
 //! A reference nested in another block is picked through its parents (`path`, or "Select nesting
 //! level [OK/Next]" at the command line): its own block is edited, the parents' other objects
@@ -31,7 +33,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Originals, RefEdit, WorkItem, XrefSource, XrefStatus};
 use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
 
@@ -65,7 +67,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(RefsetM::default()))),
         CommandSpec::new("refclose", "Save Reference Edits", run_refclose)
             .menu(&["Tools", "Xref and Block In-place Editing", "Save Reference Edits"])
-            .params("{option?: \"save\"|\"discard\" | save?: bool (default true)} → {block, saved, objects, file? (an xref's source drawing written), backup? (its previous file, as SAVE names it; null when none was kept), notSaved?: {type: count} (what the file couldn't keep, also echoed)}")
+            .params("{option?: \"save\"|\"discard\" | save?: bool (default true)} → {block, saved, objects, kept? (objects made during the edit that Discard left, message says why), message?, file? (an xref's source drawing written), backup? (its previous file, as SAVE names it; null when none was kept), notSaved?: {type: count} (what the file couldn't keep, also echoed)}")
             .enabled(editing)
             .interactive(|_| Ok(Box::new(RefcloseM))),
     ]
@@ -454,6 +456,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
     let was_visible = d.entity(ih).is_some_and(|e| e.common.visible);
+    let originals = Originals::of(d);
     s.refedit_instances += 1;
     let mut r = RefEdit {
         instance: s.refedit_instances,
@@ -464,6 +467,9 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         to_world,
         items: Vec::new(),
         created: HashSet::new(),
+        originals,
+        begun_outside: false,
+        added_later: false,
         ghosts: Vec::new(),
         released: Vec::new(),
         path: path.clone(),
@@ -563,6 +569,8 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
                 added += 1;
             }
         } else {
+            // What it was before is not known: see [`keeps_new`].
+            r.added_later |= !r.originals.contains(*h) && !r.created.contains(h);
             r.items.push(WorkItem { copy: *h, source: None });
             added += 1;
         }
@@ -600,8 +608,32 @@ fn run_refclose(s: &mut Session, p: &Value) -> Result<Value> {
     close(s, save)
 }
 
+/// Whether a command other than REFCLOSE, or a LISP routine, has not finished.
+fn unfinished(s: &Session) -> bool {
+    s.running.iter().chain(&s.suspended).any(|r| r.id != "refclose") || s.lisp_prompt().is_some()
+}
+
+/// Why Discard can't tell that no new object holds the only copy of something the drawing had
+/// before the edit. `None` when it can: every such object is there as it was, and nothing is
+/// still to be done with one.
+fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
+    if !r.originals_untouched(d) {
+        Some("objects the drawing had before the edit were changed or removed")
+    } else if unfinished(s) {
+        Some("another command has not finished")
+    } else if r.begun_outside {
+        Some("a command begun before the edit ended during it")
+    } else if r.added_later {
+        Some("an object brought back during the edit was added to the working set")
+    } else {
+        None
+    }
+}
+
+/// REFCLOSE Save, or Discard: the block's copies go, and the objects made during the edit too
+/// unless [`keeps_new`] says why not.
 fn close(s: &mut Session, save: bool) -> Result<Value> {
-    let r = active(s, "refclose")?;
+    let mut r = active(s, "refclose")?;
     // Work on a copy: the drawing changes only when everything went through.
     let mut nd: Drawing = s.doc()?.clone();
     let mut objects = 0;
@@ -620,6 +652,14 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             written = Some(write_back(&nd, &r, x)?);
         }
     }
+    let mut kept = None;
+    if !save && let Some(why) = keeps_new(s, &r, &nd) {
+        let n = r.items.iter().filter(|i| r.created.contains(&i.copy) && nd.entity(i.copy).is_some()).count();
+        r.created.clear();
+        if n > 0 {
+            kept = Some((n, format!("{n} object(s) made during the edit were kept: {why}.")));
+        }
+    }
     nd.end_refedit_discard(&r);
     let mut notes = Vec::new();
     if let (Some(x), Some(_)) = (&r.xref, &written) {
@@ -635,6 +675,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         s.echo(o.message());
     }
     let mut out = json!({ "block": r.block, "saved": save, "objects": objects });
+    if let Some((n, message)) = kept {
+        s.echo(message.clone());
+        out["kept"] = json!(n);
+        out["message"] = json!(message);
+    }
     if let (Some(x), Some(w)) = (&r.xref, written) {
         out["file"] = json!(x.file);
         // `null` when the file didn't look like a whole drawing and the `.bak` there was kept.
@@ -1077,11 +1122,10 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         return None;
     }
     // A command that began before the open edit (outside one, or in an earlier one) is not held to
-    // the working set, and what it took into which object can't be told. None of the new objects
-    // is Discard's to remove any more.
+    // the working set, and what it goes on to do with the new objects can't be told.
     let from_outside = st.doc.refedit.as_ref().is_some_and(|ra| before.refedit.as_ref().is_none_or(|rb| rb.instance != ra.instance));
     if from_outside && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
-        r.created.clear();
+        r.begun_outside = true;
     }
     let rb = before.refedit.as_ref()?;
     let ra = st.doc.refedit.as_ref().filter(|ra| ra.insert == rb.insert)?;
@@ -1105,41 +1149,15 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         // waited is not the command's to add again.
         new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && before.entity(*h).is_none() && !ra.owns(*h) && !ra.created.contains(h)));
     }
-    // Which of the new objects does REFCLOSE Discard remove? Nothing that may hold the user's own
-    // work. A drawing object of the set that is not new was added with REFSET, or made out of one.
-    // REFSET can run while a command waits, so look at the set as it began and as it is now.
-    let own: Vec<Handle> = rb.items.iter().chain(&ra.items).filter(|i| i.source.is_none() && !ra.created.contains(&i.copy)).map(|i| i.copy).collect();
-    // Written or removed by the command, or by one that ran while it waited: the store makes a new
-    // object on every write, so one that came out equal (INTERSECT of a region lying inside
-    // another) counts too. One not in `before` has changed if it is there now (brought back while
-    // the command waited) or came into the set since (a piece BREAK cut off); one that was erased
-    // before the command began, and stays so, has not.
-    let changed = |h: Handle| match before.entity(h) {
-        Some(b) => !st.doc.entity(h).is_some_and(|a| Arc::ptr_eq(a, b)),
-        None => st.doc.entity(h).is_some() || !owned.contains(&h),
-    };
-    // The command reshaped or removed one (BREAK, EXPLODE): what it made may be made out of it.
-    let from_drawing = own.iter().any(|h| changed(*h));
-    // Where one is gone, a new object may have taken it in (JOIN, OVERKILL): one the command
-    // wrote to. That one is no longer Discard's to remove. One made while the command waited
-    // isn't in `before`, so whether the command wrote to it can't be told; and OVERKILL's
-    // tolerance decides what replaced what. Those all stay.
-    let lost = own.iter().any(|h| st.doc.entity(*h).is_none() && changed(*h));
-    let took_in: HashSet<Handle> = if lost {
-        ra.created.iter().copied().filter(|h| id == "overkill" || before.entity(*h).is_none() || changed(*h)).collect()
-    } else {
-        HashSet::new()
-    };
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): the layout stays.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
     // A command still running when REFCLOSE ended its edit is not part of the edit that replaced it.
     let same_edit = ra.instance == rb.instance;
-    let made: Vec<Handle> = if same_edit && !from_drawing { new.iter().copied().filter(|h| !on_new_layout(*h)).collect() } else { Vec::new() };
-    if new.is_empty() && took_in.is_empty() {
+    let made: Vec<Handle> = if same_edit { new.iter().copied().filter(|h| !on_new_layout(*h)).collect() } else { Vec::new() };
+    if new.is_empty() {
         return None;
     }
     if let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
-        r.created.retain(|h| !took_in.contains(h));
         r.created.extend(made);
         r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None }));
     }
