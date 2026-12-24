@@ -336,12 +336,15 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), copy)?;
     let d = s.doc_mut()?;
     let mut out = Vec::new();
-    for (h, ne) in edits {
+    let mut copies = Vec::new();
+    for (h, mut ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
             let nh = d.new_handle();
             if let Some(st) = d.space_mut(&sp) {
+                super::blocks::roomtag::cut(&mut ne);
                 st.push(Entity { handle: nh, ..ne });
+                copies.push((h, nh));
                 out.push(nh);
             }
         } else {
@@ -352,6 +355,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             out.push(h);
         }
     }
+    super::blocks::roomtag::relink(d, &copies);
     Ok(out)
 }
 
