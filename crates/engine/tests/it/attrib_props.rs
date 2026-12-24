@@ -138,3 +138,15 @@ fn a_definition_on_layer_0_takes_the_references_layer() {
     assert_eq!(effective_layer(&mut s, h), "Ref");
     assert_eq!(texts_layer(&mut s), "Ref");
 }
+
+#[test]
+fn find_text_filters_by_the_layer_it_reports() {
+    let (mut s, _) = on_layer("SPECNOTES");
+    let rows = |s: &mut Session, layer: &str| s.execute("texts", &json!({"layer": layer})).unwrap()["texts"].as_array().unwrap().clone();
+    let reported = texts_layer(&mut s);
+    let hit = rows(&mut s, &reported);
+    assert!(hit.iter().any(|t| t["type"] == "Attribute"), "filtering by the reported layer finds the attribute");
+    assert!(hit.iter().all(|t| t["layer"] == reported.as_str()), "every row returned under a filter reports that layer");
+    // The reference is on layer 0, but the attribute is not.
+    assert!(rows(&mut s, "0").iter().all(|t| t["type"] != "Attribute"));
+}

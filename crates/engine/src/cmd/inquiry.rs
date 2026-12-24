@@ -50,13 +50,13 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
         CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities (an insert's geometry.attribs[] each add effectiveLayer: the layer the attribute is on; `layer` filters the entities' own layer)}")
             .noundo(),
         CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
         CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter), layer? (of the text, or of the reference for an attribute), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter), layer? (the layer reported in the row: the text's own, an attribute's effective layer), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -594,6 +594,9 @@ fn run_status(s: &mut Session, _p: &Value) -> Result<Value> {
 
 /// The layer of each of an Insert's attributes (see `Attrib::effective_layer`), in order.
 fn attrib_layers(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, i: &cadcraft_doc::Insert) -> Vec<String> {
+    if i.attribs.is_empty() {
+        return Vec::new();
+    }
     let block = d.block(&i.block);
     let defs = block.map(|b| b.attdefs_by_tag());
     i.attribs
@@ -756,19 +759,18 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
     for e in store.iter() {
-        if layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
-            continue;
-        }
         let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<(&str, &str)>| {
             let value = value.trim().to_string();
+            let row_layer = tag.map_or(e.common.layer.as_str(), |(_, l)| l);
             if value.is_empty()
+                || layer.as_ref().is_some_and(|l| row_layer.to_lowercase() != *l)
                 || contains.as_ref().is_some_and(|c| !value.to_lowercase().contains(c.as_str()))
                 || window.as_ref().is_some_and(|w| !w.contains(Vec2::new(at.x, at.y)))
             {
                 return;
             }
             let mut v = json!({
-                "handle": e.handle.hex(), "type": ty, "layer": tag.map_or(e.common.layer.as_str(), |(_, l)| l), "text": value,
+                "handle": e.handle.hex(), "type": ty, "layer": row_layer, "text": value,
                 "at": [at.x, at.y], "height": height, "rotation": rotation.to_degrees(), "style": style,
             });
             if let (Some((t, _)), Some(o)) = (tag, v.as_object_mut()) {
