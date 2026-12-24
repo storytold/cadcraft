@@ -1,4 +1,4 @@
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, MText};
 use cadcraft_geom::Vec3;
 
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
@@ -21,7 +21,8 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
     edit_entities(s, hs, copy, &pairs, |e| {
-        e.kind.transform(m);
+        // Of the callers, only grip MIRROR reflects.
+        transform_reading_forward(&mut e.kind, m);
         e.common.transform_moves(m);
     })
 }
@@ -158,7 +159,7 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
         EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines))),
         _ => None,
     };
-    k.transform(m);
+    transform_reading_forward(k, m);
     if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines))) = (k, retained) {
         h.angle = angle;
         h.pattern_lines = pattern_lines;
@@ -166,6 +167,47 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
             g.angle = angle;
         }
     }
+}
+
+/// `k` moved by `m` as MIRROR and grip MIRROR move an object: MTEXT has no backwards or
+/// upside-down flags, so a reflection keeps its angle and it reads forward like a TEXT (#1169).
+/// A reflected block reference is another matter: its contents turn with it (EXPLODE), so this
+/// belongs to the commands and not to `EntityKind::transform`.
+pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3) {
+    let angle = match k {
+        EntityKind::MText(t) if m.is_mirroring() => Some(t.rotation),
+        _ => None,
+    };
+    k.transform(m);
+    if let (EntityKind::MText(t), Some(angle)) = (k, angle) {
+        t.rotation = angle;
+        keep_mirrored_mtext_box(t, m);
+    }
+}
+
+/// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the
+/// text's direction at right angles (a vertical line for horizontal text), move the insertion point
+/// across the defined width, so the copy fills the box its mirror image would. A left-attached copy
+/// then ends where the mirror image ends instead of running back over the mirror line; the
+/// attachment stays. Mirroring twice gives the insertion point back.
+///
+/// A line along the text or at any other angle keeps the mirrored insertion point, and so does an
+/// MTEXT without a defined width: only the font can measure that width.
+fn keep_mirrored_mtext_box(t: &mut MText, m: &Mat3) {
+    if !(t.width.is_finite() && t.width > 0.0) {
+        return;
+    }
+    let dir = Vec2::from_angle(t.rotation);
+    if m.apply_vec(dir).normalized().dot(dir) > -1.0 + 1e-9 {
+        return;
+    }
+    let width = t.columns.as_ref().map_or(t.width, |c| c.total_width(t.width));
+    // Attachment 1-9 runs left, centre, right along each row: the copy's insertion point moves by
+    // a whole width for a left or right attachment and stays for a centred one.
+    let column = f64::from((t.attach.clamp(1, 9) - 1) % 3);
+    let shift = dir * (width * (column - 1.0));
+    t.insert.x += shift.x;
+    t.insert.y += shift.y;
 }
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.

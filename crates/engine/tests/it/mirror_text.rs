@@ -94,3 +94,79 @@ fn only_mirroring_leaves_an_mtext_angle_alone() {
     s.execute("rotate", &json!({ "handles": [mtext], "base": [0, 0], "angle": 90 })).unwrap();
     assert!((rotation(&s, &mtext) - 120.0).abs() < 1e-9, "{}", rotation(&s, &mtext));
 }
+
+/// A block "NOTE" holding one MTEXT at (10, 0), turned by `angle`, and a reference to it at the
+/// origin, reflected (scale 1, -1) and turned by 30 degrees.
+fn reflected_note(angle: f64) -> (Session, String) {
+    let mut s = Session::new();
+    let text = handle(&s.execute("mtext", &json!({ "at": [10, 0], "text": "MTEXT", "height": 5, "width": 50, "rotation": angle })).unwrap());
+    s.execute("block", &json!({ "name": "NOTE", "handles": [text], "base": [0, 0] })).unwrap();
+    let insert = handle(&s.execute("insert", &json!({ "name": "NOTE", "at": [0, 0], "scale": [1, -1], "rotation": 30 })).unwrap());
+    (s, insert)
+}
+
+/// A reference reflected and turned shows its MTEXT on the mirrored baseline, and EXPLODE keeps it
+/// there, turned within the block or not. Only MIRROR itself holds an MTEXT's angle.
+#[test]
+fn exploding_a_reflected_block_keeps_its_mtext_on_the_blocks_baseline() {
+    for (inside, drawn) in [(0.0, 30.0), (20.0, 10.0)] {
+        let (mut s, insert) = reflected_note(inside);
+        let pieces = s.execute("explode", &json!({ "handles": [insert] })).unwrap();
+        let copy = pieces["handles"][0].as_str().unwrap().to_string();
+        assert!((rotation(&s, &copy) - drawn).abs() < 1e-9, "turned {inside}: baseline {}", rotation(&s, &copy));
+        let (x, y, _) = placement(&s, &copy);
+        let (want_x, want_y) = (10.0 * 30f64.to_radians().cos(), 10.0 * 30f64.to_radians().sin());
+        assert!((x - want_x).abs() < 1e-9 && (y - want_y).abs() < 1e-9, "at ({x}, {y}), want ({want_x}, {want_y})");
+    }
+}
+
+/// Opening such a reference with REFEDIT and saving it untouched leaves the block's MTEXT as it
+/// was: the way into the drawing and the way back reflect it twice.
+#[test]
+fn refedit_saves_an_untouched_mtext_of_a_reflected_reference_unchanged() {
+    let (mut s, insert) = reflected_note(0.0);
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let block = s.doc().unwrap().block("NOTE").unwrap();
+    let mtext = block.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::MText(t) => Some(t),
+        _ => None,
+    });
+    let t = mtext.expect("the block keeps its MTEXT");
+    let turned = cadcraft_geom::norm_angle(t.rotation).to_degrees();
+    assert!(turned.min(360.0 - turned) < 1e-9, "saved at {turned} degrees");
+    assert!((t.insert.x - 10.0).abs() < 1e-9 && t.insert.y.abs() < 1e-9, "saved at ({}, {})", t.insert.x, t.insert.y);
+}
+
+/// Grip MIRROR keeps an MTEXT's angle as MIRROR does: the command, a hot grip and its preview.
+#[test]
+fn grip_mirror_keeps_an_mtext_angle_as_mirror_does() {
+    for angle in [90.0, 20.0] {
+        let turned = || {
+            let mut s = Session::new();
+            let h = handle(&s.execute("mtext", &json!({ "at": [10, 30], "text": "MTEXT", "height": 5, "width": 50, "rotation": angle })).unwrap());
+            (s, h)
+        };
+        let (mut s, h) = turned();
+        s.execute("grip.mirror", &json!({ "handles": [h], "base": [0, 0], "to": [10, 0] })).unwrap();
+        assert!((rotation(&s, &h) - angle).abs() < 1e-9, "command, {angle}: {}", rotation(&s, &h));
+
+        // The insertion grip made hot, Enter on to ** MIRROR **, then the line's second point.
+        let (mut s, h) = turned();
+        let id = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.start_grip_edit(&[(id, 0)]).unwrap();
+        for _ in 0..4 {
+            s.cmdline("").unwrap();
+        }
+        assert!(s.prompt_text().contains("MIRROR"), "{}", s.prompt_text());
+        let shown = s.preview(cadcraft_geom::Vec2::new(40.0, 30.0));
+        let previewed = shown.iter().find_map(|e| match &e.kind {
+            EntityKind::MText(t) => Some(t.rotation.to_degrees()),
+            _ => None,
+        });
+        let previewed = previewed.expect("the preview shows the MTEXT");
+        assert!((previewed - angle).abs() < 1e-9, "preview, {angle}: {previewed}");
+        s.cmdline("40,30").unwrap();
+        assert!((rotation(&s, &h) - angle).abs() < 1e-9, "hot grip, {angle}: {}", rotation(&s, &h));
+    }
+}
