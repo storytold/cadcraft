@@ -311,6 +311,28 @@ fn a_frame_whose_ratio_overflows_takes_the_sheets_shape() {
     assert!(v.width.is_finite() && v.width > 0.0 && v.width < 1e6, "{}", v.width);
 }
 
+/// An autosave follows the drawing's changes, not its tab switches, so it does not say which tab
+/// was current: it opens on Model, also when the drawing was read from a file saved on a layout.
+#[test]
+fn an_autosaved_copy_of_a_drawing_read_on_a_layout_opens_on_model() {
+    crate::refedit_xref::hooks();
+    for block_editor in [false, true] {
+        let mut s = Session::empty();
+        s.open_drawing(drawing(), "t.dxf", None);
+        assert!(s.state().unwrap().space.layout().is_some(), "read with TILEMODE 0 it opens on a layout");
+        s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [5, 5]] })).unwrap();
+        if block_editor {
+            s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+        }
+        let copy = s.state().unwrap().recovery_drawing().unwrap();
+        let bytes = cadcraft_io::write(&copy, "t.dxf").unwrap();
+        let mut reopened = Session::empty();
+        reopened.open_drawing(cadcraft_io::read_dxf(&bytes).unwrap(), "t.dxf", None);
+        assert_eq!(reopened.state().unwrap().space.layout(), None, "block editor {block_editor}");
+    }
+}
+
 /// The Last selection takes the last entity of a layout's list, and a reader that does not skip
 /// the sheet viewport would take it: the one a save adds goes ahead of the layout's own objects.
 #[test]
