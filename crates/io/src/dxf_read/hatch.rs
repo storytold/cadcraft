@@ -98,7 +98,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             budget.cut |= open.cut;
             (points, edges, true, sampled_curve)
         };
-        let sources = boundary_sources(tags, &mut i);
+        // A path kept for the save keeps all its objects too: some alone aren't what it came from.
+        let sources = boundary_sources(tags, &mut i, if not_closed { i64::MAX } else { MAX_HATCH_SOURCES });
         // Stored as read (#4061), except Derived (4) cleared when the hatch brought
         // no pixel size (group 47) with it — AutoCAD rejects the bit without one
         // (observed, #3664), and the writer clears it too (#3972).
@@ -373,7 +374,7 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
     vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
 }
 
-fn boundary_sources(tags: &[Tag], index: &mut usize) -> Vec<Handle> {
+fn boundary_sources(tags: &[Tag], index: &mut usize, most: i64) -> Vec<Handle> {
     let get = |i: usize| tags.get(i);
     let mut sources = Vec::new();
     for _ in 0..2 {
@@ -383,7 +384,7 @@ fn boundary_sources(tags: &[Tag], index: &mut usize) -> Vec<Handle> {
         if get(*index).is_none_or(|tag| tag.code != 97) {
             break;
         }
-        let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, MAX_HATCH_SOURCES as i64) as usize;
+        let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, most) as usize;
         *index += 1;
         if get(*index).is_some_and(|tag| !matches!(tag.code, 330 | 92 | 75)) {
             continue;
@@ -399,8 +400,8 @@ fn boundary_sources(tags: &[Tag], index: &mut usize) -> Vec<Handle> {
     sources
 }
 
-/// Upper bound on the source boundary objects of one HATCH loop.
-const MAX_HATCH_SOURCES: usize = 4096;
+/// Upper bound on the source boundary objects of one HATCH loop that is filled.
+const MAX_HATCH_SOURCES: i64 = 4096;
 
 /// Upper bounds on a HATCH's pattern definition lines and on the dashes of one line.
 const MAX_PATTERN_LINES: usize = 1024;

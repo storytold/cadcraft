@@ -210,6 +210,13 @@ fn a_far_open_path_leaves_the_tilt_of_another_one() {
     assert!(((e[1].p.y - e[0].p.y).abs() - 0.8).abs() < 1e-9, "seen from above: {e:?}");
 }
 
+/// A path that is only kept names all its objects or none; a cut list would pass for the whole one.
+#[test]
+fn an_open_path_keeps_every_object_it_names() {
+    let d = read_dxf(drawing(1, &[path(33, &open_edges(), &["1A0"; 5000])]).as_bytes()).unwrap();
+    assert_eq!(hatch(&d).open_loops[0].sources.len(), 5000);
+}
+
 /// Whether a small tilt shows is judged against the size of what is looked at: an open path far
 /// away must not decide it for the filled one.
 #[test]
