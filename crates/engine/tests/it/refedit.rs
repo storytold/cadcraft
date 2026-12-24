@@ -278,6 +278,24 @@ fn interactive_refedit_refset_and_refclose() {
     assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 3);
 }
 
+/// A layer change while LINE waits must not hide the segment from REFEDIT. The undo baseline
+/// moves past that segment; the drawing the command started from does not.
+#[test]
+fn a_line_drawn_before_a_layer_change_still_joins_the_working_set() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.cmdline("line 100,30 120,30").unwrap();
+    assert!(s.running.as_ref().is_some_and(|r| r.id == "line"));
+    s.execute("layer.set", &json!({ "name": "0", "color": 1 })).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.last_finished.map(|(_, added)| added), Some(true), "the segment counts as added");
+    assert_eq!(s.doc().unwrap().refedit.as_ref().unwrap().items.len(), 3, "the line joined the working set");
+    s.execute("refclose", &json!({})).unwrap();
+    let lines = block_lines(s.doc().unwrap(), "B");
+    assert!(lines.iter().any(|(p, q)| (p.y - 30.0).abs() < 1e-6 && (q.y - 30.0).abs() < 1e-6), "REFCLOSE saved the segment: {lines:?}");
+}
+
 #[test]
 fn an_xref_that_is_not_loaded_is_refused_with_a_message() {
     let mut s = Session::new();
@@ -1050,7 +1068,35 @@ fn kept(s: &mut Session, new: &[String]) {
     assert!(new.iter().all(|h| placed(s).contains(h)), "{:?}", s.log);
     assert!(out["kept"].as_u64() >= Some(new.len() as u64), "{out}");
     let message = out["message"].as_str().unwrap();
-    assert!(s.log.iter().any(|l| l == message), "{:?}", s.log);
+    // The caller shows it (the app echoes every result's `message`).
+    assert!(!s.log.iter().any(|l| l == message), "{:?}", s.log);
+}
+
+#[test]
+fn typed_refclose_says_once_what_discard_kept() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    s.execute("move", &json!({ "handles": [host], "delta": [0, 5] })).unwrap();
+    let circle = made(&mut s, "circle", json!({ "center": [305, 0], "radius": 8 }));
+    s.cmdline("refclose").unwrap();
+    s.cmdline("d").unwrap();
+    assert!(placed(&s).contains(&circle[0]), "{:?}", s.log);
+    assert_eq!(s.log.iter().filter(|l| l.contains("were kept")).count(), 1, "{:?}", s.log);
+}
+
+#[test]
+fn discard_keeps_what_was_drawn_once_an_entmade_object_was_added() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let before = placed(&s);
+    s.cmdline(r#"(entmake '((0 . "LINE") (10 300.0 0.0 0.0) (11 310.0 0.0 0.0)))"#).unwrap();
+    let entmade: Vec<String> = placed(&s).difference(&before).cloned().collect();
+    assert_eq!(entmade.len(), 1, "{:?}", s.log);
+    s.execute("refset", &json!({ "add": entmade })).unwrap();
+    let circle = made(&mut s, "circle", json!({ "center": [305, 0], "radius": 8 }));
+    kept(&mut s, &circle);
 }
 
 #[test]

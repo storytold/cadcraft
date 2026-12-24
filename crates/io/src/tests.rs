@@ -323,6 +323,28 @@ fn reads_r12_style_polyline_and_paper_flag() {
     assert_eq!(d.layouts[0].entities.len(), 1);
 }
 
+/// #4578: a written GROUP's members name it as a persistent reactor (ACAD_REACTORS), as AutoCAD
+/// writes it, so other readers keep the membership live.
+#[test]
+fn group_members_name_their_group_as_a_reactor() {
+    let mut d = Drawing::new_metric();
+    let h1 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+    let h2 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(0.0, 1.0, 0.0) })).unwrap();
+    d.groups.push(Group { name: "G1".into(), description: String::new(), selectable: true, members: vec![h1, h2] });
+    let text = write_dxf(&d);
+    // DXF group codes are right-aligned to three characters ("  0", "  5").
+    let marker = "\r\n  0\r\nGROUP\r\n  5\r\n";
+    let at = text.find(marker).expect("a GROUP object") + marker.len();
+    let gh = &text[at..at + text[at..].find("\r\n").unwrap()];
+    for h in [h1, h2] {
+        let hex = h.hex();
+        let eat = text.find(&format!("\r\n  5\r\n{hex}\r\n")).expect("the member is written");
+        let record = &text[eat..eat + text[eat..].find("\r\n  0\r\n").unwrap()];
+        assert!(record.contains("{ACAD_REACTORS"), "member {hex} has reactors: {record}");
+        assert!(record.contains(&format!("\r\n330\r\n{gh}\r\n")), "member {hex} names group {gh}: {record}");
+    }
+}
+
 #[test]
 fn entity_transparency_roundtrips_as_group_440() {
     // Issue #132: ByLayer writes nothing, ByBlock 0x01000000, a percentage its alpha | 0x02000000.
@@ -5197,6 +5219,33 @@ fn kept_xrecord_application_group_roundtrips_as_read() {
     assert!(!out.contains("291\n2"), "no handle may be written under a bool code");
 }
 
+/// A group of references under different codes (a layer's linetype in one viewport: 335 the
+/// viewport, 343 the linetype) keeps each code, and both places when one object is gone. A
+/// handle list still drops what is gone.
+#[test]
+fn kept_xrecord_group_of_references_keeps_each_code() {
+    let dxf = "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nTD_OVERRIDES\n350\n20\n\
+0\nXRECORD\n5\n20\n102\n{ACAD_REACTORS\n330\n99\n330\n21\n102\n}\n330\nC\n100\nAcDbXrecord\n280\n1\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n22\n102\n}\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n99\n102\n}\n\
+0\nXRECORD\n5\n21\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nViewport\n\
+0\nXRECORD\n5\n22\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nLinetype\n\
+0\nENDSEC\n0\nEOF\n";
+    let p = dxf_pairs(&write_dxf(&read_dxf(dxf.as_bytes()).expect("read")));
+    let records = dxf_records(&p, "XRECORD");
+    let handle = |name: &str| records.iter().find(|r| group(r, "1") == Some(name)).and_then(|r| group(r, "5")).expect("target kept");
+    let (viewport, linetype) = (handle("Viewport"), handle("Linetype"));
+    let kept = records.iter().find(|r| group(r, "335").is_some()).expect("override kept");
+    // What each `{NAME` group of the record holds.
+    let held = |name: &str| -> Vec<Vec<(&str, &str)>> {
+        let starts = kept.iter().enumerate().filter(|(_, (c, v))| c == "102" && v == name).map(|(i, _)| i + 1);
+        starts.map(|i| kept[i..].iter().take_while(|(c, _)| c != "102").map(|(c, v)| (c.as_str(), v.as_str())).collect()).collect()
+    };
+    assert_eq!(held("{ADSK_LYR_LINETYPE_OVERRIDE"), [[("335", viewport), ("343", linetype)], [("335", viewport), ("343", "0")]]);
+    assert_eq!(held("{ACAD_REACTORS"), [[("330", viewport)]]);
+}
+
 // ---------- plot transparency ----------
 
 /// A black line under a red solid at `percent` transparency (drawn after it, so on top).
@@ -6458,4 +6507,34 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     let h = read_hatches(&[hatch(&[(32, square(0.0, 1.0), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
     let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
     assert_eq!(firsts, [2.0, 4.0]);
+}
+
+/// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record
+/// has its number: not one the encoder adds either, the dictionaries a drawing doesn't have (#4685).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
+    crate::dwg_worker::allow_in_process();
+    // Past every number the save gives a record, the encoder's too.
+    let values: String = (0x1000..0x1800).map(|h| format!("320\n{h:X}\n")).collect();
+    let src = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nDEMO\n350\n11\n\
+         0\nXRECORD\n5\n11\n330\n10\n100\nAcDbXrecord\n280\n1\n{values}0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(src.as_bytes(), "x.dxf").unwrap();
+    let stored = |text: &str| -> Vec<String> {
+        let pairs = dxf_pairs(text);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "320").is_some()).expect("the XRECORD");
+        record.iter().filter(|p| p.0 == "320").map(|p| p.1.clone()).collect()
+    };
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&write_dwg(&d, Version::R2018).unwrap().0).unwrap()).unwrap();
+    let (read_in, kept) = (stored(&src), stored(&saved));
+    assert_eq!(kept, stored(&bridge), "the encoder changes no value");
+    let pairs = dxf_pairs(&saved);
+    let records: std::collections::HashSet<&str> = pairs.iter().filter(|p| p.0 == "5" || p.0 == "105").map(|p| p.1.as_str()).collect();
+    // The save clears a number that one of its records has, and only such a number.
+    let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
+    assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }

@@ -19,6 +19,9 @@ use crate::{IoError, PdfOptions, Result, pdf};
 /// Largest PNG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 
+/// Longest side of a PNG plot (pixels); longer sheets are drawn at a lower resolution.
+const MAX_PNG_SIDE: u32 = 16384;
+
 /// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png` or
 /// `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
@@ -26,8 +29,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning what the plot draws short of the drawing because of a render limit,
-/// one note each ([`crate::undashed_note`]).
+/// [`plot`], also returning what the plot draws short of what was asked because of a limit, one
+/// note each: a PNG's lower resolution ([`resolution_note`]) and dashed runs drawn continuous
+/// ([`crate::undashed_note`]).
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -53,13 +57,32 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
+    let mut resolution = None;
     let (bytes, undashed) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
-        Some("png") => png(d, space, opts)?,
+        Some("png") => {
+            let (bytes, undashed, note) = png(d, space, opts)?;
+            resolution = note;
+            (bytes, undashed)
+        }
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, crate::undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, resolution.into_iter().chain(crate::undashed_note(undashed)).collect()))
+}
+
+/// The note for a PNG plot of `width` x `height` pixels drawn at `used` dpi because `asked` dpi is
+/// past the size limits ([`MAX_PNG_PIXELS`], [`MAX_PNG_SIDE`]), or `None` when it was not lowered.
+fn resolution_note(asked: f64, used: f64, width: u32, height: u32) -> Option<String> {
+    (used < asked).then(|| {
+        // Rounded down, so a slightly lowered resolution never reads as the one asked for.
+        format!(
+            "PNG plotted at {} dpi instead of {} ({width} x {height} pixels): a PNG plot is limited to {} megapixels and {MAX_PNG_SIDE} pixels a side; plot to PDF for the full resolution",
+            used.floor(),
+            asked.ceil(),
+            MAX_PNG_PIXELS / 1.0e6
+        )
+    })
 }
 
 /// The `background` option of an SVG plot (`white` by default).
@@ -85,21 +108,23 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
+/// resolution lowered to fit the size limits.
+fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Option<String>)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
     let (w, h) = (sheet.size.x * k, sheet.size.y * k);
-    let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(16384.0 / w.max(h).max(1.0)).min(1.0);
+    let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(f64::from(MAX_PNG_SIDE) / w.max(h).max(1.0)).min(1.0);
     if !(shrink.is_finite() && shrink > 0.0) {
         return Err(IoError::Format("the sheet is too large to plot as an image".into()));
     }
     k *= shrink;
-    let px = |v: f64| (v * k).round().clamp(1.0, 16384.0) as u32;
+    let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
+    let note = resolution_note(dpi, dpi * shrink, width, height);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
@@ -179,7 +204,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, list.undashed, note))
 }
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
@@ -286,6 +311,29 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    /// A sheet past the size limits is drawn at a lower resolution, and the plot says so.
+    #[test]
+    fn a_png_plotted_below_the_asked_resolution_says_so() {
+        let d = drawing();
+        let notes = |resolution: u32, width: u32, height: u32| {
+            let opts = json!({"output": "png", "resolution": resolution, "width": width, "height": height, "landscape": false});
+            let (png, notes) = plot_noted(&d, &Space::Model, &opts).unwrap();
+            (png_size(&png), notes)
+        };
+        // An A1 sheet at 300 dpi would be 70 megapixels.
+        let ((w, h), n) = notes(300, 594, 841);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].starts_with("PNG plotted at 227 dpi instead of 300 "), "{n:?}");
+        assert!(n[0].contains(&format!("({w} x {h} pixels)")), "{n:?}");
+        // A long strip is limited by its side, not by its area.
+        let ((_, h), n) = notes(300, 100, 3000);
+        assert_eq!(h, 16384);
+        assert!(n.len() == 1 && n[0].starts_with("PNG plotted at 138 dpi instead of 300 "), "{n:?}");
+        // A sheet within the limits keeps its resolution and has no note.
+        let (size, n) = notes(300, 210, 297);
+        assert_eq!((size, n), ((2480, 3508), Vec::new()));
     }
 
     #[test]
