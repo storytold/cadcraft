@@ -80,8 +80,10 @@ never expanded or validated as a reference.
 
 Bindings belong to the active drawing and are cleared when it changes (`new`, `open`,
 `document.switch`, `close`, or a script that runs one), just like `{last}`; leaving and returning
-to the same drawing inside one script also clears them. A later `{ref:name}` after a drawing
-switch has no live handle and fails with exit 1 rather than using a stale handle.
+to the same drawing inside one script also clears them. A `close` or `document.switch` that leaves
+the same drawing active keeps them only when it is its own `--cmd` or `--commands` entry: one run by
+a script or LISP routine always clears them. A later `{ref:name}` after a drawing switch has no
+live handle and fails with exit 1 rather than using a stale handle.
 
 ### Exit codes and limits for templates
 
@@ -92,9 +94,11 @@ switch has no live handle and fails with exit 1 rather than using a stale handle
 | `2` | Usage error: a file over 16 MiB, invalid UTF-8/UTF-16, invalid JSON or schema, an unknown entry key, a bad template/expression, a missing/non-numeric/out-of-order/unknown variable or reference, or resolved parameters over 16 MiB. Static validation runs before any drawing opens or step executes; nothing is saved or exported. |
 
 `--commands` and `--params-file` reads are bounded to 16 MiB, and the combined statically resolved
-parameters of all entries are capped at 16 MiB. The same 16 MiB cap applies to parameters
-materialized after `{last}` / `{ref:name}` expansion at run time and to handles accumulated in
-bindings; exceeding it is a runtime error (exit 1).
+parameters of all entries are capped at 16 MiB. An entry's `params`, including substituted
+parameter values, may nest at most 128 levels; deeper is a usage error (exit 2). At run time two
+more 16 MiB caps apply, each counted on its own: one to the parameters of all entries as
+materialized after `{last}` / `{ref:name}` expansion, and one to the handles held in bindings.
+Exceeding either is a runtime error (exit 1).
 
 ## Environment variables
 

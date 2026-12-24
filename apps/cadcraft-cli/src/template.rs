@@ -18,9 +18,12 @@ pub(crate) const MAX_COMMANDS_FILE_BYTES: usize = 16 << 20;
 /// Maximum `--params-file` size read into memory (16 MiB).
 pub(crate) const MAX_PARAMS_FILE_BYTES: usize = 16 << 20;
 /// Maximum combined serialized size of all statically resolved `--commands` parameters (16 MiB).
+/// The parameters materialized at run time and the handles held in bindings have their own
+/// [`Budget`] of the same size.
 pub(crate) const MAX_RESOLVED_BYTES: usize = 16 << 20;
 
-/// Deepest JSON container walk accepted while resolving a command's parameters.
+/// Deepest nesting accepted below a command's `params` object, counting the nesting inside
+/// substituted parameter values.
 const MAX_JSON_DEPTH: usize = 128;
 
 /// A whole-string `{last}` placeholder: filled at run time only when written directly in a
@@ -83,7 +86,7 @@ pub(crate) enum ParamError {
     Name(String),
 }
 
-/// Exceeding the shared 16 MiB template/runtime byte budget.
+/// Exceeding a 16 MiB [`Budget`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("resolved command parameters exceed the {MAX_RESOLVED_BYTES}-byte limit")]
 pub(crate) struct BudgetExceeded;
@@ -164,12 +167,23 @@ pub(crate) fn handle_group_json_len(hs: &[Handle]) -> usize {
     2usize.saturating_add(hs.len().saturating_sub(1)).saturating_add(items)
 }
 
-/// One parameter value with its precomputed JSON length so repeated substitutions can be checked
-/// against [`MAX_RESOLVED_BYTES`] before cloning.
+/// One parameter value with its precomputed JSON length and nesting so repeated substitutions can
+/// be checked against [`MAX_RESOLVED_BYTES`] and [`MAX_JSON_DEPTH`] before cloning.
 #[derive(Clone, Debug)]
 struct ParamEntry {
     value: Value,
     json_len: usize,
+    nesting: usize,
+}
+
+/// How many levels `v` reaches below itself: 0 for a scalar or an empty container.
+fn nesting(v: &Value) -> usize {
+    let below = |x: &Value| nesting(x).saturating_add(1);
+    match v {
+        Value::Array(a) => a.iter().map(below).max().unwrap_or(0),
+        Value::Object(m) => m.values().map(below).max().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// The template parameters from `--params-file` and `--param`.
@@ -181,8 +195,8 @@ pub(crate) struct Params {
 impl Params {
     /// Add or replace a parameter (an explicit `--param` overrides the file on the same key).
     pub(crate) fn insert(&mut self, name: String, value: Value) {
-        let json_len = value_len(&value);
-        self.entries.insert(name, ParamEntry { value, json_len });
+        let entry = ParamEntry { json_len: value_len(&value), nesting: nesting(&value), value };
+        self.entries.insert(name, entry);
     }
 
     fn get(&self, name: &str) -> Option<&Value> {
@@ -211,8 +225,7 @@ pub(crate) fn load_params_file(path: &Path) -> Result<Params, LoadError> {
         if !expr::valid_name(&name) {
             return Err(LoadError::Content(invalid_name_message(&name)));
         }
-        let json_len = value_len(&value);
-        params.entries.insert(name, ParamEntry { value, json_len });
+        params.insert(name, value);
     }
     Ok(params)
 }
@@ -258,7 +271,8 @@ enum BindingKind {
     Group,
 }
 
-/// The shared JSON byte budget for static resolution and run-time `{ref:...}` materialization.
+/// A byte budget of [`MAX_RESOLVED_BYTES`]. Static resolution, run-time materialization and handle
+/// bindings each count against their own.
 #[derive(Default)]
 pub(crate) struct Budget {
     used: usize,
@@ -394,7 +408,7 @@ fn resolve_value(
             budget.charge(value_len(v))?;
             Ok(ResolvedValue::Literal(v.clone()))
         }
-        Value::String(t) => resolve_string(t, params, defined, budget),
+        Value::String(t) => resolve_string(t, params, defined, budget, depth),
         Value::Array(a) => {
             budget.charge(2usize.saturating_add(a.len().saturating_sub(1)))?;
             let mut out = Vec::with_capacity(a.len());
@@ -415,12 +429,21 @@ fn resolve_value(
     }
 }
 
-fn resolve_string(t: &str, params: &Params, defined: &BTreeMap<String, BindingKind>, budget: &mut Budget) -> Result<ResolvedValue, ResolveError> {
+fn resolve_string(
+    t: &str,
+    params: &Params,
+    defined: &BTreeMap<String, BindingKind>,
+    budget: &mut Budget,
+    depth: usize,
+) -> Result<ResolvedValue, ResolveError> {
     if let Some(inner) = template_inner(t) {
         let trimmed = inner.trim();
         if expr::valid_name(trimmed)
             && let Some(p) = params.entry(trimmed)
         {
+            if depth.saturating_add(p.nesting) > MAX_JSON_DEPTH {
+                return Err(ResolveError::TooDeep);
+            }
             budget.charge(p.json_len)?;
             // A parameter value is data, never template syntax: keep the whole value literal so
             // fill_refs cannot expand `{last}` / `{ref:name}` text supplied through --param.
@@ -662,6 +685,19 @@ mod tests {
         assert_eq!(map.get("from_nested"), Some(&ResolvedValue::Literal(json!(["{last}", {"k": "{ref:axes}"}]))));
         assert_eq!(map.get("direct_last"), Some(&ResolvedValue::Last));
         assert_eq!(map.get("direct_ref"), Some(&ResolvedValue::Ref("axes".into())));
+    }
+
+    #[test]
+    fn substituted_parameter_nesting_counts_against_the_depth_limit() {
+        let nested = |levels: usize| (0..levels).fold(json!(1), |v, _| json!([v]));
+        let entries = json!([{"command":"line","params":{"x":"{{deep}}"}}]);
+        // `x` is already one level below `params`.
+        let mut p = Params::default();
+        p.insert("deep".into(), nested(MAX_JSON_DEPTH - 1));
+        assert!(load("depth-at.json", &entries, &p).is_ok());
+        p.insert("deep".into(), nested(MAX_JSON_DEPTH));
+        let msg = fail("depth-over.json", &entries, &p);
+        assert!(msg.contains("[0]") && msg.contains("deeply"), "{msg}");
     }
 
     #[test]
