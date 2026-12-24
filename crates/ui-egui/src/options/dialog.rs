@@ -44,7 +44,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     // A centred tool needs a stable hit target from its first frame. Seed the
     // height from the selected page, keeping the short pages compact.
     let height = match tab {
-        "files" => 452.0,
+        "files" => 430.0,
         "selection" => 436.0,
         "display" => 362.0,
         "preferences" => 348.0,
@@ -354,7 +354,7 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 
 /// PROXYOBJECTSIMPORT: what the custom objects (proxies) of a drawing become as it opens.
 fn proxy_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
-    let caption = Text::new(crate::tl!("Proxy objects of opened drawings")).show(ui);
+    let caption = crate::dialogs::grid_cell(ui, crate::dialogs::grid_label(crate::tl!("Proxy objects of opened drawings")));
     let name = |v: u8| match v {
         1 => crate::tl!("Become ordinary objects"),
         2 => crate::tl!("Become blocks"),
@@ -452,7 +452,7 @@ fn template_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value
 }
 
 fn savefile_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    let savefile_label = Text::new(crate::tl!("Automatic save file location")).show(ui);
+    let savefile_label = crate::dialogs::grid_cell(ui, crate::dialogs::grid_label(crate::tl!("Automatic save file location")));
     // Edited as text; the folder changes when the field loses focus.
     let id = egui::Id::unique("cc_options_savefilepath");
     let current = cadcraft_engine::autosave::savefilepath();

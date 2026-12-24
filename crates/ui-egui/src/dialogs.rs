@@ -26,6 +26,20 @@ pub(crate) fn rule(ui: &mut egui::Ui) {
     craft::ui::display::Divider::horizontal().show_at(ui, rect);
 }
 
+/// Use the translated label itself as the width sample. Otherwise ordinary
+/// text wraps at the column's initial width, even during ideal measurement.
+pub(crate) fn grid_label(label: &'static str) -> Text {
+    Text::new(label).sample(label)
+}
+
+/// A striped grid learns its column widths from the allocated cells. Give a
+/// single-line control its natural size before the grid can wrap or elide it.
+pub(crate) fn grid_cell<W: Show>(ui: &mut egui::Ui, mut widget: W) -> W::Output {
+    let size = widget.measure_in(ui, craft::behavior::Proposal::Ideal);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    widget.show_at(ui, rect)
+}
+
 /// A compact single-choice row. The current drawing setting can differ from the
 /// selected row in a manager, so bold and selected remain independent.
 pub(crate) fn choice(ui: &mut egui::Ui, label: impl Into<String>, selected: bool, current: bool) -> craft::ui::buttons::ToggleButtonOutput {
@@ -34,6 +48,14 @@ pub(crate) fn choice(ui: &mut egui::Ui, label: impl Into<String>, selected: bool
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::Content)
         .show(ui)
+}
+
+const TOOL_INSET: f32 = 16.0;
+
+/// A tall tool may use the whole drawing window below its opening position.
+/// This raises the cap only, so short forms still follow their contents.
+pub(crate) fn tool_height(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().height() - TOOL_INSET).max(1.0)
 }
 
 /// Command dialogs share the drawing window and can stay open while the user works
@@ -46,7 +68,7 @@ pub(crate) fn tool<R>(
 ) -> craft::ui::dialog::DialogOutput {
     // Match the first free corner of an egui drawing window. Only seed
     // the initial position, so moving the tool still works.
-    let at = ctx.content_rect().left_top() + vec2(16.0, 16.0);
+    let at = ctx.content_rect().left_top() + egui::Vec2::splat(TOOL_INSET);
     placed_tool(ctx, id, dialog.first_place(at, egui::Align2::LEFT_TOP), body)
 }
 
@@ -79,7 +101,7 @@ pub(crate) fn placed_tool<R>(
                 let env = craft::ui::runtime::env::Env::of(&host);
                 size.y += 2.0 * env.tokens.tokens().space.gap.stack;
             }
-            layer.focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
+            layer.cap_floor(tool_height(ctx)).focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
         })
         .show(&mut host, |ui, _| {
             style.show(ui, id.with("form"), |ui| {
@@ -580,7 +602,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             ui.data_mut(|d| d.insert_temp(id, filter.clone()));
             let f = filter.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::both().show(ui, |ui| {
                 egui::Grid::new("cmdref").striped(true).num_columns(3).show(ui, |ui| {
                     for c in cadcraft_engine::command_specs() {
                         if !f.is_empty()
@@ -593,7 +615,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         if craft::ui::buttons::Link::new(c.id.to_ascii_uppercase()).show(ui).clicked() {
                             start = Some(c.id);
                         }
-                        Text::new(crate::i18n::t(c.label).to_string()).show(ui);
+                        grid_cell(ui, grid_label(crate::i18n::t(c.label)));
                         Text::new((if c.aliases.is_empty() { String::new() } else { c.aliases.join(", ").to_ascii_uppercase() }).to_string())
                             .role(TypeRole::Caption)
                             .show(ui);

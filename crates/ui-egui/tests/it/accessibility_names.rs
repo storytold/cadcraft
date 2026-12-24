@@ -159,3 +159,39 @@ fn linetype_scale_field_is_visible_below_a_scrolling_list() {
         "clipped scale field {scale:?} in {window:?}"
     );
 }
+
+#[test]
+fn drawing_tools_keep_footer_buttons_visible_in_a_short_window() {
+    for (tool, title, buttons) in [
+        ("hatch", "Hatch and Gradient", &["OK", "Cancel"][..]),
+        ("plot", "Plot", &["Apply to Layout", "Preview", "OK", "Cancel"]),
+        ("preview", "Plot Preview", &["Print...", "Close"]),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("ui.sample", json!({})).unwrap();
+        if tool == "preview" {
+            cadcraft_ui_egui::exchange::route(&mut app, tool).unwrap();
+        } else {
+            app.ui.dialog = Some(tool.into());
+        }
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(9);
+        if tool == "plot" {
+            h.get_by_role_and_label(Role::Button, "Plot several sheets").click();
+            h.run_steps(12);
+        }
+        let dialog = h.get_by_role_and_label(Role::Dialog, title).rect();
+        let min_height = h.ctx.global_style().spacing.interact_size.y - 1.0;
+        for label in buttons {
+            let rect = h.query_all_by_role_and_label(Role::Button, label).last().unwrap().rect();
+            assert!(dialog.contains_rect(rect) && rect.height() >= min_height, "{label} clipped in {title} at {rect:?} in {dialog:?}");
+        }
+    }
+}

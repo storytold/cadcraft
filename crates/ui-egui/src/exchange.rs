@@ -446,7 +446,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             Ok((tex, info)) => {
                 Text::new(info.to_string()).show(ui);
                 let size = tex.size_vec2();
-                let k = (760.0 / size.x).min(540.0 / size.y).min(1.0);
+                // Leave room for the title, paper description and print actions.
+                let height = (crate::dialogs::tool_height(ctx) - 104.0).clamp(1.0, 540.0);
+                let k = (760.0 / size.x).min(height / size.y).min(1.0);
                 crate::framework::preview(ui, tex, size * k);
             }
             Err(e) => {

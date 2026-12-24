@@ -243,3 +243,14 @@ fn filtering_reclaims_space_and_the_keyboard_can_open_the_form() {
         assert!(rect.is_positive() && expanded.contains_rect(rect), "{action} must stay inside the window");
     }
 }
+
+#[test]
+fn alias_column_leaves_room_for_the_full_command_name() {
+    use egui::accesskit::Role;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let h = harness(opened(), false);
+    let alias = h.get_by_role_and_label(Role::Button, "-BLOCKREPLACE").rect();
+    let command = h.get_by_role_and_label(Role::Label, "BLOCKREPLACE").rect();
+    assert!(alias.width() > command.width(), "the alias must fit the command plus its leading dash, got {alias:?} beside {command:?}");
+    assert!(alias.right() < command.left());
+}
