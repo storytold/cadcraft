@@ -86,7 +86,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut close = false;
     crate::dialogs::tool(ctx, egui::Id::unique("Quick Select"), Dialog::new(crate::tl!("Quick Select")).opened(Bind::bound(open)), |ui| {
         ui.set_min_width(380.0_f32.min(ui.available_width()));
-        egui::Grid::new("qs_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+        egui::Grid::new("qs_grid").num_columns(2).min_col_width(94.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Apply to:")).show(ui);
             let scopes = [Entry::new(false, crate::tl!("Entire drawing")), Entry::new(true, crate::tl!("Current selection")).enabled(has_sel)];
             Select::new(crate::tl!("Apply to:"), Bind::bound(&mut st.apply_selection), &scopes).show(ui);

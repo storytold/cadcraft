@@ -42,7 +42,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut next_tab = None;
     let mut start = None;
     let mut close = false;
-    crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)), |ui| {
+    // A centred tool needs a stable hit target from its first frame. Seed the
+    // height from the selected page, keeping the short pages compact.
+    let height = match tab {
+        "files" => 516.0,
+        "selection" => 460.0,
+        "display" | "preferences" => 410.0,
+        _ => 344.0,
+    };
+    let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(WIDTH + 16.0, height)));
+    crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), dialog, |ui| {
         ui.set_width(WIDTH);
         let shown = TABS.iter().position(|(id, _)| *id == tab).unwrap_or_default();
         let selected = crate::dialogs::page_tabs(ui, crate::tl!("Options"), shown, TABS.map(|(_, label)| crate::i18n::t(label)));
@@ -154,7 +163,7 @@ fn agents(_: &mut CadApp, ui: &mut egui::Ui) {
 const AGENTS_PAGE: &str = "agents";
 
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, add);
+    egui::Grid::new(id).num_columns(2).min_col_width(148.0).spacing(vec2(14.0, 6.0)).show(ui, add);
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
@@ -661,7 +670,10 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
     crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique("cc_visual_effects"),
-        Dialog::new(crate::tl!("Visual Effect Settings")).opened(Bind::bound(open)),
+        Dialog::new(crate::tl!("Visual Effect Settings"))
+            .opened(Bind::bound(open))
+            .resizable(true)
+            .overlay(|layer| layer.size(vec2(WIDTH + 16.0, 440.0))),
         |ui| {
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
@@ -839,7 +851,10 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
     crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique("cc_right_click"),
-        Dialog::new(crate::tl!("Right-Click Customization")).opened(Bind::bound(open)),
+        Dialog::new(crate::tl!("Right-Click Customization"))
+            .opened(Bind::bound(open))
+            .resizable(true)
+            .overlay(|layer| layer.size(vec2(480.0, 540.0))),
         |ui| {
             ui.set_width(460.0);
             let mut timed = o.time_sensitive_right_click;

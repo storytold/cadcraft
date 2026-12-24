@@ -183,7 +183,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         egui::Id::unique("Find and Replace"),
         Dialog::new(crate::tl!("Find and Replace")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(egui::vec2(480.0, 400.0))),
         |ui| {
-            egui::Grid::new("find_fields").num_columns(2).spacing(egui::vec2(10.0, 6.0)).show(ui, |ui| {
+            egui::Grid::new("find_fields").num_columns(2).min_col_width(94.0).spacing(egui::vec2(10.0, 6.0)).show(ui, |ui| {
                 Text::new(crate::tl!("Find what:")).show(ui);
                 let r = TextField::new(crate::tl!("Find what:"), Bind::bound(&mut st.find))
                     .limit(None)

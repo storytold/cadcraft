@@ -446,7 +446,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     crate::dialogs::tool(ctx, egui::Id::unique("Drawing Units"), Dialog::new(title.to_string()).opened(Bind::bound(open)), |ui| {
         let [lu, lp, au, ap, ins] = &mut v;
         let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
-        egui::Grid::new("units_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+        egui::Grid::new("units_grid").num_columns(2).min_col_width(156.0).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Length")).role(TypeRole::BodyStrong).show(ui);
             ui.end_row();
             Text::new(crate::tl!("Type")).show(ui);

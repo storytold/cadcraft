@@ -575,8 +575,10 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 if Button::new(crate::tl!("Rename...")).enabled(!busy && (in_folder || in_drawing)).show(ui).clicked() {
                     set_temp(ctx, POP, Pop::Rename { from: sel.clone(), to: sel.clone(), folder: in_folder, error: String::new() });
                 }
-                if Button::new(crate::tl!("Delete...")).enabled(!busy && (in_folder || in_drawing)).show(ui).clicked() {
-                    if let Ok(state) = app.session.state() {set_temp(ctx, POP, Pop::Delete { drawing:state.uid,name: sel.clone(), folder: in_folder });}
+                if Button::new(crate::tl!("Delete...")).enabled(!busy && (in_folder || in_drawing)).show(ui).clicked()
+                    && let Ok(state) = app.session.state()
+                {
+                    set_temp(ctx, POP, Pop::Delete { drawing: state.uid, name: sel.clone(), folder: in_folder });
                 }
             });
             let where_text = if in_folder {
