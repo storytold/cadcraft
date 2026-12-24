@@ -53,26 +53,23 @@ struct Expanded {
     shown: Option<Arc<str>>,
 }
 
-/// The steps of reading fields taken so far (see [`Foreign::field_in`]), each by handle: what is
-/// read from each object, once, and each field as looked up, once. Children's texts are put into
-/// a code once for all the fields that share it and them, within [`EXPANDED_FLOOR`] and
-/// [`EXPANDED_PER_PARSED`]. So both the memory and the copying stay in proportion to the file.
+/// The steps of reading fields taken so far (see [`Foreign::field_in`]), each by handle. The
+/// `FIELD` objects are all read and put together at once ([`Foreign::make_fields`]), so which of
+/// them fit in [`EXPANDED_FLOOR`] and [`EXPANDED_PER_PARSED`] does not depend on which are
+/// looked up first. Both the memory and the copying stay in proportion to the file.
 #[derive(Debug, Default)]
 pub(crate) struct FieldCache {
     /// The field dictionary each extension dictionary names.
     dictionaries: HashMap<Handle, Option<Handle>>,
     /// The `FIELD` object each field dictionary holds for the text.
     field_dictionaries: HashMap<Handle, Option<Handle>>,
-    fields: HashMap<Handle, Option<Parsed>>,
-    children: HashMap<Handle, Option<Child>>,
-    /// The fields as looked up (with no [`TextField::loaded`], which is each text's own).
-    looked_up: HashMap<Handle, Option<TextField>>,
-    /// The bytes read from field objects: `fields` and `children`.
+    /// What each `FIELD` object that can be read shows (with no [`TextField::loaded`], which is
+    /// each text's own); `None` until the first lookup.
+    fields: Option<HashMap<Handle, TextField>>,
+    /// The bytes read from the field objects.
     parsed: usize,
-    /// The bytes made for `looked_up` that are not shared with those.
+    /// The bytes made by putting children's texts into them.
     expanded: usize,
-    /// By code and children; `None` when the code would pass [`MAX_CODE`].
-    expansions: HashMap<(Arc<str>, Arc<[Handle]>), Option<Expanded>>,
 }
 
 impl FieldCache {
@@ -231,21 +228,31 @@ impl Links {
         self.sharers.get(&fields)?.iter().map(|&h| Handle(h)).find(|&h| h != xdict)
     }
 
-    /// For each dictionary of `handoff` (with the owner that let go of it) that a written entity
-    /// still links: the dictionary, that owner and the new one, the first such entity (by handle)
-    /// not edited, else the first edited one, which may keep the dictionary for its other
-    /// entries. One pass over the holders for all of them.
-    fn new_owners(&self, handoff: &HashMap<Handle, Handle>) -> Vec<(Handle, Handle, Handle)> {
+    /// What is left to do for the dictionaries that entities let go of, in one pass over the
+    /// holders for all of them. First, for each dictionary of `handoff` (with the owner that let
+    /// go of it) that a written entity still links: the dictionary, that owner and the new one,
+    /// the first such entity (by handle) not edited, else the first edited one, which may keep the
+    /// dictionary for its other entries. Second, for each dictionary, the others that let go of
+    /// it: they are its reactors no more (the old owner's link is moved with the ownership).
+    fn hand_over(&self, handoff: &HashMap<Handle, Handle>) -> (Vec<(Handle, Handle, Handle)>, HashMap<Handle, HashSet<Handle>>) {
         let mut best: HashMap<Handle, (bool, u64)> = HashMap::new();
+        let mut left: HashMap<Handle, HashSet<Handle>> = HashMap::new();
         for (owner, &at) in &self.places {
             let Owner::Entity(h) = owner else { continue };
-            let Some(holder) = self.holders.get(at).filter(|h| h.live && !h.unlinked) else { continue };
-            let Some(x) = holder.xdict.filter(|x| handoff.contains_key(x)) else { continue };
-            let this = (holder.edited, h.0);
-            let first = best.entry(x).or_insert(this);
-            *first = (*first).min(this);
+            let Some(holder) = self.holders.get(at) else { continue };
+            let Some(x) = holder.xdict else { continue };
+            if holder.unlinked {
+                if handoff.get(&x) != Some(h) {
+                    left.entry(x).or_default().insert(*h);
+                }
+            } else if holder.live && handoff.contains_key(&x) {
+                let this = (holder.edited, h.0);
+                let first = best.entry(x).or_insert(this);
+                *first = (*first).min(this);
+            }
         }
-        best.into_iter().filter_map(|(x, (_, to))| Some((x, *handoff.get(&x)?, Handle(to)))).collect()
+        // With nobody to take it over, the old owner's link stays as it was.
+        (best.into_iter().filter_map(|(x, (_, to))| Some((x, *handoff.get(&x)?, Handle(to)))).collect(), left)
     }
 
     fn add(&mut self, to: Handle, by: Linker) {
@@ -464,7 +471,11 @@ impl Foreign {
         }
         // Once for each dictionary, not from each text to the next: many can link one.
         self.object_index.count_save_work(links.places.len());
-        for (xdict, from, to) in links.new_owners(&handoff) {
+        let (owners, left) = links.hand_over(&handoff);
+        for (xdict, who) in left {
+            self.leave_reactors(xdict, &who);
+        }
+        for (xdict, from, to) in owners {
             self.reown(xdict, from, to, false);
         }
         // Dictionaries were changed in place, which the shape of the objects does not show.
@@ -582,6 +593,23 @@ impl Foreign {
             removed.retain(|&h| h == xdict);
         }
         gone.extend(removed);
+    }
+
+    /// Takes `who` out of the reactors of the object `h`.
+    fn leave_reactors(&mut self, h: Handle, who: &HashSet<Handle>) {
+        let Some(at) = self.object_index.position(&self.objects, h) else { return };
+        let Some(o) = self.objects.get_mut(at) else { return };
+        self.object_index.count_save_work(o.tags.len());
+        let mut depth = 0usize;
+        o.tags.retain(|t| {
+            match t.code {
+                102 if t.value.trim().starts_with('{') => depth += 1,
+                102 => depth = depth.saturating_sub(1),
+                330 if depth > 0 => return !Handle::parse_hex(t.value.trim()).is_some_and(|x| who.contains(&x)),
+                _ => {}
+            }
+            true
+        });
     }
 
     /// `from` lets go of the object `h`, which `to` keeps: where `from` owned it
@@ -718,84 +746,82 @@ impl Foreign {
             let fields = fields?;
             let field = *cache.field_dictionaries.entry(fields).or_insert_with(|| self.field_dictionary_text(fields).map(|o| o.handle));
             let field = field?;
-            if let Some(known) = cache.looked_up.get(&field) {
-                return known.clone();
+            if cache.fields.is_none() {
+                let made = self.make_fields(cache);
+                cache.fields = Some(made);
             }
-            let made = self.expand_field(field, cache);
-            cache.looked_up.insert(field, made.clone());
-            made
+            cache.fields.as_ref()?.get(&field).cloned()
         })
     }
 
-    /// The field object `field` with the codes of its children put in (see [`Foreign::expand`]).
-    /// Past the budget they are left out, and its text shows as stored.
-    fn expand_field(&self, field: Handle, cache: &mut FieldCache) -> Option<TextField> {
-        let parsed = match cache.fields.get(&field) {
-            Some(known) => known.clone(),
-            None => {
-                let read = self.object(field).and_then(|o| self.parse_field(o));
-                if let Some(p) = &read {
-                    cache.parsed += p.code.len() + p.own.len() + p.children.len() * size_of::<Handle>();
-                }
-                cache.fields.insert(field, read.clone());
-                read
-            }
-        }?;
-        let key = (parsed.code.clone(), parsed.children.clone());
-        let expanded = match cache.expansions.get(&key) {
-            Some(known) => known.clone(),
-            None => {
-                let made = self.expand(&parsed, cache);
-                // Not kept when left out for the budget: another field may still fit in it.
-                if let Ok(made) = &made {
-                    cache.expansions.insert(key, made.clone());
-                }
-                made.unwrap_or_else(|OverBudget| Some(Expanded { code: parsed.code.clone(), shown: Some(Arc::default()) }))
-            }
-        }?;
-        // No text to compare with (a writer that leaves group 301 out): the field is evaluated
-        // wherever its text shows.
-        let cached = if parsed.own.is_empty() { expanded.shown? } else { parsed.own };
-        let code = expanded.code;
-        (!code.is_empty()).then_some(TextField { code, cached, loaded: None })
-    }
-
-    fn expand(&self, parsed: &Parsed, cache: &mut FieldCache) -> Result<Option<Expanded>, OverBudget> {
-        let mut children = Vec::with_capacity(parsed.children.len());
-        for &h in parsed.children.iter() {
-            let child = match cache.children.get(&h) {
-                Some(known) => known.clone(),
-                None => {
-                    let read = self.read_child(h);
-                    if let Some(c) = &read {
+    /// Every `FIELD` object as looked up, with the codes of its children put in, in handle order.
+    /// One whose code would pass [`MAX_CODE`], or does not fit in what is left of the budget, has
+    /// none: its text shows as stored, as with any field that cannot be read. Fields that share a
+    /// code and children are put together once between them.
+    fn make_fields(&self, cache: &mut FieldCache) -> HashMap<Handle, TextField> {
+        let mut handles: Vec<Handle> = self.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("FIELD")).map(|o| o.handle).collect();
+        handles.sort_unstable_by_key(|h| h.0);
+        handles.dedup();
+        // All read first: the budget is that of the whole file.
+        let mut children = HashMap::new();
+        let mut read = Vec::new();
+        for h in handles {
+            let Some(parsed) = self.object(h).and_then(|o| self.parse_field(o)) else { continue };
+            cache.parsed += parsed.code.len() + parsed.own.len() + parsed.children.len() * size_of::<Handle>();
+            for &c in parsed.children.iter() {
+                children.entry(c).or_insert_with(|| {
+                    let child = self.read_child(c);
+                    if let Some(c) = &child {
                         cache.parsed += c.mark.len() + c.shown.len();
                     }
-                    cache.children.insert(h, read.clone());
-                    read
-                }
-            };
-            children.push(child);
+                    child
+                });
+            }
+            read.push((h, parsed));
         }
+        let budget = EXPANDED_FLOOR.saturating_add(EXPANDED_PER_PARSED.saturating_mul(cache.parsed));
+        let mut expansions: HashMap<(Arc<str>, Arc<[Handle]>), Option<Expanded>> = HashMap::new();
+        let mut made = HashMap::new();
+        for (h, parsed) in read {
+            let expanded = expansions
+                .entry((parsed.code.clone(), parsed.children.clone()))
+                .or_insert_with(|| self.expand(&parsed, &children, budget.saturating_sub(cache.expanded), &mut cache.expanded));
+            let Some(Expanded { code, shown }) = expanded.clone() else { continue };
+            // No text to compare with (a writer that leaves group 301 out): the field is
+            // evaluated wherever its text shows.
+            let cached = if parsed.own.is_empty() { shown } else { Some(parsed.own) };
+            if let Some(cached) = cached
+                && !code.is_empty()
+            {
+                made.insert(h, TextField { code, cached, loaded: None });
+            }
+        }
+        made
+    }
+
+    /// `parsed` with its children's texts put in, adding the bytes made to `expanded`; `None`
+    /// past [`MAX_CODE`], or when that would be more than `left`.
+    fn expand(&self, parsed: &Parsed, known: &HashMap<Handle, Option<Child>>, left: usize, expanded: &mut usize) -> Option<Expanded> {
+        let children: Vec<Option<&Child>> = parsed.children.iter().map(|h| known.get(h)?.as_ref()).collect();
         if !children.iter().any(Option::is_some) {
-            return Ok(Some(Expanded { code: parsed.code.clone(), shown: Some(Arc::default()) }));
+            return Some(Expanded { code: parsed.code.clone(), shown: Some(Arc::default()) });
         }
-        let mark = |i: usize| children.get(i)?.as_ref().map(|c| &*c.mark);
-        let shown = |i: usize| children.get(i)?.as_ref().map(|c| &*c.shown);
+        let mark = |i: usize| children.get(i)?.map(|c| &*c.mark);
+        let shown = |i: usize| children.get(i)?.map(|c| &*c.shown);
         // Children with no text of theirs leave nothing to compare with, whatever literal text
         // surrounds their marks.
         let childless = children.iter().flatten().all(|c| c.shown.is_empty());
         // Sized before anything is copied.
-        let Some(code_len) = expanded_len(&parsed.code, mark) else { return Ok(None) };
+        let code_len = expanded_len(&parsed.code, mark)?;
         let size = code_len + if childless { 0 } else { expanded_len(&parsed.code, shown).unwrap_or(0) };
-        let budget = EXPANDED_FLOOR.saturating_add(EXPANDED_PER_PARSED.saturating_mul(cache.parsed));
-        if size > budget.saturating_sub(cache.expanded) {
-            return Err(OverBudget);
+        if size > left {
+            return None;
         }
-        cache.expanded += size;
+        *expanded += size;
         self.object_index.count_field_expansion();
-        let Some(code) = expand_marks(&parsed.code, mark) else { return Ok(None) };
+        let code = expand_marks(&parsed.code, mark)?;
         let shown = if childless { Some(Arc::default()) } else { expand_marks(&parsed.code, shown).map(Arc::from) };
-        Ok(Some(Expanded { code: code.into(), shown }))
+        Some(Expanded { code: code.into(), shown })
     }
 
     /// The field object `field`, as it says itself.
@@ -836,9 +862,6 @@ impl Foreign {
         Some(Child { mark: format!("%<{inner}>%").into(), shown: shown.into() })
     }
 }
-
-/// An expansion that does not fit in what is left of the budget.
-struct OverBudget;
 
 /// The dictionary entry `key` of a dictionary's groups: the places of the key (group 3) and of
 /// the handle it names (the first 350/360 after it outside a 102 `{`..`}` group, before the next

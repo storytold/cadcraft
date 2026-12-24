@@ -973,11 +973,7 @@ fn many_fields_over_one_child_are_expanded_a_bounded_number_of_times() {
 #[test]
 fn differing_fields_over_one_long_child_are_expanded_within_a_budget() {
     let looked = |parents: usize| {
-        let mut file = many_parent_fields_file(parents);
-        for i in 0..parents {
-            let f = 0x5000 + i;
-            file = file.replacen(&format!("5\n{f:X}\n330\n{:X}\n2\n", 0x3000 + i), &format!("5\n{f:X}\n330\n{:X}\n2\n{i} ", 0x3000 + i), 1);
-        }
+        let file = differing_fields_file(parents, |i| format!("{i} "));
         let d = read(file.as_bytes(), "x.dxf").unwrap();
         let lookup = || d.model.iter().filter_map(|e| d.foreign.text_field(e.handle)).map(|f| f.code.len()).sum::<usize>();
         let first = lookup();
@@ -990,6 +986,68 @@ fn differing_fields_over_one_long_child_are_expanded_within_a_budget() {
     assert!(few.0 > 1 && few.0 < 200, "some are expanded, not all: {}", few.0);
     assert!(many.0 <= few.0 + 1, "twice the fields expand no more: {} {}", few.0, many.0);
     assert!(many.1 < 2 * few.1, "nor do the codes handed out grow by a child each: {} {}", few.1, many.1);
+}
+
+/// [`many_parent_fields_file`] with field `i`'s code prefixed by `prefix(i)`.
+fn differing_fields_file(parents: usize, prefix: impl Fn(usize) -> String) -> String {
+    let mut file = many_parent_fields_file(parents);
+    for i in 0..parents {
+        let (d, f) = (0x3000 + i, 0x5000 + i);
+        file = file.replacen(&format!("5\n{f:X}\n330\n{d:X}\n2\n"), &format!("5\n{f:X}\n330\n{d:X}\n2\n{}", prefix(i)), 1);
+    }
+    file
+}
+
+/// Which fields fit in the budget does not depend on which were looked up first.
+#[test]
+fn fields_over_the_budget_do_not_depend_on_the_order_of_lookups() {
+    // Fields 100 and 102 are alike; 101, between them, only adds to the bytes of the file.
+    let mut file = differing_fields_file(103, |i| if i == 100 || i == 102 { "A ".into() } else { format!("{i} ") });
+    let childless = format!("101 {}\n90\n0\n", "y".repeat(65_000));
+    file = file.replacen("101 %<\\_FldIdx 0>%\n90\n1\n360\nF2\n", &childless, 1);
+    let d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    assert_eq!(texts.len(), 103);
+    let looked = |order: &[usize]| {
+        // A copy has worked out nothing yet.
+        let foreign = (*d.foreign).clone();
+        let mut codes = vec![None; texts.len()];
+        for &i in order {
+            codes[i] = foreign.text_field(texts[i]).map(|f| (f.code.len(), f.cached));
+        }
+        codes
+    };
+    let forward = looked(&(0..103).collect::<Vec<_>>());
+    let backward = looked(&(0..103).rev().collect::<Vec<_>>());
+    assert_eq!(forward[100], forward[102], "alike fields show alike");
+    assert!(forward == backward);
+    assert!(forward[0].is_some() && forward[99].is_none(), "the budget runs out");
+}
+
+/// A field left out for the budget is like one whose code is too long: edited or not, its text
+/// is saved the same way.
+#[test]
+fn an_edited_text_of_a_field_over_the_budget_is_saved_like_one_of_a_field_too_long() {
+    // Field 100's code passes the limit by itself.
+    let mut file = differing_fields_file(101, |i| format!("{i} "));
+    let long = format!("3\n{0}\n2\n{0}100 ", "z".repeat(40_000));
+    file = file.replacen("2\n100 ", &long, 1);
+    let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    let (over, too_long) = (texts[99], texts[100]);
+    let shown = [over, too_long].map(|h| d.foreign.text_field(h).is_some());
+    for h in [over, too_long] {
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.value = "HELLO".into();
+            }
+        })
+        .unwrap();
+    }
+    let again = read(crate::write_dxf(&d).as_bytes(), "x.dxf").unwrap();
+    let kept = |h| again.foreign.entities.get(&h).is_some_and(|x| x.xdict.is_some());
+    assert_eq!((kept(over), kept(too_long)), (true, true));
+    assert_eq!(shown, [false, false], "neither is a field we can read");
 }
 
 /// Many small fields can name one long child: what is kept of them must not be a copy of the

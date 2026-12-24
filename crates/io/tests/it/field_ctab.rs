@@ -1406,3 +1406,40 @@ fn many_edited_sharers_of_a_dictionary_take_linear_work() {
     let (few, many) = (work(100), work(200));
     assert!(many <= 2 * few + 16, "twice the sharers, at most about twice the work: {few} {many}");
 }
+
+/// Every text that lets go of a shared dictionary stops being its reactor; the one left with it,
+/// for its other entry, is its only one.
+#[test]
+fn only_the_text_left_with_a_shared_dictionary_stays_its_reactor() {
+    let (mut d, a, dict) = one_field();
+    let mut texts = vec![a];
+    for k in 1..3 {
+        let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0 + 20.0 * f64::from(k)))).unwrap();
+        Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        texts.push(h);
+    }
+    let record = d.new_handle();
+    let mut reactors = vec![tag(102, "{ACAD_REACTORS")];
+    reactors.extend(texts.iter().map(|h| tag(330, &h.hex())));
+    reactors.push(tag(102, "}"));
+    let tags = &mut object_mut(&mut d, dict).tags;
+    tags.splice(1..1, reactors);
+    tags.extend([tag(3, "MYKEY"), tag(360, &record.hex())]);
+    Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+        handle: record,
+        kind: "XRECORD".into(),
+        tags: vec![tag(5, &record.hex()), tag(330, &dict.hex()), tag(1, "mine")],
+    });
+
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    for h in texts_of(&back) {
+        edit(&mut back, h, "HELLO");
+    }
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+    let last = *texts_of(&again).last().unwrap();
+    let held = again.foreign.entities.get(&last).and_then(|x| x.xdict);
+    let kept = held.and_then(|x| again.foreign.objects.iter().find(|o| o.handle == x)).expect("the dictionary is kept");
+    let listed: Vec<&str> = kept.tags.iter().skip_while(|t| t.code != 102).skip(1).take_while(|t| t.code != 102).map(|t| t.value.as_str()).collect();
+    assert_eq!(listed, [last.hex()]);
+    assert_eq!(dangling(&again), []);
+}
