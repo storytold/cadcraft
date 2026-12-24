@@ -178,6 +178,28 @@ fn scale_scales_the_world_height_of_a_hatch_facing_down() {
 }
 
 #[test]
+fn grip_scale_keeps_a_polyline_or_hatch_facing_down_at_its_grips_height() {
+    let p = LwPolyline { vertices: triangle(), closed: true, const_width: 0.0, elevation: -5.0, plinegen: false };
+    let x: Hatch = serde_json::from_value(json!({
+        "pattern": "SOLID", "solid": true, "loops": [{ "vertices": triangle(), "outer": true }], "elevation": -5.0
+    }))
+    .unwrap();
+    for kind in [EntityKind::LwPolyline(p), EntityKind::Hatch(x)] {
+        let mut s = Session::new();
+        let space = s.space();
+        let common = Common { extrusion: Vec3::new(0.0, 0.0, -1.0), ..Common::default() };
+        let h = s.doc_mut().unwrap().add(&space, common, kind).unwrap();
+        s.execute("grip.scale", &json!({ "handles": [h.hex()], "baseHandle": h.hex(), "index": 0, "factor": 3.0 })).unwrap();
+        let elevation = match get(&s, h).0 {
+            EntityKind::LwPolyline(p) => p.elevation,
+            EntityKind::Hatch(x) => x.elevation,
+            k => panic!("{k:?}"),
+        };
+        assert!(close(elevation, -5.0), "{elevation}");
+    }
+}
+
+#[test]
 fn move_and_rotate_leave_heights_alone() {
     let mut s = Session::new();
     let h = add(&mut s, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 7.0), b: Vec3::new(40.0, 0.0, 7.0) }), 2.0);
