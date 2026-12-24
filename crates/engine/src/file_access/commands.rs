@@ -308,6 +308,8 @@ pub const NO_FILES: &[&str] = &[
     "breakatpoint",
     "join",
     "justifytext",
+    "torient",
+    "textfit",
     "draworder",
     "draworder.front",
     "draworder.back",

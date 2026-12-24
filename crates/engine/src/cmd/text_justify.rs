@@ -5,6 +5,9 @@
 //! alignment point, or an MTEXT's attachment point) is worked out from the text's own extents with
 //! the same font code the renderer places it with, so what the drawing shows does not move.
 
+mod fit;
+mod orient;
+
 use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, MText, Text, VAlign};
 use cadcraft_fonts::{TextFont, TextParams, baseline_start, place};
 use cadcraft_geom::{Mat3, Vec2};
@@ -35,6 +38,8 @@ pub fn specs() -> Vec<CommandSpec> {
                  → {changed, locked, ignored}. Each text is scaled about its own base point",
             )
             .interactive(|_| Ok(Box::new(ScaleM::default()))),
+        orient::spec(),
+        fit::spec(),
     ]
 }
 

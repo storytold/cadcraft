@@ -8,6 +8,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Room Label...** (`ROOMTAG`, 17 December 2026). Chief Architect / Home Designer, RoomSketcher and Archibus use room-label wording descriptively. Revit documentation uses “Tag a Room.” Web searches for “ROOM LABEL,” “ROOMLABEL” and “ROOM LABELS” surfaced no matches across indexed USPTO data, UK journal results, and references to EUIPO and WIPO. The official registers were not searched directly.
 
+**Rotate Text in Place** (`TORIENT`) and **Fit Text** (`TEXTFIT`, 24 December 2026). Both say what the command does in ordinary words. “Upright” is left out of the first: it is another company's feature name. BricsCAD, ZWCAD and nanoCAD use “fit” for text set between two points. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.
