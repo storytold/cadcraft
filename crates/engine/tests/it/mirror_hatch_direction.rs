@@ -139,7 +139,7 @@ fn solid_fills_can_still_use_the_gpu_preview() {
 #[test]
 fn every_mirror_keeps_the_pattern_base_point() {
     for angle in [0, 30] {
-        for way in ["mirror", "copy", "grip.mirror", "grip"] {
+        for way in ["mirror", "copy", "grip.mirror", "grip.mirror copy", "grip", "grip copy"] {
             let (mut s, h) = fixture_with(json!({"pattern": "ANSI31", "angle": angle, "origin": [3, 2]}));
             let before = hatch(&s, h);
             assert_eq!(before.origin, Vec2::new(3., 2.));
@@ -147,6 +147,9 @@ fn every_mirror_keeps_the_pattern_base_point() {
                 "mirror" => drop(s.execute("mirror", &json!({"handles": [h.hex()], "p1": [0, 0], "p2": [10, 10], "erase": true})).unwrap()),
                 "copy" => drop(s.execute("mirror", &json!({"handles": [h.hex()], "p1": [0, 0], "p2": [10, 10]})).unwrap()),
                 "grip.mirror" => drop(s.execute("grip.mirror", &json!({"handles": [h.hex()], "base": [0, 0], "to": [10, 10]})).unwrap()),
+                "grip.mirror copy" => {
+                    drop(s.execute("grip.mirror", &json!({"handles": [h.hex()], "base": [0, 0], "to": [10, 10], "copy": true})).unwrap())
+                }
                 _ => {
                     s.set_selection(vec![h]);
                     let grip = s.grips_of(h).unwrap()[0];
@@ -155,6 +158,9 @@ fn every_mirror_keeps_the_pattern_base_point() {
                         s.cmdline("").unwrap();
                     }
                     assert!(s.prompt_text().contains("** MIRROR **"), "{}", s.prompt_text());
+                    if way == "grip copy" {
+                        s.cmdline("C").unwrap();
+                    }
                     let to = grip + Vec2::new(10., 10.);
                     let preview = s.preview(to);
                     let EntityKind::Hatch(shown) = &preview[0].kind else { panic!("{preview:?}") };
@@ -171,8 +177,32 @@ fn every_mirror_keeps_the_pattern_base_point() {
                 .filter(|h| h.loops != before.loops)
                 .collect();
             assert_eq!(mirrored.len(), 1, "{way}");
+            if way.ends_with("copy") {
+                assert_eq!(hatch(&s, h), before, "{way}: the source stays");
+            } else {
+                assert_ne!(hatch(&s, h).loops, before.loops, "{way}: the source is mirrored itself");
+            }
             assert_eq!(mirrored[0].origin, before.origin, "{way} {angle}");
             assert_eq!(mirrored[0].angle, before.angle, "{way} {angle}");
         }
+    }
+}
+
+/// The grip mirrors keep a gradient's angle as MIRROR does, and turn nothing else of it.
+#[test]
+fn every_mirror_keeps_the_gradient_angle() {
+    for way in ["mirror", "grip.mirror"] {
+        let (mut s, h) = fixture();
+        s.execute("hatchedit", &json!({"handles": [h.hex()], "gradient": {"name": "LINEAR", "angle": 20}})).unwrap();
+        let before = hatch(&s, h);
+        let angle = before.gradient.as_ref().expect("a gradient fill").angle;
+        assert!((angle - 20f64.to_radians()).abs() < 1e-12, "{angle}");
+        match way {
+            "mirror" => s.execute("mirror", &json!({"handles": [h.hex()], "p1": [0, 0], "p2": [10, 10], "erase": true})).unwrap(),
+            _ => s.execute("grip.mirror", &json!({"handles": [h.hex()], "base": [0, 0], "to": [10, 10]})).unwrap(),
+        };
+        let after = hatch(&s, h);
+        assert_ne!(after.loops, before.loops, "{way}");
+        assert_eq!(after.gradient, before.gradient, "{way}");
     }
 }
