@@ -128,7 +128,7 @@ fn failed_dxf_mirror_pastes_local_objects_without_swallowing_new_text() {
 /// A paste that ran with this window's copy because the system clipboard answered late: when the
 /// answer then brings another window's objects, the open prompt places those, not nothing.
 #[test]
-fn late_foreign_answer_restarts_the_open_paste_with_the_newer_objects() {
+fn late_foreign_answer_gives_the_open_paste_the_newer_objects() {
     use cadcraft_doc::EntityKind;
     use cadcraft_engine::cmd::clipboard;
     install_clipboard_io();
@@ -217,4 +217,97 @@ fn a_refused_recovery_does_not_drop_the_complete_paste_after_it() {
     assert!(matches!(app.session.clipboard[0].kind, EntityKind::Circle(_)));
     app.cmdline("20,30");
     assert!(app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the foreign circle is placed");
+}
+
+/// One frame at `*now + dt`, with the headless framework installed.
+fn timed_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>, now: &mut f64, dt: f64) {
+    *now += dt;
+    let installed = egui::Id::unique("command_line_paste_headless_framework");
+    if !ctx.data(|d| d.get_temp::<bool>(installed).unwrap_or(false)) {
+        cadcraft_ui_egui::framework::install_headless(ctx);
+        ctx.data_mut(|d| d.insert_temp(installed, true));
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        time: Some(*now),
+        events,
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+}
+
+/// A window whose menu paste gave up waiting for the system clipboard and is open on its own copy (a
+/// line), and the text of another window's complete copy (a circle) that may still answer.
+fn paste_open_on_own_copy(now: &mut f64) -> (CadApp, egui::Context, String) {
+    use cadcraft_engine::cmd::clipboard;
+    install_clipboard_io();
+    let mut other = CadApp::new(Session::new(), Services::default());
+    other.run("circle", json!({"center": [5, 5], "radius": 2})).unwrap();
+    other.session.set_selection(other.session.doc().unwrap().model.handles());
+    other.run("copyclip", json!({})).unwrap();
+    let foreign = clipboard::system_text(&other.session).unwrap().replace("\r\n", "\n");
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    app.run("line", json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    app.session.set_selection(app.session.doc().unwrap().model.handles());
+    app.run("copyclip", json!({})).unwrap();
+    timed_frame(&mut app, &ctx, Vec::new(), now, 0.01);
+    app.start("pasteclip");
+    timed_frame(&mut app, &ctx, Vec::new(), now, 0.01);
+    timed_frame(&mut app, &ctx, Vec::new(), now, 0.7);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    (app, ctx, foreign)
+}
+
+/// A command another event of the frame started before the late answer is not replaced by it.
+#[test]
+fn late_foreign_answer_leaves_a_command_started_before_it_in_the_frame() {
+    let mut now = 0.0;
+    let (mut app, ctx, foreign) = paste_open_on_own_copy(&mut now);
+    app.session.set_selection(app.session.doc().unwrap().model.handles());
+    timed_frame(&mut app, &ctx, vec![Event::ModifiersChanged(Modifiers::SHIFT), Event::Copy, Event::Paste(foreign)], &mut now, 1.0);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copybase"), "the new command keeps the prompt");
+}
+
+/// A paste under a transparent command takes the late answer's objects once that command ends.
+#[test]
+fn late_foreign_answer_reaches_a_paste_suspended_under_a_transparent_command() {
+    use cadcraft_doc::EntityKind;
+    let mut now = 0.0;
+    let (mut app, ctx, foreign) = paste_open_on_own_copy(&mut now);
+    app.cmdline("'zoom");
+    assert!(app.session.suspended.is_some(), "the paste waits under ZOOM");
+    timed_frame(&mut app, &ctx, vec![Event::Paste(foreign)], &mut now, 1.0);
+    app.cmdline("e");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"), "ZOOM ended, the paste goes on");
+    app.cmdline("20,30");
+    assert!(app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the foreign circle is placed");
+}
+
+/// An answer to a request other than the one whose wait started the open paste leaves it alone.
+#[test]
+fn an_answer_to_another_request_leaves_the_open_paste_on_its_copy() {
+    use cadcraft_doc::EntityKind;
+    let mut now = 0.0;
+    let (mut app, ctx, foreign) = paste_open_on_own_copy(&mut now);
+    // The paste ended; a later one is escaped before the window answers the first request.
+    app.session.cancel();
+    app.start("pasteclip");
+    timed_frame(&mut app, &ctx, Vec::new(), &mut now, 0.01);
+    timed_frame(&mut app, &ctx, Vec::new(), &mut now, 0.7);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    // The first request's answer (the oldest sent) now arrives: it is not the open paste's own.
+    timed_frame(&mut app, &ctx, vec![Event::Paste(foreign)], &mut now, 0.1);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"), "the open paste is not restarted");
+    app.cmdline("20,30");
+    assert!(
+        !app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))),
+        "the paste placed the copy it was started on, or was cancelled, but not the other window's"
+    );
 }

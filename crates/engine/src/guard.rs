@@ -80,6 +80,9 @@ impl Interactive for Guarded {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))
     }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.adopt_clipboard(s))).unwrap_or(false)
+    }
     fn cancelled(&mut self, s: &mut Session) {
         if self.broken.get().is_none()
             && let Err(p) = catch_unwind(AssertUnwindSafe(|| self.inner.cancelled(s)))

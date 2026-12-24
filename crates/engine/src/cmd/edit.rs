@@ -668,6 +668,13 @@ impl Interactive for PasteM {
         }
         Ok(Step::Continue)
     }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        let open = self.mode != PasteMode::Orig && !s.clipboard.is_empty();
+        if open {
+            self.serial = s.clipboard_source.as_ref().map(|src| src.serial);
+        }
+        open
+    }
     fn prompt(&self, _s: &Session) -> Prompt {
         Prompt::new("Specify insertion point", Accept::POINT)
     }

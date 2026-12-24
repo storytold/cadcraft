@@ -105,3 +105,23 @@ fn recovered_paste_cancels_if_another_copy_appears_before_the_prompt_starts() {
         assert!(s.running.is_some(), "{command} starts on the confirmed copy");
     }
 }
+
+#[test]
+fn a_paste_started_by_an_error_handler_does_not_use_up_the_recovered_paste_expectation() {
+    let mut s = Session::new();
+    let first = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    s.execute("copyclip", &json!({"handles": [first["handles"][0]]})).unwrap();
+    let confirmed = s.clipboard_source.as_ref().unwrap().serial;
+    s.cmdline(r#"(defun *error* (msg) (command "COPYCLIP" "L" "") (command "PASTECLIP" "0,0"))"#).unwrap();
+    s.cmdline(r#"(command "LINE" "0,5" pause)"#).unwrap();
+    assert!(s.running.is_some(), "the routine's LINE waits");
+    let before = s.doc().unwrap().model.len();
+    // The recovered paste replaces the waiting routine; its handler copies other objects and pastes them.
+    s.paste_expects = Some(confirmed);
+    s.start("pasteclip").unwrap();
+    assert!(s.clipboard_source.as_ref().unwrap().serial != confirmed, "the handler copied");
+    assert!(s.running.is_none(), "the recovered paste does not start on the handler's copy");
+    assert!(s.log.iter().any(|line| line.contains("Paste cancelled")));
+    assert_eq!(s.doc().unwrap().model.len(), before + 1, "only the handler's own paste added an object");
+}

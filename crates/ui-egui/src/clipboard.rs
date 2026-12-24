@@ -192,7 +192,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     }
                 };
                 if held.is_none() && answered.is_some() {
-                    restart_open_paste(app, loaded, &mut out);
+                    adopt_late_answer(app, loaded, answered);
                     continue;
                 }
                 // While the user is typing or a command asks for input, a TSV clipboard paste is
@@ -304,13 +304,14 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     out
 }
 
-/// A late answer (its paste already ran with this window's copy) that loaded another window's
-/// objects: a paste prompt still open holds the replaced copy and would cancel at the click, so
-/// it starts again and shows and places the newer objects.
-fn restart_open_paste(app: &CadApp, loaded: bool, out: &mut Vec<ShortcutAction>) {
-    let running = app.session.running.as_ref().and_then(|r| paste_id(&r.id)).filter(|id| *id != "pasteorig");
-    if let Some(id) = running.filter(|_| loaded) {
-        out.push(ShortcutAction::Command(id));
+/// A late answer that loaded another window's objects, to the request whose wait ran out and
+/// started the paste now open with this window's copy: that prompt holds the replaced copy and
+/// would cancel at the click, so it takes the newer objects (it shows and places them). Only the
+/// prompt that request started does: the answer to another request, or a command started since,
+/// changes nothing.
+fn adopt_late_answer(app: &mut CadApp, loaded: bool, answered: Option<u64>) {
+    if let Some((_, command)) = app.paste.fallback.filter(|(request, _)| loaded && answered == Some(*request)) {
+        app.session.adopt_clipboard(command);
     }
 }
 
@@ -458,6 +459,9 @@ pub struct Paste {
     /// Whether the window may answer later than the next frame (native Wayland), see
     /// [`Self::set_late_answers`].
     late: bool,
+    /// The request whose wait ran out last, and the number of the command the session was on once
+    /// that paste had run with this window's copy ([`Session::commands_started`]).
+    fallback: Option<(u64, u64)>,
 }
 
 /// A `RequestPaste` that may still be answered.
@@ -471,7 +475,7 @@ struct Sent {
 
 impl Default for Paste {
     fn default() -> Self {
-        Paste { request: None, wait: None, running: false, sent: Vec::new(), next_id: 0, frame: 0, late: true }
+        Paste { request: None, wait: None, running: false, sent: Vec::new(), next_id: 0, frame: 0, late: true, fallback: None }
     }
 }
 
@@ -598,9 +602,10 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
     // in this frame completes the held command first ([`shortcut_actions`]).
     let gone = |app: &CadApp| app.paste.wait.as_ref().is_some_and(|(_, id, _)| !app.paste.sent.iter().any(|r| r.id == *id));
     if (gone(app) || (!pasted && app.paste.wait.as_ref().is_some_and(|(_, _, deadline)| now >= *deadline)))
-        && let Some((p, _, _)) = app.paste.wait.take()
+        && let Some((p, request, _)) = app.paste.wait.take()
     {
         run_now(app, p);
+        app.paste.fallback = Some((request, app.session.commands_started));
     } else if app.paste.wait.is_some() && !late {
         ctx.request_repaint();
     }
