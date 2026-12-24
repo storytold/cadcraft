@@ -672,14 +672,35 @@ fn path_linked(before: &Drawing, after: &Drawing, prev: Option<&HatchOpenLoop>, 
     })
 }
 
-/// End the links of the paths of `h` that no longer come from their objects (see `path_linked`),
-/// and of the hatch when none is left. `erased`: the objects a LISP routine erased, when one ran.
-/// Returns the changed hatch.
-fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased: Option<&dyn Fn(Handle) -> bool>) -> Option<Hatch> {
-    if h.open_loops.iter().all(|l| l.sources.is_empty()) {
+/// The paths of `h`, that aren't closed, SCALE XY takes along: those whose objects were all scaled
+/// and, of the paths with no objects, those of a hatch whose closed loops all follow scaled objects.
+fn scaled_paths(after: &Drawing, h: &Hatch, scale: &crate::assoc::HatchScaleXY) -> HashSet<usize> {
+    let all = |sources: &[Handle]| {
+        !sources.is_empty() && sources.iter().all(|s| scale.sources.get(s).is_some_and(|k| after.entity(*s).is_some_and(|e| &e.kind == k)))
+    };
+    let whole = !h.open_loops.is_empty() && !h.loops.is_empty() && h.loops.iter().all(|l| all(&l.sources));
+    let fits = |l: &HatchOpenLoop| l.edges.iter().flatten().all(|v| scale.matrix.apply(v.p).is_finite());
+    let goes = |l: &HatchOpenLoop| if l.sources.is_empty() { whole } else { all(&l.sources) };
+    h.open_loops.iter().enumerate().filter(|(_, l)| goes(l) && fits(l)).map(|(i, _)| i).collect()
+}
+
+/// Scale the paths of `h` that SCALE XY takes along (see `scaled_paths`), end the links of those that
+/// no longer come from their objects (see `path_linked`), and of the hatch when none is left.
+/// `erased`: the objects a LISP routine erased, when one ran. Returns the changed hatch.
+fn update_paths(
+    before: &Drawing,
+    after: &Drawing,
+    handle: Handle,
+    h: &Hatch,
+    erased: Option<&dyn Fn(Handle) -> bool>,
+    scale: Option<&crate::assoc::HatchScaleXY>,
+) -> Option<Hatch> {
+    let was = before.entity(handle);
+    let scale = scale.filter(|_| was.is_some());
+    let scaled = scale.map(|scale| scaled_paths(after, h, scale)).unwrap_or_default();
+    if scaled.is_empty() && h.open_loops.iter().all(|l| l.sources.is_empty()) {
         return None;
     }
-    let was = before.entity(handle);
     let prev = match was.map(|e| &e.kind) {
         Some(EntityKind::Hatch(p)) => Some(p),
         _ => None,
@@ -692,12 +713,26 @@ fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, er
         }
         None => path_linked(before, after, prev.and_then(|p| p.open_loops.get(i)), prev.is_none(), l),
     };
-    let stale: Vec<usize> =
-        h.open_loops.iter().enumerate().filter(|(i, l)| !l.sources.is_empty() && !linked(*i, l)).map(|(i, _)| i).collect();
-    if stale.is_empty() {
+    let stale: Vec<usize> = h
+        .open_loops
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| !l.sources.is_empty() && !scaled.contains(i) && !linked(*i, l))
+        .map(|(i, _)| i)
+        .collect();
+    if stale.is_empty() && scaled.is_empty() {
         return None;
     }
     let mut nh = h.clone();
+    if let Some(scale) = scale {
+        for (_, l) in nh.open_loops.iter_mut().enumerate().filter(|(i, _)| scaled.contains(i)) {
+            l.transform(&scale.matrix);
+        }
+        // With closed loops, `follow` decides it from them.
+        if h.loops.is_empty() && scaled.len() == h.open_loops.len() {
+            nh.origin = scale.matrix.apply(nh.origin);
+        }
+    }
     for i in stale {
         if let Some(l) = nh.open_loops.get_mut(i) {
             l.sources.clear();
@@ -740,17 +775,17 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                 if !h.associative {
                     continue;
                 }
-                let unlinked = unlink_paths(before, d, e.handle, h, erased);
-                let h = unlinked.as_ref().unwrap_or(h);
+                let updated = update_paths(before, d, e.handle, h, erased, pass.scale);
+                let h = updated.as_ref().unwrap_or(h);
                 if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
-                    changes.extend(unlinked.map(|nh| (e.handle, Followed::new(nh))));
+                    changes.extend(updated.map(|nh| (e.handle, Followed::new(nh))));
                     continue;
                 }
                 let erased_source = erased.is_some_and(|erased| {
                     h.loops.iter().flat_map(|loop_| &loop_.sources).copied().any(|source| erased(source) && !exists(d, source))
                 });
                 if erased.is_some() && !erased_source {
-                    changes.extend(unlinked.map(|nh| (e.handle, Followed::new(nh))));
+                    changes.extend(updated.map(|nh| (e.handle, Followed::new(nh))));
                     continue;
                 }
                 // A hatch on scaled sources compares with the drawing just before the scale, which
@@ -764,7 +799,7 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                     notes.extend(f.note.take());
                     changes.push((e.handle, f));
                 } else {
-                    changes.extend(unlinked.map(|nh| (e.handle, Followed::new(nh))));
+                    changes.extend(updated.map(|nh| (e.handle, Followed::new(nh))));
                 }
             }
         }

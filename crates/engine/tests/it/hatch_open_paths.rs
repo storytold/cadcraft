@@ -159,7 +159,8 @@ fn a_copy_is_not_linked_to_the_object_of_the_first_path() {
             };
             let copy = new.into_iter().find(|n| matches!(s.doc().unwrap().entity(*n).unwrap().kind, EntityKind::Hatch(_))).unwrap();
             let x = hatch(&s, copy);
-            assert!(!x.open_loops[0].sources.contains(&line), "paste {paste}, {closed_path}: {:?}", x.open_loops[0].sources);
+            // Neither COPY nor a paste links a copied hatch to the copied objects, closed path or not.
+            assert!(x.open_loops[0].sources.is_empty() && !x.associative, "paste {paste}, {closed_path}: {:?}", x.open_loops[0].sources);
             assert_eq!(hatch(&s, h).open_loops[0].sources, [line], "the first hatch keeps its link");
         }
     }
@@ -176,6 +177,32 @@ fn a_reference_turned_about_its_insertion_point_ends_the_link() {
     s.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap();
     assert_eq!(hatch(&s, h).open_loops[0].sources, [r], "linked to the reference");
     s.execute("rotate", &json!({ "handles": [r.hex()], "base": [20, 0], "angle": 30 })).unwrap();
+    assert!(hatch(&s, h).open_loops[0].sources.is_empty());
+}
+
+/// Mirrored about its own line a straight path keeps its points, but the reference it came from is
+/// turned over.
+#[test]
+fn mirroring_everything_about_the_path_keeps_the_link() {
+    let (mut s, [square, line, h]) = drawing();
+    s.execute("block", &json!({ "name": "BREAK", "base": [20, 0], "handles": [line.hex()], "keep": "delete" })).unwrap();
+    let r = handle(&s.execute("insert", &json!({ "name": "BREAK", "at": [20, 0] })).unwrap()["handle"]);
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![r]);
+    let all = json!([square.hex(), r.hex(), h.hex()]);
+    s.execute("mirror", &json!({ "handles": all, "p1": [20, 0], "p2": [20, 1], "erase": true })).unwrap();
+    assert_eq!(hatch(&s, h).open_loops[0].sources, [r]);
+}
+
+/// A cut in a multiline is measured in lengths: one shorter by 2 pi is another cut, not the same angle.
+#[test]
+fn a_multiline_cut_shorter_by_a_full_turn_ends_the_link() {
+    let (mut s, [.., h]) = drawing();
+    let args = json!({ "points": [[0, 30], [20, 30]], "justification": "zero", "scale": 2 });
+    let m = handle(&s.execute("mline", &args).unwrap()["handle"]);
+    s.execute("mledit", &json!({ "tool": "ca", "handle": m.hex(), "p1": [2, 30], "p2": [10, 30] })).unwrap();
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![m]);
+    let from = 10.0 - std::f64::consts::TAU;
+    s.execute("mledit", &json!({ "tool": "wa", "handle": m.hex(), "p1": [from, 30], "p2": [12, 30] })).unwrap();
     assert!(hatch(&s, h).open_loops[0].sources.is_empty());
 }
 
@@ -366,4 +393,39 @@ fn a_solid_hatch_of_separate_edges_only_is_found_by_select_all() {
     }
     s.execute("selectall", &json!({})).unwrap();
     assert!(s.state().unwrap().selection.contains(&h));
+}
+
+/// In place, the closed path is traced again from its scaled object; the open one goes along when
+/// its own objects were scaled or, having none, when the whole closed boundary was.
+#[test]
+fn an_unequal_scale_in_place_takes_the_open_path_along() {
+    for (line_too, linked, x) in [(true, true, 40.0), (false, true, 20.0), (false, false, 40.0)] {
+        let (mut s, [square, line, h]) = drawing();
+        if !linked {
+            change(&mut s, h, |x| x.open_loops[0].sources.clear());
+        }
+        let mut handles = vec![square.hex(), h.hex()];
+        if line_too {
+            handles.push(line.hex());
+        }
+        s.execute("scale", &json!({ "handles": handles, "base": [0, 0], "x": 2, "y": 1 })).unwrap();
+        let now = hatch(&s, h);
+        assert!(now.associative && now.loops[0].vertices.iter().any(|v| v.p.x > 19.9), "the closed path followed");
+        let l = &now.open_loops[0];
+        assert_eq!(l.edges[0][0].p, Vec2::new(x, 0.0), "line scaled: {line_too}, linked: {linked}");
+        let want: &[Handle] = if linked { &[line] } else { &[] };
+        assert_eq!(l.sources, want, "line scaled: {line_too}, linked: {linked}");
+    }
+}
+
+/// The same for a hatch whose only path is open, and the command doesn't say it left it out.
+#[test]
+fn an_unequal_scale_in_place_takes_a_hatch_of_open_paths_only_along() {
+    let (mut s, [_, line, h]) = drawing();
+    change(&mut s, h, |x| x.loops.clear());
+    let r = s.execute("scale", &json!({ "handles": [line.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1 })).unwrap();
+    assert_eq!(r["skipped"], json!([]));
+    let x = hatch(&s, h);
+    assert!(x.associative);
+    assert_eq!((x.open_loops[0].edges[0][0].p, x.open_loops[0].sources.as_slice()), (Vec2::new(40.0, 0.0), &[line][..]));
 }

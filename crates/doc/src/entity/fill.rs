@@ -83,14 +83,15 @@ impl HatchOpenLoop {
     /// The moves, turns, mirrorings and uniform scales that make `prev` this path; none when it
     /// was changed any other way. A straight path has more than one: both ways round it.
     pub fn moves_from(&self, prev: &HatchOpenLoop) -> Vec<Mat3> {
-        if self.edges == prev.edges {
-            return vec![Mat3::IDENTITY];
+        // Closed or opened, it has a side more or less.
+        if (self.polyline == Some(true)) != (prev.polyline == Some(true)) {
+            return Vec::new();
         }
         if self.edges.len() != prev.edges.len() || self.edges.iter().zip(&prev.edges).any(|(a, b)| a.len() != b.len()) {
             return Vec::new();
         }
         let pairs = || prev.edges.iter().flatten().zip(self.edges.iter().flatten());
-        let Some((a, b)) = pairs().next().map(|(a, b)| (a.p, b.p)) else { return Vec::new() };
+        let Some((a, b)) = pairs().next().map(|(a, b)| (a.p, b.p)) else { return vec![Mat3::IDENTITY] };
         let mut ways = vec![Mat3::translate(b - a)];
         // The point farthest from the first one gives the turn and the scale.
         let far = pairs().map(|(p, q)| (p.p - a, q.p - b)).max_by(|x, y| x.0.len().total_cmp(&y.0.len()));
@@ -185,4 +186,32 @@ pub struct Gradient {
     pub angle: f64,
     #[serde(default)]
     pub centered: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(points: &[(f64, f64)], polyline: Option<bool>) -> HatchOpenLoop {
+        let edge = points.iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect();
+        HatchOpenLoop { edges: vec![edge], polyline, boundary_flags: 33, sources: Vec::new() }
+    }
+
+    #[test]
+    fn a_path_closed_or_opened_is_not_the_same_path_moved() {
+        let corner = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)];
+        let (open, closed) = (path(&corner, Some(false)), path(&corner, Some(true)));
+        assert!(closed.moves_from(&open).is_empty() && open.moves_from(&closed).is_empty());
+        assert!(closed.moves_from(&closed).contains(&Mat3::IDENTITY));
+    }
+
+    /// A straight path mirrored about itself has the same points; one with a corner hasn't.
+    #[test]
+    fn an_unchanged_straight_path_may_have_been_mirrored() {
+        let straight = path(&[(20.0, 0.0), (20.0, 10.0)], None);
+        let ways = straight.moves_from(&straight);
+        assert!(ways.contains(&Mat3::IDENTITY) && ways.iter().any(Mat3::is_mirroring), "{ways:?}");
+        let corner = path(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)], None);
+        assert!(!corner.moves_from(&corner).iter().any(Mat3::is_mirroring));
+    }
 }

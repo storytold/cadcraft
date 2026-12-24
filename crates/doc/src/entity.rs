@@ -35,7 +35,9 @@ fn near_values(key: &str, a: &serde_json::Value, b: &serde_json::Value) -> bool 
         }
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_values(key, x, y)),
         (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, x)| y.get(k).is_some_and(|y| near_values(k, x, y)))
+            // The start and end of a multiline's cut are lengths, not angles.
+            let field = |k| if key == "cuts" { "" } else { k };
+            x.len() == y.len() && x.iter().all(|(k, x)| y.get(k).is_some_and(|y| near_values(field(k.as_str()), x, y)))
         }
         _ => a == b,
     }
