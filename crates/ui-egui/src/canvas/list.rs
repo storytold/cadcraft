@@ -113,6 +113,24 @@ fn layout_vp_view_hash(st: &cadcraft_engine::DocState, skip: Option<Handle>, cac
     hash
 }
 
+/// The layout viewports the list build draws with, keyed by handle: all of them unless `skip`
+/// leaves the active one out (when it is drawn apart). Their stored views are what the list
+/// bakes into its paper geometry; keeping them with the installed list lets picking follow the
+/// projection on screen while a quiet view change rebuilds in the background.
+fn embedded_vps(st: &cadcraft_engine::DocState, skip: Option<Handle>) -> Vec<(Handle, cadcraft_doc::Viewport)> {
+    if !matches!(&st.space, cadcraft_doc::Space::Paper(_)) {
+        return Vec::new();
+    }
+    let Some(store) = st.doc.space(&st.space) else { return Vec::new() };
+    store
+        .iter()
+        .filter_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Viewport(vp) if Some(e.handle) != skip => Some((e.handle, vp.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::Context) {
     let px = 1.0 / xf.scale;
     let fonts = font_generation();
@@ -136,6 +154,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // viewport's view when its contents stay in the list (a clipped viewport without a stencil
     // buffer): realtime navigation changes those without a new revision.
     let split = split_viewport(st, stencil_clip(app)).map(|(h, ..)| h);
+    let embedded_vps = embedded_vps(st, split);
     let vp_view = {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
@@ -148,18 +167,22 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // What the frame wants embedded, whether or not a covering job keeps the old list: capture
     // must see the installed list is behind even while that job makes progress in the background.
     app.canvas.wanted_vp_view = (key.6, key.7);
+    let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
+    let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
+    let installed_current = app.canvas.list.is_some() && app.canvas.key == key && inside;
     // A background build that finished: use it unless the drawing has changed since it started
-    // (or the list was dropped to force a rebuild). A view-only change (including a clipped
-    // viewport's baked view without a stencil buffer) is one frame behind, not stale drawing
-    // content; install it and let the latest view build in turn.
+    // (or the list was dropped to force a rebuild) or the installed list already serves the
+    // wanted view. A view-only change (including a clipped viewport's baked view without a
+    // stencil buffer) is one frame behind, not stale drawing content; install it and let the
+    // latest view build in turn.
     if let Some(job) = &app.canvas.job {
         match job.poll() {
             rebuild::Poll::Pending => {}
             rebuild::Poll::Done(built) => {
-                let (job_key, window) = (job.key, job.window);
+                let (job_key, window, embedded) = (job.key, job.window, job.embedded_vps.clone());
                 app.canvas.job = None;
-                if app.canvas.list.is_some() && same_drawing(&job_key, &key) && job_key.7 == key.7 {
-                    app.canvas.install(job_key, window, *built);
+                if !installed_current && app.canvas.list.is_some() && same_drawing(&job_key, &key) && job_key.7 == key.7 {
+                    app.canvas.install(job_key, window, embedded, *built);
                 }
             }
             rebuild::Poll::Lost => {
@@ -169,8 +192,6 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             }
         }
     }
-    let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
-    let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
     if app.canvas.list.is_some() && app.canvas.key == key && inside {
         // A pending build for another view is obsolete once the installed list matches the
         // current view: drop it (cancelling the worker) instead of leaving capture to wait on it.
@@ -228,7 +249,8 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         });
         let window = opts.view;
         let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), target: rebuild::BuildTarget::Space, opts: opts.clone(), mesh };
-        if let Some(job) = rebuild::spawn(req, key, window, ctx) {
+        if let Some(mut job) = rebuild::spawn(req, key, window, ctx) {
+            job.embedded_vps = embedded_vps.clone();
             app.canvas.job = Some(job);
             return;
         }
@@ -237,6 +259,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     app.canvas.list = Some(cadcraft_render::build(&st.doc, &space, &opts));
     app.canvas.key = key;
     app.canvas.window = opts.view;
+    app.canvas.embedded_vps = embedded_vps;
     app.canvas.list_gen = app.canvas.list_gen.wrapping_add(1);
     app.canvas.build_ms = crate::now_ms() - t0;
 }

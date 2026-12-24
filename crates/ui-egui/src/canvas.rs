@@ -43,7 +43,7 @@ use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
-use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
+use viewport::{HoverPart, VpContent, VpHighlight, content_covers_model, draw_vp_content, ensure_vp_content, projection_xf};
 use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label};
 
 /// World ↔ screen transform for the canvas rect.
@@ -127,6 +127,11 @@ pub struct CanvasState {
     /// frame wants them in the layout list. [`CanvasState::geometry_pending`] compares the
     /// installed list's against this, independently of a retained background job.
     wanted_vp_view: (u64, bool),
+    /// The viewports as the installed layout list draws them, keyed by handle. A clipped active
+    /// viewport drawn inside the layout list (no stencil clip) rebuilds a quiet view change in
+    /// the background; picking and highlights follow the installed projection until the new
+    /// list is installed, not the viewport's newer stored view.
+    embedded_vps: Vec<(Handle, cadcraft_doc::Viewport)>,
     /// Cache of the current layout's embedded viewport view hash: the layout entity store's
     /// content token it was computed from, the viewport left out of the layout list when drawn
     /// apart (if any), and the hash. The token changes on every edit to the layout, including
@@ -323,7 +328,7 @@ impl CanvasState {
     }
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
-    fn install(&mut self, key: ListKey, window: Option<Bounds2>, built: rebuild::Built) {
+    fn install(&mut self, key: ListKey, window: Option<Bounds2>, embedded_vps: Vec<(Handle, cadcraft_doc::Viewport)>, built: rebuild::Built) {
         self.list_gen = self.list_gen.wrapping_add(1);
         if let Some(m) = built.mesh {
             if let Ok(mut slot) = self.mesh_slot.lock() {
@@ -337,6 +342,7 @@ impl CanvasState {
         self.list = Some(built.list);
         self.key = key;
         self.window = window;
+        self.embedded_vps = embedded_vps;
         self.build_ms = built.build_ms;
     }
 }
@@ -999,6 +1005,9 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
     let selecting = app.session.previews_selection();
+    // Nothing is drawn for model geometry outside the active viewport's installed coverage, so
+    // hover must not pick what is only in the live drawing there.
+    let covered = raw_world.is_none_or(|w| content_covers_model(app, w));
     // What the cursor is over also depends on the layers frozen in the active viewport, and those
     // can change while the pointer rests (VPLAYER, undo, another viewport made the active one).
     let refrozen = match app.session.state() {
@@ -1018,7 +1027,11 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     };
     if inside && selecting && app.session.pending_window.is_none() {
         let view = raw_world.map(|w| (w, scale));
-        if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
+        if !covered {
+            app.canvas.hover = None;
+            app.canvas.hover_at = None;
+            app.canvas.hover_world = None;
+        } else if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
@@ -1046,7 +1059,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
     if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
-        app.canvas.cycle_badge = raw_world.is_some_and(|w| app.session.cycling_badge(w));
+        app.canvas.cycle_badge = covered && raw_world.is_some_and(|w| app.session.cycling_badge(w));
         app.canvas.cycle_badge_at = hover_pos;
     } else if !inside {
         app.canvas.cycle_badge = false;
@@ -1251,6 +1264,18 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         Err(_) => (xf, None),
     };
+    // An active viewport embedded in the layout list is drawn with the projection that list was
+    // built for, which can lag a quiet view change while its rebuild runs in the background.
+    // Picks, snaps, grips and highlights follow the geometry on screen, not the newer stored view.
+    let xf = active_vp
+        .as_ref()
+        .and_then(|_| {
+            let h = app.session.state().ok()?.mspace?;
+            let (_, vp) = app.canvas.embedded_vps.iter().find(|(sh, _)| *sh == h)?;
+            projection_xf(&xf_paper, vp)
+        })
+        .unwrap_or(xf);
+    app.canvas.xf = Some(xf);
     // A clipped active viewport's outline (picks and its heavy border follow it).
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
     // Layout mode takes a double-click on a rectangle (it opens the layout) before text or hatch editing could.
@@ -1330,7 +1355,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
-            let result = pick_command_point(app, p, raw_world.unwrap_or(p), mods.shift, dyn_frame);
+            let point = raw_world.unwrap_or(p);
+            let result = if app.session.picking_objects() && !content_covers_model(app, point) {
+                app.session.click_empty(point, mods.shift)
+            } else {
+                pick_command_point(app, p, point, mods.shift, dyn_frame)
+            };
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }
@@ -1340,8 +1370,16 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             click_grip(app, g, mods.shift);
         } else if let Some(h) = crate::clipgrips::at(app, &xf, hover_pos) {
             crate::clipgrips::click(app, h);
-        } else if let Err(e) = app.session.idle_click(raw_world.unwrap_or(p), mods.shift) {
-            app.session.echo(e.to_string());
+        } else {
+            let point = raw_world.unwrap_or(p);
+            let result = if content_covers_model(app, point) {
+                app.session.idle_click(point, mods.shift)
+            } else {
+                app.session.idle_click_empty(point, mods.shift)
+            };
+            if let Err(e) = result {
+                app.session.echo(e.to_string());
+            }
         }
     }
     // A quick right-click is Enter (the classic CAD default): it enters what was typed, ends the
@@ -1523,17 +1561,25 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
     let dyn_frame = crate::cmdline::entry_frame(app);
     track_cursor(app, Some(raw), xf, ctx, dyn_frame);
     let Some(p) = app.canvas.cursor else { return false };
+    let covered = content_covers_model(app, raw);
     if app.session.prompting() {
         // Ctrl held while picking the point of a grip edit makes copies (the Copy option).
         if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
-        let result = pick_command_point(app, p, raw, mods.shift, dyn_frame);
+        let result = if !covered && app.session.picking_objects() {
+            app.session.click_empty(raw, mods.shift)
+        } else {
+            pick_command_point(app, p, raw, mods.shift, dyn_frame)
+        };
         if let Err(e) = result {
             app.session.echo(e.to_string());
         }
-    } else if let Err(e) = app.session.idle_click(raw, mods.shift) {
-        app.session.echo(e.to_string());
+    } else {
+        let result = if covered { app.session.idle_click(raw, mods.shift) } else { app.session.idle_click_empty(raw, mods.shift) };
+        if let Err(e) = result {
+            app.session.echo(e.to_string());
+        }
     }
     !had_window && app.session.pending_window.is_some()
 }

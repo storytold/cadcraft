@@ -13,6 +13,28 @@ pub(super) fn split_viewport(
     (clip.is_none() || stencil).then_some((h, vp, clip))
 }
 
+/// The [`Xf`] drawing a viewport's model space as `vp` projects it onto the sheet, at the paper
+/// transform `xf_paper`. `None` when the projection isn't usable.
+pub(super) fn projection_xf(xf_paper: &Xf, vp: &cadcraft_doc::Viewport) -> Option<Xf> {
+    let scale = xf_paper.scale * vp.height / vp.view_height;
+    let center = vp.paper_to_model(xf_paper.center);
+    let twist = vp.view_twist();
+    (scale.is_finite() && scale > 0.0 && center.is_finite()).then_some(Xf { rect: xf_paper.rect, center, scale, twist })
+}
+
+/// Whether the active viewport's model point `raw` lies inside the geometry the canvas actually
+/// draws for it. When the active viewport's contents are drawn apart from the layout list, the
+/// installed list only has geometry inside the area it was built for; a newly exposed area is
+/// still blank until its rebuild lands, so a pick there must not reach live drawing geometry.
+pub(super) fn content_covers_model(app: &CadApp, raw: Vec2) -> bool {
+    let Ok(st) = app.session.state() else { return true };
+    let Some((_, vp)) = st.active_viewport() else { return true };
+    if split_viewport(st, stencil_clip(app)).is_none() {
+        return true;
+    }
+    app.canvas.vp.covers(&vp, vp.model_to_paper(raw))
+}
+
 /// Whether the canvas can clip a viewport to any outline (a GPU with a stencil buffer).
 pub(super) fn stencil_clip(app: &CadApp) -> bool {
     app.canvas.gpu.is_some_and(|g| g.stencil.is_some())
@@ -173,6 +195,22 @@ impl VpContent {
     pub(super) fn cancel_build(&mut self) {
         self.job = None;
         self.geometry_stale = false;
+    }
+
+    /// Whether the installed list has geometry at sheet point `paper` for `vp`'s current view:
+    /// the point maps inside the area the list was built for, at the same twist. False in a part
+    /// of a newly exposed view the list omitted until its rebuild lands.
+    fn covers(&self, vp: &cadcraft_doc::Viewport, paper: Vec2) -> bool {
+        if self.key.is_none() {
+            return true;
+        }
+        if self.twist != vp.view_twist() {
+            return false;
+        }
+        vp_motion(vp, self.view).is_some_and(|(k, b)| {
+            let built = (paper - b) / k;
+            built.is_finite() && self.area.contains(built)
+        })
     }
 
     /// Install a finished viewport content build, keeping its GPU vertex data when it has some;

@@ -79,6 +79,32 @@ impl Session {
         Ok(())
     }
 
+    /// A click with no command running where nothing is presented to pick, as on an unrendered
+    /// part of the active viewport: it starts the same implied selection window an empty click
+    /// does. A click closing an open window keeps [`Self::idle_click`]'s behaviour.
+    pub fn idle_click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        self.lisp_settle_answer();
+        if self.pending_window.is_some() {
+            return self.idle_click(p, shift);
+        }
+        self.pending_window = Some(PendingWindow { corner: p, during_command: false });
+        Ok(())
+    }
+
+    /// A press at `p` that must not pick an object there: at a selection prompt it starts that
+    /// prompt's window, otherwise it is the ordinary input ([`Self::input`]).
+    pub fn click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        if self.running.is_none() {
+            return self.idle_click_empty(p, shift);
+        }
+        self.lisp_settle_answer();
+        if self.pending_window.is_none() && self.select_mode.is_none() && self.current_prompt().is_some_and(|q| q.accept.select) {
+            self.pending_window = Some(PendingWindow { corner: p, during_command: true });
+            return Ok(());
+        }
+        self.input(Input::Point(p))
+    }
+
     /// An idle click that picked `h`, with [`Self::idle_click`]'s PICKADD and Shift rules.
     fn idle_pick(&mut self, h: Handle, shift: bool) {
         let pickadd = self.settings.pickadd;

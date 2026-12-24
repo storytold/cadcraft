@@ -768,6 +768,22 @@ fn returning_to_the_installed_clipped_viewport_view_cancels_the_obsolete_layout_
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "the obsolete build was cancelled");
     assert!(!app.canvas.building(), "no build remains for the installed view");
     assert!(!app.canvas.geometry_pending());
+    // A finished build for the view just left is discarded too: the installed list already
+    // matches the returned view and still covers what is visible.
+    pan(&mut app, 30.0);
+    frame(&mut app, &ctx);
+    let key = app.canvas.job.as_ref().expect("the pan queued another background layout rebuild").key;
+    let before = app.canvas.list_gen;
+    let (job, tx, cancel) = super::rebuild::Job::pending(key, None);
+    app.canvas.job = Some(job);
+    tx.send(super::rebuild::Built { list: DisplayList::default(), build_ms: 1.0, mesh: None }).unwrap();
+    pan(&mut app, -30.0);
+    frame(&mut app, &ctx);
+    assert_eq!(app.canvas.list_gen, before, "the finished build for the abandoned view did not replace the installed list");
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "the completed job was dropped");
+    assert!(app.canvas.list.is_some(), "the installed list still serves the returned view");
+    assert!(!app.canvas.building(), "no build remains for the installed view");
+    assert!(!app.canvas.geometry_pending());
 }
 
 /// A retained layout job must not hide that the installed list embeds an older viewport view:

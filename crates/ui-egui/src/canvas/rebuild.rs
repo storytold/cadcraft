@@ -73,6 +73,9 @@ pub(super) struct BuiltMesh {
 pub(super) struct Job<K = super::ListKey> {
     pub key: K,
     pub window: Option<Bounds2>,
+    /// The layout viewports the build draws with, keyed by handle: kept with the result so
+    /// picking follows the projection the installed list actually shows.
+    pub embedded_vps: Vec<(Handle, cadcraft_doc::Viewport)>,
     rx: Receiver<Built>,
     cancel: Arc<AtomicBool>,
 }
@@ -116,14 +119,14 @@ impl<K> Job<K> {
     pub(super) fn pending(key: K, window: Option<Bounds2>) -> (Self, std::sync::mpsc::Sender<Built>, Arc<AtomicBool>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        (Job { key, window, rx, cancel: cancel.clone() }, tx, cancel)
+        (Job { key, window, embedded_vps: Vec::new(), rx, cancel: cancel.clone() }, tx, cancel)
     }
 
     /// A job with no worker behind it, for tests that inspect cancellation and invalidation.
     pub(super) fn detached(key: K, window: Option<Bounds2>) -> (Self, Arc<AtomicBool>) {
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        (Job { key, window, rx, cancel: cancel.clone() }, cancel)
+        (Job { key, window, embedded_vps: Vec::new(), rx, cancel: cancel.clone() }, cancel)
     }
 }
 
@@ -192,7 +195,7 @@ pub(super) fn spawn<K>(mut req: Request, key: K, window: Option<Bounds2>, ctx: &
         }
     });
     match spawned {
-        Ok(_) => Some(Job { key, window, rx, cancel }),
+        Ok(_) => Some(Job { key, window, embedded_vps: Vec::new(), rx, cancel }),
         Err(e) => {
             log::warn!("canvas: could not start a regen thread ({e}); rebuilding on the UI thread");
             None
@@ -372,7 +375,7 @@ mod tests {
     fn dropping_a_job_cancels_its_build() {
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let job: Job = Job { key: Default::default(), window: None, rx, cancel: cancel.clone() };
+        let job: Job = Job { key: Default::default(), window: None, embedded_vps: Vec::new(), rx, cancel: cancel.clone() };
         drop(job);
         assert!(cancel.load(Ordering::Relaxed));
     }

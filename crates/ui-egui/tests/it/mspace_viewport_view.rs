@@ -9,7 +9,7 @@ use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Handle, Line, Sp
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::render::VIEWPORT_CONTENT;
 use cadcraft_ui_egui::{CadApp, Services};
-use egui::vec2;
+use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
 
@@ -121,6 +121,14 @@ fn wait_for(h: &mut Harness<'static, CadApp>, mut ready: impl FnMut(&CadApp) -> 
         h.run_steps(1);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+}
+
+/// A primary click at `at`, processed in one frame.
+fn click_at(h: &mut Harness<'_, CadApp>, at: egui::Pos2) {
+    h.event(Event::PointerMoved(at));
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
 }
 
 #[test]
@@ -514,6 +522,101 @@ fn without_a_stencil_buffer_a_clipped_viewport_view_change_rebuilds_in_the_backg
     });
     assert_eq!(revision(&h), rev, "realtime navigation makes no new revision");
     assert!(!h.state().canvas.building(), "the background build finished");
+}
+
+/// A click while a clipped viewport without a stencil buffer shows the old layout list in its
+/// built projection picks the object drawn under the pointer, not the one the newer stored
+/// viewport view would put there.
+#[test]
+fn a_click_on_a_stale_clipped_viewport_follows_the_projection_shown() {
+    let mut d = Drawing::new_imperial();
+    let a = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, -5.0, 0.0), b: Vec3::new(0.0, 5.0, 0.0) })).unwrap();
+    let b = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, -5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let clip = d.add(&paper, Common::default(), EntityKind::Circle(Circle { center: Vec3::new(5.0, 4.0, 0.0), radius: 2.9 })).unwrap();
+    let active = d
+        .add(
+            &paper,
+            Common::default(),
+            EntityKind::Viewport(Viewport {
+                center: Vec3::new(5.0, 4.0, 0.0),
+                width: 8.0,
+                height: 6.0,
+                view_center: Vec2::new(0.0, 0.0),
+                view_height: 40.0,
+                id: 2,
+                locked: false,
+                frozen_layers: Vec::new(),
+                layer_colors: Vec::new(),
+                clip: Some(clip),
+                on: true,
+                ucs: None,
+                ucs_per_viewport: false,
+                extra: Vec::new(),
+                twist: 0.0,
+            }),
+        )
+        .unwrap();
+    let mut h = harness_with(d, active);
+    wait_for(&mut h, |app| !app.canvas.building());
+    let at = h.state().canvas.xf.unwrap().to_screen(Vec2::ZERO);
+    // Pan quietly so model B sits where the installed layout list still draws A.
+    {
+        let st = h.state_mut().session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: Vec2::new(10.0, 0.0), height: v.height, twist: v.twist });
+    }
+    click_at(&mut h, at);
+    assert_eq!(h.state().session.selection(), vec![a], "the click picked the object drawn under the pointer");
+    assert_ne!(a, b);
+}
+
+/// In a separately drawn viewport the installed list has no geometry yet where a pan exposes
+/// new model space; a click there must not pick live drawing objects that are not drawn.
+#[test]
+fn a_click_in_an_unrendered_part_of_the_viewport_picks_nothing() {
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
+    let _hidden_for_now =
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-60.0, -5.0, 0.0), b: Vec3::new(-55.0, 5.0, 0.0) })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let active = d
+        .add(
+            &paper,
+            Common::default(),
+            EntityKind::Viewport(Viewport {
+                center: Vec3::new(5.0, 4.0, 0.0),
+                width: 8.0,
+                height: 6.0,
+                view_center: Vec2::new(10.0, 0.0),
+                view_height: 40.0,
+                id: 2,
+                locked: false,
+                frozen_layers: Vec::new(),
+                layer_colors: Vec::new(),
+                clip: None,
+                on: true,
+                ucs: None,
+                ucs_per_viewport: false,
+                extra: Vec::new(),
+                twist: 0.0,
+            }),
+        )
+        .unwrap();
+    let mut h = harness_with(d, active);
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some() && !app.canvas.building());
+    // Pan quietly far enough that the far line enters the viewport outside the area the
+    // installed content list was built for.
+    let view = h.state().session.state().unwrap().view();
+    {
+        let st = h.state_mut().session.state_mut().unwrap();
+        st.set_view_quiet(cadcraft_engine::View { center: Vec2::new(view.center.x - 55.0, view.center.y), height: view.height, twist: view.twist });
+    }
+    let rect = h.state().canvas.rect.expect("the canvas has a rect");
+    let current = h.state().session.state().unwrap().view();
+    let xf = cadcraft_ui_egui::canvas::Xf { rect, center: current.center, scale: f64::from(rect.height()) / current.height, twist: current.twist };
+    click_at(&mut h, xf.to_screen(Vec2::new(-57.5, 0.0)));
+    assert!(h.state().session.selection().is_empty(), "an unrendered area picked live geometry: {:?}", h.state().session.selection());
 }
 
 /// A layout list that draws the active viewport apart still embeds the views of the other
