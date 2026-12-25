@@ -50,6 +50,7 @@ mod panel_state;
 mod renamedlg;
 pub mod spacemouse;
 pub mod switch;
+mod tab_wheel;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
 pub mod textdlg;
 // The External References palette.
