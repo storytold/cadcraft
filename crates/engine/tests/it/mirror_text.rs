@@ -170,3 +170,55 @@ fn grip_mirror_keeps_an_mtext_angle_as_mirror_does() {
         assert!((rotation(&s, &h) - angle).abs() < 1e-9, "hot grip, {angle}: {}", rotation(&s, &h));
     }
 }
+
+/// The x-extent of the box the MTEXT with handle `h` is laid out in, across all its columns.
+fn columns_extent(s: &Session, h: &str) -> (f64, f64) {
+    let d = s.doc().unwrap();
+    let e = d.model.iter().find(|e| e.handle.hex() == h).unwrap();
+    let EntityKind::MText(t) = &e.kind else { panic!("not an MTEXT") };
+    cadcraft_render::layout_mtext_entity(d, t)
+        .column_bounds
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| (lo.min(b.min.x), hi.max(b.max.x)))
+}
+
+/// A line a hair off perpendicular to horizontal text, the tolerance the box shift admits, reflects
+/// the text twice back to its insertion point: the shift follows the mirror line's normal, which a
+/// reflection negates, so the second MIRROR takes it back. Along the text it drifted by the width
+/// times the angle off perpendicular (about 1e-3 here).
+#[test]
+fn mirroring_an_mtext_twice_about_a_near_perpendicular_line_returns_it() {
+    let mut s = Session::new();
+    let source = handle(&s.execute("mtext", &json!({ "at": [10, 30], "text": "MTEXT", "height": 5, "width": 50, "justify": "TL" })).unwrap());
+    let mirror = |s: &mut Session, h: &str| {
+        let r = s.execute("mirror", &json!({ "handles": [h], "p1": [0.0, 0.0], "p2": [0.001, 100.0] })).unwrap();
+        r["handles"][0].as_str().unwrap().to_string()
+    };
+    let copy = mirror(&mut s, &source);
+    let (cx, _, _) = placement(&s, &copy);
+    assert!(cx < 0.0, "the copy is on the other side of the mirror line: {cx}");
+    let back = mirror(&mut s, &copy);
+    let (bx, by, _) = placement(&s, &back);
+    assert!((bx - 10.0).abs() < 1e-9 && (by - 30.0).abs() < 1e-9, "mirrored back to ({bx}, {by}), want (10, 30)");
+}
+
+/// Dynamic columns make as many columns as the text needs, so the box a MIRROR fills is the laid-out
+/// one: three columns of 50 with gutters of 5 here, not the one the dynamic column count records.
+/// Reflected about the vertical line x = 0, the copy's box is the source's box mirrored across it.
+#[test]
+fn a_mirrored_dynamic_column_mtext_fills_the_box_of_its_laid_out_columns() {
+    let mut s = Session::new();
+    let args = json!({
+        "at": [10, 30], "text": "A\\PB\\PC", "height": 1, "width": 50, "justify": "TL",
+        "columns": { "type": "dynamic", "height": 1, "gutter": 5 }
+    });
+    let source = handle(&s.execute("mtext", &args).unwrap());
+    let (src_lo, src_hi) = columns_extent(&s, &source);
+    assert!(src_hi - src_lo > 50.0, "the text lays out wider than one column: {src_lo}..{src_hi}");
+    let copy = mirrored(&mut s, &source, [0, 0], [0, 100]);
+    let (lo, hi) = columns_extent(&s, &copy);
+    assert!((lo + src_hi).abs() < 1e-9 && (hi + src_lo).abs() < 1e-9, "copy box {lo}..{hi}, mirror of {src_lo}..{src_hi}");
+    let (cx, _, attach) = placement(&s, &copy);
+    assert_eq!(attach, placement(&s, &source).2, "the attachment stays");
+    assert!((cx - (-src_hi)).abs() < 1e-9, "copy inserted at {cx}, want {}", -src_hi);
+}
