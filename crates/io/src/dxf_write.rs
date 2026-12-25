@@ -19,6 +19,7 @@ use crate::dxf_ext::{self, DimVal, K};
 mod assoc;
 mod blocks;
 mod common;
+pub(crate) use common::computed_text_insert;
 #[cfg(test)]
 pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
 mod ctx;

@@ -437,7 +437,7 @@ fn at_alignment(t: &Text) -> bool {
     t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0))
 }
 
-fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
+pub(crate) fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
     let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
     let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
     let ts = d.text_style(&t.style).cloned().unwrap_or_default();

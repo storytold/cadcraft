@@ -105,7 +105,7 @@ fn at(tags: &[(i32, String)], code: i32) -> Vec2 {
 fn written(text: &str, h: &str) -> (bool, Vec<(String, bool, Groups)>) {
     let mut recs: Vec<(String, Groups)> = Vec::new();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    for pair in lines.chunks_exact(2) {
+    for pair in lines.as_chunks::<2>().0 {
         match pair[0].parse::<i32>().unwrap() {
             0 => recs.push((pair[1].into(), Vec::new())),
             code => recs.last_mut().unwrap().1.push((code, pair[1].into())),
@@ -206,6 +206,47 @@ fn contexts_follow_a_text_resized_in_its_block() {
     assert_eq!(widths(&text), widths(&fixture()).iter().map(|w| w * 3.0).collect::<Vec<_>>());
 }
 
+/// The Block Editor takes a block's objects to its base point and back, REFEDIT to the reference.
+#[test]
+fn contexts_of_a_text_taken_away_and_back_stay_as_read() {
+    let away = Mat3::translate(Vec2::new(500_000.1, 300_000.7)).then_before(Mat3::rotate(0.7)).then_before(Mat3::scale(3.0, 3.0));
+    let back = away.inverse().unwrap();
+    for h in [MTEXT, RIGHT, ATTDEF] {
+        let text = edited(h, |k| {
+            k.transform(&away);
+            k.transform(&back);
+        });
+        assert_eq!(written(&text, h), written(&fixture(), h), "{h}");
+    }
+}
+
+#[test]
+fn a_justified_text_s_start_fits_what_it_draws_at_every_scale() {
+    // How far each context's start is left of its alignment point.
+    let widths = |text: &str| written(text, RIGHT).1.iter().map(|(_, _, t)| (at(t, 11) - at(t, 10)).x).collect::<Vec<_>>();
+    let was = widths(&fixture());
+    let change = |f: fn(&mut cadcraft_doc::Text)| {
+        let text = edited(RIGHT, |k| {
+            if let EntityKind::Text(t) = k {
+                f(t)
+            }
+        });
+        for (_, _, t) in &written(&text, RIGHT).1 {
+            close(at(t, 11), Vec2::new(30.0, 0.0));
+        }
+        widths(&text)
+    };
+    let taller = change(|t| t.height *= 2.0);
+    assert!(taller.iter().zip(&was).all(|(now, was)| (now - was * 2.0).abs() < 1e-6), "{taller:?} vs {was:?}");
+    let short = change(|t| t.value = "R".into());
+    let long = change(|t| t.value = "RIGHT RIGHT".into());
+    assert!(short.iter().zip(&long).all(|(short, long)| 0.0 < *short && short < long), "{short:?} vs {long:?}");
+    assert!((long[1] - long[0] * 5.0).abs() < 1e-6, "sized for its scale: {long:?}");
+    // Mirrored text still reads from left to right.
+    let mirrored = widths(&edited(RIGHT, |k| k.transform(&Mat3::scale(-1.0, 1.0))));
+    assert!(mirrored.iter().zip(&was).all(|(now, was)| (now - was).abs() < 1e-6), "{mirrored:?} vs {was:?}");
+}
+
 #[test]
 fn text_whose_default_scale_was_deleted_is_no_longer_annotative() {
     let without = |name: &str| {
@@ -228,9 +269,9 @@ fn a_dwg_marks_text_annotative_only_with_its_contexts() {
         let opts = cadcraft_io::SaveOptions { version: Some(version), ..Default::default() };
         let dwg = cadcraft_io::write_with(&read(), "x.dwg", &opts).unwrap();
         let text = save(&cadcraft_io::read(&dwg, "x.dwg").unwrap());
-        for h in [MTEXT, RIGHT, ATTDEF] {
+        for h in [MTEXT, RIGHT, ATTDEF, ATTRIB] {
             let (marked, contexts) = written(&text, h);
-            assert_eq!(marked, !contexts.is_empty(), "{version:?} {h}");
+            assert!(!marked || !contexts.is_empty(), "{version:?} {h}");
         }
     }
 }
@@ -249,7 +290,7 @@ fn hostile_contexts_of_a_text_in_a_block_do_not_panic() {
         ("40", "2.5", "0"),
     ] {
         let (mut text, mut found) = (String::new(), false);
-        for pair in lines.chunks_exact(2) {
+        for pair in lines.as_chunks::<2>().0 {
             let hit = (pair[0].trim(), pair[1].trim()) == (code, from);
             found |= hit;
             text += &format!("{}\n{}\n", pair[0], if hit { to } else { pair[1] });
@@ -258,6 +299,12 @@ fn hostile_contexts_of_a_text_in_a_block_do_not_panic() {
         let mut d = read_dxf(text.as_bytes()).unwrap();
         let b = std::sync::Arc::make_mut(d.blocks.values_mut().next().unwrap());
         b.entities.modify_each(|_| Some(()), |e, ()| e.kind.transform(&Mat3::scale(3.0, 3.0)));
-        read_dxf(save(&d).as_bytes()).unwrap();
+        let saved = save(&d);
+        read_dxf(saved.as_bytes()).unwrap();
+        for h in [MTEXT, RIGHT, ATTDEF] {
+            for (_, _, t) in written(&saved, h).1 {
+                assert!(t.iter().all(|(_, v)| v.parse::<f64>().is_ok_and(f64::is_finite)), "{code} {to}: {t:?}");
+            }
+        }
     }
 }

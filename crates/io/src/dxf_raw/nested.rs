@@ -12,16 +12,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignKey, ForeignObject};
-use cadcraft_doc::geom::{Vec2, Vec3};
-use cadcraft_doc::{AnnoScale, Drawing, Entity, EntityKind, Handle, MText, RawTag, Text};
+use cadcraft_doc::geom::{Vec2, Vec3, norm_angle};
+use cadcraft_doc::{AnnoScale, Attrib, Drawing, Entity, EntityKind, Handle, MText, MTextColumns, RawTag, Text};
 use craft_dxf::Tag;
 
 use super::{Recs, handle, head, is_default, raw, top_owner, up, written_scale};
 use crate::dxf_anno::{by_alignment, mtext_groups, text_groups};
 
-/// How far a text's point may be from where it was read and still be there: the Block Editor
-/// takes a block's objects to its base point and back.
-const SAME: f64 = 1e-9;
+/// Whether `a` and `b` are the same length but for rounding: the Block Editor takes a block's
+/// objects to its base point and back.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= (1e-12 * a.abs().max(b.abs())).max(1e-9)
+}
 
 /// The texts of `d` whose contexts are kept raw when they have any.
 fn texts(d: &Drawing) -> impl Iterator<Item = &Arc<Entity>> {
@@ -43,8 +45,9 @@ fn faces_up(t: &[Tag]) -> bool {
 pub(super) fn annotative(d: &Drawing, blocks: &Recs, entities: &Recs) -> HashSet<String> {
     let marked: HashSet<Handle> = blocks
         .iter()
-        .chain(entities)
-        .filter(|(kind, _, t)| matches!(*kind, "TEXT" | "MTEXT" | "ATTDEF") && crate::dxf_read::tables::annotative(t) && faces_up(t))
+        .filter(|(kind, ..)| matches!(*kind, "TEXT" | "MTEXT" | "ATTDEF"))
+        .chain(entities.iter().filter(|(kind, ..)| *kind == "ATTDEF"))
+        .filter(|(_, _, t)| crate::dxf_read::tables::annotative(t) && faces_up(t))
         .filter_map(|(_, _, t)| handle(&head(t).handle?))
         .collect();
     if marked.is_empty() {
@@ -94,9 +97,13 @@ pub(super) fn refresh(
         }
     }
     let now: HashMap<Handle, &Arc<Entity>> = texts(d).filter(|e| f.texts.contains_key(&e.handle)).map(|e| (e.handle, e)).collect();
-    let factor = |name: &str| d.scales.iter().find(|s| s.is_valid() && up(&s.name) == name).map(AnnoScale::factor);
+    let mut factors: HashMap<String, f64> = HashMap::new();
+    for s in d.scales.iter().filter(|s| s.is_valid()) {
+        factors.entry(up(&s.name)).or_insert_with(|| AnnoScale::factor(s));
+    }
     for (h, list) in &by_text {
-        let default = list.iter().find(|o| is_default(o)).or(list.first()).and_then(|o| written_scale(f, roles, o));
+        let main = list.iter().find(|o| is_default(o)).or(list.first()).map(|o| o.handle);
+        let default = list.iter().find(|o| Some(o.handle) == main).and_then(|o| written_scale(f, roles, o));
         let edit = f.texts.get(h).zip(now.get(h)).and_then(|(then, now)| Edit::of(then, now));
         let (Some(default), Some(edit)) = (default, edit) else {
             dropped.extend(list.iter().map(|o| o.handle.hex()));
@@ -107,9 +114,21 @@ pub(super) fn refresh(
                 dropped.insert(o.handle.hex());
                 continue;
             };
-            let size = factor(&scale).zip(factor(&default)).map_or(1.0, |(to, from)| to / from);
-            if let Some(new) = edit.apply(o, size) {
-                contexts.insert(o.handle.hex(), new);
+            if matches!(edit, Edit::None) {
+                continue;
+            }
+            let size = factors.get(&scale).zip(factors.get(&default)).map_or(1.0, |(to, from)| to / from);
+            match edit.apply(d, o, size) {
+                Some(new) => {
+                    contexts.insert(o.handle.hex(), new);
+                }
+                None if Some(o.handle) == main => {
+                    dropped.extend(list.iter().map(|o| o.handle.hex()));
+                    break;
+                }
+                None => {
+                    dropped.insert(o.handle.hex());
+                }
             }
         }
     }
@@ -119,7 +138,8 @@ pub(super) fn refresh(
 /// What was done to a text since it was read.
 enum Edit<'a> {
     None,
-    Text(&'a Text, &'a Text),
+    /// With the strings they draw: an attribute definition without a value draws its tag.
+    Text((&'a Text, &'a str), (&'a Text, &'a str)),
     MText(&'a MText, &'a MText),
 }
 
@@ -132,13 +152,13 @@ impl<'a> Edit<'a> {
             return None;
         }
         match (&then.kind, &now.kind) {
-            (EntityKind::Text(a), EntityKind::Text(b)) => Some(Self::text(a, b)),
+            (EntityKind::Text(a), EntityKind::Text(b)) => Some(Self::text((a, &a.value), (b, &b.value))),
             (EntityKind::MText(a), EntityKind::MText(b)) => Some(Self::mtext(a, b)),
             (EntityKind::AttDef(a), EntityKind::AttDef(b)) => match (&a.multiline, &b.multiline) {
-                (None, None) => Some(Self::text(&a.text, &b.text)),
+                (None, None) => Some(Self::text((&a.text, drawn(a)), (&b.text, drawn(b)))),
                 (Some(x), Some(y)) => {
-                    let same = matches!((Self::text(&a.text, &b.text), Self::mtext(&x.mtext, &y.mtext)), (Edit::None, Edit::None));
-                    same.then_some(Edit::None)
+                    let text = Self::text((&a.text, ""), (&b.text, ""));
+                    matches!((text, Self::mtext(&x.mtext, &y.mtext)), (Edit::None, Edit::None)).then_some(Edit::None)
                 }
                 _ => None,
             },
@@ -146,24 +166,26 @@ impl<'a> Edit<'a> {
         }
     }
 
-    fn text(a: &'a Text, b: &'a Text) -> Edit<'a> {
+    fn text((a, was): (&'a Text, &'a str), (b, drawn): (&'a Text, &'a str)) -> Edit<'a> {
         let points = same_point(a.insert, b.insert)
             && match (a.align_pt, b.align_pt) {
                 (Some(p), Some(q)) => same_point(p, q),
                 (p, q) => p.is_none() && q.is_none(),
             };
-        let same = points && a.rotation == b.rotation && a.height == b.height && (a.halign, a.valign) == (b.halign, b.valign);
-        if same { Edit::None } else { Edit::Text(a, b) }
+        let same = points && turned(a.rotation, b.rotation) == 0.0 && near(a.height, b.height) && (a.halign, a.valign) == (b.halign, b.valign);
+        // What a text draws moves its start only where its alignment point places it.
+        if same && (!by_alignment(b) || same_shape((a, was), (b, drawn))) { Edit::None } else { Edit::Text((a, was), (b, drawn)) }
     }
 
     fn mtext(a: &'a MText, b: &'a MText) -> Edit<'a> {
-        let same = same_point(a.insert, b.insert) && a.rotation == b.rotation && same_layout(a, b);
+        let same = same_point(a.insert, b.insert) && turned(a.rotation, b.rotation) == 0.0 && same_layout(a, b);
         if same { Edit::None } else { Edit::MText(a, b) }
     }
 
-    /// Context `o` after the edit; `None` when it stays as it was read. `size` is its scale's
-    /// factor by the default context's, at which the text itself is.
-    fn apply(&self, o: &ForeignObject, size: f64) -> Option<ForeignObject> {
+    /// Context `o` after the edit; `None` when it can't follow (it misses a group, or one is no
+    /// finite number). `size` is its scale's factor by the default context's, at which the text
+    /// itself is.
+    fn apply(&self, d: &Drawing, o: &ForeignObject, size: f64) -> Option<ForeignObject> {
         // The text's groups follow the scale's (340), up to the next flag of an attribute
         // definition's context (290).
         let start = o.tags.iter().position(|t| t.code == 340)? + 1;
@@ -171,8 +193,8 @@ impl<'a> Edit<'a> {
         let end = start + rest.iter().position(|t| matches!(t.code, 290 | 100 | 101) || t.code >= 1000).unwrap_or(rest.len());
         let old = o.tags.get(start..end)?;
         let new = match self {
-            Edit::None => return None,
-            Edit::Text(then, now) => text_context(old, then, now, size)?,
+            Edit::None => old.to_vec(),
+            Edit::Text(then, now) => text_context(d, old, *then, *now, size)?,
             Edit::MText(then, now) => mtext_context(old, then, now, size)?,
         };
         let mut o = o.clone();
@@ -181,13 +203,41 @@ impl<'a> Edit<'a> {
     }
 }
 
+/// The string an attribute definition draws.
+fn drawn(a: &Attrib) -> &str {
+    if a.text.value.is_empty() { &a.tag } else { &a.text.value }
+}
+
 fn same_point(a: Vec3, b: Vec3) -> bool {
-    (a - b).len() < SAME
+    near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z)
+}
+
+/// The turn from rotation `from` to `to`; 0 when they are the same but for rounding.
+fn turned(from: f64, to: f64) -> f64 {
+    let turn = to - from;
+    if near(turn.sin(), 0.0) && turn.cos() > 0.0 { 0.0 } else { turn }
+}
+
+/// Whether two texts, with the strings they draw, have their start point at the same place from
+/// their alignment point, in text heights.
+fn same_shape((a, was): (&Text, &str), (b, drawn): (&Text, &str)) -> bool {
+    let flags = |t: &Text| (t.halign, t.valign, t.backwards, t.upside_down);
+    was == drawn && a.style == b.style && flags(a) == flags(b) && near(a.width_factor, b.width_factor) && near(a.oblique, b.oblique)
 }
 
 /// Whether two MTexts differ in place, rotation and contents only.
 fn same_layout(a: &MText, b: &MText) -> bool {
-    a.width == b.width && a.height == b.height && a.attach == b.attach && a.columns == b.columns
+    let columns = match (&a.columns, &b.columns) {
+        (Some(a), Some(b)) => same_columns(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    columns && near(a.width, b.width) && near(a.height, b.height) && a.attach == b.attach
+}
+
+fn same_columns(a: &MTextColumns, b: &MTextColumns) -> bool {
+    let kind = |c: &MTextColumns| (c.kind, c.count, c.auto_height, c.flow_reversed, c.heights.len());
+    let heights = a.heights.iter().zip(&b.heights).all(|(a, b)| near(*a, *b));
+    kind(a) == kind(b) && near(a.gutter, b.gutter) && near(a.height, b.height) && heights
 }
 
 fn num(tags: &[RawTag], code: i32) -> Option<f64> {
@@ -198,31 +248,53 @@ fn point(tags: &[RawTag], code: i32) -> Option<Vec2> {
     Some(Vec2::new(num(tags, code)?, num(tags, code + 10)?))
 }
 
-/// Where a context's text is after the edit: its offset from the text itself (none unless it was
-/// moved at its scale alone) turns with the text, and grows with it when the edit scaled the text
-/// about a point (a new height alone leaves the text where it is).
-fn follow(was: Vec2, (from, to): (Vec2, Vec2), turn: f64, grown: f64) -> Vec2 {
-    let grown = if (to - from).len() < SAME || !grown.is_finite() { 1.0 } else { grown };
-    to + (was - from).rotate(turn) * grown
+/// The factor a text was scaled by about a point; 1 when only its height changed, which leaves it
+/// where it is. `other` is the ratio of a length of the text (now by then) that scaling changes and
+/// a new height doesn't, when it has one. Without one a text that wasn't moved wasn't scaled.
+fn scaled(height: f64, other: Option<f64>, moved: bool) -> f64 {
+    let whole = other.map_or(moved, |o| (o - height).abs() <= 1e-6 * height.abs());
+    if whole && height.is_finite() { height } else { 1.0 }
 }
 
-/// The groups of a text's context after the edit, from the text as it is now: placed by the
-/// context's own point, turned as the context was turned and sized for its scale.
-fn text_context(old: &[RawTag], then: &Text, now: &Text, size: f64) -> Option<Vec<RawTag>> {
+/// `now` by `then`, two lengths, when there was one.
+fn ratio(then: f64, now: f64) -> Option<f64> {
+    (then > 1e-9).then(|| now / then)
+}
+
+/// The groups of a text's context after the edit, from the text as it is now. Its offset from the
+/// text itself (none unless it was moved at its scale alone) turns and grows with the text. It is
+/// turned as the context was turned and sized for its scale.
+fn text_context(d: &Drawing, old: &[RawTag], before: (&Text, &str), after: (&Text, &str), size: f64) -> Option<Vec<RawTag>> {
+    let ((then, _), (now, drawn)) = (before, after);
     let anchor = |t: &Text| t.align_pt.filter(|_| by_alignment(t)).unwrap_or(t.insert).xy();
     let (from, to) = (anchor(then), anchor(now));
-    let turn = now.rotation - then.rotation;
-    let at = follow(point(old, if by_alignment(then) { 11 } else { 10 })?, (from, to), turn, now.height / then.height);
+    let turn = turned(then.rotation, now.rotation);
+    let height = now.height / then.height;
+    let offset = ratio((then.insert.xy() - from).len(), (now.insert.xy() - to).len());
+    let grown = scaled(height, offset, !near(from.x, to.x) || !near(from.y, to.y));
+    let was = point(old, if by_alignment(then) { 11 } else { 10 })?;
+    let at = to + (was - from).rotate(turn) * grown;
     let mut t = now.clone();
-    t.rotation = num(old, 50)?.to_radians() + turn;
-    let place = |p: Vec3, size: f64| (at + (p.xy() - to).rotate(t.rotation - now.rotation) * size).to3(0.0);
+    let rotation = if old.iter().any(|t| t.code == 50) { num(old, 50)? } else { 0.0 };
+    t.rotation = norm_angle(rotation.to_radians() + turn);
     if by_alignment(now) {
-        // Its start point moves with its size.
-        (t.insert, t.align_pt) = (place(now.insert, size), Some(at.to3(0.0)));
+        t.align_pt = Some(at.to3(0.0));
+        // Its own start point, by the font AutoCAD placed it with, moves with its size. One at the
+        // alignment point is no start point.
+        let own = point(old, 10).filter(|p| *p != was && by_alignment(then) && same_shape(before, after));
+        t.insert = if let Some(start) = own {
+            (at + (start - was).rotate(turn) * height).to3(0.0)
+        } else {
+            t.height *= size;
+            t.insert = at.to3(0.0);
+            t.value = drawn.to_string();
+            crate::dxf_write::computed_text_insert(d, &t, t.rotation)
+        };
     } else {
         // Without a second point some contexts repeat the first one, others have 0,0.
         let repeated = point(old, 11).is_some_and(|p| p != Vec2::ZERO);
-        (t.insert, t.align_pt) = (at.to3(0.0), now.align_pt.map(|p| place(p, 1.0)).or(repeated.then(|| at.to3(0.0))));
+        let second = now.align_pt.map(|p| (at + (p.xy() - to).rotate(t.rotation - now.rotation)).to3(0.0));
+        (t.insert, t.align_pt) = (at.to3(0.0), second.or(repeated.then(|| at.to3(0.0))));
     }
     groups(|out| text_groups(out, &t))
 }
@@ -230,9 +302,10 @@ fn text_context(old: &[RawTag], then: &Text, now: &Text, size: f64) -> Option<Ve
 /// The groups of an MText's context after the edit ([`text_context`]). An MText that was only
 /// moved or turned keeps the rest of its context: its width at that scale can be its own.
 fn mtext_context(old: &[RawTag], then: &MText, now: &MText, size: f64) -> Option<Vec<RawTag>> {
-    let turn = now.rotation - then.rotation;
+    let turn = turned(then.rotation, now.rotation);
     let dir = point(old, 10)?;
-    let at = follow(point(old, 11)?, (then.insert.xy(), now.insert.xy()), turn, now.height / then.height);
+    let grown = scaled(now.height / then.height, ratio(then.width, now.width), !same_point(then.insert, now.insert));
+    let at = now.insert.xy() + (point(old, 11)? - then.insert.xy()).rotate(turn) * grown;
     let mut t = now.clone();
     t.height *= size;
     t.width *= size;
@@ -240,7 +313,7 @@ fn mtext_context(old: &[RawTag], then: &MText, now: &MText, size: f64) -> Option
         c.scale(size);
     }
     // The width it has at that scale changes as the text's did.
-    if let Some(width) = num(old, 40).filter(|_| then.width > 0.0 && now.columns.is_none()) {
+    if let Some(width) = num(old, 40).filter(|_| then.width > 0.0 && then.columns.is_none() && now.columns.is_none()) {
         t.width = width * (now.width / then.width);
     }
     t.rotation = dir.y.atan2(dir.x) + turn;

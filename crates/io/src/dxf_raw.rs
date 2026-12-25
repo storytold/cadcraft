@@ -2409,8 +2409,10 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         alive.insert(o.handle.hex(), format!("{:X}", fresh.take()));
     }
     // The kept extension dictionaries with a context that is written: their objects are annotative.
+    let any = f.entities.values().chain(f.records.values()).any(|x| x.annotative);
     let with_contexts: HashSet<String> = all
         .iter()
+        .filter(|_| any)
         .map(|o| (o, o.handle.hex()))
         .filter(|(o, h)| nested::is_context(&o.kind) && alive.contains_key(h))
         .filter_map(|(_, h)| Some(top_owner(&owners, &h)?.0))
