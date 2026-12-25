@@ -1,0 +1,242 @@
+//! BSAVEAS under another name: the block edited and the new one stand side by side in the drawing,
+//! each with objects of its own, and both come back from a file. No two objects of a drawing can
+//! share a handle: a DWG keeps one of the two only.
+
+use std::collections::BTreeSet;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
+use cadcraft_io::{SaveOptions, Version};
+use serde_json::{Value, json};
+
+/// Block DOOR, base point (10, 10): two lines, the first with an extension dictionary holding a
+/// record of another program, and a reference to it.
+const DOOR: &str = "0 SECTION|2 BLOCKS\
+    |0 BLOCK|5 20|100 AcDbEntity|8 0|100 AcDbBlockBegin|2 DOOR|70 0|10 10.0|20 10.0|30 0.0|3 DOOR|1 \
+    |0 LINE|5 30|102 {ACAD_XDICTIONARY|360 50|102 }|100 AcDbEntity|8 0\
+    |100 AcDbLine|10 10.0|20 10.0|30 0.0|11 20.0|21 10.0|31 0.0\
+    |0 LINE|5 31|100 AcDbEntity|8 0|100 AcDbLine|10 10.0|20 12.0|30 0.0|11 20.0|21 12.0|31 0.0\
+    |0 ENDBLK|5 21|100 AcDbEntity|8 0|100 AcDbBlockEnd|0 ENDSEC\
+    |0 SECTION|2 ENTITIES\
+    |0 INSERT|5 40|100 AcDbEntity|8 0|100 AcDbBlockReference|2 DOOR|10 0.0|20 0.0|30 0.0|0 ENDSEC\
+    |0 SECTION|2 OBJECTS\
+    |0 DICTIONARY|5 C|330 0|100 AcDbDictionary|281 1\
+    |0 DICTIONARY|5 50|330 30|100 AcDbDictionary|280 1|281 1|3 ACME_DATA|360 51\
+    |0 XRECORD|5 51|330 50|100 AcDbXrecord|280 1|1 door-data|0 ENDSEC|0 EOF|";
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    s.execute(cmd, &p).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"))
+}
+
+/// The Block Editor open on DOOR.
+fn editing_door() -> Session {
+    editing(DOOR)
+}
+
+fn editing(door: &str) -> Session {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = door.split_terminator('|').map(|l| l.split_once(' ').map_or(format!("{l}\n\n"), |(c, v)| format!("{c}\n{v}\n"))).collect::<String>();
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read(text.as_bytes(), "door.dxf").unwrap(), "door", None);
+    run(&mut s, "bedit", json!({ "name": "DOOR" }));
+    s
+}
+
+fn line(s: &mut Session, y: f64) -> String {
+    run(s, "line", json!({ "points": [[0, y], [10, y]] }))["handles"][0].as_str().unwrap().to_string()
+}
+
+/// The heights of the lines of `block`, in order.
+fn lines(d: &Drawing, block: &str) -> Vec<f64> {
+    let b = d.block(block).unwrap_or_else(|| panic!("no block {block}"));
+    b.entities.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.y) } else { None }).collect()
+}
+
+fn handles(d: &Drawing, block: &str) -> BTreeSet<Handle> {
+    d.block(block).unwrap().entities.iter().map(|e| e.handle).collect()
+}
+
+/// Every object of the drawing the editor is open in has a handle no other has.
+fn assert_own_handles(s: &Session) {
+    let d = s.state().unwrap().drawing();
+    let all: Vec<Handle> = d.blocks.values().flat_map(|b| b.entities.handles()).chain(d.model.handles()).collect();
+    assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len(), "{all:?}");
+}
+
+/// The drawing as each file format and version gives it back.
+fn files(d: &Drawing) -> Vec<(String, Drawing)> {
+    let mut out = Vec::new();
+    for version in Version::ALL {
+        for name in ["door.dwg", "door.dxf"] {
+            let bytes = cadcraft_io::write_with(d, name, &SaveOptions { version: Some(version), binary: false }).unwrap();
+            out.push((format!("{name} {version:?}"), cadcraft_io::read(&bytes, name).unwrap()));
+        }
+    }
+    out
+}
+
+#[test]
+fn both_blocks_come_back_from_dwg_and_dxf() {
+    let mut s = editing_door();
+    let source = s.doc().unwrap().block("DOOR").unwrap().clone();
+    line(&mut s, 5.0);
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    // Another copy of the copy, and a block saved over.
+    line(&mut s, 6.0);
+    run(&mut s, "bsaveas", json!({ "name": "SHUTTER" }));
+    line(&mut s, 7.0);
+    run(&mut s, "bsaveas", json!({ "name": "GATE", "replace": true }));
+    line(&mut s, 8.0);
+    run(&mut s, "bclose", json!({ "save": true }));
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("DOOR").unwrap(), &source, "the block edited stays as it was");
+    let expected = [("DOOR", vec![10.0, 12.0]), ("SHUTTER", vec![10.0, 12.0, 15.0, 16.0]), ("GATE", vec![10.0, 12.0, 15.0, 16.0, 17.0, 18.0])];
+    for (file, back) in files(d) {
+        for (block, ys) in &expected {
+            assert_eq!(&lines(&back, block), ys, "{block} in {file}");
+        }
+    }
+    assert_own_handles(&s);
+}
+
+#[test]
+fn the_new_block_has_the_kept_data_too() {
+    // The first line in a colour book's colour too.
+    let mut s = editing(&DOOR.replacen("|8 0|100 AcDbLine", "|8 0|62 1|420 13382451|430 RAL$RAL 3020|100 AcDbLine", 1));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "bclose", json!({ "save": false }));
+    let d = s.doc().unwrap();
+    for name in ["door.dxf", "door.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(d, name).unwrap(), name).unwrap();
+        let first = |block: &str| back.block(block).unwrap().entities.iter().next().unwrap().handle;
+        let mut records = BTreeSet::new();
+        for block in ["DOOR", "GATE"] {
+            let kept = &back.foreign.entities[&first(block)];
+            assert!(kept.color_book.as_ref().is_some_and(|(_, name)| name == "RAL$RAL 3020"), "{block} in {name}");
+            // The dictionary names its line as its owner, and holds a record of its own.
+            let tree = back.foreign.tree(kept.xdict.unwrap());
+            let object = |h: &Handle| back.foreign.objects.iter().find(|o| o.handle == *h).unwrap();
+            let owner = object(&tree[0]).tags.iter().rfind(|t| t.code == 330).map(|t| t.value.clone());
+            assert_eq!(owner, Some(first(block).hex()), "{block} in {name}");
+            let record = object(&tree[1]);
+            assert!(record.tags.iter().any(|t| t.value == "door-data"), "{block} in {name}");
+            records.insert(record.handle);
+        }
+        assert_eq!(records.len(), 2, "{name}");
+    }
+}
+
+#[test]
+fn steps_from_before_the_copy_have_its_handles() {
+    let mut s = editing_door();
+    let drawn = line(&mut s, 5.0);
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    let of_gate = handles(s.state().unwrap().drawing(), "GATE");
+    run(&mut s, "bsaveas", json!({ "name": "SHUTTER" }));
+    // Back to before the line was drawn: DOOR's two lines, now SHUTTER's.
+    s.undo().unwrap();
+    run(&mut s, "bsave", json!({}));
+    assert_own_handles(&s);
+    assert_eq!(lines(s.state().unwrap().drawing(), "SHUTTER"), [10.0, 12.0]);
+    // Forward again.
+    s.redo().unwrap();
+    run(&mut s, "bsave", json!({}));
+    assert_own_handles(&s);
+    let d = s.state().unwrap().drawing();
+    assert_eq!(lines(d, "SHUTTER"), [10.0, 12.0, 15.0]);
+    assert_eq!(handles(d, "GATE"), of_gate, "the first copy keeps its own");
+    assert!(!d.block("SHUTTER").unwrap().entities.iter().any(|e| e.handle.hex() == drawn));
+}
+
+#[test]
+fn an_object_erased_before_the_copy_comes_back_into_it() {
+    let mut s = editing_door();
+    line(&mut s, 5.0);
+    let first = s.doc().unwrap().model.handles()[0];
+    run(&mut s, "erase", json!({ "handles": [first.hex()] }));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "oops", json!({}));
+    run(&mut s, "bsave", json!({}));
+    assert_own_handles(&s);
+    let d = s.state().unwrap().drawing();
+    assert_eq!(lines(d, "GATE").len(), 3);
+    assert!(!handles(d, "GATE").contains(&first));
+}
+
+#[test]
+fn a_dimension_of_the_copy_follows_the_copys_line() {
+    let mut s = editing_door();
+    line(&mut s, 5.0);
+    run(&mut s, "dimlinear", json!({ "p1": [0, 5], "p2": [10, 5], "at": [5, 8] }));
+    run(&mut s, "bsave", json!({}));
+    let linked = |s: &Session, block: &str| -> Vec<Handle> {
+        let d = s.state().unwrap().drawing();
+        d.block(block)
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(&d.assoc) } else { None })
+            .flatten()
+            .map(|a| a.handle)
+            .collect()
+    };
+    let of_door = linked(&s, "DOOR");
+    assert!(!of_door.is_empty(), "the dimension is associative");
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    assert_eq!(linked(&s, "DOOR"), of_door);
+    let (d, of_gate) = (s.state().unwrap().drawing(), linked(&s, "GATE"));
+    assert_eq!(of_gate.len(), of_door.len());
+    assert!(of_gate.iter().all(|h| handles(d, "GATE").contains(h)));
+    // The next dimension of the chain goes on from the copy's.
+    run(&mut s, "dimcontinue", json!({ "points": [[20, 5]] }));
+}
+
+#[test]
+fn an_edit_in_place_goes_on_in_the_copy() {
+    let mut s = editing_door();
+    let knob = line(&mut s, 5.0);
+    let knob = run(&mut s, "block", json!({ "name": "KNOB", "base": [0, 5], "handles": [knob] }))["insert"].clone();
+    run(&mut s, "bsave", json!({}));
+    run(&mut s, "refedit", json!({ "handle": knob }));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    line(&mut s, 6.0);
+    run(&mut s, "refclose", json!({ "save": true }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_own_handles(&s);
+    let d = s.doc().unwrap();
+    assert_eq!(lines(d, "KNOB").len(), 2);
+    assert_eq!((lines(d, "DOOR"), lines(d, "GATE")), (vec![10.0, 12.0], vec![10.0, 12.0]));
+}
+
+#[test]
+fn an_edit_of_an_arrays_source_goes_on_in_the_copy() {
+    let mut s = editing_door();
+    let knob = line(&mut s, 5.0);
+    let array = run(&mut s, "arrayrect", json!({ "handles": [knob], "cols": 2, "rows": 1, "colSpacing": 20 }))["handle"].clone();
+    run(&mut s, "bsave", json!({}));
+    run(&mut s, "arrayedit", json!({ "handle": array, "source": { "item": [0, 0, 0] } }));
+    line(&mut s, 6.0);
+    run(&mut s, "bsave", json!({}));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    line(&mut s, 7.0);
+    run(&mut s, "arrayclose", json!({}));
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_own_handles(&s);
+    // The three lines drawn are the array's; the door's two stay its own.
+    let d = s.doc().unwrap();
+    assert_eq!(lines(d, "GATE"), [10.0, 12.0]);
+    let source = |block: &str| {
+        let array = d.block(block).unwrap().entities.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { d.block(&i.block) } else { None });
+        array.unwrap().array.as_ref().unwrap().source.clone()
+    };
+    assert_eq!(lines(d, &source("GATE")).len(), 3);
+}
+
+#[test]
+fn saving_the_edited_block_under_another_spelling_is_no_copy() {
+    let mut s = editing_door();
+    let of_door = handles(s.state().unwrap().drawing(), "DOOR");
+    run(&mut s, "rename", json!({ "table": "block", "from": "DOOR", "to": "Door" }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_eq!(handles(s.doc().unwrap(), "DOOR"), of_door);
+}

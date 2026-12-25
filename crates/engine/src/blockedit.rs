@@ -16,10 +16,12 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityStore};
+use cadcraft_doc::{Drawing, EntityStore, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
 use crate::{DocState, EngineError, Result, Snapshot};
+
+pub(crate) mod copies;
 
 /// The undo step a save into the block records in the drawing.
 const UNDO_LABEL: &str = "Block Editor";
@@ -60,6 +62,9 @@ pub struct BlockEdit {
     base: Vec2,
     /// The editor is open on the drawing itself ([`CURRENT_DRAWING`]).
     pub current: bool,
+    /// The handles BSAVEAS gave the objects, by those they had before: an undo step from before it
+    /// has them still.
+    moved: copies::Moved,
 }
 
 /// Why a block can't be opened in the Block Editor, if it can't.
@@ -93,6 +98,11 @@ impl BlockEdit {
             Some((key, _)) if !self.host.doc.blocks.contains_key(key) => key,
             _ => &self.name,
         }
+    }
+
+    /// The handle that the object which had `h` has now: BSAVEAS gives the objects others.
+    pub(crate) fn handle_now(&self, h: Handle) -> Handle {
+        self.moved.get(&h).copied().unwrap_or(h)
     }
 
     /// Whether `name` means the edited block in `d`, not another block whose name differs only by
@@ -285,6 +295,7 @@ impl DocState {
                 original: EntityStore::new(),
                 base: Vec2::ZERO,
                 current: true,
+                moved: Default::default(),
             });
             return Ok(());
         }
@@ -307,7 +318,15 @@ impl DocState {
         let host = Box::new(self.clone());
         let editor = Arc::new(d);
         self.doc = editor.clone();
-        self.enter_block_editor(BlockEdit { name: key, host, saved: editor, original: block.entities.clone(), base, current: false });
+        self.enter_block_editor(BlockEdit {
+            name: key,
+            host,
+            saved: editor,
+            original: block.entities.clone(),
+            base,
+            current: false,
+            moved: Default::default(),
+        });
         Ok(())
     }
 
@@ -336,24 +355,32 @@ impl DocState {
     /// Save the Block Editor's objects into the block (BSAVE), or into a new block `as_name`
     /// (BSAVEAS), which the editor then edits. One undo step in the drawing.
     pub fn save_block_editor(&mut self, as_name: Option<&str>) -> Result<()> {
+        // A routine can bring back a drawing or an object from before a BSAVEAS too.
+        self.follow_block_copies();
         let Some(be) = &self.block_edit else { return Err(EngineError::Other("The Block Editor is not open.".into())) };
         let name = as_name.unwrap_or(&be.name).to_string();
-        let d = be.compose(&self.doc, &name)?;
+        let mut d = be.compose(&self.doc, &name)?;
         if !be.current
             && let Some(why) = crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None)
         {
             return Err(EngineError::Other(why));
         }
-        let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
+        // The edited block stays beside the one BSAVEAS makes, with its objects' handles.
+        let source = be.key_in(&self.doc);
+        let mut new = if name == source { None } else { copies::NewBlock::of(&mut d, source, &name) };
+        let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         // When BSAVEAS saves the block under another name, the editor's drawing and each undo and
         // redo step get the block as saved and the edited block as the drawing has it, so a later
         // save and the description shown start from them after an undo too.
         if name != be.name {
             let was = be.key_in(&self.doc).to_string();
             let host = &be.host.doc.blocks;
-            let reconcile = |doc: &mut Arc<Drawing>| {
+            let mut reconcile = |doc: &mut Arc<Drawing>| {
                 let editor = Arc::make_mut(doc);
+                if let Some(new) = &mut new {
+                    new.keep(editor);
+                }
                 // Another spelling of these two is their name before a rename, unless the drawing
                 // had it as a block of its own, beside the one saved over.
                 editor.blocks.retain(|k, _| {
@@ -372,6 +399,9 @@ impl DocState {
                 reconcile(&mut step.doc);
             }
         }
+        if let Some(new) = new {
+            self.rename_edited(new.moved);
+        }
         let editor = self.doc.clone();
         let Some(be) = &mut self.block_edit else { return Ok(()) };
         let before = be.host.doc.clone();
@@ -384,6 +414,31 @@ impl DocState {
         be.name = name;
         self.revision += 1;
         Ok(())
+    }
+
+    /// The editor's objects have the handles `moved` gives them from now on.
+    fn rename_edited(&mut self, moved: copies::Moved) {
+        copies::rename_editor(&mut self.doc, &moved);
+        for h in self.selection.iter_mut().chain(&mut self.previous_selection) {
+            *h = moved.get(h).copied().unwrap_or(*h);
+        }
+        self.erased.rename(&moved);
+        self.expire_names();
+        if let Some(be) = &mut self.block_edit {
+            // A step from before an earlier BSAVEAS goes straight to the handles of today.
+            for h in be.moved.values_mut() {
+                *h = moved.get(h).copied().unwrap_or(*h);
+            }
+            be.moved.extend(moved);
+        }
+    }
+
+    /// Give the objects of an undo step just shown in the Block Editor the handles BSAVEAS gave them
+    /// since.
+    pub(crate) fn follow_block_copies(&mut self) {
+        if let Some(be) = &self.block_edit {
+            copies::rename_editor(&mut self.doc, &be.moved);
+        }
     }
 
     /// Close the Block Editor (BCLOSE), saving its changes into the block first when `save`.
