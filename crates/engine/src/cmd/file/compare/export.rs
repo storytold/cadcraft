@@ -1,7 +1,8 @@
 //! COMPAREEXPORT: the comparison as a new drawing (a snapshot). The drawings are compared again
-//! when the command runs, so edits made since COMPARE count. The new drawing's model space holds
-//! copies of the other drawing's objects that differ, then copies of the current drawing's
-//! objects in the compared tab, as two groups, `COMPARE_COMPARED` and `COMPARE_CURRENT`. Objects
+//! when the command runs, so edits made since COMPARE count, in the other drawing too while it is
+//! open; a closed one, or one read from a file, is taken as it was at COMPARE. The new drawing's
+//! model space holds copies of the other drawing's objects that differ, then copies of the
+//! current drawing's objects in the compared tab, as two groups, `COMPARE_COMPARED` and `COMPARE_CURRENT`. Objects
 //! only in this drawing or changed in it are drawn in the overlay's green, objects only in the
 //! other drawing or changed there in its red, and objects in both in gray (color 8). A block
 //! reference, dimension or multileader refers to a copy of its block whose objects all have that
@@ -11,16 +12,17 @@
 //! drawing has this drawing's layers, styles and blocks, plus the layers and styles of the other
 //! drawing that this one lacks and the blocks its copied objects refer to; an anonymous block of
 //! the other drawing whose name this one uses is copied under a free name. Relative xref, image
-//! and data link paths become absolute paths from the folder of the drawing they came from. It
-//! opens untitled as `compare_<this> vs <other>.dwg`, with unsaved changes; saving it asks for a
-//! file name.
+//! and data link paths become absolute paths from the folder of the drawing they came from. Handles
+//! in the copies' xdata name the copies of the objects they named, or no object (0) when the new
+//! drawing has none. It opens untitled as `compare_<this> vs <other>.dwg`, with unsaved changes;
+//! saving it asks for a file name.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::color::{Color, Rgb};
-use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, TableStyle};
+use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, RawTag, TableStyle};
 use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
@@ -44,7 +46,8 @@ pub(super) fn spec() -> CommandSpec {
     CommandSpec::new("compareexport", "Export Comparison", run)
         .params(
             "{} → {index, title, current, compared: group names, counts: {current, compared}, truncated, message}: the comparison \
-             as a new drawing, opened untitled",
+             as a new drawing, opened untitled. The drawings are compared again as they are now; another drawing that was \
+             closed, or was read from a file, is taken as it was at COMPARE",
         )
         .noundo()
 }
@@ -64,16 +67,23 @@ struct Snapshot {
 
 fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.state()?;
-    let (uid, cur, title, cur_folder) = (st.uid, st.doc.clone(), st.title.clone(), folder_of(st.path.as_deref()));
+    let (uid, cur, title, cur_folder) = (st.uid, st.drawing().clone(), st.title.clone(), folder_of(st.path.as_deref()));
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
-    let name = format!("compare_{} vs {}.dwg", stem(&title), stem(&c.other_name));
-    let folders = Folders { here: cur_folder, there: folder_of(c.other_path.as_deref()) };
-    let Snapshot { drawing, current, compared, counts, truncated, blocks_left_out, uncolored } = snapshot(&cur, c, &folders)?;
+    let live = c.other_uid.and_then(|id| s.docs.iter().find(|d| d.uid == id));
+    let closed = c.other_uid.is_some() && live.is_none();
+    let other = live.map_or_else(|| c.other.clone(), |d| d.drawing().clone());
+    let other_path = live.and_then(|d| d.path.as_deref()).or(c.other_path.as_deref());
+    let name = format!("compare_{} vs {}.dwg", stem(&title), stem(live.map_or(&c.other_name, |d| &d.title)));
+    let folders = Folders { here: cur_folder, there: folder_of(other_path) };
+    let Snapshot { drawing, current, compared, counts, truncated, blocks_left_out, uncolored } = snapshot(&cur, &other, c, &folders)?;
     let i = s.open_drawing(drawing, &name, None);
     // Not saved yet: closing it asks to save it under a name.
     let st = s.state_mut()?;
     st.saved = Arc::new((*st.doc).clone());
     let mut notes = Vec::new();
+    if closed {
+        notes.push("the other drawing is closed, so it is shown as it was when COMPARE ran".to_string());
+    }
     if truncated {
         notes.push(format!("only the first {MAX_OBJECTS} objects of each drawing were compared"));
     }
@@ -97,10 +107,10 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
 
 /// The file of the drawing COMPARE compares with: the `path` it was read from, or the open
 /// drawing's own file. `None` for `{data}` and for an open drawing never saved.
-pub(super) fn source_path(s: &Session, p: &Value, other: &Arc<Drawing>) -> Option<String> {
+pub(super) fn source_path(s: &Session, p: &Value, other_uid: Option<u64>) -> Option<String> {
     match p.get("path").and_then(Value::as_str) {
         Some(path) if p.get("document").is_none_or(Value::is_null) => Some(path.to_string()),
-        _ => s.docs.iter().find(|d| Arc::ptr_eq(&d.doc, other)).and_then(|d| d.path.clone()),
+        _ => other_uid.and_then(|uid| s.docs.iter().find(|d| d.uid == uid)).and_then(|d| d.path.clone()),
     }
 }
 
@@ -173,8 +183,7 @@ fn stem(title: &str) -> String {
     std::path::Path::new(title).file_stem().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| title.to_string())
 }
 
-fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Result<Snapshot> {
-    let other: &Drawing = &c.other;
+fn snapshot(cur: &Drawing, other: &Drawing, c: &Comparison, folders: &Folders) -> Result<Snapshot> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut d = cur.clone();
     d.detach_floor();
@@ -238,16 +247,27 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Result<Snapshot
     let (renames, blocks_left_out) = copy_blocks(&mut d, other, there.iter().map(|(e, _)| *e), folders.there.as_deref(), &mut tinted);
 
     // The other drawing's objects first, so this drawing's are drawn over them.
-    let compared = add_group(&mut d, "COMPARE_COMPARED", &there, &renames, folders.there.as_deref(), &mut tinted);
-    let current = add_group(&mut d, "COMPARE_CURRENT", &here, &Renames::new(), folders.here.as_deref(), &mut tinted);
+    let (compared, compared_members) = add_group(&mut d, "COMPARE_COMPARED", &there, &renames, folders.there.as_deref(), &mut tinted, Source::Other);
+    let (current, current_members) = add_group(&mut d, "COMPARE_CURRENT", &here, &Renames::new(), folders.here.as_deref(), &mut tinted, Source::Cur);
+    remap_xdata(&mut d, &compared_members, &current_members, &tinted);
     let uncolored = tinted.uncolored;
     Ok(Snapshot { drawing: d, current, compared, counts: (here.len(), there.len()), truncated: diff.truncated, blocks_left_out, uncolored })
 }
 
 /// Add copies of `objs` to model space with new handles, their block references renamed by
 /// `renames` and their files rebased on `folder`, each painted in its comparison color, and
-/// group them as `name` (or `name_2`… when that group name is taken). Returns the group's name.
-fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &Renames, folder: Option<&Path>, tinted: &mut Tinted) -> String {
+/// group them as `name` (or `name_2`… when that group name is taken). Returns the group's name
+/// and member handles.
+fn add_group(
+    d: &mut Drawing,
+    name: &str,
+    objs: &[(&Entity, Color)],
+    renames: &Renames,
+    folder: Option<&Path>,
+    tinted: &mut Tinted,
+    source: Source,
+) -> (String, Vec<Handle>) {
+    tinted.source = source;
     let mut members = Vec::new();
     let mut copies = Vec::new();
     // The layers this drawing has, looked up once per object rather than scanned.
@@ -261,6 +281,7 @@ fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &R
         detach(&mut copy.kind);
         crate::cmd::blocks::roomtag::cut(&mut copy);
         copies.push((e.handle, h));
+        tinted.source_map_mut(source).insert(e.handle, h);
         rebase(&mut copy.kind, folder);
         rename_refs(&mut copy.kind, renames);
         paint(d, &mut copy, *color, tinted, 0);
@@ -270,9 +291,71 @@ fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &R
     crate::cmd::blocks::roomtag::relink(d, &copies);
     let name = free_name(name, d.groups.len(), |n| d.groups.iter().any(|g| g.name.eq_ignore_ascii_case(n)));
     if !members.is_empty() {
-        d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members });
+        d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members: members.clone() });
     }
-    name
+    (name, members)
+}
+
+/// Point each group 1005 handle in `xdata` at what `lookup` gives for it. A handle of an object the
+/// snapshot does not have becomes 0, no object, so it never names an unrelated one there.
+/// `linked`: the room label link is live, [`relink`](crate::cmd::blocks::roomtag::relink) wrote it.
+fn remap_handles(xdata: &mut [RawTag], linked: bool, lookup: impl Fn(Handle) -> Option<Handle>) {
+    let mut skip = false;
+    for t in xdata {
+        if t.code == 1001 {
+            skip = linked && t.value.trim().eq_ignore_ascii_case(crate::cmd::blocks::roomtag::APP);
+        } else if t.code == 1005 && !skip {
+            t.value = Handle::parse_hex(t.value.trim()).and_then(&lookup).unwrap_or(Handle(0)).hex();
+        }
+    }
+}
+
+fn has_handles(e: &Entity) -> bool {
+    e.common.xdata.iter().any(|t| t.code == 1005)
+}
+
+/// Point the xdata handles of the snapshot's objects at the copies of the objects they named:
+/// `compared` and `current` are the two groups' members. Definitions kept from this drawing still
+/// have their handles, so references to their objects stay; objects an xref brought are left
+/// alone, their xdata names handles of the xref's own file.
+fn remap_xdata(d: &mut Drawing, compared: &[Handle], current: &[Handle], tinted: &Tinted) {
+    let from_xref = |b: &Block| b.xref_path.is_some() || b.name.contains('|');
+    let kept: HashSet<Handle> = d
+        .blocks
+        .iter()
+        .filter(|(name, b)| !tinted.copies.contains_key(*name) && !from_xref(b))
+        .flat_map(|(_, b)| b.entities.iter().map(|e| e.handle))
+        .collect();
+    let find = |source: Source, h: Handle| match source {
+        Source::Cur => tinted.cur_map.get(&h).copied().or_else(|| kept.get(&h).copied()),
+        Source::Other => tinted.other_map.get(&h).copied(),
+    };
+    for (members, source) in [(compared, Source::Other), (current, Source::Cur)] {
+        for h in members {
+            if d.entity(*h).is_some_and(|e| has_handles(e)) {
+                let _ = d.modify_entity(*h, |e| {
+                    let linked = crate::cmd::blocks::roomtag::is_linked(e);
+                    remap_handles(&mut e.common.xdata, linked, |old| find(source, old));
+                });
+            }
+        }
+    }
+    for (name, b) in d.blocks.iter_mut().filter(|(_, b)| !from_xref(b)) {
+        let handles: Vec<Handle> = b.entities.iter().filter(|e| has_handles(e)).map(|e| e.handle).collect();
+        if handles.is_empty() {
+            continue;
+        }
+        let copy = tinted.copies.get(name);
+        // The objects of the same definition first: it may have been copied more than once.
+        let lookup = |old: Handle| match copy {
+            Some(c) => c.objects.get(&old).copied().or_else(|| find(c.source, old)),
+            None => kept.get(&old).copied().or_else(|| find(Source::Cur, old)),
+        };
+        let b = Arc::make_mut(b);
+        for h in handles {
+            b.entities.modify(h, |e| remap_handles(&mut e.common.xdata, false, lookup));
+        }
+    }
 }
 
 /// Drop the links of an associative dimension or hatch to the objects it follows: the copies
@@ -325,6 +408,21 @@ fn rename_refs(k: &mut EntityKind, renames: &Renames) {
     });
 }
 
+/// Which source drawing a copied entity or block came from.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Source {
+    #[default]
+    Cur,
+    Other,
+}
+
+/// Where the objects of a block definition made for the snapshot came from.
+struct BlockCopy {
+    source: Source,
+    /// Handle in `source` → handle in this copy.
+    objects: HashMap<Handle, Handle>,
+}
+
 /// Recolored copies of blocks and styles made so far, and whether a block was left in its own
 /// colors because the nesting or copy limit was reached.
 #[derive(Default)]
@@ -339,6 +437,27 @@ struct Tinted {
     /// The drawing's block names in upper case, filled on the first block copy. Only
     /// [`tinted_block`] adds blocks after that, and it adds their names here too.
     blocks: Option<HashSet<String>>,
+    /// The definitions [`copy_blocks`] and [`tinted_block`] made, by name. The snapshot's other
+    /// definitions are this drawing's own.
+    copies: HashMap<String, BlockCopy>,
+    /// The drawing whose objects are being copied, set by [`add_group`].
+    source: Source,
+    /// An object of a definition that stands for one of the other drawing (its copy, or this
+    /// drawing's own when both draw the same) → the object there.
+    theirs: HashMap<Handle, Arc<Entity>>,
+    /// Handle in this drawing → handle of its copy (the last one made).
+    cur_map: HashMap<Handle, Handle>,
+    /// Handle in the other drawing → handle of its copy (the last one made).
+    other_map: HashMap<Handle, Handle>,
+}
+
+impl Tinted {
+    fn source_map_mut(&mut self, source: Source) -> &mut HashMap<Handle, Handle> {
+        match source {
+            Source::Cur => &mut self.cur_map,
+            Source::Other => &mut self.other_map,
+        }
+    }
 }
 
 /// The next index to try for each name base. Names are only added while a snapshot is built,
@@ -578,18 +697,33 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
         next.find("block", &base, d.blocks.len(), |i| suffixed(&base, i), is_taken)
     };
     taken.insert(new.to_ascii_uppercase());
+    // An object of the other drawing can refer to this drawing's definition, when both draw the
+    // same: the copy stands for the other drawing's, with the handles and the xdata it has there.
+    let known = tinted.source == Source::Cur || b.entities.iter().all(|e| tinted.theirs.contains_key(&e.handle));
+    let source = if known { tinted.source } else { Source::Cur };
     tinted.names.insert(key, new.clone());
     // Hold the name while the nested copies pick theirs.
     d.blocks.insert(new.clone(), Arc::new(Block::new(&new)));
     let mut copy = Block { name: new.clone(), anonymous: dim_block, entities: EntityStore::new(), ..(*b).clone() };
+    let mut objects = HashMap::new();
     for e in b.entities.iter() {
+        let there = if source == Source::Other { tinted.theirs.get(&e.handle).cloned() } else { None };
+        let old = there.as_ref().map_or(e.handle, |t| t.handle);
         let h = d.new_handle();
         let mut e = Entity { handle: h, ..(**e).clone() };
+        if let Some(t) = there {
+            e.common.xdata.clone_from(&t.common.xdata);
+        }
         detach(&mut e.kind);
         paint(d, &mut e, color, tinted, depth + 1);
         copy.entities.push(e);
+        objects.insert(old, h);
+        if known {
+            tinted.source_map_mut(source).insert(old, h);
+        }
     }
     d.blocks.insert(new.clone(), Arc::new(copy));
+    tinted.copies.insert(new.clone(), BlockCopy { source, objects });
     Some(new)
 }
 
@@ -617,6 +751,8 @@ fn copy_blocks<'a>(
     let mut seen = HashSet::new();
     let mut needed: Vec<Arc<Block>> = Vec::new();
     let mut left_out = false;
+    // Definitions both drawings have alike: the name in `d`, and in `other`.
+    let mut shared: Vec<(String, String)> = Vec::new();
     // `d`'s relative paths were made absolute from its own folder before the copy.
     let (mut mine, mut theirs) = (super::Signer::with_frames(d, None), super::Signer::with_frames(other, folder));
     // Whether `d`'s block `n` draws what `other`'s block `b` draws. Past the signers' work limit
@@ -640,6 +776,7 @@ fn copy_blocks<'a>(
         seen.insert(key);
         let Some(b) = other.block(&n) else { continue };
         if same(&n, b) {
+            shared.push((n.clone(), n));
             continue;
         }
         if tinted.copied.saturating_add(b.entities.len()) > MAX_COPIED {
@@ -649,6 +786,18 @@ fn copy_blocks<'a>(
         tinted.copied += b.entities.len();
         frontier.extend(b.entities.iter().flat_map(|e| block_refs(&e.kind)));
         needed.push(b.clone());
+    }
+    // The same signature means the same objects in the same order, in the blocks they refer to as well.
+    let mut paired = HashSet::new();
+    while let Some((here, there)) = shared.pop() {
+        if !paired.insert(here.to_ascii_uppercase()) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (d.block(&here), other.block(&there)) else { continue };
+        for (e, t) in a.entities.iter().zip(b.entities.iter()) {
+            shared.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)));
+            tinted.theirs.insert(e.handle, t.clone());
+        }
     }
     // Names `d` does not use stay; the others get free names, avoiding the kept ones.
     let mut renames = Renames::new();
@@ -672,15 +821,20 @@ fn copy_blocks<'a>(
     for b in needed {
         let Some(name) = renames.get(&b.name.to_ascii_uppercase()).cloned() else { continue };
         let mut copy = Block { name: name.clone(), entities: EntityStore::new(), ..(*b).clone() };
+        let mut objects = HashMap::new();
         for e in b.entities.iter() {
             let h = d.new_handle();
-            let mut e = Entity { handle: h, ..(**e).clone() };
-            detach(&mut e.kind);
-            rename_refs(&mut e.kind, &renames);
-            copy.entities.push(e);
+            let mut copied = Entity { handle: h, ..(**e).clone() };
+            detach(&mut copied.kind);
+            rename_refs(&mut copied.kind, &renames);
+            copy.entities.push(copied);
+            objects.insert(e.handle, h);
+            tinted.theirs.insert(h, e.clone());
+            tinted.other_map.insert(e.handle, h);
         }
         rebase_block(&mut copy, folder);
-        d.blocks.insert(name, Arc::new(copy));
+        d.blocks.insert(name.clone(), Arc::new(copy));
+        tinted.copies.insert(name, BlockCopy { source: Source::Other, objects });
     }
     (renames, left_out)
 }

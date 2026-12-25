@@ -34,6 +34,8 @@ const GRID: usize = 32;
 pub struct Comparison {
     /// The drawing compared ([`crate::DocState::uid`]).
     pub uid: u64,
+    /// The other open drawing's [`crate::DocState::uid`], when COMPARE ran on `{document}`.
+    pub other_uid: Option<u64>,
     /// The space compared (the tab shown when COMPARE ran).
     pub space: Space,
     /// The other drawing's name.
@@ -90,7 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// Read the drawing to compare with from `{path}`, `{data, name}` or `{document}`.
-fn other_drawing(s: &Session, p: &Value) -> Result<(Arc<Drawing>, String)> {
+fn other_drawing(s: &Session, p: &Value) -> Result<(Arc<Drawing>, String, Option<u64>)> {
     const CMD: &str = "compare";
     if let Some(d) = p.get("document").filter(|v| !v.is_null()) {
         let st = match (d.as_u64(), d.as_str()) {
@@ -99,20 +101,20 @@ fn other_drawing(s: &Session, p: &Value) -> Result<(Arc<Drawing>, String)> {
             _ => None,
         };
         let st = st.ok_or_else(|| bad(CMD, format!("no open drawing {d}")))?;
-        return Ok((st.doc.clone(), st.title.clone()));
+        return Ok((st.drawing().clone(), st.title.clone(), Some(st.uid)));
     }
     let hooks = io().ok_or_else(|| bad(CMD, "file formats are not available in this build"))?;
     if let Some(path) = str_param(p, "path") {
         let bytes = read_path(path)?;
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
         let d = (hooks.read)(&bytes, path).map_err(|e| bad(CMD, format!("{name}: {e}")))?;
-        return Ok((Arc::new(d), name));
+        return Ok((Arc::new(d), name, None));
     }
     let data = str_param(p, "data").ok_or_else(|| bad(CMD, "`path`, `data` (base64) or `document` is required"))?;
     let bytes = base64_decode(data).ok_or_else(|| bad(CMD, "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf").to_string();
     let d = (hooks.read)(&bytes, &name).map_err(|e| bad(CMD, format!("{name}: {e}")))?;
-    Ok((Arc::new(d), name))
+    Ok((Arc::new(d), name, None))
 }
 
 /// The bytes of the drawing to compare with, held to the automation roots.
@@ -453,11 +455,11 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad("compare", "`xdata` must be true or false")),
     };
-    let (other, name) = other_drawing(s, p)?;
-    let other_path = export::source_path(s, p, &other);
+    let (other, name, other_uid) = other_drawing(s, p)?;
+    let other_path = export::source_path(s, p, other_uid);
     let st = s.state()?;
     let (uid, space, cur) = (st.uid, st.space.clone(), st.doc.clone());
-    if Arc::ptr_eq(&cur, &other) {
+    if other_uid == Some(uid) || Arc::ptr_eq(&cur, &other) {
         return Err(bad("compare", "a drawing can't be compared with itself"));
     }
     let Diff { added, removed, changed, common, truncated } = diff(&cur, &other, &space, xdata);
@@ -514,8 +516,22 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         "message": message,
     });
     let changed = changed.into_iter().map(|(a, b, ..)| (a, b)).collect();
-    s.compare =
-        Some(Comparison { uid, space, other_name: name, other, other_path, xdata, added, removed, changed, common, truncated, regions, at: None });
+    s.compare = Some(Comparison {
+        uid,
+        other_uid,
+        space,
+        other_name: name,
+        other,
+        other_path,
+        xdata,
+        added,
+        removed,
+        changed,
+        common,
+        truncated,
+        regions,
+        at: None,
+    });
     s.touch();
     Ok(out)
 }

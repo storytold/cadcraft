@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::color::{Color, Rgb};
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, CellStyle, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, MLeader, Space};
+use cadcraft_engine::doc::{Block, CellStyle, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, MLeader, RawTag, Space, xdata_of};
 use serde_json::json;
 
 fn insert(block: &str) -> Insert {
@@ -896,4 +896,228 @@ fn needs_a_comparison_of_the_current_drawing() {
     let before = s.docs.len();
     s.cmdline("compareexport").unwrap();
     assert_eq!(s.docs.len(), before + 1);
+}
+
+#[test]
+fn export_reads_live_other_open_drawing_and_falls_back_when_closed() {
+    let mut s = compared();
+    // Edit the other open drawing ("Drawing1", index 0) AFTER COMPARE ran.
+    s.execute("document.switch", &json!({"index": 0})).unwrap();
+    s.execute("point", &json!({"at": [40, 0]})).unwrap();
+
+    // Switch back to "B.dxf" (index 1) and export: the edit to the live open drawing is included.
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let other_group = r["compared"].as_str().unwrap().to_string();
+    assert!(
+        members(&s, &other_group).iter().any(|e| e.kind.type_name() == "Point"),
+        "expected post-COMPARE point from live open drawing in {other_group}: {:?}",
+        contents(&s, &other_group)
+    );
+
+    // Close the exported snapshot and the other open drawing ("Drawing1"); exporting again falls
+    // back to the kept copy from COMPARE time (without the post-COMPARE point).
+    s.execute("close", &json!({})).unwrap();
+    s.execute("close", &json!({"index": 0})).unwrap();
+    let r2 = s.execute("compareexport", &json!({})).unwrap();
+    assert!(r2["message"].as_str().unwrap().contains("closed"), "the result says the copy is an old one: {r2}");
+    let other_group2 = r2["compared"].as_str().unwrap().to_string();
+    assert!(
+        !members(&s, &other_group2).iter().any(|e| e.kind.type_name() == "Point"),
+        "closed other drawing should fall back to kept COMPARE copy: {:?}",
+        contents(&s, &other_group2)
+    );
+    assert!(members(&s, &other_group2).iter().any(|e| e.kind.type_name() == "Text"), "kept copy still exports original differences");
+}
+
+fn xdata_handles(e: &Entity, app: &str) -> Vec<Handle> {
+    xdata_of(&e.common.xdata, app)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|t| t.code == 1005)
+        .map(|t| Handle::parse_hex(t.value.trim()).expect("valid hex 1005 handle"))
+        .collect()
+}
+
+fn app_xdata(app: &str, note: &str, handles: &[Handle]) -> Vec<RawTag> {
+    let mut tags = vec![RawTag { code: 1001, value: app.into() }, RawTag { code: 1000, value: note.into() }];
+    tags.extend(handles.iter().map(|h| RawTag { code: 1005, value: h.hex() }));
+    tags
+}
+
+#[test]
+fn export_renumbers_xdata_1005_handles_across_model_and_blocks_and_clears_dangling() {
+    let mut s = Session::new();
+    let circle_kind = |x: f64| EntityKind::Circle(Circle { center: Vec3::new(x, 0.0, 0.0), radius: 1.0 });
+
+    // Current drawing (doc 0): shared line + current-only circle + current block CB + unexported Layout1 line.
+    let mut cur = Drawing::new_metric();
+    cur.add(&Space::Model, Common::default(), line(5.0)).unwrap();
+    let cur_only_line = cur.add(&Space::Model, Common::default(), line(10.0)).unwrap();
+    let layout_only = cur.add(&Space::Paper("Layout1".into()), Common::default(), line(2.0)).unwrap();
+    let mut cb = Block::new("CB");
+    let cb_a_h = cur.new_handle();
+    let cb_b_h = cur.new_handle();
+    cb.entities.push(Entity::new(cb_a_h, line(3.0)));
+    cb.entities.push(Entity {
+        handle: cb_b_h,
+        common: Common { xdata: app_xdata("APP", "cb-block", &[cb_a_h, cur_only_line, layout_only]), ..Common::default() },
+        kind: circle_kind(1.0),
+    });
+    cur.blocks.insert("CB".into(), Arc::new(cb));
+    // A definition nothing inserts: the new drawing keeps it, with the handles it has.
+    let mut kept = Block::new("KEPT");
+    let kept_a = cur.new_handle();
+    let kept_b = cur.new_handle();
+    kept.entities.push(Entity::new(kept_a, line(6.0)));
+    kept.entities.push(Entity {
+        handle: kept_b,
+        common: Common { xdata: app_xdata("APP", "kept-block", &[kept_a, cur_only_line, layout_only]), ..Common::default() },
+        kind: circle_kind(3.0),
+    });
+    cur.blocks.insert("KEPT".into(), Arc::new(kept));
+    cur.add(
+        &Space::Model,
+        Common { xdata: app_xdata("APP", "cur-model", &[cur_only_line, cb_a_h, kept_a, layout_only]), ..Common::default() },
+        circle_kind(20.0),
+    )
+    .unwrap();
+    cur.add(&Space::Model, Common::default(), EntityKind::Insert(insert("CB"))).unwrap();
+
+    // Other drawing (doc 1): same shared line (unchanged, NOT exported into COMPARE_COMPARED) +
+    // other-only line + other block OB + other-only circle referencing all three.
+    let mut other = Drawing::new_metric();
+    let shared_line_other = other.add(&Space::Model, Common::default(), line(5.0)).unwrap();
+    let other_only_line = other.add(&Space::Model, Common::default(), line(15.0)).unwrap();
+    let mut ob = Block::new("OB");
+    let ob_a_h = other.new_handle();
+    let ob_b_h = other.new_handle();
+    ob.entities.push(Entity::new(ob_a_h, line(4.0)));
+    ob.entities.push(Entity {
+        handle: ob_b_h,
+        common: Common { xdata: app_xdata("APP", "ob-block", &[ob_a_h, other_only_line, shared_line_other]), ..Common::default() },
+        kind: circle_kind(2.0),
+    });
+    other.blocks.insert("OB".into(), Arc::new(ob));
+    other
+        .add(
+            &Space::Model,
+            Common { xdata: app_xdata("APP", "other-model", &[other_only_line, ob_a_h, shared_line_other]), ..Common::default() },
+            circle_kind(30.0),
+        )
+        .unwrap();
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("OB"))).unwrap();
+
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.open_drawing(other, "Other.dxf", None);
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    s.execute("compare", &json!({"document": "Other.dxf"})).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let cur_g = r["current"].as_str().unwrap().to_string();
+    let cmp_g = r["compared"].as_str().unwrap().to_string();
+
+    let d = s.doc().unwrap();
+    let cur_members = members(&s, &cur_g);
+    let cmp_members = members(&s, &cmp_g);
+
+    // Current drawing model copies.
+    let new_cur_line =
+        cur_members.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if (l.b.x - 10.0).abs() < 1e-9)).expect("current-only line").handle;
+    let new_cur_circle = cur_members.iter().find(|e| matches!(&e.kind, EntityKind::Circle(_))).expect("current circle");
+    let cur_insert = cur_members
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.block.clone()),
+            _ => None,
+        })
+        .expect("current block insert");
+    let tinted_cb = d.block(&cur_insert).expect("tinted CB block");
+    let tinted_cb_a = tinted_cb.entities.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).expect("cb_a").handle;
+    let tinted_cb_b = tinted_cb.entities.iter().find(|e| matches!(&e.kind, EntityKind::Circle(_))).expect("cb_b");
+
+    assert_eq!(xdata_handles(new_cur_circle, "APP"), [new_cur_line, tinted_cb_a, kept_a, Handle(0)], "current model 1005 handles");
+    let kept_circle = d.block("KEPT").unwrap().entities.get(kept_b).unwrap();
+    assert_eq!(xdata_handles(kept_circle, "APP"), [kept_a, new_cur_line, Handle(0)], "a kept definition's 1005 handles");
+    assert_eq!(xdata_handles(tinted_cb_b, "APP"), [tinted_cb_a, new_cur_line, Handle(0)], "tinted CB block 1005 handles");
+
+    // Other drawing model copies, copied block OB, and tinted block COMPARE_COMPARED_OB.
+    let new_other_line =
+        cmp_members.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if (l.b.x - 15.0).abs() < 1e-9)).expect("other-only line").handle;
+    let new_other_circle = cmp_members.iter().find(|e| matches!(&e.kind, EntityKind::Circle(_))).expect("other circle");
+    let other_insert = cmp_members
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.block.clone()),
+            _ => None,
+        })
+        .expect("other block insert");
+    let tinted_ob = d.block(&other_insert).expect("tinted OB block");
+    let tinted_ob_a = tinted_ob.entities.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).expect("tinted ob_a").handle;
+    let tinted_ob_b = tinted_ob.entities.iter().find(|e| matches!(&e.kind, EntityKind::Circle(_))).expect("tinted ob_b");
+    let copied_ob = d.block("OB").expect("copied OB block");
+    let copied_ob_a = copied_ob.entities.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).expect("copied ob_a").handle;
+    let copied_ob_b = copied_ob.entities.iter().find(|e| matches!(&e.kind, EntityKind::Circle(_))).expect("copied ob_b");
+
+    assert_eq!(xdata_handles(new_other_circle, "APP"), [new_other_line, tinted_ob_a, Handle(0)], "other model 1005 handles");
+    assert_eq!(xdata_handles(tinted_ob_b, "APP"), [tinted_ob_a, new_other_line, Handle(0)], "tinted OB block 1005 handles");
+    assert_eq!(xdata_handles(copied_ob_b, "APP"), [copied_ob_a, new_other_line, Handle(0)], "copied OB block 1005 handles");
+
+    // Non-1005 xdata groups survive intact.
+    let note = xdata_of(&new_other_circle.common.xdata, "APP").unwrap().iter().find(|t| t.code == 1000).map(|t| t.value.as_str());
+    assert_eq!(note, Some("other-model"));
+}
+
+/// The Block Editor open on the other drawing: COMPARE and the export take that drawing, not the
+/// block being edited.
+#[test]
+fn the_other_drawing_is_compared_whole_while_its_block_editor_is_open() {
+    let mut other = Drawing::new_metric();
+    let l = other.add(&Space::Model, Common::default(), line(10.0)).unwrap();
+    let mut door = Block::new("DOOR");
+    let circle = EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 });
+    door.entities.push(Entity::new(other.new_handle(), circle));
+    other.blocks.insert("DOOR".into(), Arc::new(door));
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.execute("bedit", &json!({ "name": "DOOR" })).unwrap();
+    s.open_drawing(Drawing::new_metric(), "Cur.dxf", None);
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(s.compare.as_ref().unwrap().removed, [l], "{r}");
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    assert_eq!(contents(&s, r["compared"].as_str().unwrap()), [("Line".to_string(), RED)]);
+}
+
+/// A block both drawings have alike is drawn from one definition. The links into and out of it are
+/// still those of the drawing each reference came from.
+#[test]
+fn links_through_a_block_both_drawings_share_stay_in_their_own_drawing() {
+    let circle = |x: f64| EntityKind::Circle(Circle { center: Vec3::new(x, 0.0, 0.0), radius: 1.0 });
+    let mut cur = Drawing::new_metric();
+    let post = cur.add(&Space::Model, Common::default(), line(10.0)).unwrap();
+    let inner = cur.new_handle();
+    let mut part = Block::new("PART");
+    let xdata = app_xdata("APP", "part", &[post]);
+    part.entities.push(Entity { handle: inner, common: Common { xdata, ..Common::default() }, kind: line(3.0) });
+    cur.blocks.insert("PART".into(), Arc::new(part));
+    let mut other = cur.clone();
+    let to_inner = || Common { xdata: app_xdata("APP", "to-part", &[inner]), ..Common::default() };
+    // Only the other drawing inserts the block and still has the post it is linked to.
+    cur.remove_entity(post);
+    cur.add(&Space::Model, to_inner(), circle(20.0)).unwrap();
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("PART"))).unwrap();
+    other.add(&Space::Model, to_inner(), circle(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    let ours = members(&s, r["current"].as_str().unwrap());
+    let of = |all: &[Arc<Entity>], ty: &str| all.iter().find(|e| e.kind.type_name() == ty).unwrap().clone();
+    let EntityKind::Insert(i) = &of(&theirs, "Block Reference").kind else { unreachable!() };
+    let copy = s.doc().unwrap().block(&i.block).unwrap().entities.iter().next().unwrap().clone();
+    assert_ne!(copy.handle, inner);
+    assert_eq!(xdata_handles(&of(&theirs, "Circle"), "APP"), [copy.handle], "into the other drawing's block");
+    assert_eq!(xdata_handles(&copy, "APP"), [of(&theirs, "Line").handle], "out of it");
+    assert_eq!(xdata_handles(&of(&ours, "Circle"), "APP"), [inner], "into this drawing's own definition");
 }
