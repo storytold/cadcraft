@@ -6,7 +6,7 @@ use cadcraft_doc::{Attrib, Drawing, EntityKind, HAlign, Handle, MText, Text, VAl
 use cadcraft_geom::{Bounds2, Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::{frame, text_anchor};
+use super::{frame, runs_down, text_anchor};
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::props::LeftOut;
 use crate::cmd::{CommandSpec, bad, targets};
@@ -53,10 +53,15 @@ impl Facing {
 
 /// The middle of what is drawn across a text that faces `rot`, at half its height: `middle` is the
 /// middle of its box. Slanted letters lean out of the box, and lines can be shorter than it. Up and
-/// down the box counts, not the letters: `Room` and `gym` turned side by side stay in one line.
-fn middle_of(drawn: impl Iterator<Item = Vec2>, middle: Vec2, rot: f64) -> Vec2 {
+/// down the box counts, not the letters: `Room` and `gym` turned side by side stay in one line. The
+/// box is one letter high, so of a `column` (a vertical style) what is drawn counts both ways.
+fn middle_of(drawn: impl Iterator<Item = Vec2>, middle: Vec2, rot: f64, column: bool) -> Vec2 {
     let drawn = Bounds2::from_points(drawn.map(|p| p.rotate(-rot)));
-    if drawn.is_empty() { middle } else { Vec2::new(drawn.center().x, middle.rotate(-rot).y).rotate(rot) }
+    if drawn.is_empty() {
+        return middle;
+    }
+    let up = if column { drawn.center().y } else { middle.rotate(-rot).y };
+    Vec2::new(drawn.center().x, up).rotate(rot)
 }
 
 /// The turn that makes `t` face as asked, about its middle; none when it already does.
@@ -67,7 +72,8 @@ fn text_turn(d: &Drawing, t: &Text, facing: Facing) -> Option<(Vec2, f64)> {
     let seen = if f.backwards && f.upside_down { f.rot + PI } else { f.rot };
     let by = facing.turn(seen)?;
     let shaped = cadcraft_render::place_text_entity(d, t, &t.value).0;
-    let middle = middle_of(shaped.outlines().into_iter().flatten(), text_anchor(&sized, &f, (HAlign::Center, VAlign::Middle)), f.rot);
+    let middle =
+        middle_of(shaped.outlines().into_iter().flatten(), text_anchor(&sized, &f, (HAlign::Center, VAlign::Middle)), f.rot, runs_down(&f.font));
     (middle.x.is_finite() && middle.y.is_finite()).then_some((middle, by))
 }
 
@@ -79,7 +85,8 @@ fn mtext_turn(d: &Drawing, m: &MText, facing: Facing) -> Option<(Vec2, f64)> {
     let laid = cadcraft_render::layout_mtext_entity(d, &probe);
     // The layout's box is as wide as the column; with nothing drawn the text turns where it is.
     let drawn = laid.strokes.iter().any(|s| !s.is_empty());
-    let middle = if drawn { middle_of(laid.strokes.iter().flatten().copied(), laid.bounds.center(), 0.0) } else { Vec2::ZERO };
+    let column = d.text_style(&m.style).is_some_and(|ts| runs_down(&cadcraft_render::style_font(ts)));
+    let middle = if drawn { middle_of(laid.strokes.iter().flatten().copied(), laid.bounds.center(), 0.0, column) } else { Vec2::ZERO };
     (middle.x.is_finite() && middle.y.is_finite()).then(|| (m.insert.xy() + middle.rotate(m.rotation), by))
 }
 

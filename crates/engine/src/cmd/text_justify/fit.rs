@@ -4,7 +4,7 @@ use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, Text, VAlign};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{Frame, frame, two_points};
+use super::{Frame, frame, runs_down, two_points};
 use crate::cmd::machines::{SelOutcome, SelectPhase, number};
 use crate::cmd::props::LeftOut;
 use crate::cmd::{CommandSpec, bad, targets};
@@ -14,7 +14,7 @@ pub(super) fn spec() -> CommandSpec {
     CommandSpec::new("textfit", "Fit Text", run)
         .menu(&["Tools", "Additional Tools", "Fit Text"])
         .params(
-            "{handle | handles? (default the selection; TEXT and attribute definitions), \
+            "{handle | handles? (default the selection; TEXT and attribute definitions, not in a vertical style), \
              one of: end ([x, y]: how far the text runs, measured along it), width (its new width, the same for each text), \
              start? ([x, y]: where the text starts; default where it does)} \
              → {changed, ignored, locked, widthFactor (of the last text)}. The width factor changes, the height and the angle do not",
@@ -104,6 +104,12 @@ fn text_of(kind: &mut EntityKind) -> Option<&mut Text> {
     }
 }
 
+/// Whether the letters of `t` stand below each other: the width factor doesn't change how far such
+/// a text runs.
+fn is_column(d: &Drawing, t: &Text) -> bool {
+    d.text_style(&t.style).is_some_and(|ts| runs_down(&cadcraft_render::style_font(ts)))
+}
+
 fn apply(s: &mut Session, hs: Vec<Handle>, start: Option<Vec2>, reach: Reach) -> Result<Value> {
     let (free, left_out) = LeftOut::split(s, hs)?;
     let d = s.doc()?;
@@ -112,7 +118,7 @@ fn apply(s: &mut Session, hs: Vec<Handle>, start: Option<Vec2>, reach: Reach) ->
     for h in &free {
         let Some(e) = d.entity(*h) else { continue };
         let mut kind = e.kind.clone();
-        let Some(t) = text_of(&mut kind) else { continue };
+        let Some(t) = text_of(&mut kind).filter(|t| !is_column(d, t)) else { continue };
         let new = fitted(d, t, start, reach).map_err(|why| bad("textfit", why))?;
         factor = json!(new.width_factor);
         if !as_it_was(t, &new) {
@@ -170,7 +176,13 @@ impl FitM {
     /// Take the first text of `hs` that can be fitted, or say why there is none.
     fn take(&mut self, s: &mut Session, hs: &[Handle]) -> Result<()> {
         let d = s.doc()?;
-        self.picked = hs.iter().copied().find(|h| d.entity(*h).is_some_and(|e| text_of(&mut e.kind.clone()).is_some()));
+        let mut column = false;
+        self.picked = hs.iter().copied().find(|h| {
+            let Some(mut kind) = d.entity(*h).map(|e| e.kind.clone()) else { return false };
+            let down = text_of(&mut kind).map(|t| is_column(d, t));
+            column |= down == Some(true);
+            down == Some(false)
+        });
         match self.picked {
             Some(h) => {
                 if let Err(e) = LeftOut::refuse(s, h) {
@@ -178,6 +190,7 @@ impl FitM {
                     self.picked = None;
                 }
             }
+            None if column => s.echo("Text in a vertical style has no width to fit."),
             None => s.echo("Object selected is not single-line text."),
         }
         if self.picked.is_none() {

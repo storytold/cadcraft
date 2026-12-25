@@ -94,6 +94,11 @@ struct Frame {
     upside_down: bool,
 }
 
+/// Whether the letters stand below each other (a vertical style).
+fn runs_down(font: &TextFont) -> bool {
+    matches!(font, TextFont::Shx(f) if f.vertical)
+}
+
 fn frame(d: &Drawing, t: &Text) -> Frame {
     let ts = d.text_style(&t.style).cloned().unwrap_or_default();
     let font = cadcraft_render::style_font(&ts);

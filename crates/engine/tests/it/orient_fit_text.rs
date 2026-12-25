@@ -140,6 +140,37 @@ fn torient_turns_slanted_text_and_text_between_two_points_in_one_place() {
     assert!((a - b).abs() < 1e-9, "{a} and {b}");
 }
 
+/// Text in a vertical style runs down from its start: a column turns about its own middle too, and
+/// has no width to fit.
+#[test]
+fn vertical_text_turns_in_place_and_is_not_fitted() {
+    // Of our own making: a dual font whose C is a line 6 up, drawn 8 lower in vertical text.
+    let font = "*0,4,cadcraft vertical test\n6,2,2,0\n*67,12,UCC\n2,14,8,(0,-8),1,064,2,14,8,(0,-6),040,0\n";
+    cadcraft_fonts::shx::register("cadcraft-orient-vertical.shx", &cadcraft_fonts::shx::compile(font).unwrap()).unwrap();
+    let mut s = Session::new();
+    let style = cadcraft_doc::TextStyle { name: "Down".into(), font: "cadcraft-orient-vertical.shx".into(), vertical: true, ..Default::default() };
+    s.doc_mut().unwrap().text_styles.push(style);
+    let mut hs = Vec::new();
+    for justify in ["L", "MC", "TR"] {
+        let h = made(&mut s, "text", json!({"at": [30, 5], "text": "CC", "height": 1, "rotation": 180, "justify": justify, "style": "Down"}));
+        let before = ink(s.doc().unwrap(), text(&s, h));
+        assert!(before.height() > 2.0, "a column: {before:?}");
+        assert_eq!(s.execute("torient", &json!({"handles": [h.hex()]})).unwrap()["changed"], 1);
+        same(before, ink(s.doc().unwrap(), text(&s, h)), justify);
+        assert_eq!(degrees(text(&s, h).rotation), 0.0);
+        hs.push(h);
+    }
+    let was = text(&s, hs[0]).clone();
+    let plain = made(&mut s, "text", json!({"at": [0, 0], "text": "Room", "height": 2}));
+    let r = s.execute("textfit", &json!({"handles": [hs[0].hex(), plain.hex()], "width": 9})).unwrap();
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(1), &json!(1)), "{r}");
+    assert_eq!(text(&s, hs[0]), &was);
+    s.set_selection(vec![hs[0]]);
+    s.cmdline("TEXTFIT").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("vertical")), "{:?}", s.log);
+    assert!(s.current_prompt().unwrap().message.contains("Select"), "asks for another");
+}
+
 #[test]
 fn torient_turns_mtext_about_its_lines_and_attributes_each_by_itself() {
     let mut s = Session::new();
@@ -147,7 +178,9 @@ fn torient_turns_mtext_about_its_lines_and_attributes_each_by_itself() {
     let m = made(&mut s, "mtext", json!({"at": [10, 5], "text": "HIH", "height": 2, "width": 40, "rotation": 180}));
     let before = mink(s.doc().unwrap(), mtext(&s, m)).center();
     s.execute("torient", &json!({"handles": [m.hex()]})).unwrap();
-    assert!(before.dist(mink(s.doc().unwrap(), mtext(&s, m)).center()) < 2.0, "stays by where it was, not across the column");
+    let after = mink(s.doc().unwrap(), mtext(&s, m)).center();
+    // Across, the letters' own middle; up and down, the middle of the line, which is near it.
+    assert!((before.x - after.x).abs() < 1e-6 && (before.y - after.y).abs() < 0.5, "{before:?} to {after:?}");
     assert_eq!(degrees(mtext(&s, m).rotation), 0.0);
 
     let a = made(&mut s, "attdef", json!({"tag": "NO", "default": "HIH", "at": [3, 0], "height": 1}));
@@ -167,9 +200,15 @@ fn torient_turns_mtext_about_its_lines_and_attributes_each_by_itself() {
             i.attribs[0].multiline = Some(MultilineAttrib { mtext: ml, read_as: "HIH".into() });
         })
         .unwrap();
+    let lines = |s: &Session| {
+        let EntityKind::Insert(i) = kind(s, i) else { panic!() };
+        i.attribs[0].multiline_text().unwrap().clone()
+    };
+    let before = mink(s.doc().unwrap(), &lines(&s)).center();
     s.execute("torient", &json!({"handles": [i.hex()]})).unwrap();
-    let EntityKind::Insert(i) = kind(&s, i) else { panic!() };
-    assert_eq!(degrees(i.attribs[0].multiline_text().unwrap().rotation), 0.0);
+    let after = mink(s.doc().unwrap(), &lines(&s)).center();
+    assert!((before.x - after.x).abs() < 1e-6 && (before.y - after.y).abs() < 0.5, "{before:?} to {after:?}");
+    assert_eq!(degrees(lines(&s).rotation), 0.0);
 }
 
 /// Where the text starts and ends along itself, as the FIT justification measures it.
@@ -205,7 +244,6 @@ fn textfit_changes_the_width_and_nothing_else() {
     }
 }
 
-/// A text written backwards runs from its start to the left.
 #[test]
 fn textfit_to_the_width_a_text_has_is_no_change() {
     let mut s = Session::new();
@@ -227,6 +265,7 @@ fn textfit_to_the_width_a_text_has_is_no_change() {
     assert_eq!((&r["changed"], text(&s, h).insert.x), (&json!(1), 1e9 + 0.5));
 }
 
+/// A text written backwards runs from its start to the left.
 #[test]
 fn textfit_measures_a_backwards_text_the_way_it_runs() {
     let mut s = Session::new();
