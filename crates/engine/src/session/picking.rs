@@ -107,7 +107,7 @@ impl Session {
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
+        match self.pick_here(&space, p, ap)? {
             Some(h) => self.idle_pick(h, shift),
             None => {
                 let window = self.fresh_window(p, false);
@@ -168,6 +168,9 @@ impl Session {
     /// that snap (`END`, `MID`…) skip live geometry, as the cursor preview did, and the point
     /// keeps the grid snap and ortho the cursor showed. Explicit typed points never come here.
     pub fn input_point_empty(&mut self, p: Vec2) -> Result<()> {
+        // Resolve a value the frames are working out before marking the press, so its nested
+        // input cannot clear the mark before this point reaches the command.
+        self.lisp_settle_answer();
         self.empty_pick = true;
         let r = self.input(Input::Point(p));
         self.empty_pick = false;
@@ -222,7 +225,8 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        self.pick_doc().map(|d| select::pick_all_in(&d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
+        let Some(d) = self.pick_doc().ok() else { return Vec::new() };
+        select::pick_all_in_shown(&d, &self.space(), self.viewport_frozen(), p, ap, self.view_pick_handles.as_deref())
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping
@@ -302,9 +306,7 @@ impl Session {
         {
             return Ok((d.space_of(h).as_ref() == Some(space)).then_some(h));
         }
-        // The viewport shows model space only: its frozen layers hide nothing on the sheet.
-        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in(&*self.pick_doc()?, space, frozen, p, aperture))
+        self.pick_here(space, p, aperture)
     }
 }
 
@@ -386,6 +388,30 @@ mod tests {
         assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
         assert_eq!(s.select_mode.as_ref().map(|m| m.pts.len()), Some(1), "the coverage miss dropped the point, keeping the typed mode waiting");
         assert!(s.running.is_some(), "the selection command still waits for a drawn point");
+    }
+
+    /// A coverage miss at TRIM/EXTEND's object prompt does not start a fence or crossing stage
+    /// against live geometry: the command stays at the same pick prompt.
+    #[test]
+    fn an_uncovered_press_does_not_start_a_trim_or_extend_fence_or_crossing() {
+        for command in ["trim", "extend"] {
+            for mode in [0, 1] {
+                let mut s = Session::new();
+                s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+                s.doc_mut().unwrap().header.set_i64("TRIMEXTENDMODE", mode);
+                s.cmdline(command).unwrap();
+                if mode == 0 {
+                    // Standard mode starts by choosing cutting/boundary edges; Enter takes all.
+                    s.input(Input::Enter).unwrap();
+                }
+                let before = s.current_prompt().map(|p| p.message);
+                assert!(before.as_deref().is_some_and(|m| m.starts_with("Select object to")), "{command} {mode}: {before:?}");
+                s.input_point_empty(Vec2::new(-50.0, -50.0)).unwrap();
+                let after = s.current_prompt().map(|p| p.message);
+                assert_eq!(after, before, "{command} {mode}: the uncovered press started a fence or crossing");
+                assert!(s.running.is_some(), "{command} {mode}: the command ended");
+            }
+        }
     }
 
     #[test]

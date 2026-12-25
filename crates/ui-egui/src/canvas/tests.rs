@@ -1169,6 +1169,85 @@ fn a_cancelled_drag_does_not_complete_a_same_corner_replacement_window() {
     assert!(app.session.selection().is_empty(), "the old release selected from the replacement: {:?}", app.session.selection());
 }
 
+/// A screen-coordinate control click completing a typed W/C/BOX uses the same prospective
+/// footprint check as a canvas click: both points covered is not enough when another corner of
+/// the world-aligned box lies in the visible undrawn region.
+#[test]
+fn control_screen_window_checks_prospective_footprint_coverage() {
+    let (mut app, ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
+    // Rebuild the viewport contents at a turned original view, then pan quietly far enough that a
+    // strip of the rotated viewport is visibly blank.
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: v.center + Vec2::new(55.0, 0.0), twist: 0.4, ..v });
+    }
+    layout_frame(&mut app, &ctx, Vec::new());
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: v.center - Vec2::new(55.0, 0.0), twist: 0.4, ..v });
+    }
+    let rect = app.canvas.rect.expect("the canvas has a rect");
+    let view = app.session.state().unwrap().view();
+    let xf = Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height, twist: view.twist };
+    app.canvas.xf = Some(xf);
+    // Find two covered screen points whose world-aligned box corner is visibly uncovered.
+    let mut pts = Vec::new();
+    let mut y = rect.top() + 10.0;
+    while y < rect.bottom() {
+        let mut x = rect.left() + 10.0;
+        while x < rect.right() {
+            let p = Pos2::new(x, y);
+            let w = xf.to_world(p);
+            if super::content_covers_model(&app, w) && super::content_covers_visible_model(&app, w) {
+                pts.push((p, w));
+            }
+            x += 25.0;
+        }
+        y += 25.0;
+    }
+    let mut pair = None;
+    'search: for &(pa, a) in &pts {
+        for &(pb, b) in &pts {
+            if Bounds2::new(a, b).corners().iter().any(|c| !super::content_covers_visible_model(&app, *c)) {
+                pair = Some((pa, pb));
+                break 'search;
+            }
+        }
+    }
+    let (pa, pb) = pair.expect("a rotated split viewport has two covered points with an uncovered box corner");
+    app.session.start("erase").unwrap();
+    app.cmdline("w");
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": pa.x, "y": pa.y, "space": "screen"}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    assert_eq!(app.session.select_mode.as_ref().map(|m| m.pts.len()), Some(1), "the first covered corner starts W");
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": pb.x, "y": pb.y, "space": "screen"}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    assert_eq!(app.session.select_mode.as_ref().map(|m| m.pts.len()), Some(1), "the control click completed a box with an uncovered corner");
+}
+
+/// A covered click whose pick aperture reaches an object wholly outside the installed viewport
+/// geometry must not pick it: screen-derived hits are constrained to what the viewport drew.
+#[test]
+fn a_covered_click_does_not_pick_an_object_beyond_installed_coverage() {
+    let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport();
+    app.session.execute("line", &serde_json::json!({ "points": [[-43.5, -5.0], [-43.5, 5.0]] })).unwrap();
+    let raw = Vec2::new(-42.9, 0.0);
+    assert!(super::content_covers_model(&app, raw), "the click point is inside the installed coverage");
+    let ap = app.session.pixel_size() * app.session.settings.pickbox.max(1.0) * 1.5;
+    assert!(raw.dist(Vec2::new(-43.5, 0.0)) <= ap, "the undrawn line lies within the pick aperture: {} <= {}", raw.dist(Vec2::new(-43.5, 0.0)), ap);
+    let at = xf.to_screen(raw);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(&mut app, ui, true, Some(at), Some(raw), xf.scale));
+    out.textures_delta.clear();
+    assert_eq!(app.canvas.hover, None, "hover picked an object beyond installed coverage through the aperture");
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(at), button(true)]);
+    press_frame(&mut app, &ctx, xf, 0.1, vec![button(false)]);
+    assert!(app.session.selection().is_empty(), "the covered click picked an object outside installed coverage: {:?}", app.session.selection());
+    assert!(app.session.pending_window.is_some(), "the empty covered press opens an idle selection window");
+}
+
 /// A selection window corner or typed selection vertex that is off screen is not a blank area
 /// the installed viewport has failed to draw: it must stay open across canvas passes.
 #[test]

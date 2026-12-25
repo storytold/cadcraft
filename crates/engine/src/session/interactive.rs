@@ -493,7 +493,7 @@ impl Session {
                     let hs = self.drag_window_hits(pw.corner, p)?;
                     return Ok(Some(Input::Pick(cmd::groups::expand(self, hs))));
                 }
-                match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
+                match self.pick_here(&space, p, ap)? {
                     Some(h) => Ok(Some(Input::Pick(cmd::groups::expand(self, vec![h])))),
                     None => {
                         let window = self.fresh_window(p, true);

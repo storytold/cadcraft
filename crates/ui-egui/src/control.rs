@@ -455,12 +455,18 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             // A screen point acts on what the canvas draws there, like a press on the canvas. A
             // blank area of the active viewport whose background rebuild is still in flight has no
             // drawn geometry to pick; explicit world coordinates are not restricted.
-            let covered = !screen || crate::canvas::content_covers_model(app, wp);
-            let shift = p.get("shift").and_then(Value::as_bool).unwrap_or(false);
+            if screen {
+                crate::canvas::sync_view_pick_handles(app);
+            }
             // Drop a selection window or typed footprint whose saved points are in an area the
             // installed geometry no longer draws before this click can complete it, as a canvas
             // press does.
             crate::canvas::discard_uncovered_selection(app);
+            let covered = !screen
+                || (crate::canvas::content_covers_model(app, wp)
+                    && (app.session.select_mode.is_none() || crate::canvas::select_mode_covered(app, Some(wp))));
+            let shift = p.get("shift").and_then(Value::as_bool).unwrap_or(false);
+            let screen_pointer = app.session.set_screen_pointer(screen);
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
                 _ if app.session.prompting() && !covered && app.session.picking_objects() => app.session.click_empty(wp, shift),
@@ -469,6 +475,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 _ if !covered => app.session.idle_click_empty(wp, shift),
                 _ => app.session.idle_click(wp, shift),
             };
+            app.session.set_screen_pointer(screen_pointer);
             match r {
                 Ok(()) => ok(json!({"world": [wp.x, wp.y], "state": cmdline_state(app)})),
                 Err(e) => err(e),

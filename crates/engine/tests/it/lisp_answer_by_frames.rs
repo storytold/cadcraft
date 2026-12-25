@@ -4,6 +4,7 @@
 use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, Session};
+use serde_json::json;
 
 /// A loop that never ends within any allowance, counting in `i`.
 const ENDLESS: &str = "(setq i 0) (while (< i 2000000000) (setq i (1+ i)))";
@@ -121,6 +122,20 @@ fn an_input_during_the_expression_comes_after_its_value() {
     let ends: Vec<(Vec2, Vec2)> =
         s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a.xy(), l.b.xy())) } else { None }).collect();
     assert_eq!(ends, [(Vec2::new(0.0, 0.0), Vec2::new(5.0, 5.0)), (Vec2::new(5.0, 5.0), Vec2::new(10.0, 0.0))]);
+}
+
+/// An uncovered click arriving while an answer is still worked out settles that answer first and
+/// keeps the click a coverage miss: it cannot reach live geometry as a pick or start a window.
+#[test]
+fn an_uncovered_click_after_a_pending_answer_stays_a_miss() {
+    let mut s = session(true);
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.cmdline("erase").unwrap();
+    assert_eq!(running(&s), Some("erase"));
+    s.cmdline(&slow("(list 5 0)")).unwrap();
+    assert!(s.lisp_busy(), "the answer waits for the next frame");
+    s.input_point_empty(Vec2::new(-5.0, -5.0)).unwrap();
+    assert!(s.pending_window.is_none(), "the uncovered click started a window against live geometry");
 }
 
 /// A script's line is answered before its next line is read, in a host with frames too: nothing

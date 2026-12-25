@@ -22,6 +22,38 @@ impl Session {
         self.window_id = self.window_id.wrapping_add(1);
         PendingWindow { id: self.window_id, corner, during_command }
     }
+
+    /// Set the handles the active viewport's installed view draws for screen-derived picks;
+    /// `None` lifts the restriction (no installed split viewport coverage).
+    pub fn set_view_pick_handles(&mut self, handles: Option<Arc<std::collections::HashSet<Handle>>>) {
+        self.view_pick_handles = handles;
+    }
+
+    /// Mark input being processed as screen-pointer input; returns the previous setting.
+    pub fn set_screen_pointer(&mut self, active: bool) -> bool {
+        std::mem::replace(&mut self.screen_pointer, active)
+    }
+
+    fn screen_pick_handles(&self) -> Option<&std::collections::HashSet<Handle>> {
+        if self.screen_pointer { self.view_pick_handles.as_deref() } else { None }
+    }
+
+    /// Pick the topmost object in `space` at `p` shown by the active viewport's installed
+    /// geometry (the canvas's pointer hover and cycling queries).
+    pub fn pick_shown(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
+        let d = self.pick_doc()?;
+        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
+        Ok(select::pick_in_shown(&d, space, frozen, p, aperture, self.view_pick_handles.as_deref()))
+    }
+
+    /// Pick at a screen-derived point (or explicit input when [`Session::set_screen_pointer`] is
+    /// false): object prompts and selections use this so screen picks stay within installed
+    /// viewport geometry.
+    pub(crate) fn pick_here(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
+        let d = self.pick_doc()?;
+        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
+        Ok(select::pick_in_shown(&d, space, frozen, p, aperture, self.screen_pick_handles()))
+    }
 }
 
 /// What is pending at a command's prompt besides the prompt itself, kept while a transparent

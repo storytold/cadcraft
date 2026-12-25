@@ -729,6 +729,11 @@ impl Interactive for TrimM {
                     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
                     let space = s.space();
                     let Some(h) = s.pick_object(&space, p, ap)? else {
+                        // A coverage miss is not a confirmed empty pick: it starts no fence or
+                        // crossing against live geometry the viewport has not drawn.
+                        if s.click_is_empty() {
+                            return Ok(Step::Continue);
+                        }
                         // A pick in empty space starts a two-point fence in Quick mode (as in
                         // AutoCAD, #1594) and a crossing window in Standard mode.
                         self.stage = if quick { Stage::QuickFence(p) } else { Stage::Crossing(Some(p)) };

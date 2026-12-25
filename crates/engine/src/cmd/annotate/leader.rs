@@ -138,7 +138,8 @@ impl Interactive for LeaderM {
                     Input::Pick(hs) => hs.first().copied(),
                     Input::Point(p) => {
                         let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
-                        crate::select::pick_in(&*s.pick_doc()?, &s.state()?.edit_space(), s.viewport_frozen(), *p, ap)
+                        let space = s.state()?.edit_space();
+                        s.pick_here(&space, *p, ap)?
                     }
                     _ => None,
                 };

@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use super::draw::draw_list;
 use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Weights, Xf, rebuild};
 
@@ -164,6 +167,9 @@ fn installed_serves(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2, k
 #[derive(Default)]
 pub(super) struct VpContent {
     list: DisplayList,
+    /// Top-level entity handles whose geometry the installed list draws (clipped to its build
+    /// area): screen-derived picks may hit only these.
+    drawn: Arc<HashSet<Handle>>,
     /// What the list was built from (see [`ContentKey`]).
     pub(super) key: Option<ContentKey>,
     /// The viewport's view (centre, height) the list was built for, and the paper area it covers.
@@ -230,6 +236,17 @@ impl VpContent {
         self.coverage_gen
     }
 
+    /// Handles drawn in the installed coverage for screen-derived picks; `None` when no
+    /// installed coverage restricts picking (the key is absent, so every point is covered), and
+    /// an empty set when the view twist no longer matches what was built.
+    pub(super) fn pick_handles(&self, vp: &cadcraft_doc::Viewport) -> Option<Arc<HashSet<Handle>>> {
+        self.key?;
+        if self.twist != vp.view_twist() {
+            return Some(Arc::new(HashSet::new()));
+        }
+        Some(self.drawn.clone())
+    }
+
     /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
     pub(super) fn invalidate(&mut self) {
         if self.key.take().is_some() {
@@ -266,6 +283,7 @@ impl VpContent {
     /// actually coloured it for, so a background change makes the draw path rebuild it.
     fn install_build(&mut self, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2, built: rebuild::Built) -> f64 {
         self.list = built.list;
+        self.drawn = Arc::new(self.list.prims.iter().map(|p| p.handle).collect());
         self.key = Some(key);
         self.view = view;
         self.twist = twist;
@@ -412,7 +430,8 @@ struct VpBuild {
 /// twist change, or no worker).
 fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_render::Options) -> f64 {
     let t0 = crate::now_ms();
-    c.list = cadcraft_render::viewport_content(&build.doc, &build.space, build.handle, build.area, opts);
+    c.list = cadcraft_render::viewport_content_with_handles(&build.doc, &build.space, build.handle, build.area, opts);
+    c.drawn = Arc::new(c.list.prims.iter().map(|p| p.handle).collect());
     c.key = Some(build.key);
     c.view = build.view;
     c.twist = build.twist;

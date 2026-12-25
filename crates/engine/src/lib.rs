@@ -237,6 +237,12 @@ pub struct Session {
     /// command started (a paused routine's `*error*` handler can copy). Taken by the paste.
     pub paste_expects: Option<u64>,
     pub pending_window: Option<PendingWindow>,
+    /// Handles drawn by the active split viewport's installed display list, restricting screen
+    /// pointer picks to drawn objects; `None` when no installed viewport constrains picking.
+    view_pick_handles: Option<Arc<std::collections::HashSet<Handle>>>,
+    /// Whether the input being processed comes from a screen pointer (so the installed pick
+    /// handles constrain it); typed or programmatic input leaves it false.
+    screen_pointer: bool,
     /// Serial for the next pending selection window's identity.
     window_id: u64,
     /// The document and selection at the press that opened `pending_window` with no command
@@ -354,6 +360,8 @@ impl Session {
             clipboard_base: Vec2::ZERO,
             paste_expects: None,
             pending_window: None,
+            view_pick_handles: None,
+            screen_pointer: false,
             window_id: 0,
             idle_press_state: None,
             select_mode: None,

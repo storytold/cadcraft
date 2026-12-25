@@ -29,10 +29,10 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
     }
     let unit_mm = paper::unit_mm_of(d, e.handle);
     match &poly {
-        Some(p) => contents(b, d, (e.handle, vp), p.bounds(), &Clip::Poly(p), unit_mm),
+        Some(p) => contents(b, d, (e.handle, vp), p.bounds(), &Clip::Poly(p), unit_mm, false),
         None => {
             if let Some(rect) = viewport_rect(vp) {
-                contents(b, d, (e.handle, vp), rect, &Clip::Rect(rect), unit_mm);
+                contents(b, d, (e.handle, vp), rect, &Clip::Rect(rect), unit_mm, false);
             }
         }
     }
@@ -62,6 +62,16 @@ fn viewport_rect(vp: &cadcraft_doc::Viewport) -> Option<Bounds2> {
 /// geometry instead of rebuilding the layout (see [`Options::skip_viewport`]). Empty when the
 /// viewport shows nothing.
 pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds2, opts: &Options) -> DisplayList {
+    build_viewport_content(d, space, handle, area, opts, false)
+}
+
+/// [`viewport_content`] with every primitive carrying the handle of the model entity that drew
+/// it, for the canvas to constrain screen-derived picks to installed geometry.
+pub fn viewport_content_with_handles(d: &Drawing, space: &Space, handle: Handle, area: Bounds2, opts: &Options) -> DisplayList {
+    build_viewport_content(d, space, handle, area, opts, true)
+}
+
+fn build_viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds2, opts: &Options, by_entity: bool) -> DisplayList {
     let Some(e) = d.space(space).and_then(|s| s.get(handle)) else { return DisplayList::default() };
     let EntityKind::Viewport(vp) = &e.kind else { return DisplayList::default() };
     if !viewport_shown(d, e, vp) || area.is_empty() || !(area.min.is_finite() && area.max.is_finite()) {
@@ -93,14 +103,22 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    contents(&mut b, d, (handle, vp), area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
+    contents(&mut b, d, (handle, vp), area, &Clip::Rect(area), paper::unit_mm_of(d, handle), by_entity);
     b.list
 }
 
 /// Model space seen through viewport `handle` (`vp`), in paper units, appended to `b`'s list
 /// clipped to `clip`; `area` (the clip's bounds on paper) picks the model objects to draw, and
 /// the objects inside blocks: those that cannot reach it are not built (#1719).
-fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::Viewport), area: Bounds2, clip: &Clip, unit_mm: f64) {
+fn contents(
+    b: &mut Builder,
+    d: &Drawing,
+    (handle, vp): (Handle, &cadcraft_doc::Viewport),
+    area: Bounds2,
+    clip: &Clip,
+    unit_mm: f64,
+    by_entity: bool,
+) {
     if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on || b.opts.cancelled() {
         return;
     }
@@ -209,7 +227,13 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                             break;
                         }
                         if seen(&cull, me, &win) {
+                            let before = part.list.prims.len();
                             entity(&mut part, &c, me);
+                            if by_entity {
+                                for p in &mut part.list.prims[before..] {
+                                    p.handle = me.handle;
+                                }
+                            }
                         }
                     }
                     part.list
@@ -225,7 +249,13 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                 return;
             }
             if seen(&cull, me, &win) {
+                let before = sub.list.prims.len();
                 entity(&mut sub, &c, me);
+                if by_entity {
+                    for p in &mut sub.list.prims[before..] {
+                        p.handle = me.handle;
+                    }
+                }
             }
         }
     }

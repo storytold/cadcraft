@@ -146,7 +146,7 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
     let t0 = crate::now_ms();
     let list = match req.target {
         BuildTarget::Space => cadcraft_render::build(&req.doc, &req.space, &req.opts),
-        BuildTarget::Viewport { handle, area } => cadcraft_render::viewport_content(&req.doc, &req.space, handle, area, &req.opts),
+        BuildTarget::Viewport { handle, area } => cadcraft_render::viewport_content_with_handles(&req.doc, &req.space, handle, area, &req.opts),
     };
     if cancelled(&req.opts) {
         return None;

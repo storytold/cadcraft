@@ -1,5 +1,7 @@
 //! Hit testing and window/crossing selection.
 
+use std::collections::HashSet;
+
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Prim, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, Line, Vec2, point_in_polygon};
 
@@ -1746,6 +1748,14 @@ pub fn pick_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture:
     pick_with(d, space, &ix, frozen, p, aperture)
 }
 
+/// [`pick_in`] restricted to the objects in `shown`: screen-derived picks use the handles the
+/// installed display list drew, so an aperture at a covered point cannot reach an object wholly
+/// in an undrawn region.
+pub fn pick_in_shown(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64, shown: Option<&HashSet<Handle>>) -> Option<Handle> {
+    let ix = spatial::index(d, space);
+    pick_with_shown(d, space, &ix, frozen, p, aperture, shown)
+}
+
 /// The chord tolerance a pick with `aperture` measures at: a quarter of the aperture or finer,
 /// the same over each twofold zoom. The hit geometry kept between picks belongs to a tolerance
 /// ([`hit_geom_cache`]): following the zoom exactly, every wheel notch would make all of it again.
@@ -1770,11 +1780,24 @@ pub(crate) fn pick_with(
     p: Vec2,
     aperture: f64,
 ) -> Option<Handle> {
-    pick_scanning(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN)
+    pick_with_shown(d, space, ix, frozen, p, aperture, None)
+}
+
+pub(crate) fn pick_with_shown(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    p: Vec2,
+    aperture: f64,
+    shown: Option<&HashSet<Handle>>,
+) -> Option<Handle> {
+    pick_scanning_shown(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN, shown)
 }
 
 /// [`pick_with`] with its limits: up to `sorted_max` candidates are sorted, more are read topmost
 /// first, up to `budget` of them, before the rest are sorted.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pick_scanning(
     d: &Drawing,
@@ -1786,6 +1809,21 @@ pub(crate) fn pick_scanning(
     sorted_max: usize,
     budget: usize,
 ) -> Option<Handle> {
+    pick_scanning_shown(d, space, ix, frozen, p, aperture, sorted_max, budget, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_scanning_shown(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    p: Vec2,
+    aperture: f64,
+    sorted_max: usize,
+    budget: usize,
+    shown: Option<&HashSet<Handle>>,
+) -> Option<Handle> {
     let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
     // One viewport's boxes, and one check that the cached hit geometry is current, serve every
@@ -1793,6 +1831,9 @@ pub(crate) fn pick_scanning(
     let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
     let _cache = hit_geom_cache::scope(d, frozen);
     let hit = |e: &Entity, known: Option<Bounds2>| {
+        if shown.is_some_and(|shown| !shown.contains(&e.handle)) {
+            return false;
+        }
         let view = &mut *view.borrow_mut();
         selectable(d, space, e, frozen)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
@@ -1840,6 +1881,11 @@ pub fn pick_all(d: &Drawing, space: &Space, p: Vec2, aperture: f64) -> Vec<Handl
 
 /// [`pick_all`] through a layout viewport that freezes the layers in `frozen` ([`pick_in`]).
 pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64) -> Vec<Handle> {
+    pick_all_in_shown(d, space, frozen, p, aperture, None)
+}
+
+/// [`pick_all_in`] restricted to the objects in `shown`.
+pub fn pick_all_in_shown(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64, shown: Option<&HashSet<Handle>>) -> Vec<Handle> {
     let ix = spatial::index(d, space);
     let probe = Bounds2::new(p, p).expand(aperture);
     let Some(cands) = candidates(d, space, &ix, &probe.expand(aperture), true, true) else { return Vec::new() };
@@ -1847,7 +1893,8 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
     let _cache = hit_geom_cache::scope(d, frozen);
     cands
         .filter(|(e, known)| {
-            selectable(d, space, e, frozen)
+            shown.is_none_or(|shown| shown.contains(&e.handle))
+                && selectable(d, space, e, frozen)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
                 && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
         })

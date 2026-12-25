@@ -45,7 +45,10 @@ use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
 pub(crate) use viewport::content_covers_model;
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
-use viewport::{HoverPart, VpContent, VpFrame, VpHighlight, content_covers_visible_model, draw_vp_content, ensure_vp_content, projection_xf};
+use viewport::{
+    HoverPart, VpContent, VpFrame, VpHighlight, content_covers_visible_model, draw_vp_content, ensure_vp_content, projection_xf, split_viewport,
+    stencil_clip,
+};
 use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label};
 
 /// World ↔ screen transform for the canvas rect.
@@ -1043,13 +1046,17 @@ fn hover_object(app: &CadApp, world: Vec2, scale: f64) -> Option<Handle> {
     let st = app.session.state().ok()?;
     let filter = app.session.settings.previewfilter;
     let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-    cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), world, ap)
+    app.session
+        .pick_shown(&st.edit_space(), world, ap)
+        .ok()
+        .flatten()
         .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)))
 }
 
 /// Update the hovered object, selection-cycling badge and related keyboard state for the pointer
 /// this frame (`raw_world` is the pointer in drawing units at `scale`).
 fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option<Pos2>, raw_world: Option<Vec2>, scale: f64) {
+    sync_view_pick_handles(app);
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
     let selecting = app.session.previews_selection();
@@ -1173,7 +1180,7 @@ fn refresh_pointer_for_installed(app: &mut CadApp, ctx: &egui::Context, inside: 
 /// viewport's installed coverage, optionally including `extra` as the point about to be added.
 /// Coverage is convex, so covered vertices keep fence and polygon edges covered too; a box checks
 /// the corners of its world bounds.
-fn select_mode_covered(app: &CadApp, extra: Option<Vec2>) -> bool {
+pub(crate) fn select_mode_covered(app: &CadApp, extra: Option<Vec2>) -> bool {
     use cadcraft_engine::select::SelectKind;
     let Some(mode) = app.session.select_mode.as_ref() else { return true };
     let covered = |p: Vec2| content_covers_visible_model(app, p);
@@ -1218,6 +1225,19 @@ pub(crate) fn retire_unowned_window(app: &mut CadApp) {
     }
 }
 
+/// Report the active split viewport's installed display-list handles to the session, so
+/// screen-derived picks cannot hit live objects wholly in a region the viewport has not drawn.
+pub(crate) fn sync_view_pick_handles(app: &mut CadApp) {
+    let handles = match app.session.state() {
+        Ok(st) => match st.active_viewport() {
+            Some((_, vp)) if split_viewport(st, stencil_clip(app)).is_some() => app.canvas.vp.pick_handles(&vp),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    app.session.set_view_pick_handles(handles);
+}
+
 struct PressContext {
     rect: Rect,
     xf: Xf,
@@ -1244,7 +1264,9 @@ struct PressContext {
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
+    sync_view_pick_handles(app);
     retire_unowned_window(app);
+    let screen_pointer = app.session.set_screen_pointer(true);
     let mut click_used = false;
     for step in steps {
         // An earlier step (ending a transparent command) can restore a saved window whose corner
@@ -1329,6 +1351,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         // The button came up where we didn't see it (outside the window, say).
         app.canvas.press = None;
     }
+    app.session.set_screen_pointer(screen_pointer);
     click_used
 }
 
@@ -1417,6 +1440,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.zoom_pending = false;
         let _ = app.session.fit_on_first_frame();
     }
+    sync_view_pick_handles(app);
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
@@ -1461,6 +1485,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
     // Layout mode takes a double-click on a rectangle (it opens the layout) before text or hatch editing could.
     let layout_on = app.canvas.layout.active(&app.session);
+    let screen_pointer = app.session.set_screen_pointer(true);
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
@@ -1474,6 +1499,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             active_clip: &active_clip,
         },
     ) else {
+        app.session.set_screen_pointer(screen_pointer);
         return;
     };
 
@@ -1593,6 +1619,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
 
     update_hover(app, ui, inside, hover_pos, raw_world, scale);
+    app.session.set_screen_pointer(screen_pointer);
 
     paint_canvas(CanvasPaint {
         app,
@@ -1749,6 +1776,14 @@ fn pick_command_point(
 /// with no command running it picks the object there or sets a selection window's corner.
 /// Returns whether the press opened a selection window.
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
+    sync_view_pick_handles(app);
+    let screen_pointer = app.session.set_screen_pointer(true);
+    let opened = press_at_inner(app, xf, ctx, pos, mods);
+    app.session.set_screen_pointer(screen_pointer);
+    opened
+}
+
+fn press_at_inner(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
     discard_uncovered_selection(app);
     let had_window = app.session.pending_window.is_some();
     let nested = app.session.suspended.is_some();
@@ -1860,6 +1895,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     } else {
         ensure_vp_content(app, &xf_paper, ui.ctx(), bg)
     };
+    sync_view_pick_handles(app);
     let coverage_changed = app.canvas.vp.coverage_generation() != coverage_before;
     let raw_world =
         if projection_changed || coverage_changed { refresh_pointer_for_installed(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };
