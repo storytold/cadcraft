@@ -58,13 +58,16 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         if o == h || edits.iter().any(|(x, _)| *x == o) || curves::is_locked(s, o) {
             continue;
         }
-        let Ok(oe) = curves::entity(s, o) else { continue };
+        let Some(oe) = curves::entity(s, o).ok().filter(|e| !crate::image_lock::is_locked(e)) else { continue };
         if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
             && let Some(ne) = stretch_shown(doc, &oe, j, to, view)
         {
             edits.push((o, ne));
         }
     }
+    // A grip stretch that would translate a locked image refuses the whole edit, before any
+    // object changes.
+    crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), false)?;
     let d = s.doc_mut()?;
     for (o, ne) in &mut edits {
         let (k, moves) = (&mut ne.kind, &ne.common.anno_moves);
@@ -161,7 +164,7 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
     g.get(i).copied().ok_or_else(|| bad(cmd, "no such grip"))
 }
 
-/// The displayed grip's planar point and its Z, when the entity has one.
+/// The displayed grip's planar point and its world height, when the entity has one.
 pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
     let kind = d.anno_shown_in(e, view);
     let Some(point) = kind.grips().get(index).copied() else {
@@ -169,7 +172,9 @@ pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: O
         let EntityKind::Insert(i) = &e.kind else { return None };
         return Some((shown_grips(d, e, view).get(index).copied()?, Some(i.insert.z)));
     };
-    Some((point, grip_z(&kind, index)))
+    // The elevation of a polyline or hatch runs along its normal: negated for one facing down.
+    let down = e.common.extrusion.z < 0.0 && matches!(kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+    Some((point, grip_z(&kind, index).map(|z| if down { -z } else { z })))
 }
 
 /// 3D base point for SCALE: explicit `base` (with optional Z or ELEVATION), or the selected grip's
@@ -263,9 +268,9 @@ fn run_grip(_s: &mut Session, _p: &Value) -> Result<Value> {
 const MAX_GRIPS: usize = 1000;
 
 /// The objects as they'd be after moving the grips `hot` by `delta`, with the grips of `others`
-/// that sit on a hot grip's point (connected objects stay connected). Locked objects and edits
-/// that would be degenerate are left out; several hot grips of one object move together.
-pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2) -> Vec<(Handle, Entity)> {
+/// that sit on a hot grip's point (connected objects stay connected). In-place edits skip
+/// passive image locks. Copy mode can place a copy of a locked image at the new position.
+pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Vec<(Handle, Entity)> {
     let Ok(d) = s.doc() else { return Vec::new() };
     let view = s.anno_view();
     // Every grip to move, per object, with its target point.
@@ -286,7 +291,11 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             if o == h {
                 continue;
             }
-            if let Some(j) = d.entity(o).and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
+            if let Some(j) = d
+                .entity(o)
+                .filter(|e| copy || !crate::image_lock::is_locked(e))
+                .and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol)))
+            {
                 add(o, j, from + delta);
             }
         }
@@ -325,15 +334,28 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
 /// Stretch the grips `hot` by `delta` (see [`stretched`]). With `copy` the stretched objects are
 /// added as copies and the originals stay. Returns the edited (or new) objects.
 pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Result<Vec<Handle>> {
-    let edits = stretched(s, hot, others, delta);
+    let edits = stretched(s, hot, others, delta, copy);
+    crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), copy)?;
+    // A copy is added to the drawing the command goes on in, so it is checked first, as in
+    // `edit_entities`: a copy with infinite or undefined numbers is refused, the drawing untouched.
+    if copy {
+        let d = s.doc()?;
+        if let Some((h, _)) = edits.iter().find(|(_, ne)| !crate::finite::entity_is_finite(d, ne)) {
+            return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
+        }
+    }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
-    for (h, ne) in edits {
+    let mut copies = Vec::new();
+    for (h, mut ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
+            crate::assoc::refresh_copy(&mut ne, d);
             let nh = d.new_handle();
             if let Some(st) = d.space_mut(&sp) {
+                super::blocks::roomtag::cut(&mut ne);
                 st.push(Entity { handle: nh, ..ne });
+                copies.push((h, nh));
                 out.push(nh);
             }
         } else {
@@ -344,6 +366,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             out.push(h);
         }
     }
+    super::blocks::roomtag::relink(d, &copies);
     Ok(out)
 }
 

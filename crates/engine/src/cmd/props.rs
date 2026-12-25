@@ -23,7 +23,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
+        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo().report_only(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
-             multileaders: text?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
@@ -1119,11 +1119,18 @@ fn run_ptype(s: &mut Session, p: &Value) -> Result<Value> {
             v.as_i64().filter(|m| (0..=100).contains(m) && m & !96 <= 4).ok_or_else(|| bad("ddptype", "`pdmode` must be 0..4, plus 32 and/or 64"))?,
         ),
     };
+    // Taking write access alone records an Undo step, even if the values are unchanged.
+    let header = &s.doc()?.header;
+    let mode = mode.filter(|&m| m != header.i64("PDMODE", 0));
+    let size = p.get("pdsize").and_then(Value::as_f64).filter(|&z| z != header.f64("PDSIZE", 0.0));
+    if mode.is_none() && size.is_none() {
+        return ok();
+    }
     let d = s.doc_mut()?;
     if let Some(m) = mode {
         d.header.set_i64("PDMODE", m);
     }
-    if let Some(z) = p.get("pdsize").and_then(Value::as_f64) {
+    if let Some(z) = size {
         d.header.set_f64("PDSIZE", z);
     }
     ok()
@@ -1173,6 +1180,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             };
             d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
+            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
+            super::layer::rename_linetype_in_copies(d, &from, &to);
             if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
                 d.header.set_str("CELTYPE", &to);
             }
@@ -1221,6 +1230,25 @@ mod tests {
         assert_eq!(col(&s), Color::ByLayer);
         s.execute("properties.set", &json!({ "handles": [h], "color": 0 })).unwrap();
         assert_eq!(col(&s), Color::ByBlock);
+    }
+
+    /// A saved layer state follows a renamed linetype: restoring it gave the layer the old name,
+    /// which the drawing no longer had.
+    #[test]
+    fn a_layer_state_follows_a_renamed_linetype() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("layer.new", &json!({ "name": "GUIDE", "linetype": "DASHED" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "S" })).unwrap();
+        s.execute("layer.set", &json!({ "name": "GUIDE", "linetype": "Continuous" })).unwrap();
+        s.execute("rename", &json!({ "table": "linetype", "from": "dashed", "to": "TIRETS" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "TIRETS");
+        for _ in 0..2 {
+            s.execute("undo", &json!({})).unwrap();
+        }
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "DASHED", "undo takes the state back too");
     }
 
     #[test]

@@ -478,8 +478,8 @@ impl Interactive for RenameM {
                 let kws: Vec<&str> = TYPES.iter().map(|(k, _, _)| *k).collect();
                 Prompt::new("Enter object type to rename", KW).kw(&kws)
             }
-            Stage::Old(t) => Prompt::new(format!("Enter old {} name", noun(t)), NAME),
-            Stage::New(t, _) => Prompt::new(format!("Enter new {} name", noun(t)), NAME),
+            Stage::Old(t) => Prompt::new(format!("Enter old {} name", noun(t)), NAME).quoted_names(),
+            Stage::New(t, _) => Prompt::new(format!("Enter new {} name", noun(t)), NAME).quoted_names(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

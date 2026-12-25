@@ -9,7 +9,10 @@ use super::helpers::{arc, circle, line, lwpoly, polygon_from_edge, polygon_typed
 
 use super::machines::number;
 use super::pline_opts::{Outcome, PlineAsk};
-use super::{CommandSpec, bad, bool_or, distinct_points, f64_or, f64_req, point_param, point_req, point_value, points_param, size_param, str_param};
+use super::{
+    CommandSpec, bad, bool_or, distinct_points, f64_or, f64_req, point_param, point_req, point_value, point3_value, points_param, points3_param,
+    size_param, str_param,
+};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, snap};
 
@@ -32,7 +35,7 @@ use solid::{SolidM, run_solid};
 pub(super) use spline::SplineM;
 use spline::run_spline;
 use text::{MTextM, TextM, run_mtext, run_text};
-pub(crate) use text::{fixed_height, justify, justify_prompt};
+pub(crate) use text::{baseline_end, fixed_height, justify, justify_prompt, spans_baseline, styled_width};
 
 /// Every draw command's spec: JSON parameters, menu path, aliases and the interactive prompt
 /// machine each command starts.
@@ -41,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("line", "Line", run_line)
             .menu(&["Draw", "Line"])
             .alias(&["l"])
-            .params("{points: [[x,y],...], closed?: bool}")
+            .params("{points: [[x,y] | [x,y,z],...] (z 0 when not given), closed?: bool}")
             .interactive(|_| Ok(Box::new(LineM::default()))),
         CommandSpec::new("pline", "Polyline", run_pline)
             .menu(&["Draw", "Polyline"])
@@ -76,11 +79,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("point", "Point", run_point)
             .menu(&["Draw", "Point", "Single Point"])
             .alias(&["po"])
-            .params("{at: [x,y]} | {points: [...]}")
+            .params("{at: [x,y] | [x,y,z]} | {points: [...]} (z 0 when not given)")
             .interactive(|_| Ok(Box::new(PointM { multiple: false }))),
         CommandSpec::new("point.multiple", "Multiple Point", run_point)
             .menu(&["Draw", "Point", "Multiple Point"])
-            .params("{points: [...]}")
+            .params("{points: [[x,y] | [x,y,z],...]} (z 0 when not given)")
             .interactive(|_| Ok(Box::new(PointM { multiple: true }))),
         CommandSpec::new("xline", "Construction Line", super::draw2::run_xline2)
             .menu(&["Draw", "Construction Line"])

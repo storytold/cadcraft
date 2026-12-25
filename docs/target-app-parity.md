@@ -206,7 +206,7 @@ depth both grew since 2026-10-07 and the weights are now written down; the hours
 the remaining work is depth and 3D.
 In the app's Save dialog, File ▸ Default Save Format (also Options ▸ Open and Save,
 `saveVersion`, default 2018) sets the version Save As and Export write, for opened drawings
-too; Save (QSAVE) of an opened file keeps its own version,
+too (the Save As dialog starts from it, and the version picked there is the one written); Save (QSAVE) of an opened file keeps its own version,
 subject to supported-version mapping and the DWG minimum. SAVEAS `version`
 overrides this choice and is remembered for later saves.
 
