@@ -123,7 +123,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.s(0, "POINT");
             common(w, e, owner, paper, "AcDbPoint");
             w.p(10, p.p);
-            thickness(w, e);
+            let n = plane_normal(e);
+            plane_thickness(w, e, n);
+            write_plane_normal(w, e, n);
             if p.angle != 0.0 {
                 w.f(50, p.angle.to_degrees());
             }
@@ -131,28 +133,38 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Circle(c) => {
             w.s(0, "CIRCLE");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, c.center);
+            let n = plane_normal(e);
+            plane_thickness(w, e, n);
+            w.p(10, n.map_or(c.center, |n| to_ocs(n, c.center)));
             w.f(40, c.radius);
+            write_plane_normal(w, e, n);
         }
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, a.center);
+            let n = plane_normal(e);
+            plane_thickness(w, e, n);
+            w.p(10, n.map_or(a.center, |n| to_ocs(n, a.center)));
             w.f(40, a.radius);
+            write_plane_normal(w, e, n);
+            let (start, end) = arc_angles(n, a.start, a.end);
             w.s(100, "AcDbArc");
-            w.f(50, a.start.to_degrees());
-            w.f(51, a.end.to_degrees());
+            w.f(50, start.to_degrees());
+            w.f(51, end.to_degrees());
         }
         EntityKind::Ellipse(el) => {
             w.s(0, "ELLIPSE");
             common(w, e, owner, paper, "AcDbEllipse");
             w.p(10, el.center);
             w.p(11, el.major);
+            // An axis along the normal is no ellipse of that plane (a rotated flat one that kept the
+            // normal of a plane it left): written in world form, as before.
+            let n = plane_normal(e).filter(|n| n.dot(el.major).abs() <= 1e-6 * n.len() * el.major.len());
+            write_plane_normal(w, e, n);
             w.f(40, el.ratio);
-            w.f(41, el.start);
-            w.f(42, el.end);
+            let (start, end) = ellipse_params(n, el.start, el.end);
+            w.f(41, start);
+            w.f(42, end);
         }
         EntityKind::LwPolyline(p) => {
             w.s(0, "LWPOLYLINE");
@@ -408,6 +420,10 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
             w.f(44, i.col_spacing);
             w.f(45, i.row_spacing);
         }
+        // A reference in a tilted plane is kept as read, in that plane's coordinates (the reader
+        // leaves it so): only its normal is written. Not when it has attributes: their text would
+        // not follow it into the plane.
+        write_plane_normal(w, e, plane_normal(e).filter(|_| i.attribs.is_empty()));
         if !i.attribs.is_empty() {
             // The block's definitions by tag, gathered once for all the attributes (#1923).
             let defs = d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
@@ -704,11 +720,18 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let solid = matches!(e.kind, EntityKind::Solid(_));
             w.s(0, if solid { "SOLID" } else { "TRACE" });
             common(w, e, owner, paper, "AcDbTrace");
-            w.p(10, s.corners[0]);
-            w.p(11, s.corners[1]);
-            w.p(12, s.corners[2]);
-            w.p(13, s.corners[3]);
-            thickness(w, e);
+            // The corners of a SOLID are at one elevation of its plane: pieces that kept the normal
+            // of the plane they were cut from (an arrowhead of an exploded dimension) are written in
+            // world form, as before.
+            let flat = |n: Vec3| s.corners.iter().all(|&p| (to_ocs(n, p).z - to_ocs(n, s.corners[0]).z).abs() <= 1e-9 * (1.0 + p.len()));
+            let n = plane_normal(e).filter(|&n| flat(n));
+            let c = s.corners.map(|p| n.map_or(p, |n| to_ocs(n, p)));
+            w.p(10, c[0]);
+            w.p(11, c[1]);
+            w.p(12, c[2]);
+            w.p(13, c[3]);
+            plane_thickness(w, e, n);
+            write_plane_normal(w, e, n);
         }
         EntityKind::Face3d(f) => {
             w.s(0, "3DFACE");
@@ -1034,8 +1057,8 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.s(1000, g.color2.name());
 }
 
-/// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They
-/// are written with no normal, so they extrude along Z: one whose normal points down Z extrudes
+/// Group 39 (thickness) of the entities written with no normal ([`plane_thickness`] covers those that
+/// are written with one), only when set. They extrude along Z: one whose normal points down Z extrudes
 /// the other way, and its thickness changes sign. That is exact for a normal of 0,0,-1; a tilted
 /// one pointing partly down only gets the closer of the two directions.
 fn thickness(w: &mut W, e: &Entity) {
@@ -1043,6 +1066,66 @@ fn thickness(w: &mut W, e: &Entity) {
     if t != 0.0 {
         w.f(39, t);
     }
+}
+
+/// The normal of the tilted plane a 2D object lies in (an elevation drawn in a vertical plane,
+/// say): its extrusion when that leaves the Z axis, either way up, by more than the 1e-3 of its
+/// Z component the readers allow as noise. `None` for the ordinary plane and for (0,0,-1), which MIRROR
+/// leaves: the reader turned that one into world coordinates and it is written as such, without a
+/// normal.
+fn plane_normal(e: &Entity) -> Option<Vec3> {
+    let n = e.common.extrusion;
+    (n.is_finite() && n.len() > 1e-12 && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
+}
+
+/// The angles of an arc as written, in the plane `n` that is written. The reader turns the angles of
+/// any extrusion with negative z round; they are turned back for a tilted plane. (0,0,-1) is written
+/// in world form, as before.
+fn arc_angles(n: Option<Vec3>, start: f64, end: f64) -> (f64, f64) {
+    match n {
+        Some(n) if n.z < 0.0 => (cadcraft_geom::norm_angle(std::f64::consts::PI - end), cadcraft_geom::norm_angle(std::f64::consts::PI - start)),
+        _ => (start, end),
+    }
+}
+
+/// The parameters of an ellipse as written: those of a partial ellipse in a plane facing down were
+/// turned round when read, and are turned back.
+fn ellipse_params(n: Option<Vec3>, start: f64, end: f64) -> (f64, f64) {
+    let partial = (cadcraft_geom::ccw_sweep(start, end) - std::f64::consts::TAU).abs() > 1e-9;
+    match n {
+        Some(n) if n.z < 0.0 && partial => (cadcraft_geom::norm_angle(-end), cadcraft_geom::norm_angle(-start)),
+        _ => (start, end),
+    }
+}
+
+/// Group 210 for an entity in a tilted plane `n` ([`plane_normal`]).
+fn write_plane_normal(w: &mut W, e: &Entity, n: Option<Vec3>) {
+    if n.is_some() {
+        extrusion(w, e);
+    }
+}
+
+/// Group 39 of an entity in a tilted plane: along the normal that is written, so its sign stays.
+/// Any other entity: as [`thickness`].
+fn plane_thickness(w: &mut W, e: &Entity, n: Option<Vec3>) {
+    if n.is_some() {
+        if e.common.thickness != 0.0 {
+            w.f(39, e.common.thickness);
+        }
+    } else {
+        thickness(w, e);
+    }
+}
+
+/// World point `p` in the object coordinate system of extrusion `n`: the inverse of the readers'
+/// OCS to WCS (the frame is orthonormal, so its transpose).
+fn to_ocs(n: Vec3, p: Vec3) -> Vec3 {
+    let m = cadcraft_geom::Mat4::ocs(n).m;
+    Vec3::new(
+        m[0][0] * p.x + m[1][0] * p.y + m[2][0] * p.z,
+        m[0][1] * p.x + m[1][1] * p.y + m[2][1] * p.z,
+        m[0][2] * p.x + m[1][2] * p.y + m[2][2] * p.z,
+    )
 }
 
 /// The extrusion (210) of an entity whose points are world coordinates, when it is not the Z axis.
