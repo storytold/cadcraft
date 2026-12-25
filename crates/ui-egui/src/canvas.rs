@@ -1197,6 +1197,9 @@ pub(crate) fn discard_uncovered_selection(app: &mut CadApp) {
     let corner = app.session.pending_window.as_ref().map(|w| w.corner);
     if corner.is_some_and(|p| !content_covers_visible_model(app, p)) {
         app.session.cancel_window();
+        if let Some(press) = app.canvas.press.as_mut() {
+            press.retire_window();
+        }
     }
     if app.session.select_mode.is_some() && !select_mode_covered(app, None) {
         app.session.select_mode = None;
@@ -1256,7 +1259,11 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 }
                 if press_takes(app, &xf, pos) {
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
-                    app.canvas.press = Some(press::Press::new(pos, opened));
+                    let mut press = press::Press::new(pos, opened);
+                    if opened && let Some(window) = app.session.pending_window {
+                        press.remember_window(window);
+                    }
+                    app.canvas.press = Some(press);
                 } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
                     // A grip with no command running: clicked when the button comes up. egui
                     // calls a press held longer than 0.8 s a drag, and a slow drawing's frames
@@ -1285,7 +1292,8 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     continue;
                 }
                 // PICKDRAG off: a window takes two clicks, a drag doesn't close it (#1032).
-                if app.session.settings.pickdrag && p.released_as_drag(pos, now) && p.opened_window && app.session.pending_window.is_some() {
+                let pending = app.session.pending_window;
+                if app.session.settings.pickdrag && p.released_as_drag(pos, now) && p.owns_window(pending) {
                     let end = xf.to_world(pos);
                     let covered = content_covers_model(app, end);
                     let done = if app.session.prompting() {
@@ -1298,7 +1306,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     if let Err(e) = done {
                         app.session.echo(e.to_string());
                     }
-                } else if p.may_clear(pos) {
+                } else if p.may_clear(pos) && p.owns_window(pending) {
                     app.session.idle_release();
                 }
             }

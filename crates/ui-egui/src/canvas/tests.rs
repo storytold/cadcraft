@@ -1053,6 +1053,85 @@ fn an_implied_window_whose_corner_became_undrawn_is_dropped() {
     assert!(app.session.select_mode.is_none(), "an undrawn footprint is dropped");
 }
 
+/// A held PICKDRAG window that coverage cancels is retired: a Control click can open a
+/// replacement window before the physical release, and that release must not complete the
+/// replacement from the old drag.
+#[test]
+fn a_cancelled_drag_does_not_complete_a_replacement_window_on_release() {
+    let (mut app, ctx, xf, drawn, _undrawn) = panned_split_viewport();
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // A covered press opens a window and keeps its press held.
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(drawn), button(drawn, true)]);
+    assert!(app.session.pending_window.is_some(), "the covered press opens a window");
+    assert!(app.canvas.press.is_some_and(|p| p.opened_window), "the press owns the window");
+    // Changing the view twist invalidates the installed coverage while the press is still down.
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { twist: 0.2, ..v });
+    }
+    discard_uncovered_selection(&mut app);
+    assert!(app.session.pending_window.is_none(), "coverage cancelled the held window");
+    // Restore the covered view; a Control click at a covered empty point opens a replacement.
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { twist: 0.0, ..v });
+    }
+    let replacement = Vec2::new(-38.0, 0.0);
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": replacement.x, "y": replacement.y}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    let after_click = app.session.pending_window.expect("the control click opened a replacement window");
+    assert!(after_click.corner.near(replacement, 1e-9), "replacement corner: {:?}", after_click.corner);
+    // The physical button comes up after a drag; it must retire with its cancelled window and
+    // leave the replacement untouched.
+    let drag = xf.to_screen(Vec2::new(-36.0, 0.0));
+    press_frame(&mut app, &ctx, xf, 0.1, vec![egui::Event::PointerMoved(drag)]);
+    press_frame(&mut app, &ctx, xf, 0.4, vec![egui::Event::PointerMoved(drag), button(drag, false)]);
+    let remaining = app.session.pending_window.expect("the old release completed the replacement window");
+    assert!(remaining.corner.near(replacement, 1e-9), "the old release moved the replacement corner: {:?}", remaining.corner);
+    assert!(app.session.selection().is_empty(), "the old release selected from the replacement: {:?}", app.session.selection());
+}
+
+/// A held PICKDRAG window cancelled by a coverage-miss Control click must not let the old
+/// physical release complete a replacement window opened afterwards.
+#[test]
+fn a_coverage_miss_control_click_retires_a_held_drag_window() {
+    let (mut app, ctx, xf, drawn, undrawn) = panned_split_viewport();
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(drawn), button(drawn, true)]);
+    assert!(app.session.pending_window.is_some(), "the covered press opens a window");
+    assert!(app.canvas.press.is_some_and(|p| p.opened_window), "the press owns the window");
+    app.canvas.xf = Some(xf);
+    // A screen Control click in the undrawn part cancels the open window while held.
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": undrawn.x, "y": undrawn.y, "space": "screen"}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    assert!(app.session.pending_window.is_none(), "the coverage-miss click cancelled the held window");
+    // A covered empty Control click opens a replacement window.
+    let replacement = Vec2::new(-38.0, 0.0);
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": replacement.x, "y": replacement.y}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    let after_click = app.session.pending_window.expect("the control click opened a replacement window");
+    assert!(after_click.corner.near(replacement, 1e-9), "replacement corner: {:?}", after_click.corner);
+    // The old physical drag release must not complete the replacement.
+    let drag = xf.to_screen(Vec2::new(-36.0, 0.0));
+    press_frame(&mut app, &ctx, xf, 0.1, vec![egui::Event::PointerMoved(drag)]);
+    press_frame(&mut app, &ctx, xf, 0.4, vec![egui::Event::PointerMoved(drag), button(drag, false)]);
+    let remaining = app.session.pending_window.expect("the old release completed the replacement window");
+    assert!(remaining.corner.near(replacement, 1e-9), "the old release moved the replacement corner: {:?}", remaining.corner);
+    assert!(app.session.selection().is_empty(), "the old release selected from the replacement: {:?}", app.session.selection());
+}
+
 /// A selection window corner or typed selection vertex that is off screen is not a blank area
 /// the installed viewport has failed to draw: it must stay open across canvas passes.
 #[test]
