@@ -29,6 +29,30 @@ fn line(x: f64) -> EntityKind {
     EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::ZERO, b: Vec3::new(x, 0.0, 0.0) })
 }
 
+/// A dimension drawn by `block`.
+fn dim(block: &str) -> EntityKind {
+    use cadcraft_engine::doc::{DimKind, Dimension};
+    EntityKind::Dimension(Dimension {
+        kind: DimKind::Linear { rotation: 0.0 },
+        defpt: Vec3::new(15.0, 5.0, 0.0),
+        text_mid: Vec3::new(7.0, 5.0, 0.0),
+        p13: Vec3::ZERO,
+        p14: Vec3::new(30.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 30.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some(block.into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: Vec3::ZERO,
+    })
+}
+
 fn handle_of(s: &Session, ty: &str) -> String {
     s.doc().unwrap().model.iter().find(|e| e.kind.type_name() == ty).unwrap().handle.hex()
 }
@@ -381,31 +405,11 @@ fn a_named_block_whose_dimension_draws_another_block_shows_the_other_definition(
 
 #[test]
 fn a_named_block_whose_dimension_block_has_another_generated_name_keeps_this_drawings_definition() {
-    use cadcraft_engine::doc::{DimKind, Dimension};
     // PART holds the same dimension in both drawings; the block it draws holds the same line but
     // is named `*D1` here and `*D3` in the other drawing.
     let blocks = |drawn_name: &str, first: u64| {
-        let dim = Dimension {
-            kind: DimKind::Linear { rotation: 0.0 },
-            defpt: Vec3::new(15.0, 5.0, 0.0),
-            text_mid: Vec3::new(7.0, 5.0, 0.0),
-            p13: Vec3::ZERO,
-            p14: Vec3::new(30.0, 0.0, 0.0),
-            p15: Vec3::ZERO,
-            p16: Vec3::ZERO,
-            text: String::new(),
-            style: "Standard".into(),
-            measurement: 30.0,
-            text_rotation: 0.0,
-            user_text_pos: false,
-            block: Some(drawn_name.into()),
-            overrides: Default::default(),
-            assoc: Vec::new(),
-            marks: Default::default(),
-            insertion_point: Vec3::ZERO,
-        };
         let mut part = Block::new("PART");
-        part.entities.push(Entity::new(Handle(first), EntityKind::Dimension(dim)));
+        part.entities.push(Entity::new(Handle(first), dim(drawn_name)));
         let mut drawn = Block::new(drawn_name);
         drawn.entities.push(Entity::new(Handle(first + 1), line(1.0)));
         [part, drawn]
@@ -1172,22 +1176,10 @@ fn the_export_from_the_block_editor_shows_the_block_being_edited() {
 /// 0, not the object at the same place in this drawing's definition.
 #[test]
 fn a_link_into_a_block_too_deep_to_compare_names_no_other_object() {
-    use cadcraft_engine::doc::MAX_BLOCK_DEPTH;
-    // The object of the innermost block.
-    let nest = |d: &mut Drawing, last: EntityKind| {
-        let mut h = Handle(0);
-        for k in 0..=MAX_BLOCK_DEPTH {
-            let kind = if k == MAX_BLOCK_DEPTH { last.clone() } else { EntityKind::Insert(insert(&format!("B{}", k + 1))) };
-            let mut b = Block::new(&format!("B{k}"));
-            h = d.new_handle();
-            b.entities.push(Entity::new(h, kind));
-            d.blocks.insert(b.name.clone(), Arc::new(b));
-        }
-        h
-    };
     let (mut cur, mut other) = (Drawing::new_metric(), Drawing::new_metric());
-    nest(&mut cur, line(1.0));
-    let deep = nest(&mut other, EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 }));
+    deep_chain(&mut cur, line(1.0));
+    let last = deep_chain(&mut other, EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 }));
+    let deep = other.block(&last).unwrap().entities.iter().next().unwrap().handle;
     other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("B0"))).unwrap();
     let xdata = app_xdata("APP", "deep", &[deep]);
     other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
@@ -1199,4 +1191,119 @@ fn a_link_into_a_block_too_deep_to_compare_names_no_other_object() {
     let theirs = members(&s, r["compared"].as_str().unwrap());
     let l = theirs.iter().find(|e| e.kind.type_name() == "Line").unwrap();
     assert_eq!(xdata_handles(l, "APP"), [Handle(0)]);
+}
+
+/// A chain of blocks as deep as COMPARE reads, `B0` to the last, which holds `last`. Returns the
+/// last block's name.
+fn deep_chain(d: &mut Drawing, last: EntityKind) -> String {
+    use cadcraft_engine::doc::MAX_BLOCK_DEPTH;
+    for k in 0..=MAX_BLOCK_DEPTH {
+        let kind = if k == MAX_BLOCK_DEPTH { last.clone() } else { EntityKind::Insert(insert(&format!("B{}", k + 1))) };
+        let mut b = Block::new(&format!("B{k}"));
+        b.entities.push(Entity::new(d.new_handle(), kind));
+        d.blocks.insert(b.name.clone(), Arc::new(b));
+    }
+    format!("B{MAX_BLOCK_DEPTH}")
+}
+
+/// A block first met too deep in a chain to be read is still read where it is inserted directly.
+#[test]
+fn a_block_met_too_deep_first_is_compared_where_it_is_inserted_directly() {
+    let drawing = |end: f64| {
+        let mut d = Drawing::new_metric();
+        let last = deep_chain(&mut d, line(end));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert("B0"))).unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(&last))).unwrap();
+        (d, last)
+    };
+    let ((cur, _), (other, last)) = (drawing(1.0), drawing(2.0));
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(r["counts"]["changed"], 1, "{r}");
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    let EntityKind::Insert(i) = &theirs[0].kind else { unreachable!() };
+    assert_eq!(ends(&s, &i.block), [2.0], "the other drawing's {last}");
+}
+
+/// What COMPARE finds does not depend on which of two references comes first in the drawing.
+#[test]
+fn the_order_of_references_to_a_deep_chain_makes_no_difference() {
+    let drawing = |names: [&str; 2]| {
+        let mut d = Drawing::new_metric();
+        deep_chain(&mut d, line(1.0));
+        for n in names {
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(n))).unwrap();
+        }
+        d
+    };
+    let mut s = Session::empty();
+    s.open_drawing(drawing(["B0", "B9"]), "Other.dxf", None);
+    s.open_drawing(drawing(["B9", "B0"]), "Cur.dxf", None);
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(r["counts"]["common"], 2, "{r}");
+}
+
+/// Two dimensions of a block can share one generated block here and have one each in the other
+/// drawing: a link into either names the copy of the shared one.
+#[test]
+fn links_into_two_generated_blocks_that_are_one_here_both_name_its_object() {
+    let drawing = |generated: [&str; 2]| {
+        let mut d = Drawing::new_metric();
+        let mut part = Block::new("PART");
+        let mut drawn = Vec::new();
+        for n in generated {
+            part.entities.push(Entity::new(d.new_handle(), dim(n)));
+            if !d.blocks.contains_key(n) {
+                let mut b = Block::new(n);
+                drawn.push(d.new_handle());
+                b.entities.push(Entity::new(drawn[drawn.len() - 1], line(1.0)));
+                d.blocks.insert(n.into(), Arc::new(b));
+            }
+        }
+        d.blocks.insert("PART".into(), Arc::new(part));
+        (d, drawn)
+    };
+    let (cur, _) = drawing(["*D1", "*D1"]);
+    let (mut other, drawn) = drawing(["*D2", "*D3"]);
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("PART"))).unwrap();
+    let xdata = app_xdata("APP", "to-both", &drawn);
+    other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    let of = |ty: &str| theirs.iter().find(|e| e.kind.type_name() == ty).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(i) = &of("Block Reference").kind else { unreachable!() };
+    let first = d.block(&i.block).unwrap().entities.iter().next().unwrap().clone();
+    let EntityKind::Dimension(dm) = &first.kind else { unreachable!() };
+    let copy = d.block(dm.block.as_deref().unwrap()).unwrap().entities.iter().next().unwrap().handle;
+    assert_eq!(xdata_handles(of("Line"), "APP"), [copy, copy]);
+}
+
+/// The layout compared can be renamed in the other open drawing before the export: the kept copy
+/// still has it, and the message says so.
+#[test]
+fn a_compared_layout_renamed_in_the_other_drawing_is_shown_as_it_was() {
+    let layout = Space::Paper("Layout1".into());
+    let mut cur = Drawing::new_metric();
+    let mut other = cur.clone();
+    cur.add(&layout, Common::default(), line(1.0)).unwrap();
+    other.add(&layout, Common::default(), line(2.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    s.execute("document.switch", &json!({ "index": 0 })).unwrap();
+    s.execute("layout.rename", &json!({ "from": "Layout1", "to": "Plan" })).unwrap();
+    s.execute("document.switch", &json!({ "index": 1 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    assert_eq!(r["counts"]["compared"], 1, "{r}");
+    assert!(r["message"].as_str().unwrap().contains("layout"), "{r}");
 }

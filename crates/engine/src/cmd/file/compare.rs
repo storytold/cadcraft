@@ -5,7 +5,7 @@
 //! their xdata are changes too. The comparison stays on the session for the
 //! canvas overlay, next/previous navigation and COMPAREEXPORT until COMPARECLOSE.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -150,9 +150,13 @@ fn round(v: &mut Value, depth: usize) {
 /// block definition's contents.
 struct Signer<'a> {
     d: &'a Drawing,
-    blocks: HashMap<String, u64>,
-    /// The blocks of `blocks` too deep to look into: their signature covers only their name.
-    unread: HashSet<String>,
+    /// Blocks read whole: the signature, and how many levels of blocks are nested below.
+    blocks: HashMap<String, (u64, usize)>,
+    /// Blocks read from some depth that hold others past [`MAX_BLOCK_DEPTH`], signed by name only:
+    /// the signature from that depth.
+    cut: HashMap<(String, usize), u64>,
+    /// The deepest level reached in the block being signed.
+    reached: usize,
     work: usize,
     /// When set, a block's signature also covers its base point, units, annotative and overlay
     /// flags and xref file, with relative xref, image and data link paths taken from the folder
@@ -166,7 +170,7 @@ struct Signer<'a> {
 
 impl<'a> Signer<'a> {
     fn new(d: &'a Drawing) -> Self {
-        Signer { d, blocks: HashMap::new(), unread: HashSet::new(), work: 0, frames: None }
+        Signer { d, blocks: HashMap::new(), cut: HashMap::new(), reached: 0, work: 0, frames: None }
     }
     /// A signer whose block signatures also cover what changes how a reference draws the block.
     fn with_frames(d: &'a Drawing, folder: Option<&'a std::path::Path>) -> Self {
@@ -203,11 +207,23 @@ impl<'a> Signer<'a> {
         }
         h.finish()
     }
+    /// The signature of a block reached at `depth`. It does not depend on what was signed before:
+    /// a cached one is used only where reading the block again would give the same.
     fn block(&mut self, name: &str, depth: usize) -> u64 {
         let key = name.to_ascii_lowercase();
-        if let Some(v) = self.blocks.get(&key) {
+        if let Some(&(v, below)) = self.blocks.get(&key)
+            && depth + below < MAX_BLOCK_DEPTH
+        {
+            self.reached = self.reached.max(depth + below);
+            return v;
+        }
+        let at = (key, depth);
+        if let Some(v) = self.cut.get(&at) {
+            self.reached = MAX_BLOCK_DEPTH;
             return *v;
         }
+        let key = at.0;
+        let outer = std::mem::replace(&mut self.reached, depth);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let block = self.d.block(name);
         // With frames, an anonymous block (`*D3`, `*U7`) is signed by its contents only: the
@@ -248,10 +264,12 @@ impl<'a> Signer<'a> {
             }
         }
         let v = h.finish();
-        if depth >= MAX_BLOCK_DEPTH {
-            self.unread.insert(key.clone());
+        if self.reached < MAX_BLOCK_DEPTH {
+            self.blocks.insert(key, (v, self.reached - depth));
+        } else {
+            self.cut.insert((key, depth), v);
         }
-        self.blocks.insert(key, v);
+        self.reached = self.reached.max(outer);
         v
     }
 }

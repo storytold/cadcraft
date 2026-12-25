@@ -1,6 +1,7 @@
 //! COMPAREEXPORT: the comparison as a new drawing (a snapshot). The drawings are compared again
 //! when the command runs, so edits made since COMPARE count, in the other drawing too while it is
-//! open; a closed one, or one read from a file, is taken as it was at COMPARE. The new drawing's
+//! open; a closed one, one read from a file, or one that has lost the compared layout is taken as it
+//! was at COMPARE. The new drawing's
 //! model space holds copies of the other drawing's objects that differ, then copies of the
 //! current drawing's objects in the compared tab, as two groups, `COMPARE_COMPARED` and `COMPARE_CURRENT`. Objects
 //! only in this drawing or changed in it are drawn in the overlay's green, objects only in the
@@ -47,7 +48,7 @@ pub(super) fn spec() -> CommandSpec {
         .params(
             "{} → {index, title, current, compared: group names, counts: {current, compared}, truncated, message}: the comparison \
              as a new drawing, opened untitled. The drawings are compared again as they are now; another drawing that was \
-             closed, or was read from a file, is taken as it was at COMPARE",
+             closed, was read from a file or no longer has the compared layout is taken as it was at COMPARE",
         )
         .noundo()
 }
@@ -69,8 +70,11 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.state()?;
     let (uid, cur, title, cur_folder) = (st.uid, st.doc.clone(), st.title.clone(), folder_of(st.path.as_deref()));
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
-    let live = c.other_uid.and_then(|id| s.docs.iter().find(|d| d.uid == id));
-    let closed = c.other_uid.is_some() && live.is_none();
+    let open = c.other_uid.and_then(|id| s.docs.iter().find(|d| d.uid == id));
+    let closed = c.other_uid.is_some() && open.is_none();
+    // The layout compared can have been renamed or deleted there since; the kept copy has it.
+    let live = open.filter(|d| d.drawing().space(&c.space).is_some() || c.other.space(&c.space).is_none());
+    let layout_gone = open.is_some() && live.is_none();
     let other = live.map_or_else(|| c.other.clone(), |d| d.drawing().clone());
     let other_path = live.and_then(|d| d.path.as_deref()).or(c.other_path.as_deref());
     let name = format!("compare_{} vs {}.dwg", stem(&title), stem(live.map_or(&c.other_name, |d| &d.title)));
@@ -83,6 +87,9 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let mut notes = Vec::new();
     if closed {
         notes.push("the other drawing is closed, so it is shown as it was when COMPARE ran".to_string());
+    }
+    if layout_gone {
+        notes.push("the other drawing no longer has the compared layout, so it is shown as it was when COMPARE ran".to_string());
     }
     if truncated {
         notes.push(format!("only the first {MAX_OBJECTS} objects of each drawing were compared"));
@@ -452,8 +459,9 @@ struct Tinted {
     /// The drawing whose objects are being copied, set by [`add_group`].
     source: Source,
     /// An object of a definition that stands for one of the other drawing (its copy, or this
-    /// drawing's own when both draw the same) → the object there.
-    theirs: HashMap<Handle, Arc<Entity>>,
+    /// drawing's own when both draw the same) → the object there, or the objects of several generated
+    /// definitions there that this drawing has once.
+    theirs: HashMap<Handle, Vec<Arc<Entity>>>,
     /// Handle in this drawing → handle of its copy (the last one made).
     cur_map: HashMap<Handle, Handle>,
     /// Handle in the other drawing → handle of its copy (the last one made), or of the object that
@@ -717,19 +725,21 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
     let mut copy = Block { name: new.clone(), anonymous: dim_block, entities: EntityStore::new(), ..(*b).clone() };
     let mut objects = HashMap::new();
     for e in b.entities.iter() {
-        let there = if source == Source::Other { tinted.theirs.get(&e.handle).cloned() } else { None };
-        let old = there.as_ref().map_or(e.handle, |t| t.handle);
+        let there = if source == Source::Other { tinted.theirs.get(&e.handle).cloned().unwrap_or_default() } else { Vec::new() };
+        let old = if there.is_empty() { vec![e.handle] } else { there.iter().map(|t| t.handle).collect() };
         let h = d.new_handle();
         let mut e = Entity { handle: h, ..(**e).clone() };
-        if let Some(t) = there {
+        if let Some(t) = there.first() {
             e.common.xdata.clone_from(&t.common.xdata);
         }
         detach(&mut e.kind);
         paint(d, &mut e, color, tinted, depth + 1);
         copy.entities.push(e);
-        objects.insert(old, h);
-        if known {
-            tinted.source_map_mut(source).insert(old, h);
+        for old in old {
+            objects.insert(old, h);
+            if known {
+                tinted.source_map_mut(source).insert(old, h);
+            }
         }
     }
     d.blocks.insert(new.clone(), Arc::new(copy));
@@ -741,31 +751,47 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
 /// name there.
 type Renames = HashMap<String, String>;
 
-/// Note which object of the drawing `mine` signed stands for which of the one `theirs` signed in the
-/// definitions both have alike, given by their names in each, and in the blocks those refer to. The
+/// The definitions [`pair`] went through, by upper-case name in this drawing and in the other, with
+/// the lowest nesting depth each was reached at.
+#[derive(Default)]
+struct Paired {
+    here: HashMap<String, usize>,
+    there: HashMap<String, usize>,
+}
+
+impl Paired {
+    /// Whether going through the pair adds something: one of the two is new, or was only reached
+    /// deeper, where fewer of the blocks in it could be read. Generated blocks have other names in
+    /// the other drawing, and one here can stand for several there.
+    fn add(&mut self, here: &str, there: &str, depth: usize) -> bool {
+        let lower = |names: &mut HashMap<String, usize>, name: &str| {
+            let at = names.entry(name.to_ascii_uppercase()).or_insert(usize::MAX);
+            let new = depth < *at;
+            *at = depth.min(*at);
+            new
+        };
+        let (a, b) = (lower(&mut self.here, here), lower(&mut self.there, there));
+        a || b
+    }
+}
+
+/// Note which object of `mine` stands for which of `theirs` in the definitions both have alike, given by their names in each, and in the blocks those refer to. The
 /// same signature means the same objects in the same order, except in the blocks too deep for the
 /// signers to read, which are left out. `links` gets what the xdata there names.
-fn pair(
-    mine: &Signer,
-    theirs: &Signer,
-    mut shared: Vec<(String, String)>,
-    paired: &mut HashSet<String>,
-    tinted: &mut Tinted,
-    links: &mut HashSet<Handle>,
-) {
-    while let Some((here, there)) = shared.pop() {
-        let unread = mine.unread.contains(&here.to_ascii_lowercase()) || theirs.unread.contains(&there.to_ascii_lowercase());
-        if unread || !paired.insert(here.to_ascii_uppercase()) {
+fn pair(mine: &Drawing, theirs: &Drawing, shared: Vec<(String, String)>, paired: &mut Paired, tinted: &mut Tinted, links: &mut HashSet<Handle>) {
+    let mut todo: Vec<(String, String, usize)> = shared.into_iter().map(|(here, there)| (here, there, 0)).collect();
+    while let Some((here, there, depth)) = todo.pop() {
+        if depth >= MAX_BLOCK_DEPTH || !paired.add(&here, &there, depth) {
             continue;
         }
-        let (Some(a), Some(b)) = (mine.d.block(&here), theirs.d.block(&there)) else { continue };
+        let (Some(a), Some(b)) = (mine.block(&here), theirs.block(&there)) else { continue };
         for (e, t) in a.entities.iter().zip(b.entities.iter()) {
-            shared.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)));
+            todo.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)).map(|(x, y)| (x, y, depth + 1)));
             links.extend(named(t));
             if !from_xref(a) {
                 tinted.other_map.insert(t.handle, e.handle);
             }
-            tinted.theirs.insert(e.handle, t.clone());
+            tinted.theirs.entry(e.handle).or_default().push(t.clone());
         }
     }
 }
@@ -833,17 +859,17 @@ fn copy_blocks<'a>(
         needed.push(b.clone());
     }
     links.extend(needed.iter().flat_map(|b| b.entities.iter()).flat_map(|e| named(e)));
-    let mut paired = HashSet::new();
-    pair(&mine, &theirs, shared, &mut paired, tinted, &mut links);
+    let mut paired = Paired::default();
+    pair(d, other, shared, &mut paired, tinted, &mut links);
     // A handle can also name an object of a definition that none of the copied objects refers to.
     let linked = other.blocks.iter().filter(|(n, b)| {
-        !paired.contains(&n.to_ascii_uppercase())
+        paired.there.get(&n.to_ascii_uppercase()) != Some(&0)
             && !from_xref(b)
             && b.entities.iter().any(|e| links.contains(&e.handle))
             && same(&mut mine, &mut theirs, n, b)
     });
     let linked = linked.map(|(n, _)| (n.clone(), n.clone())).collect();
-    pair(&mine, &theirs, linked, &mut paired, tinted, &mut links);
+    pair(d, other, linked, &mut paired, tinted, &mut links);
     // Names `d` does not use stay; the others get free names, avoiding the kept ones.
     let mut renames = Renames::new();
     let mut taken: HashSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
@@ -874,7 +900,7 @@ fn copy_blocks<'a>(
             rename_refs(&mut copied.kind, &renames);
             copy.entities.push(copied);
             objects.insert(e.handle, h);
-            tinted.theirs.insert(h, e.clone());
+            tinted.theirs.insert(h, vec![e.clone()]);
             tinted.other_map.insert(e.handle, h);
         }
         rebase_block(&mut copy, folder);
