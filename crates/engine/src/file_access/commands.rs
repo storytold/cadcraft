@@ -309,6 +309,8 @@ pub const NO_FILES: &[&str] = &[
     "breakatpoint",
     "join",
     "justifytext",
+    "tcase",
+    "tcount",
     "draworder",
     "draworder.front",
     "draworder.back",

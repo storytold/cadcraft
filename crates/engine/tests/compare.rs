@@ -302,7 +302,7 @@ fn xdata_changes_count_only_when_asked_for() {
     }
     let r = s.execute("compare", &json!({"document": "There", "xdata": true})).unwrap();
     assert_eq!(counts(&r), (0, 0, 1, 0), "{r}");
-    assert_eq!(r["changed"], json!([{"handle": "900", "other": "900", "type": "Line", "what": "xdata", "xdata": ["Demo"]}]));
+    assert_eq!(r["changed"], json!([{"handle": "900", "other": "900", "type": "Line", "what": "xdata", "detail": {}, "xdata": ["Demo"]}]));
     assert_eq!(r["regions"].as_array().map(Vec::len), Some(1), "{r}");
     // The export compares again, the same way: the line of each drawing is in it.
     s.execute("compareexport", &json!({})).unwrap();

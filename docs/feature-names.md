@@ -10,6 +10,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Browse Layers...** (`LAYWALK`, 25 December 2026). It says what the window does in ordinary words, as **Isolate Layer** and **Freeze Layer** beside it do. A web search for “Browse Layers” together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
+**Number Text** (`TCOUNT`) and **Change Text Case** (`TCASE`, 24 December 2026). Both say what the command does in ordinary words. Microsoft Word, Adobe InDesign and Notepad++ use “change case” and “convert case” wording for the same function. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.
