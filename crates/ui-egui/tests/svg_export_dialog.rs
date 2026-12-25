@@ -1,4 +1,6 @@
 //! EXPORT to an SVG file asks whether the picture states its true size and has a background.
+//! In a binary of its own: it installs the real writers, which are process-wide, and other tests
+//! install stand-ins.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{ImageBackground, IoHooks, NotedIo, set_io, set_noted_io};

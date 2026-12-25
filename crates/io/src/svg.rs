@@ -114,12 +114,10 @@ pub(super) fn render_true_size(
     /// 1000 km: no part is as large, and the numbers still hold a hundredth of a millimetre.
     const MAX_MM: f64 = 1e9;
     let window = window.filter(|w| !w.is_empty());
-    let extents = window.unwrap_or_else(|| d.extents(space));
-    let side = extents.width().max(extents.height());
-    // Curves within 0.01 mm of their true shape, or a ten millionth of the picture when that is more.
+    // Curves within 0.01 mm of their true shape. The curves keep their own limit of a millionth of
+    // the radius (more than that only on one over 10 m) and of the points along a spline.
     let default = cadcraft_render::Options::default();
-    let fine = (0.01 / mm).max(if side.is_finite() { side * 1e-7 } else { 0.0 });
-    let tolerance = if fine > 0.0 { default.tolerance.min(fine) } else { default.tolerance };
+    let tolerance = default.tolerance.min(0.01 / mm);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency, tolerance, ..default });
     let area = window.unwrap_or(list.bounds);
     if area.is_empty() {
@@ -130,8 +128,9 @@ pub(super) fn render_true_size(
     let grow = Vec2::new((least - area.width()).max(0.0) / 2.0, (least - area.height()).max(0.0) / 2.0);
     let area = Bounds2 { min: area.min - grow, max: area.max + grow };
     let (short, long) = (area.width().min(area.height()), area.width().max(area.height()));
-    // The writer takes sides under 1e-9 units as none; far from the origin a short side is lost.
-    if !(short > 1e-8 && short * mm > 0.5 && long * mm <= MAX_MM) {
+    // The writer takes sides under 1e-9 units as none; far from the origin the numbers are too
+    // coarse to widen a short side.
+    if !(short > 1e-8 && short * mm > 0.999 && long * mm <= MAX_MM) {
         return Err(crate::IoError::Format(
             "the drawing is too large, too small or too far from the origin for its true size in millimetres; check its unit (UNITS)".into(),
         ));
@@ -433,13 +432,32 @@ mod tests {
     }
 
     #[test]
-    fn a_true_size_export_leaves_out_layers_that_do_not_plot() {
-        let mut d = drawing();
+    fn a_layer_that_does_not_plot_leaves_true_size_curves_as_fine() {
+        let points = |far: bool| {
+            let mut d = Drawing::new_metric();
+            let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 1.0 });
+            d.add(&Space::Model, Common::default(), circle).unwrap();
+            if far {
+                add_unplotted(&mut d, 1e6);
+            }
+            true_size(&d, 1000.0).matches(',').count()
+        };
+        assert_eq!(points(true), points(false));
+    }
+
+    /// A line to `x` on a layer that does not plot.
+    fn add_unplotted(d: &mut Drawing, x: f64) {
         let mut layer = d.layer("0").unwrap().clone();
         (layer.name, layer.plot) = ("Notes".into(), false);
         d.layers.push(layer);
-        let far = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(900.0, 5.0, 0.0) });
-        d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, far).unwrap();
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(x, 5.0, 0.0) });
+        d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, line).unwrap();
+    }
+
+    #[test]
+    fn a_true_size_export_leaves_out_layers_that_do_not_plot() {
+        let mut d = drawing();
+        add_unplotted(&mut d, 900.0);
         assert!((sizes(&true_size(&d, 1.0))[0] - 10.0).abs() < 1e-6);
     }
 
