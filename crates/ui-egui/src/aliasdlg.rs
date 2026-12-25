@@ -1,9 +1,10 @@
 //! The Command Aliases dialog (ALIASEDIT typed or from a menu): the user's aliases next to the
 //! built-in ones, Add, Edit and Remove, then OK or Apply. Built-in aliases are read-only; Edit on
-//! one adds a user alias of the same name, which wins over it. The dialog edits a copy and sends
-//! only the differences to ALIASEDIT, so it never forgets the alias file REINIT reads.
+//! one adds a user alias of the same name, which wins over it. The filter also finds commands no
+//! alias starts; Add begins with the one picked. The dialog edits a copy and sends only the
+//! differences to ALIASEDIT, so it never forgets the alias file REINIT reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
@@ -30,6 +31,8 @@ pub struct AliasDlgState {
     /// The alias file loaded last, which REINIT reads again.
     pub file: Option<String>,
     pub selected: Option<String>,
+    /// The command without an alias picked in the list: Add… starts with it.
+    pub picked: Option<String>,
     pub filter: String,
     pub form: Option<Form>,
     pub error: Option<String>,
@@ -120,6 +123,7 @@ pub fn save_form(st: &mut AliasDlgState) {
             }
             st.user.insert(name.clone(), id);
             st.selected = Some(name);
+            st.picked = None;
             st.form = None;
             st.error = None;
         }
@@ -204,6 +208,7 @@ pub fn import(app: &mut CadApp, path: &str) -> Result<(), String> {
                 st.file = Some(file);
                 st.form = None;
                 st.selected = None;
+                st.picked = None;
                 st.error = None;
                 st.warnings = warnings;
             }
@@ -253,11 +258,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let label = ui.label(crate::tl!("Filter"));
             ui.text_edit_singleline(&mut st.filter).labelled_by(label.id);
         });
-        let f = st.filter.trim().to_ascii_lowercase();
+        // An alias file writes LINE as *LINE, and the command line also takes _LINE and .LINE.
+        let f = st.filter.trim().trim_start_matches(['*', '_', '.']).to_ascii_lowercase();
         let mut names: Vec<&String> = st.user.keys().chain(built.keys().filter(|a| !st.user.contains_key(*a))).collect();
         names.sort();
-        // Edit and Remove act only on a selected row the filter shows.
+        // A filter also finds the commands that none of these aliases starts.
+        let started: BTreeSet<&str> = names.iter().filter_map(|a| st.user.get(*a).or_else(|| built.get(*a))).map(String::as_str).collect();
+        let bare = |id: &str| !f.is_empty() && id.contains(&f) && !id.contains('.') && !started.contains(id);
+        let mut without: Vec<&str> = cadcraft_engine::command_specs().iter().map(|c| c.id).filter(|id| bare(id)).collect();
+        without.sort_unstable();
+        // The buttons act only on a selected row the filter shows.
         let mut selected_shown = false;
+        st.picked = st.picked.take().filter(|p| without.contains(&p.as_str()));
+        let picked = st.picked.clone();
         egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("alias_rows").striped(true).num_columns(3).show(ui, |ui| {
                 ui.strong(crate::tl!("Alias"));
@@ -277,6 +290,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     let text = RichText::new(name.to_ascii_uppercase());
                     if ui.selectable_label(selected, if mine { text } else { text.weak() }).clicked() {
                         st.selected = Some(name.clone());
+                        st.picked = None;
                     }
                     ui.label(if mine { RichText::new(command.to_ascii_uppercase()) } else { RichText::new(command.to_ascii_uppercase()).weak() });
                     let note = match (mine, built.contains_key(name)) {
@@ -287,6 +301,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.label(RichText::new(note).small());
                     ui.end_row();
                 }
+                for id in without {
+                    ui.allocate_space(egui::Vec2::ZERO);
+                    let row = ui.selectable_label(picked.as_deref() == Some(id), id.to_ascii_uppercase());
+                    ui.ctx().accesskit_node_builder(row.id, |node| node.set_description(crate::tl!("no alias")));
+                    if row.clicked() {
+                        st.picked = Some(id.to_string());
+                        st.selected = None;
+                    }
+                    ui.label(RichText::new(crate::tl!("no alias")).small());
+                    ui.end_row();
+                }
             });
         });
         let sel = st.selected.clone().filter(|_| selected_shown);
@@ -294,7 +319,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let sel_known = sel.as_ref().is_some_and(|s| sel_mine || built.contains_key(s));
         ui.horizontal(|ui| {
             if ui.button(crate::tl!("Add…")).clicked() {
-                st.form = Some(Form::default());
+                st.form = Some(Form { command: picked.unwrap_or_default().to_ascii_uppercase(), ..Form::default() });
                 st.error = None;
             }
             if ui.add_enabled(sel_known, egui::Button::new(crate::tl!("Edit…"))).clicked()

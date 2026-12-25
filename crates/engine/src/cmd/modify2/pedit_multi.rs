@@ -296,7 +296,7 @@ impl PeditM {
             let open = matches!(curves::entity(s, h)?.kind, EntityKind::LwPolyline(p) if !p.closed);
             if open {
                 // A polyline that took on segments no longer goes back past the Join on Decurve.
-                if pedit_join(s, h, &rest, fuzz, self.join_type, false)? > 0 {
+                if pedit_join(s, h, &rest, fuzz, self.join_type, false)?.len() > 0 {
                     self.morig.remove(&h);
                 }
                 rest.retain(|o| s.doc().is_ok_and(|d| d.entity(*o).is_some()));

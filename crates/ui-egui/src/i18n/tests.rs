@@ -69,6 +69,20 @@ fn installed_chinese_supplement_serves_ordinary_and_menu_lookups() {
     assert_eq!(tr("en", KEY), KEY);
 }
 
+#[test]
+fn vi_center_justification_differs_from_the_center_object_snap() {
+    let ordinary = tr("vi", "Center");
+    let justification = tr_justify("vi", "Center");
+    assert_ne!(ordinary, "Center");
+    assert_ne!(justification, "Center");
+    assert_ne!(ordinary, justification);
+    assert_ne!(justification, tr_justify("vi", "Middle"));
+    with_language("vi", || {
+        assert_eq!(t("Center"), ordinary);
+        assert_eq!(justify("Center"), justification);
+    });
+}
+
 /// A prompt with options is translated without its own "or": the command line adds the
 /// translated " or [" before the options ("Select polyline or [Multiple]").
 #[test]
@@ -1054,7 +1068,7 @@ fn hebrew_renders_mixed_hebrew_numerals_and_latin_in_bidi_order() {
 }
 
 /// Arabic gives Stretch, Trim and Point words of their own: Stretch read «تمديد» like Extend,
-/// Trim's prompts said «قص» like Cut, and Point read «تأشير», the catalog's word for dimensioning.
+/// Trim's prompts said «قص» like Cut, and Point read «تأشير», then the catalog's word for dimensioning.
 #[test]
 fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     // The words themselves: a pair that merely differs also differs when a row is missing and both

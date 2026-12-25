@@ -1931,6 +1931,9 @@ pub(super) fn tags_kept_for(
     if let Some(name) = d.header.get("CMLEADERSTYLE").and_then(HVal::as_str) {
         xrecords.push((dxf_ext::MLEADER_STYLE_KEY.into(), w.h(), vec![name.to_string()]));
     }
+    // Only a file that holds the styles all the same says where they came from (an autosave).
+    let older_styles = old_visual_styles && version >= Version::R2013 && d.foreign.older_styles;
+    xrecords.extend(older_styles.then(|| (dxf_ext::OLDER_STYLES_KEY.into(), w.h(), vec!["1".into()])));
     let ucs_name = model_ucs(d).name;
     if !ucs_name.is_empty() {
         xrecords.push((dxf_ext::UCS_NAME_KEY.into(), w.h(), vec![ucs_name]));

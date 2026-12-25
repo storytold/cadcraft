@@ -889,6 +889,7 @@ dependencies = [
 name = "cadcraft-geom"
 version = "0.22.1"
 dependencies = [
+ "craft-dxf",
  "serde",
 ]
 

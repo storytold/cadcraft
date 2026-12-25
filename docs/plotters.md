@@ -166,7 +166,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     that view, where it must have a width and a height, and the plot is turned with it alone,
     whatever view is current. Without `twist` the corners are taken as given and turned with the
     current view. A `window` sent with its `twist` needs no `plotArea`.
-  - `exportpdf` takes the same options and always writes PDF.
+  - `exportpdf` takes the same options and always writes PDF. Typed, or chosen from the **File** menu,
+    it opens the Plot dialog without a printer; its OK asks for the PDF file.
 - `plotwindow {p1, p2}` takes two corners (drawing coordinates) picked in the current view and
   returns `{window, twist}`. Pass both to `plot`: in a turned view the corners alone are another
   rectangle.
