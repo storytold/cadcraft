@@ -164,7 +164,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         // A window is placed like model space, whatever the space (as in PDF).
         pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
     } else {
-        (Vec2::ZERO, paper::layout_offset(d, space, page.landscape, sheet.unit_mm))
+        (Vec2::ZERO, paper::layout_offset(&page, sheet.unit_mm))
     };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;

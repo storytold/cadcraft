@@ -73,6 +73,8 @@ pub struct PdfOptions {
     pub paper: Option<String>,
     /// Custom paper size in millimetres (portrait width, height).
     pub paper_mm: Option<(f64, f64)>,
+    /// Device media name for a layout plotted with the device's resolved `paper_mm`.
+    pub device_paper: Option<String>,
     pub landscape: Option<bool>,
     /// Fit the drawing to the printable area. Default: on for model space, off for layouts (1:1).
     pub fit: Option<bool>,
@@ -140,6 +142,7 @@ impl Default for PdfOptions {
             plot_style_table: None,
             paper: None,
             paper_mm: None,
+            device_paper: None,
             landscape: None,
             fit: None,
             scale: None,
@@ -187,6 +190,7 @@ impl PdfOptions {
             plot_style_table: v.get("plotStyleTable").and_then(Value::as_str).map(|s| s.chars().take(260).collect()),
             paper: v.get("paper").and_then(Value::as_str).map(str::to_string),
             paper_mm,
+            device_paper: v.get("devicePaper").and_then(Value::as_str).map(str::to_string),
             landscape: v.get("landscape").and_then(Value::as_bool),
             fit: v.get("fit").and_then(Value::as_bool),
             scale: num("scale").filter(|s| *s > 0.0),
@@ -361,7 +365,15 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         page.height_mm = ps.height_mm;
     }
     if let Some((w, h)) = o.paper_mm {
-        page.paper = format!("User ({w:.2} x {h:.2} MM)");
+        // The dialog can send the layout's own dimensions without its media name.
+        // Keep that name for the rotation unless the plot chose another paper.
+        if space.is_paper()
+            && let Some(name) = &o.device_paper
+        {
+            page.paper.clone_from(name);
+        } else if !space.is_paper() || (w, h) != (page.width_mm, page.height_mm) {
+            page.paper = format!("User ({w:.2} x {h:.2} MM)");
+        }
         page.width_mm = w.min(MAX_SHEET_MM);
         page.height_mm = h.min(MAX_SHEET_MM);
     }
@@ -723,7 +735,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         let (from, to) = placement(by, &b, fit, &sheet, o);
         Map { from, s, to, k }
     } else {
-        Map { from: Vec2::ZERO, s, to: paper::layout_offset(d, space, page.landscape, unit_mm), k }
+        Map { from: Vec2::ZERO, s, to: paper::layout_offset(&page, unit_mm), k }
     };
     // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;

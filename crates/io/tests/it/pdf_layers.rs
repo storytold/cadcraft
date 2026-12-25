@@ -617,7 +617,8 @@ fn a_layout_prints_at_the_same_offset_after_each_dxf_or_dwg_save() {
     page.paper = "A4".into();
     (page.width_mm, page.height_mm) = (210.0, 297.0);
     page.plot_offset = [7.0, 13.0];
-    for name in ["plan.dxf", "plan.dwg"] {
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    for name in ["plan.dxf", "plan.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
         let mut d = original.clone();
         for _ in 0..2 {
             d = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();

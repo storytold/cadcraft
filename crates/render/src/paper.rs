@@ -5,7 +5,7 @@
 //! Model-space plots have no stored page setup, so they take their units from the paper itself
 //! ([`model_page`], [`model_unit_mm`]).
 
-use cadcraft_doc::{Drawing, PageSetup, Space};
+use cadcraft_doc::{Drawing, PageSetup};
 use cadcraft_geom::{Bounds2, Vec2};
 
 /// Maximum model-space plot offset accepted by the PLOT command, in millimetres.
@@ -76,15 +76,14 @@ fn media_is_landscape(paper: &str) -> bool {
     matches!((num(sides.next()), num(sides.next())), (Some(w), Some(h)) if w > h)
 }
 
-/// Whole-sheet displacement in paper units. Use the stored media in this print's orientation:
-/// dialog dimensions can replace the name that determines rotation. DXF PLOTSETTINGS 46/47 are mm.
-pub fn layout_offset(d: &Drawing, space: &Space, landscape: bool, unit_mm: f64) -> Vec2 {
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return Vec2::ZERO };
+/// Whole-sheet displacement in paper units, using the paper and orientation of this print.
+/// DXF PLOTSETTINGS 46/47 are in mm.
+pub fn layout_offset(page: &PageSetup, unit_mm: f64) -> Vec2 {
     let [x, y] = page.plot_offset;
     if !page.plot_area.eq_ignore_ascii_case("layout") || [x, y] == [0.0; 2] || ![x, y].iter().all(|v| v.abs() <= MAX_PLOT_OFFSET_MM) {
         return Vec2::ZERO;
     }
-    let rotation = plot_paper(&PageSetup { landscape, ..page.clone() }).2;
+    let rotation = plot_paper(page).2;
     // Device axes swap on quarter turns (truedxf layout notes, d03820cf).
     let mm = if matches!(rotation, 1 | 3) { Vec2::new(y, x) } else { Vec2::new(x, y) };
     mm / unit_mm

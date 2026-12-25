@@ -928,6 +928,49 @@ fn the_offset_question_of_a_layout_with_stored_extents_follows_the_stored_placem
 }
 
 #[test]
+fn a_changed_paper_uses_the_same_sheet_offset_before_and_after_saving() {
+    let mut s = session();
+    let dir = TempDir::new("sheet-offset-paper");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let line = s.execute("line", &json!({"points": [[10, 10], [60, 40]]})).unwrap();
+    let wide = "Wide (318 x 192 MM)";
+    s.execute("plottermanager", &json!({"action": "new", "name": "Sheet PDF", "from": "CADCraft PDF", "output": "pdf"})).unwrap();
+    s.execute("plottermanager", &json!({"action": "set", "name": "Sheet PDF", "paper": {"name": wide, "width": 318, "height": 192}})).unwrap();
+    s.execute(
+        "pagesetup",
+        &json!({
+            "layout": "Layout1", "device": "Sheet PDF", "paper": wide,
+            "landscape": true, "paperUnits": "mm", "plotArea": "layout", "plotOffset": [5, 2]
+        }),
+    )
+    .unwrap();
+    // Each new paper is in its native orientation. The previous paper would swap the axes.
+    let mut change_paper = |paper: &str, orientation: &str| {
+        s.script(&format!("-PLOT Y\nLayout1\n\n{paper}\nM {orientation} N L 1=1\n")).unwrap();
+        let question = asked(&s);
+        assert!(question.contains("<5,2>"), "{question}");
+        let first = out(&dir, &format!("first-{orientation}.pdf"));
+        s.script(&format!("\nY\n.\nY N N N\n{first}\nY Y\n")).unwrap();
+        assert!(s.current_prompt().is_none());
+        let next = out(&dir, &format!("next-{orientation}.pdf"));
+        s.execute("plot", &json!({"layout": "Layout1", "path": next})).unwrap();
+        let printed = std::fs::read(first).unwrap();
+        assert!(printed == std::fs::read(&next).unwrap(), "saving {paper} moved the line");
+        next
+    };
+    let portrait = change_paper("A4", "P");
+    assert!(is_sheet(media(&portrait), A4_PT, false));
+    let landscape = change_paper(wide, "L");
+    assert!(is_sheet(media(&landscape), (192.0 * 72.0 / 25.4, 318.0 * 72.0 / 25.4), true));
+    // Check the prompted offset against the line moved by hand.
+    s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": [0, 0]})).unwrap();
+    s.execute("move", &json!({"handles": line["handles"], "delta": [5, 2]})).unwrap();
+    let reference = out(&dir, "reference.pdf");
+    s.execute("plot", &json!({"layout": "Layout1", "path": reference})).unwrap();
+    assert!(std::fs::read(reference).unwrap() == std::fs::read(landscape).unwrap(), "the line prints at the offset shown");
+}
+
+#[test]
 fn the_sheet_offset_question_accepts_only_the_offset_that_will_print() {
     let mut s = session();
     let dir = TempDir::new("sheet-offset");
