@@ -152,6 +152,9 @@ fn a_line_edited_without_its_record_is_kept() {
     assert_eq!(texts(&d), [("LABEL", "NORTH\nWELL {9}"), ("ROOM", "B2")]);
     let d = read(&lines_file().replace("\nWELL 7\n7\n", "\nWELL #7\n7\n"));
     assert_eq!(texts(&d)[0], ("LABEL", "NORTH\nWELL #7"));
+    // Without all lines the record has the text; with an edited one too, one attribute has not both.
+    let missing = lines_file().replace("340\n42\n", "340\n4F\n").replace("\nNORTH\n7\n", "\nSOUTH\n7\n");
+    assert_eq!(texts(&read(&missing)), [("LABEL_001", "SOUTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
     // The same text wrapped at other places is no edit: the formatting stays.
     let d = read(&lines_file().replace("\nNORTH\n7\n", "\nNORTH WELL\n7\n").replace("\nWELL 7\n7\n", "\n7\n7\n"));
     assert_eq!(attributes(&d)[0].multiline.as_ref().unwrap().mtext.contents, "{\\C1;NORTH}\\PWELL 7");
@@ -178,8 +181,11 @@ fn lines_moved_without_their_record_are_kept_where_they_are() {
         assert!(off < 10.0, "{turn}: the text is at its first line, not {off} from it");
     }
     // Up only, the text is where it was above the ground.
-    let raised = lines_file().replacen("2\n20\n56\n30\n0\n40\n2\n1\nNORTH", "2\n20\n56\n30\n9\n40\n2\n1\nNORTH", 1);
-    let m = attributes(&read(&raised))[0].multiline.clone().expect("multiline").mtext;
+    let raise = |file: String, text: &str| file.replace(&format!("30\n0\n40\n2\n1\n{text}\n"), &format!("30\n9\n40\n2\n1\n{text}\n"));
+    let raised = raise(lines_file(), "NORTH");
+    // One line alone moved: one attribute cannot be in both places.
+    assert_eq!(texts(&read(&raised))[1].0, "LABEL_002");
+    let m = attributes(&read(&raise(raised, "WELL 7")))[0].multiline.clone().expect("multiline").mtext;
     assert_eq!((m.insert.x, m.insert.y, m.insert.z), (2.0, 56.0, 9.0));
     // A text drawn away from its attribute's own point is not a moved one when it is read again.
     let mut d = read(&lines_file());
@@ -280,6 +286,7 @@ fn a_damaged_record_loses_no_attribute() {
         ("no place", "Embedded Object\n10\n2\n20\n56\n", "Embedded Object\n", all.to_vec()),
         ("itself as a line", record, "340\n41\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("another attribute as a line", record, "340\n43\n10\n2\n20\n56", vec![label, all[1], all[2]]),
+        ("a line missing", "340\n42\n10\n2\n20\n56", "340\n4F\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("the definition's line", record, "340\n32\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line twice", record, "340\n42\n340\n42\n10\n2\n20\n56", vec![label, all[2]]),
     ] {
@@ -307,6 +314,8 @@ fn what_is_not_of_the_lines_stays() {
     let own_dictionary = "0\nDICTIONARY\n5\n70\n";
     let (root_end, root_with_entry) = ("281\n1\n0\nDICTIONARY\n5\n60\n", "281\n1\n3\nACME\n350\n80\n0\nDICTIONARY\n5\n60\n");
     let another_name = "0\nDICTIONARY\n5\n80\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nACME_DATA\n360\n701\n";
+    let second_record = dxf(&records("90", "43", 2, "42", 45.0, "B2\\PWELL 7"));
+    let pointing = |at: &str| format!("0\nXRECORD\n5\n80\n330\nC\n100\nAcDbXrecord\n280\n1\n330\n{at}\n{own_dictionary}");
     let other_dictionary = "0\nDICTIONARY\n5\n80\n330\n42\n100\nAcDbDictionary\n280\n1\n281\n1\n3\nACME_DATA\n360\n801\n\
          0\nXRECORD\n5\n801\n330\n80\n100\nAcDbXrecord\n280\n1\n1\nacme text\n";
     for (what, changes, expected, kept) in [
@@ -324,6 +333,14 @@ fn what_is_not_of_the_lines_stays() {
             vec![(first_end, with_xdata(first_end)), (second_end, with_xdata(second_end).replace("acme", "other"))],
             &all,
             "acme text",
+        ),
+        ("a record another object points to", vec![(root_end, root_with_entry.into()), (own_dictionary, pointing("701"))], &all, "ACAD_MLATT"),
+        ("a line another object points to", vec![(root_end, root_with_entry.into()), (own_dictionary, pointing("42"))], &all, "ACAD_MLATT"),
+        (
+            "a line two attributes name",
+            vec![(room, room.to_string() + &xdict("90")), (own_dictionary, second_record + own_dictionary)],
+            &all,
+            "ACAD_MLATT",
         ),
         ("a height two dictionaries name", vec![("360\n601\n", "360\n7FF\n".into()), ("360\n602\n", "360\n702\n".into())], &one, "ACAD_MATT_HEIGHT"),
         (
