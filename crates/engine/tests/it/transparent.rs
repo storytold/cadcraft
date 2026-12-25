@@ -118,6 +118,12 @@ fn a_transparent_command_keeps_what_was_pending_at_the_prompt() {
         ("LINE 0,0 FROM 10,10 'ZOOM W 1,1 2,2 @5,0\n\n", (15.0, 10.0)),
         ("LINE 0,0 M2P 10,10 NON 'ZOOM W 1,1 2,2 @4,0\n\n", (12.0, 10.0)),
         ("LINE 0,0 <90 'CAL\n5+5\n\n", (0.0, 10.0)),
+        // With nothing pending, `@` goes on from the command's own last point.
+        ("LINE 10,0 'ZOOM W 100,100 200,200 @5,5\n\n", (15.0, 5.0)),
+        ("LINE 10,0 '-PAN 100,100 101,101 @5,5\n\n", (15.0, 5.0)),
+        // ID and DIST are asked for a point to go on from.
+        ("LINE 0,0 'ID 20,20 @5,0\n\n", (25.0, 20.0)),
+        ("LINE 0,0 'DIST 20,20 30,30 @5,0\n\n", (25.0, 20.0)),
     ] {
         let mut s = Session::new();
         s.cursor = Vec2::new(0.0, 50.0);
@@ -146,6 +152,24 @@ fn a_transparent_command_keeps_what_was_pending_at_the_prompt() {
     s.cancel();
     s.script("LINE 0,0 4,4\n\n").unwrap();
     assert_eq!(line_ends(&s), [Vec2::new(10.0, 0.0), Vec2::new(4.0, 4.0)]);
+}
+
+/// The points given to a transparent command leave no trace in the one it runs inside: not in the
+/// segment polar tracking measures from, nor, when Esc ends both, in what `@` is measured from.
+#[test]
+fn points_of_a_transparent_command_stay_its_own() {
+    use cadcraft_engine::geom::Vec2;
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n").unwrap();
+    let segment = s.last_segment;
+    assert!(segment.is_some());
+    s.script("'-PAN 100,100 101,105\n").unwrap();
+    assert_eq!(s.last_segment, segment);
+
+    s.script("'ZOOM W 100,100\n").unwrap();
+    s.cancel();
+    assert!(s.running.is_none() && s.suspended.is_none());
+    assert_eq!(s.last_point, Vec2::new(10.0, 0.0));
 }
 
 /// A value from `'CAL` is one answer to a routine's `pause`, also when a point modifier takes it.
