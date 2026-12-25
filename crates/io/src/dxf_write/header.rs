@@ -200,6 +200,12 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool
         }
     }
     clip_frame_var(w, d, version, bridge);
+    // The current annotation scale is no header variable of a DXF. The DWG bridge's reader takes it
+    // here, and the DWG gets it in the variable dictionary, where AutoCAD and `dxf_anno` look.
+    if bridge {
+        w.s(9, "$CANNOSCALE");
+        w.s(1, d.current_anno_scale().name);
+    }
     dim_header_vars(w, d);
 }
 

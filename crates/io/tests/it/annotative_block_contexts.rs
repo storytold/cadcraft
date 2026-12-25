@@ -418,24 +418,91 @@ fn kept_contexts(d: &Drawing) -> Vec<(f64, f64)> {
     d.foreign.objects.iter().filter(|o| o.kind == "ACDB_BLKREFOBJECTCONTEXTDATA_CLASS").map(|o| (num(o, 50), num(o, 41))).collect()
 }
 
-/// A DWG save leaves the reference's contexts out, and the block's annotative flag with them:
-/// the DWG bridge doesn't convert block reference contexts yet (storytold/craft-libs#2005), and
-/// the flag without them would have AutoCAD scale the reference by the annotation scale once
-/// more. The reference comes back at its own scale; DXF keeps both.
+/// A DWG keeps the reference's contexts, its attribute's and the block's annotative flag as a DXF
+/// does (#2499), following the reference when it is turned. A DWG older than the contexts has
+/// neither: the flag without them would have AutoCAD scale the reference by the annotation scale
+/// once more.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_dwg_save_leaves_the_reference_s_contexts_out() {
+fn a_dwg_keeps_the_reference_s_contexts() {
     cadcraft_io::dwg_worker::allow_in_process();
-    let d = read();
+    let mut d = read();
     let r = Handle::parse_hex("40").unwrap();
+    d.modify_entity(r, |e| {
+        if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+            i.rotation = 30f64.to_radians();
+        }
+    })
+    .unwrap();
     let scale = |d: &Drawing| match d.entity(r).map(|e| &e.kind) {
         Some(cadcraft_doc::EntityKind::Insert(i)) => i.scale.x,
         _ => f64::NAN,
     };
-    let back = cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").unwrap(), "x.dwg").unwrap();
-    assert!(kept_contexts(&back).is_empty(), "{:?}", kept_contexts(&back));
-    assert!((scale(&back) - scale(&d)).abs() < 1e-9, "{} vs {}", scale(&back), scale(&d));
-    assert!(!kept_contexts(&read_dxf(write_dxf(&d).as_bytes()).unwrap()).is_empty(), "DXF keeps them");
+    let close = |a: Vec2, b: Vec2| a.dist(b) < 1e-9;
+    let dxf = write_dxf(&d);
+    use cadcraft_io::Version;
+    for version in [Version::R2004, Version::R2007, Version::R2010, Version::R2013, Version::R2018] {
+        let opts = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let dwg = cadcraft_io::write_with(&d, "x.dwg", &opts).unwrap();
+        let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()).into_owned();
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        assert!((scale(&back) - scale(&d)).abs() < 1e-9, "{} vs {}", scale(&back), scale(&d));
+        let flagged = records(&text)
+            .iter()
+            .any(|(k, t)| k == "BLOCK_RECORD" && get(t, 2) == Some("SIGN") && t.iter().any(|(c, v)| *c == 1001 && v == "AcadAnnotative"));
+        if version == Version::R2004 {
+            assert!(contexts(&text).is_empty() && attribute_contexts(&text).is_empty() && !flagged);
+            continue;
+        }
+        assert!(flagged);
+        assert_eq!(listed_contexts(&text), 4);
+        let (want, got) = (contexts(&dxf), contexts(&text));
+        assert_eq!((want.len(), got.len()), (2, 2));
+        for (a, b) in want.iter().zip(&got) {
+            let same = (&a.0, a.1) == (&b.0, b.1) && close(a.2, b.2) && (a.3 - b.3).abs() < 1e-9 && (a.4 - b.4).abs() < 1e-9;
+            assert!(same, "{b:?}, not {a:?}");
+        }
+        let (want, got) = (attribute_contexts(&dxf), attribute_contexts(&text));
+        assert_eq!((want.len(), got.len()), (2, 2));
+        assert!(want.iter().zip(&got).all(|(a, b)| a.0 == b.0 && close(a.1, b.1)), "{got:?}, not {want:?}");
+        assert_eq!(kept_contexts(&back).len(), 2);
+    }
+}
+
+/// A reference made annotative in CADCraft has no contexts, nor has one whose contexts name only
+/// scales that are gone: with the block's flag alone AutoCAD would scale it once more, so a DWG
+/// leaves that out, and CADCraft's own record keeps it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_flags_no_block_whose_references_lack_contexts() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = read();
+    let mut e = (**d.entity(Handle(0x40)).unwrap()).clone();
+    let scale = d.scales.first().unwrap().clone();
+    cadcraft_doc::set_annotative(&mut e, true, &scale);
+    let new = d.add(&cadcraft_doc::Space::Model, e.common, e.kind).unwrap();
+    let half = cadcraft_doc::AnnoScale::new("1:2", 1.0, 2.0);
+    let mut other = read();
+    other.scales = vec![half.clone()];
+    let mut supports_other = other.clone();
+    supports_other.modify_entity(Handle(0x40), |e| e.common.anno_scales = vec![half]).unwrap();
+    let flagged = |d: &Drawing| {
+        let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false };
+        let dwg = cadcraft_io::write_with(d, "x.dwg", &opts).unwrap();
+        let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()).into_owned();
+        let sign = records(&text).into_iter().find(|(k, t)| k == "BLOCK_RECORD" && get(t, 2) == Some("SIGN")).unwrap();
+        let flag = sign.1.iter().any(|(c, v)| *c == 1001 && v == "AcadAnnotative");
+        (flag, !contexts(&text).is_empty(), cadcraft_io::read(&dwg, "x.dwg").unwrap())
+    };
+    for d in [&other, &supports_other] {
+        let (flag, contexts, back) = flagged(d);
+        assert!(!flag && !contexts && back.block("SIGN").unwrap().annotative);
+    }
+    let (flag, _, back) = flagged(&d);
+    assert!(!flag && back.block("SIGN").unwrap().annotative);
+    assert_eq!(back.entity(new).unwrap().common.anno_scales, [scale]);
+    d.model.remove(new);
+    assert!(flagged(&d).0, "the other reference has its contexts");
 }
 
 /// Every written ACDB_ANNOTATIONSCALES dictionary entry names a written context, and every

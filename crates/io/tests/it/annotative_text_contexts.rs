@@ -649,14 +649,47 @@ fn hostile_contexts_do_not_panic() {
     }
 }
 
-/// A DWG keeps the objects' scales in CADCraft's own record, not in AutoCAD's contexts: the DWG
-/// bridge doesn't convert those yet (storytold/craft-libs#2005). The scales, the paper sizes and
-/// a turned text's rotation come back; the contexts' round trip through DWG follows with the
-/// bridge.
+/// The DWG formats with annotation scale contexts.
+#[cfg(not(target_arch = "wasm32"))]
+const DWG_WITH_CONTEXTS: [cadcraft_io::Version; 4] =
+    [cadcraft_io::Version::R2007, cadcraft_io::Version::R2010, cadcraft_io::Version::R2013, cadcraft_io::Version::R2018];
+
+/// `d` saved as a DWG of `version`.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_dwg(d: &Drawing, version: cadcraft_io::Version) -> Vec<u8> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    cadcraft_io::write_with(d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(version), binary: false }).unwrap()
+}
+
+/// The contexts of the object `h` in the DWG `dwg` say what a DXF of `d` says: the same scales,
+/// default, and values of each group. A DWG's may go on with a leader line's own default ones, and
+/// a multileader's attachment directions (271-273) and word break (295) are only in the 2010 and
+/// 2013 formats and later.
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_dwg_contexts_as_in_dxf(d: &Drawing, dwg: &[u8], h: &str) {
+    let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(dwg).unwrap()).into_owned();
+    let (want, got) = (contexts_of(&save(d), h), contexts_of(&text, h));
+    let head = |c: &Ctx| (c.class.clone(), c.scale.clone(), c.default);
+    assert!(!want.is_empty(), "{h}");
+    assert_eq!(got.iter().map(head).collect::<Vec<_>>(), want.iter().map(head).collect::<Vec<_>>(), "{h}");
+    for (w, g) in want.iter().zip(&got) {
+        let codes: std::collections::BTreeSet<i32> =
+            w.tags.iter().map(|t| t.0).filter(|c| (10..300).contains(c) && !matches!(c, 100 | 271..=273 | 295)).collect();
+        for code in codes {
+            let values = |c: &Ctx| -> Vec<f64> { c.tags.iter().filter(|t| t.0 == code).map(|t| t.1.parse().unwrap_or(f64::NAN)).collect() };
+            let (a, b) = (values(w), values(g));
+            let same = a.len() <= b.len() && a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-9);
+            assert!(same, "{h} at {}: group {code} is {b:?}, not {a:?}", w.scale);
+        }
+    }
+}
+
+/// A DWG keeps the objects' annotation scale contexts as a DXF does, so AutoCAD shows each object
+/// at its scales (#2499), and the scales and paper sizes read back once: not again from
+/// CADCraft's own record.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn text_mtext_and_dimensions_keep_their_scales_through_dwg() {
-    cadcraft_io::dwg_worker::allow_in_process();
+fn text_mtext_and_dimensions_keep_their_contexts_through_dwg() {
     let mut d = read();
     d.modify_entity(Handle(0x30), |e| {
         if let EntityKind::Text(t) = &mut e.kind {
@@ -664,22 +697,39 @@ fn text_mtext_and_dimensions_keep_their_scales_through_dwg() {
         }
     })
     .unwrap();
-    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
-    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-    for kind in ["text", "mtext", "dimension"] {
-        let e = back.model.iter().find(|e| {
-            matches!((&e.kind, kind), (EntityKind::Text(_), "text") | (EntityKind::MText(_), "mtext") | (EntityKind::Dimension(_), "dimension"))
-        });
-        let e = e.unwrap_or_else(|| panic!("{kind}"));
-        let got: Vec<&str> = e.common.anno_scales.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(got, ["1:2", "1:10"], "{kind}");
-        if let EntityKind::Text(t) = &e.kind {
-            assert!((t.height - 1.25).abs() < 1e-9 && (t.rotation.to_degrees() - 30.0).abs() < 1e-9, "{t:?}");
+    for version in DWG_WITH_CONTEXTS {
+        let dwg = save_dwg(&d, version);
+        for h in ["30", "40", "50"] {
+            assert_dwg_contexts_as_in_dxf(&d, &dwg, h);
         }
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        for h in ["30", "40", "50"] {
+            assert_eq!(names(&back, h), ["1:2", "1:10"], "{h}");
+            assert!(back.entity(Handle::parse_hex(h).unwrap()).unwrap().common.anno_moves.is_empty(), "{h}");
+        }
+        let EntityKind::Text(t) = &back.entity(Handle(0x30)).unwrap().kind else { panic!("text") };
+        assert!((t.height - 1.25).abs() < 1e-9 && (t.rotation.to_degrees() - 30.0).abs() < 1e-9, "{t:?}");
+        // Each of the dimension's contexts names a `*D` block the DWG has.
+        let recs = records(&String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()));
+        let dims: Vec<&str> = recs.iter().filter(|(k, _)| k == "ACDB_ALDIMOBJECTCONTEXTDATA_CLASS").filter_map(|(_, t)| get(t, 2)).collect();
+        assert_eq!(dims.len(), 2);
+        assert!(dims[0] != dims[1] && dims.iter().all(|n| recs.iter().any(|(k, t)| k == "BLOCK" && get(t, 2) == Some(n))), "{dims:?}");
     }
-    let dxf = craft_dwg::dwg_to_dxf(&dwg).unwrap();
-    let recs = records(&String::from_utf8_lossy(&dxf));
-    assert!(!recs.iter().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")), "no contexts in the DWG");
+}
+
+/// A DWG older than the contexts (AutoCAD 2004's format) has none; CADCraft's own record brings
+/// the scales back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_older_than_annotation_scaling_keeps_cadcraft_s_record() {
+    let d = read();
+    let dwg = save_dwg(&d, cadcraft_io::Version::R2004);
+    let recs = records(&String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()));
+    assert!(!recs.iter().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")));
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    for h in ["30", "40", "50"] {
+        assert_eq!(names(&back, h), ["1:2", "1:10"], "{h}");
+    }
 }
 
 /// A drawing made in CADCraft with an annotative multileader (text 2.5 on paper, 1:1 and 1:10,
@@ -749,23 +799,22 @@ fn a_multileader_gets_its_context_data_at_each_scale() {
     assert!((x.arrow_size - y.arrow_size).abs() < 1e-9 && (x.dogleg - y.dogleg).abs() < 1e-9, "{y:?}");
 }
 
-/// A multileader's scales come back through DWG from CADCraft's own record (the DWG bridge
-/// doesn't convert contexts yet, storytold/craft-libs#2005), at its paper size; the DWG holds no
-/// multileader contexts.
+/// A multileader's contexts, each with its whole content at its scale, survive a DWG, and it
+/// reads back at its paper size.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_multileader_keeps_its_scales_through_dwg() {
-    cadcraft_io::dwg_worker::allow_in_process();
-    let (d, _) = with_mleader();
-    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
-    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-    let e = back.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).unwrap();
-    let got: Vec<&str> = e.common.anno_scales.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(got, ["1:1", "1:10"]);
-    let EntityKind::MLeader(m) = &e.kind else { panic!("multileader") };
-    assert!((m.text.as_ref().unwrap().height - 2.5).abs() < 1e-9, "{m:?}");
-    let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()).into_owned();
-    assert!(!records(&text).iter().any(|(k, _)| k == "ACDB_MLEADEROBJECTCONTEXTDATA_CLASS"), "no contexts in the DWG");
+fn a_multileader_keeps_its_contexts_through_dwg() {
+    let (d, h) = with_mleader();
+    for version in DWG_WITH_CONTEXTS {
+        let dwg = save_dwg(&d, version);
+        assert_dwg_contexts_as_in_dxf(&d, &dwg, &h.hex());
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        let e = back.entity(h).unwrap();
+        assert_eq!(names(&back, &h.hex()), ["1:1", "1:10"]);
+        assert!(e.common.anno_moves.is_empty(), "{:?}", e.common.anno_moves);
+        let EntityKind::MLeader(m) = &e.kind else { panic!("multileader") };
+        assert!((m.text.as_ref().unwrap().height - 2.5).abs() < 1e-9, "{m:?}");
+    }
 }
 
 /// The fixture with AutoCAD's variable dictionary naming 1:10 as the current annotation scale.
@@ -797,6 +846,28 @@ fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
     let recs = records(&save(&d));
     let var = recs.iter().find(|(k, _)| k == "DICTIONARYVAR").unwrap();
     assert_eq!(get(&var.1, 1), Some("1:1"));
+}
+
+/// A DWG opens at the annotation scale it was saved at, in AutoCAD too: its variable dictionary
+/// names it, whether the drawing had one, one from before annotation scales, or none.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_keeps_the_current_annotation_scale() {
+    use cadcraft_io::Version;
+    let imported = cadcraft_io::read_dxf(with_current_scale().as_bytes()).unwrap();
+    let older = with_current_scale().replace("CANNOSCALE\n350", "HIDETEXT\n350").replace("1\n1:10\n0\nENDSEC", "1\n1\n0\nENDSEC");
+    let older = cadcraft_io::read_dxf(older.as_bytes()).unwrap();
+    for (mut d, scale) in [(Drawing::new_metric(), "1:50"), (imported, "1:2"), (older, "1:10")] {
+        d.header.set_str("CANNOSCALE", scale);
+        for version in [Version::R2000, Version::R2004, Version::R2007, Version::R2010, Version::R2013, Version::R2018] {
+            let dwg = save_dwg(&d, version);
+            let recs = records(&String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()));
+            let vars = recs.iter().find_map(|(_, t)| t.iter().skip_while(|(c, v)| !(*c == 3 && v == "CANNOSCALE")).nth(1)).unwrap();
+            let var = recs.iter().find(|(k, t)| k == "DICTIONARYVAR" && get(t, 5) == Some(vars.1.as_str())).unwrap();
+            assert_eq!(get(&var.1, 1), Some(scale), "{version:?}");
+            assert_eq!(cadcraft_io::read(&dwg, "x.dwg").unwrap().header.str("CANNOSCALE", ""), scale, "{version:?}");
+        }
+    }
 }
 
 #[test]
@@ -866,8 +937,7 @@ fn a_multileader_moved_at_one_scale_keeps_it_through_dxf() {
     }
 }
 
-/// A multileader moved at one scale alone is there again after a DWG round trip, carried by
-/// CADCraft's own record (the DWG bridge doesn't convert contexts yet, storytold/craft-libs#2005).
+/// A multileader moved at one scale alone is there again after a DWG round trip.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_multileader_moved_at_one_scale_keeps_it_through_dwg() {
@@ -914,5 +984,248 @@ fn hostile_context_positions_do_not_panic() {
             assert!(e.common.anno_moves.iter().all(|m| m.by.is_finite()), "{:?}", e.common.anno_moves);
         }
         let _ = save(&d);
+    }
+}
+
+/// Every kind of object with contexts, in the forms their groups differ in: justified and fitted
+/// text, MText columns, each dimension with its text moved, multileaders with a block, several
+/// leaders or no text; one on a layout, one at a single scale, one moved at one scale.
+#[cfg(not(target_arch = "wasm32"))]
+fn of_every_kind() -> Drawing {
+    use cadcraft_doc::MTextColumnType::{Dynamic, Static};
+    let mut d = Drawing::new_metric();
+    d.header.set_str("CANNOSCALE", "1:50");
+    let two = vec![AnnoScale::new("1:20", 1.0, 20.0), AnnoScale::new("1:50", 1.0, 50.0)];
+    let common = Common { anno_scales: two, ..Common::default() };
+    let text = |halign, valign, value: &str| {
+        EntityKind::Text(Text {
+            insert: Vec3::new(10.0, 20.0, 0.0),
+            align_pt: Some(Vec3::new(40.0, 25.0, 0.0)),
+            height: 2.5,
+            value: value.into(),
+            rotation: 0.3,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign,
+            valign,
+            backwards: false,
+            upside_down: false,
+        })
+    };
+    let mtext = |columns| cadcraft_doc::MText {
+        insert: Vec3::new(5.0, 6.0, 0.0),
+        height: 2.5,
+        width: 30.0,
+        attach: 5,
+        rotation: 0.7,
+        style: "Standard".into(),
+        contents: "Camer\u{103} 5 m\u{b2}\\Pdou\u{103}".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns,
+        background: None,
+    };
+    let columns = |kind, auto_height, heights: &[f64]| cadcraft_doc::MTextColumns {
+        kind,
+        count: 2,
+        gutter: 4.0,
+        height: 12.0,
+        auto_height,
+        heights: heights.to_vec(),
+        flow_reversed: true,
+    };
+    let mut kinds = vec![
+        text(HAlign::Right, VAlign::Top, "\u{218}antier"),
+        text(HAlign::Fit, VAlign::Baseline, "fit"),
+        text(HAlign::Middle, VAlign::Baseline, "middle"),
+        EntityKind::MText(mtext(None)),
+        EntityKind::MText(mtext(Some(columns(Static, false, &[])))),
+        EntityKind::MText(mtext(Some(columns(Dynamic, true, &[])))),
+        EntityKind::MText(mtext(Some(columns(Dynamic, false, &[12.0, 7.0])))),
+    ];
+    for kind in [
+        DimKind::Linear { rotation: 0.4 },
+        DimKind::Aligned,
+        DimKind::Angular,
+        DimKind::Angular3P,
+        DimKind::Diameter,
+        DimKind::Radius,
+        DimKind::Ordinate { x_type: true },
+        DimKind::Ordinate { x_type: false },
+        DimKind::ArcLength,
+    ] {
+        for user_text_pos in [false, true] {
+            kinds.push(EntityKind::Dimension(Dimension {
+                kind,
+                defpt: Vec3::new(100.0, 20.0, 0.0),
+                text_mid: Vec3::new(55.0, 33.0, 0.0),
+                p13: Vec3::new(1.0, 2.0, 0.0),
+                p14: Vec3::new(100.0, 3.0, 0.0),
+                p15: Vec3::new(50.0, -40.0, 0.0),
+                p16: Vec3::new(60.0, 45.0, 0.0),
+                text: String::new(),
+                style: "Standard".into(),
+                measurement: 100.0,
+                text_rotation: 0.2,
+                user_text_pos,
+                block: None,
+                insertion_point: Vec3::ZERO,
+                overrides: Default::default(),
+                assoc: Vec::new(),
+                marks: Default::default(),
+            }));
+        }
+    }
+    let leader = |x: f64| vec![Vec3::new(x, 0.0, 0.0), Vec3::new(x, 3.0, 0.0)];
+    let mleader = |leaders, text, block| {
+        EntityKind::MLeader(cadcraft_doc::MLeader {
+            leaders,
+            landing: Vec3::new(10.0, 10.0, 0.0),
+            dogleg: 0.36,
+            text,
+            style: "Standard".into(),
+            arrow_size: 0.18,
+            spline: false,
+            block,
+        })
+    };
+    let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 1.0 });
+    let mut block = cadcraft_doc::Block::new("TAG");
+    block.entities.push(cadcraft_doc::Entity::new(d.new_handle(), circle));
+    d.blocks.insert("TAG".into(), std::sync::Arc::new(block));
+    let tag = cadcraft_doc::Insert { block: "TAG".into(), insert: Vec3::new(12.0, 11.0, 0.0), scale: Vec3::new(1.5, 1.5, 1.5), ..Default::default() };
+    kinds.extend([
+        mleader(vec![leader(0.0), leader(-4.0), leader(-9.0)], Some(mtext(None)), None),
+        mleader(vec![leader(0.0)], None, Some(tag)),
+        mleader(vec![leader(0.0)], None, None),
+    ]);
+    for k in kinds {
+        d.add(&Space::Model, common.clone(), k).unwrap();
+    }
+    let one = Common { anno_scales: vec![AnnoScale::new("1:7", 1.0, 7.0)], ..Common::default() };
+    d.add(&Space::Model, one, EntityKind::MText(mtext(None))).unwrap();
+    let sheet = Space::Paper(d.layouts[0].name.clone());
+    d.add(&sheet, common.clone(), text(HAlign::Center, VAlign::Middle, "sheet")).unwrap();
+    let moved = d.add(&Space::Model, common, text(HAlign::Left, VAlign::Baseline, "moved")).unwrap();
+    d.modify_entity(moved, |e| e.common.move_at("1:20", cadcraft_geom::Vec2::new(3.0, 4.0))).unwrap();
+    d
+}
+
+/// An annotative object's sizes on paper, in millionths. Without an MText's columns, which a DWG
+/// before 2018 doesn't keep yet, annotative or not (#2238, A10).
+#[cfg(not(target_arch = "wasm32"))]
+fn paper_size(e: &cadcraft_doc::Entity) -> Vec<f64> {
+    let mtext = |t: &cadcraft_doc::MText| vec![t.height, t.width];
+    let sizes = match &e.kind {
+        EntityKind::Text(t) => vec![t.height],
+        EntityKind::MText(t) => mtext(t),
+        EntityKind::MLeader(m) => {
+            let block = m.block.as_ref().map(|b| vec![b.scale.x, b.scale.y]).unwrap_or_default();
+            [vec![m.arrow_size, m.dogleg], m.text.as_ref().map(mtext).unwrap_or_default(), block].concat()
+        }
+        _ => Vec::new(),
+    };
+    sizes.iter().map(|x| (x * 1e6).round()).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_kind_of_object_keeps_its_contexts_through_dwg() {
+    let d = of_every_kind();
+    let all: Vec<Handle> = d.model.iter().chain(d.layouts[0].entities.iter()).filter(|e| cadcraft_doc::is_annotative(e)).map(|e| e.handle).collect();
+    assert_eq!(all.len(), 31);
+    for version in DWG_WITH_CONTEXTS {
+        let dwg = save_dwg(&d, version);
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        // Saved once more from the DWG, the contexts are the same again.
+        let again = save_dwg(&back, version);
+        for h in &all {
+            assert_dwg_contexts_as_in_dxf(&d, &dwg, &h.hex());
+            assert_dwg_contexts_as_in_dxf(&back, &again, &h.hex());
+            let (a, b) = (d.entity(*h).unwrap(), back.entity(*h).unwrap());
+            assert_eq!(a.common.anno_scales, b.common.anno_scales, "{h:?}");
+            let moves = |e: &cadcraft_doc::Entity| {
+                e.common.anno_moves.iter().map(|m| (m.scale.clone(), (m.by.x * 1e6).round(), (m.by.y * 1e6).round())).collect::<Vec<_>>()
+            };
+            assert_eq!(moves(a), moves(b), "{h:?} {:?}", a.kind);
+            assert_eq!(paper_size(a), paper_size(b), "{h:?} {:?}", a.kind);
+        }
+    }
+}
+
+/// The DWG writer can't write the contexts of a multileader without leaders: it keeps its scales
+/// and its size on paper all the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn multileaders_without_leaders_keep_their_scales_through_dwg() {
+    let mut d = of_every_kind();
+    let all: Vec<Handle> = d.model.iter().filter(|e| matches!(e.kind, EntityKind::MLeader(_))).map(|e| e.handle).collect();
+    for h in &all {
+        d.modify_entity(*h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            m.leaders.clear();
+            // No landing without a leader.
+            m.dogleg = 0.0;
+        })
+        .unwrap();
+    }
+    for version in DWG_WITH_CONTEXTS {
+        let back = cadcraft_io::read(&save_dwg(&d, version), "x.dwg").unwrap();
+        for h in &all {
+            let (a, b) = (d.entity(*h).unwrap(), back.entity(*h).unwrap());
+            assert_eq!(a.common.anno_scales, b.common.anno_scales, "{version:?} {:?}", a.kind);
+            assert_eq!(paper_size(a), paper_size(b), "{version:?} {:?}", a.kind);
+        }
+    }
+}
+
+/// A scale whose name has another ratio in the drawing's list (that list was reset, or the object
+/// came from another drawing) or on another object, when the list lacks it, comes back with its
+/// own ratio, and the object with its size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scales_that_differ_from_the_list_s_keep_their_ratio_through_dwg() {
+    let mut listed = of_every_kind();
+    for s in &mut listed.scales {
+        s.drawing_units *= 5.0;
+    }
+    let mut unlisted = of_every_kind();
+    unlisted.scales.retain(|s| s.name != "1:20");
+    let all: Vec<Handle> = unlisted.model.iter().filter(|e| cadcraft_doc::is_annotative(e)).map(|e| e.handle).collect();
+    for h in all.iter().skip(1).step_by(2) {
+        unlisted.modify_entity(*h, |e| e.common.anno_scales[0].drawing_units = 25.0).unwrap();
+    }
+    for (d, version) in [&listed, &unlisted].into_iter().flat_map(|d| DWG_WITH_CONTEXTS.map(|v| (d, v))) {
+        let back = cadcraft_io::read(&save_dwg(d, version), "x.dwg").unwrap();
+        for a in d.model.iter().filter(|e| cadcraft_doc::is_annotative(e)) {
+            let b = back.entity(a.handle).unwrap();
+            assert_eq!(a.common.anno_scales, b.common.anno_scales, "{version:?} {:?}", a.kind);
+            assert_eq!(paper_size(a), paper_size(b), "{version:?} {:?}", a.kind);
+        }
+    }
+}
+
+/// Another application's data in the extension dictionary of an annotative object stays there,
+/// next to the contexts.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_annotative_object_keeps_the_data_of_other_applications() {
+    use cadcraft_io::Version;
+    let src = FIXTURE.replacen("360 32\n", "360 32\n3 MYAPP_DATA\n360 70\n", 1).replacen(
+        "0 ENDSEC\n0 EOF",
+        "0 XRECORD\n5 70\n330 31\n100 AcDbXrecord\n280 1\n1 wall 240\n0 ENDSEC\n0 EOF",
+        1,
+    );
+    let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).unwrap();
+    let dwg = |v| String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&save_dwg(&d, v)).unwrap()).into_owned();
+    for (text, contexts) in [(save(&d), 2), (dwg(Version::R2004), 0), (dwg(Version::R2007), 2), (dwg(Version::R2018), 2)] {
+        let recs = records(&text);
+        let by_handle = |h: &str| recs.iter().find(|(_, t)| get(t, 5) == Some(h)).unwrap();
+        let after = |t: &[(i32, String)], at: (i32, &str)| t.iter().skip_while(|(c, v)| (*c, v.as_str()) != at).nth(1).unwrap().1.clone();
+        let dict = by_handle(&after(&by_handle("30").1, (102, "{ACAD_XDICTIONARY")));
+        assert_eq!(get(&by_handle(&after(&dict.1, (3, "MYAPP_DATA"))).1, 1), Some("wall 240"));
+        assert_eq!(dict.1.iter().filter(|(c, _)| *c == 3).count(), if contexts > 0 { 2 } else { 1 }, "{:?}", dict.1);
+        assert_eq!(contexts_of(&text, "30").len(), contexts);
     }
 }

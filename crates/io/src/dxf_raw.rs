@@ -50,6 +50,62 @@ const MODELLED_XDICT_KEYS: &[&str] = &["ACAD_DIMASSOC", "ACAD_LAYERSTATES", "ACA
 /// when written ([`block_contexts`]).
 const CONTEXTS_KEY: &str = "ACDBCONTEXTDATAMANAGER";
 
+/// The annotative blocks (upper-case names) with a reference that would need contexts and has none
+/// in the file. CADCraft writes only those it read, and new ones made from them ([`reconcile`]):
+/// a reference inserted or made annotative in CADCraft has none, nor has one whose contexts as
+/// read name no scale written (`scales`), or that supports none. Only a DWG (`bridge`) has to
+/// know these blocks.
+pub(crate) fn blocks_missing_contexts<'a>(d: &Drawing, bridge: bool, scales: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    if !bridge || !d.blocks.values().any(|b| b.annotative) {
+        return HashSet::new();
+    }
+    let f = &d.foreign;
+    let scales: HashSet<String> = scales.map(up).collect();
+    let owners: HashMap<String, String> = own_owners(f).into_iter().filter_map(|(h, o)| Some((h, o?))).collect();
+    // The references with contexts as read, and whether one names a scale written.
+    let mut read: HashMap<String, bool> = HashMap::new();
+    for o in f.objects.iter().filter(|o| is_blkref_context(&o.kind)) {
+        if let Some((_, reference)) = top_owner(&owners, &o.handle.hex()) {
+            let scale = o.tags.iter().find(|t| t.code == 340).and_then(|t| f.targets.get(&handle(&norm(&t.value))?));
+            *read.entry(reference).or_default() |= scale.is_some_and(|k| k.0 == "SCALE" && scales.contains(&k.1));
+        }
+    }
+    let supports = |e: &Entity| e.common.anno_scales.iter().any(|s| s.is_valid() && scales.contains(&up(&s.name)));
+    let lacks = |e: &&Entity| match (read.get(&e.handle.hex()), cadcraft_doc::is_annotative(e)) {
+        (Some(written), annotative) => !written || (annotative && !supports(e)),
+        (None, annotative) => annotative,
+    };
+    all_entities(d)
+        .filter(lacks)
+        .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.to_ascii_uppercase()) } else { None })
+        .collect()
+}
+
+/// Each kept object's own owner (group 330), read one record at a time.
+fn own_owners(f: &Foreign) -> HashMap<String, Option<String>> {
+    f.objects
+        .iter()
+        .map(|o| {
+            let t: Vec<Tag> = o.tags.iter().take_while(|t| t.code < 1000).map(tag).collect();
+            (o.handle.hex(), head(&t).owner)
+        })
+        .collect()
+}
+
+/// The last kept object up the owner chain of the kept object `h` (an extension dictionary, say)
+/// and its owner, which isn't one.
+fn top_owner(owners: &HashMap<String, String>, h: &str) -> Option<(String, String)> {
+    let mut cur = h.to_string();
+    for _ in 0..MAX_DEPTH {
+        match owners.get(&cur) {
+            Some(o) if owners.contains_key(o) => cur = o.clone(),
+            Some(o) => return Some((cur, o.clone())),
+            None => return None,
+        }
+    }
+    None
+}
+
 /// The handles of the drawing's block references.
 fn insert_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Insert(_))).map(|e| e.handle.hex()).collect()
@@ -1315,25 +1371,13 @@ fn reconcile(
             t.value = if on { "1" } else { "0" }.into();
         }
     };
-    // The last kept object up the owner chain (an extension dictionary) and its owner.
-    let top = |h: &str| {
-        let mut cur = h.to_string();
-        for _ in 0..MAX_DEPTH {
-            match owners.get(&cur) {
-                Some(o) if owners.contains_key(o) => cur = o.clone(),
-                Some(o) => return Some((cur, o.clone())),
-                None => return None,
-            }
-        }
-        None
-    };
     let attribs = attribute_xdicts(f);
     // The contexts (as refreshed) by their dictionary, with the reference they belong to and
     // whether they are an attribute's.
     let mut groups: BTreeMap<String, (Handle, bool, Vec<ForeignObject>)> = BTreeMap::new();
     for o in f.objects.iter().filter(|o| is_blkref_context(&o.kind) || is_attribute_context(&o.kind)) {
         let h = o.handle.hex();
-        let (Some(parent), Some((xd, owner))) = (owners.get(&h), top(&h)) else { continue };
+        let (Some(parent), Some((xd, owner))) = (owners.get(&h), top_owner(owners, &h)) else { continue };
         let attribute = is_attribute_context(&o.kind);
         let reference = if attribute { attribs.get(&xd).map(|a| a.0) } else { Handle::parse_hex(&owner) };
         let Some(reference) = reference else { continue };
@@ -1451,26 +1495,55 @@ fn reconcile(
     out
 }
 
-/// AutoCAD's current annotation scale, kept with its variable dictionary (the named object
-/// dictionary's `AcDbVariableDictionary`, a DICTIONARYVAR `CANNOSCALE` with the scale's name in
-/// group 1), brought up to date with the drawing's: AutoCAD opens the drawing at that scale. It
-/// names the scale the contexts are written at ([`Drawing::current_anno_scale`]), 1:1 when the
-/// drawing's names none of its scales. `None` when the file had none.
-fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
-    let vars = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary"))?.1;
+/// AutoCAD's current annotation scale among the kept objects (in the named object dictionary's
+/// `AcDbVariableDictionary`, a DICTIONARYVAR `CANNOSCALE` with the scale's name in group 1),
+/// brought up to date with the drawing's in `contexts`: AutoCAD opens the drawing at that scale.
+/// It names the scale the contexts are written at ([`Drawing::current_anno_scale`]), 1:1 when the
+/// drawing's names none of its scales. A kept dictionary without the variable (from before
+/// annotation scales) gets it in `rec` when the scale isn't AutoCAD's 1:1. Nothing changes when
+/// the file had no such dictionary.
+fn current_scale(f: &Foreign, d: &Drawing, above: u64, contexts: &mut HashMap<String, ForeignObject>, rec: &mut Reconciled) {
     let object = |h: &str| f.objects.iter().find(|o| o.handle.hex() == norm(h));
-    let dict = object(&vars.hex())?;
-    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case("CANNOSCALE"))?;
-    let var = dict.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360))?;
-    let mut o = object(&var.value)?.clone();
+    let vars = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary"));
+    let Some(dict) = vars.and_then(|(_, h)| object(&h.hex())).filter(|o| is_dictionary(&o.kind)) else { return };
     let name = d.current_anno_scale().name;
-    let value = o.tags.iter_mut().find(|t| t.code == 1)?;
-    value.value = name;
-    Some((o.handle.hex(), o))
+    let is_handle = |t: &RawTag| matches!(t.code, 350 | 360);
+    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case("CANNOSCALE"));
+    let entry = at.map(|i| i + 1).filter(|i| dict.tags.get(*i).is_some_and(is_handle));
+    if let Some(mut var) = entry.and_then(|i| object(&dict.tags.get(i)?.value)).cloned() {
+        if let Some(value) = var.tags.iter_mut().find(|t| t.code == 1) {
+            value.value = name;
+            contexts.insert(var.handle.hex(), var);
+        }
+        return;
+    }
+    // The DWG writer fills an empty dictionary itself, with the scale.
+    if name == "1:1" || !dict.tags.iter().any(|t| t.code == 3) {
+        return;
+    }
+    // A stand-in handle above every handle in use, those of the contexts just added too.
+    let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
+    let added = rec.added.iter().map(|o| o.handle.0).chain(rec.scales.keys().filter_map(|h| Handle::parse_hex(h)).map(|h| h.0));
+    let handle = Handle(kept.chain(added).fold(above, u64::max).saturating_add(1));
+    let mut dict = dict.clone();
+    if let Some(t) = entry.and_then(|i| dict.tags.get_mut(i)) {
+        t.value = handle.hex();
+    } else {
+        let end = dict.tags.iter().position(|t| t.code >= 1000).unwrap_or(dict.tags.len());
+        dict.tags.splice(end..end, [RawTag { code: 3, value: "CANNOSCALE".into() }, RawTag { code: 350, value: handle.hex() }]);
+    }
+    let owner = dict.handle.hex();
+    let tags = [(5, handle.hex()), (330, owner.clone()), (100, "DictionaryVariables".into()), (280, "0".into()), (1, name)];
+    rec.added.push(ForeignObject {
+        handle,
+        kind: "DICTIONARYVAR".into(),
+        tags: tags.into_iter().map(|(code, value)| RawTag { code, value }).collect(),
+    });
+    contexts.insert(owner, dict);
 }
 
 /// The kept annotation scale context objects (each `AcDbContextDataManager` an extension
-/// dictionary lists, and everything owned below it), by handle: what a DWG save leaves out. The
+/// dictionary lists, and everything owned below it), by handle: what an old DWG leaves out. The
 /// dictionaries that list them drop the entry when the manager isn't written.
 fn kept_context_objects(f: &Foreign, own: &HashMap<String, Option<String>>) -> HashSet<String> {
     let mut managers: HashSet<String> = HashSet::new();
@@ -1626,43 +1699,45 @@ fn written_attribs(recs: &[Rec], tags: &[Tag]) -> HashMap<usize, String> {
 }
 
 /// The kept annotation scale contexts of block references and their attributes, up to date with
-/// the references and in line with the drawing's scales ([`reconcile`]); the new objects' owners
-/// join `owners`.
+/// the references and in line with the drawing's scales ([`reconcile`]).
 fn refreshed_contexts(
     f: &Foreign,
     d: &Drawing,
-    owners: &mut HashMap<String, String>,
+    owners: &HashMap<String, String>,
     roles: &HashMap<ForeignKey, String>,
     tags: &[Tag],
 ) -> (HashMap<String, ForeignObject>, Reconciled) {
     let mut contexts = block_contexts(f, d, owners);
     let attribute = attribute_contexts(f, d, owners, &contexts);
     contexts.extend(attribute);
-    contexts.extend(current_scale(f, d));
     let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
-    for o in &rec.added {
-        if let Some(parent) = o.tags.iter().find(|t| t.code == 330) {
-            owners.insert(o.handle.hex(), norm(&parent.value));
-        }
-    }
     (contexts, rec)
 }
 
 /// The kept annotation scale contexts as [`finish`] writes them: brought up to date
-/// ([`refreshed_contexts`]), or for the DWG bridge, which doesn't carry them into a DWG yet
-/// (storytold/craft-libs#2005), all of them dropped, as before they were kept.
+/// ([`refreshed_contexts`]), or without `wanted` (a DWG older than the contexts) all of them
+/// dropped. With either, the kept current annotation scale ([`current_scale`]). The new objects'
+/// owners join `owners`.
 fn contexts_for(
     f: &Foreign,
     d: &Drawing,
     (owners, own): (&mut HashMap<String, String>, &HashMap<String, Option<String>>),
     roles: &HashMap<ForeignKey, String>,
     tags: &[Tag],
-    bridge: bool,
+    wanted: bool,
 ) -> (HashMap<String, ForeignObject>, Reconciled) {
-    if bridge {
-        return (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
+    let (mut contexts, mut rec) = if wanted {
+        refreshed_contexts(f, d, owners, roles, tags)
+    } else {
+        (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() })
+    };
+    current_scale(f, d, seed(tags).max(max_handle(tags)), &mut contexts, &mut rec);
+    for o in &rec.added {
+        if let Some(parent) = o.tags.iter().find(|t| t.code == 330) {
+            owners.insert(o.handle.hex(), norm(&parent.value));
+        }
     }
-    refreshed_contexts(f, d, owners, roles, tags)
+    (contexts, rec)
 }
 
 fn written_records(tags: &[Tag]) -> Vec<Rec> {
@@ -2196,6 +2271,8 @@ pub(crate) struct FinishOpts<'a> {
     /// Whether the text may hold visual styles in the layout from before 2013 ([`old_visual_style`]).
     pub old_visual_styles: bool,
     pub bridge: bool,
+    /// Whether the kept annotation scale contexts are written.
+    pub contexts: bool,
     pub renames: BlockRenames<'a>,
 }
 
@@ -2204,7 +2281,7 @@ pub(crate) struct FinishOpts<'a> {
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
-    let FinishOpts { modern, target_modern, strings, old_visual_styles, bridge, renames } = opts;
+    let FinishOpts { modern, target_modern, strings, old_visual_styles, bridge, contexts: with_contexts, renames } = opts;
     let layout_src = renames.layout;
     // The named page setups go into the dictionary the file had, when they changed.
     let patched = crate::dxf_write::page_setups_foreign(d);
@@ -2303,19 +2380,11 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let hard = hard_owners(
         f.objects.iter().map(|o| (o.handle.hex(), o.tags.iter().take_while(|t| t.code < 1000).filter(|t| t.code == 360).map(|t| t.value.trim()))),
     );
-    // Each kept object's own owner (group 330), read one record at a time.
-    let mut own: HashMap<String, Option<String>> = f
-        .objects
-        .iter()
-        .map(|o| {
-            let t: Vec<Tag> = o.tags.iter().take_while(|t| t.code < 1000).map(tag).collect();
-            (o.handle.hex(), head(&t).owner)
-        })
-        .collect();
+    let mut own = own_owners(f);
     // Annotation scale contexts brought up to date follow owner chains by group 330, and give the
     // records they add an owner.
     let mut owners: HashMap<String, String> = own.iter().filter_map(|(h, o)| Some((h.clone(), o.clone()?))).collect();
-    let (contexts, rec) = contexts_for(f, d, (&mut owners, &own), &roles, tags, bridge);
+    let (contexts, rec) = contexts_for(f, d, (&mut owners, &own), &roles, tags, with_contexts);
     for o in &rec.added {
         own.insert(o.handle.hex(), owners.get(&o.handle.hex()).cloned());
     }
@@ -2486,8 +2555,9 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
 }
 
 /// Kept extension dictionaries of written records: those that go on a record without its own,
-/// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
-/// layer states) as kept dictionary → the written one.
+/// and those whose entries join the one the writer gave it (the LAYER table's, holding the layer
+/// states; an object's, holding its annotation scale contexts or a dimension's associativity) as
+/// kept dictionary → the written one.
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2514,10 +2584,9 @@ fn kept_dictionaries(
             None => {
                 attached.insert(kept.hex());
             }
-            Some(own) if r.sec == "TABLES" => {
+            Some(own) => {
                 merged.insert(kept.hex(), own);
             }
-            Some(_) => {}
         }
     }
     (attached, merged)
