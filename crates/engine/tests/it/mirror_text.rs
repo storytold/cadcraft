@@ -2,7 +2,7 @@
 //! source's rotation instead of turning upside down, and fills the box its mirror image would.
 //! MTEXT has no backwards or upside-down flags, so MIRRTEXT 1 has nothing to mirror it with either.
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{Drawing, EntityKind, MText};
 use cadcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -171,15 +171,28 @@ fn grip_mirror_keeps_an_mtext_angle_as_mirror_does() {
     }
 }
 
+/// The x-extent of the box `t` is laid out in, across all its columns.
+fn extent_of(d: &Drawing, t: &MText) -> (f64, f64) {
+    cadcraft_render::layout_mtext_entity(d, t)
+        .column_bounds
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| (lo.min(b.min.x), hi.max(b.max.x)))
+}
+
 /// The x-extent of the box the MTEXT with handle `h` is laid out in, across all its columns.
 fn columns_extent(s: &Session, h: &str) -> (f64, f64) {
     let d = s.doc().unwrap();
     let e = d.model.iter().find(|e| e.handle.hex() == h).unwrap();
     let EntityKind::MText(t) = &e.kind else { panic!("not an MTEXT") };
-    cadcraft_render::layout_mtext_entity(d, t)
-        .column_bounds
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| (lo.min(b.min.x), hi.max(b.max.x)))
+    extent_of(d, t)
+}
+
+/// The arguments of a three-line dynamic-column MTEXT at (10, 30) that lays out wider than one column.
+fn dynamic_columns() -> Value {
+    json!({
+        "at": [10, 30], "text": "A\\PB\\PC", "height": 1, "width": 50, "justify": "TL",
+        "columns": { "type": "dynamic", "height": 1, "gutter": 5 }
+    })
 }
 
 /// A line a hair off perpendicular to horizontal text, the tolerance the box shift admits, reflects
@@ -195,8 +208,20 @@ fn mirroring_an_mtext_twice_about_a_near_perpendicular_line_returns_it() {
         r["handles"][0].as_str().unwrap().to_string()
     };
     let copy = mirror(&mut s, &source);
-    let (cx, _, _) = placement(&s, &copy);
+    // The copy's insertion point, worked out by hand: the source's (10, 30) reflected across the
+    // line through the origin with unit direction (ux, uy), then shifted a whole width (50) back
+    // against the line's normal n = (nx, ny), because the TL text runs along +x and crosses the line.
+    let (dx, dy) = (0.001_f64, 100.0_f64);
+    let len = dx.hypot(dy);
+    let (ux, uy) = (dx / len, dy / len);
+    let dot = 10.0 * ux + 30.0 * uy;
+    let (rx, ry) = (2.0 * dot * ux - 10.0, 2.0 * dot * uy - 30.0);
+    let (nx, ny) = (-uy, ux);
+    let (want_x, want_y) = (rx - 50.0 * nx * nx, ry - 50.0 * nx * ny);
+    let (cx, cy, _) = placement(&s, &copy);
+    assert!((cx - want_x).abs() < 1e-9 && (cy - want_y).abs() < 1e-9, "copy at ({cx}, {cy}), want ({want_x}, {want_y})");
     assert!(cx < 0.0, "the copy is on the other side of the mirror line: {cx}");
+    // Mirrored again the shift is negated too, so the source's insertion point comes back.
     let back = mirror(&mut s, &copy);
     let (bx, by, _) = placement(&s, &back);
     assert!((bx - 10.0).abs() < 1e-9 && (by - 30.0).abs() < 1e-9, "mirrored back to ({bx}, {by}), want (10, 30)");
@@ -208,11 +233,7 @@ fn mirroring_an_mtext_twice_about_a_near_perpendicular_line_returns_it() {
 #[test]
 fn a_mirrored_dynamic_column_mtext_fills_the_box_of_its_laid_out_columns() {
     let mut s = Session::new();
-    let args = json!({
-        "at": [10, 30], "text": "A\\PB\\PC", "height": 1, "width": 50, "justify": "TL",
-        "columns": { "type": "dynamic", "height": 1, "gutter": 5 }
-    });
-    let source = handle(&s.execute("mtext", &args).unwrap());
+    let source = handle(&s.execute("mtext", &dynamic_columns()).unwrap());
     let (src_lo, src_hi) = columns_extent(&s, &source);
     assert!(src_hi - src_lo > 50.0, "the text lays out wider than one column: {src_lo}..{src_hi}");
     let copy = mirrored(&mut s, &source, [0, 0], [0, 100]);
@@ -221,4 +242,56 @@ fn a_mirrored_dynamic_column_mtext_fills_the_box_of_its_laid_out_columns() {
     let (cx, _, attach) = placement(&s, &copy);
     assert_eq!(attach, placement(&s, &source).2, "the attachment stays");
     assert!((cx - (-src_hi)).abs() < 1e-9, "copy inserted at {cx}, want {}", -src_hi);
+}
+
+/// `[lo, hi, x, y]` of an MTEXT: its laid-out box's x-extent and its insertion point.
+fn landed(s: &Session, h: &str) -> [f64; 4] {
+    let (x, y, _) = placement(s, h);
+    let (lo, hi) = columns_extent(s, h);
+    [lo, hi, x, y]
+}
+
+fn assert_same_box(got: [f64; 4], want: [f64; 4], what: &str) {
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1e-9, "{what}: [lo, hi, x, y] {got:?}, want {want:?}");
+    }
+}
+
+/// Grip MIRROR lands a dynamic-column MTEXT where MIRROR does about the same line, which runs
+/// through the insertion grip (10, 30) across the text: MIRROR with copies kept, `grip.mirror`, and
+/// a hot grip whose preview at the line's second point is what its commit then lands.
+#[test]
+fn a_grip_mirror_of_a_dynamic_column_mtext_lands_where_mirror_does() {
+    let mut s = Session::new();
+    let source = handle(&s.execute("mtext", &dynamic_columns()).unwrap());
+    let copy = mirrored(&mut s, &source, [10, 0], [10, 100]);
+    let want = landed(&s, &copy);
+    assert!(want[1] - want[0] > 50.0, "the copy lays out wider than one column: {want:?}");
+
+    let mut s = Session::new();
+    let source = handle(&s.execute("mtext", &dynamic_columns()).unwrap());
+    s.execute("grip.mirror", &json!({ "handles": [source], "base": [10, 30], "to": [10, 100] })).unwrap();
+    assert_same_box(landed(&s, &source), want, "grip.mirror");
+
+    // The hot grip's preview, then its commit at the same point.
+    let mut s = Session::new();
+    let source = handle(&s.execute("mtext", &dynamic_columns()).unwrap());
+    let id = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.start_grip_edit(&[(id, 0)]).unwrap();
+    for _ in 0..4 {
+        s.cmdline("").unwrap();
+    }
+    assert!(s.prompt_text().contains("MIRROR"), "{}", s.prompt_text());
+    let shown = s.preview(cadcraft_geom::Vec2::new(10.0, 100.0));
+    let previewed = shown
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::MText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("the preview shows the MTEXT");
+    let (lo, hi) = extent_of(s.doc().unwrap(), &previewed);
+    assert_same_box([lo, hi, previewed.insert.x, previewed.insert.y], want, "hot grip preview");
+    s.cmdline("10,100").unwrap();
+    assert_same_box(landed(&s, &source), want, "hot grip commit");
 }
