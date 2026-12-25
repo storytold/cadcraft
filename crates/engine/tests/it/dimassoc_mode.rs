@@ -567,6 +567,21 @@ fn a_radius_dimension_stays_on_its_arc_when_a_fillet_keeps_the_vertex_count() {
     }
 }
 
+/// CHAMFER of a whole polyline and then of one corner, in one command: both add vertices in front of
+/// the dimensioned arc.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_through_the_steps_of_one_chamfer() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let vertices = json!([[0, 5], [0, 0], [100, 0], {"p": [100, 100], "bulge": 1}, {"p": [120, 100], "bulge": 1}, [160, 100]]);
+    let pl = handle(&s.execute("pline", &json!({ "vertices": vertices })).unwrap());
+    let dims = [radius_at(&mut s, pl, [140.0, 80.0]), radius_at(&mut s, pl, [110.0, 90.0])];
+    s.script("CHAMFER M D 10 10 P 50,0 D 2 2 0,3 50,0 \n").unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(pl).unwrap().kind else { panic!("no polyline") };
+    assert_eq!(p.vertices.len(), 8, "both corners are cut");
+    stay_on_their_arcs(&mut s, &dims, "CHAMFER");
+}
+
 /// PEDIT may give the vertices other numbers several times in one command, and take that back.
 #[test]
 fn radius_dimensions_stay_on_their_arcs_through_the_steps_of_one_pedit() {
