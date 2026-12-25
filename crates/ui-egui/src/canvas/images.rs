@@ -48,6 +48,9 @@ struct Pyramid {
     /// The tiles drawn in the egui pass `drawn_in`, as (level, column, row, tone): what the images of
     /// one pass share is kept together when the texels are over the limit.
     drawn: std::collections::HashSet<(usize, usize, usize, Tone)>,
+    /// Those of the pass before it: an image drawn late in a pass is not the first of the next,
+    /// so its tiles must outlast the first image's trim.
+    drawn_before: std::collections::HashSet<(usize, usize, usize, Tone)>,
     drawn_in: u64,
 }
 
@@ -120,7 +123,14 @@ fn level_for(img: &DImage, px_per_unit: f64) -> usize {
 
 impl Pyramid {
     fn new(raster: &Arc<Raster>) -> Pyramid {
-        Pyramid { pixels: Arc::downgrade(raster), levels: Vec::new(), tones: HashMap::new(), drawn: Default::default(), drawn_in: 0 }
+        Pyramid {
+            pixels: Arc::downgrade(raster),
+            levels: Vec::new(),
+            tones: HashMap::new(),
+            drawn: Default::default(),
+            drawn_before: Default::default(),
+            drawn_in: 0,
+        }
     }
 
     /// Level `wanted`, made if need be, or the last one of a small image, and its place.
@@ -297,6 +307,8 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
     let wanted = level_for(img, xf.scale * f64::from(ctx.pixels_per_point()));
     let now = ctx.cumulative_pass_nr();
     if pyramid.drawn_in != now {
+        // Only the pass just before counts; after a longer pause nothing of it is still in use.
+        pyramid.drawn_before = if pyramid.drawn_in.saturating_add(1) == now { std::mem::take(&mut pyramid.drawn) } else { Default::default() };
         pyramid.drawn.clear();
         pyramid.drawn_in = now;
     }
@@ -341,11 +353,14 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
     }
     pyramid.drawn.extend(drawn.into_iter().map(|(col, row, tone)| (index, col, row, tone)));
     if pyramid.texels() > MAX_UPLOADED_TEXELS {
-        // Tiles of other images of this pass (the same pixels with another tone) stay: they
-        // would be made again at the next frame, one tone letting go of the other's.
-        let Pyramid { levels, drawn, .. } = pyramid;
+        // Tiles of other images of this pass and the one before (the same pixels with another
+        // tone) stay: they would be made again, one tone letting go of the other's.
+        let Pyramid { levels, drawn, drawn_before, .. } = pyramid;
         for (i, l) in levels.iter_mut().enumerate() {
-            l.tiles.retain(|(col, row, tone), _| drawn.contains(&(i, *col, *row, *tone)));
+            l.tiles.retain(|(col, row, tone), _| {
+                let key = (i, *col, *row, *tone);
+                drawn.contains(&key) || drawn_before.contains(&key)
+            });
         }
     }
 }
