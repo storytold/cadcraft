@@ -79,8 +79,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // and don't count as a coarse read.
         let not_closed = flags & 32 != 0;
         let mut discarded = EdgeBudget { left: 0, cut: false };
-        let mut verts = if flags & 2 != 0 {
-            polyline_boundary(tags, &mut i)?
+        let (mut verts, sampled_curve) = if flags & 2 != 0 {
+            (polyline_boundary(tags, &mut i)?, false)
         } else {
             edge_boundary(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?
         };
@@ -95,6 +95,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // no pixel size (group 47) with it — AutoCAD rejects the bit without one
         // (observed, #3664), and the writer clears it too (#3972).
         let stored = if has_pixel { flags } else { flags & !4 };
+        // An elliptic or spline edge was read as sampled points, not as the exact curve.
+        let stored = if sampled_curve { stored | HatchLoop::SAMPLED_CURVE } else { stored };
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
@@ -167,8 +169,9 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
     Some(vertices)
 }
 
-/// An edge path's vertices. Each edge is read on its own, then [`chain::chain`] joins them.
-fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<Vec<PolyVertex>> {
+/// An edge path's vertices, and whether an elliptic or spline edge was sampled into them. Each
+/// edge is read on its own, then [`chain::chain`] joins them.
+fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, bool)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
@@ -176,6 +179,7 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Op
     // Every edge's points back to back, and where each edge's are.
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
+    let mut sampled_curve = false;
     for _ in 0..count {
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
@@ -187,13 +191,14 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Op
             4 => spline_edge(tags, index, &mut edge, budget),
             _ => {}
         }
+        sampled_curve |= matches!(kind, 3 | 4) && !edge.is_empty();
         if !edge.is_empty() {
             let start = points.len();
             points.append(&mut edge);
             edges.push(start..points.len());
         }
     }
-    Some(chain::chain(&points, &edges))
+    Some((chain::chain(&points, &edges), sampled_curve))
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {
@@ -415,12 +420,21 @@ fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec
         .map(|(a, base, offset, dashes)| {
             let local = (base - origin).rotate(-angle) * (1.0 / scale);
             let delta = offset.rotate(-a.to_radians()) * (1.0 / scale);
-            cadcraft_doc::library::PatternLine {
-                angle: a - angle.to_degrees(),
-                origin: (local.x, local.y),
-                delta: (delta.x, delta.y),
-                dashes: dashes.into_iter().map(|d| d / scale).collect(),
-            }
+            let derived_dashes: Vec<f64> = dashes.iter().map(|d| d / scale).collect();
+            let derived = (a - angle.to_degrees(), (local.x, local.y), (delta.x, delta.y), derived_dashes.clone());
+            // Remember the file's own numbers (#4586). A mirrored-OCS hatch edits the lines after
+            // this (`mirror_pattern_lines`) and clears them; its round trip still drifts.
+            let file = cadcraft_doc::library::FileLine {
+                angle_deg: a,
+                base: (base.x, base.y),
+                offset: (offset.x, offset.y),
+                dashes,
+                derived: derived.clone(),
+                hatch_angle: angle,
+                hatch_scale: scale,
+                hatch_origin: (origin.x, origin.y),
+            };
+            cadcraft_doc::library::PatternLine { angle: derived.0, origin: derived.1, delta: derived.2, dashes: derived_dashes, file: Some(file) }
         })
         .collect()
 }
@@ -446,6 +460,7 @@ pub(super) fn mirror_pattern_lines(lines: &mut [cadcraft_doc::library::PatternLi
         line.angle = (angle - world_angle).to_degrees();
         line.origin = (local.x, local.y);
         line.delta = (delta.x, delta.y);
+        line.file = None;
     }
 }
 

@@ -35,23 +35,7 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
         }
         "pdfimport" | "pdfi" => app
             .pick_then(Pick::Pdf, |app, path| {
-                let doc = app.session.state().ok().map(|s| s.uid);
-                PDF_PENDING.with(|pending| {
-                    *pending.borrow_mut() = Some(PdfImport {
-                        doc,
-                        path,
-                        page: 1,
-                        scale: 1.0,
-                        at: [0.0, 0.0],
-                        password: String::new(),
-                        text: true,
-                        fills: true,
-                        lineweights: true,
-                        focus_page: true,
-                        error: None,
-                    });
-                });
-                app.ui.dialog = Some("pdfimport".into());
+                import_pdf_window(app, path);
                 Ok(Value::Null)
             })
             .unwrap_or_else(|| no_picker(app, "PDFIMPORT", r#"pdfimport {"path": "plan.pdf", "page": 1}"#)),
@@ -82,6 +66,27 @@ struct PdfImport {
 
 thread_local! {
     static PDF_PENDING: std::cell::RefCell<Option<PdfImport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Open the Import PDF window for the file `path` and the active drawing.
+pub(crate) fn import_pdf_window(app: &mut CadApp, path: String) {
+    let doc = app.session.state().ok().map(|s| s.uid);
+    PDF_PENDING.with(|pending| {
+        *pending.borrow_mut() = Some(PdfImport {
+            doc,
+            path,
+            page: 1,
+            scale: 1.0,
+            at: [0.0, 0.0],
+            password: String::new(),
+            text: true,
+            fills: true,
+            lineweights: true,
+            focus_page: true,
+            error: None,
+        });
+    });
+    app.ui.dialog = Some("pdfimport".into());
 }
 
 /// Show page and content options before adding the selected PDF page to the drawing.
@@ -183,27 +188,36 @@ struct Preview {
     shown: Result<(TextureHandle, String), String>,
 }
 
-/// A preview the Plot dialog asked for: its PLOT parameters (PNG output) and a caption.
+/// A preview the Plot dialog asked for: its PLOT parameters (PNG output), a caption, and the
+/// dialog to go back to (`plot`, or `exportpdf`).
 #[derive(Clone)]
 struct FromPlot {
+    /// The preview it was asked for: one opened later by PREVIEW is not from the dialog.
+    generation: u32,
     params: Value,
     info: String,
+    dialog: &'static str,
 }
 
 const FROM_PLOT: &str = "cc_plot_preview_from_plot";
 
 /// Show the Plot dialog's settings as they plot (PLOT with `params`, a PNG); Print... and Close
 /// return to the dialog.
-pub(crate) fn preview_plot(app: &mut CadApp, ctx: &egui::Context, params: Value, info: String) {
-    PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), FromPlot { params, info }));
+pub(crate) fn preview_plot(app: &mut CadApp, ctx: &egui::Context, params: Value, info: String, dialog: &'static str) {
+    let generation = PREVIEW_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), FromPlot { generation, params, info, dialog }));
     app.ui.dialog = Some("preview".into());
+}
+
+/// The Plot dialog's request, when the current preview is the one it asked for.
+fn from_plot(ctx: &egui::Context) -> Option<FromPlot> {
+    ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))).filter(|f| f.generation == PREVIEW_GEN.load(Ordering::Relaxed))
 }
 
 /// Render the plot preview of the current layout (or model), or of the Plot dialog's settings,
 /// as a texture.
 fn render(app: &mut CadApp, ctx: &egui::Context) -> Result<(TextureHandle, String), String> {
-    if let Some(f) = ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))) {
+    if let Some(f) = from_plot(ctx) {
         let r = app.session.execute("plot", &f.params).map_err(|e| e.to_string())?;
         let png = r["data"].as_str().and_then(cadcraft_engine::cmd::file::base64_decode).ok_or("the preview has no image")?;
         let tex = preview_texture(ctx, &png)?;
@@ -385,6 +399,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     };
     let (mut close, mut print) = (false, false);
+    let from_plot = from_plot(ctx).map(|f| f.dialog);
+    let exports = from_plot == Some("exportpdf");
     egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
         match &preview.shown {
             Ok((tex, info)) => {
@@ -399,7 +415,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            print = ui.button("Print...").clicked();
+            print = ui.button(if exports { crate::tl!("Export to PDF...") } else { "Print..." }).clicked();
             close = ui.button("Close").clicked();
         });
     });
@@ -409,17 +425,18 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if close || print {
         *open = false;
     }
-    let from_plot = ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))).is_some();
     if !*open {
         ctx.data_mut(|d| {
             d.remove::<Preview>(id);
             d.remove::<FromPlot>(egui::Id::unique(FROM_PLOT));
         });
     }
-    if from_plot && !*open {
+    if let Some(dialog) = from_plot
+        && !*open
+    {
         // Back to the Plot dialog with its settings; Print... plots them.
         crate::managers::set_flag(ctx, crate::managers::PLOT_NOW, print);
-        app.ui.dialog = Some("plot".into());
+        app.ui.dialog = Some(dialog.into());
     } else if print {
         app.start("plot");
     }
@@ -715,8 +732,8 @@ mod tests {
         let (mut app, asked, _) = deferred_app();
         app.run("close", json!({ "index": 0 })).unwrap();
         assert!(app.session.state().is_err());
-        app.start("ui.saveas");
-        let r = app.run("ui.saveas", json!(null));
+        app.start("ui.saveas.pick");
+        let r = app.run("ui.saveas.pick", json!(null));
         assert!(asked.borrow().is_empty(), "no dialog");
         assert!(app.pending_pick.is_none());
         assert!(r.is_err() && app.status.is_some(), "{r:?} {:?}", app.status);

@@ -99,6 +99,7 @@ mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
+mod mtext_relative_height;
 mod multiline_attributes;
 mod named_page_setups;
 #[cfg(not(target_arch = "wasm32"))]
@@ -114,11 +115,13 @@ mod pdf_layers;
 #[path = "../support/pdf_read.rs"]
 mod pdf_read;
 mod pdf_text;
+mod pdf_viewport_roundtrip;
 mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
 mod plot_styles;
 mod plot_window_wide_infinite;
+mod point_tick_angle;
 mod polyface_roundtrip;
 mod portable_fonts;
 mod proxy_graphics;
@@ -154,6 +157,7 @@ mod view_centre_twist;
 mod view_tables_roundtrip;
 mod view_target;
 mod viewport_clip_roundtrip;
+mod viewport_layer_overrides;
 mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;

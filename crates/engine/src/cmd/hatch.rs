@@ -4,8 +4,9 @@
 mod capture;
 mod patfile;
 pub(super) use edit::{set_pattern, takes_pattern};
+pub(super) use patfile::run_patterns;
 pub use patfile::{PatternChoice, pattern_choices, pattern_choices_in, register_drawing_patterns};
-pub(super) use patfile::{drawing_lines, run_patterns};
+pub(crate) use patfile::{drawing_lines, user_pattern};
 
 use cadcraft_color::Color;
 use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
@@ -22,7 +23,10 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::{MAX_NEW_CHECKED, detach, refill_erased_boundaries, refill_scaled, retrace_copy};
+pub(crate) use assoc::{
+    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_erased_boundaries, refill_scaled, rename_traced_layers, retrace_copy,
+    traced_without,
+};
 mod edit;
 mod pick;
 mod window;

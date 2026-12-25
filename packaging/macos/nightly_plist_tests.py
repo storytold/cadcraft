@@ -203,9 +203,9 @@ class BundleLocalizations(unittest.TestCase):
         i18n = HERE.parents[1] / "crates" / "ui-egui" / "src" / "i18n"
         # Catalog names are the app's language codes; the plist uses Apple's identifiers. zh.tsv is
         # Simplified Chinese (built from craft-i18n's locales/zh-hans), so it is declared as zh-Hans:
-        # macOS matches zh-Hans-CN and zh-CN to it, and Traditional (zh-Hant) users fall back to
-        # English, as they would with a bare "zh".
-        apple = {"pt_br": "pt-BR", "zh": "zh-Hans"}
+        # macOS matches zh-Hans-CN and zh-CN to it; zh_tw.tsv is Traditional Chinese, declared
+        # as zh-Hant so macOS matches zh-Hant, zh-TW, zh-HK and zh-MO to it.
+        apple = {"pt_br": "pt-BR", "zh": "zh-Hans", "zh_tw": "zh-Hant"}
         shipped = {"en"}
         for tsv in i18n.glob("*.tsv"):
             if tsv.stem != "zh_shared":

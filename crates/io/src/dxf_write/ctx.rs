@@ -44,6 +44,9 @@ pub(super) struct Ctx {
     pub(super) ltypes: HashMap<String, String>,
     /// Associative dimension → its DIMASSOC object.
     pub(super) assoc: HashMap<Handle, AssocObj>,
+    /// The GROUP objects' handles, in the drawing's group order (named groups only), allocated
+    /// before the entities are written so each member can name its group as a reactor (#4578).
+    pub(super) group_handles: Vec<String>,
     /// Table → (anonymous `*T` block name, BLOCK_RECORD handle).
     pub(super) tables: HashMap<Handle, (String, String)>,
     /// Table style name → TABLESTYLE handle (the first is the fallback).
@@ -82,6 +85,8 @@ pub(super) struct Ctx {
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// The MTEXTs that are a column of another.
+    pub(super) linked_texts: std::collections::HashSet<Handle>,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).
