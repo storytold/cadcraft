@@ -1003,10 +1003,19 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
-    let (_, common, kind, _) = match entity_from_list(ctx, list) {
+    let (_, common, mut kind, _) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    // A hatch's list does not hold the objects its loops were made from (`entget` shows
+    // `(97 . 0)`), so a hatch made from one has no link to any. It is not associative then, even
+    // when group 71 says so: HATCHEDIT would take the flag for links still to be filled in and
+    // attach the hatch to whatever has its outline.
+    if let cadcraft_doc::EntityKind::Hatch(h) = &mut kind
+        && (!h.associative || h.loops.iter().any(|l| l.sources.is_empty()))
+    {
+        crate::cmd::hatch::detach(h);
+    }
     if !known_linetype(ctx, &common.linetype) {
         return Ok(Flow::Value(Value::Nil));
     }
@@ -1383,11 +1392,17 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // list that gives a loop another outline, or other loops, is a hatch reshaped on its own:
     // it is unlinked, as the pass after a command unlinks one, since a later change of its
     // objects would put their outline back. That pass does not run for an expression typed at
-    // the command line, so it is done here.
+    // the command line, so it is done here. The same goes for a list that turns associativity
+    // off (71), gives a loop the other role (outer or island, group 92) or moves the hatch to
+    // another elevation: none of those leaves the links the hatch had to follow.
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
         && was.loops.iter().any(|l| !l.sources.is_empty())
     {
-        let same = new.loops.len() == was.loops.len() && new.loops.iter().zip(&was.loops).all(|(l, kept)| same_outline(&l.vertices, &kept.vertices));
+        let same_elevation = (new.elevation - was.elevation).abs() <= 4.0 * f64::EPSILON * new.elevation.abs().max(was.elevation.abs());
+        let same = new.associative
+            && same_elevation
+            && new.loops.len() == was.loops.len()
+            && new.loops.iter().zip(&was.loops).all(|(l, kept)| l.outer == kept.outer && same_outline(&l.vertices, &kept.vertices));
         if same {
             for (l, kept) in new.loops.iter_mut().zip(&was.loops).filter(|(l, _)| l.sources.is_empty()) {
                 l.sources.clone_from(&kept.sources);

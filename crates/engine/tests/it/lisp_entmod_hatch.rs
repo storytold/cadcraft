@@ -107,6 +107,32 @@ fn entmake_copies_a_hatch_from_its_list() {
     assert_eq!(count(&s), 2);
     let copy = s.doc().unwrap().model.iter().last().unwrap().clone();
     assert_eq!(corners(hatch_of(&copy)), corners(hatch_of(&entity(&s, &hatch))));
+    // The list holds no objects for the loops, so the copy is linked to none and is not
+    // associative, whatever group 71 says; the hatch it was copied from still is.
+    assert!(!hatch_of(&copy).associative && hatch_of(&copy).loops.iter().all(|l| l.sources.is_empty()), "{:?}", hatch_of(&copy));
+    assert!(hatch_of(&entity(&s, &hatch)).associative);
+}
+
+/// A list that leaves the outline of every loop as it was but turns associativity (71) off, gives
+/// a loop the other role (92) or moves the hatch to another elevation does not leave the hatch
+/// linked: HATCHEDIT would take the links it kept for live ones.
+#[test]
+fn entmod_unlinks_a_hatch_the_list_makes_not_associative_or_changes_otherwise() {
+    let cases = [
+        ("associativity off", "(subst '(71 . 0) '(71 . 1) e)"),
+        ("loop role", "(subst '(92 . 2) '(92 . 3) e)"),
+        ("elevation", "(subst '(10 0.0 0.0 2.0) '(10 0.0 0.0 0.0) e)"),
+    ];
+    for (what, edited) in cases {
+        let (mut s, hatch) = hatched(false);
+        assert!(hatch_of(&entity(&s, &hatch)).associative, "{what}");
+        s.cmdline(&format!(r#"(setq e (entget (handent "{hatch}")))"#)).unwrap();
+        s.cmdline(&format!("(entmod {edited})")).unwrap();
+        let after = entity(&s, &hatch);
+        let h = hatch_of(&after);
+        assert!(!h.associative && h.loops.iter().all(|l| l.sources.is_empty()), "{what}: {h:?}");
+        assert_eq!(corners(h), vec![(0, 0), (0, 10), (10, 0), (10, 10)], "{what}: the outline stays");
+    }
 }
 
 /// A boundary given as edges, each end a point of the list: the hatch has the rectangle they draw.
