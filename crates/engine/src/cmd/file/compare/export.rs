@@ -64,7 +64,7 @@ struct Snapshot {
 
 fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.state()?;
-    let (uid, cur, title, cur_folder) = (st.uid, st.doc.clone(), st.title.clone(), folder_of(st.path.as_deref()));
+    let (uid, cur, title, cur_folder) = (st.uid, st.shown_drawing(), st.title.clone(), folder_of(st.path.as_deref()));
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
     let name = format!("compare_{} vs {}.dwg", stem(&title), stem(&c.other_name));
     let folders = Folders { here: cur_folder, there: folder_of(c.other_path.as_deref()) };

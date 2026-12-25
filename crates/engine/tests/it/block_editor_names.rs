@@ -254,3 +254,20 @@ fn the_editor_shows_and_writes_only_what_is_in_it() {
         assert_eq!(back.model.len(), 1, "{name}");
     }
 }
+
+/// The comparison is a drawing without an editor to take the drawing's own objects out of it.
+#[test]
+fn a_comparison_exported_from_the_editor_has_only_what_is_in_it() {
+    let mut s = editing_door();
+    let other = cadcraft_io::write(&Drawing::new_metric(), "other.dxf").unwrap();
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("block-editor-compare");
+    let path = dir.file("other.dxf", other);
+    run(&mut s, "compare", json!({ "path": path }));
+    run(&mut s, "compareexport", json!({}));
+    assert!(s.state().unwrap().block_editor().is_none());
+    for (what, d) in saved(&s) {
+        assert_eq!(d.model.len(), 1, "{what}");
+        assert!(names(&d).iter().all(|n| !n.starts_with('*')), "{what}: {:?}", names(&d));
+    }
+}
