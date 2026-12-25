@@ -1701,8 +1701,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let can_plot = if several {
             st.sheets.iter().all(|name| {
                 d.layout(name).is_none_or(|l| {
-                    cadcraft_engine::cmd::plotters::find_device(&l.page.device).is_some_and(|d| d.system)
-                        || margins_fit(&l.page, l.page.margins_mm)
+                    cadcraft_engine::cmd::plotters::find_device(&l.page.device).is_some_and(|d| d.system) || margins_fit(&l.page, l.page.margins_mm)
                 })
             })
         } else {

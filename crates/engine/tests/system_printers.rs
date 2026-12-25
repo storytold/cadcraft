@@ -208,7 +208,8 @@ fn system_printer_margins_follow_each_sheet_orientation() {
     for (name, landscape) in [("Layout1", false), ("Layout2", true)] {
         s.execute("pagesetup", &json!({"layout":name,"device":"Office_T120","paper":"Roll 24 in","landscape":landscape})).unwrap();
     }
-    let r = s.execute("exportpdf", &json!({"layouts":["Layout1","Layout2"],"device":"Office_T120","paper":"Roll 24 in","margins":[0,0,0,0]})).unwrap();
+    let r =
+        s.execute("exportpdf", &json!({"layouts":["Layout1","Layout2"],"device":"Office_T120","paper":"Roll 24 in","margins":[0,0,0,0]})).unwrap();
     let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
     let opts: Value = serde_json::from_slice(&data).unwrap();
     let options = cadcraft_io::PdfOptions::from_json(&opts);
