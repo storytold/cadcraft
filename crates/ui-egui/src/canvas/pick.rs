@@ -8,7 +8,8 @@ use super::{CadApp, Handle, Input, Vec2};
 /// units convert to points as egui does (a line is `line_scroll_speed` points, a page the view's
 /// height). On the web, a browser that doesn't count in pixels sends 3 lines (Firefox's default) or
 /// 1 page for a notch, so those convert to one [`WHEEL_NOTCH`]. Events egui turns into a pinch zoom
-/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does.
+/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does. So is the scroll that runs on after
+/// the fingers leave a trackpad: the zoom stops with them.
 pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOptions, page: f32) -> f32 {
     let (line, page) = if cfg!(target_arch = "wasm32") {
         let notch = WHEEL_NOTCH as f32;
@@ -19,8 +20,10 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
     let points: f32 = events
         .iter()
         .filter_map(|e| match e {
-            egui::Event::MouseWheel { unit, delta, modifiers, .. }
-                if !modifiers.matches_any(opts.zoom_modifier) && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
+            egui::Event::MouseWheel { unit, delta, modifiers, source, .. }
+                if *source != egui::MouseWheelSource::Momentum
+                    && !modifiers.matches_any(opts.zoom_modifier)
+                    && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
             {
                 let per = match unit {
                     egui::MouseWheelUnit::Point => 1.0,
@@ -33,6 +36,21 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
         })
         .sum();
     if points.is_finite() { points } else { 0.0 }
+}
+
+/// This frame's finger scroll in both directions, whatever ⇧ makes of it in egui. Scrolls with the
+/// zoom modifier are egui's to zoom with, also when their two directions cancel out.
+pub(super) fn finger_scroll_points(events: &[egui::Event], opts: &egui::InputOptions) -> egui::Vec2 {
+    let points: egui::Vec2 = events
+        .iter()
+        .filter_map(|e| match e {
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers, .. } if !modifiers.matches_any(opts.zoom_modifier) => {
+                Some(*delta)
+            }
+            _ => None,
+        })
+        .fold(egui::Vec2::ZERO, |sum, delta| sum + delta);
+    if points.is_finite() { points } else { egui::Vec2::ZERO }
 }
 
 /// The model space tiles on screen (none without tiling): each tile's rectangle in `full`.
