@@ -33,7 +33,8 @@ pub struct DocState {
     /// Block Editor, a change taken back, or a command putting an earlier drawing back through
     /// [`DocState::restore_drawing`]), or attribute sets were rebuilt in place (ATTSYNC,
     /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
-    /// record.
+    /// record. A LINE continued with Enter ends after one too: its saved start is of the state
+    /// before.
     pub(crate) names_epoch: u64,
     /// How many times the Block Editor was opened or closed: each puts another drawing on show in
     /// this document, so a point given before it was given in another drawing.

@@ -138,6 +138,10 @@ pub struct Foreign {
     /// SAVEAS changes the drawing's own `$ACADVER`). `None` for a file that names no version, and
     /// for a drawing made here.
     pub mleaders: Option<String>,
+    /// The visual styles in the older layout ([`old_visual_style`]) came from a file before 2013,
+    /// though `version` is a later one: the drawing was opened from an autosave, which says so
+    /// (#4870).
+    pub older_styles: bool,
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
