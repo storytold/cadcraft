@@ -1492,19 +1492,19 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         // Toggle uses the raw pointer, consuming any one-shot NON override.
         app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
         app.session.input(Input::Keyword("Toggle".into()))?;
-        return app.session.input(Input::Point(vertex));
+        return app.session.input_with_shift(Input::Point(vertex), shift);
     }
     if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex())
         && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
     {
-        return app.session.input(Input::Point(vertex));
+        return app.session.input_with_shift(Input::Point(vertex), shift);
     }
     if let Some(text) = typed {
         return app.session.cmdline(&text);
     }
     match app.canvas.snap {
-        Some(hit) => app.session.input_snapped(hit),
-        None => app.session.input(Input::Point(p)),
+        Some(hit) => app.session.input_snapped_with_shift(hit, shift),
+        None => app.session.input_with_shift(Input::Point(p), shift),
     }
 }
 

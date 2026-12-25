@@ -292,28 +292,28 @@ impl Session {
     }
 
     /// An input while modifiers are pending.
-    pub(crate) fn modifier_input(&mut self, input: Input) -> Result<()> {
+    pub(crate) fn modifier_input(&mut self, input: Input, shift: bool) -> Result<()> {
         // An angle override only constrains a point: anything else goes to the prompt below it.
         if let Some(Frame::Angle { .. }) = self.point_mods.last()
             && !matches!(input, Input::Point(_) | Input::Deferred(_))
         {
             self.point_mods.pop();
-            return self.input(input);
+            return self.input_with_shift(input, shift);
         }
         match input {
-            Input::Point(p) => self.modifier_point(p),
+            Input::Point(p) => self.modifier_point_with_shift(p, shift),
             // A deferred tangent/perpendicular picked under a TAN/PER override.
             Input::Deferred(d) if matches!(self.point_mods.as_slice(), [Frame::Snap { .. }]) => {
                 self.point_mods.clear();
-                self.input(Input::Deferred(d))
+                self.input_with_shift(Input::Deferred(d), shift)
             }
-            Input::Deferred(d) => self.modifier_point(d.at),
+            Input::Deferred(d) => self.modifier_point_with_shift(d.at, shift),
             // Enter ends tracking with its last point; otherwise it drops the modifiers and
             // returns to the command's prompt.
             Input::Enter => match self.point_mods.last().copied() {
                 Some(Frame::Track { last: Some(l) }) => {
                     self.point_mods.pop();
-                    self.modifier_point(l)
+                    self.modifier_point_with_shift(l, shift)
                 }
                 _ => {
                     self.point_mods.clear();
@@ -322,7 +322,7 @@ impl Session {
             },
             Input::Cancel => {
                 self.point_mods.clear();
-                self.input(Input::Cancel)
+                self.input_with_shift(Input::Cancel, shift)
             }
             Input::Keyword(_) | Input::Text(_) | Input::Pick(_) => {
                 self.echo("Invalid point.");
@@ -334,15 +334,19 @@ impl Session {
     /// A point given while modifiers are pending: complete the top frame, and when it has its
     /// point, hand that to the frame (or command) below.
     pub(crate) fn modifier_point(&mut self, p: Vec2) -> Result<()> {
+        self.modifier_point_with_shift(p, false)
+    }
+
+    fn modifier_point_with_shift(&mut self, p: Vec2, shift: bool) -> Result<()> {
         // The frames below may give the point another Z (a snap's, a midpoint's); the next
         // point starts from the Z it comes with.
         let z = self.point_z;
-        let result = self.modifier_point_frames(p);
+        let result = self.modifier_point_frames(p, shift);
         self.point_z = z;
         result
     }
 
-    fn modifier_point_frames(&mut self, mut p: Vec2) -> Result<()> {
+    fn modifier_point_frames(&mut self, mut p: Vec2, shift: bool) -> Result<()> {
         if !p.is_finite() {
             self.echo("Invalid point.");
             return Ok(());
@@ -399,7 +403,7 @@ impl Session {
                     let deferred = prompt.as_ref().is_some_and(|q| q.deferred);
                     let hit = crate::snap::osnap_with_frozen(&doc, &space, p, aperture, mode | hatch, base, deferred, &frozen);
                     match hit {
-                        Some(h) if self.point_mods.is_empty() => return self.input_snapped(h),
+                        Some(h) if self.point_mods.is_empty() => return self.input_snapped_with_shift(h, shift),
                         Some(h) => {
                             // The Z of what it snapped to, as for a snapped pick (OSNAPZ-aware).
                             self.point_z = if h.viewport.is_none() { self.snap_z(&h) } else { 0.0 };
@@ -414,7 +418,7 @@ impl Session {
             }
         }
         self.point_mods.clear();
-        self.feed(Some(Input::Point(p)))
+        self.feed_with_shift(Some(Input::Point(p)), shift)
     }
 }
 
