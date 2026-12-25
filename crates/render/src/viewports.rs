@@ -230,17 +230,14 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
             b.list.texts.push(PlotText { prim: PlotText::NONE, ..t });
         }
     }
-    // The contents are in paper units now: draw their pens before clipping, within the room the
-    // layout's list has left rather than the build's whole limit. Outlines that fit the contents'
-    // own list but not the layout's would stop the append part-way and spend the build, leaving
-    // out contents and layout objects whose plain lines fit.
+    // The contents are in paper units now: their pens are drawn and they are clipped into the
+    // layout's list.
     let limits = b.limits();
-    let room = limits.points.saturating_sub(b.list.verts.len().saturating_add(b.list.tris.len()));
-    pen::apply_within(&mut sub.list, unit_mm, room);
+    let fits = append_styled(&mut b.list, &mut sub.list, unit_mm, clip, limits, b.opts);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
-    if !append_clipped(&mut b.list, &sub.list, clip, limits) {
+    if !fits {
         b.spend();
     }
 }
@@ -263,6 +260,200 @@ fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
     }
     let eb = cull.bounds(me, 0);
     eb.is_empty() || eb.intersects(win)
+}
+
+/// Append viewport contents `src` (in paper units, with their plot style pens) to `dst`, clipped
+/// to `clip` within `limits`; false once a piece did not fit, as [`append_clipped`].
+///
+/// The pens are drawn before clipping, so a viewport edge gets no line end of its own, and within
+/// the room `dst` has left rather than the build's whole limit: outlines that fit the contents'
+/// own list but not the layout's would stop the append part-way and spend the build, leaving out
+/// contents and layout objects whose plain lines fit. Clipping can still make an outline larger
+/// (a triangle cut by an edge becomes two), so outlines that fit before it can take the room of
+/// the plain contents after them. The append then starts again: each outline, clipped, replaces
+/// its line or fill only when it fits whole in the room the plain contents after it leave, and
+/// one that doesn't keeps its plain line or fill and marks the list. (Unlike the first pass,
+/// which stops at the first outline that doesn't fit, a later outline that fits is still drawn.)
+/// It starts again too when an outline was cut short where the list still had room (at an
+/// outline clip's own ceiling): the line or fill would be drawn only in part, though it fits
+/// whole without its style. An ordinary fill cut there is marked and the append goes on.
+///
+/// Both passes share the list's pattern cells ([`pen::MAX_PATTERN_CELLS`]), and a build cancelled
+/// (`opts`) by the end of the first pass doesn't start again: its list is discarded.
+///
+/// Fills cut to an outline examine at most [`clip::MAX_CLIP_PAIRS`] pairs in each sweep over the
+/// contents: the first pass and, starting again, the measure, the plain clips and the outline
+/// clips. A sweep has its own budget, so starting again doesn't lose a fill to what the first
+/// pass spent, nor a plain fill to an outline.
+fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, clip: &Clip, limits: Limits, opts: &Options) -> bool {
+    append_styled_spending(dst, src, unit_mm, clip, limits, opts, clip::MAX_CLIP_PAIRS)
+}
+
+/// [`append_styled`] with `sweep` pairs for each of its sweeps.
+fn append_styled_spending(
+    dst: &mut DisplayList,
+    src: &mut DisplayList,
+    unit_mm: f64,
+    clip: &Clip,
+    limits: Limits,
+    opts: &Options,
+    sweep: usize,
+) -> bool {
+    let pens = std::mem::take(&mut src.pens);
+    let truncated = src.truncated;
+    let mut budget = pen::MAX_PATTERN_CELLS;
+    let mut pairs = sweep;
+    let replaced = pen::apply_pens(src, &pens, unit_mm, limits.points.saturating_sub(held(dst)), &mut budget);
+    #[cfg(test)]
+    tests::WORK.with(|w| w.set(tests::Work { cells: w.get().cells + (pen::MAX_PATTERN_CELLS - budget), ..w.get() }));
+    let mark = Mark::of(dst);
+    // As `append_clipped`, noting whether an outline (a primitive `apply_pens` replaced) was cut.
+    let mut outlines = replaced.iter().map(|(i, _)| *i).peekable();
+    let mut outline_cut = false;
+    let fits = src.prims.iter().enumerate().all(|(i, p)| {
+        let outline = outlines.next_if_eq(&i).is_some();
+        let before = std::mem::replace(&mut dst.truncated, false);
+        let fits = clip_prim(dst, src, p, clip, limits, &mut pairs);
+        outline_cut |= outline && dst.truncated;
+        dst.truncated |= before;
+        fits
+    });
+    if fits && !outline_cut {
+        return true;
+    }
+    if replaced.is_empty() {
+        // No outline was made: the plain contents don't fit.
+        return false;
+    }
+    if opts.cancelled() {
+        return fits;
+    }
+    mark.restore(dst);
+    for (i, p) in replaced {
+        if let Some(q) = src.prims.get_mut(i) {
+            *q = p;
+        }
+    }
+    src.truncated = truncated;
+    // The size of each primitive clipped as it is (points, pieces), summed from the last: the room
+    // the plain contents after a primitive take. They are measured only while they fit in the
+    // room `dst` has: each primitive is clipped within what is left of it, so its clip stops where
+    // that ends. Once one doesn't fit, no outline before it has room (nor when it is a fill cut at
+    // an outline clip's own ceiling that leaves less room than a triangle takes): the sizes before
+    // it are set over the room (`OVER`) without clipping, and so building, those primitives; nor
+    // is their pen geometry made below.
+    const OVER: (usize, usize) = (usize::MAX, usize::MAX);
+    let mut after = vec![OVER; src.prims.len()];
+    after.push((0, 0));
+    let free = Limits { points: limits.points.saturating_sub(held(dst)), prims: limits.prims.saturating_sub(dst.prims.len()) };
+    let (mut points_after, mut pieces_after) = (0usize, 0usize);
+    let mut pairs = sweep;
+    for (i, p) in src.prims.iter().enumerate().rev() {
+        let mut one = DisplayList::default();
+        let room = Limits { points: free.points.saturating_sub(points_after), prims: free.prims.saturating_sub(pieces_after) };
+        let fits = clip_prim(&mut one, src, p, clip, room, &mut pairs);
+        #[cfg(test)]
+        tests::WORK.with(|w| w.set(tests::Work { measured: w.get().measured + 1, pieces: w.get().pieces + one.prims.len(), ..w.get() }));
+        if !fits {
+            break;
+        }
+        points_after = points_after.saturating_add(held(&one));
+        pieces_after = pieces_after.saturating_add(one.prims.len());
+        if let Some(a) = after.get_mut(i) {
+            *a = (points_after, pieces_after);
+        }
+    }
+    let (mut pairs, mut outline_pairs) = (sweep, sweep);
+    for (i, p) in src.prims.iter().enumerate() {
+        // The room the plain contents after this primitive leave: its outline must fit in it.
+        let (points, pieces) = after.get(i + 1).copied().unwrap_or_default();
+        let room = Limits {
+            points: limits.points.saturating_sub(held(dst)).saturating_sub(points),
+            prims: limits.prims.saturating_sub(dst.prims.len()).saturating_sub(pieces),
+        };
+        let shaped = pens.get(i).filter(|pen| pen::shapes(p, pen));
+        if shaped.is_some() && (points, pieces) == OVER {
+            // The plain contents after it don't fit: it keeps its plain line or fill, marked.
+            dst.truncated = true;
+        } else if let Some(out) = shaped.and_then(|pen| {
+            #[cfg(test)]
+            let left = budget;
+            let out = pen::geometry(src, p, pen, unit_mm, &mut budget, room.points);
+            #[cfg(test)]
+            tests::WORK.with(|w| {
+                w.set(tests::Work { walked: w.get().walked + src.points(p).len(), cells: w.get().cells + (left - budget), ..w.get() });
+            });
+            out
+        }) {
+            #[cfg(test)]
+            tests::WORK.with(|w| w.set(tests::Work { outline: w.get().outline + out.pts.len(), ..w.get() }));
+            match clipped_outline(p, out, clip, room, &mut outline_pairs) {
+                Some(cut) => {
+                    if !cut.prims.iter().all(|q| push_raw(dst, q, q.kind, cut.points(q), limits)) {
+                        return false;
+                    }
+                    continue;
+                }
+                None => dst.truncated = true,
+            }
+        }
+        if !clip_prim(dst, src, p, clip, limits, &mut pairs) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The pen geometry `out` of primitive `p` (see [`pen::geometry`]) clipped to `clip`, or `None`
+/// when it doesn't fit whole: made only in part, or clipped larger than `room` holds (or cut
+/// short by the clip's own ceiling).
+fn clipped_outline(p: &DPrim, out: pen::Out, clip: &Clip, room: Limits, pairs: &mut usize) -> Option<DisplayList> {
+    if out.full {
+        return None;
+    }
+    let len = u32::try_from(out.pts.len()).ok()?;
+    let outline = DisplayList { tris: out.pts, ..DisplayList::default() };
+    let q = DPrim { kind: Kind::Tris, start: 0, len, lw: 0.0, ..*p };
+    let mut cut = DisplayList::default();
+    // A clip that leaves anything out marks `cut`.
+    clip_prim(&mut cut, &outline, &q, clip, room, pairs);
+    (!cut.truncated).then_some(cut)
+}
+
+/// The points `list` holds: polyline vertices and triangle corners.
+fn held(list: &DisplayList) -> usize {
+    list.verts.len().saturating_add(list.tris.len())
+}
+
+/// How far a list was filled, to take back what [`append_clipped`] appended to it after.
+struct Mark {
+    prims: usize,
+    verts: usize,
+    tris: usize,
+    images: usize,
+    bounds: Bounds2,
+    truncated: bool,
+}
+
+impl Mark {
+    fn of(list: &DisplayList) -> Mark {
+        Mark {
+            prims: list.prims.len(),
+            verts: list.verts.len(),
+            tris: list.tris.len(),
+            images: list.images.len(),
+            bounds: list.bounds,
+            truncated: list.truncated,
+        }
+    }
+    fn restore(&self, list: &mut DisplayList) {
+        list.prims.truncate(self.prims);
+        list.verts.truncate(self.verts);
+        list.tris.truncate(self.tris);
+        list.images.truncate(self.images);
+        list.bounds = self.bounds;
+        list.truncated = self.truncated;
+    }
 }
 
 /// The clip region of a clipped viewport: the outline of its clip boundary entity, when that
@@ -334,20 +525,30 @@ pub(crate) enum Clip<'a> {
 }
 
 /// Append `src` to `dst`, clipped to `clip`, within `limits`; false once a piece did not fit
-/// (`dst` is then marked truncated and nothing after that piece is appended).
+/// (`dst` is then marked truncated and nothing after that piece is appended). Its fills cut to an
+/// outline share one budget of [`clip::MAX_CLIP_PAIRS`] pairs.
 pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
-    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits))
+    let mut pairs = clip::MAX_CLIP_PAIRS;
+    append_clipped_spending(dst, src, clip, limits, &mut pairs)
+}
+
+/// [`append_clipped`] spending `pairs`, the (triangle, region triangle) pairs its fills cut to an
+/// outline may still examine.
+pub(crate) fn append_clipped_spending(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits, pairs: &mut usize) -> bool {
+    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits, pairs))
 }
 
 /// Append `src` to `dst` clipped to `clip` within `limits`, keeping each primitive's plot style
 /// pen and, for a glyph that the clip leaves whole, its plotted text (an XCLIP-clipped block
-/// reference); false once a piece did not fit, as [`append_clipped`].
+/// reference); false once a piece did not fit, and with one budget of outline clip pairs, as
+/// [`append_clipped`].
 pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
     let texts: std::collections::HashMap<usize, &PlotText> =
         src.texts.iter().filter(|t| t.prim != PlotText::NONE && t.prim != PlotText::CLIPPED).map(|t| (t.prim as usize, t)).collect();
+    let mut pairs = clip::MAX_CLIP_PAIRS;
     for (i, p) in src.prims.iter().enumerate() {
         let first = dst.prims.len();
-        let fits = clip_prim(dst, src, p, clip, limits);
+        let fits = clip_prim(dst, src, p, clip, limits, &mut pairs);
         // Each piece keeps its source's layer (block contents not on layer 0 keep theirs).
         if let Some(layer) = src.prim_layers.get(i).copied() {
             for k in first..dst.prims.len() {
@@ -377,18 +578,26 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
 }
 
 /// Append primitive `p` of `src` to `dst`, clipped to `clip`, within `limits`; false when a piece
-/// did not fit (the pieces after it are not appended).
+/// did not fit (the pieces after it are not appended). `pairs` is what the append has left of its
+/// budget of (triangle, region triangle) pairs for fills cut to an outline, shared by all its
+/// primitives.
 ///
 /// Lines and fills are clipped within the room `dst` has left, since a clip can make far more
 /// points than `p` has: the pieces, or the triangles, that fit are appended and the rest is left
 /// out, without building it first.
-fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits) -> bool {
+fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits, pairs: &mut usize) -> bool {
     let pts = src.points(p);
     let cap = limits.left(dst);
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
         cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
     };
-    let fill = |dst: &mut DisplayList, (cut, all): (Vec<Vec2>, bool)| push_raw(dst, p, p.kind, &cut, limits) && whole(dst, all);
+    // A fill clip stops where the room `dst` has left ends, or with room left at an outline
+    // clip's own ceilings ([`clip::MAX_OUTLINE_FILL_POINTS`] points, or the triangle pairs the
+    // append has left). Both mark the list; only the first stops what comes after.
+    let fill = |dst: &mut DisplayList, (cut, all): (Vec<Vec2>, bool)| {
+        let room = cut.len().saturating_add(3) <= cap.points;
+        push_raw(dst, p, p.kind, &cut, limits) && (whole(dst, all) || room)
+    };
     match (p.kind, clip) {
         (Kind::Polyline, Clip::Rect(rect)) => pieces(dst, clip::clip_polyline_within(pts, rect, cap)),
         (Kind::Polyline, Clip::Poly(c)) => pieces(dst, c.clip_polyline_within(pts, cap)),
@@ -397,7 +606,7 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
             // Cut against region triangles that stop short: drawn as far as they reach (#3636).
             dst.truncated |= c.may_leave_out(pts);
-            fill(dst, c.clip_triangles_within(pts, cap.points))
+            fill(dst, c.clip_triangles_spending(pts, cap.points, pairs))
         }
         (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),
         (Kind::Point, _) => {
@@ -503,4 +712,315 @@ fn push_raw(dst: &mut DisplayList, p: &DPrim, kind: Kind, pts: &[Vec2], limits: 
         len: pts.len() as u32,
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{EndStyle, JoinStyle};
+
+    /// The work [`append_styled`] does when it starts again: the primitives it clips to measure
+    /// the contents after each one, the pieces those clips build, the points of the primitives it
+    /// makes pen geometry for and the outline points it makes; and the pattern cells both passes
+    /// take.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Work {
+        pub(super) measured: usize,
+        pub(super) pieces: usize,
+        pub(super) walked: usize,
+        pub(super) outline: usize,
+        pub(super) cells: usize,
+    }
+
+    thread_local! {
+        /// The work [`append_styled`] has done on this thread.
+        pub(super) static WORK: std::cell::Cell<Work> =
+            const { std::cell::Cell::new(Work { measured: 0, pieces: 0, walked: 0, outline: 0, cells: 0 }) };
+    }
+
+    /// Viewport contents in paper units (1 mm a unit): polylines of the given lineweight with their
+    /// plot style pens, and a point at (50, 80) after them.
+    fn contents(lines: &[(&[Vec2], f32, Pen)]) -> DisplayList {
+        let prim = |kind, start: usize, len: usize, lw| DPrim {
+            handle: Handle(1),
+            color: cadcraft_color::Rgb(255, 0, 0),
+            aci7: false,
+            lw,
+            transparency: 0,
+            kind,
+            start: start as u32,
+            len: len as u32,
+        };
+        let mut l = DisplayList::default();
+        for (pts, lw, pen) in lines {
+            l.prims.push(prim(Kind::Polyline, l.verts.len(), pts.len(), *lw));
+            l.verts.extend_from_slice(pts);
+            l.pens.push(*pen);
+        }
+        l.prims.push(prim(Kind::Point, l.verts.len(), 1, 0.0));
+        l.verts.push(Vec2::new(50.0, 80.0));
+        l.pens.push(Pen::default());
+        l
+    }
+
+    #[test]
+    fn the_fills_of_one_append_share_its_budget_of_clip_pairs() {
+        // A triangle that crosses the outline is cut against every region triangle, each pair one
+        // unit of work. Three such fills in one append share its budget: once it is spent, the
+        // fills left examine no more pairs and are drawn as far as they got, the list says so, and
+        // the point after them is still drawn. A budget for each fill would let every one of them
+        // spend it again.
+        let notched = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 4.0), (0.0, 10.0)].map(|(x, y)| Vec2::new(x, y));
+        let c = clip::PolyClip::new(&notched).unwrap();
+        let crossing = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
+        let fill: Vec<Vec2> = crossing.into_iter().cycle().take(3 * 100).collect();
+        let prim = |kind, start: usize, len: usize| DPrim {
+            handle: Handle(1),
+            color: cadcraft_color::Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.0,
+            transparency: 0,
+            kind,
+            start: start as u32,
+            len: len as u32,
+        };
+        let fills = |n: usize| {
+            let mut prims: Vec<DPrim> = (0..n).map(|i| prim(Kind::Tris, i * fill.len(), fill.len())).collect();
+            prims.push(prim(Kind::Point, 0, 1));
+            DisplayList { prims, verts: vec![Vec2::new(5.0, 2.0)], tris: fill.repeat(n), ..DisplayList::default() }
+        };
+        let limits = Limits { points: MAX_DISPLAY_POINTS, prims: MAX_DISPLAY_PRIMS };
+        let appended = |src: &DisplayList, pairs: usize| {
+            clip::PAIRS_EXAMINED.with(|n| n.set(0));
+            let (mut dst, mut pairs) = (DisplayList::default(), pairs);
+            let fits = append_clipped_spending(&mut dst, src, &Clip::Poly(&c), limits, &mut pairs);
+            (fits, dst, clip::PAIRS_EXAMINED.with(std::cell::Cell::get))
+        };
+        // One fill alone, with all the pairs it needs: what it costs and what it draws.
+        let (fits, one, cost) = appended(&fills(1), usize::MAX);
+        assert!(fits && !one.truncated && cost > 0 && !one.tris.is_empty(), "{cost} pairs");
+        // Three fills with pairs for one and a half: the first is drawn whole, the rest as far as
+        // the pairs left reach, and the point after them.
+        let budget = cost + cost / 2;
+        let (fits, three, spent) = appended(&fills(3), budget);
+        assert!(spent > cost && spent <= budget, "{spent} pairs examined for a budget of {budget}");
+        assert!(fits && three.truncated && three.tris.get(..one.tris.len()) == Some(&one.tris[..]));
+        assert_eq!(three.prims.last().map(|p| p.kind), Some(Kind::Point));
+    }
+
+    /// `src` appended to an empty list clipped to the square 0..100 within `points` and `prims`.
+    fn appended(src: &DisplayList, points: usize, prims: usize) -> (bool, DisplayList) {
+        let (mut dst, mut src) = (DisplayList::default(), src.clone());
+        let rect = Clip::Rect(Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(100.0, 100.0)));
+        let fits = append_styled(&mut dst, &mut src, 1.0, &rect, Limits { points, prims }, &Options::default());
+        (fits, dst)
+    }
+
+    fn kinds(l: &DisplayList) -> Vec<Kind> {
+        l.prims.iter().map(|p| p.kind).collect()
+    }
+
+    #[test]
+    fn an_outline_made_only_in_part_keeps_its_plain_line() {
+        // A butt-ended line across the viewport (its outline cut at both edges doubles its
+        // points), a round-ended line inside it and the point: the outlines fit the room before
+        // clipping but not after it. Started again, the first outline fits with room for the
+        // plain contents after it; the round-ended one doesn't fit whole in the room left, and
+        // keeps its plain line rather than part of its outline.
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let round = Pen { end: EndStyle::Round, ..Pen::default() };
+        let across = [Vec2::new(-50.0, 60.0), Vec2::new(150.0, 60.0)];
+        let inside = [Vec2::new(20.0, 30.0), Vec2::new(80.0, 30.0)];
+        let src = contents(&[(&across, 1.0, butt), (&inside, 1.0, round)]);
+        let (fits, all) = appended(&src, usize::MAX, usize::MAX);
+        assert!(fits && !all.truncated && kinds(&all) == [Kind::Tris, Kind::Tris, Kind::Point], "{:?}", kinds(&all));
+        let room = held(&all);
+        let (fits, l) = appended(&src, room, usize::MAX);
+        assert!(fits && !l.truncated && kinds(&l) == kinds(&all), "{:?}", kinds(&l));
+        let (fits, l) = appended(&src, room - 1, usize::MAX);
+        assert!(fits && l.truncated && kinds(&l) == [Kind::Tris, Kind::Polyline, Kind::Point], "{:?}", kinds(&l));
+        assert_eq!(l.points(&l.prims[1]), inside);
+    }
+
+    #[test]
+    fn an_outline_leaves_room_for_all_the_contents_after_it() {
+        // A butt-ended line across the viewport, then a plain line and the point: one point less
+        // than they take with the outline, which takes, clipped, the room of both. It keeps its
+        // plain line, and both are drawn.
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let across = [Vec2::new(-50.0, 60.0), Vec2::new(150.0, 60.0)];
+        let short = [Vec2::new(20.0, 30.0), Vec2::new(80.0, 30.0)];
+        let src = contents(&[(&across, 1.0, butt), (&short, 0.0, Pen::default())]);
+        let (fits, all) = appended(&src, usize::MAX, usize::MAX);
+        assert!(fits && !all.truncated && kinds(&all) == [Kind::Tris, Kind::Polyline, Kind::Point], "{:?}", kinds(&all));
+        let (fits, l) = appended(&src, held(&all) - 1, usize::MAX);
+        assert!(fits && l.truncated && kinds(&l) == [Kind::Polyline, Kind::Polyline, Kind::Point], "{:?}", kinds(&l));
+    }
+
+    #[test]
+    fn an_outline_cut_short_by_the_clip_ceiling_keeps_its_plain_line() {
+        // A round-joined zigzag of 200,001 points inside a clip outline: its outline has more
+        // points than an outline clip keeps (clip::MAX_OUTLINE_FILL_POINTS), though the list has
+        // room for them all. Cut there, the line would be drawn styled only in part. It is drawn
+        // plain and whole, with the point after it, and the list says its style is left out.
+        let round = Pen { join: JoinStyle::Round, ..Pen::default() };
+        let zigzag: Vec<Vec2> =
+            (0..200_001).map(|k| Vec2::new(10.0 + 80.0 * f64::from(k) / 200_000.0, if k % 2 == 0 { 40.0 } else { 60.0 })).collect();
+        let mut src = contents(&[(&zigzag, 1.0, round)]);
+        let square = clip::PolyClip::new(&[Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0), Vec2::new(0.0, 100.0)]).unwrap();
+        let mut dst = DisplayList::default();
+        assert!(append_styled(&mut dst, &mut src, 1.0, &Clip::Poly(&square), Limits::BUILD, &Options::default()));
+        assert!(dst.truncated && kinds(&dst) == [Kind::Polyline, Kind::Point], "{:?}", kinds(&dst));
+        assert_eq!(dst.points(&dst.prims[0]).len(), zigzag.len());
+        // An outline that fits whole is drawn, and a list that had left something out before
+        // still says so.
+        let short = [Vec2::new(20.0, 30.0), Vec2::new(80.0, 30.0)];
+        let mut src = contents(&[(&short, 1.0, round)]);
+        let mut dst = DisplayList { truncated: true, ..DisplayList::default() };
+        assert!(append_styled(&mut dst, &mut src, 1.0, &Clip::Poly(&square), Limits::BUILD, &Options::default()));
+        assert!(dst.truncated && kinds(&dst) == [Kind::Tris, Kind::Point], "{:?}", kinds(&dst));
+    }
+
+    #[test]
+    fn an_outline_leaves_room_for_the_pieces_after_it() {
+        // A square-ended line just outside the viewport shows nothing plain, but its outline
+        // reaches in: one more primitive. A line zigzagging across the edge after it is cut into
+        // three pieces. With room for the pieces and the point only, the outline is left out and
+        // all of them are drawn.
+        let square = Pen { end: EndStyle::Square, ..Pen::default() };
+        let outside = [Vec2::new(100.5, 50.0), Vec2::new(150.0, 50.0)];
+        let zigzag: Vec<Vec2> = (0..5).map(|k| Vec2::new(if k % 2 == 0 { 95.0 } else { 105.0 }, 10.0 + f64::from(k))).collect();
+        let src = contents(&[(&outside, 2.0, square), (&zigzag, 0.0, Pen::default())]);
+        let (fits, all) = appended(&src, usize::MAX, usize::MAX);
+        let polylines = [Kind::Polyline, Kind::Polyline, Kind::Polyline];
+        assert!(fits && !all.truncated && kinds(&all) == [&[Kind::Tris][..], &polylines, &[Kind::Point]].concat(), "{:?}", kinds(&all));
+        let (fits, l) = appended(&src, usize::MAX, 4);
+        assert!(fits && l.truncated && kinds(&l) == [&polylines[..], &[Kind::Point]].concat(), "{:?}", kinds(&l));
+    }
+
+    #[test]
+    fn starting_again_has_the_pairs_for_a_fill_its_first_pass_cut() {
+        // A wide styled line across a notched outline, then a plain fill across it, with pairs for
+        // the fill alone. The first pass spends them on the line's outline, which is cut short, so
+        // the append starts again. The line keeps its plain line, and the fill, clipped with its
+        // own budget, is drawn whole: what the first pass spent is not taken from it, nor what the
+        // outline spends again.
+        let notched = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 4.0), (0.0, 10.0)].map(|(x, y)| Vec2::new(x, y));
+        let c = clip::PolyClip::new(&notched).unwrap();
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let across = [Vec2::new(-5.0, 2.0), Vec2::new(15.0, 2.0)];
+        let mut src = contents(&[(&across, 1.0, butt)]);
+        let fill = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
+        src.prims.push(DPrim { kind: Kind::Tris, start: src.tris.len() as u32, len: 3, lw: 0.0, ..src.prims[0] });
+        src.tris.extend(fill);
+        src.pens.push(Pen::default());
+        let mut alone = DisplayList::default();
+        clip::PAIRS_EXAMINED.with(|n| n.set(0));
+        assert!(append_clipped(
+            &mut alone,
+            &DisplayList { prims: vec![src.prims[src.prims.len() - 1]], ..src.clone() },
+            &Clip::Poly(&c),
+            Limits::BUILD
+        ));
+        let cost = clip::PAIRS_EXAMINED.with(std::cell::Cell::get);
+        assert!(cost > 0 && !alone.truncated && !alone.tris.is_empty(), "{cost} pairs");
+        let mut dst = DisplayList::default();
+        assert!(append_styled_spending(&mut dst, &mut src, 1.0, &Clip::Poly(&c), Limits::BUILD, &Options::default(), cost));
+        assert!(dst.truncated && kinds(&dst) == [Kind::Polyline, Kind::Tris], "{:?}", kinds(&dst));
+        assert_eq!(dst.tris, alone.tris);
+    }
+
+    #[test]
+    fn contents_that_cannot_fit_are_measured_only_as_far_as_they_fit() {
+        // A comb of 1,000 teeth cuts each of 100 plain lines across it into 1,000 pieces of two
+        // points. A short styled line inside the first tooth comes before them, so the append
+        // starts again when the lines run out of room. With room for 10,000 pieces (or 20,000
+        // points), the plain contents after the styled line can't fit: they are measured, from the
+        // last (the point, outside the comb), only as far as the room the list has left: 10 lines
+        // and the one that doesn't fit into an empty list, 5 and that one into a list holding
+        // 5,000 pieces, not all 100 lines and their 100,000 pieces. The styled line, with no room
+        // for its outline, isn't given to its pen again in the second pass.
+        let teeth = 1000;
+        let mut comb = vec![Vec2::new(0.0, 0.0), Vec2::new(2.0 * f64::from(teeth) - 1.0, 0.0)];
+        for k in (0..teeth).rev() {
+            let x = 2.0 * f64::from(k);
+            comb.extend([Vec2::new(x + 1.0, 10.0), Vec2::new(x, 10.0)]);
+            if k > 0 {
+                comb.extend([Vec2::new(x, 1.0), Vec2::new(x - 1.0, 1.0)]);
+            }
+        }
+        let comb = clip::PolyClip::new(&comb).unwrap();
+        let styled = [Vec2::new(0.25, 3.0), Vec2::new(0.25, 8.0)];
+        let across: Vec<Vec<Vec2>> = (0..100)
+            .map(|k| vec![Vec2::new(-1.0, 5.0 + 0.01 * f64::from(k)), Vec2::new(2.0 * f64::from(teeth), 5.0 + 0.01 * f64::from(k))])
+            .collect();
+        let round = Pen { end: EndStyle::Round, ..Pen::default() };
+        let lines: Vec<(&[Vec2], f32, Pen)> =
+            std::iter::once((&styled[..], 0.3, round)).chain(across.iter().map(|l| (&l[..], 0.0, Pen::default()))).collect();
+        let pieces = Limits { points: usize::MAX, prims: 10_000 };
+        let points = Limits { points: 20_000, prims: usize::MAX };
+        for (full, limits) in [(0, pieces), (5_000, pieces), (0, points)] {
+            let mut src = contents(&lines);
+            let mut dst = DisplayList::default();
+            for _ in 0..full {
+                push_raw(&mut dst, &src.prims[0], Kind::Point, &[Vec2::new(50.0, 50.0)], Limits::BUILD);
+            }
+            WORK.with(|w| w.set(Work::default()));
+            let fits = append_styled(&mut dst, &mut src, 1.0, &Clip::Poly(&comb), limits, &Options::default());
+            // The styled line keeps its plain line, and the lines fill the rest of the list.
+            assert!(!fits && dst.truncated && dst.prims.len() == 10_000, "{fits} {} {}", dst.truncated, dst.prims.len());
+            assert_eq!(dst.points(&dst.prims[full]), styled);
+            // At most the pieces the list has room for (20,000 points are 10,000 pieces), from the
+            // lines that fit, the point and the line that doesn't fit.
+            let (work, room) = (WORK.with(std::cell::Cell::get), 10_000 - full);
+            assert!(work.pieces <= room && work.measured <= room / 1000 + 2, "{work:?}: {full} held, {limits:?}");
+            assert!(work.walked == 0 && work.outline == 0, "{work:?}: {full} held, {limits:?}");
+        }
+    }
+
+    #[test]
+    fn starting_again_takes_no_more_pattern_cells_than_the_list_has() {
+        // A square-ended line just outside the viewport, whose outline reaches in (one more
+        // primitive), the point, and a barred fill 1,500,000 bands tall: three quarters of the
+        // list's pattern cells (pen::MAX_PATTERN_CELLS). With room for two primitives and 1,000
+        // points, the first pass takes the fill's cells and runs out of points in its pattern; the
+        // outline doesn't fit either, so the append starts again. Its pattern then has only the
+        // cells the first pass left: the fill is drawn solid, and the cells both passes take stay
+        // within the list's.
+        let square = Pen { end: EndStyle::Square, ..Pen::default() };
+        let outside = [Vec2::new(100.5, 50.0), Vec2::new(150.0, 50.0)];
+        let mut src = contents(&[(&outside, 2.0, square)]);
+        let tall = [Vec2::new(10.0, 10.0), Vec2::new(90.0, 10.0), Vec2::new(50.0, 1_500_000.0)];
+        src.prims.push(DPrim { kind: Kind::Tris, start: 0, len: 3, lw: 0.0, ..src.prims[0] });
+        src.tris.extend(tall);
+        src.pens.push(Pen { fill: cadcraft_doc::FillStyle::HorizontalBars, ..Pen::default() });
+        WORK.with(|w| w.set(Work::default()));
+        let (fits, l) = appended(&src, 1_000, 2);
+        let work = WORK.with(std::cell::Cell::get);
+        assert!(work.measured > 0, "the append starts again: {work:?}");
+        assert!(work.cells >= 1_400_000 && work.cells <= pen::MAX_PATTERN_CELLS, "{work:?}");
+        assert!(fits && l.truncated && kinds(&l) == [Kind::Point, Kind::Tris], "{fits} {:?}", kinds(&l));
+    }
+
+    #[test]
+    fn a_cancelled_build_does_not_start_again() {
+        // As in an_outline_leaves_room_for_all_the_contents_after_it: the outline, clipped, takes
+        // the room of the contents after it, so the append starts again, unless the build was
+        // cancelled by then (its list is discarded).
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let across = [Vec2::new(-50.0, 60.0), Vec2::new(150.0, 60.0)];
+        let short = [Vec2::new(20.0, 30.0), Vec2::new(80.0, 30.0)];
+        let src = contents(&[(&across, 1.0, butt), (&short, 0.0, Pen::default())]);
+        let (_, all) = appended(&src, usize::MAX, usize::MAX);
+        let rect = Clip::Rect(Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(100.0, 100.0)));
+        let limits = Limits { points: held(&all) - 1, prims: usize::MAX };
+        for cancelled in [false, true] {
+            let opts = Options { cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(cancelled))), ..Options::default() };
+            let (mut dst, mut src) = (DisplayList::default(), src.clone());
+            WORK.with(|w| w.set(Work::default()));
+            append_styled(&mut dst, &mut src, 1.0, &rect, limits, &opts);
+            let work = WORK.with(std::cell::Cell::get);
+            assert_eq!(work.measured == 0, cancelled, "cancelled {cancelled}: {work:?}");
+        }
+    }
 }
