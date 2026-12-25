@@ -8,6 +8,7 @@ and what is not there yet.
 | LISP routines (`.lsp`) | Run with APPLOAD or `(load "name")`. The core language, `command`, entity lists, selection sets, `get…` input and `c:` commands work. | [autolisp.md](autolisp.md) |
 | Startup LISP (`acad.lsp`, `acaddoc.lsp`) | Loaded from the support folder at startup and for each drawing. | [autolisp.md](autolisp.md#at-startup) |
 | Scripts (`.scr`) | SCRIPT (Tools > Run Script...), `cadcraft-cli run --script-file`, and script text over MCP and the control channel. | below |
+| Tool palettes of your own | Tool Sets tabs read from `.json` files in `support/toolsets`: groups of buttons that run commands, LISP commands or LISP expressions, with a block of the drawing as the icon. | below |
 | Command aliases (`.pgp`) | ALIASEDIT `{file}` loads an alias file and keeps it; the aliases and the file survive restarts. REINIT reads it again. | below |
 | Compiled plug-ins (C++, .NET) | Not supported. A plug-in API is planned, for plug-ins written in Rust and compiled to WebAssembly. | [gaps.md](gaps.md) (E4) |
 | Programs that drive the CAD program from outside | The JSON control channel, the MCP server and `cadcraft-cli`. Any language that can open a TCP socket or start a process can use them. | below |
@@ -31,6 +32,39 @@ in the app, or headless:
 ```sh
 cadcraft-cli run drawing.dxf --script-file setup.scr --save out.dxf
 ```
+
+## Tool Sets of your own
+
+Each `.json` file in the `toolsets` folder of the support folder (on Windows
+`%APPDATA%\CADCraft\support\toolsets`, on macOS `~/Library/Application Support/CADCraft/support/toolsets`,
+on Linux `~/.config/cadcraft/support/toolsets`) adds a tab to the Tool Sets, after Drafting and
+Modeling. A tool is a button that submits its `input` at the command line, as if typed, after
+cancelling the command that is running: a command (`LINE`), a LISP command (`MYCMD`) or a LISP
+expression (`(my:tool "GATE")`); several lines are submitted one after another. `block` names a
+block, or lists several, whose definition in the current drawing is drawn as the button's icon
+(the first one the drawing defines); attribute definitions and objects on layers that are off are
+left out, as an inserted block shows them. A tool without a block the drawing defines shows its
+label.
+
+```json
+{
+  "name": "P&ID",
+  "groups": [
+    { "name": "Valves",
+      "tools": [
+        { "label": "Gate valve", "input": "(pid:tool \"VLV_GATE\")", "block": ["PIP_VLV_GATE", "ISA_VLV_GATE"] },
+        { "label": "Instrument", "input": "PIDINST", "block": "PIP_INST_FIELD" }
+      ] }
+  ]
+}
+```
+
+The files are read when the Tool Sets first show; `ui.toolsets.reload` reads them again and
+returns the tab names. Files are read in name order; a tab named like a built-in one or like an
+earlier file is skipped, and problems are reported on the command line. Sizes are capped (16
+files of 256 KB, 32 groups of 128 tools, 40-character names). The tab shown when CADCraft closes
+is shown again next time; if its file is gone, the Tool Sets open on Drafting. There is no support
+folder on the web, so no user tabs there.
 
 ## Command aliases
 

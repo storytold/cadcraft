@@ -86,6 +86,7 @@ pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
+pub mod user_toolsets;
 pub mod viewcube;
 pub mod vpscale;
 pub mod wblock;
@@ -480,6 +481,8 @@ pub struct CadApp {
     pub wblock: wblock::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
+    /// Tool Sets tabs read from the support folder ([`user_toolsets`]).
+    pub user_toolsets: user_toolsets::Store,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
@@ -602,6 +605,7 @@ impl CadApp {
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
+            user_toolsets: user_toolsets::Store::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
@@ -867,17 +871,32 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
-                // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
-                // say the name was not used rather than drop it unseen. `name` is the command as it
-                // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
-                if self.services.no_file_system
-                    && name.trim_start_matches(['_', '.']) == "open"
-                    && let Some(file) = text.trim_start().get(first.len()..).and_then(open_arg)
-                {
-                    self.session.echo(crate::tf!("There is no file system here to open {file} from; choose the file instead.", file = file));
+            // A UI command that refuses (a missing parameter) is echoed and reported like an engine
+            // error, so a caller that stops at a refusal (a Tool Sets tool) stops here too. One that
+            // already echoed its refusal (typed IMPORT with no file dialog) is not echoed twice.
+            if !first.is_empty() && !json_form && !rename_with_inputs {
+                let mark = self.session.log_mark();
+                if let Some(r) = menus::run_ui_command(self, &name, &Value::Null) {
+                    let refused = match r {
+                        Ok(_) => None,
+                        Err(e) => {
+                            if !self.session.log_since(mark).contains(&e) {
+                                self.session.echo(e.clone());
+                            }
+                            Some(e)
+                        }
+                    };
+                    // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
+                    // say the name was not used rather than drop it unseen. `name` is the command as it
+                    // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
+                    if self.services.no_file_system
+                        && name.trim_start_matches(['_', '.']) == "open"
+                        && let Some(file) = text.trim_start().get(first.len()..).and_then(open_arg)
+                    {
+                        self.session.echo(crate::tf!("There is no file system here to open {file} from; choose the file instead.", file = file));
+                    }
+                    return refused;
                 }
-                return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
             if text.trim() == first && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {
