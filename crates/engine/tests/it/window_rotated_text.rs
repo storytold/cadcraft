@@ -379,8 +379,8 @@ fn a_window_on_the_edges_of_a_turned_mtext_selects_it() {
     }
 }
 
-/// A blank MTEXT draws nothing and is still selected by its frame; an MTEXT whose contents are
-/// only formatting draws nothing either and keeps the document's box.
+/// A blank MTEXT and one whose contents are only formatting draw nothing and take no room in the
+/// extents; both are still selected by their frame.
 #[test]
 fn mtext_that_draws_nothing_keeps_its_box() {
     let mut s = Session::new();
@@ -394,7 +394,8 @@ fn mtext_that_draws_nothing_keeps_its_box() {
     // The blank one is held by its frame, around (3, 2).
     let blank = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(10.0, 10.0));
     assert_eq!(query(&mut s, blank, false), vec![json!(texts[0].handle.hex())]);
-    let b = entity_bounds(s.doc().unwrap(), &texts[1], 0);
-    assert!(!b.is_empty(), "the formatting-only MTEXT has a box");
-    assert_eq!(query(&mut s, b, false), vec![json!(texts[1].handle.hex())]);
+    // So is the formatting-only one, around (20, 2).
+    assert!(entity_bounds(s.doc().unwrap(), &texts[1], 0).is_empty(), "the formatting-only MTEXT takes no room");
+    let formatting = Bounds2::new(Vec2::new(12.0, -5.0), Vec2::new(30.0, 10.0));
+    assert_eq!(query(&mut s, formatting, false), vec![json!(texts[1].handle.hex())]);
 }

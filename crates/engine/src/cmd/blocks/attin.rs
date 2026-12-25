@@ -29,7 +29,7 @@ const SHOWN: usize = 10;
 /// Columns ATTOUT writes that are not attribute tags.
 const NOT_TAGS: &[&str] = &["Count", "Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"];
 
-const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
+const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{reference, tags}], locked?: [handle], constantTags?: [{reference, tags}]}";
 
 pub(super) fn attin_spec() -> CommandSpec {
     CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
@@ -283,11 +283,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+        // Not `handle`: that key marks what a command returns to act on next (`{last}` in `cadcraft-cli run`).
         if !lacks.is_empty() {
-            unknown.push(json!({"handle": h.hex(), "tags": lacks}));
+            unknown.push(json!({"reference": h.hex(), "tags": lacks}));
         }
         if !fixed.is_empty() {
-            constant.push(json!({"handle": h.hex(), "tags": fixed}));
+            constant.push(json!({"reference": h.hex(), "tags": fixed}));
         }
         if values.is_empty() {
             continue;

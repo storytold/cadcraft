@@ -10,6 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::merge::Renames;
+
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Space};
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
@@ -49,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
-            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
+            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, center?: bool, offset?: [x,y] mm (a layout's saved window or extents), lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
@@ -143,6 +145,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if asked_background.is_some() && format != "svg" {
         return Err(bad("export", "`background` applies to SVG files only"));
     }
+    super::file::update_room_labels(s)?;
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
@@ -239,12 +242,15 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         return import_pdf(s, "import", p, &bytes, &name, at, scale);
     }
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
-    let src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
-    import_drawing(s, &src, at, scale, &source_name(&name))
+    let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
+    let notes = super::blocks::roomtag::receive(&mut src).notes();
+    let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(imported)
 }
 
 /// Convert millimetres to the current drawing's `$INSUNITS`.
-fn units_per_mm(d: &Drawing) -> f64 {
+pub(crate) fn units_per_mm(d: &Drawing) -> f64 {
     match d.header.i64("INSUNITS", 4) {
         1 => 1.0 / 25.4,
         2 => 1.0 / 304.8,
@@ -327,17 +333,19 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
 /// `at`), with the layers, linetypes, styles and blocks it needs (each block with its record's
 /// extension dictionary).
 fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &str) -> Result<Value> {
+    use super::blocks::roomtag;
+    // The copied dynamic blocks no longer know the blocks they came from.
+    roomtag::check_copy(src, "import", src.model.iter().map(AsRef::as_ref))?;
     let m = Mat3::scale(scale, scale).then(Mat3::translate(at));
     let moved = at != Vec2::ZERO || scale != 1.0;
     let space = s.space();
-    let d = s.doc_mut()?;
-    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
-    let (layers, styles) = merge_tables(d, src);
-    let map = crate::cmd::merge::block_renames(d, src, None);
-    let renames = crate::cmd::merge::Renames::new(map.clone());
-    crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     let mut copied = Vec::new();
-    for (from, to) in &map {
+    let mut d = s.doc()?.clone();
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let (layers, styles) = merge_tables(&mut d, src);
+    let renames = Renames::new(crate::cmd::merge::block_renames(&d, src, None));
+    crate::cmd::merge::rename_style_arrows(&mut d, &own_dim_styles, &renames);
+    for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
@@ -345,18 +353,21 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let c = adopt(d, e, &renames);
+            let c = adopt(&mut d, e, &renames);
             objects.insert(e.handle, c.handle);
             nb.entities.push(c);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
         copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
+    roomtag::check_reused_definitions(&d, src, "import", src.model.iter().map(AsRef::as_ref), &renames)?;
+    roomtag::check_transferred_blocks(&d, "import", renames.exact.values())?;
     let mut handles = Vec::new();
     let mut placed = BTreeMap::new();
     for e in src.model.iter() {
         let old = e.handle;
-        let mut e = adopt(d, e, &renames);
+        let mut e = adopt(&mut d, e, &renames);
+        roomtag::check_transfer(&d, "import", [&e])?;
         placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
@@ -368,7 +379,9 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         }
     }
     // After the model space's objects: a dictionary's link to one of them follows it to its copy.
-    let cleared = crate::cmd::merge::adopt_record_xdicts(d, src, &copied, &placed);
+    let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &placed);
+    roomtag::relink(&mut d, &placed.into_iter().collect::<Vec<_>>());
+    *s.doc_mut()? = d;
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -386,7 +399,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
-        "blocks": map.len(),
+        "blocks": renames.exact.len(),
         "clearedReferences": cleared,
         "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
     }))
@@ -429,9 +442,10 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
+    super::blocks::roomtag::cut(&mut e);
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {
@@ -506,13 +520,27 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         page.landscape = l;
     }
     // A layout's saved page setup (plot window, scale to fit, scale, centring) applies unless the call says otherwise (#2493).
-    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot.
-    let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none();
+    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot. A `scale` that isn't a
+    // positive number (null, 0, text) is no scale, as in the PDF.
+    let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
+    let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && given_scale.is_none();
+    // An explicit plot offset (millimetres) must be a finite pair within the limit, as for a plot.
+    let valid_offset = |o: [f64; 2]| o.iter().all(|v| v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM);
+    let explicit_offset = match p.get("offset") {
+        None => None,
+        Some(raw) => {
+            let pair = raw.as_array().filter(|a| a.len() == 2).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]));
+            let max = cadcraft_render::paper::MAX_PLOT_OFFSET_MM;
+            Some(
+                pair.filter(|o| valid_offset(*o))
+                    .ok_or_else(|| bad("preview", format!("plot offset must contain exactly two finite values from -{max} to {max} mm")))?,
+            )
+        }
+    };
     let saved = if space.is_paper() && !plain { cadcraft_render::paper::saved_plot(&page) } else { Default::default() };
     let sheet = Sheet::from_page(&page, paper::page_unit_mm(d, &page));
     let lineweights = p.get("lineweights").and_then(Value::as_bool).unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let transparency = super::plotters::plot_transparency(s, p).unwrap_or(page.plot_transparency);
-    let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
     // A saved scale to fit applies only when the call gives neither `fit` nor `scale`, as in the PDF.
     let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(matches!(space, Space::Model) || (saved.fit && given_scale.is_none()));
     let scale = given_scale.or(saved.scale);
@@ -549,10 +577,25 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
-    let (from, k, to) = if saved.window.is_some() {
-        // A saved window, fitted or at a saved scale: its centre (or corner) on the printable area's.
-        let c = saved.center;
-        (if c { b.center() } else { b.min }, plot_scale(&b, &sheet, fit, scale), if c { sheet.printable.center() } else { sheet.printable.min })
+    let (from, k, to) = if saved.window.is_some() || saved.extents {
+        // A saved window or the layout's extents, fitted or at a saved scale: the centre (or the
+        // corner, moved by the saved plot offset) on the printable area's (#3821).
+        // The call's `center` and `offset` win over the saved ones, as in the PDF and PNG plots.
+        // An offset without a `center` is placed there, over the saved centring.
+        let c = p.get("center").and_then(Value::as_bool).unwrap_or(saved.center && explicit_offset.is_none());
+        // A saved offset the PDF and PNG plots would refuse (either value not finite or past the
+        // limit) counts as none, the pair as a whole.
+        let saved_offset = if valid_offset(page.plot_offset) { page.plot_offset } else { [0.0; 2] };
+        let offset_mm = explicit_offset.unwrap_or(saved_offset);
+        let offset = if c { Vec2::ZERO } else { Vec2::new(offset_mm[0] / sheet.unit_mm, offset_mm[1] / sheet.unit_mm) };
+        let from = if b.is_empty() {
+            Vec2::ZERO
+        } else if c {
+            b.center()
+        } else {
+            b.min
+        };
+        (from, plot_scale(&b, &sheet, fit, scale), if c { sheet.printable.center() } else { sheet.printable.min + offset })
     } else if fit || space == Space::Model {
         (if b.is_empty() { Vec2::ZERO } else { b.center() }, plot_scale(&b, &sheet, fit, scale), sheet.printable.center())
     } else {
@@ -574,7 +617,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut pm = cadcraft_render::raster::render(&list, &view, &ro).ok_or_else(|| bad("preview", "rendering the preview failed"))?;
     // A placed plot (fitted, or a saved window) shows only inside the printable area, as the PDF and PNG plots clip it.
-    if fit || saved.window.is_some() || space == Space::Model {
+    if fit || saved.window.is_some() || saved.extents || space == Space::Model {
         // The view may scale and centre the sheet (the height cap), so map the printable corners
         // (paper point q shows drawing point (q - to) / k + from) through it.
         let screen = |q: Vec2| {
@@ -1440,6 +1483,96 @@ mod tests {
         let _ = png(&mut s, call.clone());
         set(&mut s, [-1e300, -1e300, 1e300, 1e300], 1.0, true);
         let _ = png(&mut s, call.clone());
+    }
+
+    /// A saved extents plot area follows the page setup's centring and plot offset in the preview,
+    /// as in the PDF and PNG plots (#3821), and the plain 1:1 sheet does not.
+    #[test]
+    fn preview_places_saved_extents_by_the_centre_flag_and_the_plot_offset() {
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 60.0]] })).unwrap();
+        s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+        let setup = |s: &mut Session, area: &str, center: bool, offset: [f64; 2]| {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = area.into();
+            page.center = center;
+            page.plot_offset = offset;
+        };
+        let png = |s: &mut Session, p: Value| s.execute("preview", &p).unwrap()["data"].as_str().unwrap_or_default().to_string();
+        let call = json!({ "layout": "Layout1", "width": 300 });
+        setup(&mut s, "layout", false, [0.0; 2]);
+        let sheet = png(&mut s, call.clone());
+        setup(&mut s, "extents", true, [0.0; 2]);
+        let centred = png(&mut s, call.clone());
+        setup(&mut s, "extents", false, [0.0; 2]);
+        let corner = png(&mut s, call.clone());
+        setup(&mut s, "extents", false, [20.0, 15.0]);
+        let offset = png(&mut s, call.clone());
+        assert_ne!(centred, sheet, "centred extents leave the sheet origin");
+        assert_ne!(centred, corner, "the centre flag decides");
+        assert_ne!(corner, offset, "the plot offset moves the extents");
+        assert_ne!(corner, sheet, "the printable corner is not the sheet corner");
+        setup(&mut s, "extents", true, [20.0, 15.0]);
+        assert_eq!(png(&mut s, call.clone()), centred, "the plot offset is ignored while centred");
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false })), sheet, "fit: false is the plain sheet");
+        // A scale that is no positive number is no scale: still the plain sheet, as in the PDF.
+        for bad in [json!(null), json!(0), json!(-2), json!("1:2")] {
+            let got = png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": bad }));
+            assert_eq!(got, sheet, "fit: false with scale {bad}");
+        }
+        assert_ne!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": 1 })), sheet, "an explicit scale 1 is placed");
+    }
+
+    /// A saved offset the plots refuse counts as none as a pair, and the call's own `center` and
+    /// `offset` win over the saved ones, as in the PDF and PNG plots (#3821).
+    #[test]
+    fn preview_takes_the_offset_as_a_pair_and_the_calls_centre_and_offset_over_the_saved_ones() {
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 60.0]] })).unwrap();
+        s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+        let setup = |s: &mut Session, center: bool, offset: [f64; 2]| {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = "extents".into();
+            page.center = center;
+            page.plot_offset = offset;
+        };
+        let png = |s: &mut Session, p: Value| s.execute("preview", &p).unwrap()["data"].as_str().unwrap_or_default().to_string();
+        let call = json!({ "layout": "Layout1", "width": 300 });
+        setup(&mut s, false, [0.0; 2]);
+        let corner = png(&mut s, call.clone());
+        // One bad value drops the whole pair, not that value only.
+        setup(&mut s, false, [5.0, 1e12]);
+        assert_eq!(png(&mut s, call.clone()), corner, "a pair with a bad value is no offset");
+        setup(&mut s, false, [f64::NAN, 15.0]);
+        assert_eq!(png(&mut s, call.clone()), corner);
+        // The call's offset and centring beat the saved ones.
+        setup(&mut s, false, [20.0, 15.0]);
+        let saved = png(&mut s, call.clone());
+        assert_ne!(saved, corner);
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "offset": [0, 0] })), corner, "the call's offset");
+        setup(&mut s, true, [0.0; 2]);
+        let centred = png(&mut s, call.clone());
+        assert_eq!(
+            png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": false, "offset": [20, 15] })),
+            saved,
+            "the call's centring and offset"
+        );
+        setup(&mut s, false, [20.0, 15.0]);
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true })), centred, "the call's centring");
+        assert!(centred != saved && centred != corner, "centring moves the extents");
+        // An offset alone beats the saved centring; `center: true` keeps it.
+        setup(&mut s, true, [0.0; 2]);
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "offset": [20, 15] })), saved, "an offset without center");
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true, "offset": [20, 15] })), centred, "center: true");
+        // A malformed offset is refused as a plot refuses it.
+        for bad in [json!([1]), json!([1, 2, 3]), json!([null, 0]), json!([100_001, 0]), json!(null), json!("1,2")] {
+            let r = s.execute("preview", &json!({ "layout": "Layout1", "width": 300, "offset": bad }));
+            assert!(r.is_err(), "offset {bad}");
+        }
     }
 
     #[test]

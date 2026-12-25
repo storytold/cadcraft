@@ -394,22 +394,30 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
-    let d = s.doc_mut()?;
-    d.ensure_layer(&layer);
-    for h in &hs {
-        d.modify_entity(*h, |e| e.common.layer = layer.clone())?;
+    move_to_layer(s, hs, &layer)
+}
+
+/// Put `hs` on `layer` (LAYMCH, LAYCUR), leaving the ones that can't be edited as they are and
+/// saying how many those were.
+fn move_to_layer(s: &mut Session, hs: Vec<cadcraft_doc::Handle>, layer: &str) -> Result<Value> {
+    let (hs, left_out) = super::props::LeftOut::split(s, hs)?;
+    // Nothing to move adds no layer and no undo step.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        d.ensure_layer(layer);
+        for h in &hs {
+            d.modify_entity(*h, |e| e.common.layer = layer.to_string())?;
+        }
     }
-    Ok(json!({ "changed": hs.len() }))
+    let mut r = json!({ "changed": hs.len() });
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
 }
 
 fn run_laycur(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let d = s.doc_mut()?;
-    let cur = d.header.str("CLAYER", "0");
-    for h in &hs {
-        d.modify_entity(*h, |e| e.common.layer = cur.clone())?;
-    }
-    Ok(json!({ "changed": hs.len() }))
+    let cur = s.doc()?.header.str("CLAYER", "0");
+    move_to_layer(s, hs, &cur)
 }
 
 fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
@@ -633,6 +641,23 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
             st.current.clone_from(new);
         } else if new_names.contains(&current) {
             st.current.clear();
+        }
+    }
+}
+
+/// The copies of the layers LAYERP and LAYUNISO keep follow a renamed linetype, as the layers and
+/// the saved layer states do: put back as they were, they gave a layer a linetype the drawing no
+/// longer has (#4776). A copy that names it nowhere, or does not read, stays as it is.
+pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let mut renamed = false;
+        for l in layers.iter_mut().filter(|l| l.linetype.eq_ignore_ascii_case(from)) {
+            l.linetype = to.to_string();
+            renamed = true;
+        }
+        if renamed && let Ok(text) = serde_json::to_string(&layers) {
+            d.header.set_str(key, &text);
         }
     }
 }
