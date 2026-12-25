@@ -2,7 +2,7 @@
 //! the sheet as that part is at that scale, so it shows that part and nothing more, and it is
 //! locked, so zooming inside it can't change the scale.
 
-use cadcraft_doc::{Drawing, EntityKind, Space, Viewport, same_factor};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Space, Viewport, same_factor};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -32,8 +32,12 @@ fn scale_name(d: &Drawing, scale: f64) -> String {
     if let Some((n, _)) = listed(d).find(|(_, s)| same_factor(*s, scale)) {
         return n.to_string();
     }
-    let num = |v: f64| format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string();
-    if scale >= 1.0 { format!("{}:1", num(scale)) } else { format!("1:{}", num(1.0 / scale)) }
+    if scale >= 1.0 { format!("{}:1", decimal(scale)) } else { format!("1:{}", decimal(1.0 / scale)) }
+}
+
+/// A number with at most four decimals.
+fn decimal(v: f64) -> String {
+    format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// The size on the sheet of the model area `area` at `scale`, when a viewport can have it.
@@ -121,7 +125,10 @@ enum Ask {
 /// The New option of the MVIEW prompts.
 #[derive(Clone, Debug)]
 pub(super) struct NewViewport {
+    /// The layout the viewport goes to.
     layout: Space,
+    /// The stay in the tab this shows ([`Session::pick_space`]): another one ends the command.
+    shown: Option<(u64, u64, Space, Option<Handle>, u64)>,
     ask: Ask,
 }
 
@@ -131,7 +138,7 @@ impl NewViewport {
         // The Model tab may have been shown since MVIEW began.
         let layout = target_layout(s, CMD, &Value::Null)?;
         NewLayoutAreaM::show(s, &Space::Model)?;
-        Ok(NewViewport { layout, ask: Ask::First })
+        Ok(NewViewport { layout, shown: s.pick_space(), ask: Ask::First })
     }
 
     pub fn prompt(&self, s: &Session) -> Prompt {
@@ -146,29 +153,42 @@ impl NewViewport {
         }
     }
 
-    /// Asks for the place of a viewport that shows `area` at `scale`, saying how large it is.
+    /// Asks for the place of a viewport that shows `area` at `scale`, saying how large it is, or for
+    /// another scale when no viewport can have that size.
     fn place(&mut self, s: &mut Session, area: Bounds2, scale: f64) -> Result<Step> {
-        let size = paper_size(area, scale)?;
+        let size = match paper_size(area, scale) {
+            Ok(size) => size,
+            Err(e) => {
+                s.echo(e.to_string());
+                self.ask = Ask::Scale(area, scale);
+                return Ok(Step::Continue);
+            }
+        };
         let sheet = self.sheet(s)?;
-        let d = s.doc()?;
-        let (lunits, luprec) = (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
-        let [w, h] = [size.x, size.y].map(|v| crate::units::format_distance(v, lunits, luprec));
-        let fit = if fits(sheet, size) { "fits" } else { "does not fit" };
-        let line = format!("Scale {}: the viewport is {w} x {h} and {fit} in the printable area.", scale_name(d, scale));
+        let fit = if fits(sheet.printable, size) { "fits" } else { "does not fit" };
+        // The sheet is in millimetres or inches, whatever units the drawing shows lengths in.
+        let unit = if sheet.unit_mm == 1.0 { "mm" } else { "in" };
+        let line = format!(
+            "Scale {}: the viewport is {} x {} {unit} and {fit} in the printable area.",
+            scale_name(s.doc()?, scale),
+            decimal(size.x),
+            decimal(size.y)
+        );
         s.echo(line);
         self.ask = Ask::Place(area, scale);
         Ok(Step::Continue)
     }
 
-    fn sheet(&self, s: &Session) -> Result<Bounds2> {
-        printable(s, self.layout.layout().unwrap_or_default())
+    fn sheet(&self, s: &Session) -> Result<cadcraft_render::Sheet> {
+        let layout = self.layout.layout().unwrap_or_default();
+        cadcraft_render::sheet(s.doc()?, layout).ok_or_else(|| bad(CMD, format!("no layout `{layout}`")))
     }
 
     pub fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        // A tab shown meanwhile (a tab click, `layout.set`), or a viewport entered, is left alone: a
-        // point picked there would be read in the wrong space.
-        let expected = if matches!(self.ask, Ask::First | Ask::Opposite(_)) { &Space::Model } else { &self.layout };
-        if s.space() != *expected || s.layout_space() != *expected {
+        // A tab shown meanwhile (a tab click, `layout.set`), even if this one is back, or a viewport
+        // entered, is left alone: a point picked there would be read in the wrong space. Nor is there
+        // anything to go on with once the layout is gone.
+        if s.pick_space() != self.shown || self.sheet(s).is_err() {
             return Ok(Step::Cancel);
         }
         match (self.ask, i) {
@@ -181,9 +201,9 @@ impl NewViewport {
                 self.ask = Ask::First;
                 let window = json!({ "window": [[a.x, a.y], [b.x, b.y]] });
                 let Some(area) = window_param(&window, CMD)? else { return Ok(Step::Continue) };
-                let scale = fitting_scale(s.doc()?, area, self.sheet(s)?);
-                paper_size(area, scale)?;
+                let scale = fitting_scale(s.doc()?, area, self.sheet(s)?.printable);
                 NewLayoutAreaM::show(s, &self.layout)?;
+                self.shown = s.pick_space();
                 self.place(s, area, scale)
             }
             (Ask::Place(area, scale), Input::Point(at)) => self.create(s, area, scale, Some(at)),
@@ -198,7 +218,7 @@ impl NewViewport {
             },
             (Ask::Scale(area, scale), Input::Enter) => self.place(s, area, scale),
             (Ask::Scale(area, _), Input::Keyword(t) | Input::Text(t)) if t.trim() == "?" => {
-                let sheet = self.sheet(s)?;
+                let sheet = self.sheet(s)?.printable;
                 let (fit, over): (Vec<_>, Vec<_>) =
                     listed(s.doc()?).partition(|(_, scale)| fits(sheet, Vec2::new(area.width(), area.height()) * *scale));
                 let names = |v: Vec<(&str, f64)>| v.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
@@ -227,7 +247,7 @@ impl NewViewport {
     /// another tab was shown meanwhile.
     pub fn cancelled(&mut self, s: &mut Session) {
         if matches!(self.ask, Ask::First | Ask::Opposite(_))
-            && s.layout_space() == Space::Model
+            && s.pick_space() == self.shown
             && let Err(e) = NewLayoutAreaM::show(s, &self.layout)
         {
             s.echo(e.to_string());

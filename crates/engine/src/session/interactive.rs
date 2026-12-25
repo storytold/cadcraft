@@ -792,7 +792,7 @@ impl Session {
     /// Where a picked point lands: the document, the drawing the Block Editor has on show in it,
     /// its tab and the MSPACE viewport entered, and how many space switches have been made
     /// ([`Session::space_switches`]): a round trip to the same space is not the same stay in it.
-    fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
+    pub(crate) fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
         let st = self.state().ok()?;
         Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h), self.space_switches))
     }

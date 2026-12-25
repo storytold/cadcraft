@@ -16,10 +16,10 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 use viewports::MviewM;
 
 mod areas;
-mod new_viewport;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
+mod new_viewport;
 mod prompts;
 mod viewports;
 

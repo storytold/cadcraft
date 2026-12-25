@@ -309,6 +309,28 @@ fn mview_new_picks_the_area_in_the_model_tab_then_the_place() {
     assert!(s.running.is_none() && viewports(&s, "Layout1").pop().unwrap().1.center.xy().near(sheet.center(), 1e-9));
 }
 
+/// The size MVIEW New gives is in the sheet's units, whatever units the drawing shows lengths in, and
+/// a size no viewport can have asks for another scale.
+#[test]
+fn mview_new_tells_the_size_in_paper_units() {
+    let mut s = session_with_model();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "paper": "A3", "landscape": true})).unwrap();
+    s.execute("units", &json!({"lunits": 4})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    for text in ["mview", "new", "0,0", "3000,2000", "scale", "1:50"] {
+        s.cmdline(text).unwrap();
+    }
+    assert!(s.log.last().is_some_and(|l| l.contains("60 x 40 mm")), "{:?}", s.log.last());
+    s.cancel();
+    for text in ["mview", "new", "0,0", "3000,0.000001"] {
+        s.cmdline(text).unwrap();
+    }
+    assert!(s.current_prompt().is_some_and(|p| p.message == "Enter viewport scale"), "{:?}", s.log.last());
+    s.cmdline("1").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none() && viewports(&s, "Layout1").pop().is_some_and(|(_, v)| v.width == 3000.0));
+}
+
 /// Cancelling MVIEW New shows the layout again; a tab shown meanwhile ends it and stays.
 #[test]
 fn mview_new_returns_to_the_layout_unless_another_tab_is_shown() {
@@ -331,7 +353,33 @@ fn mview_new_returns_to_the_layout_unless_another_tab_is_shown() {
         assert_eq!(s.space(), Space::Paper(tab.into()), "{tab} {steps:?}");
         assert_eq!([viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()], before, "{tab} {steps:?}");
     }
+    // Another tab and back is not the same stay in the Model tab: the first corner is not kept, and
+    // the tab that was chosen stays.
+    for escape in [false, true] {
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+        for text in ["mview", "new", "10,10"] {
+            s.cmdline(text).unwrap();
+        }
+        s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+        s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+        if escape {
+            s.cancel()
+        } else {
+            s.cmdline("50,40").unwrap()
+        };
+        assert!(s.running.is_none() && s.space() == Space::Model, "escape {escape}");
+        assert_eq!([viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()], before, "escape {escape}");
+    }
+    // With the layout gone the command ends too.
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    for text in ["mview", "new", "10,10"] {
+        s.cmdline(text).unwrap();
+    }
+    s.execute("layout.delete", &json!({"name": "Layout2"})).unwrap();
+    s.cmdline("50,40").unwrap();
+    assert!(s.running.is_none());
     // With the Model tab shown before New there is no layout to place it in.
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
     s.start("mview").unwrap();
     s.execute("layout.set", &json!({"name": "Model"})).unwrap();
     let _ = s.cmdline("new");
