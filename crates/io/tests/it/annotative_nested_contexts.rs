@@ -1,0 +1,263 @@
+//! Annotative text inside a block definition survives a save: its `AcadAnnotative` xdata and its
+//! annotation scale contexts are written back, and follow the text when it was edited. CADCraft
+//! has no annotative text there of its own, and without them AutoCAD shows it at every scale.
+//!
+//! The fixture is synthetic: block LABEL holds an MTEXT, a right-justified TEXT and an ATTDEF,
+//! each annotative at 1:2 (default) and 1:10, and a reference to it has an annotative ATTRIB.
+
+use cadcraft_doc::geom::{Mat3, Vec2};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
+use cadcraft_io::read_dxf;
+
+const MTEXT: &str = "40";
+const RIGHT: &str = "50";
+const ATTDEF: &str = "60";
+const ATTRIB: &str = "90";
+
+const MARK: &str = "1001 AcadAnnotative|1000 AnnotativeData|1002 {|1070 1|1070 1|1002 }|";
+
+/// The head of an entity with handle `h` whose extension dictionary is `h` + 1.
+fn entity(kind: &str, h: u32, owner: &str) -> String {
+    format!("0 {kind}|5 {h}|102 {{ACAD_XDICTIONARY|360 {}|102 }}|330 {owner}|100 AcDbEntity|8 0|", h + 1)
+}
+
+/// The extension dictionary, context manager, dictionary of contexts and two contexts (1:2, the
+/// default, and 1:10) of the entity with handle `h`.
+fn contexts(h: u32, class: &str, at_2: &str, at_10: &str) -> String {
+    let dict = |n: u32, entries: String| format!("0 DICTIONARY|5 {}|330 {}|100 AcDbDictionary|281 1|{entries}", h + n, h + n - 1);
+    let context = |n: u32, default: u8, scale: &str, own: &str| {
+        let head = format!("0 ACDB_{class}OBJECTCONTEXTDATA_CLASS|5 {}|330 {}|100 AcDbObjectContextData|70 4|290 {default}|", h + n, h + 3);
+        format!("{head}100 AcDbAnnotScaleObjectContextData|340 {scale}|{own}|")
+    };
+    [
+        dict(1, format!("3 AcDbContextDataManager|360 {}|", h + 2)),
+        dict(2, format!("3 ACDB_ANNOTATIONSCALES|350 {}|", h + 3)),
+        dict(3, format!("3 *A1|350 {}|3 *A2|350 {}|", h + 4, h + 5)),
+        context(4, 1, "12", at_2),
+        context(5, 0, "13", at_10),
+    ]
+    .concat()
+}
+
+fn fixture() -> String {
+    let scale = |h: u32, name: &str, units: u32| format!("0 SCALE|5 {h}|330 10|100 AcDbScale|70 0|300 {name}|140 1|141 {units}|290 0|");
+    let src = [
+        "0 SECTION|2 HEADER|9 $ACADVER|1 AC1032|0 ENDSEC|0 SECTION|2 TABLES|0 TABLE|2 BLOCK_RECORD|5 1|330 0|100 AcDbSymbolTable|70 1|",
+        "0 BLOCK_RECORD|5 1F|330 1|100 AcDbSymbolTableRecord|100 AcDbBlockTableRecord|2 LABEL|0 ENDTAB|0 ENDSEC|0 SECTION|2 BLOCKS|",
+        "0 BLOCK|5 20|330 1F|100 AcDbEntity|8 0|100 AcDbBlockBegin|2 LABEL|70 2|10 0|20 0|30 0|3 LABEL|1 |",
+        &entity("MTEXT", 40, "1F"),
+        "100 AcDbMText|10 0|20 10|30 0|40 2.5|41 20|71 1|72 5|1 Multi|",
+        MARK,
+        &entity("TEXT", 50, "1F"),
+        "100 AcDbText|10 16|20 0|30 0|40 2.5|1 RIGHT|72 2|11 30|21 0|31 0|100 AcDbText|",
+        MARK,
+        &entity("ATTDEF", 60, "1F"),
+        "100 AcDbText|10 5|20 5|30 0|40 2.5|1 X|100 AcDbAttributeDefinition|3 Tag?|2 TAG|70 0|",
+        MARK,
+        "0 ENDBLK|5 22|330 1F|100 AcDbEntity|8 0|100 AcDbBlockEnd|0 ENDSEC|0 SECTION|2 ENTITIES|",
+        "0 INSERT|5 80|330 1E|100 AcDbEntity|8 0|100 AcDbBlockReference|66 1|2 LABEL|10 100|20 0|30 0|",
+        &entity("ATTRIB", 90, "80"),
+        "100 AcDbText|10 105|20 5|30 0|40 2.5|1 X|100 AcDbAttribute|2 TAG|70 0|",
+        MARK,
+        "0 SEQEND|5 99|330 80|100 AcDbEntity|8 0|0 ENDSEC|0 SECTION|2 OBJECTS|",
+        "0 DICTIONARY|5 C|330 0|100 AcDbDictionary|281 1|3 ACAD_SCALELIST|350 10|",
+        "0 DICTIONARY|5 10|330 C|100 AcDbDictionary|281 1|3 A0|350 11|3 A1|350 12|3 A2|350 13|",
+        &scale(11, "1:1", 1),
+        &scale(12, "1:2", 2),
+        &scale(13, "1:10", 10),
+        // At 1:10 the MText is somewhere else, and wider than its scale makes it.
+        &contexts(
+            40,
+            "MTEXT",
+            "70 1|10 1|20 0|30 0|11 0|21 10|31 0|40 20|41 0|42 8.75|43 2.5|71 0",
+            "70 1|10 1|20 0|30 0|11 3|21 14|31 0|40 130|41 0|42 43.75|43 12.5|71 0",
+        ),
+        &contexts(50, "TEXT", "70 2|50 0|10 16|20 0|11 30|21 0", "70 2|50 0|10 -40|20 0|11 30|21 0"),
+        &contexts(60, "MTEXTATTRIBUTE", "70 0|50 0|10 5|20 5|11 5|21 5|290 0", "70 0|50 0|10 6|20 7|11 6|21 7|290 0"),
+        &contexts(90, "MTEXTATTRIBUTE", "70 0|50 0|10 105|20 5|11 105|21 5|290 0", "70 0|50 0|10 106|20 7|11 106|21 7|290 0"),
+        "0 ENDSEC|0 EOF|",
+    ]
+    .concat();
+    src.split_terminator('|')
+        .map(|l| {
+            let (code, value) = l.split_once(' ').unwrap_or((l, ""));
+            format!("{code}\n{value}\n")
+        })
+        .collect()
+}
+
+type Groups = Vec<(i32, String)>;
+
+fn get(tags: &[(i32, String)], code: i32) -> Option<&str> {
+    tags.iter().find(|(c, _)| *c == code).map(|(_, v)| v.as_str())
+}
+
+fn num(tags: &[(i32, String)], code: i32) -> f64 {
+    get(tags, code).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN)
+}
+
+fn at(tags: &[(i32, String)], code: i32) -> Vec2 {
+    Vec2::new(num(tags, code), num(tags, code + 10))
+}
+
+/// Whether the entity with handle `h` in `text` is marked annotative, and its contexts: (scale,
+/// default, the groups after the scale). An attribute, whose handle is new, is the only ATTRIB.
+fn written(text: &str, h: &str) -> (bool, Vec<(String, bool, Groups)>) {
+    let mut recs: Vec<(String, Groups)> = Vec::new();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    for pair in lines.chunks_exact(2) {
+        match pair[0].parse::<i32>().unwrap() {
+            0 => recs.push((pair[1].into(), Vec::new())),
+            code => recs.last_mut().unwrap().1.push((code, pair[1].into())),
+        }
+    }
+    let find = |h: &str| recs.iter().find(|(_, t)| get(t, 5) == Some(h)).map(|(_, t)| t);
+    let attrib = || recs.iter().find(|(k, _)| k == "ATTRIB").map(|(_, t)| t);
+    let e = if h == ATTRIB { attrib() } else { find(h) }.unwrap();
+    let marks = e.iter().filter(|(c, v)| *c == 1001 && v == "AcadAnnotative").count();
+    assert!(marks <= 1, "marked once");
+    let entry = |t: &Groups, key: &str| t.iter().position(|(c, v)| *c == 3 && v == key).and_then(|i| find(&t[i + 1].1));
+    let dict = get(e, 360)
+        .and_then(find)
+        .and_then(|x| entry(x, "AcDbContextDataManager"))
+        .and_then(|m| entry(m, "ACDB_ANNOTATIONSCALES"))
+        .cloned()
+        .unwrap_or_default();
+    let list = dict.iter().filter(|(c, _)| *c == 350).map(|(_, h)| {
+        let t = find(h).unwrap();
+        let after = t.iter().position(|(c, _)| *c == 340).unwrap();
+        let scale = find(&t[after].1).and_then(|s| get(s, 300)).unwrap();
+        // `1` and `1.0` are the same.
+        let value = |v: &String| v.parse::<f64>().map_or(v.clone(), |x| x.to_string());
+        (scale.to_string(), get(t, 290) == Some("1"), t[after + 1..].iter().map(|(c, v)| (*c, value(v))).collect())
+    });
+    (marks == 1, list.collect())
+}
+
+fn read() -> Drawing {
+    read_dxf(fixture().as_bytes()).unwrap()
+}
+
+fn save(d: &Drawing) -> String {
+    String::from_utf8(cadcraft_io::write(d, "x.dxf").unwrap()).unwrap()
+}
+
+/// The fixture with `edit` made to the block's object `h`, saved.
+fn edited(h: &str, edit: impl FnOnce(&mut EntityKind)) -> String {
+    let mut d = read();
+    let b = std::sync::Arc::make_mut(d.blocks.values_mut().find(|b| b.name == "LABEL").unwrap());
+    assert!(b.entities.modify(Handle::parse_hex(h).unwrap(), |e| edit(&mut e.kind)));
+    save(&d)
+}
+
+fn close(a: Vec2, b: Vec2) {
+    assert!(a.dist(b) < 1e-6, "{a:?} vs {b:?}");
+}
+
+#[test]
+fn annotative_text_in_a_block_keeps_its_contexts() {
+    let source = fixture();
+    let once = save(&read());
+    let twice = save(&read_dxf(once.as_bytes()).unwrap());
+    for h in [MTEXT, RIGHT, ATTDEF, ATTRIB] {
+        let (marked, contexts) = written(&source, h);
+        assert!(marked && contexts.len() == 2);
+        assert_eq!(written(&once, h), (marked, contexts), "{h}");
+        assert_eq!(written(&twice, h), written(&once, h), "{h} saved again");
+    }
+}
+
+#[test]
+fn contexts_follow_a_text_moved_and_turned_in_its_block() {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let turn = Mat3::translate(Vec2::new(100.0, 0.0)).then_before(Mat3::rotate(quarter));
+    let (was, now) = (written(&fixture(), MTEXT).1, written(&edited(MTEXT, |k| k.transform(&turn)), MTEXT).1);
+    assert_eq!(now.len(), was.len());
+    for ((_, _, was), (_, _, now)) in was.iter().zip(&now) {
+        close(at(now, 11), turn.apply(at(was, 11)));
+        close(at(now, 10), Vec2::Y);
+        // The rest is its own at that scale.
+        for code in [70, 40, 42, 43] {
+            assert_eq!(num(now, code), num(was, code), "{code}");
+        }
+    }
+    let (was, now) = (written(&fixture(), ATTDEF).1, written(&edited(ATTDEF, |k| k.transform(&turn)), ATTDEF).1);
+    for ((_, _, was), (_, _, now)) in was.iter().zip(&now) {
+        close(at(now, 10), turn.apply(at(was, 10)));
+        assert!((num(now, 50) - 90.0).abs() < 1e-6);
+        assert_eq!(now.last(), was.last(), "what follows the text's groups");
+    }
+}
+
+#[test]
+fn contexts_follow_a_text_resized_in_its_block() {
+    // The start of a right-justified text is as far again from its alignment point.
+    let start = |text: &str| written(text, RIGHT).1.iter().map(|(_, _, t)| at(t, 11) - at(t, 10)).collect::<Vec<_>>();
+    let text = edited(RIGHT, |k| k.transform(&Mat3::scale(2.0, 2.0)));
+    for (was, now) in start(&fixture()).into_iter().zip(start(&text)) {
+        close(now, was * 2.0);
+    }
+    let widths = |text: &str| written(text, MTEXT).1.iter().map(|(_, _, t)| num(t, 40)).collect::<Vec<_>>();
+    let text = edited(MTEXT, |k| {
+        if let EntityKind::MText(t) = k {
+            t.width *= 3.0
+        }
+    });
+    assert_eq!(widths(&text), widths(&fixture()).iter().map(|w| w * 3.0).collect::<Vec<_>>());
+}
+
+#[test]
+fn text_whose_default_scale_was_deleted_is_no_longer_annotative() {
+    let without = |name: &str| {
+        let mut d = read();
+        d.scales.retain(|s| s.name != name);
+        written(&save(&d), RIGHT)
+    };
+    let (marked, contexts) = without("1:10");
+    assert!(marked && contexts.iter().map(|c| c.0.as_str()).eq(["1:2"]));
+    // The text has its size at 1:2: AutoCAD would take it for the size at the scale that is left.
+    assert_eq!(without("1:2"), (false, Vec::new()));
+}
+
+/// AutoCAD scales text marked annotative by its contexts, so a file without them has no mark.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_marks_text_annotative_only_with_its_contexts() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+        let opts = cadcraft_io::SaveOptions { version: Some(version), ..Default::default() };
+        let dwg = cadcraft_io::write_with(&read(), "x.dwg", &opts).unwrap();
+        let text = save(&cadcraft_io::read(&dwg, "x.dwg").unwrap());
+        for h in [MTEXT, RIGHT, ATTDEF] {
+            let (marked, contexts) = written(&text, h);
+            assert_eq!(marked, !contexts.is_empty(), "{version:?} {h}");
+        }
+    }
+}
+
+#[test]
+fn hostile_contexts_of_a_text_in_a_block_do_not_panic() {
+    let source = fixture();
+    let lines: Vec<&str> = source.lines().collect();
+    for (code, from, to) in [
+        ("11", "3", "1e999"),
+        ("40", "130", "nan"),
+        ("141", "10", "0"),
+        ("340", "12", "40"),
+        ("360", "42", "41"),
+        ("41", "20", "0"),
+        ("40", "2.5", "0"),
+    ] {
+        let (mut text, mut found) = (String::new(), false);
+        for pair in lines.chunks_exact(2) {
+            let hit = (pair[0].trim(), pair[1].trim()) == (code, from);
+            found |= hit;
+            text += &format!("{}\n{}\n", pair[0], if hit { to } else { pair[1] });
+        }
+        assert!(found, "{code} {from}");
+        let mut d = read_dxf(text.as_bytes()).unwrap();
+        let b = std::sync::Arc::make_mut(d.blocks.values_mut().next().unwrap());
+        b.entities.modify_each(|_| Some(()), |e, ()| e.kind.transform(&Mat3::scale(3.0, 3.0)));
+        read_dxf(save(&d).as_bytes()).unwrap();
+    }
+}
