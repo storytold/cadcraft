@@ -73,15 +73,20 @@ impl CadApp {
         self.autosave = Some(saver);
     }
 
-    /// Open recovery item `i` as an unsaved copy. Its autosave file stays until that drawing is
-    /// saved or closed, so a second crash doesn't lose it.
+    /// Open recovery item `i` as an unsaved copy. Its autosave file becomes this window's and stays
+    /// until that drawing is saved or closed, so a second crash doesn't lose it.
     pub fn recover_item(&mut self, i: usize) -> Result<(), String> {
         let item = self.recovery.items.get(i).cloned().ok_or("no such recovery file")?;
-        let r = self.run("recover", json!({ "path": item.path, "copy": true, "title": item.drawing }))?;
-        self.recovery.items.remove(i);
-        if let (Some(saver), Some(uid)) = (&mut self.autosave, r.get("uid").and_then(Value::as_u64)) {
-            saver.adopt(&self.session, uid, &item.path);
+        let r = self.recover_file(&item.path, &item.drawing);
+        // One that couldn't be opened stays listed, unless another window has taken it.
+        #[cfg(not(target_arch = "wasm32"))]
+        let listed = r.is_err() && autosave::left_behind(&item.path);
+        #[cfg(target_arch = "wasm32")]
+        let listed = r.is_err();
+        if !listed {
+            self.recovery.items.remove(i);
         }
+        let r = r?;
         self.ui.start_tab = false;
         // Fitted on the first frame, unless it opened on a view of its own or RECOVER already
         // found it too large for a view.
@@ -90,12 +95,70 @@ impl CadApp {
         Ok(())
     }
 
-    /// Delete recovery item `i`'s file.
+    /// Open the autosave file at `path` as an unsaved copy titled `title`. The file is claimed
+    /// before it is read, so another window can't delete it meanwhile.
+    fn recover_file(&mut self, path: &str, title: &str) -> Result<Value, String> {
+        let open = |path: &str| json!({ "path": path, "copy": true, "title": title });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(claim) = self.autosave.as_mut().map(|saver| saver.claim(path)) {
+            let claimed = match claim {
+                Ok(claimed) => Some(claimed),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(taken()),
+                Err(e) => {
+                    log::warn!("autosave: can't take over {path}: {e}");
+                    None
+                }
+            };
+            let r = self.run("recover", open(claimed.as_deref().unwrap_or(path)));
+            let uid = r.as_ref().ok().and_then(|r| r.get("uid")).and_then(Value::as_u64);
+            match (claimed, uid, &mut self.autosave) {
+                (Some(claimed), Some(uid), Some(saver)) => saver.adopt(&self.session, uid, &claimed),
+                // Not opened: back to its old name, so it is offered again.
+                (Some(claimed), None, _) => {
+                    if let Err(e) = std::fs::rename(&claimed, path) {
+                        log::warn!("autosave: can't rename {claimed} back: {e}");
+                    }
+                }
+                // The file stays another app's, so the drawing gets one of its own now.
+                (None, Some(_), Some(saver)) => {
+                    saver.save_now(&self.session);
+                }
+                _ => {}
+            }
+            return r;
+        }
+        self.run("recover", open(path))
+    }
+
+    /// DRAWINGRECOVERY's `open` in a window with autosave: the drawing takes its file over, as one
+    /// opened from the Drawing Recovery list does. `None` leaves the command to the engine.
+    pub(crate) fn recover_by_command(&mut self, id: &str, params: &Value) -> Option<Result<Value, String>> {
+        let text = |k: &str| params.get(k).and_then(Value::as_str);
+        if !id.eq_ignore_ascii_case("drawingrecovery") || !text("action")?.eq_ignore_ascii_case("open") || self.autosave.is_none() {
+            return None;
+        }
+        let path = text("path")?;
+        // Only a listed file is opened; the engine says why for any other.
+        let list = self.session.execute("drawingrecovery", &json!({})).ok()?;
+        let file = list.get("files")?.as_array()?.iter().find(|f| f.get("path").and_then(Value::as_str) == Some(path))?;
+        let title = file.get("drawing")?.as_str()?;
+        let r = self.recover_file(path, title);
+        if r.is_ok() {
+            self.recovery.items.retain(|item| item.path != path);
+        }
+        Some(r)
+    }
+
+    /// Delete recovery item `i`'s file, unless a running window uses it by now.
     pub fn discard_item(&mut self, i: usize) {
         if i < self.recovery.items.len() {
             let _item = self.recovery.items.remove(i);
             #[cfg(not(target_arch = "wasm32"))]
-            autosave::discard(&_item.path);
+            if autosave::left_behind(&_item.path) {
+                autosave::discard(&_item.path);
+            } else {
+                self.set_status(taken());
+            }
         }
     }
 
@@ -169,6 +232,12 @@ impl CadApp {
             s.shutdown();
         }
     }
+}
+
+/// Why a listed file can't be opened or discarded any more.
+#[cfg(not(target_arch = "wasm32"))]
+fn taken() -> String {
+    crate::tl!("Another CADCraft window has already opened or discarded this drawing.").to_string()
 }
 
 /// `secs` since 1970 as `YYYY-MM-DD HH:MM` (UTC). Past chrono's year 262143 range the proleptic

@@ -1,19 +1,123 @@
 //! Drawing Recovery after a crash (#406): autosave files a stopped app left behind are listed;
 //! Open makes an unsaved copy whose file stays until it is saved, Discard deletes the file.
-//! SAVETIME and SAVEFILEPATH are process-wide, so everything runs in one test.
+//! A recovered file belongs to the window that opened it: no other window offers or deletes it.
+//! SAVETIME and SAVEFILEPATH are process-wide, so the tests take turns.
+
+use std::path::Path;
+use std::time::Duration;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::autosave;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::Drawing;
 use cadcraft_ui_egui::{CadApp, Services};
+use serde_json::json;
+
+static FOLDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Wait for the other tests, then install the file hooks (a file holding `broken` can't be read)
+/// and make an empty autosave folder.
+fn folder(tag: &str) -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
+    let turn = FOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    set_io(IoHooks {
+        read: |bytes, _| if bytes == b"broken" { Err("damaged".into()) } else { Ok(Drawing::new_metric()) },
+        write: |_, _| Ok(b"0\nEOF\n".to_vec()),
+        plot: None,
+    });
+    let dir = std::env::temp_dir().join(format!("cadcraft-recovery-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    autosave::set_savefilepath(&dir.to_string_lossy());
+    (turn, dir)
+}
+
+/// A CADCraft window just started as app instance `instance`.
+fn window(dir: &Path, instance: &str) -> CadApp {
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.enable_autosave(dir);
+    app.autosave.as_mut().unwrap().instance = instance.to_string();
+    app
+}
+
+fn listed(app: &CadApp, drawing: &str) -> usize {
+    app.recovery.items.iter().position(|r| r.drawing == drawing).unwrap()
+}
+
+/// The drawings a window started now would offer.
+fn offered(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = autosave::recoverable(dir, "").into_iter().map(|r| r.drawing).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_recovered_file_is_safe_from_a_second_window() {
+    let (_turn, dir) = folder("windows");
+    for name in ["Plan.dxf_1-a_3.sv$", "Site.dwg_1-a_4.sv$", "Awake.dxf_4-d_1.sv$"] {
+        std::fs::write(dir.join(name), b"0\nEOF\n").unwrap();
+    }
+    std::fs::write(dir.join("Broken.dxf_1-a_5.sv$"), b"broken").unwrap();
+    // Both windows show the list before either acts on it.
+    let (mut a, mut b) = (window(&dir, "2-a"), window(&dir, "3-b"));
+    assert_eq!((a.recovery.items.len(), b.recovery.items.len()), (4, 4));
+
+    a.recover_item(listed(&a, "Plan.dxf")).unwrap();
+    let site = a.recovery.items[listed(&a, "Site.dwg")].path.clone();
+    a.run("drawingrecovery", json!({ "action": "open", "path": site })).unwrap();
+    assert!(a.recovery.items.iter().all(|r| r.path != site), "opened, so no longer listed");
+    assert_eq!(offered(&dir), ["Awake.dxf", "Broken.dxf"], "not the files of a running window");
+    let own = a.run("drawingrecovery", json!({})).unwrap();
+    assert_eq!(own["files"].as_array().map(Vec::len), Some(2), "nor by the window that recovered them: {own}");
+
+    b.discard_item(listed(&b, "Plan.dxf"));
+    assert!(b.recover_item(listed(&b, "Site.dwg")).is_err());
+    assert!(b.session.docs.is_empty() && b.recovery.items.iter().all(|r| r.drawing != "Site.dwg"));
+    let kept = a.autosave.as_ref().unwrap().files();
+    assert!(kept.len() == 2 && kept.iter().all(|f| Path::new(f).exists()), "{kept:?}");
+
+    // An app that only looked stopped (its lock was old) is back when Discard is clicked.
+    std::fs::write(dir.join("4-d.lock"), b"4").unwrap();
+    b.discard_item(listed(&b, "Awake.dxf"));
+    assert!(dir.join("Awake.dxf_4-d_1.sv$").exists());
+
+    // A file that can't be opened stays on offer.
+    assert!(a.recover_item(listed(&a, "Broken.dxf")).is_err());
+    assert!(a.recovery.items.iter().any(|r| r.drawing == "Broken.dxf"));
+    assert_eq!(offered(&dir), ["Broken.dxf"]);
+
+    // The first window crashes too: its recovered drawings are offered again.
+    drop(a);
+    assert_eq!(offered(&dir), ["Broken.dxf", "Plan.dxf", "Site.dwg"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_whose_file_cannot_be_taken_over_gets_one_of_its_own() {
+    let (_turn, dir) = folder("own-copy");
+    let left = dir.join("Plan.dxf_1-a_3.sv$");
+    std::fs::write(&left, b"0\nEOF\n").unwrap();
+    // No lock file can be made while a folder holds its name.
+    std::fs::create_dir(dir.join("2-a.lock")).unwrap();
+    let mut app = window(&dir, "2-a");
+    app.recover_item(0).unwrap();
+    let saver = app.autosave.as_mut().unwrap();
+    for _ in 0..500 {
+        if !saver.writing() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let own = saver.files();
+    assert!(own.len() == 1 && Path::new(&own[0]).exists(), "{own:?}");
+    assert!(left.exists() && !own.contains(&left.to_string_lossy().to_string()), "the file left behind isn't touched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn recovery_list_opens_copies_and_discards_files() {
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
-    let dir = std::env::temp_dir().join(format!("cadcraft-recovery-ui-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let (_turn, dir) = folder("ui");
+    // The host's folder is used when SAVEFILEPATH isn't set.
+    autosave::set_savefilepath("");
     let plan = dir.join("Plan.dxf_1-a_3.sv$");
     let site = dir.join("Site.dwg_1-a_4.sv$");
     for f in [&plan, &site] {
@@ -35,8 +139,9 @@ fn recovery_list_opens_copies_and_discards_files() {
     let st = app.session.state().unwrap();
     assert_eq!((st.title.as_str(), st.path.as_deref()), ("Plan.dxf", None));
     assert!(st.is_dirty(), "a recovered drawing is an unsaved copy");
-    assert!(plan.exists(), "the file stays until the recovered drawing is saved");
-    assert!(app.autosave.as_ref().unwrap().files().contains(&plan.to_string_lossy().to_string()));
+    let own = app.autosave.as_ref().unwrap().files();
+    assert!(own.len() == 1 && Path::new(&own[0]).exists(), "a file stays until the recovered drawing is saved: {own:?}");
+    assert!(!plan.exists(), "it is this window's now");
 
     app.discard_item(0);
     assert!(app.recovery.items.is_empty());
@@ -47,7 +152,7 @@ fn recovery_list_opens_copies_and_discards_files() {
     let st = app.session.state_mut().unwrap();
     st.saved = st.doc.clone();
     app.autosave.as_mut().unwrap().tick(&app.session);
-    assert!(!plan.exists());
+    assert!(!Path::new(&own[0]).exists());
 
     // Exiting normally removes this app's files; the running copy's file stays.
     app.shutdown_autosave();
