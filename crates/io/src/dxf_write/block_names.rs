@@ -204,16 +204,31 @@ fn layers_of_xref(d: &mut Drawing, from: &str, to: &str, shared: bool) {
         let attribs = if let EntityKind::Insert(i) = &e.kind { &i.attribs[..] } else { &[] };
         let definition = if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None };
         let in_attribs = attribs.iter().chain(definition).any(|a| used(&a.props.layer) || used(&a.props.linetype));
-        (in_attribs || its(&e.common.layer).is_some() || its(&e.common.linetype).is_some()).then_some(())
+        let overrides = match &e.kind {
+            EntityKind::Dimension(dm) => Some(&dm.overrides),
+            EntityKind::Leader(l) => Some(&l.overrides),
+            _ => None,
+        };
+        let in_overrides = overrides.into_iter().flatten().any(|(key, v)| linetype_field(key) && v.as_str().is_some_and(|n| its(n).is_some()));
+        (in_attribs || in_overrides || its(&e.common.layer).is_some() || its(&e.common.linetype).is_some()).then_some(())
     };
     let renamed = |e: &mut cadcraft_doc::Entity, (): ()| {
         follow(&mut e.common.layer);
         follow(&mut e.common.linetype);
         let props = |a: &mut cadcraft_doc::Attrib| a.props.layer.iter_mut().chain(&mut a.props.linetype).for_each(follow);
-        match &mut e.kind {
-            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(props),
-            EntityKind::AttDef(a) => props(a),
-            _ => {}
+        let overrides = match &mut e.kind {
+            EntityKind::Insert(i) => return i.attribs.iter_mut().for_each(props),
+            EntityKind::AttDef(a) => return props(a),
+            EntityKind::Dimension(dm) => &mut dm.overrides,
+            EntityKind::Leader(l) => &mut l.overrides,
+            _ => return,
+        };
+        for (key, value) in overrides {
+            if let Value::String(name) = value
+                && linetype_field(key)
+            {
+                follow(name);
+            }
         }
     };
     d.model.modify_each(on_them, renamed);
@@ -234,6 +249,11 @@ fn layers_of_xref(d: &mut Drawing, from: &str, to: &str, shared: bool) {
             }
         }
     }
+}
+
+/// Whether the dimension style override `key` names a linetype.
+fn linetype_field(key: &str) -> bool {
+    DimStyle::field_name(key).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2"))
 }
 
 /// Give what `list` holds and `new` renames its new name, or with `copy` add it under that name.

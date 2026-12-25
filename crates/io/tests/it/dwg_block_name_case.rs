@@ -112,10 +112,10 @@ fn what_else_names_the_second_block_follows_it() -> TestResult {
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(multileader))?;
     let array = ArrayParams {
         source: "tag".into(),
-        kind: ArrayKind::Rect(RectArray { cols: 2, rows: 1, col_spacing: 20.0, row_spacing: 0.0, axis_angle: 0.0, row_elevation: 0.0 }),
+        kind: ArrayKind::Rect(RectArray { cols: 3, rows: 1, col_spacing: 20.0, row_spacing: 0.0, axis_angle: 0.0, row_elevation: 0.0 }),
         levels: 1,
         level_spacing: 0.0,
-        replaced: vec![ReplacedItem { i: 1, j: 0, level: 0, block: "TAG".into() }],
+        replaced: [(1, "TAG"), (2, "tag")].map(|(i, block)| ReplacedItem { i, j: 0, level: 0, block: block.into() }).into(),
         editing: None,
     };
     let items = array.item_entities(&mut d).ok_or("no items")?;
@@ -136,7 +136,7 @@ fn what_else_names_the_second_block_follows_it() -> TestResult {
     assert_eq!(content.map(|b| drawn(&back, &b.block)), Some("circle"), "the multileader's block");
     let array = back.blocks.values().find_map(|b| b.array.as_ref()).ok_or("no array came back")?;
     assert_eq!(drawn(&back, &array.source), "circle");
-    assert_eq!(array.replaced.iter().map(|r| drawn(&back, &r.block)).collect::<Vec<_>>(), ["line"]);
+    assert_eq!(array.replaced.iter().map(|r| drawn(&back, &r.block)).collect::<Vec<_>>(), ["line", "circle"]);
     Ok(())
 }
 
@@ -272,7 +272,12 @@ fn an_xref_takes_the_layers_of_its_own_to_its_new_name() -> TestResult {
     // The host uses them too.
     d.layers.push(Layer { name: "HOST".into(), linetype: "é|DASHES".into(), ..Layer::default() });
     d.header.set_str("CLAYER", "é|WALLS");
+    d.layer_states.push(LayerState::new("Walls", vec![Layer { name: "é|WALLS".into(), ..Layer::default() }], "é|WALLS"));
+    let overrides = serde_json::json!({ "DIMLTYPE": "é|DASHES" }).as_object().cloned().unwrap_or_default();
+    let vertices = vec![Vec3::ZERO, Vec3::new(40.0, 40.0, 0.0)];
+    let leader = Leader { vertices, arrow: true, spline: false, style: "Standard".into(), overrides };
     d.add(&Space::Model, Common { layer: "é|WALLS".into(), linetype: "é|DASHES".into(), ..Common::default() }, line())?;
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader))?;
     let sheet = Space::Paper(d.layouts[0].name.clone());
     let sees = d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["é|WALLS".into()])))?;
     red_in(&mut d, "é|WALLS", sees);
@@ -282,6 +287,10 @@ fn an_xref_takes_the_layers_of_its_own_to_its_new_name() -> TestResult {
     assert_eq!((on.layer.as_str(), on.linetype.as_str()), ("é_3|WALLS", "é_3|DASHES"));
     assert_eq!(back.layer("HOST").map(|l| l.linetype.as_str()), Some("é_3|DASHES"));
     assert_eq!(back.header.str("CLAYER", "0"), "é_3|WALLS");
+    assert_eq!(back.layer_states.first().map(|s| s.current.as_str()), Some("é_3|WALLS"));
+    let given =
+        back.model.iter().find_map(|e| if let EntityKind::Leader(l) = &e.kind { l.overrides.values().find_map(|v| v.as_str()) } else { None });
+    assert_eq!(given, Some("é_3|DASHES"), "the leader's own linetype");
     let mut walls: Vec<_> = back.layers.iter().filter(|l| l.name.ends_with("|WALLS")).map(|l| (l.name.as_str(), l.color)).collect();
     walls.sort_by_key(|(name, _)| *name);
     assert_eq!(walls, [("É|WALLS", Color::Index(3)), ("é_2|WALLS", Color::Index(5)), ("é_3|WALLS", Color::Index(2))]);
