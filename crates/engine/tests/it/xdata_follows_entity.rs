@@ -4,6 +4,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle, RawTag};
+use cadcraft_engine::geom::Vec3;
 use serde_json::json;
 
 /// A LINE with a hyperlink (`PE_URL`) and another application's data, and an LWPOLYLINE with
@@ -230,4 +231,54 @@ fn refedit_keeps_world_space_xdata_in_block_coordinates() {
     s.execute("refedit", &json!({ "handle": r })).unwrap();
     s.execute("refclose", &json!({})).unwrap();
     assert_eq!(block_xdata(&s), before);
+}
+
+/// SCALE from a base point with a height: a polyline facing down has its elevation along -Z, while
+/// the Z of its world-space position is a world height as anyone's.
+#[test]
+fn scale_from_a_height_keeps_a_position_level_with_a_polyline_facing_down() {
+    let mut s = Session::new();
+    s.execute("pline", &json!({ "points": [[1, 2], [5, 2]] })).unwrap();
+    let h = model_handles(&s)[0];
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "xdata": { "DEMOAPP": [[1011, [1, 2, -5]]] } })).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            e.common.extrusion = Vec3::new(0.0, 0.0, -1.0);
+            if let EntityKind::LwPolyline(p) = &mut e.kind {
+                p.elevation = 5.0;
+            }
+        })
+        .unwrap();
+    s.execute("scale", &json!({ "handles": [h.hex()], "base": [0, 0, 1], "factor": 2 })).unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a polyline") };
+    assert_eq!(p.elevation, 11.0, "at Z -11");
+    let x = xdata_of(s.doc().unwrap(), h);
+    let z = x.iter().find(|(c, _)| *c == 1031).unwrap().1.parse::<f64>().unwrap();
+    assert_eq!((world(&s, h, 1011), z), (vec![2.0, 4.0], -11.0));
+}
+
+/// An object taken out of REFEDIT's working set and put back goes to the block and comes again: its
+/// xdata does too, and without an edit its numbers are not rounded.
+#[test]
+fn refset_remove_and_add_keep_world_space_xdata() {
+    let out_and_in = |s: &mut Session, w: &serde_json::Value| {
+        s.execute("refset", &json!({ "remove": [w] })).unwrap();
+        let faded = model_handles(s).last().unwrap().hex();
+        s.execute("refset", &json!({ "add": [faded] })).unwrap()["working"][0].clone()
+    };
+    let (mut s, r) = world_block(0.1, 0.0, json!({ "name": "B", "at": [0.3, 7], "scale": 3, "rotation": 30 }));
+    let before = block_xdata(&s);
+    let w = s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone();
+    assert!(out_and_in(&mut s, &w).is_string());
+    s.execute("refclose", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+
+    let (mut s, r) = world_block(1.0, 0.0, json!({ "name": "B", "at": [100, 0] }));
+    let w = s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone();
+    s.execute("rotate", &json!({ "handles": [w], "base": [100, 0], "angle": 90 })).unwrap();
+    let w = out_and_in(&mut s, &w);
+    s.execute("rotate", &json!({ "handles": [w], "base": [100, 0], "angle": 90 })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    assert_position(&s, [-1.0, 0.0], "turned before and after");
 }
