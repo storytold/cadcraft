@@ -155,6 +155,14 @@ fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewpo
         .unwrap_or_default()
 }
 
+impl Session {
+    /// The viewport of the layout shown that MSPACE's `at` means: the topmost one under a point of
+    /// the sheet. MSPACE can still refuse it, when it shows the model from below.
+    pub fn viewport_at(&self, at: Vec2) -> Option<Handle> {
+        viewports::viewport_at(self, at)
+    }
+}
+
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     let vps = layout_viewports(s)?;
     let at = p.get("at").and_then(|v| Some(Vec2::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)));
