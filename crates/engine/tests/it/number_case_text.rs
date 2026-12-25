@@ -107,6 +107,70 @@ fn tcount_numbers_one_attribute_of_each_reference() {
     assert_eq!((says(&s, &one).as_str(), says(&s, &two).as_str()), ("2", "Hall|1"));
 }
 
+/// ATTMODE 2 brings back Invisible attributes only: one hidden with its definition by a visibility
+/// state is not drawn, so it is not changed and doesn't make a reference ambiguous.
+#[test]
+fn attributes_a_visibility_state_hides_are_left_alone() {
+    let mut s = Session::new();
+    let at = door(&mut s, "D", &[("NO", ""), ("MARK", "")], json!({"NO": "d1", "MARK": "k9"}));
+    let hide = |s: &mut Session, h: &str, n: usize| {
+        change(s, h, |k| {
+            let EntityKind::Insert(i) = k else { panic!() };
+            i.attribs[n].modes.hidden = true;
+        });
+    };
+    hide(&mut s, &at, 1);
+    for mode in ["normal", "on"] {
+        s.execute("attdisp", &json!({"mode": mode})).unwrap();
+        s.execute("tcase", &json!({"handles": [at], "case": "upper"})).unwrap();
+        assert_eq!(says(&s, &at), "D1|k9", "{mode}");
+        s.execute("tcount", &json!({"handles": [at], "place": "overwrite", "start": 2})).unwrap();
+        assert_eq!(says(&s, &at), "2|k9", "{mode}");
+        s.undo().unwrap();
+    }
+    // A tag that is asked for is numbered though it is hidden, but one that is drawn comes first.
+    s.execute("tcount", &json!({"handles": [at], "place": "overwrite", "tag": "MARK"})).unwrap();
+    assert_eq!(says(&s, &at), "D1|1");
+    let two = door(&mut s, "TWO", &[("NO", ""), ("NAME", "")], json!({"NO": "a", "NAME": "b"}));
+    change(&mut s, &two, |k| {
+        let EntityKind::Insert(i) = k else { panic!() };
+        i.attribs[1].tag = "NO".into();
+    });
+    hide(&mut s, &two, 0);
+    s.execute("tcount", &json!({"handles": [two], "place": "overwrite", "tag": "NO"})).unwrap();
+    assert_eq!(says(&s, &two), "a|1");
+}
+
+/// An attribute definition by itself, and a multileader's text.
+#[test]
+fn definitions_and_multileaders_are_numbered_and_recased() {
+    let mut s = Session::new();
+    let def = handle(&s.execute("attdef", &json!({"tag": "NO", "default": "door", "at": [0, 0], "height": 1})).unwrap());
+    let ld = handle(&s.execute("mleader", &json!({"points": [[0, 0], [5, 5]], "text": "note"})).unwrap());
+    let r = s.execute("tcount", &json!({"handles": [def, ld]})).unwrap();
+    assert_eq!(r["changed"], 2, "{r}");
+    s.execute("tcase", &json!({"handles": [def, ld], "case": "upper"})).unwrap();
+    assert_eq!((says(&s, &def).as_str(), says(&s, &ld).as_str()), ("1 DOOR", "2 NOTE"));
+    let EntityKind::AttDef(a) = kind(&s, &def) else { panic!() };
+    assert_eq!(a.tag, "NO");
+}
+
+/// While a block is edited in place, the rest of the drawing stays as it is.
+#[test]
+fn texts_outside_the_working_set_are_left_alone() {
+    let mut s = Session::new();
+    let inside = text(&mut s, [0.0, 0.0], "in");
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [inside], "mode": "delete"})).unwrap();
+    let ins = handle(&s.execute("insert", &json!({"name": "B", "at": [0, 0]})).unwrap());
+    let out = text(&mut s, [0.0, 9.0], "out");
+    s.execute("refedit", &json!({"handle": ins})).unwrap();
+    for (cmd, p) in [("tcount", json!({"handles": [out]})), ("tcase", json!({"handles": [out], "case": "upper"}))] {
+        let r = s.execute(cmd, &p).unwrap();
+        assert_eq!(r["changed"], 0, "{cmd}: {r}");
+        assert_eq!(says(&s, &out), "out", "{cmd}");
+    }
+}
+
 /// The number of a text on a locked layer is not used up, and nothing is left to undo when no
 /// text changes.
 #[test]
@@ -212,6 +276,7 @@ fn both_run_at_the_command_line() {
     pick(&mut s, &[&a, &b]);
     run(&mut s, &["TCOUNT", "", "no", "", "F", "", "wall"]);
     assert_eq!((says(&s, &a).as_str(), says(&s, &b).as_str()), ("1 15", "door 10"));
+    assert!(s.log.iter().any(|l| l.contains("1 object passed over")), "the one without the text: {:?}", s.log);
     pick(&mut s, &[&b]);
     run(&mut s, &["TCASE", "T"]);
     assert_eq!(says(&s, &b), "Door 10");

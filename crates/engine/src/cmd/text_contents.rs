@@ -8,7 +8,7 @@ mod count;
 
 use std::ops::Range;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Insert, MText, MultilineAttrib, Text, mtext_literal};
+use cadcraft_doc::{Attrib, Drawing, EntityKind, Handle, Insert, MText, MultilineAttrib, Text, mtext_literal};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -335,13 +335,22 @@ impl Slot<'_> {
     }
 }
 
-/// The attributes of `ins` a user can change, each with its tag: not the constant ones, and the
-/// hidden ones only with `hidden`.
+/// The attributes of `ins` that are drawn and can be changed, each with its tag: not the constant
+/// ones nor those hidden with their definition by a visibility state, and the invisible ones only
+/// with `hidden`.
 fn attributes(ins: &mut Insert, hidden: bool) -> impl Iterator<Item = (&str, Slot<'_>)> {
-    ins.attribs
-        .iter_mut()
-        .filter(move |a| !a.constant && (hidden || a.shown()))
-        .map(|a| (a.tag.as_str(), Slot::Single(&mut a.text, a.multiline.as_mut())))
+    ins.attribs.iter_mut().filter(move |a| !a.constant && drawn(a, hidden)).map(|a| (a.tag.as_str(), Slot::Single(&mut a.text, a.multiline.as_mut())))
+}
+
+/// The attribute of `ins` with this tag, though it is not drawn; one that is drawn comes first.
+fn tagged<'a>(ins: &'a mut Insert, tag: &str, hidden: bool) -> Option<Slot<'a>> {
+    let with_tag = ins.attribs.iter_mut().filter(|a| !a.constant && a.tag.eq_ignore_ascii_case(tag));
+    with_tag.min_by_key(|a| !drawn(a, hidden)).map(|a| Slot::Single(&mut a.text, a.multiline.as_mut()))
+}
+
+/// Whether a reference's attribute is drawn; `hidden`: ATTMODE shows the invisible ones.
+fn drawn(a: &Attrib, hidden: bool) -> bool {
+    !a.modes.hidden && (hidden || !a.invisible)
 }
 
 /// Whether ATTMODE shows the invisible attributes.

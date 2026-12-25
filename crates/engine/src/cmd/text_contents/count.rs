@@ -4,7 +4,7 @@ use cadcraft_doc::{Drawing, EntityKind, Handle, mtext_literal};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{LeftOut, Markup, Piece, Scan, Slot, attributes, commit, report, result, shows_hidden};
+use super::{LeftOut, Markup, Piece, Scan, Slot, attributes, commit, report, result, shows_hidden, tagged};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
@@ -154,8 +154,7 @@ fn numbered_slot<'a>(kind: &'a mut EntityKind, tag: Option<&str>, hidden: bool) 
         _ => return None,
     };
     if let Some(tag) = tag {
-        // A tag that is asked for is numbered though the attribute is hidden.
-        return attributes(ins, true).find(|(t, _)| t.eq_ignore_ascii_case(tag)).map(|(_, slot)| slot);
+        return tagged(ins, tag, hidden);
     }
     let mut all = attributes(ins, hidden).map(|(_, slot)| slot);
     all.next().filter(|_| all.next().is_none())
@@ -332,6 +331,12 @@ impl CountM {
         let Some(series) = self.series.clone() else { return Ok(Step::Done) };
         let r = Count { sort: self.sort, series, place, tag: self.tag.clone() }.apply(s, self.picked.clone())?;
         report(s, "TCOUNT", &r);
+        // Without the tag, without the text to find, or not a text at all.
+        match r["ignored"].as_u64() {
+            Some(1) => s.echo("1 object passed over: nothing to number in it."),
+            Some(n) if n > 0 => s.echo(format!("{n} objects passed over: nothing to number in them.")),
+            _ => {}
+        }
         Ok(Step::Done)
     }
 }
