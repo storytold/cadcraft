@@ -147,6 +147,28 @@ fn only_the_rows_an_edit_reaches_are_measured() {
     let (mut s, h) = short_rows(["", ""], Some((2, 1)));
     s.execute("table.merge", &json!({ "handle": h, "row": 1, "col": 0, "rows": 1, "cols": 2 })).unwrap();
     assert_eq!(grown(&s, &h), [true, true, false]);
+
+    // Style edits that give no text another height: a colour, a style no cell uses, the parts of
+    // new tables. A wider margin reaches the rows of its own cell style.
+    let (mut s, h) = short_rows(["", "Note"], None);
+    s.execute("tablestyle.cellstyle", &json!({ "name": "Note", "textColor": 1 })).unwrap();
+    s.execute("tablestyle.cellstyle", &json!({ "name": "Unused", "marginV": 0.5 })).unwrap();
+    s.execute("tablestyle", &json!({ "name": "Standard", "title": false, "cellStyle": { "name": "Data", "fill": 2 } })).unwrap();
+    assert_eq!(grown(&s, &h), [false, false, false]);
+    s.execute("tablestyle", &json!({ "name": "Standard", "cellStyle": { "name": "Note", "marginV": 0.5 } })).unwrap();
+    assert_eq!(grown(&s, &h), [false, true, false]);
+}
+
+/// A DXF can hold a merge of any size.
+#[test]
+fn unmerging_a_cell_that_spans_more_rows_than_the_table_has_stays_in_the_table() {
+    let mut s = Session::new();
+    let cell = TableCell { text: "A".into(), merged: Some((u32::MAX, u32::MAX)), ..Default::default() };
+    let t = Table { col_widths: vec![2.0], row_heights: vec![1.0, 1.0], cells: vec![vec![cell], vec![TableCell::default()]], ..Default::default() };
+    let h = s.add_entity(EntityKind::Table(t)).unwrap().hex();
+    s.execute("table.unmerge", &json!({ "handle": h, "row": 1, "col": 0 })).unwrap();
+    let t = table_of(&s, &h);
+    assert_eq!((t.cells[0][0].merged, t.row_heights.len()), (None, 2));
 }
 
 #[test]

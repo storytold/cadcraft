@@ -1,8 +1,15 @@
 //! Row heights that hold the text of their cells.
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Table};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Table, TableCell, TableStyle};
 use cadcraft_geom::Vec2;
-use cadcraft_render::{TableText, layout_table_text, table_geometry, table_style_of};
+use cadcraft_render::{TableText, layout_table_text, table_covered, table_geometry, table_style_of};
+
+use crate::cmd::blocks::refedit;
+
+/// The scale of the table's text and margins relative to its style, as the renderer takes it.
+fn style_scale(st: &TableStyle, t: &Table) -> f64 {
+    Some(t.text_height / st.text_height).filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0)
+}
 
 /// The height the text of a cell takes, wrapped as the renderer wraps it: its lines at MTEXT's
 /// line spacing and the margins. Text with heights of its own can reach further than that.
@@ -31,7 +38,7 @@ pub(crate) fn fit_rows(d: &Drawing, t: &mut Table, rows: impl IntoIterator<Item 
         return;
     }
     let st = table_style_of(d, t);
-    let scale = Some(t.text_height / st.text_height).filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0);
+    let scale = style_scale(&st, t);
     // The table in one piece: a break would cut the merged cells it crosses.
     let whole = Table { breaks: None, ..t.clone() };
     let mut texts: Vec<(usize, usize, TableText)> = table_geometry(d, &whole)
@@ -63,27 +70,56 @@ pub(crate) fn fit_all_rows(d: &Drawing, t: &mut Table) {
     fit_rows(d, t, 0..t.row_heights.len());
 }
 
-/// [`fit_rows`] for the rows that `rows` picks of each table in model and paper space, after a style changed.
-pub(crate) fn fit_tables(d: &mut Drawing, rows: impl Fn(&Drawing, &Table) -> Vec<usize>) {
-    let grown: Vec<(Handle, Vec<f64>)> = std::iter::once(&d.model)
+/// The rows with a cell that draws text and that `test` picks. A cell covered by a merge draws none.
+fn rows_drawing(t: &Table, test: impl Fn(&TableCell, &str) -> bool) -> Vec<usize> {
+    let covered = table_covered(t);
+    let covered = |r: usize, c: usize| covered.get(r).and_then(|row| row.get(c)).copied().unwrap_or(false);
+    let picked = |r: usize, c: usize, cell: &TableCell| !cell.text.is_empty() && !covered(r, c) && test(cell, t.cell_style_name(r, c));
+    t.cells.iter().enumerate().filter(|(r, row)| row.iter().enumerate().any(|(c, cell)| picked(*r, c, cell))).map(|(r, _)| r).collect()
+}
+
+/// The rows of `t` with text whose height can differ between the table styles `old` and `new`.
+pub(crate) fn rows_resized_by(t: &Table, old: &TableStyle, new: &TableStyle) -> Vec<usize> {
+    if old == new {
+        return Vec::new();
+    }
+    let (old_k, new_k) = (style_scale(old, t), style_scale(new, t));
+    let same = |a: f64, b: f64| (a * old_k - b * new_k).abs() <= 1e-9 * (a * old_k).abs();
+    rows_drawing(t, |cell, name| {
+        let (a, b) = (old.cell_style(name), new.cell_style(name));
+        let own = cell.text_height.filter(|h| h.is_finite() && *h > 0.0);
+        !a.text_style.eq_ignore_ascii_case(&b.text_style)
+            || !same(own.unwrap_or(a.text_height), own.unwrap_or(b.text_height))
+            || !same(a.margin_h, b.margin_h)
+            || !same(a.margin_v, b.margin_v)
+            // Lines with heights of their own reach differently from the top, middle or bottom.
+            || (cell.text.contains('\\') && a.align.clamp(1, 9).div_ceil(3) != b.align.clamp(1, 9).div_ceil(3))
+    })
+}
+
+/// Replace the tables in model and paper space that `next` returns another version of. While a
+/// reference is edited in place, a table outside the working set stays as it is.
+pub(crate) fn edit_tables(d: &mut Drawing, next: impl Fn(&Drawing, &Table) -> Option<Table>) {
+    let edits: Vec<(Handle, Table)> = std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .flat_map(|st| st.iter())
         .filter_map(|e| {
             let EntityKind::Table(t) = &e.kind else { return None };
-            let rows = rows(d, t);
-            if rows.is_empty() {
-                return None;
-            }
-            let mut fitted = t.clone();
-            fit_rows(d, &mut fitted, rows);
-            (fitted.row_heights != t.row_heights).then_some((e.handle, fitted.row_heights))
+            if refedit::locked(d, e.handle) { None } else { Some((e.handle, next(d, t)?)) }
         })
         .collect();
-    for (h, heights) in grown {
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Table(t) = &mut e.kind {
-                t.row_heights = heights;
-            }
-        });
+    for (h, t) in edits {
+        let _ = d.modify_entity(h, |e| e.kind = EntityKind::Table(t));
     }
+}
+
+/// Grow the rows whose text uses the text style `name`, after it changed.
+pub(crate) fn refit_text_style(d: &mut Drawing, name: &str) {
+    edit_tables(d, |d, t| {
+        let st = table_style_of(d, t);
+        let rows = rows_drawing(t, |_, cell_style| st.cell_style(cell_style).text_style.eq_ignore_ascii_case(name));
+        let mut next = t.clone();
+        fit_rows(d, &mut next, rows);
+        (next.row_heights != t.row_heights).then_some(next)
+    });
 }

@@ -7,8 +7,9 @@ mod fit;
 pub(crate) mod formula;
 mod paste;
 
-pub(crate) use cells::{recalc, tablestyle_cell_style};
-pub(crate) use fit::{fit_all_rows, fit_rows, fit_tables};
+pub(crate) use cells::{recalc, restyle_tables, tablestyle_cell_style};
+use fit::{edit_tables, rows_resized_by};
+pub(crate) use fit::{fit_all_rows, fit_rows, refit_text_style};
 pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
 
 use cadcraft_doc::{EntityKind, Handle, Table, TableCell};
@@ -535,7 +536,7 @@ fn run_unmerge(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|&(ar, ac, rs, cs)| {
                 let hit = r >= ar && r < ar + rs && c >= ac && c < ac + cs;
                 if hit {
-                    fit.extend(ar..ar + rs);
+                    fit.extend(ar..(ar + rs).min(t.cells.len()));
                 }
                 !hit
             })
