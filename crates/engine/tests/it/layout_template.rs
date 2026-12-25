@@ -335,6 +335,10 @@ fn the_layers_of_an_xref_keep_the_templates_settings() {
         run(&mut office, "layer.set", json!({ "name": format!("{name}|Guides"), "frozen": true }));
         run(&mut office, "layer.set", json!({ "name": format!("{name}|Frame"), "color": 6, "linetype": "HIDDEN" }));
         run(&mut office, "viewport.set", json!({ "handle": viewport, "freeze": [format!("{name}|Text")] }));
+        // A note on the sheet that sits on one of the xref's layers.
+        let note = run(&mut office, "line", json!({ "points": [[1, 1], [2, 2]] }));
+        let note = note["handle"].as_str().or_else(|| note["handles"][0].as_str()).unwrap().to_string();
+        run(&mut office, "properties.set", json!({ "handles": [note], "layer": format!("{name}|Frame") }));
         run(&mut office, "qsave", json!({}));
 
         let mut s = Session::new();
@@ -354,6 +358,9 @@ fn the_layers_of_an_xref_keep_the_templates_settings() {
         assert!(d.linetype("HIDDEN").is_some());
         let of_sheet = l.entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(&v.frozen_layers) } else { None });
         assert_eq!(of_sheet.flatten().collect::<Vec<_>>(), [&format!("{xref}|Text")]);
+        // The object follows the layer's name, so it keeps the template's settings for it.
+        let on_layer = l.entities.iter().find_map(|e| matches!(e.kind, EntityKind::Line(_)).then(|| e.common.layer.clone())).unwrap();
+        assert_eq!(on_layer, format!("{xref}|Frame"), "{r}");
         if taken {
             assert!(!layer(name, "Guides").frozen, "this drawing's own xref keeps its settings");
         }

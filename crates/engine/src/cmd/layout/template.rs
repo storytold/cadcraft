@@ -269,7 +269,8 @@ impl Source {
 
 /// Give `src` back the layers `file` has for the xrefs that come along, with their settings there and the linetypes they
 /// name: `src` was read without loading its xrefs, so nothing is on those layers and PURGE took them. The layers of an
-/// xref that gets another name here get it too.
+/// xref that gets another name here get it too, and so do the layers and linetypes that objects name, on the sheets and in
+/// the copied blocks.
 fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
     let xrefs = src.blocks.values().filter(|b| b.xref_path.is_some());
     let xrefs: BTreeMap<String, String> = xrefs.filter_map(|b| Some((b.name.to_ascii_uppercase(), renames.get(&b.name)?.clone()))).collect();
@@ -295,15 +296,40 @@ fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
         rename(&mut l.linetype);
     }
     src.linetypes.iter_mut().for_each(|t| rename(&mut t.name));
-    for l in &mut src.layouts {
-        l.entities.modify_each(
-            |e| matches!(e.kind, EntityKind::Viewport(_)).then_some(()),
-            |e, ()| {
-                if let EntityKind::Viewport(v) = &mut e.kind {
-                    v.frozen_layers.iter_mut().chain(v.layer_colors.iter_mut().map(|(n, _)| n)).for_each(rename);
+    // Objects that sit on one of those layers or use one of those linetypes, on the sheets and in the copied blocks, and the
+    // layers a viewport freezes or recolors.
+    let touched = |e: &Entity| {
+        let named = |n: &str| here(n).is_some();
+        let kind = match &e.kind {
+            EntityKind::Viewport(v) => v.frozen_layers.iter().chain(v.layer_colors.iter().map(|(n, _)| n)).any(|n| named(n)),
+            EntityKind::Insert(i) => {
+                i.attribs.iter().any(|a| a.props.layer.as_deref().is_some_and(named) || a.props.linetype.as_deref().is_some_and(named))
+            }
+            _ => false,
+        };
+        kind || named(&e.common.layer) || named(&e.common.linetype)
+    };
+    let take = |e: &Entity| touched(e).then_some(());
+    let put = |e: &mut Entity, ()| {
+        rename(&mut e.common.layer);
+        rename(&mut e.common.linetype);
+        match &mut e.kind {
+            EntityKind::Viewport(v) => v.frozen_layers.iter_mut().chain(v.layer_colors.iter_mut().map(|(n, _)| n)).for_each(rename),
+            EntityKind::Insert(i) => {
+                for a in &mut i.attribs {
+                    a.props.layer.iter_mut().chain(a.props.linetype.iter_mut()).for_each(rename);
                 }
-            },
-        );
+            }
+            _ => {}
+        }
+    };
+    for l in &mut src.layouts {
+        l.entities.modify_each(take, put);
+    }
+    for b in src.blocks.values_mut() {
+        if b.entities.iter().any(|e| touched(e)) {
+            Arc::make_mut(b).entities.modify_each(take, put);
+        }
     }
 }
 
