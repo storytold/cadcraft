@@ -1006,7 +1006,7 @@
 	Specify inside diameter of donut	حدد القطر الداخلي للحلقة
 	Specify leader arrowhead location	حدد موضع رأس سهم خط الإشارة
 	Specify leader endpoint	حدد نقطة نهاية خط الإشارة
-	Specify leader landing location	حدد نقطة نهاية خط الإشارة
+	Specify leader landing location	حدد موضع طرف خط الإشارة عند المحتوى
 	Specify length for rectangles	حدد طولاً للمستطيلات
 	Specify length of chord	حدد طول الوتر
 	Specify length of segment	حدد طول القطعة
@@ -1614,7 +1614,9 @@ menu	View	عرض
 	Check Parallel	فحص التوازي
 	Check for updates when CADCraft starts	التحقق من وجود تحديثات عند بدء CADCraft
 	Check the pattern name, spacing and dash values.	تحقق من اسم النقش والتباعد وقيم الشرطات.
+	Choose a room label block	اختر كتلة لتسمية الغرفة
 	Choose mode for selected object conversion	اختر طريقة تحويل العناصر المحددة
+	Choose the area unit	اختر وحدة المساحة
 	Clear All	إلغاء تحديد الكل
 	Clip Xref	اقتصاص المرجع الخارجي
 	Closed blank	مغلق مفرغ
@@ -1914,6 +1916,7 @@ menu	View	عرض
 	Enter text height	أدخل ارتفاع النص
 	Enter text style name	أدخل اسم نمط النص
 	Enter text style(s) to list	أدخل أسماء أنماط النص لسردها
+	Enter the area attribute tag	أدخل اسم سمة المساحة
 	Enter the distance between rows or specify unit cell (---)	أدخل المسافة بين الصفوف أو حدد خلية الوحدة (---)
 	Enter the drawing to compare with (an open drawing's name or a file path)	أدخل الرسم للمقارنة به (اسم رسم مفتوح أو مسار ملف)
 	Enter the maximum points for leader line	أدخل أقصى عدد لنقاط خط الإشارة
@@ -2221,6 +2224,9 @@ menu	View	عرض
 	Right angle	زاوية قائمة
 	Right-Click Customization	تخصيص النقر الأيمن
 	Right-Click Customization...	تخصيص النقر الأيمن...
+	Room Label...	تسمية الغرفة...
+	Room name	اسم الغرفة
+	Room number	رقم الغرفة
 	Rotate arrayed items?	هل تريد تدوير عناصر المصفوفة؟
 	Rotate arrayed objects?	هل تريد تدوير عناصر المصفوفة؟
 	Rotate items	تدوير العناصر
@@ -2253,6 +2259,7 @@ menu	View	عرض
 	Select a block	اختر كتلة
 	Select a block reference	اختر مرجع كتلة
 	Select a block.	اختر كتلة.
+	Select a closed room outline	اختر حدوداً مغلقة للغرفة
 	Select a content type	اختر نوع المحتوى
 	Select a dimension	اختر بُعداً
 	Select a leader type	اختر نوع خط الإشارة
