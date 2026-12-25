@@ -113,20 +113,26 @@ pub(super) fn set_twist(s: &mut Session, target: Target, twist: f64) -> Result<(
 }
 
 /// Record a layout viewport's twist change as one undo step labelled `label`, `before` being the
-/// drawing (and selection) before it. Nothing when the twist did not change, and nothing inside a
-/// LISP routine (its own single step holds it).
+/// drawing (and selection) before it. Nothing when the twist did not change. Inside a LISP routine
+/// the routine's single undo step holds it, and the routine keeps it for U inside it.
 pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::Drawing>, Vec<Handle>), h: Handle, label: &str) -> Result<()> {
     let old = before.0.entity(h).and_then(|e| match &e.kind {
         EntityKind::Viewport(vp) => Some(vp.view_twist()),
         _ => None,
     });
-    if old == viewport_twist(s, h) || s.lisp_groups_undo() {
+    if old == viewport_twist(s, h) {
         return Ok(());
     }
+    let in_routine = s.lisp_groups_undo();
     let st = s.state_mut()?;
     if !Arc::ptr_eq(&before.0, &st.doc) {
-        st.push_undo(Snapshot { label: label.into(), doc: before.0, selection: before.1 });
         st.revision += 1;
+        let snap = Snapshot { label: label.into(), doc: before.0, selection: before.1 };
+        if in_routine {
+            s.lisp_record_step(snap);
+        } else {
+            st.push_undo(snap);
+        }
     }
     Ok(())
 }

@@ -213,3 +213,28 @@ fn in_an_active_viewport_it_turns_that_viewport_only() {
     s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
     assert!(level(view(&s).twist, 0.0));
 }
+
+#[test]
+fn in_a_routine_u_takes_back_one_view_turn_at_a_time() {
+    // PLAN run at once, PLAN answering its prompt, and DVIEW's twist.
+    for turn in [r#"(command "PLAN.CURRENT")"#, r#"(command "PLAN" "C")"#, r#"(command "DVIEW" "" "TW" "-30" "")"#] {
+        for us in [1, 2] {
+            let (mut s, h) = layout_session();
+            s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+            turn_ucs(&mut s, 30.0);
+            let lines = s.doc().unwrap().model.len();
+            let undo = r#"(command "U")"#.repeat(us);
+            s.cmdline(&format!(r#"(progn (command "LINE" "0,0" "5,5" "") {turn} {undo})"#)).unwrap();
+            assert_eq!(vp(&s, h).twist, 0.0, "{turn}, {us} U");
+            // The first U takes back the turned view only, the second the line.
+            assert_eq!(s.doc().unwrap().model.len() > lines, us == 1, "{turn}, {us} U");
+        }
+        // On the Model tab the turn is a view change, no step of its own: U takes back the line.
+        let mut s = session();
+        turn_ucs(&mut s, 30.0);
+        let lines = s.doc().unwrap().model.len();
+        s.cmdline(&format!(r#"(progn (command "LINE" "0,0" "5,5" "") {turn} (command "U"))"#)).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), lines, "{turn}, Model tab");
+        assert!(level(view(&s).twist, 30.0), "{turn}, Model tab: the view stays turned");
+    }
+}
