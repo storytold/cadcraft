@@ -1,7 +1,7 @@
 //! An MTEXT's box (`entity_bounds`, which feeds the spatial index, picking and zoom extents) holds every
 //! stroke the renderer draws for it when it has no wrap width, and is never grossly larger than the layout.
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, MText};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, MText, MTextColumns};
 use cadcraft_fonts::{MTextParams, layout_mtext_with};
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
 
@@ -271,4 +271,128 @@ fn a_no_wrap_mtext_box_holds_lines_without_characters_leaning_ink_and_ignored_fo
         }
     }
     assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A drawing whose Standard text style has this width factor and obliquing (degrees).
+fn styled(width_factor: f64, oblique: f64) -> Drawing {
+    let mut d = Drawing::default();
+    let style = d.text_styles.iter_mut().find(|s| s.name == "Standard").expect("a Standard style");
+    (style.width_factor, style.oblique) = (width_factor, oblique.to_radians());
+    d
+}
+
+/// The strokes' box as the drawing `d` draws `t`, held by the box `d` gives it.
+fn check_contains_in(d: &Drawing, name: &str, t: &MText, failures: &mut Vec<String>) {
+    let ink = Bounds2::from_points(cadcraft_engine::render::layout_mtext_entity(d, t).strokes.into_iter().flatten());
+    assert!(!ink.is_empty(), "{name} draws something");
+    let b = cadcraft_doc::entity_bounds(d, &Entity::new(Handle(1), EntityKind::MText(t.clone())), 0);
+    let tol = 1e-6 * ink.width().max(ink.height());
+    if b.min.x > ink.min.x + tol || b.min.y > ink.min.y + tol || b.max.x < ink.max.x - tol || b.max.y < ink.max.y - tol {
+        failures.push(format!("{}\n    box {b:?}\n    ink {ink:?}", describe(name, t)));
+    }
+}
+
+/// The text style's width factor and obliquing, and inline codes that replace them.
+#[test]
+fn an_mtext_box_holds_text_of_a_wide_or_oblique_style() {
+    let inputs = [
+        ("plain", "mmmmmm", 0.0),
+        ("wide characters", "\u{6f22}\u{5b57}", 0.0),
+        ("two lines", r"mmm\Pmmmmmm", 0.0),
+        ("inline width relative to the style's", r"\W1.5x;mmmmmm", 0.0),
+        ("inline width for the style's", r"\W1;mmmmmm", 0.0),
+        ("upright after the style's slant", r"\Q0;mmmmmm", 0.0),
+        ("right in a column", r"\pxqr;mmm", 40.0),
+    ];
+    let mut failures = Vec::new();
+    for (factor, oblique) in [(2.0, 0.0), (0.5, 0.0), (1.0, 30.0), (1.0, -30.0), (2.0, 45.0)] {
+        let d = styled(factor, oblique);
+        for (name, s, width) in inputs {
+            for attach in 1u8..=9 {
+                check_contains_in(&d, &format!("{name}, style {factor} {oblique}"), &mtext(s, 1.0, attach, 1.0, false, width), &mut failures);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// `\T` tracking spreads the characters after it, up to the renderer's limit.
+#[test]
+fn an_mtext_box_holds_tracked_text() {
+    let inputs = [
+        ("tracked", r"\T3;mmmmmm"),
+        ("tracked with spaces", r"\T3;m m m m"),
+        ("relative in a group", r"\T2;mm{\T1.5x;mmmm}mm"),
+        ("past the limit", r"\T50;mmmmmm"),
+        ("closer together", r"\T0.75;mmmmmm"),
+        ("wide characters", "\\T2;\u{6f22}\u{5b57}"),
+        ("with a width factor", r"\W2;\T2;mmmm"),
+    ];
+    let mut failures = Vec::new();
+    for (name, s) in inputs {
+        for attach in 1u8..=9 {
+            check_contains(name, &mtext(s, 1.0, attach, 1.0, false, 0.0), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Lines break only between words, so a word wider than its column is drawn past it: to the side, or
+/// sides, that the attachment or the paragraph's alignment leaves free. Only the sides are compared:
+/// the box doesn't count the lines a column wraps the text to.
+#[test]
+fn an_mtext_box_holds_a_word_wider_than_its_column() {
+    let inputs = [
+        ("one word", "mmmmmmmmmm"),
+        ("a long word among short ones", "a mmmmmmmmmm b"),
+        ("right", r"\pxqr;mmmmmmmmmm"),
+        ("centred", r"\pxqc;mmmmmmmmmm"),
+        ("centred, then left", r"\pxqc;mmmmmmmmmm\P\pxql;mmmmmmmm"),
+        ("a word of two heights", r"mmmm\H2x;mmmm"),
+        ("indented", r"\pi2;mmmmmmmmmm"),
+        ("tracked", r"\T2;mmmmmm"),
+        ("with a stack", r"mmmmmm\S1/2;"),
+        ("after a tab", "\tA"),
+        ("after tabs and a space", "\t \t\tA"),
+        ("after tabs that start a new line", "m\t\t\t\tmm"),
+    ];
+    let mut failures = Vec::new();
+    for (name, s) in inputs {
+        for attach in 1u8..=9 {
+            for width in [0.5, 4.0] {
+                let t = mtext(s, 1.0, attach, 1.0, false, width);
+                let ((ink, _), b) = (rendered(&t), the_box(&t));
+                if b.min.x > ink.min.x + 1e-6 || b.max.x < ink.max.x - 1e-6 {
+                    failures.push(format!("{}\n    box {b:?}\n    ink {ink:?}", describe(name, &t)));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The same past the first or the last of an MTEXT's columns.
+#[test]
+fn an_mtext_box_holds_a_word_wider_than_its_columns() {
+    let inputs = ["mmmmmmmmmm", r"\pxqr;mmmmmmmmmm", r"\pxqc;mmmmmmmmmm\Pmm", "\tmmm"];
+    let mut failures = Vec::new();
+    for s in inputs {
+        for attach in 1u8..=9 {
+            for count in [1, 2] {
+                let columns = Some(MTextColumns { count, gutter: 1.0, height: 10.0, ..Default::default() });
+                let t = MText { columns, ..mtext(s, 1.0, attach, 1.0, false, 4.0) };
+                check_contains_in(&Drawing::default(), &format!("{count} columns"), &t, &mut failures);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A long word widens the box to itself, not to the whole paragraph the column wraps.
+#[test]
+fn a_long_word_does_not_widen_the_box_to_the_unwrapped_text() {
+    let words = "mmmmmmmmmm mm mm mm mm mm mm mm mm mm mm";
+    let wrapped = the_box(&mtext(words, 1.0, 1, 1.0, false, 4.0));
+    let word = the_box(&mtext("mmmmmmmmmm", 1.0, 1, 1.0, false, 0.0));
+    assert!((wrapped.width() - word.width()).abs() < 1e-9, "{} against the word's {}", wrapped.width(), word.width());
 }

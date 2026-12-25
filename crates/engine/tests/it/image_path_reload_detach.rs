@@ -490,12 +490,48 @@ fn an_xrefs_images_are_left_to_its_own_drawing() {
 
     let mut s = session_in(&dir);
     s.execute("xattach", &json!({ "path": "site.dxf" })).unwrap();
-    assert_ne!(row(&mut s, "site"), Value::Null, "the xref's image is listed");
+    let before = row(&mut s, "site");
+    assert_ne!(before, Value::Null, "the xref's image is listed");
     for p in edits("site") {
         let e = s.execute("image", &p).unwrap_err().to_string();
         assert!(e.contains("xref"), "{e}");
     }
-    assert_eq!(row(&mut s, "site")["path"], "site.png", "nothing was changed");
+    assert_eq!(row(&mut s, "site"), before, "nothing was changed");
+}
+
+/// An xref's image is read again from the xref's folder, not from beside this drawing, where a file
+/// of that name is another picture. One on a network share this drawing may not read keeps its pixels.
+#[test]
+fn reload_never_takes_an_xrefs_image_from_beside_this_drawing() {
+    let dir = folder("xref-reload");
+    hooks();
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    std::fs::write(dir.join("parts").join("seal.png"), png(4)).unwrap();
+    std::fs::write(dir.join("seal.png"), png(16)).unwrap();
+    let mut x = Session::new();
+    x.execute("saveas", &json!({ "path": dir.join("parts").join("part.dxf").to_string_lossy() })).unwrap();
+    x.execute("imageattach", &json!({ "path": "seal.png" })).unwrap();
+    x.execute("qsave", &json!({})).unwrap();
+    let mut s = session_in(&dir);
+    s.execute("xattach", &json!({ "path": "parts/part.dxf" })).unwrap();
+    std::fs::write(dir.join("parts").join("seal.png"), png(8)).unwrap();
+    let r = s.execute("image", &json!({ "option": "reload" })).unwrap();
+    assert_eq!((r["images"][0]["reloaded"].clone(), r["images"][0]["pixels"].clone()), (json!(true), json!([8, 2])), "{r}");
+
+    // As an xref the user chose on a share leaves it: named there, its pixels loaded.
+    let far = r"\\192.0.2.1\plans\seal.png";
+    let d = s.doc_mut().unwrap();
+    let block = std::sync::Arc::make_mut(d.blocks.values_mut().find(|b| b.xref_path.is_some()).unwrap());
+    let h = block.entities.iter().find(|e| matches!(e.kind, EntityKind::Image(_))).unwrap().handle;
+    block.entities.modify(h, |e| {
+        if let EntityKind::Image(i) = &mut e.kind {
+            i.path = far.into();
+        }
+    });
+    d.rasters.insert(far, std::sync::Arc::new(Raster::new(4, 2, vec![9; 32]).unwrap()));
+    let r = s.execute("image", &json!({ "option": "reload" })).unwrap();
+    assert_eq!((r["images"][0]["reloaded"].clone(), r["images"][0]["pixels"].clone()), (json!(false), json!([4, 2])), "{r}");
+    assert!(r["notes"][0].as_str().is_some_and(|n| n.contains(far)), "and why: {r}");
 }
 
 #[test]

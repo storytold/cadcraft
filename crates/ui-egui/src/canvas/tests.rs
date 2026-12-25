@@ -1060,3 +1060,99 @@ fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() 
     assert!(start.near(locked_x_displacement(), 1e-6), "start moved by the UCS vector: {start:?}");
     assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
 }
+
+/// #1072: after an edit, and after its undo and redo, only the changed objects are built. They are
+/// put in the display list the canvas has, which stays where it is in memory, and the next frame
+/// shows them.
+#[test]
+fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
+    use cadcraft_render::raster::{RasterOptions, View, render};
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for i in 0..40 {
+        app.run("line", serde_json::json!({ "points": [[0, i], [30, i]] })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    let line = app.session.doc().unwrap().model.handles()[20].hex();
+    let listed = |app: &CadApp| app.canvas.list.as_ref().unwrap().verts.as_ptr();
+    // Whether anything is drawn within a quarter unit of (15, y), as the list draws it.
+    let drawn = |app: &CadApp, y: f64| {
+        let list = app.canvas.list.as_ref().unwrap();
+        let view = View { center: Vec2::new(15.0, y), scale: 40.0, width: 20, height: 20 };
+        let picture = render(list, &view, &RasterOptions::default()).unwrap();
+        picture.pixels().iter().any(|p| *p != picture.pixels()[0])
+    };
+    let whole = |app: &CadApp| {
+        let (list, st) = (app.canvas.list.as_ref().unwrap(), app.session.state().unwrap());
+        let full = cadcraft_render::build(&st.doc, &st.space, &app.canvas.built_of.as_ref().unwrap().opts);
+        assert_eq!((&list.prims, &list.verts), (&full.prims, &full.verts));
+    };
+    let at = listed(&app);
+    assert!(drawn(&app, 20.0) && !drawn(&app, 20.5));
+    for step in ["move", "undo", "redo"] {
+        match step {
+            "move" => drop(app.run("move", serde_json::json!({ "handles": [line], "delta": [0, 0.5] })).unwrap()),
+            "undo" => assert!(app.session.undo().is_ok()),
+            _ => assert!(app.session.redo().is_ok()),
+        }
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        let moved = step != "undo";
+        assert_eq!((drawn(&app, 20.0), drawn(&app, 20.5)), (!moved, moved), "{step}");
+        assert_eq!(listed(&app), at, "{step} built the whole drawing");
+        whole(&app);
+    }
+    // A layer's colour reaches every object on it.
+    app.run("layer.set", serde_json::json!({ "name": "0", "color": 3 })).unwrap();
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    whole(&app);
+}
+
+/// REGEN and REGENALL build everything again, also when no object changed: a list cut at the block
+/// limit then takes in what has room since an erase.
+#[test]
+fn regen_draws_what_an_erase_made_room_for() {
+    use cadcraft_doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Line, Space};
+    let mut d = Drawing::new_imperial();
+    let line = |i: usize| EntityKind::Line(Line { a: Vec2::new(0.0, i as f64).to3(0.0), b: Vec2::new(9.0, i as f64).to3(0.0) });
+    let copy = |block: &str, x: f64| EntityKind::Insert(Insert { block: block.into(), insert: Vec2::new(x, 0.0).to3(0.0), ..Insert::default() });
+    // 1,100 lines, 1,100 times over: two of them are past the limit of 2,000,000.
+    let mut handle = 0xF000_0000;
+    for (name, of) in [("ROW", None), ("SHEET", Some("ROW"))] {
+        let mut b = Block::new(name);
+        for i in 0..1100 {
+            handle += 1;
+            let kind = of.map_or_else(|| line(i), |of| copy(of, 10.0 * i as f64));
+            b.entities.push(Entity { handle: Handle(handle), common: Common::default(), kind });
+        }
+        d.blocks.insert(name.into(), std::sync::Arc::new(b));
+    }
+    for i in 0..2 {
+        d.add(&Space::Model, Common::default(), copy("SHEET", 20_000.0 * f64::from(i))).unwrap();
+    }
+    let first = d.model.handles()[0].hex();
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.open_drawing(d, "cut", None);
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    let listed = |app: &CadApp| app.canvas.list.as_ref().map(|l| (l.truncated, l.prims.len())).unwrap();
+    let (cut, all) = listed(&app);
+    assert!(cut);
+    let whole = 1100 * 1100;
+    assert!(all > whole && all < 2 * whole, "{all}");
+    for regen in ["regen", "regenall"] {
+        app.run("erase", serde_json::json!({ "handles": [first] })).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        assert_eq!(listed(&app), (true, all - whole), "the erase only takes out what it erased");
+        app.run(regen, serde_json::json!({})).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        assert_eq!(listed(&app), (false, whole), "{regen}");
+        assert!(app.session.undo().is_ok());
+        app.run(regen, serde_json::json!({})).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        assert_eq!(listed(&app), (true, all));
+    }
+}

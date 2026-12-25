@@ -5,15 +5,16 @@
 //! and each name reaches only its own images.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Image, Rasters};
 use serde_json::{Value, json};
 
-use super::{MAX_LOADED_BYTES, MAX_PATH, bytes_of, definitions, load_missing, over_limit, run_image};
+use super::{MAX_IMAGE_FILES, MAX_LOADED_BYTES, MAX_PATH, bytes_of, definitions, load_missing, over_limit, run_image};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::{bad, str_param};
-use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Snapshot, Step};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Snapshot, Step, doc_path};
 
 /// Longest name pattern taken: what [`wildcard`] reads in full.
 const MAX_PATTERN: usize = 1024;
@@ -246,6 +247,21 @@ fn for_images(d: &mut Drawing, hit: &dyn Fn(&Image) -> bool, act: &mut dyn FnMut
     n
 }
 
+/// Whether `b` is an attached xref, or a block that came in with one.
+fn in_xref(b: &Block) -> bool {
+    b.xref_path.is_some() || b.name.contains('|')
+}
+
+/// The files of the images in `d`'s xrefs that a drawing at `host` may not read: those on another network share, named in
+/// full when the user chose an xref there. Looked for from `host` they would be taken from beside it, where a file of that
+/// name is another picture.
+fn out_of_reach(d: &Drawing, host: Option<&str>) -> BTreeSet<String> {
+    let shown = d.blocks.values().filter(|b| in_xref(b)).flat_map(|b| b.entities.iter());
+    let files: BTreeSet<&str> = shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i.path.as_str()) } else { None }).collect();
+    let refused = |f: &&str| matches!(doc_path::resolve(f, host.map(Path::new)), Err(doc_path::Refused::Network));
+    files.into_iter().filter(refused).map(str::to_string).collect()
+}
+
 /// Refuse a change to the images of the definitions `defs` that could not stand, before anything is
 /// changed: while a block reference is edited in place (REFEDIT), when such an image is on a locked
 /// layer (also inside a block definition), or when one belongs to an attached xref, whose images
@@ -260,7 +276,6 @@ fn check_editable(d: &Drawing, defs: &[Def], cmd: &str) -> Result<()> {
     if locked > 0 {
         return Err(bad(cmd, format!("{locked} matching image(s) are on locked layers: unlock them first")));
     }
-    let in_xref = |b: &Block| b.xref_path.is_some() || b.name.contains('|');
     if d.blocks.values().any(|b| in_xref(b) && b.entities.iter().any(|e| hit(e))) {
         return Err(bad(cmd, "a matching image belongs to an xref: change it in the xref's own drawing"));
     }
@@ -269,17 +284,25 @@ fn check_editable(d: &Drawing, defs: &[Def], cmd: &str) -> Result<()> {
 
 /// Read the files `files` into the drawing: those not loaded yet, or with `again` all of them. A
 /// file read again replaces its pixels only once it is decoded: one that can't be read now (gone,
-/// or attached from handed-over bytes) keeps the pixels it had. Returns the files read, and what
+/// or attached from handed-over bytes) keeps the pixels it had. Files are looked for from this
+/// drawing, as when it is opened: an xref's images are named in full. Those of an xref that this
+/// drawing may not read are left as they are, with a note. Returns the files read, and what
 /// could not be loaded, which is also echoed.
 fn load(s: &mut Session, files: &[String], again: bool) -> Result<(BTreeSet<String>, Vec<String>)> {
     let host = s.state()?.path.clone();
-    let mut rasters = s.doc()?.rasters.clone();
+    let d = s.doc()?;
+    let mut rasters = d.rasters.clone();
+    let refused = out_of_reach(d, host.as_deref());
+    let (left, files): (Vec<String>, Vec<String>) =
+        files.iter().filter(|f| again || rasters.get(f).is_none()).cloned().partition(|f| refused.contains(f));
     // Read again into a set of their own. The pixels the drawing holds count against the memory
     // limit, except those the files read again replace.
     let mut fresh = if again { Rasters::default() } else { rasters.clone() };
     let replaced = if again { files.iter().filter_map(|f| rasters.get(f)).map(|r| bytes_of(r)).fold(0, u64::saturating_add) } else { 0 };
-    let mut notes = load_missing(files, host.as_deref(), &mut fresh, rasters.bytes().saturating_sub(replaced));
-    let read = take_read(&mut rasters, &fresh, files, again, MAX_LOADED_BYTES, &mut notes);
+    let mut notes: Vec<String> = left.iter().map(|f| format!("Image {f}: not opened, {}", doc_path::Refused::Network)).collect();
+    let named: Vec<(&str, Option<&str>)> = files.iter().map(|f| (f.as_str(), host.as_deref())).collect();
+    notes.extend(load_missing(&named, &mut fresh, rasters.bytes().saturating_sub(replaced), MAX_IMAGE_FILES));
+    let read = take_read(&mut rasters, &fresh, &files, again, MAX_LOADED_BYTES, &mut notes);
     if !read.is_empty() {
         // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays
         // so. In the Block Editor that is the editor's drawing as last saved into the block; the
