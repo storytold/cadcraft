@@ -152,6 +152,9 @@ fn a_line_edited_without_its_record_is_kept() {
     assert_eq!(texts(&d), [("LABEL", "NORTH\nWELL {9}"), ("ROOM", "B2")]);
     let d = read(&lines_file().replace("\nWELL 7\n7\n", "\nWELL #7\n7\n"));
     assert_eq!(texts(&d)[0], ("LABEL", "NORTH\nWELL #7"));
+    // Only its blanks edited.
+    let d = read(&lines_file().replace("\nWELL 7\n7\n", "\nWELL  7\n7\n"));
+    assert_eq!(texts(&d)[0], ("LABEL", "NORTH\nWELL  7"));
     // Without all lines the record has the text; with an edited one too, one attribute has not both.
     for edited in ["SOUTH", "NORT", ""] {
         let file = lines_file().replace("\nNORTH\n7\n", &format!("\n{edited}\n7\n"));
@@ -198,6 +201,12 @@ fn lines_moved_without_their_record_are_kept_where_they_are() {
     assert_eq!(texts(&read(&raised))[1].0, "LABEL_002");
     let m = attributes(&read(&raise(raised, "WELL 7")))[0].multiline.clone().expect("multiline").mtext;
     assert_eq!((m.insert.x, m.insert.y, m.insert.z), (2.0, 56.0, 9.0));
+    // The same with a third line that is missing.
+    let missing = |file: &str| file.replace("70\n1\n340\n42\n", "70\n2\n340\n42\n340\n4F\n").replace("\\PWELL 7\n", "\\PWELL 7\\PEAST\n");
+    let one = raise(missing(&lines_file()), "WELL 7");
+    assert_eq!(texts(&read(&one)), [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
+    let m = attributes(&read(&raise(one, "NORTH")))[0].multiline.clone().expect("multiline").mtext;
+    assert_eq!((m.contents.as_str(), m.insert.z), ("{\\C1;NORTH}\\PWELL 7\\PEAST", 9.0));
     // A text drawn away from its attribute's own point is not a moved one when it is read again.
     let mut d = read(&lines_file());
     edit(&mut d, |a| {
@@ -319,6 +328,8 @@ fn a_damaged_record_loses_no_attribute() {
         ("itself as a line", record, "340\n41\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("another attribute as a line", record, "340\n43\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line missing", "340\n42\n10\n2\n20\n56", "340\n4F\n10\n2\n20\n56", vec![label, all[1], all[2]]),
+        ("a line missing with its handle", record, "340\n0\n10\n2\n20\n56", vec![label, all[1], all[2]]),
+        ("a line counted and not named", record, "10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("the definition's line", record, "340\n32\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line twice", record, "340\n42\n340\n42\n10\n2\n20\n56", vec![label, all[2]]),
     ] {

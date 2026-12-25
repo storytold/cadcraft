@@ -345,22 +345,27 @@ fn line_text(body: &[Tag]) -> String {
     unescape_codes(&text).into_owned()
 }
 
-/// The characters of a line that are drawn.
+/// The characters of a line, with any blank one as a space.
+fn spaced(line: &str) -> impl Iterator<Item = char> {
+    let chars = cadcraft_fonts::decode_controls(line).into_iter().map(|(c, _, _)| if c.is_whitespace() { ' ' } else { c });
+    chars.filter(|c| !c.is_control())
+}
+
+/// Those that are drawn.
 fn shown(line: &str) -> impl Iterator<Item = char> {
-    cadcraft_fonts::decode_controls(line).into_iter().map(|(c, _, _)| c).filter(|c| !c.is_whitespace() && !c.is_control())
+    spaced(line).filter(|c| *c != ' ')
 }
 
-/// Those of each paragraph of the MTEXT `contents`, with [`STACKED`] for the separators in stacked
-/// text.
-fn shown_paragraphs(contents: &str) -> Vec<String> {
-    cadcraft_fonts::plain_mtext(&with_marked_stacks(contents)).split('\n').map(|p| shown(p).collect()).collect()
+/// The paragraphs of the MTEXT `contents`, with [`STACKED`] for the separators in stacked text.
+fn paragraphs(contents: &str) -> Vec<String> {
+    cadcraft_fonts::plain_mtext(&with_marked_stacks(contents)).split('\n').map(str::to_string).collect()
 }
 
-/// Whether the characters `line` are `text`, of [`shown_paragraphs`]. A fraction drawn stacked can
-/// have any separator in a line, or none.
-fn alike(line: impl Iterator<Item = char>, text: &str) -> bool {
+/// Whether the characters `line` are `text`, of [`paragraphs`]. A fraction drawn stacked can have
+/// any separator in a line, or none.
+fn alike(line: impl Iterator<Item = char>, text: impl Iterator<Item = char>) -> bool {
     let mut line = line.peekable();
-    for c in text.chars() {
+    for c in text {
         if c == STACKED {
             line.next_if(|s| matches!(*s, '/' | '#' | '^' | STACKED));
         } else if line.next() != Some(c) {
@@ -370,19 +375,30 @@ fn alike(line: impl Iterator<Item = char>, text: &str) -> bool {
     line.next().is_none()
 }
 
-/// Whether `lines` are the text of the MTEXT `contents`, however it is broken into lines: where a
-/// line was wrapped the two have different blanks.
-fn same_text(lines: &[impl AsRef<str>], contents: &str) -> bool {
-    alike(lines.iter().flat_map(|l| shown(l.as_ref())), &shown_paragraphs(contents).concat())
+/// Whether `lines` are another text than that of the MTEXT `contents`. It can be broken into lines
+/// anywhere, and where a line was wrapped the two have different blanks; a line that is a whole
+/// paragraph has the paragraph's.
+fn edited(lines: &[impl AsRef<str>], contents: &str) -> bool {
+    let text = paragraphs(contents);
+    if !alike(lines.iter().flat_map(|l| shown(l.as_ref())), text.iter().flat_map(|p| shown(p))) {
+        return true;
+    }
+    let lines: Vec<Option<&str>> = lines.iter().map(|l| Some(l.as_ref())).collect();
+    // How a line has a tab, or the blanks around a fraction, is not known.
+    let known = |p: &str| !p.contains(['\t', STACKED]);
+    let blanks = |l: &str| spaced(l).collect::<String>().trim_end().to_string();
+    let respaced = |(l, p): (&Option<&str>, &String)| l.is_some_and(|l| known(p) && blanks(l) != blanks(p));
+    lines_of_paragraphs(text, &lines).is_some_and(|text| lines.iter().zip(&text).any(respaced))
 }
 
-/// Whether each of `lines` that is not missing is known to be as it was: a paragraph of the MTEXT
-/// `contents`, in its place. Of a wrapped text it is not known which part a missing line had.
-fn has_lines(contents: &str, lines: &[Option<String>]) -> bool {
-    let all = shown_paragraphs(contents);
+/// The paragraphs `text` that `lines` are, each in its place, when each one that is not missing is.
+/// Of a wrapped text it is not known which part a missing line had.
+fn lines_of_paragraphs(text: Vec<String>, lines: &[Option<&str>]) -> Option<Vec<String>> {
     // A blank line may have been left out.
-    let filled: Vec<String> = all.iter().filter(|p| !p.is_empty()).cloned().collect();
-    [all, filled].iter().any(|text| text.len() == lines.len() && lines.iter().zip(text).all(|(l, p)| l.as_ref().is_none_or(|l| alike(shown(l), p))))
+    let filled: Vec<String> = text.iter().filter(|p| shown(p).next().is_some()).cloned().collect();
+    let are_lines =
+        |text: &Vec<String>| text.len() == lines.len() && lines.iter().zip(text).all(|(l, p)| l.is_none_or(|l| alike(shown(l), shown(p))));
+    [text, filled].into_iter().find(are_lines)
 }
 
 /// MTEXT contents with [`STACKED`] for the separators in stacked text (`\S1/2;`).
@@ -407,6 +423,7 @@ fn with_marked_stacks(contents: &str) -> String {
 /// An `ACAD_MLATT` record.
 struct Stored<'a> {
     locked: Option<bool>,
+    /// The handles of the other lines, `0` for one the record counts and does not name.
     lines: Vec<String>,
     at: Vec<Tag>,
     tag: String,
@@ -428,15 +445,22 @@ impl<'a> Stored<'a> {
         }
         let point = |c: i32| own.iter().find(|t| t.code == c).map(|t| Tag::new(c + 1, t.value.clone()));
         let at = if own.iter().any(|t| t.code == 10) { [10, 20, 30].into_iter().filter_map(point).collect() } else { Vec::new() };
+        // A line named twice is still one line. The handle of a line that is missing can be `0`, but
+        // so can one that names nothing: the record counts its lines after its Lock position.
         let mut seen = HashSet::new();
-        Some(Stored {
-            locked: own.iter().filter(|t| t.code == 70).nth(1).map(|t| t.i64() != 0),
-            // A line named twice is still one line.
-            lines: own.iter().filter(|t| t.code == 340).filter_map(|t| named(Some(norm(&t.str())))).filter(|h| seen.insert(h.clone())).collect(),
-            at,
-            tag,
-            mtext,
-        })
+        let mut lines: Vec<String> = own.iter().filter(|t| t.code == 340).map(|t| norm(&t.str())).collect();
+        lines.retain(|h| h == "0" || seen.insert(h.clone()));
+        if let Some(count) = own.iter().filter(|t| t.code == 70).nth(2).and_then(|t| usize::try_from(t.i64()).ok()) {
+            let mut extra = lines.len().saturating_sub(count);
+            lines.retain(|h| {
+                let none = extra > 0 && h == "0";
+                extra -= usize::from(none);
+                !none
+            });
+            let missing = count.min(MAX_LINES).saturating_sub(lines.len());
+            lines.extend(std::iter::repeat_n("0".to_string(), missing));
+        }
+        Some(Stored { locked: own.iter().filter(|t| t.code == 70).nth(1).map(|t| t.i64() != 0), lines, at, tag, mtext })
     }
 
     /// The MTEXT's groups with the text and the place of the lines, the first one first, where
@@ -450,23 +474,23 @@ impl<'a> Stored<'a> {
         let contents: String = self.mtext.iter().filter(text).map(|t| t.str()).collect();
         let contents = mtext_dxf::decode_contents(&contents);
         let texts: Vec<Option<String>> = lines.iter().map(|l| l.map(line_text)).collect();
-        let written: Vec<&str> = texts.iter().flatten().map(String::as_str).collect();
+        let texts: Vec<Option<&str>> = texts.iter().map(Option::as_deref).collect();
+        let written: Vec<&str> = texts.iter().flatten().copied().collect();
         let there: Vec<&[Tag]> = lines.iter().flatten().copied().collect();
         let complete = there.len() == lines.len();
         let empty = cadcraft_fonts::plain_mtext(&contents).trim().is_empty();
         let blank = written.iter().all(|l| l.trim().is_empty());
-        if !empty && (blank || (!complete && !has_lines(&contents, &texts))) {
+        if !empty && (blank || (!complete && lines_of_paragraphs(paragraphs(&contents), &texts).is_none())) {
             return None;
         }
-        let edited = (complete || empty) && !blank && !same_text(&written, &contents);
+        let edited = (complete || empty) && !blank && edited(&written, &contents);
         let mut tags: Vec<Tag> = self.mtext.iter().filter(|t| !(edited && text(t))).map(|t| (*t).clone()).collect();
         if edited {
             tags.push(Tag::s(1, mtext_dxf::encode_contents(&mtext_literal(&written.join("\n")))));
         }
-        // How far the text reaches is not known without all of its lines.
-        let Some(first) = there.first().filter(|_| complete) else { return Some((tags, false)) };
+        let first = there.first()?;
         let mut m = embedded_mtext(&tags);
-        let extent = Extent::new(first, &m, there.len());
+        let extent = Extent::new(first, &m, lines.len());
         let moved_to = moved(first, &m, &extent);
         if let Some((at, turn)) = moved_to {
             tags.retain(|t| !matches!(t.code, 10 | 11 | 20 | 21 | 30 | 31 | 50));
@@ -773,7 +797,7 @@ impl<'a> Whole<'a> {
         let plain = cadcraft_fonts::plain_mtext(&self.mtext.contents);
         let mut lines = cadcraft_render::layout_mtext_entity(d, &self.mtext).lines;
         // Not all of it was laid out: [`join`] would take that for an edit.
-        if lines.is_empty() || !same_text(&lines, &self.mtext.contents) {
+        if lines.is_empty() || edited(&lines, &self.mtext.contents) {
             lines = plain.split('\n').map(str::to_string).collect();
         }
         if lines.len() > MAX_LINES {
