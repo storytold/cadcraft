@@ -48,9 +48,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(AreaM::default()))),
         CommandSpec::new("time", "Time", run_time).menu(&["Tools", "Inquiry", "Time"]).noundo(),
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
-        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
+        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool (default false; true adds up to limit entities with handles and geometry), layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?: bool (each adds that full list), limit?: n (default 200)} → a summary: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, skipped records and readNotes").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
             .noundo(),
         CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
@@ -631,6 +631,36 @@ fn entity_summary(e: &cadcraft_doc::Entity) -> Value {
     json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind })
 }
 
+/// The brief form of an entity (#4581): handle, type, layer and a minimal geometry — a block
+/// reference as its block, placement and {TAG: value} attributes, not their full text objects;
+/// a line as its endpoints; TEXT and MTEXT as the insertion point and the plain string. Kinds
+/// without a compact form keep their full geometry — polylines among them, so a bulge, width or
+/// elevation is never silently dropped. Attributes map by tag: repeated tags keep the last value.
+fn entity_brief(e: &cadcraft_doc::Entity) -> Value {
+    use cadcraft_doc::EntityKind as K;
+    let geometry = match &e.kind {
+        K::Line(l) => json!({ "a": l.a, "b": l.b }),
+        K::Text(t) => json!({ "insert": t.insert, "text": t.value }),
+        K::MText(t) => json!({ "insert": t.insert, "text": cadcraft_fonts::plain_mtext(&t.contents) }),
+        K::Insert(i) => {
+            let mut g = json!({
+                "block": i.block, "insert": i.insert, "rotation": i.rotation, "scale": i.scale,
+                "attribs": i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<std::collections::BTreeMap<_, _>>(),
+            });
+            // A MINSERT reads as more than one reference.
+            if i.cols > 1 || i.rows > 1 {
+                g["cols"] = json!(i.cols);
+                g["rows"] = json!(i.rows);
+                g["colSpacing"] = json!(i.col_spacing);
+                g["rowSpacing"] = json!(i.row_spacing);
+            }
+            g
+        }
+        _ => json!(e.kind),
+    };
+    json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "geometry": geometry })
+}
+
 fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.state()?;
     let d = &st.doc;
@@ -652,13 +682,13 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         "entityCount": d.entity_count(),
         "counts": counts,
         "extents": if ext.is_empty() { Value::Null } else { json!([[ext.min.x, ext.min.y], [ext.max.x, ext.max.y]]) },
-        "layers": d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>(),
         "currentLayer": d.header.str("CLAYER", "0"),
-        "linetypes": d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "textStyles": d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "dimStyles": d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "blocks": d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>(),
-        "layouts": d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "layerCount": d.layers.len(),
+        "linetypeCount": d.linetypes.len(),
+        "textStyleCount": d.text_styles.len(),
+        "dimStyleCount": d.dim_styles.len(),
+        "blockCount": d.blocks.keys().filter(|k| !k.starts_with('*')).count(),
+        "layoutCount": d.layouts.len(),
         "selection": st.shown_selection().iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "undo": st.undo.iter().rev().take(20).map(|u| u.label.clone()).collect::<Vec<_>>(),
         "view": { "center": [st.view().center.x, st.view().center.y], "height": st.view().height },
@@ -667,7 +697,39 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         // What reading the file left out, in words (a damaged DWG's unreadable object records).
         "readNotes": d.read_notes,
     });
-    if bool_or(p, "entities", true)
+    // The default stays a summary a large drawing's agent can read (#4585): each long list and
+    // the entities themselves come only when asked.
+    if bool_or(p, "layers", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("layers".into(), json!(d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "linetypes", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("linetypes".into(), json!(d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "textStyles", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("textStyles".into(), json!(d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "dimStyles", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("dimStyles".into(), json!(d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "blocks", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("blocks".into(), json!(d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>()));
+    }
+    if bool_or(p, "layouts", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("layouts".into(), json!(d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "entities", false)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
         o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(e)).collect()));
@@ -699,6 +761,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let crossing = given("crossing").map_or(Ok(true), |v| v.as_bool().ok_or_else(|| bad(CMD, "`crossing` must be true or false")))?;
     let selected = given("selected").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`selected` must be true or false")))?;
+    let brief = given("brief").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`brief` must be true or false")))?;
     let xdata = super::props::xdata::XdataSelect::parse(given("xdata")).map_err(|m| bad(CMD, m))?;
     let limit = count("limit", 500)?;
     let offset = count("offset", 0)?;
@@ -720,7 +783,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .skip(offset)
         .take(limit)
         .map(|e| {
-            let mut v = entity_summary(e);
+            let mut v = if brief { entity_brief(e) } else { entity_summary(e) };
             if let (Some(x), Some(o)) = (xdata.json(&e.common.xdata), v.as_object_mut()) {
                 o.insert("xdata".into(), x);
             }

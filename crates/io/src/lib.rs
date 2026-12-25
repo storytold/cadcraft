@@ -165,6 +165,16 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
     write_framed(d, name, None)
 }
 
+/// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
+/// but with what a save of that version leaves out where the file can hold it all the same (#4870).
+pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
+    match dxf_write::recovery_tags(d, save_version(d)) {
+        // Only from 2013 on, so the text is UTF-8.
+        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        None => write(d, "recovery.dxf"),
+    }
+}
+
 /// Like [`write`], with the DXF/DWG version and binary DXF chosen by `opts`. Binary applies to
 /// DXF only; asking for it with another format is an error.
 pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<Vec<u8>> {
