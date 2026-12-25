@@ -775,6 +775,25 @@ impl Paired {
     }
 }
 
+/// Whether two definitions with the same signature hold the same objects, by handle, in another
+/// order: some of the objects are alike, and only their handles tell which is which. Objects that
+/// moved must refer to no block, as their blocks were compared in the order of the signatures.
+fn same_objects_reordered(a: &Block, b: &Block) -> bool {
+    let mut moved = false;
+    a.entities.len() == b.entities.len()
+        && a.entities.iter().zip(b.entities.iter()).all(|(e, t)| {
+            e.handle == t.handle || {
+                moved = true;
+                a.entities.get(t.handle).is_some_and(|e| {
+                    block_refs(&t.kind).is_empty()
+                        && super::own_geometry(&e.kind) == super::own_geometry(&t.kind)
+                        && super::properties(e) == super::properties(t)
+                })
+            }
+        })
+        && moved
+}
+
 /// Note which object of `mine` stands for which of `theirs` in the definitions both have alike, given by their names in each, and in the blocks those refer to. The
 /// same signature means the same objects in the same order, except in the blocks too deep for the
 /// signers to read, which are left out. `links` gets what the xdata there names.
@@ -785,7 +804,9 @@ fn pair(mine: &Drawing, theirs: &Drawing, shared: Vec<(String, String)>, paired:
             continue;
         }
         let (Some(a), Some(b)) = (mine.block(&here), theirs.block(&there)) else { continue };
+        let by_handle = same_objects_reordered(a, b);
         for (e, t) in a.entities.iter().zip(b.entities.iter()) {
+            let e = if by_handle { a.entities.get(t.handle).unwrap_or(e) } else { e };
             todo.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)).map(|(x, y)| (x, y, depth + 1)));
             links.extend(named(t));
             if !from_xref(a) {

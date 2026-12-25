@@ -1281,6 +1281,51 @@ fn a_large_block_at_many_depths_leaves_the_next_block_to_be_compared() {
     assert_eq!(r["counts"]["changed"], 1, "{r}");
 }
 
+/// Two blocks can have names that differ only in upper and lower case.
+#[test]
+fn a_change_in_one_of_two_blocks_named_alike_but_for_case_is_found() {
+    let drawing = |end: f64| {
+        let mut d = Drawing::new_metric();
+        for (name, x) in [("DOOR", 1.0), ("Door", end)] {
+            let mut b = Block::new(name);
+            b.entities.push(Entity::new(d.new_handle(), line(x)));
+            d.blocks.insert(name.into(), Arc::new(b));
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(name))).unwrap();
+        }
+        d
+    };
+    let mut s = Session::empty();
+    s.open_drawing(drawing(3.0), "Other.dxf", None);
+    s.open_drawing(drawing(2.0), "Cur.dxf", None);
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(r["counts"]["changed"], 1, "{r}");
+}
+
+/// Two objects of a shared block that look alike, in another draw order there: a link names the
+/// one with its handle, not the one at its place.
+#[test]
+fn a_link_to_one_of_two_objects_alike_names_the_same_one_when_their_order_differs() {
+    let mut cur = Drawing::new_metric();
+    let (first, second) = (cur.new_handle(), cur.new_handle());
+    let part = |order: [Handle; 2]| {
+        let mut b = Block::new("PART");
+        order.into_iter().for_each(|h| b.entities.push(Entity::new(h, line(3.0))));
+        Arc::new(b)
+    };
+    cur.blocks.insert("PART".into(), part([first, second]));
+    let mut other = cur.clone();
+    other.blocks.insert("PART".into(), part([second, first]));
+    let xdata = app_xdata("APP", "to-second", &[second]);
+    other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    assert_eq!(xdata_handles(&theirs[0], "APP"), [second]);
+}
+
 /// Two dimensions of a block can share one generated block here and have one each in the other
 /// drawing: a link into either names the copy of the shared one.
 #[test]

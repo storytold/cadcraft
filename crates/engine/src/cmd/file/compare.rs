@@ -200,7 +200,9 @@ impl<'a> Signer<'a> {
     /// The signature of a block reached at `depth`. It does not depend on what was signed before:
     /// a cached one is used only where reading the block again would give the same.
     fn block(&mut self, name: &str, depth: usize) -> u64 {
-        let key = name.to_ascii_lowercase();
+        let block = self.d.block(name);
+        // As the block is named itself: two blocks can have names that differ only in case.
+        let key = block.map_or(name, |b| &b.name).to_string();
         if let Some(&(v, below)) = self.blocks.get(&key)
             && depth + below < MAX_BLOCK_DEPTH
         {
@@ -215,17 +217,16 @@ impl<'a> Signer<'a> {
         let key = at.0;
         let outer = std::mem::replace(&mut self.reached, depth);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let block = self.d.block(name);
         // With frames, an anonymous block (`*D3`, `*U7`) is signed by its contents only: the
         // same block can have another generated name in another drawing. Only a dimension's
         // geometry leaves the name out, so this matches renamed `*D` blocks, not `*U` references.
         if !(self.frames.is_some() && block.is_some_and(|b| b.anonymous)) {
-            key.hash(&mut h);
+            name.to_ascii_lowercase().hash(&mut h);
         }
         if depth < MAX_BLOCK_DEPTH
             && let Some(b) = block
         {
-            let contents = self.contents(&key, b);
+            let contents = self.contents(b);
             contents.0.hash(&mut h);
             for n in &contents.1 {
                 self.block(n, depth + 1).hash(&mut h);
@@ -240,9 +241,9 @@ impl<'a> Signer<'a> {
         self.reached = self.reached.max(outer);
         v
     }
-    /// What block `b`, `key` in lower case, holds itself.
-    fn contents(&mut self, key: &str, b: &Block) -> Arc<(u64, Vec<String>)> {
-        if let Some(c) = self.contents.get(key) {
+    /// What block `b` holds itself.
+    fn contents(&mut self, b: &Block) -> Arc<(u64, Vec<String>)> {
+        if let Some(c) = self.contents.get(&b.name) {
             return c.clone();
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -279,7 +280,7 @@ impl<'a> Signer<'a> {
             }
         }
         let c = Arc::new((h.finish(), refs));
-        self.contents.insert(key.to_string(), c.clone());
+        self.contents.insert(b.name.clone(), c.clone());
         c
     }
 }
