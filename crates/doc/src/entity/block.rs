@@ -47,6 +47,14 @@ pub struct AttribModes {
     /// group 60). Not a mode a definition has; Invisible is another thing (ATTDISP shows those).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Field length (DXF group 73 in the attribute's own subclass): not drawn, but kept for other
+    /// programs that read it. 0 when not given. A definition passes it to its references' attributes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub field_length: i16,
+}
+
+fn is_zero(n: &i16) -> bool {
+    *n == 0
 }
 
 impl AttribModes {
@@ -54,9 +62,9 @@ impl AttribModes {
         *self == Self::default()
     }
     /// The modes of a reference's attribute made from a definition with these: AutoCAD keeps
-    /// only Lock position there.
+    /// only Lock position there, and the field length is passed on as stored data.
     pub fn for_reference(self) -> Self {
-        AttribModes { lock_position: self.lock_position, ..Self::default() }
+        AttribModes { lock_position: self.lock_position, field_length: self.field_length, ..Self::default() }
     }
 }
 
