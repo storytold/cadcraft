@@ -904,7 +904,20 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
             app.canvas.press = None;
-            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err() && active_viewport.is_some() {
+            // A viewport seen from below refuses the click and says why; the active one stays.
+            let refused = |app: &CadApp| {
+                app.session.state().is_ok_and(|st| {
+                    st.doc.space(&st.space).is_some_and(|sheet| {
+                        sheet.iter().any(|e| match &e.kind {
+                            cadcraft_doc::EntityKind::Viewport(v) if v.on && v.from_below => {
+                                cadcraft_render::viewport_clip(&st.doc, e.handle, v).map_or(in_rect(v), |c| c.contains(pp))
+                            }
+                            _ => false,
+                        })
+                    })
+                })
+            };
+            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err() && active_viewport.is_some() && !refused(app) {
                 let _ = app.run("pspace", serde_json::json!({}));
             }
             app.session.pending_window = None;

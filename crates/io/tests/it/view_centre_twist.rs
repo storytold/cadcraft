@@ -189,9 +189,15 @@ fn a_layout_viewport_seen_from_below_keeps_its_side_and_direction() {
         let group = |code: i32| record.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok());
         assert_eq!((group(16), group(26), group(36)), (Some(0.0), Some(0.0), Some(-1.0)));
         assert!(close(Vec2::new(group(12).unwrap(), group(22).unwrap()), display(SITE)));
-        cadcraft_io::dwg_worker::allow_in_process();
-        let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
-        for back in [cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), cadcraft_io::read(&dwg, "x.dwg").unwrap()] {
+        // wasm32 and FreeBSD aarch64 build without the DWG bridge; the DXF half runs everywhere.
+        #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+        let from_dwg = {
+            cadcraft_io::dwg_worker::allow_in_process();
+            Some(cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").unwrap(), "x.dwg").unwrap())
+        };
+        #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+        let from_dwg = None;
+        for back in [Some(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap()), from_dwg].into_iter().flatten() {
             let v = sheet_viewport(&back);
             assert!(v.from_below && close(v.view_center, SITE), "{v:?}");
             // A point beside the site is on the sheet where the display plane has it.
