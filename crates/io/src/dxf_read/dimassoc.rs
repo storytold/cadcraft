@@ -128,11 +128,8 @@ fn infer_snap(d: &Drawing, osnap: i64, main: Handle, other: Option<Handle>, at: 
                 }
             }
             EntityKind::Arc(_) => {
-                if osnap == 13 {
-                    AssocSnap::Start
-                } else {
-                    AssocSnap::End
-                }
+                // One facing down is held from the end the file has it start at.
+                if (osnap == 13) != (e.common.extrusion.z < 0.0) { AssocSnap::Start } else { AssocSnap::End }
             }
             EntityKind::LwPolyline(p) => {
                 let index = p.vertices.iter().enumerate().min_by(|x, y| x.1.p.dist(at).total_cmp(&y.1.p.dist(at))).map(|(i, _)| i)?;

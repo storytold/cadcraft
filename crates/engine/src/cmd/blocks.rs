@@ -28,6 +28,7 @@ mod extract;
 pub(crate) mod refedit;
 pub(crate) mod roomtag;
 mod wblock;
+pub(crate) use wblock::renumber;
 mod xclip;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -228,7 +229,7 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
             return Err(crate::image_lock::refusal(&locked));
         }
     }
-    let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
+    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
     }
@@ -245,8 +246,8 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
-    for mut e in ents {
-        e.handle = doc.new_handle();
+    renumber(doc, &mut ents);
+    for e in ents {
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));
@@ -807,7 +808,7 @@ impl Interactive for WblockPickM {
     }
 }
 
-mod insert_file;
+pub(in crate::cmd) mod insert_file;
 pub(crate) mod library;
 pub(crate) mod xref;
 

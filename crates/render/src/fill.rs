@@ -57,8 +57,8 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
         a.len() * a.radius * step * step / 6.0
     };
     // Lines are the same at any tolerance.
-    let tries = if arcs.is_empty() { 1 } else { 14 };
-    (0..tries).find_map(|n| {
+    let coarsest = if arcs.is_empty() { 0 } else { 13 };
+    finest_step(coarsest, |n| {
         let tol = finest * 10_f64.powf(f64::from(n) / 2.0);
         // Points are counted before those two segments share are joined: two for each straight one.
         let mut left = 2 * MAX_FILL_EDGES + 1;
@@ -85,6 +85,31 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
             slack: arcs.iter().map(|a| off(a, tol)).sum(),
         })
     })
+}
+
+/// What `f` gives for the lowest of the steps 0 to `last` it gives anything for, without going through them all. It is taken
+/// to give nothing up to that step and something from there to whichever answers first of the last step, one at three
+/// quarters of the way and one at half way; the steps before that one are then tried by halves. The second and the third are
+/// for a hatch near the limit of the fill: arcs flattened to a chord or two can cross more edges than finer ones do, so the
+/// coarser steps can fail where a finer one does not. A hatch that gives something only between the steps tried gets nothing.
+fn finest_step<T>(last: u32, mut f: impl FnMut(u32) -> Option<T>) -> Option<T> {
+    let first = f(0);
+    if first.is_some() || last == 0 {
+        return first;
+    }
+    let (mut fails, mut gives) = (0, last);
+    let mut best = [last, last * 3 / 4, last / 2].into_iter().find_map(|n| {
+        gives = n;
+        f(n)
+    })?;
+    while gives - fails > 1 {
+        let mid = fails + (gives - fails) / 2;
+        match f(mid) {
+            Some(t) => (best, gives) = (t, mid),
+            None => fails = mid,
+        }
+    }
+    Some(best)
 }
 
 /// [`triangulate_evenodd_whole`] for the non-zero region: what any loop winds around, so loops
@@ -1285,6 +1310,27 @@ pub(crate) mod tests {
         let within = |x0: f64, x1: f64| tris.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|p| p.x >= x0 && p.x <= x1)).count();
         assert_eq!((within(0.0, 10.0), within(10.0 + 1e-9, 12.0)), (2, 2));
         assert_fills(&loops, &tris, 97);
+    }
+
+    /// A hatch no tolerance can fill costs a few fills, not one for each tolerance, and one that some can still gets the
+    /// finest of them, also when the coarsest can't: a 675-point star with arcs for half of its edges has some such.
+    #[test]
+    fn the_finest_step_is_found_in_a_few_tries() {
+        let steps = 14;
+        let coarse = steps / 2;
+        for first in 0..=steps {
+            for end in first.max(coarse)..=steps {
+                let mut tries = 0;
+                let found = finest_step(steps - 1, |n| {
+                    tries += 1;
+                    (first..end).contains(&n).then_some(n)
+                });
+                if first < coarse || end == steps {
+                    assert_eq!(found, Some(first).filter(|n| *n < end), "steps {first} to {end}");
+                }
+                assert!(tries <= steps / 2, "{tries} tries for steps {first} to {end}");
+            }
+        }
     }
 
     /// A region with more edges than [`MAX_FILL_EDGES`] is not filled at all, and says so.
