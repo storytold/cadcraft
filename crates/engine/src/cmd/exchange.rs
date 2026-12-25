@@ -146,12 +146,13 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`background` applies to SVG files only"));
     }
     super::file::update_room_labels(s)?;
+    let d = s.state()?.shown_drawing();
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
-        (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+        (w(&d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file, background).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, &d, &file, background).map_err(|e| bad("export", e))?
     };
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {

@@ -1548,7 +1548,8 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
 pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Some(d) = s.try_doc() else { return };
+    let Ok(d) = s.state().map(crate::DocState::shown_drawing) else { return };
+    let d = &*d;
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };

@@ -109,6 +109,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
             }
         }
     }
+    crate::blockedit::renamed(d, key, &to);
     // The block being edited in place: REFCLOSE saves it under its new name.
     if let Some(r) = &mut d.refedit
         && belongs(&r.block)

@@ -1,0 +1,250 @@
+//! RENAME, PURGE and LAYDEL in the Block Editor work on the tables of the drawing, so they also
+//! have to reach the drawing's own objects, which the editor does not show: BSAVE and BCLOSE put
+//! these back beside the changed tables.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Drawing, EntityKind, EntityStore};
+use serde_json::{Value, json};
+
+use crate::temp_dir::TempDir;
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    s.execute(cmd, &p).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"))
+}
+
+fn rename(s: &mut Session, table: &str, from: &str, to: &str) {
+    run(s, "rename", json!({ "table": table, "from": from, "to": to }));
+}
+
+fn line(s: &mut Session, length: f64, layer: &str) -> Value {
+    let line = run(s, "line", json!({ "points": [[0, 0], [length, 0]] }))["handles"].clone();
+    run(s, "properties.set", json!({ "handles": line, "layer": layer }));
+    line
+}
+
+/// The Block Editor open on block DOOR of a drawing that has it, block WINDOW and a line in model
+/// space and on a sheet, each on a layer of its own colour.
+fn editing_door() -> Session {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut s = Session::new();
+    for (name, color) in [("WOOD", 1), ("GLASS", 2), ("WALLS", 3)] {
+        run(&mut s, "layer.new", json!({ "name": name, "color": color }));
+    }
+    for (name, length, layer) in [("DOOR", 9.0, "WOOD"), ("WINDOW", 7.0, "GLASS")] {
+        let line = line(&mut s, length, layer);
+        run(&mut s, "block", json!({ "name": name, "base": [0, 0], "handles": line, "keep": "delete" }));
+    }
+    for space in ["Model", "Layout1"] {
+        run(&mut s, "layout.set", json!({ "name": space }));
+        line(&mut s, 5.0, "WALLS");
+        for name in ["DOOR", "WINDOW"] {
+            run(&mut s, "insert", json!({ "name": name, "at": [0, 9] }));
+        }
+    }
+    run(&mut s, "layout.set", json!({ "name": "Model" }));
+    run(&mut s, "bedit", json!({ "name": "DOOR" }));
+    s
+}
+
+/// The length and the colour of each line that `store` draws, those of its blocks included.
+fn lines(d: &Drawing, store: &EntityStore) -> Vec<(f64, String)> {
+    let drawn = store.iter().flat_map(|e| match &e.kind {
+        EntityKind::Line(l) => vec![((l.b - l.a).len(), format!("{:?}", d.layer(&e.common.layer).map(|l| l.color)))],
+        EntityKind::Insert(i) => d.block(&i.block).map(|b| lines(d, &b.entities)).unwrap_or_default(),
+        _ => Vec::new(),
+    });
+    drawn.collect()
+}
+
+/// What model space and the sheet draw.
+fn picture(d: &Drawing) -> [Vec<(f64, String)>; 2] {
+    [&d.model, &d.layouts[0].entities].map(|store| lines(d, store))
+}
+
+/// The drawing in the session, and as a DXF and a DWG give it back.
+fn saved(s: &Session) -> Vec<(&'static str, Drawing)> {
+    let d = s.doc().unwrap();
+    let files = ["plan.dxf", "plan.dwg"].map(|name| (name, cadcraft_io::read(&cadcraft_io::write(d, name).unwrap(), name).unwrap()));
+    std::iter::once(("the session", d.clone())).chain(files).collect()
+}
+
+/// The names of the drawing's blocks and of the layers its objects can be on.
+fn names(d: &Drawing) -> Vec<&str> {
+    let blocks = d.blocks.values().map(|b| b.name.as_str()).filter(|n| !n.starts_with("*Paper") && !n.starts_with("*Model"));
+    let mut names: Vec<&str> = blocks.chain(d.layers.iter().map(|l| l.name.as_str())).filter(|n| *n != "0" && *n != "Defpoints").collect();
+    names.sort_unstable();
+    names
+}
+
+const NAMES: [&str; 5] = ["DOOR", "GLASS", "WALLS", "WINDOW", "WOOD"];
+
+#[test]
+fn a_rename_in_the_editor_reaches_the_drawing() {
+    for (table, from, to) in [("block", "DOOR", "PORTAL"), ("block", "WINDOW", "PANE"), ("layer", "WALLS", "BRICK"), ("layer", "WOOD", "OAK")] {
+        for bsave in [false, true] {
+            let mut s = editing_door();
+            let before = picture(s.state().unwrap().drawing());
+            rename(&mut s, table, from, to);
+            let edited = if from == "DOOR" { to } else { "DOOR" };
+            assert_eq!(s.state().unwrap().block_editor(), Some(edited));
+            if bsave {
+                run(&mut s, "bsave", json!({}));
+            }
+            assert_eq!(picture(&s.state().unwrap().recovery_drawing().unwrap()), before, "{from} in the recovery file");
+            run(&mut s, "bclose", json!({ "save": true }));
+            let mut expected = NAMES.map(|n| if n == from { to } else { n });
+            expected.sort_unstable();
+            for (file, d) in saved(&s) {
+                assert_eq!(picture(&d), before, "{from} in {file}");
+                assert_eq!(names(&d), expected, "{file}");
+            }
+            // One step of the drawing, that goes back to the old name.
+            run(&mut s, "undo", json!({}));
+            assert_eq!(picture(s.doc().unwrap()), before);
+            assert_eq!(names(s.doc().unwrap()), NAMES);
+        }
+    }
+}
+
+/// Undone in the editor, also after a BSAVE, the rename is undone in the drawing.
+#[test]
+fn an_undone_rename_leaves_the_drawing_as_it_was() {
+    for bsave in [false, true] {
+        let mut s = editing_door();
+        let before = picture(s.state().unwrap().drawing());
+        rename(&mut s, "block", "DOOR", "PORTAL");
+        rename(&mut s, "layer", "WALLS", "BRICK");
+        if bsave {
+            run(&mut s, "bsave", json!({}));
+        }
+        for _ in 0..2 {
+            run(&mut s, "undo", json!({}));
+        }
+        run(&mut s, "bclose", json!({ "save": true }));
+        assert_eq!(picture(s.doc().unwrap()), before);
+        assert_eq!(names(s.doc().unwrap()), NAMES);
+    }
+}
+
+#[test]
+fn purge_in_the_editor_keeps_what_the_drawing_uses() {
+    let mut s = editing_door();
+    // Only model space uses them.
+    run(&mut s, "bclose", json!({ "save": false }));
+    s.doc_mut().unwrap().layouts[0].entities = EntityStore::new();
+    run(&mut s, "bedit", json!({ "name": "DOOR" }));
+    let before = picture(s.state().unwrap().drawing());
+    for name in ["blocks", "layers"] {
+        run(&mut s, "purge", json!({ "type": name }));
+    }
+    run(&mut s, "bclose", json!({ "save": true }));
+    for (file, d) in saved(&s) {
+        assert_eq!(picture(&d), before, "{file}");
+        assert_eq!(names(&d), NAMES, "{file}");
+    }
+}
+
+/// LAYDEL erases the objects on the layer everywhere in the drawing, not the layer alone.
+#[test]
+fn a_layer_deleted_in_the_editor_takes_the_objects_of_the_drawing_along() {
+    let mut s = editing_door();
+    run(&mut s, "laydel", json!({ "name": "WALLS" }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    let d = s.doc().unwrap();
+    assert!(d.layer("WALLS").is_none());
+    assert!(picture(d).iter().all(|lines| lines.iter().map(|(length, _)| *length).eq([9.0, 7.0])), "{:?}", picture(d));
+}
+
+/// BSAVEAS after a rename leaves the renamed block beside the copy, and an undo back to before the
+/// rename loses neither, also when the copy got the name the block had then, in capitals or not.
+#[test]
+fn bsaveas_after_a_rename_keeps_both_blocks() {
+    for (copy, bsave) in [("GATE", false), ("GATE", true), ("DOOR", false), ("DOOR", true), ("door", true)] {
+        for undo in [false, true] {
+            let mut s = editing_door();
+            let before = picture(s.state().unwrap().drawing());
+            rename(&mut s, "block", "DOOR", "PORTAL");
+            rename(&mut s, "layer", "WOOD", "OAK");
+            if bsave {
+                run(&mut s, "bsave", json!({}));
+            }
+            line(&mut s, 3.0, "OAK");
+            run(&mut s, "bsaveas", json!({ "name": copy }));
+            if undo {
+                // The line, its layer and the two renames.
+                for _ in 0..4 {
+                    run(&mut s, "undo", json!({}));
+                }
+                line(&mut s, 3.0, "WOOD");
+            }
+            run(&mut s, "bclose", json!({ "save": true }));
+            let d = s.doc().unwrap();
+            assert_eq!(picture(d), before, "{copy}, undo: {undo}");
+            let copies = d.blocks.values().filter(|b| lines(d, &b.entities).iter().map(|(length, _)| *length).eq([9.0, 3.0]));
+            assert_eq!(copies.count(), 1, "{copy}, undo: {undo}");
+            let mut names: Vec<String> = names(d).iter().map(|n| n.to_uppercase()).collect();
+            names.dedup();
+            assert_eq!(names.len(), NAMES.len() + 1, "{names:?}");
+        }
+    }
+}
+
+/// PURGE leaves the edited block, also one that nothing uses, so what it is made of keeps up.
+#[test]
+fn an_unused_block_open_in_the_editor_is_not_purged() {
+    let mut s = editing_door();
+    run(&mut s, "bclose", json!({ "save": false }));
+    let line = line(&mut s, 4.0, "WOOD");
+    run(&mut s, "block", json!({ "name": "SPARE", "base": [0, 0], "handles": line, "keep": "delete" }));
+    run(&mut s, "bedit", json!({ "name": "SPARE" }));
+    run(&mut s, "purge", json!({ "type": "blocks" }));
+    rename(&mut s, "layer", "WOOD", "OAK");
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    let d = s.doc().unwrap();
+    let spare = lines(d, &d.blocks["SPARE"].entities);
+    assert_eq!(spare, lines(d, &d.blocks["GATE"].entities));
+    assert_eq!(spare[0].1, format!("{:?}", d.layer("OAK").map(|l| l.color)));
+}
+
+/// A new block saved under another name goes on under that name, though the first was never saved.
+#[test]
+fn a_new_block_saved_under_another_name_is_edited_under_it() {
+    let mut s = editing_door();
+    run(&mut s, "bclose", json!({ "save": false }));
+    run(&mut s, "bedit", json!({ "name": "NEW", "create": true }));
+    line(&mut s, 3.0, "WOOD");
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    assert_eq!(s.state().unwrap().block_editor(), Some("GATE"));
+    line(&mut s, 4.0, "WOOD");
+    run(&mut s, "bclose", json!({ "save": true }));
+    let d = s.doc().unwrap();
+    assert!(d.block("NEW").is_none());
+    assert_eq!(d.blocks["GATE"].entities.len(), 2);
+}
+
+/// The drawing's own objects are in no list and no file of the editor.
+#[test]
+fn the_editor_shows_and_writes_only_what_is_in_it() {
+    let mut s = editing_door();
+    let own = s.state().unwrap().drawing().model.iter().next().unwrap().handle.hex();
+    s.cmdline(&format!("(setq found (handent \"{own}\") r (tblnext \"BLOCK\" T) names nil)")).unwrap();
+    s.cmdline("(while r (setq names (cons (cdr (assoc 2 r)) names) r (tblnext \"BLOCK\")))").unwrap();
+    s.cmdline("(list found names)").unwrap();
+    assert_eq!(s.log.last().unwrap(), "(nil (\"WINDOW\" \"DOOR\"))");
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("block-editor-names");
+    for (command, name) in [("export", "export.dxf"), ("wblock", "whole.dxf"), ("wblock", "objects.dxf")] {
+        let path = dir.path_str(name);
+        let mut p = json!({ "path": path });
+        if name == "whole.dxf" {
+            p["name"] = json!("*");
+        } else if name == "objects.dxf" {
+            p["handles"] = json!([s.doc().unwrap().model.iter().next().unwrap().handle.hex()]);
+        }
+        run(&mut s, command, p);
+        let back = cadcraft_io::read(&std::fs::read(&path).unwrap(), name).unwrap();
+        assert!(names(&back).iter().all(|n| !n.starts_with('*')), "{name}: {:?}", names(&back));
+        assert_eq!(back.model.len(), 1, "{name}");
+    }
+}
