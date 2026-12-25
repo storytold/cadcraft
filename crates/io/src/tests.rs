@@ -6547,7 +6547,7 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
 #[test]
 fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
     let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
-    let d = 1e-10;
+    let d = 1e-7;
     let sides = [line(0.0, 0.0, 2.0, d), line(2.0, 0.0, 2.0 + d, 1.0), line(2.0, 1.0, 0.0, 1.0 - d), line(0.0, 1.0, d, 0.0)];
     let mixed = [line(2.0, 1.0, 0.0, 1.0), line(0.0, 0.0, 2.0, 0.0), line(0.0, 0.0, 0.0, 1.0), line(2.0, 0.0, 2.0, 1.0)];
     // The left half of a circle of radius 1 as an elliptic edge, and its diameter.
