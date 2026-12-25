@@ -88,6 +88,7 @@ mod dyn_input;
 mod dynamic_block_data;
 mod dynamic_grips;
 mod esc_select_objects;
+mod execute_point_z;
 mod explode_keeps_z;
 mod explode_links;
 mod explode_stretched;
