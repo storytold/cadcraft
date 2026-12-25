@@ -3,7 +3,7 @@
 //! layer (its block's layer 0) is not drawn and gives nothing.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Common, Entity, EntityKind, Handle, Insert, Line, Space, Unknown};
+use cadcraft_engine::doc::{Attrib, Block, Common, Entity, EntityKind, Handle, Insert, Line, Space, Unknown};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::select;
 use cadcraft_engine::snap::{self, mode};
@@ -226,25 +226,29 @@ fn a_crowded_reference_on_a_layer_that_is_off_takes_nothing_from_the_others() {
     assert!(l.a.y.min(l.b.y).abs() < 1e-9, "cut at the line of the reference that is on: {l:?}");
 }
 
-/// Two references to one block, one of them without its attribute: only the one that draws it is
-/// selected, whichever is asked about first.
+/// References to one block that differ in their attributes: each is selected by what it draws
+/// itself, whichever is asked about first.
 #[test]
-fn an_attribute_shows_only_the_reference_that_has_it() {
-    let (mut s, mixed, plain) = session();
-    s.execute("erase", &json!({ "handles": [mixed.hex(), plain.hex()] })).unwrap();
-    s.execute("attdef", &json!({ "tag": "T", "default": "x", "at": [0, 0], "height": 1 })).unwrap();
-    let def = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
-    s.execute("properties.set", &json!({ "handles": [def], "layer": "OWN" })).unwrap();
-    s.execute("block", &json!({ "name": "TAG", "base": [0, 0], "handles": [def], "keep": "delete" })).unwrap();
-    let hs = [0.0, 20.0, 40.0].map(|x| insert(&mut s, "TAG", x, "INS"));
-    for bare in [hs[0], hs[2]] {
-        let without = |e: &mut Entity| {
+fn references_to_one_block_are_told_apart_by_their_attributes() {
+    for constant in [false, true] {
+        let (mut s, mixed, plain) = session();
+        s.execute("erase", &json!({ "handles": [mixed.hex(), plain.hex()] })).unwrap();
+        s.execute("attdef", &json!({ "tag": "T", "default": "x", "at": [0, 0], "height": 1, "constant": constant })).unwrap();
+        let def = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+        s.execute("properties.set", &json!({ "handles": [def], "layer": "OWN" })).unwrap();
+        s.execute("block", &json!({ "name": "TAG", "base": [0, 0], "handles": [def], "keep": "delete" })).unwrap();
+        let hs = [0.0, 20.0, 40.0].map(|x| insert(&mut s, "TAG", x, "INS"));
+        // A constant attribute is drawn from the block, unless the reference has one of its own
+        // under that tag, here an invisible one; any other only by the reference that has it.
+        let text = json!({ "insert": { "x": 0, "y": 0, "z": 0 }, "height": 1, "value": "x" });
+        let own: Attrib = serde_json::from_value(json!({ "tag": "t", "text": text, "invisible": true })).unwrap();
+        let change = |e: &mut Entity| {
             let EntityKind::Insert(i) = &mut e.kind else { panic!("no reference") };
-            assert_eq!(i.attribs.len(), 1);
-            i.attribs.clear();
+            assert_eq!(i.attribs.is_empty(), constant);
+            i.attribs = if constant { vec![own.clone()] } else { Vec::new() };
         };
-        s.doc_mut().unwrap().modify_entity(bare, without).unwrap();
+        s.doc_mut().unwrap().modify_entity(hs[1], change).unwrap();
+        s.script("SELECT ALL\n\n").unwrap();
+        assert_eq!(s.selection(), [hs[0], hs[2]], "constant: {constant}");
     }
-    s.script("SELECT ALL\n\n").unwrap();
-    assert_eq!(s.selection(), [hs[1]]);
 }
