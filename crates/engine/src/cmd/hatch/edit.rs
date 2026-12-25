@@ -32,6 +32,14 @@ fn hatches(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     Ok(out)
 }
 
+/// Boundary polylines are added to the current space, so a hatch they are made for must be there.
+fn check_in_current_space(s: &Session, cmd: &str, h: Handle) -> Result<()> {
+    if s.doc()?.space_of(h) != Some(s.space()) {
+        return Err(bad(cmd, format!("hatch {} is not in the current space; switch to its layout first", h.hex())));
+    }
+    Ok(())
+}
+
 /// Most polylines one HATCHGENERATEBOUNDARY call creates.
 const MAX_GENERATED: usize = 10_000;
 
@@ -40,8 +48,6 @@ const MAX_GENERATED: usize = 10_000;
 /// hatch stays linked to its own boundary objects and is not linked to the new polylines.
 pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = targets(s, p)?;
-    // The polylines go to the current space, so every hatch must be there too.
-    let space = s.space();
     let mut loops = Vec::new();
     let mut found = false;
     // A hatch named twice gets its boundary once.
@@ -55,9 +61,7 @@ pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Va
                 continue;
             }
             found = true;
-            if d.space_of(h).as_ref() != Some(&space) {
-                return Err(bad("hatchgenerateboundary", format!("hatch {} is not in the current space; switch to its layout first", h.hex())));
-            }
+            check_in_current_space(s, "hatchgenerateboundary", h)?;
             // Every selected hatch counts: none is left out of a call that succeeds. Compared
             // against the room left, so a hostile loop count can't overflow the sum.
             if x.loops.len() > MAX_GENERATED.saturating_sub(loops.len()) {
@@ -515,6 +519,10 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad("hatchedit", "`boundary` is an array of object handles")),
     };
     let associate = bool_or(p, "associate", false);
+    if recreate {
+        // Every hatch before the first change, so a refused call leaves nothing behind.
+        hs.iter().try_for_each(|h| check_in_current_space(s, "hatchedit", *h))?;
+    }
     let mut created = Vec::new();
     let mut notes = Vec::new();
     let mut budget = MAX_LOOPS;
