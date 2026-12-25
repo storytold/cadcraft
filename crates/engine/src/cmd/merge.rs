@@ -80,8 +80,8 @@ pub(crate) fn merge_named<T: Clone>(ours: &mut Vec<T>, theirs: &[T], name: fn(&T
 /// generated (anonymous `*…`) block whose name is taken gets a fresh generated name, and a named
 /// block `d` already has (or `defining`, the block being defined from `src`) keeps `d`'s
 /// definition (not copied). Of blocks of `src` whose names differ only in case, the first keeps
-/// its name and each other one gets a free name, a number added to its own: a DWG file holds one
-/// block per name without regard to case.
+/// its name and each other one gets a free name, a number added to its own (`tag_2`): a DWG file
+/// holds one block per name without regard to case.
 pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) -> BTreeMap<String, String> {
     block_renames_of(d, src, defining, None, |_| true)
 }
@@ -135,13 +135,14 @@ pub(crate) fn block_renames_of(
         let to = if !taken.contains(&upper) {
             name.clone()
         } else if generated || !kept.contains(&upper) {
-            // A name of the user's keeps its own digits: `m8` becomes `m81`.
-            let prefix: String = if generated { name.chars().take_while(|c| !c.is_ascii_digit()).collect() } else { name.clone() };
-            let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
+            // A name of the user's is kept whole: `m8` becomes `m8_2`.
+            let (prefix, mark, from) =
+                if generated { (name.chars().take_while(|c| !c.is_ascii_digit()).collect(), "", 1) } else { (name.clone(), "_", 2) };
+            let cursor = next.entry(format!("{prefix}{mark}").to_ascii_uppercase()).or_insert(from);
             // The suffix fits the 255-byte block-name limit: the prefix is
             // truncated on a char boundary to make room for it.
             let candidate = |i: usize| {
-                let suffix = i.to_string();
+                let suffix = format!("{mark}{i}");
                 let room = 255usize.saturating_sub(suffix.len());
                 let mut base = prefix.clone();
                 if base.len() > room {
@@ -501,15 +502,15 @@ mod tests {
             d.blocks.extend(names.iter().map(|n| (n.to_string(), Arc::new(Block::new(n)))));
             d
         };
-        let src = named(&["M8", "m8", "TAG", "Tag", "tag", "TAG1", "Ours", "ours"]);
-        let d = named(&["OURS", "TaG2"]);
+        let src = named(&["M8", "m8", "TAG", "Tag", "tag", "TAG_2", "Ours", "ours"]);
+        let d = named(&["OURS", "TaG_3"]);
         let renames = Renames::new(block_renames(&d, &src, None));
-        assert!(["M8", "TAG", "TAG1"].iter().all(|n| renames.exact[*n] == *n));
+        assert!(["M8", "TAG", "TAG_2"].iter().all(|n| renames.exact[*n] == *n));
         assert!(!renames.exact.contains_key("Ours") && !renames.exact.contains_key("ours"));
         let given = ["m8", "Tag", "tag"].map(|n| renames.exact[n].as_str());
         assert!(given.iter().zip(["m8", "Tag", "tag"]).all(|(to, from)| to.starts_with(from)), "{given:?}");
         let mut all: HashSet<String> =
-            d.blocks.keys().chain(["M8", "TAG", "TAG1"].map(String::from).iter()).map(|n| n.to_ascii_uppercase()).collect();
+            d.blocks.keys().chain(["M8", "TAG", "TAG_2"].map(String::from).iter()).map(|n| n.to_ascii_uppercase()).collect();
         assert!(given.iter().all(|n| all.insert(n.to_ascii_uppercase())), "{given:?}");
     }
 
