@@ -382,3 +382,24 @@ fn grip_option_json_form() {
         assert!(s.execute("grip.option", &p).is_err(), "{p}");
     }
 }
+
+#[test]
+fn a_scale_copy_whose_measurement_overflows_is_refused_before_it_is_added() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
+    // 100 long is still finite with this factor, 200 long is not.
+    s.execute("setvar", &json!({"name":"DIMLFAC", "value":1.5e306})).unwrap();
+    let r = s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap();
+    let d = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.set_selection(vec![a, d]);
+    let count = s.doc().unwrap().model.iter().count();
+    s.start_grip_edit(&[(a, 0)]).unwrap();
+    // SCALE in Copy mode, by 2: the copy is refused and nothing was ever in the drawing.
+    typed(&mut s, &["", "", "", "C"]);
+    assert!(s.cmdline("2").is_ok());
+    assert_eq!(s.doc().unwrap().model.iter().count(), count, "no copy was added");
+    assert!(s.running.is_some(), "the grip edit goes on at its prompt");
+    typed(&mut s, &["X"]);
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.iter().count(), count);
+}

@@ -182,7 +182,7 @@ impl Interactive for CopyToLayer {
             Stage::Objects => self.sel.prompt(),
             Stage::Target => Prompt::new("Select object on destination layer", Accept::SELECT).kw(&["Name"]),
             Stage::TargetName => {
-                let mut p = Prompt::new("Enter destination layer name", Accept { point: true, ..NAME });
+                let mut p = Prompt::new("Enter destination layer name", Accept { point: true, ..NAME }).quoted_names();
                 p.picks_one = true;
                 p
             }

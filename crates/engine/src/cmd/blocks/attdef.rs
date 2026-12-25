@@ -118,6 +118,37 @@ impl AttdefSpec {
     }
 }
 
+/// An attribute definition with the default modes, rotation 0 and the style's values `style`: the
+/// tag, prompt and default value at `at`, `height` tall.
+pub(super) fn attdef_kind(
+    tag: &str,
+    prompt: &str,
+    default: &str,
+    at: Vec2,
+    height: f64,
+    justify: (HAlign, VAlign),
+    (style, width_factor, oblique, generation): StyleValues,
+) -> EntityKind {
+    AttdefSpec {
+        tag: tag.to_string(),
+        prompt: prompt.to_string(),
+        default: default.to_string(),
+        at,
+        height,
+        rotation: 0.0,
+        justify,
+        style,
+        width_factor,
+        oblique,
+        generation,
+        invisible: false,
+        constant: false,
+        modes: AttribModes::default(),
+        end: None,
+    }
+    .kind()
+}
+
 /// A tag for the JSON form and the dialog: not empty, no whitespace inside (a tab or a no-break
 /// space either). Typed -ATTDEF takes spaces, as AutoCAD's command line does.
 pub(crate) fn valid_tag(t: &str) -> bool {
@@ -171,6 +202,7 @@ pub(super) fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
         preset: bool_or(p, "preset", false),
         lock_position: bool_or(p, "lockPosition", false),
         hidden: false,
+        field_length: 0,
     };
     // Justification and text style as TEXT and MTEXT take them (#1658); present but not a string
     // is an error (#1720).
@@ -377,6 +409,7 @@ impl AttdefM {
                 preset: self.flags & PRESET != 0,
                 lock_position: self.flags & LOCK != 0,
                 hidden: false,
+                field_length: 0,
             },
             end: self.end,
         };

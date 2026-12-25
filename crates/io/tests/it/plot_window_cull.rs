@@ -91,7 +91,8 @@ fn a_thick_hatch_line_just_outside_the_window_is_kept() {
         let mut d = Drawing::new_metric();
         d.layers.push(Layer { name: "Hatch".into(), ..Layer::default() });
         let mut h = hatch((0.0, 100.005, 10.0, 100.02), 1.0);
-        h.pattern_lines = vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 100.01), delta: (0.0, 1000.0), dashes: Vec::new() }];
+        h.pattern_lines =
+            vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 100.01), delta: (0.0, 1000.0), dashes: Vec::new(), file: None }];
         let common = Common { layer: "Hatch".into(), lineweight: cadcraft_doc::Lineweight::Mm100(lineweight), ..Common::default() };
         d.add(&Space::Model, common, EntityKind::Hatch(h)).unwrap();
         let o = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 100], [10, 0]]});
@@ -111,7 +112,8 @@ fn a_thick_hatch_line_just_outside_the_window_at_a_fixed_scale_is_kept() {
     let mut d = Drawing::new_metric();
     d.layers.push(Layer { name: "Hatch".into(), ..Layer::default() });
     let mut h = hatch((0.0, 104.0, 100.0, 106.0), 1.0);
-    h.pattern_lines = vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 105.0), delta: (0.0, 1000.0), dashes: Vec::new() }];
+    h.pattern_lines =
+        vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 105.0), delta: (0.0, 1000.0), dashes: Vec::new(), file: None }];
     let common = Common { layer: "Hatch".into(), lineweight: cadcraft_doc::Lineweight::Mm100(50), ..Common::default() };
     d.add(&Space::Model, common, EntityKind::Hatch(h)).unwrap();
     let o = json!({
