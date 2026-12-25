@@ -1,8 +1,8 @@
 //! The room a dimension's box keeps for its text and arrows, against what is drawn of it.
 
-use cadcraft_doc::{Common, DimKind, Dimension, Drawing, EntityKind, Space, entity_bounds};
-use cadcraft_geom::{Bounds2, Vec3};
-use cadcraft_render::{Options, build};
+use cadcraft_doc::{Common, DimKind, Dimension, Drawing, EntityKind, Space, Viewport, entity_bounds};
+use cadcraft_geom::{Bounds2, Vec2, Vec3};
+use cadcraft_render::{Options, VIEWPORT_CONTENT, build, dimension_in};
 
 /// A drawing with one 4 m dimension as Revit writes them: the text 125 high by its text style
 /// (`fixed`; 0 leaves it to DIMTXT), DIMTXT about as high, DIMASZ 0.52 and DIMSCALE 304.8.
@@ -70,4 +70,49 @@ fn long_extension_lines_are_in_the_box_with_a_fixed_text_height() {
     let (kept, drawn) = boxes(&d);
     assert!(drawn.max.y > 3700.0, "{drawn:?}");
     assert!(kept.contains_box(&drawn), "{kept:?} holds {drawn:?}");
+}
+
+/// A layout viewport draws a short dimension drawn from its definition whose long text, at the
+/// height its text style fixes, stands far past the dimension's box: its window shows only part
+/// of the text, and the dimension is not culled by the box.
+#[test]
+fn a_viewport_showing_only_part_of_a_long_text_draws_the_dimension() {
+    let mut d = drawing(125.0);
+    let h = d.model.iter().next().unwrap().handle;
+    d.model.modify(h, |e| {
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            (dm.kind, dm.measurement, dm.text) = (DimKind::Linear { rotation: 0.0 }, 400.0, "400 AS SHOWN ON PLAN".into());
+            (dm.defpt, dm.text_mid, dm.p14) = (Vec3::new(400.0, 700.0, 0.0), Vec3::ZERO, Vec3::new(400.0, 0.0, 0.0));
+        }
+    });
+    let e = d.model.iter().next().unwrap();
+    let EntityKind::Dimension(dm) = &e.kind else { panic!("a dimension") };
+    let g = dimension_in(&d, dm);
+    let text = Bounds2::from_points(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied());
+    let kept = entity_bounds(&d, e, 0);
+    // A window a text height tall over the far end of the text, well clear of the box.
+    let at = Vec2::new(text.max.x - text.width() / 5.0, (text.min.y + text.max.y) / 2.0);
+    let window = Bounds2::new(at - Vec2::new(text.height(), text.height()), at + Vec2::new(text.height(), text.height()));
+    assert!(text.contains_box(&Bounds2::new(at, at)) && !window.expand(window.width()).intersects(&kept), "{window:?} misses {kept:?}");
+    let vp = Viewport {
+        center: Vec3::new(5.0, 4.0, 0.0),
+        width: 8.0,
+        height: 6.0,
+        view_center: at,
+        view_height: text.height(),
+        id: 2,
+        locked: false,
+        frozen_layers: Vec::new(),
+        layer_colors: Vec::new(),
+        clip: None,
+        on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
+        twist: 0.0,
+    };
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let l = build(&d, &paper, &Options::default());
+    assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT), "the text seen through the viewport is drawn");
 }

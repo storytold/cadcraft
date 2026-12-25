@@ -23,6 +23,35 @@ pub fn dimension_in_space(d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool
     dim::dimension_geometry_in(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st), paper)
 }
 
+/// The definition top-level object `e` draws from when it is a dimension drawn from its
+/// definition whose text can stand past the document's box ([`cadcraft_doc::entity_bounds`]),
+/// which has room only beside the definition points: a linear or aligned one that may move its
+/// text off the dimension line (DIMTMOVE 1 and 2, #2513), and any whose text style fixes the
+/// height of its text, as those of Revit exports do: that box has room for the height, not for a
+/// long text beside a short dimension. `shown` gives `e` as it draws at the view's annotation
+/// scale, asked only for a dimension without a block or an annotative one (which draws from its
+/// definition, whatever block it keeps). `None` for any other object; a dimension drawn from its
+/// block is measured by the block. Selection measures what these draw, and a viewport does not
+/// cull them by their box.
+pub fn dimension_past_its_box(d: &Drawing, e: &Entity, shown: impl FnOnce() -> EntityKind) -> Option<cadcraft_doc::Dimension> {
+    let from_block = |dm: &cadcraft_doc::Dimension| dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let EntityKind::Dimension(stored) = &e.kind else { return None };
+    if from_block(stored) && !cadcraft_doc::is_annotative(e) {
+        return None;
+    }
+    let EntityKind::Dimension(dm) = shown() else { return None };
+    if from_block(&dm) {
+        return None;
+    }
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    let straight = matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned);
+    let moves = straight && !dm.user_text_pos && style.text_move != 0;
+    if !moves && d.text_style(&style.text_style).is_none_or(|t| t.height <= 0.0) {
+        return None;
+    }
+    Some(dm)
+}
+
 /// Whether the object `ctx` draws (or the block reference it is part of) is in paper space.
 pub(crate) fn in_paper(ctx: &Ctx) -> bool {
     ctx.d.space_of(ctx.top).is_some_and(|s| s.is_paper())

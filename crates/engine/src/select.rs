@@ -1548,31 +1548,14 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
 }
 
 /// The box of a dimension drawn from its definition whose text can stand past the document's box
-/// ([`entity_bounds`]), which has room only beside the definition points: a linear or aligned one
-/// that may move its text off the dimension line (DIMTMOVE 1 and 2, #2513), and any whose text
-/// style fixes the height of its text, as those of Revit exports do: that box has room for the
-/// height, not for a long text beside a short dimension. The text's part is its turned box, which
-/// a pick tests. `None` for any other object; a dimension drawn from its block is measured by the
-/// block.
+/// ([`entity_bounds`]), which has room only beside the definition points
+/// ([`cadcraft_render::dimension_past_its_box`] says which: a linear or aligned one that may move
+/// its text off the dimension line, and any whose text style fixes the height of its text). The
+/// text's part is its turned box, which a pick tests. `None` for any other object; a dimension
+/// drawn from its block is measured by the block.
 fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-    let from_block = |dm: &cadcraft_doc::Dimension| dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
-    let EntityKind::Dimension(stored) = &e.kind else { return None };
-    if from_block(stored) && !cadcraft_doc::is_annotative(e) {
-        return None;
-    }
-    // An annotative one draws from its definition, whatever block it keeps.
-    let shown = d.anno_shown(e);
-    let EntityKind::Dimension(dm) = &shown else { return None };
-    if from_block(dm) {
-        return None;
-    }
-    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let straight = matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned);
-    let moves = straight && !dm.user_text_pos && style.text_move != 0;
-    if !moves && d.text_style(&style.text_style).is_none_or(|t| t.height <= 0.0) {
-        return None;
-    }
-    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
+    let dm = cadcraft_render::dimension_past_its_box(d, e, || d.anno_shown(e))?;
+    let g = cadcraft_render::dimension_in_space(d, &dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
     let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
