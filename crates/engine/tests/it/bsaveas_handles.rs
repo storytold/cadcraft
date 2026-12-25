@@ -305,6 +305,25 @@ fn an_edit_in_place_is_not_saved_from_the_other_block() {
     }
 }
 
+/// The copy the edit went on in is purged, and the edit's objects with it: a save must not take them for erased.
+#[test]
+fn an_edit_in_place_whose_objects_are_gone_does_not_empty_the_block() {
+    let mut s = editing_door();
+    let knob = line(&mut s, 5.0);
+    let knob = run(&mut s, "block", json!({ "name": "KNOB", "base": [0, 5], "handles": [knob] }))["insert"].clone();
+    run(&mut s, "refedit", json!({ "handle": knob }));
+    run(&mut s, "bsave", json!({}));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    run(&mut s, "purge", json!({ "what": "blocks", "names": ["GATE"] }));
+    run(&mut s, "bedit", json!({ "name": "DOOR" }));
+    assert!(s.execute("refclose", &json!({ "save": true })).is_err());
+    assert_eq!(lines(s.doc().unwrap(), "KNOB").len(), 1);
+    run(&mut s, "refclose", json!({ "save": false }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_eq!(lines(s.doc().unwrap(), "KNOB").len(), 1);
+}
+
 #[test]
 fn an_edit_of_an_arrays_source_goes_on_in_the_copy() {
     let mut s = editing_door();

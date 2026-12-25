@@ -657,6 +657,13 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                 ),
             ));
         }
+        // Purged with the block that held them, the edit's objects would pass for erased ones and leave the block empty.
+        if nd.entity(r.insert).is_none() {
+            return Err(bad(
+                "refclose",
+                "The objects of this edit are no longer in the drawing, so there is nothing to save: UNDO what removed them, or end the edit with REFCLOSE Discard",
+            ));
+        }
         let (n, added) = commit_block(&mut nd, &r)?;
         objects = n;
         if let Some(x) = &r.xref {
