@@ -144,6 +144,7 @@ mod split_entities_section;
 mod style_typeface;
 mod svg_arc_budget;
 mod svg_ellipse_transform_axis;
+mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
 mod table_kept_roundtrip;
