@@ -185,21 +185,25 @@ fn style_index(d: &Drawing, name: Option<&str>) -> Option<usize> {
     d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name))
 }
 
-/// Recalculate the formulas of every table using table style `style`.
+/// Recalculate the formulas and refit row heights of every table using table style `style`.
 fn recalc_tables_of(d: &mut Drawing, style: &str) {
-    let hs: Vec<Handle> = std::iter::once(&d.model)
-        .chain(d.layouts.iter().map(|l| &l.entities))
-        .flat_map(|st| st.iter())
-        .filter(|e| matches!(&e.kind, EntityKind::Table(t) if t.style.eq_ignore_ascii_case(style)))
-        .map(|e| e.handle)
-        .collect();
     let st = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(style)).cloned().unwrap_or_default();
-    for h in hs {
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Table(t) = &mut e.kind {
-                formula::recalc(t, &st);
+    let edits: Vec<(Handle, Table)> = std::iter::once(&d.model)
+        .chain(d.layouts.iter().map(|l| &l.entities))
+        .flat_map(|store| store.iter())
+        .filter_map(|e| {
+            let EntityKind::Table(t) = &e.kind else { return None };
+            if !t.style.eq_ignore_ascii_case(style) {
+                return None;
             }
-        });
+            let mut next = t.clone();
+            let changed_formula = !formula::recalc(&mut next, &st).is_empty();
+            super::fit_all_rows(d, &mut next);
+            (changed_formula || next.row_heights != t.row_heights).then_some((e.handle, next))
+        })
+        .collect();
+    for (h, t) in edits {
+        let _ = d.modify_entity(h, |e| e.kind = EntityKind::Table(t));
     }
 }
 
@@ -301,7 +305,7 @@ fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(())
+        Ok((r..r + nr).collect())
     })
 }
 
@@ -377,7 +381,9 @@ pub(crate) fn recalc(s: &mut Session, hs: Option<Vec<Handle>>) -> Result<usize> 
         let Some(EntityKind::Table(t)) = d.entity(h).map(|e| &e.kind) else { continue };
         let mut t = t.clone();
         let st = cadcraft_render::table_style_of(d, &t);
-        if formula::recalc(&mut t, &st) {
+        let rows = formula::recalc(&mut t, &st);
+        if !rows.is_empty() {
+            super::fit_rows(d, &mut t, rows);
             changed.push((h, t));
         }
     }

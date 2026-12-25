@@ -3,10 +3,12 @@
 
 mod breaks;
 mod cells;
+mod fit;
 pub(crate) mod formula;
 mod paste;
 
 pub(crate) use cells::{recalc, tablestyle_cell_style};
+pub(crate) use fit::{fit_all_rows, fit_rows, fit_tables};
 pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
 
 use cadcraft_doc::{EntityKind, Handle, Table, TableCell};
@@ -200,7 +202,8 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ColWidth::PerCol(v)) => Some(v.as_slice()),
     };
     let st = style_of(s);
-    let t = make_table(&st, at, rows, cols, row_height, col_widths_slice, str_param(p, "title"), header, &cells);
+    let mut t = make_table(&st, at, rows, cols, row_height, col_widths_slice, str_param(p, "title"), header, &cells);
+    fit_all_rows(s.doc()?, &mut t);
     let h = s.add_entity(EntityKind::Table(t))?;
     Ok(json!({ "handle": h.hex() }))
 }
@@ -224,17 +227,20 @@ fn table_handle(s: &Session, p: &Value, id: &str) -> Result<Handle> {
         .ok_or_else(|| bad(id, "`handle` of a table is required"))
 }
 
-/// Modify the table `handle` with `f`.
-fn edit(s: &mut Session, p: &Value, id: &str, f: impl FnOnce(&mut Table) -> std::result::Result<(), String>) -> Result<Value> {
+/// Modify the table `handle` with `f`, which returns the row indices whose layout may need
+/// refitting.
+fn edit(s: &mut Session, p: &Value, id: &str, f: impl FnOnce(&mut Table) -> std::result::Result<Vec<usize>, String>) -> Result<Value> {
     let h = table_handle(s, p, id)?;
     let mut t = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Table(t)) => t.clone(),
         _ => return Err(bad(id, "object is not a table")),
     };
     normalize(&mut t);
-    f(&mut t).map_err(|m| bad(id, m))?;
-    let st = cadcraft_render::table_style_of(s.doc()?, &t);
-    formula::recalc(&mut t, &st);
+    let mut rows = f(&mut t).map_err(|m| bad(id, m))?;
+    let d = s.doc()?;
+    let st = cadcraft_render::table_style_of(d, &t);
+    rows.extend(formula::recalc(&mut t, &st));
+    fit_rows(d, &mut t, rows);
     s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::Table(t))?;
     Ok(json!({ "handle": h.hex() }))
 }
@@ -318,7 +324,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(())
+        Ok(vec![r])
     })
 }
 
@@ -358,7 +364,7 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::InsertRow(r));
-        Ok(())
+        Ok(Vec::new())
     })
 }
 
@@ -369,6 +375,7 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
             return Err("no such row (a table keeps at least one row)".into());
         }
         let mut a = Vec::new();
+        let mut fit = Vec::new();
         for (ar, ac, rs, cs) in anchors(t) {
             if ar == r {
                 // The anchor row goes: the merge (and its text) moves to the next row.
@@ -378,11 +385,13 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
                         cell.text = text;
                     }
                     a.push((ar, ac, rs - 1, cs));
+                    fit.push(ar);
                 }
             } else if ar > r {
                 a.push((ar - 1, ac, rs, cs));
             } else if r < ar + rs {
                 a.push((ar, ac, rs - 1, cs));
+                fit.push(ar);
             } else {
                 a.push((ar, ac, rs, cs));
             }
@@ -397,7 +406,7 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::DeleteRow(r));
-        Ok(())
+        Ok(fit)
     })
 }
 
@@ -426,7 +435,7 @@ fn run_insert_col(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::InsertCol(c));
-        Ok(())
+        Ok(Vec::new())
     })
 }
 
@@ -437,6 +446,7 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
             return Err("no such column (a table keeps at least one column)".into());
         }
         let mut a = Vec::new();
+        let mut fit = Vec::new();
         for (ar, ac, rs, cs) in anchors(t) {
             if ac == c {
                 if cs > 1 {
@@ -445,11 +455,13 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
                         cell.text = text;
                     }
                     a.push((ar, ac, rs, cs - 1));
+                    fit.push(ar);
                 }
             } else if ac > c {
                 a.push((ar, ac - 1, rs, cs));
             } else if c < ac + cs {
                 a.push((ar, ac, rs, cs - 1));
+                fit.push(ar);
             } else {
                 a.push((ar, ac, rs, cs));
             }
@@ -462,7 +474,7 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::DeleteCol(c));
-        Ok(())
+        Ok(fit)
     })
 }
 
@@ -492,16 +504,26 @@ fn run_merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         a.push((r, c, rs, cs));
         set_anchors(t, &a);
-        Ok(())
+        Ok(vec![r])
     })
 }
 
 fn run_unmerge(s: &mut Session, p: &Value) -> Result<Value> {
     edit(s, p, "table.unmerge", |t| {
         let (r, c) = cell_at(p, t)?;
-        let a: Vec<_> = anchors(t).into_iter().filter(|&(ar, ac, rs, cs)| !(r >= ar && r < ar + rs && c >= ac && c < ac + cs)).collect();
+        let mut fit = Vec::new();
+        let a: Vec<_> = anchors(t)
+            .into_iter()
+            .filter(|&(ar, ac, rs, cs)| {
+                let hit = r >= ar && r < ar + rs && c >= ac && c < ac + cs;
+                if hit {
+                    fit.extend(ar..ar + rs);
+                }
+                !hit
+            })
+            .collect();
         set_anchors(t, &a);
-        Ok(())
+        Ok(fit)
     })
 }
 
@@ -569,7 +591,10 @@ impl Interactive for TableM {
                 Ok(Step::Continue)
             }
             (Some(_), Some(_), Input::Point(p)) => {
-                let t = self.table(*p);
+                let mut t = self.table(*p);
+                if let Ok(d) = s.doc() {
+                    fit_all_rows(d, &mut t);
+                }
                 s.add_entity(EntityKind::Table(t))?;
                 Ok(Step::Done)
             }

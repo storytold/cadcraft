@@ -609,6 +609,10 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
         regen_dims_using_text_style(d, &name)?;
+        super::table::fit_tables(d, |d, t| {
+            let ts = cadcraft_render::table_style_of(d, t);
+            ts.cell_style_names().iter().any(|c| ts.cell_style(c).text_style.eq_ignore_ascii_case(&name))
+        });
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -1051,6 +1055,7 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
                 d.table_styles.len() - 1
             }
         };
+        let before = d.table_styles.get(idx).cloned();
         if let Some(st) = d.table_styles.get_mut(idx) {
             if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
                 st.text_height = h;
@@ -1066,6 +1071,9 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         super::table::tablestyle_cell_style(d, name, p)?;
+        if before.as_ref() != d.table_styles.get(idx) {
+            super::table::fit_tables(d, |_, t| t.style.eq_ignore_ascii_case(name));
+        }
         if bool_or(p, "current", true) {
             d.header.set_str("CTABLESTYLE", name);
         }
