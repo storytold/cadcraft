@@ -94,11 +94,11 @@ enum Owner {
 enum Linker {
     /// A handle group ([`is_handle_group`]) of a kept object, extended data included (a field
     /// list's entries aside: they only index).
-    Object(Handle),
+    Object { source: Handle, owner_or_reactor: bool },
     /// The extension dictionary link of an entity or a record.
     Dictionary,
-    /// A reactor or a handle group of an entity or a record ([`Holder`], by its place).
-    Holder(usize),
+    /// A reactor or a handle group of an entity or a record that survives unlinking.
+    Retained,
     /// A named object dictionary entry.
     Named,
 }
@@ -146,8 +146,10 @@ impl Links {
             looks: MAX_LOOKS,
         };
         for o in &f.objects {
-            for (_, to) in links_of(o) {
-                links.add(to, Linker::Object(o.handle));
+            for (i, to) in links_of(o) {
+                // Only 330 links can be rewritten by reown. XDATA and other pointers survive.
+                let owner_or_reactor = o.tags.get(i).is_some_and(|t| t.code == 330);
+                links.add(to, Linker::Object { source: o.handle, owner_or_reactor });
             }
         }
         let entities = f.entities.iter().map(|(&h, x)| (Owner::Entity(h), written.is_none_or(|w| w.entities.contains(&h)), x));
@@ -166,13 +168,12 @@ impl Links {
             }
             let groups = x.props.iter().chain(&x.tail).chain(&x.xdata);
             for h in x.reactors.iter().copied().chain(groups.filter_map(handle_in)) {
-                links.add(h, Linker::Holder(at));
+                links.add(h, Linker::Retained);
             }
         }
-        for (entity, t) in held {
+        for (_, t) in held {
             if let Some(h) = handle_in(t) {
-                let at = links.holder(Owner::Entity(entity), true);
-                links.add(h, Linker::Holder(at));
+                links.add(h, Linker::Retained);
             }
         }
         for (_, h) in &f.dictionary {
@@ -290,13 +291,12 @@ impl Links {
                 self.looks = left;
                 let outside = n > 0
                     && match *by {
-                        Linker::Object(o) => {
-                            let entry = to == fields && n == 1 && self.names.get(&o) == Some(&fields);
-                            !((back && o == fields) || set.contains(&o) || entry)
+                        Linker::Object { source: o, owner_or_reactor } => {
+                            let entry = !owner_or_reactor && to == fields && n == 1 && self.names.get(&o) == Some(&fields);
+                            !((back && owner_or_reactor && o == fields) || set.contains(&o) || entry)
                         }
                         Linker::Dictionary => self.staying.get(&to).is_some_and(|&n| n > 0),
-                        Linker::Holder(at) => !self.holders.get(at).is_some_and(|h| h.edited && h.xdict == Some(to)),
-                        Linker::Named => true,
+                        Linker::Retained | Linker::Named => true,
                     };
                 if outside {
                     return true;
@@ -491,12 +491,17 @@ impl Foreign {
         let mut targets: Vec<Target> = edited.into_iter().filter_map(|owner| self.target(owner, &mut found)).collect();
         // A text that must keep its field counts for the others as one not edited. That only
         // ever frees them (the field stays with it), so one pass is enough.
-        targets.retain(|t| {
+        targets.retain_mut(|t| {
             // A dictionary another text keeps: this one only lets go of it.
             let shared = links.staying.get(&t.xdict).is_some_and(|&n| n > 0);
             // The field dictionary's links back to its owner and reactors go with it, or are
             // moved to the text that keeps it.
-            let back = !t.orphans || links.sharer(t.fields, t.xdict).is_some();
+            let handed_over = links.sharer(t.fields, t.xdict).is_some();
+            if handed_over {
+                // The field tree survives the transfer, so its other links still count.
+                t.removed.retain(|&h| h == t.xdict);
+            }
+            let back = !t.orphans || handed_over;
             let keeps = !shared && links.linked_outside(&t.removed, t.fields, back);
             if keeps {
                 links.keep(&t.owner);
@@ -555,8 +560,9 @@ impl Foreign {
         // make another link pass for the entry's.
         self.field_dictionary_text(fields)?;
         let mut removed = self.field_objects_under(fields, xdict, hard).unwrap_or_default();
-        // The entry is the dictionary's only one: it goes with its last entry.
-        let empties = o.tags.iter().filter(|t| t.code == 3).take(2).count() == 1;
+        // A nested extension dictionary still needs its owner even after the last named entry goes.
+        let empties = o.tags.iter().filter(|t| t.code == 3).take(2).count() == 1
+            && !o.tags.iter().enumerate().any(|(i, t)| i != at_handle && matches!(t.code, 350 | 360));
         let orphans = empties && self.owns(xdict, fields, hard) && !removed.contains(&fields);
         if empties {
             removed.insert(xdict);
@@ -1093,7 +1099,9 @@ impl TextField {
     /// text on `tab`; `None` when nothing is to change, or when what the contents display is no
     /// longer the cached text (they were edited).
     pub fn in_contents(&self, contents: &str, tab: &str) -> Option<String> {
-        let shown = self.text_on(tab)?;
+        // A layout name is literal text, even inside an MTEXT formatting group.
+        let tab = tab.replace('\\', "\\\\").replace('{', "\\{").replace('}', "\\}");
+        let shown = self.text_on(&tab)?;
         // Contents without the cached text have no place to put another, and are told apart before
         // the cached text (which many texts may share) is gone through.
         if self.cached.is_empty() || *self.cached == *shown || !contents.contains(&*self.cached) || displayed(contents) != displayed(&self.cached) {
@@ -1217,6 +1225,9 @@ mod tests {
         let f = field("\\AcVar ctab \\f \"%tc1\"", "MODEL");
         assert_eq!(f.in_contents("{\\fArial|b1;MODEL}", "S1").as_deref(), Some("{\\fArial|b1;S1}"));
         assert_eq!(f.in_contents("{\\fArial|b1;other}", "S1"), None);
+        assert_eq!(f.in_contents(r"{\fArial|b1;MODEL}", "A{1}").as_deref(), Some(r"{\fArial|b1;A\{1\}}"));
+        assert_eq!(f.in_contents("MODEL", r"A\P").as_deref(), Some(r"A\\P"));
+        assert_eq!(f.text_on("A{1}").as_deref(), Some("A{1}"));
     }
 
     #[test]

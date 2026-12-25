@@ -284,8 +284,8 @@ fn spaced(n: usize, left_out: &LeftOut) -> Value {
 /// The distances from the base line that DIMSPACE gives the dimensions it may move: `free` holds
 /// their distances now, nearest first, and the answer is in that order. Each goes `spacing` beyond
 /// the line before it. A dimension it may not move (`held`) stays a line of the stack where it is:
-/// the ones beyond it, and the ones whose place would reach it, are spaced from it, so none is put
-/// on it.
+/// the ones beyond it, and the ones whose place would reach it or lie less than half a spacing in
+/// front of it, are spaced from it, so none is put on it or close in front of it.
 fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
     // A spacing of 0 puts them all on the base line, whatever else is there.
     if spacing <= cadcraft_geom::EPS {
@@ -301,7 +301,10 @@ fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
             // out of reach they all are.
             while let Some(&h) = held.get(next) {
                 if h > line {
-                    if h > now && h > line + spacing + cadcraft_geom::EPS {
+                    // Beyond the next place, and by half a spacing or more, it leaves that place free.
+                    let place = line + spacing;
+                    let (on_it, close) = (h <= place + cadcraft_geom::EPS, h < place + spacing / 2.0 - cadcraft_geom::EPS);
+                    if h > now && !on_it && !close {
                         break;
                     }
                     line = h;

@@ -81,7 +81,8 @@ impl Session {
         let guarded = guard::Guarded::wrap(machine);
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, selection_before });
+        let started = before.clone();
+        self.running = Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -211,11 +212,13 @@ impl Session {
                 let machine = guard::Guarded::create(spec.id, factory, self)?;
                 let st = self.state()?;
                 let before = st.doc.clone();
+                let started = before.clone();
                 let selection_before = st.selection.clone();
+                let doc_uid = st.uid;
                 if nested {
                     self.suspended = self.running.take();
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, selection_before });
+                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -566,7 +569,7 @@ impl Session {
                 Ok(())
             }
             Ok(Step::Done) => {
-                let seed = run.before.handseed;
+                let seed = run.started.handseed;
                 self.finish(run, false);
                 let added = self.doc().is_ok_and(|d| d.handseed != seed);
                 // A transparent command ending inside another (`'ZOOM` in an INSERT) is not that
@@ -585,10 +588,10 @@ impl Session {
             }
             Err(EngineError::Internal(id, m)) => {
                 self.hatch_scale_xy = None;
-                // Restore and end the command.
+                // Restore and end the command, on the drawing it started in.
                 self.lisp_host_ends(self.suspended.is_some());
-                if let Ok(st) = self.state_mut() {
-                    st.restore_drawing(run.before.clone());
+                if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+                    st.restore_drawing(run.started.clone());
                 }
                 self.echo(format!("Internal error in {id}: {m}"));
                 self.resume_suspended();
@@ -607,11 +610,11 @@ impl Session {
     /// (constraints, associativity, groups) can panic like the command itself; a panic restores
     /// the drawing as it was before the command, as a panic in its `input` does.
     fn finish(&mut self, run: Running, cancelled: bool) {
-        let (id, before, selection) = (run.id.clone(), run.before.clone(), run.selection_before.clone());
+        let (id, started, selection, doc_uid) = (run.id.clone(), run.started.clone(), run.selection_before.clone(), run.doc_uid);
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.finish_guarded(run, cancelled))) {
             self.hatch_scale_xy = None;
-            if let Ok(st) = self.state_mut() {
-                st.restore_drawing(before);
+            if let Some(st) = self.docs.iter_mut().find(|d| d.uid == doc_uid) {
+                st.restore_drawing(started);
                 st.selection = selection;
             }
             self.echo(format!("Internal error in {id}: {}", crate::guard::message(&*p)));
@@ -626,7 +629,7 @@ impl Session {
         // routine (Esc, or the expression failed): it is no command of the routine's.
         let host = self.lisp_host_ends(self.suspended.is_some());
         if find_command(&run.id).is_some_and(|c| c.undoable)
-            && let Err(e) = self.refuse_non_finite(None, &run.before, &run.selection_before, &run.id)
+            && let Err(e) = self.refuse_non_finite(None, &run.started, &run.selection_before, &run.id)
         {
             self.echo(e.to_string());
         }
@@ -638,32 +641,31 @@ impl Session {
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
         // changed the space, so only objects in the space the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
-        if cancelled {
-            let space = self.space();
-            if let Ok(st) = self.state_mut() {
-                let mut kept = run.selection_before.clone();
-                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
-                st.selection = kept;
-            }
+        if cancelled && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+            let space = st.edit_space();
+            let mut kept = run.selection_before.clone();
+            kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
+            st.selection = kept;
         }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
-        if find_command(&run.id).is_some_and(|c| !c.undoable) && self.state().is_ok_and(|st| !Arc::ptr_eq(&run.before, &st.doc)) {
+        if find_command(&run.id).is_some_and(|c| !c.undoable) && self.state().is_ok_and(|st| !Arc::ptr_eq(&run.started, &st.doc)) {
             self.pending_window = None;
             return;
         }
         self.pending_window = None;
         self.select_mode = None;
         let label = find_command(&run.id).map(|c| c.label).unwrap_or("Command");
-        if let Some(m) = cmd::blocks::refedit::after_command(self, &run.before, &run.id) {
+        if let Some(m) = cmd::blocks::refedit::after_command(self, &run.started, &run.id) {
             self.echo(m);
         }
-        self.after_command(Some(&run.before), None, true);
+        self.after_command(Some(&run.started), None, true);
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
         if self.suspended.is_some() || (self.lisp_groups_undo() && !host) {
-            if let Ok(st) = self.state_mut()
+            if self.state().is_ok_and(|st| st.uid == run.doc_uid)
+                && let Ok(st) = self.state_mut()
                 && !Arc::ptr_eq(&run.before, &st.doc)
             {
                 st.revision += 1;
@@ -673,7 +675,7 @@ impl Session {
             }
             return;
         }
-        if let Ok(st) = self.state_mut()
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
