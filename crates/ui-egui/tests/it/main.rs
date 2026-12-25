@@ -84,6 +84,7 @@ mod slow_clicks;
 mod snap_tab_cycling;
 mod software_gpu;
 mod space_at_options;
+mod spacemouse_questions;
 mod status_bar_toggles;
 mod style_dialogs;
 mod system_cursor;

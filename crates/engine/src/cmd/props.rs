@@ -1181,6 +1181,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             };
             d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
             d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
+            super::layer::rename_linetype_in_copies(d, &from, &to);
             if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
                 d.header.set_str("CELTYPE", &to);
             }

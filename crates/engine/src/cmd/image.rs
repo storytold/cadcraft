@@ -966,7 +966,13 @@ fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize,
 /// As `properties.set` does, an image on a locked layer is left unchanged and counted in
 /// `lockedLayer`; the message says so.
 fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
-    let block = str_param(p, "block").map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+    // A `block` that is given must be a string: taking `"block": 123` as absent would lock or
+    // unlock an image the caller did not name (#4662).
+    let block = match p.get("block") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(b)) => Some(b.trim()).filter(|b| !b.is_empty()).map(str::to_string),
+        Some(v) => return Err(bad(LOCK_ID, format!("`block` must be a string, got {v}"))),
+    };
     let selection = match p.get("handle") {
         Some(v) => {
             let h = super::curves::handle_value(v).ok_or_else(|| bad(LOCK_ID, "`handle` must be a hex handle or a handle number"))?;

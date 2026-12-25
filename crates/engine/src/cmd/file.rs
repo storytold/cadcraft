@@ -242,6 +242,23 @@ pub fn set_dxf_compat_lost(f: DxfCompatLost) {
     let _ = DXF_COMPAT_LOST.set(f);
 }
 
+/// Writes a drawing as a DXF to recover it from after a crash (see `cadcraft_io::write_recovery`).
+pub type RecoveryWrite = fn(&Drawing) -> std::result::Result<Vec<u8>, String>;
+
+static RECOVERY_WRITE: OnceLock<RecoveryWrite> = OnceLock::new();
+
+pub fn set_recovery_write(f: RecoveryWrite) {
+    let _ = RECOVERY_WRITE.set(f);
+}
+
+/// The drawing as autosave writes it: by [`set_recovery_write`]'s writer, else as a DXF save.
+/// `None` when the build has no file formats.
+pub(crate) fn recovery_writer() -> Option<RecoveryWrite> {
+    let as_saved: RecoveryWrite =
+        |d| io().map_or_else(|| Err("file formats are not available in this build".into()), |h| (h.write)(d, "autosave.dxf"));
+    RECOVERY_WRITE.get().copied().or_else(|| io().map(|_| as_saved))
+}
+
 /// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
 /// elements than a DWG can count (installed by the app with the DWG writer, a lower layer; see
 /// `cadcraft_io::dwg_notes`).
