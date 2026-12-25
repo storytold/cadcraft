@@ -4891,6 +4891,8 @@ fn a_straight_build_is_repeated_only_for_turns_that_round() {
     assert_eq!(builds(0.0, 0.0), 1, "not turned");
     assert_eq!(builds(0.3, 0.4), 1, "turned, on no axis");
     assert!(builds(FRAC_PI_2, 0.0) > 1, "a quarter turn");
-    assert!(builds(60f64.to_radians(), 30f64.to_radians()) > 1, "turns that add up to one");
+    // 3 rounding units more, so that the sum is off a quarter turn whatever the last bit of the
+    // platform's `sin` and `cos` is.
+    assert!(builds(60f64.to_radians() + 3.0 * f64::EPSILON, 30f64.to_radians()) > 1, "turns that add up to one");
     assert!(builds(f64::from_bits(FRAC_PI_2.to_bits() + 1), 0.0) > 1, "a turn a unit off one");
 }
