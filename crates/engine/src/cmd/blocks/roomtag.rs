@@ -339,6 +339,18 @@ pub(crate) fn cut(e: &mut Entity) {
     }
 }
 
+/// Every label and unit text of `d` stays as it is from here on, following nothing.
+pub(crate) fn release(d: &mut Drawing) {
+    let linked = |e: &Entity| [APP, STARTER_UNIT].iter().any(|app| xdata_of(&e.common.xdata, app).is_some()).then_some(());
+    let drop = |e: &mut Entity, ()| [APP, STARTER_UNIT].iter().for_each(|app| set_xdata_app(&mut e.common.xdata, app, None));
+    d.model.modify_each(linked, drop);
+    for b in d.blocks.values_mut() {
+        if b.entities.iter().any(|e| linked(e).is_some()) {
+            Arc::make_mut(b).entities.modify_each(linked, drop);
+        }
+    }
+}
+
 /// The link of `e` when it is dead, written as cut once (a refresh seals the in-block label of a
 /// copy, one cut more).
 fn dead_once(e: &mut Entity) -> Option<Link> {

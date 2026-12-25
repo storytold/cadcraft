@@ -18,20 +18,20 @@ use std::sync::Arc;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoDraw, Block, Dimension, Drawing, Entity, EntityKind, EntityStore, HVal, Handle, Insert, Layer, Layout, Line, LwPolyline, MLeader, Space,
-    TagKey, Unknown, Viewport, ViewportBounds, XrefStatus, anno_draw,
+    AnnoDraw, AssocSnap, Block, Dimension, Drawing, Entity, EntityKind, EntityStore, HVal, Handle, Insert, Layer, Layout, Line, LwPolyline, MLeader,
+    Space, TagKey, Unknown, Viewport, ViewportBounds, XrefStatus, anno_draw,
 };
 use cadcraft_geom::{Bounds2, PolyVertex, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::super::blocks::{wblock, xref};
+use super::super::blocks::{roomtag, wblock, xref};
 use super::super::curves::KW;
 use super::super::file::compare::rebase_drawing;
 use super::super::file::{drops_unknown, dwg_notes, io, lost_writing, new_folder, own_version, report_dwg_notes, report_lost, report_new_folder};
 use super::super::{CommandSpec, bad, str_param};
 use super::layout_name;
 use super::prompts::current_layout;
-use super::saveas::{beside_drawing, store};
+use super::saveas::{beside_drawing, store, taken};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 use place::Placing;
 use region::{Region, Where};
@@ -55,6 +55,8 @@ pub(super) fn spec() -> CommandSpec {
         .menu(&["File", "Export Layout to Model..."])
         .params("{path: .dwg or .dxf file to create, overwrite?: bool (default false: a file already there is left as it is and the call fails), name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], attached?: [xref names it still needs], leftOut?: {objects, viewports}}")
         .interactive(|_| Ok(Box::new(ExportM::default())))
+        // It can open the new drawing, which is no edit of the one before.
+        .noundo()
 }
 
 /// What the export made, for the answer and the command line.
@@ -626,19 +628,51 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
         block.anonymous = b.name.starts_with('*');
         // The copy no longer follows the array or the file its original was made from.
         block.array = None;
-        for mut e in b.entities {
-            e.handle = w.new_handle();
+        let made: Vec<(Handle, Handle)> = b.entities.iter().map(|e| (e.handle, w.new_handle())).collect();
+        let copies = made.iter().copied().filter(|(old, _)| *old != Handle(0)).collect();
+        for (mut e, (_, new)) in b.entities.into_iter().zip(made) {
+            follow_copies(&mut e.kind, &copies);
+            e.handle = new;
             block.entities.push(e);
         }
         w.blocks.insert(b.name, Arc::new(block));
     }
     report.objects = out.len();
+    // What is on the sheet itself is there once. What a viewport shows is at another size: nothing
+    // goes on following that.
+    let on_sheet: HashSet<Handle> = layout.entities.iter().map(|e| e.handle).filter(|h| !through.contains(h)).collect();
+    let before: Vec<Handle> = out.iter().map(|e| e.handle).collect();
     let mut new = wblock::with_objects(&w, out.into_iter());
+    let after = new.model.handles();
+    let copies: HashMap<Handle, Handle> = before.into_iter().zip(after).filter(|(old, _)| on_sheet.contains(old)).collect();
+    let attached = |e: &Entity| matches!(&e.kind, EntityKind::Dimension(_) | EntityKind::Hatch(_)).then_some(());
+    new.model.modify_each(attached, |e, ()| follow_copies(&mut e.kind, &copies));
+    // The outlines, or the drawing's unit, are others now: the labels say what the sheet shows.
+    roomtag::release(&mut new);
     new.plot_style_tables = src.plot_style_tables.clone();
     report.attached = new.blocks.values().filter(|b| b.xref_path.is_some() && !b.name.contains('|')).map(|b| b.name.clone()).collect();
     report.attached.sort();
     settings(&mut new, page_mm);
     Ok((new, report))
+}
+
+/// Dimensions and hatches follow the `copies` (old handle to new) of the objects they were made on;
+/// one whose object has no copy is let go, and stays as it is drawn.
+fn follow_copies(k: &mut EntityKind, copies: &HashMap<Handle, Handle>) {
+    let follow = |h: &mut Handle| copies.get(h).map(|new| *h = *new).is_some();
+    match k {
+        EntityKind::Dimension(dm) => {
+            dm.assoc.retain_mut(|a| follow(&mut a.handle) && if let AssocSnap::Intersection { other } = &mut a.snap { follow(other) } else { true })
+        }
+        EntityKind::Hatch(h) => {
+            let whole = h.loops.iter().flat_map(|l| &l.sources).all(|s| copies.contains_key(s));
+            h.associative &= whole;
+            for l in &mut h.loops {
+                l.sources = l.sources.iter().filter(|_| whole).filter_map(|s| copies.get(s).copied()).collect();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The export of one layout as it goes.
@@ -852,9 +886,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("{path} is open: export to another file")));
     }
     let overwrite = crate::cmd::file::overwrite_param(CMD, p)?;
-    let vacant =
-        || if !overwrite && exists(&path) { Err(bad(CMD, format!("{path} already exists: pass overwrite: true to replace it"))) } else { Ok(()) };
-    vacant()?;
+    // Before the work; `store` sees to a file that turns up meanwhile.
+    if !overwrite && exists(&path) {
+        return Err(taken(CMD, &path));
+    }
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
         None => current_layout(s).ok_or_else(|| bad(CMD, "the drawing has no layout"))?,
@@ -871,9 +906,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad(CMD, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&new, &path).map_err(|e| bad(CMD, e))?;
     let made_folder = new_folder(&path);
-    // Again: making the drawing can take a while.
-    vacant()?;
-    store(CMD, &path, &bytes)?;
+    store(CMD, &path, &bytes, overwrite)?;
 
     let mut r = json!({
         "name": name, "path": path, "bytes": bytes.len(), "objects": report.objects, "viewports": report.viewports,

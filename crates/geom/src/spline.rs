@@ -252,10 +252,10 @@ impl Spline {
     }
 
     /// Whether [`Spline::tessellate`] at `tol` is sure to stay within `tol` of the curve. Not when
-    /// it has more knot spans than are sampled one by one, when its spans need more points than
+    /// it jumps from one piece to the next, when it has more knot spans than are sampled one by one, when its spans need more points than
     /// are taken, or when its weights leave no bound: then it can run far out between two points.
     pub fn tessellates_within(&self, tol: f64) -> bool {
-        if !self.is_valid() || !(1..=MAX_SAMPLES).contains(&self.indexed_knot_spans().take(MAX_SAMPLES + 1).count()) {
+        if !self.is_valid() || self.jumps() || !(1..=MAX_SAMPLES).contains(&self.indexed_knot_spans().take(MAX_SAMPLES + 1).count()) {
             return false;
         }
         let spans = self.span_needs(tol.max(1e-9));

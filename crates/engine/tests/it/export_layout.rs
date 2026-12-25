@@ -378,6 +378,114 @@ fn the_open_drawing_and_its_file_stay_as_they_are() {
     assert!(!dir.join("x.dxf").exists());
 }
 
+/// The area of the room labels in `d`, as drawn.
+fn areas(d: &Drawing) -> Vec<String> {
+    let inserts = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None });
+    inserts.flat_map(|i| &i.attribs).filter(|a| a.tag == "AREA").map(|a| a.text.value.clone()).collect()
+}
+
+/// A room label tells the area of the room, not of its outline on the sheet, also once the new
+/// drawing is opened, and in the unit it had.
+#[test]
+fn room_labels_keep_what_the_sheet_shows() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    run(&mut s, "setvar", json!({ "name": "INSUNITS", "value": 6 }));
+    let room = run(&mut s, "pline", json!({ "points": [[0, 0], [5, 0], [5, 4], [0, 4]], "closed": true }));
+    let outline = room["handle"].as_str().or_else(|| room["handles"][0].as_str()).unwrap().to_string();
+    run(&mut s, "roomtag", json!({ "block": "Starter", "height": 0.3, "outline": outline }));
+    let shown = areas(s.doc().unwrap());
+    assert!(shown.len() == 1 && shown[0].starts_with("20"), "{shown:?}");
+    // Twice on the sheet, 10 mm to the metre.
+    viewport(&mut s, [1.0, 1.0], [61.0, 51.0], [2.5, 2.0], 10.0);
+    viewport(&mut s, [70.0, 1.0], [130.0, 51.0], [2.5, 2.0], 10.0);
+    let (_, new) = export(&mut s, &dir, "rooms.dxf");
+    assert_eq!(areas(&new), [shown[0].clone(), shown[0].clone()]);
+    let unit = |d: &Drawing| -> Vec<String> {
+        let all = d.blocks.values().flat_map(|b| b.entities.iter());
+        let mut v: Vec<String> = all.filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.clone()) } else { None }).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    assert!(unit(&new).contains(&"m²".to_string()) && !unit(&new).contains(&"ft²".to_string()), "{:?}", unit(&new));
+}
+
+/// A dimension and a hatch of the sheet go on following the objects they were made on, which have
+/// other handles in the new drawing, and opening it from the command moves nothing.
+#[test]
+fn what_is_drawn_on_the_sheet_stays_attached_to_its_own_objects() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    // Left out of the new drawing, so what is drawn on the sheet can't keep its handles by chance.
+    for r in 1..4 {
+        run(&mut s, "circle", json!({ "center": [0, 0], "radius": r }));
+    }
+    run(&mut s, "layout", json!({ "option": "set", "name": LAYOUT }));
+    run(&mut s, "setvar", json!({ "name": "DIMASSOC", "value": 2 }));
+    let line = |s: &mut Session, i: i32| {
+        let r = run(s, "line", json!({ "points": [[0, i], [3 + i, i]] }));
+        r["handle"].as_str().or_else(|| r["handles"][0].as_str()).unwrap().to_string()
+    };
+    let first = line(&mut s, 0);
+    for i in 1..6 {
+        line(&mut s, i);
+    }
+    run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [3, 0], "at": [1, -1] }));
+    let edge = run(&mut s, "pline", json!({ "points": [[0, 7], [2, 7], [2, 9], [0, 9]], "closed": true }));
+    let edge = edge["handle"].as_str().or_else(|| edge["handles"][0].as_str()).unwrap().to_string();
+    run(&mut s, "hatch", json!({ "handles": [edge], "pattern": "SOLID" }));
+    let on_sheet = |s: &Session| s.doc().unwrap().layout(LAYOUT).unwrap().entities.iter().map(|e| (**e).clone()).collect::<Vec<Entity>>();
+    let attached = |ents: &[Entity]| -> (Vec<Handle>, Vec<Handle>) {
+        let dims = ents.iter().filter_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(&d.assoc) } else { None });
+        let hatches = ents.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(&h.loops) } else { None });
+        (dims.flatten().map(|a| a.handle).collect(), hatches.flatten().flat_map(|l| l.sources.clone()).collect())
+    };
+    let (dims, hatches) = attached(&on_sheet(&s));
+    assert!(dims.iter().all(|h| h.hex() == first) && dims.len() == 2 && hatches.len() == 1, "{dims:?} {hatches:?}");
+
+    let path = dir.path_str("sheet.dxf");
+    for typed in ["EXPORTLAYOUT", &path, "Y"] {
+        s.cmdline(typed).unwrap();
+    }
+    let new = s.doc().unwrap().clone();
+    assert!(!new.model.is_empty() && new.layouts.iter().all(|l| l.entities.iter().count() <= 1), "the new drawing is open");
+    let ents: Vec<Entity> = new.model.iter().map(|e| (**e).clone()).collect();
+    let dim = ents.iter().find_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(d.clone()) } else { None }).unwrap();
+    assert!(((dim.p13.x - dim.p14.x).abs() - 3.0).abs() < 1e-9 && dim.p13.y.abs() < 1e-9, "{dim:?}");
+    let (dims, hatches) = attached(&ents);
+    let first = new.model.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.y == 0.0)).unwrap().handle;
+    let edge = new.model.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().handle;
+    assert_eq!((dims, hatches), (vec![first; 2], vec![edge]));
+    // It follows its line.
+    run(&mut s, "move", json!({ "handles": [first.hex()], "from": [0, 0], "to": [0, -5] }));
+    let moved = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(d.p13.y) } else { None });
+    assert_eq!(moved, Some(-5.0));
+}
+
+/// Attached to an object that is not on the sheet, it stays as it is drawn.
+#[test]
+fn what_is_attached_to_an_object_left_out_is_let_go() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    let hidden = run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }));
+    run(&mut s, "layout", json!({ "option": "set", "name": LAYOUT }));
+    let gone = Handle::parse_hex(hidden["handle"].as_str().or_else(|| hidden["handles"][0].as_str()).unwrap()).unwrap();
+    run(&mut s, "line", json!({ "points": [[0, 0], [3, 0]] }));
+    run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [3, 0], "at": [1, -1] }));
+    let d = s.doc_mut().unwrap();
+    let dim = d.layout(LAYOUT).unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    let snap = cadcraft_engine::doc::AssocSnap::Center;
+    d.modify_entity(dim, |e| {
+        let EntityKind::Dimension(dm) = &mut e.kind else { panic!() };
+        dm.assoc = vec![cadcraft_engine::doc::DimAssoc { point: "p13".into(), handle: gone, snap }];
+    })
+    .unwrap();
+    let (_, new) = export(&mut s, &dir, "gone.dxf");
+    let dm = new.model.iter().find_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(d.clone()) } else { None }).unwrap();
+    assert!(dm.assoc.is_empty() && dm.p13.x.abs() < 1e-9 && (dm.p14.x - 3.0).abs() < 1e-9, "{dm:?}");
+}
+
 /// Without the command line's question a file is replaced only when the call says so.
 #[test]
 fn a_call_replaces_a_file_only_when_told_to() {
@@ -590,6 +698,10 @@ fn a_spike_in_a_spline_of_very_many_pieces_is_cut() {
     let control = [[0.0, 0.0], [1e9, 6.0], [0.0, 12.0]].map(|[x, y]| Vec2::new(x, y)).to_vec();
     let huge = cadcraft_geom::Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], control, ..Default::default() };
     assert!(huge.tessellates_within(1e4) && !huge.tessellates_within(1e-4));
+    // Two pieces with a gap between them, which the points drawn cross.
+    let control = [[0.0, 0.0], [0.0, 1.0], [10.0, 1.0], [10.0, 2.0]].map(|[x, y]| Vec2::new(x, y)).to_vec();
+    let gap = cadcraft_geom::Spline { degree: 1, knots: vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0], control, ..Default::default() };
+    assert!(!gap.tessellates_within(1e-4));
     let n = 5000_u32;
     let mut control: Vec<Vec2> = (0..=n).map(|i| Vec2::new(0.0, 12.0 * f64::from(i) / f64::from(n))).collect();
     control[2501].x = 8.0;

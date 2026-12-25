@@ -131,7 +131,7 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("layout.saveas", "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&t, &path).map_err(|e| bad("layout.saveas", e))?;
     let folder = super::super::file::new_folder(&path);
-    store("layout.saveas", &path, &bytes)?;
+    store("layout.saveas", &path, &bytes, true)?;
     let mut r = json!({ "name": name, "path": path, "bytes": bytes.len() });
     super::super::file::report_new_folder(s, &mut r, folder);
     let lost = not_saved(&t);
@@ -149,19 +149,33 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Write the file: natively to `path` through a temporary file; on the web as a download.
-pub(super) fn store(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
+/// Write the file: natively to `path` through a temporary file; on the web as a download. Without
+/// `replace` a file that is there by then stays, and the write fails.
+pub(super) fn store(cmd: &str, path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+        let file = std::path::Path::new(path);
+        if !replace {
+            return crate::atomic_write::write_new_making_folders(file, bytes).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => taken(cmd, path),
+                _ => bad(cmd, format!("{path}: {e}")),
+            });
+        }
         // Exclusively create a fresh temporary file and rename it into place so a planted
         // `<path>.cadcraft-tmp` symlink cannot redirect the write (CWE-59).
-        crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
+        crate::atomic_write::write_atomic_making_folders(file, bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = replace;
         super::super::exchange::deliver_file(cmd, path, bytes, super::super::file::deliver())
     }
+}
+
+/// Why a file is not written where there is one.
+pub(super) fn taken(cmd: &str, path: &str) -> crate::EngineError {
+    bad(cmd, format!("{path} already exists: pass overwrite: true to replace it"))
 }
 
 #[cfg(test)]
