@@ -100,6 +100,19 @@ fn exploding_a_scaled_block_keeps_the_size_of_a_text_without_a_height() {
     let made = s.execute("explode", &json!({ "handles": [hs[3]] })).unwrap();
     let text = made["handles"].as_array().unwrap().iter().filter_map(Value::as_str).find(|h| matches!(kind(&s, h), EntityKind::Text(_))).unwrap();
     assert_times(alone, 2.0, size(&s, text), "exploded");
+
+    // The items of an associative array are placed by a path of their own.
+    let (mut s, hs) = drawing();
+    let alone = size(&s, &hs[0]);
+    s.execute("arrayrect", &json!({ "handles": [hs[0]], "rows": 1, "cols": 2, "colSpacing": 50 })).unwrap();
+    let array = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    s.execute("scale", &json!({ "handles": [array], "base": [0, 0], "factor": 3 })).unwrap();
+    let made = s.execute("explode", &json!({ "handles": [array] })).unwrap();
+    let pieces = made["handles"].as_array().unwrap();
+    assert_eq!(pieces.len(), 2);
+    for h in pieces {
+        assert_times(alone, 3.0, size(&s, h.as_str().unwrap()), "exploded array");
+    }
 }
 
 /// Moved, turned, mirrored or scaled by 1, the text keeps having no height of its own, and a save writes what was read.
