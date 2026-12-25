@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{
-    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_string_stream,
+    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, old_visual_style, proxy_has_string_stream,
 };
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
@@ -155,7 +155,8 @@ fn split(tags: &[Tag]) -> Recs<'_> {
 type ReadRec<'a> = (&'a str, usize, &'a [Tag]);
 type Recs<'a> = Vec<ReadRec<'a>>;
 
-/// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
+/// A record's handle, owner, reactors and extension dictionary (groups before its xdata). The
+/// group names are matched in any case, as [`unknown_entity`] does when it leaves them out.
 #[derive(Default)]
 struct Head {
     handle: Option<String>,
@@ -171,7 +172,7 @@ fn head(tags: &[Tag]) -> Head {
     for t in tags.iter().take_while(|t| t.code < 1000) {
         match (t.code, group.as_deref()) {
             (102, _) => {
-                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(str::to_string);
+                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(up);
                 h.has_reactors |= group.as_deref() == Some("ACAD_REACTORS");
             }
             (_, Some("ACAD_REACTORS")) => h.reactors.extend(t.str_ref().map(norm)),
@@ -1518,7 +1519,10 @@ fn strip_entries(tags: &mut Vec<RawTag>, of_insert: bool) {
 
 /// An entity of a type CADCraft doesn't model, as read, with its handle, owner, space and layer
 /// from the drawing. Its reactors, extension dictionary and xdata are added by [`finish`] (they
-/// are kept with the drawing's other foreign data); its references are remapped there too.
+/// are kept with the drawing's other foreign data); its references are remapped there too. An
+/// application's own `102 {NAME` groups are kept as read, like those of unknown objects; the
+/// handles inside them are remapped by [`finish`] with the entity's other references. A kept group
+/// still open at the end of the entity is closed there.
 pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) -> Vec<Tag> {
     let kind = up(&u.dxf_type);
     if STRUCTURAL.contains(&kind.as_str()) || u.dxf_type.trim() != u.dxf_type {
@@ -1526,17 +1530,40 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
     }
     let mut out = vec![Tag::s(0, u.dxf_type.clone()), Tag::s(5, e.handle.hex()), Tag::s(330, owner)];
     let fixed = out.len();
-    let mut in_group = false;
+    // Inside a `102 {NAME` group: whether it is dropped (reactors and extension dictionary are
+    // written by `finish`) or kept as it is (an application's own group).
+    let mut in_group: Option<bool> = None;
     let mut owner_seen = false;
     let mut layer = false;
     let mut paper_done = !paper;
     for r in u.tags.iter().take_while(|r| r.code < 1000) {
-        match r.code {
-            102 => {
-                in_group = r.value.trim().starts_with('{');
-                continue;
+        if r.code == 102 {
+            let v = r.value.trim();
+            let skip = match in_group {
+                Some(skip) => skip,
+                // A stray `102 }` outside any group is dropped.
+                None => v.strip_prefix('{').is_none_or(|n| matches!(up(n).as_str(), "ACAD_REACTORS" | "ACAD_XDICTIONARY")),
+            };
+            if v.starts_with('{') && in_group.is_none() {
+                in_group = Some(skip);
+            } else if !v.starts_with('{') {
+                // `}`, a closer that names its group (`ATTRRECORD}`), or any other 102 value that
+                // doesn't open a group: where every scan of the written tags (`drop_groups`,
+                // `outside_groups`, `head`) ends a group too, so they agree on what is inside it.
+                in_group = None;
             }
-            _ if in_group => continue,
+            if !skip {
+                out.push(tag(r));
+            }
+            continue;
+        }
+        if let Some(skip) = in_group {
+            if !skip {
+                out.push(tag(r));
+            }
+            continue;
+        }
+        match r.code {
             5 | 67 => continue,
             // After a subclass marker, 330 can be proxy data even without a source owner.
             100 => owner_seen = true,
@@ -1557,6 +1584,9 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
             paper_done = true;
         }
     }
+    if in_group == Some(false) {
+        out.push(Tag::s(102, "}"));
+    }
     let mut lead = Vec::new();
     if !paper_done {
         lead.push(Tag::i(67, 1));
@@ -1566,6 +1596,18 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
     }
     out.splice(fixed..fixed, lead);
     out
+}
+
+/// Leave out the `102 {NAME` groups of an entity written by [`unknown_entity`].
+fn drop_groups(tags: &mut Vec<Tag>) {
+    let mut open = false;
+    tags.retain(|t| {
+        if t.code == 102 {
+            open = t.str().trim().starts_with('{');
+            return false;
+        }
+        !open
+    });
 }
 
 /// A written record: section, type, the index of its `0` group and the end of its groups.
@@ -1648,7 +1690,7 @@ pub type ObjectRecord = (String, Vec<Tag>, Option<ForeignKey>);
 /// the written file's: the same for the same drawing. AutoLISP's dictionary and table functions
 /// (`namedobjdict`, `dictsearch`, `tblobjname`, `entget` of a non-graphic object) read it.
 pub fn object_records(d: &Drawing) -> Vec<ObjectRecord> {
-    let tags = crate::dxf_write::tags(d, craft_dxf::Version::R2018);
+    let tags = crate::dxf_write::record_tags(d);
     let recs = written_records(&tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -1897,12 +1939,21 @@ impl Map<'_> {
     /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
     /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
     /// below the seed, where a new object could take it, now or once the file is reopened.
+    ///
+    /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
+    /// of the file stays as read, even above the seed, unless it named a kept object or a record that
+    /// is gone since, or a written record holds it now: a reader would take it for a reference to that
+    /// record, and a later save would renumber it. One that named a deleted entity stays as read.
     fn group(&self, r: &RawTag) -> Tag {
         if !is_pointer(r.code) {
             return tag(r);
         }
         let mapped = self.get(&r.value).unwrap_or_else(|| {
             let v = norm(&r.value);
+            let named = self.raw.contains(&v) || handle(&v).is_some_and(|h| self.f.targets.contains_key(&h));
+            if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
+                return r.value.clone();
+            }
             let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
             if r.code == 1005 && free { v } else { "0".into() }
         });
@@ -1930,15 +1981,17 @@ impl Map<'_> {
             i += 1;
             if r.code == 102 && r.value.trim().starts_with('{') {
                 // A `{NAME` group is a handle list (`{ACAD_REACTORS 330 … }`) only when every
-                // group inside it is a reference. Application data groups also use 102 brackets
-                // with mixed values and their own closing form — the AcDs thumbnail schema's
+                // group inside it is a reference under one code. Application data groups also use 102
+                // brackets with mixed values and their own closing form — the AcDs thumbnail schema's
                 // `{ATTRRECORD 341 h 2 name 280 1 291 1 ATTRRECORD}` — and collapsing those into
                 // a handle list rewrote the handle under the LAST code read (291, a bool) and
-                // dropped the rest, which strict DXF readers reject. Those are written as read,
-                // references remapped, by the plain path below.
+                // dropped the rest, which strict DXF readers reject. References under different
+                // codes are a record too (a layer's linetype in one viewport: `335` viewport,
+                // `343` linetype). Those are written as read, references remapped, by the plain
+                // path below: a dangling one becomes null, so the others keep their places.
                 let end = (i..o.tags.len()).find(|&k| o.tags[k].code == 102).unwrap_or(o.tags.len());
                 let inner = &o.tags[i..end];
-                if !inner.is_empty() && !inner.iter().all(|n| is_pointer(n.code)) {
+                if inner.first().is_some_and(|f| !is_pointer(f.code) || inner.iter().any(|n| n.code != f.code)) {
                     out.push(tag(r));
                     continue;
                 }
@@ -2140,6 +2193,8 @@ pub(crate) struct FinishOpts<'a> {
     pub modern: bool,
     pub target_modern: bool,
     pub strings: bool,
+    /// Whether the text may hold visual styles in the layout from before 2013 ([`old_visual_style`]).
+    pub old_visual_styles: bool,
     pub bridge: bool,
     pub renames: BlockRenames<'a>,
 }
@@ -2149,7 +2204,7 @@ pub(crate) struct FinishOpts<'a> {
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
-    let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let FinishOpts { modern, target_modern, strings, old_visual_styles, bridge, renames } = opts;
     let layout_src = renames.layout;
     // The named page setups go into the dictionary the file had, when they changed.
     let patched = crate::dxf_write::page_setups_foreign(d);
@@ -2193,7 +2248,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // original name) may also be, for another record (a layout that kept it).
     let written_roles = roles.clone();
     add_source_roles(&mut roles, d, &renames, layout_src);
-    let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
+    // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
+    let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
     // doesn't write (appended below, in this order). A kept proxy's group 91 is renumbered to its
     // class's place here; a proxy whose class isn't written is dropped (#1812).
@@ -2208,6 +2264,11 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
     let mut planned = plan_unknown(d, &recs, tags, &written_roles, modern, target_modern, renames);
+    // The DWG bridge's reader skips a group it doesn't know up to a plain `102 }`, so after a named
+    // closer it would lose the records that follow. It doesn't keep these groups anyway.
+    if bridge {
+        planned.values_mut().flatten().for_each(|(_, t)| drop_groups(t));
+    }
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {
@@ -2269,7 +2330,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             let groups: Vec<(i32, &str)> = o.tags.iter().map(|r| (r.code, r.value.as_str())).collect();
             no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
         };
-        for o in f.objects.iter().filter(|o| is_proxy(&o.kind) && dropped(o)) {
+        let refused = |o: &ForeignObject| !old_visual_styles && old_visual_style(o);
+        for o in f.objects.iter().filter(|o| (is_proxy(&o.kind) && dropped(o)) || refused(o)) {
             alive_memo.insert(o.handle.hex(), false);
         }
         for o in &all {
@@ -2632,7 +2694,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
     let has_book = b.iter().take(xdata_at).any(|t| t.code == 430);
     let handle_at = b.iter().position(|t| matches!(t.code, 5 | 105));
     // A kept extension dictionary follows the reactors group, as the DXF reference orders them.
-    let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim() == "{ACAD_REACTORS").and_then(|s| {
+    let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim().eq_ignore_ascii_case("{ACAD_REACTORS")).and_then(|s| {
         let rest = b.get(s + 1..)?;
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
@@ -2664,7 +2726,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         }
         if t.code == 102 {
             match t.str().trim() {
-                "{ACAD_REACTORS" => in_reactors = true,
+                v if v.eq_ignore_ascii_case("{ACAD_REACTORS") => in_reactors = true,
                 "}" if in_reactors => {
                     in_reactors = false;
                     out.extend(adds.iter().map(|a| Tag::s(330, a.clone())));
@@ -2834,6 +2896,8 @@ fn add_appids(out: &mut Vec<Tag>, kept: &[String]) {
     }
     // New handles above the seed, which is then moved past them.
     let mut fresh = Fresh::new(out);
+    // An arbitrary handle saved as read ([`Map::group`]) names no record: these must not take its number.
+    fresh.used.extend(out.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0));
     let mut add = Vec::new();
     for app in &missing {
         add.extend([
@@ -2861,6 +2925,32 @@ fn seed_index(tags: &[Tag]) -> Option<usize> {
 /// The header's next free handle.
 fn seed(tags: &[Tag]) -> u64 {
     seed_index(tags).and_then(|i| tags.get(i)).and_then(|t| Handle::parse_hex(&t.str())).map_or(0, |h| h.0)
+}
+
+/// How far above the seed the DWG encoder may number the records it adds, far more than it does.
+const ENCODER_ROOM: u64 = 0x1_0000;
+
+/// Moves the header's next free handle past the arbitrary handles (320–329) saved as read just above
+/// it: the DWG encoder numbers the records it adds from there, and none of them may take the number of
+/// a handle that names no record ([`Map::group`]). Handles further up are out of its reach, and following
+/// them could use up the numbers left for new objects.
+pub(crate) fn seed_past_arbitrary_handles(tags: &mut [Tag]) {
+    let Some(at) = seed_index(tags) else { return };
+    let old = seed(tags);
+    let mut held: Vec<u64> = tags
+        .iter()
+        .filter(|t| matches!(t.code, 320..=329))
+        .filter_map(|t| Handle::parse_hex(&t.str()))
+        .map(|h| h.0)
+        .filter(|h| (old..cadcraft_doc::HANDLE_LIMIT).contains(h))
+        .collect();
+    held.sort_unstable();
+    let next = held.into_iter().fold(old, |next, h| if h.saturating_sub(next) < ENCODER_ROOM { h + 1 } else { next });
+    if next != old
+        && let Some(t) = tags.get_mut(at)
+    {
+        *t = Tag::s(5, format!("{next:X}"));
+    }
 }
 
 /// New handles for records added to written tags: above the seed and every handle written, and
@@ -2895,12 +2985,42 @@ impl Fresh {
 
 /// The largest handle of a record (groups 5 and 105).
 fn max_handle(tags: &[Tag]) -> u64 {
-    tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).max().unwrap_or(0)
+    outside_groups(tags).filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).max().unwrap_or(0)
+}
+
+/// The tags of written records that are not inside a `102 {NAME` group, where a `5` or `105` is an
+/// application's data, not a record's handle.
+pub(crate) fn outside_groups(tags: &[Tag]) -> impl Iterator<Item = &Tag> {
+    let mut in_group = false;
+    tags.iter().filter(move |t| {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            _ => {}
+        }
+        !in_group
+    })
 }
 
 #[cfg(test)]
 mod record_handle_tests {
     use super::*;
+
+    #[test]
+    fn max_handle_leaves_out_group_payload() {
+        let tags = [
+            Tag::s(5, "30"),
+            Tag::s(102, "{ACME"),
+            Tag::s(5, "DEADBEEF"),
+            Tag::s(102, "ACME}"),
+            Tag::s(105, "31"),
+            // A group left open ends with its record.
+            Tag::s(102, "{ACME"),
+            Tag::s(0, "LINE"),
+            Tag::s(5, "32"),
+        ];
+        assert_eq!(max_handle(&tags), 0x32);
+    }
 
     /// `record_handle` reads the handle `head` does: the first `5` or `105` outside `102` groups,
     /// trimmed, in any case, with `0` and text that is no handle read as none.

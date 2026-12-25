@@ -12,7 +12,7 @@ use super::{
 };
 use super::{entity_handles, structural_start};
 use cadcraft_doc::foreign::{Foreign, ForeignObject};
-use cadcraft_doc::{NamedPageSetup, RawTag};
+use cadcraft_doc::{NamedPageSetup, RawTag, View3d};
 use cadcraft_render::dim_block_entities;
 
 struct TableWritePlan<'a> {
@@ -103,7 +103,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.f(41, s.width_factor);
         w.f(50, s.oblique.to_degrees());
         w.i(71, if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 });
-        w.f(42, 0.2);
+        w.f(42, s.last_height);
         // The built-in font goes out as `txt`, which every reader has, and a Linux font as its
         // Windows one with portable fonts; CADCraft's own name travels in `CADCRAFT` xdata
         // (`1000 FONT`, name) so the style reopens with it.
@@ -151,15 +151,25 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.i(70, i64::from(v.layout.is_some()));
         w.f(40, v.height);
         let twist = cadcraft_geom::norm_angle(v.twist);
-        w.p2(10, dxf_ext::model_center_to_dcs(v.center, twist));
+        // A plan view, unless the file gave a 3D one.
+        let view = v.view3d.unwrap_or_else(|| View3d {
+            direction: Vec3::Z,
+            target: Vec3::ZERO,
+            center: dxf_ext::model_center_to_dcs(v.center, twist),
+            lens_length: 50.0,
+            front_clip: 0.0,
+            back_clip: 0.0,
+            mode: 0,
+        });
+        w.p2(10, view.center);
         w.f(41, v.width);
-        w.p(11, Vec3::Z);
-        w.p(12, Vec3::ZERO);
-        w.f(42, 50.0);
-        w.f(43, 0.0);
-        w.f(44, 0.0);
+        w.p(11, view.direction);
+        w.p(12, view.target);
+        w.f(42, view.lens_length);
+        w.f(43, view.front_clip);
+        w.f(44, view.back_clip);
         w.f(50, twist.to_degrees());
-        w.i(71, 0);
+        w.i(71, view.mode);
         w.i(281, 0);
         w.i(72, 0);
         let xdata = [("LAYERSTATE", v.layer_state.as_deref()), ("LAYOUT", v.layout.as_deref().filter(|l| !l.is_empty()))];
@@ -306,6 +316,12 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
                 if matches!(*code, 69 | 70) && v.get(*field) == defaults.get(*field) {
                     continue;
                 }
+                // The jog angle also goes in radians in the xdata, which CADCraft versions that
+                // took group 50 as radians apply over the group, so they keep the angle (#4757).
+                if matches!(enc, DimVal::Angle(_)) && v.get(*field) != defaults.get(*field) {
+                    newer.i(1070, i64::from(*code));
+                    newer.dimval(*code, enc.clone(), true);
+                }
                 w.dimval(*code, enc, false);
             } else if v.get(*field) != defaults.get(*field) {
                 newer.i(1070, i64::from(*code));
@@ -329,7 +345,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
     w.s(0, "ENDTAB");
 }
 
-fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
+fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize {
     w.s(0, "SECTION");
     w.s(2, "HEADER");
     w.s(9, "$ACADVER");
@@ -343,7 +359,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
         w.s(9, "$EXTMAX");
         w.p(10, ext.max.to3(0.0));
     }
-    header_vars(w, d);
+    header_vars(w, d, version, bridge);
     let seed_pos = w.t.len();
     w.s(9, "$HANDSEED");
     w.s(5, "0");
@@ -528,8 +544,8 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         (43, page.margins_mm[3]),
         (44, paper_w),
         (45, paper_h),
-        (46, 0.0),
-        (47, 0.0),
+        (46, page.plot_offset[0]),
+        (47, page.plot_offset[1]),
         (48, page.plot_window[0]),
         (49, page.plot_window[1]),
         (140, page.plot_window[2]),
@@ -581,6 +597,9 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
+                // The offset is read as a pair: a bad pair reads as 0,0, so a changed value that
+                // equals a zero it was read as would otherwise count as unchanged.
+                || (matches!(code, 46 | 47) && page.plot_offset != kept.page.plot_offset)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
                         || (page.paper_mm.is_none()
@@ -1343,7 +1362,8 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
     let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
-    let groups: Vec<(&Group, String)> = plan.d.groups.iter().filter(|g| !g.name.is_empty()).map(|g| (g, w.h())).collect();
+    let groups: Vec<(&Group, String)> =
+        plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
     let mleader_handles: Vec<String> = plan.cx.mleader_styles.iter().map(|(_, h)| h.clone()).collect();
     let page_setups = page_setup_handles(w, plan.d);
@@ -1767,12 +1787,14 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
+/// `old_visual_styles`: whether visual styles in the layout from before 2013 are written.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
     target: Version,
     frozen_341: bool,
     bridge: bool,
+    old_visual_styles: bool,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -1866,6 +1888,29 @@ pub(super) fn tags_kept_for(
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
+    // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
+    // The handles are allocated here, before the entities are written, so common_x can give
+    // each member its back-pointer; write_objects reuses them. Entities kept as raw records
+    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
+    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
+    // the reactors earlier groups added.
+    let present: std::collections::HashSet<Handle> =
+        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
+    cx.group_handles = d
+        .groups
+        .iter()
+        .filter(|g| !g.name.is_empty())
+        .map(|g| {
+            let gh = w.h();
+            let mut seen = std::collections::HashSet::new();
+            for m in g.members.iter().filter(|m| present.contains(m)) {
+                if seen.insert(*m) {
+                    w.reactors.entry(*m).or_default().push(gh.clone());
+                }
+            }
+            gh
+        })
+        .collect();
     let default_table_style = [TableStyle::default()];
     let table_styles: &[TableStyle] = if d.table_styles.is_empty() { &default_table_style } else { &d.table_styles };
     cx.table_styles = table_styles.iter().map(|s| (s.name.clone(), w.h())).collect();
@@ -1886,6 +1931,9 @@ pub(super) fn tags_kept_for(
     if let Some(name) = d.header.get("CMLEADERSTYLE").and_then(HVal::as_str) {
         xrecords.push((dxf_ext::MLEADER_STYLE_KEY.into(), w.h(), vec![name.to_string()]));
     }
+    // Only a file that holds the styles all the same says where they came from (an autosave).
+    let older_styles = old_visual_styles && version >= Version::R2013 && d.foreign.older_styles;
+    xrecords.extend(older_styles.then(|| (dxf_ext::OLDER_STYLES_KEY.into(), w.h(), vec!["1".into()])));
     let ucs_name = model_ucs(d).name;
     if !ucs_name.is_empty() {
         xrecords.push((dxf_ext::UCS_NAME_KEY.into(), w.h(), vec![ucs_name]));
@@ -1957,7 +2005,7 @@ pub(super) fn tags_kept_for(
     let model_layout = w.h();
     let layout_handles: Vec<String> = ps_brs.iter().map(|_| w.h()).collect();
 
-    let seed_pos = write_header(&mut w, d, version);
+    let seed_pos = write_header(&mut w, d, version, bridge);
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
@@ -2141,6 +2189,7 @@ pub(super) fn tags_kept_for(
             modern: version >= Version::R2013,
             target_modern: target >= Version::R2013,
             strings,
+            old_visual_styles,
             bridge,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },

@@ -534,6 +534,8 @@ fn fetch(
     cx.files += 1;
     let (mut x, read_as, _) =
         read(&file, Some((&canon, depth)), cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
+    // Its labels keep what they show here, written back by REFEDIT and once bound.
+    crate::cmd::blocks::roomtag::receive(&mut x);
     cx.chain.push(canon);
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();

@@ -577,3 +577,116 @@ fn refedit_opens_the_nested_spelling_named() {
     s.execute("refedit", &json!({"handle":h.hex(),"nested":"tag"})).unwrap();
     assert_eq!(s.doc().unwrap().refedit.as_ref().unwrap().block, "tag");
 }
+
+fn circle(s: &mut Session) {
+    s.execute("circle", &json!({"center":[0,0],"radius":1})).unwrap();
+}
+
+#[test]
+fn block_editor_saves_into_the_entry_it_opened() {
+    let mut s = mismatched();
+    let other = s.doc().unwrap().blocks["tag"].clone();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    for saved in [2, 3] {
+        circle(&mut s);
+        s.execute("bsave", &json!({})).unwrap();
+        let host = &s.state().unwrap().block_edit.as_ref().unwrap().host.doc;
+        assert!(Arc::ptr_eq(&host.blocks["tag"], &other), "the other definition was overwritten");
+        assert_eq!(host.blocks["TAG"].entities.len(), saved);
+    }
+    circle(&mut s);
+    let recovered = s.state().unwrap().recovery_drawing().unwrap();
+    assert!(Arc::ptr_eq(&recovered.blocks["tag"], &other), "recovery overwrote the other definition");
+    assert_eq!(recovered.blocks["TAG"].entities.len(), 4);
+    s.execute("bclose", &json!({"save":true})).unwrap();
+    let blocks = &s.doc().unwrap().blocks;
+    assert!(Arc::ptr_eq(&blocks["tag"], &other));
+    assert_eq!(blocks["TAG"].entities.len(), 4);
+}
+
+#[test]
+fn bedit_switches_to_the_other_spelling() {
+    let mut s = mismatched();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    let r = s.execute("bedit", &json!({"name":"tag"})).unwrap();
+    assert_eq!(r["block"], "tag");
+}
+
+#[test]
+fn bsaveas_the_other_spelling_is_a_separate_existing_block() {
+    let mut s = mismatched();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    circle(&mut s);
+    s.execute("bsave", &json!({})).unwrap();
+    circle(&mut s);
+    assert!(s.execute("bsaveas", &json!({"name":"tag"})).is_err(), "saved over the other spelling without `replace`");
+    s.execute("bsaveas", &json!({"name":"tag","replace":true})).unwrap();
+    s.execute("bclose", &json!({"save":false})).unwrap();
+    let blocks = &s.doc().unwrap().blocks;
+    assert_eq!(blocks["TAG"].entities.len(), 2, "the edited entry lost its saved definition");
+    assert_eq!(blocks["tag"].entities.len(), 3);
+    assert_eq!(blocks["tag"].name, "tag");
+}
+
+#[test]
+fn bsaveas_typed_as_the_other_spelling_asks_before_redefining_it() {
+    let mut s = siblings();
+    let other = s.doc().unwrap().blocks["tag"].clone();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    circle(&mut s);
+    s.script("BSAVEAS\ntag\n").unwrap();
+    assert!(s.prompt_text().contains("Redefine"), "{}", s.prompt_text());
+    s.script("No\n").unwrap();
+    let host = &s.state().unwrap().block_edit.as_ref().unwrap().host.doc;
+    assert!(Arc::ptr_eq(&host.blocks["tag"], &other));
+    s.script("BSAVEAS\ntag\nYes\n").unwrap();
+    let host = &s.state().unwrap().block_edit.as_ref().unwrap().host.doc;
+    assert_eq!((host.blocks["tag"].name.as_str(), host.blocks["tag"].entities.len()), ("tag", 1));
+    assert!(host.blocks["TAG"].entities.is_empty());
+}
+
+#[test]
+fn bsaveas_a_new_name_keeps_the_other_spelling() {
+    let mut s = siblings();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    circle(&mut s);
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({})).unwrap();
+    let saved = s.doc().unwrap().blocks["TAG"].clone();
+    s.execute("bedit", &json!({"name":"tag"})).unwrap();
+    circle(&mut s);
+    circle(&mut s);
+    s.execute("bsaveas", &json!({"name":"Suite"})).unwrap();
+    s.execute("bclose", &json!({"save":false})).unwrap();
+    let blocks = &s.doc().unwrap().blocks;
+    assert!(Arc::ptr_eq(&blocks["TAG"], &saved), "the other spelling took the edited block's definition");
+    assert!(blocks["tag"].entities.is_empty());
+    assert_eq!(blocks["Suite"].entities.len(), 2);
+}
+
+#[test]
+fn block_editor_saves_a_block_containing_the_other_spelling_but_not_itself() {
+    let mut s = siblings();
+    s.execute("bedit", &json!({"name":"tag"})).unwrap();
+    insert(&mut s, "TAG");
+    s.execute("bsave", &json!({})).unwrap();
+    insert(&mut s, "tag");
+    assert!(s.execute("bsave", &json!({})).is_err(), "a block saved containing itself");
+}
+
+#[test]
+fn bsaveas_checks_for_loops_through_the_saved_source() {
+    let mut s = siblings();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    insert(&mut s, "TAG");
+    s.execute("bsaveas", &json!({"name":"tag","replace":true})).unwrap();
+    s.execute("bclose", &json!({"save":false})).unwrap();
+
+    let mut s = siblings();
+    s.execute("bedit", &json!({"name":"TAG"})).unwrap();
+    let inner = insert(&mut s, "tag");
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("erase", &json!({"handles":[inner.hex()]})).unwrap();
+    insert(&mut s, "TAG");
+    assert!(s.execute("bsaveas", &json!({"name":"tag","replace":true})).is_err(), "saved TAG -> tag -> TAG");
+}

@@ -2,7 +2,7 @@
 //! (a bitmap inside an OLE2FRAME), so it is in the drawing file itself and shows again when the
 //! drawing is saved and opened. Bytes that are not a PNG that reads are refused.
 
-use cadcraft_engine::cmd::file::{IoHooks, base64_encode, set_image_decoder, set_io};
+use cadcraft_engine::cmd::file::{base64_encode, set_image_decoder};
 use cadcraft_engine::doc::{EntityKind, OleKey, Raster, Unknown, ole_key};
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, Session};
@@ -11,11 +11,7 @@ use serde_json::json;
 use crate::temp_dir::TempDir;
 
 fn hooks() {
-    set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
 }
 
