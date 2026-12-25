@@ -1,6 +1,7 @@
 //! The Command Aliases dialog (ALIASEDIT typed or from a menu): the user's aliases next to the
-//! built-in ones, Add, Edit and Remove, then OK or Apply. Built-in aliases are read-only; Edit on
-//! one adds a user alias of the same name, which wins over it. The filter also finds commands no
+//! built-in ones, Add, Edit and Remove, then OK or Apply. A built-in alias can be turned off and on
+//! again. Edit on one adds a user alias: of the same name it wins over the built-in one, of another
+//! name it takes its place, and the built-in one is turned off. The filter also finds commands no
 //! alias starts; Add begins with the one picked. The dialog edits a copy and sends only the
 //! differences to ALIASEDIT, so it never forgets the alias file REINIT reads.
 
@@ -19,6 +20,8 @@ pub struct Form {
     pub command: String,
     /// The user alias Edit was opened on (`None` when adding, or overriding a built-in).
     pub editing: Option<String>,
+    /// The built-in alias Edit was opened on: saving under another name turns it off.
+    pub built_in: Option<String>,
 }
 
 /// The dialog while open.
@@ -28,6 +31,9 @@ pub struct AliasDlgState {
     pub user: BTreeMap<String, String>,
     /// The user aliases ALIASEDIT holds now (OK and Apply send the difference).
     pub applied: BTreeMap<String, String>,
+    /// The built-in aliases turned off as edited, and those ALIASEDIT holds off now.
+    pub off: BTreeSet<String>,
+    pub applied_off: BTreeSet<String>,
     /// The alias file loaded last, which REINIT reads again.
     pub file: Option<String>,
     pub selected: Option<String>,
@@ -47,18 +53,23 @@ pub struct AliasDlgState {
 
 /// Whether Import… asks first: the file would replace the user's aliases or the edits not applied yet.
 pub fn import_replaces_something(st: &AliasDlgState) -> bool {
-    !st.user.is_empty() || !st.applied.is_empty()
+    !st.user.is_empty() || !st.applied.is_empty() || st.off != st.applied_off
 }
 
-/// The user aliases and alias file ALIASEDIT holds now.
-fn current(app: &mut CadApp) -> (BTreeMap<String, String>, Option<String>) {
+/// The built-in aliases an ALIASEDIT result lists as turned off.
+fn turned_off(listing: &Value) -> BTreeSet<String> {
+    listing.get("off").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+/// The user aliases, the built-in ones turned off and the alias file ALIASEDIT holds now.
+fn current(app: &mut CadApp) -> (BTreeMap<String, String>, BTreeSet<String>, Option<String>) {
     let listing = app.session.execute("aliasedit", &json!({})).unwrap_or_default();
     let aliases = listing
         .get("aliases")
         .and_then(Value::as_object)
         .map(|m| m.iter().filter_map(|(a, c)| Some((a.clone(), c.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    (aliases, listing.get("file").and_then(Value::as_str).map(str::to_string))
+    (aliases, turned_off(&listing), listing.get("file").and_then(Value::as_str).map(str::to_string))
 }
 
 /// The built-in aliases: lower-case alias → command id, the first command naming it winning as
@@ -85,8 +96,8 @@ pub fn open(app: &mut CadApp) {
         st.raise = true;
         return;
     }
-    let (user, file) = current(app);
-    app.alias_dlg = Some(AliasDlgState { applied: user.clone(), user, file, ..Default::default() });
+    let (user, off, file) = current(app);
+    app.alias_dlg = Some(AliasDlgState { applied: user.clone(), user, applied_off: off.clone(), off, file, ..Default::default() });
     app.ui.dialog = Some("aliasedit".into());
 }
 
@@ -121,6 +132,9 @@ pub fn save_form(st: &mut AliasDlgState) {
             if let Some(old) = &form.editing {
                 st.user.remove(old);
             }
+            if let Some(old) = form.built_in.filter(|old| *old != name) {
+                st.off.insert(old);
+            }
             st.user.insert(name.clone(), id);
             st.selected = Some(name);
             st.picked = None;
@@ -133,17 +147,30 @@ pub fn save_form(st: &mut AliasDlgState) {
 
 /// Send the changes to ALIASEDIT; true when it took them all. ALIASEDIT applies aliases one by
 /// one, so after a refusal the dialog reads back what it holds instead of assuming nothing changed.
+/// The edits then go on top of what was read, so the next Apply does not undo a change a script made
+/// while the dialog was open.
 pub fn apply(app: &mut CadApp) -> bool {
     let Some(st) = app.alias_dlg.as_ref() else { return true };
     let set: Map<String, Value> = st.user.iter().filter(|(a, c)| st.applied.get(*a) != Some(*c)).map(|(a, c)| (a.clone(), json!(c))).collect();
-    let remove: Vec<&String> = st.applied.keys().filter(|a| !st.user.contains_key(*a)).collect();
-    if set.is_empty() && remove.is_empty() {
+    let remove: Vec<String> = st.applied.keys().filter(|a| !st.user.contains_key(*a)).cloned().collect();
+    let (turn_off, turn_on): (Vec<String>, Vec<String>) = st.off.symmetric_difference(&st.applied_off).cloned().partition(|a| st.off.contains(a));
+    let builtin: Map<String, Value> =
+        turn_off.iter().map(|a| (a.clone(), json!(false))).chain(turn_on.iter().map(|a| (a.clone(), json!(true)))).collect();
+    if set.is_empty() && remove.is_empty() && builtin.is_empty() {
         return true;
     }
-    let r = app.run("aliasedit", json!({ "set": set, "remove": remove }));
-    let (applied, file) = current(app);
+    let r = app.run("aliasedit", json!({ "set": set, "remove": remove, "builtin": builtin }));
+    let (applied, applied_off, file) = current(app);
     let Some(st) = app.alias_dlg.as_mut() else { return r.is_ok() };
+    let edited: Vec<(String, String)> = set.keys().filter_map(|a| st.user.get_key_value(a)).map(|(a, c)| (a.clone(), c.clone())).collect();
+    st.user = applied.clone();
+    st.user.retain(|a, _| !remove.contains(a));
+    st.user.extend(edited);
+    st.off = applied_off.clone();
+    st.off.retain(|a| !turn_on.contains(a));
+    st.off.extend(turn_off);
     st.applied = applied;
+    st.applied_off = applied_off;
     st.file = file;
     match r {
         Ok(_) => {
@@ -205,6 +232,8 @@ pub fn import(app: &mut CadApp, path: &str) -> Result<(), String> {
             if let Some(st) = app.alias_dlg.as_mut() {
                 st.user = aliases.clone();
                 st.applied = aliases;
+                st.off = turned_off(&v);
+                st.applied_off = st.off.clone();
                 st.file = Some(file);
                 st.form = None;
                 st.selected = None;
@@ -263,7 +292,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let mut names: Vec<&String> = st.user.keys().chain(built.keys().filter(|a| !st.user.contains_key(*a))).collect();
         names.sort();
         // A filter also finds the commands that none of these aliases starts.
-        let started: BTreeSet<&str> = names.iter().filter_map(|a| st.user.get(*a).or_else(|| built.get(*a))).map(String::as_str).collect();
+        let started: BTreeSet<&str> =
+            names.iter().filter_map(|a| st.user.get(*a).or_else(|| built.get(*a).filter(|_| !st.off.contains(*a)))).map(String::as_str).collect();
         let bare = |id: &str| !f.is_empty() && id.contains(&f) && !id.contains('.') && !started.contains(id);
         let mut without: Vec<&str> = cadcraft_engine::command_specs().iter().map(|c| c.id).filter(|id| bare(id)).collect();
         without.sort_unstable();
@@ -288,7 +318,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     let selected = st.selected.as_deref() == Some(name.as_str());
                     selected_shown |= selected;
                     let text = RichText::new(name.to_ascii_uppercase());
-                    if ui.selectable_label(selected, if mine { text } else { text.weak() }).clicked() {
+                    let row = ui.selectable_label(selected, if mine { text } else { text.weak() });
+                    if row.clicked() {
                         st.selected = Some(name.clone());
                         st.picked = None;
                     }
@@ -296,8 +327,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     let note = match (mine, built.contains_key(name)) {
                         (true, true) => crate::tl!("overrides built-in"),
                         (true, false) => "",
+                        (false, _) if st.off.contains(name) => crate::tl!("built-in, off"),
                         (false, _) => crate::tl!("built-in"),
                     };
+                    if !note.is_empty() {
+                        ui.ctx().accesskit_node_builder(row.id, |node| node.set_description(note));
+                    }
                     ui.label(RichText::new(note).small());
                     ui.end_row();
                 }
@@ -326,13 +361,26 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 && let Some(s) = &sel
             {
                 let command = st.user.get(s).or_else(|| built.get(s)).cloned().unwrap_or_default();
-                st.form = Some(Form { alias: s.to_ascii_uppercase(), command: command.to_ascii_uppercase(), editing: sel_mine.then(|| s.clone()) });
+                st.form = Some(Form {
+                    alias: s.to_ascii_uppercase(),
+                    command: command.to_ascii_uppercase(),
+                    editing: sel_mine.then(|| s.clone()),
+                    built_in: (!sel_mine).then(|| s.clone()),
+                });
                 st.error = None;
             }
             if ui.add_enabled(sel_mine, egui::Button::new(crate::tl!("Remove"))).clicked()
                 && let Some(s) = &sel
             {
                 st.user.remove(s);
+            }
+            let off = sel.as_ref().is_some_and(|s| st.off.contains(s));
+            let toggle = egui::Button::new(if off && !sel_mine { crate::tl!("Turn on") } else { crate::tl!("Turn off") });
+            if ui.add_enabled(sel_known && !sel_mine, toggle).clicked()
+                && let Some(s) = sel
+                && !st.off.remove(&s)
+            {
+                st.off.insert(s);
             }
             let import = ui
                 .add_enabled(can_pick, egui::Button::new(crate::tl!("Import…")))

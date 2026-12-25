@@ -319,10 +319,17 @@ pub fn confirm(app: &mut CadApp) -> bool {
             }
         };
     }
-    // The start point on screen: -ATTDEF takes the other answers and asks only for the point (and,
-    // for Align and Fit, the baseline's second endpoint).
+    // The start point on screen: ATTDEF takes the other answers and asks only for the point (and,
+    // for Align and Fit, the baseline's second endpoint). The session starts it, as `CadApp::start`
+    // would open this dialog again; like it, this drops a paste still waiting for the clipboard,
+    // which would cancel ATTDEF when it came.
+    if !app.paste.running {
+        app.paste.cancel();
+    }
     app.session.attdef_answers = Some(p);
-    app.start("-attdef");
+    if let Err(e) = app.session.start("attdef") {
+        app.session.echo(e.to_string());
+    }
     if app.session.running.as_ref().is_some_and(|r| r.id == "attdef") {
         true
     } else {

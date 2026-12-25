@@ -420,7 +420,8 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             start = Some(c.id);
                         }
                         ui.label(crate::i18n::t(c.label));
-                        ui.label(RichText::new(if c.aliases.is_empty() { String::new() } else { c.aliases.join(", ").to_ascii_uppercase() }).small());
+                        let on: Vec<&str> = c.aliases.iter().copied().filter(|a| !cadcraft_engine::cmd::file::built_in_alias_off(a)).collect();
+                        ui.label(RichText::new(on.join(", ").to_ascii_uppercase()).small());
                         ui.end_row();
                     }
                 });

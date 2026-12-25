@@ -41,9 +41,15 @@ a `.pgp` file, loads it the same way, shows its path and warnings, and remembers
 from; on the web (no native file dialog) type `ALIASEDIT` with the file's contents in its `text`
 parameter instead.
 
+A built-in alias can be turned off, so that its name starts nothing: select it in the dialog and
+choose **Turn off** (**Turn on** brings it back), or run `aliasedit {"builtin": {"c": false}}`.
+A system variable of the same name (CLAYER) still answers to it.
+**Edit…** on a built-in alias gives its name to another command, or gives its command another name
+and turns the old one off. Loading an alias file leaves these choices as they are; `clear` undoes them.
+
 Aliases are user settings, never part of a drawing. The desktop and web apps keep them, and the
 file REINIT reads, with your other preferences, so aliases added, edited, imported or removed in
-the Command Aliases dialog (or with ALIASEDIT's `set`, `remove` and `clear`) are there after a
+the Command Aliases dialog (or with ALIASEDIT's `set`, `remove`, `builtin` and `clear`) are there after a
 restart, and REINIT reads the same file again. The headless CLI keeps no preferences: there,
 aliases last for that run.
 
