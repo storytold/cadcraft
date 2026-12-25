@@ -471,24 +471,76 @@ impl PlotM {
         !self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
 
-    /// The offset: answered, else none (centred where only that is available).
+    /// Whether the plot is of a layout's stored window or extents, which sit on the sheet by the
+    /// page setup's centring and plot offset (#3821), and not of its sheet in place.
+    fn places_stored_area(&self, s: &Session) -> bool {
+        // A sheet answered for a page setup plots in place.
+        if !self.on_layout(s) || self.a.area == Some(Area::Layout) {
+            return false;
+        }
+        if self.form == Form::PageSetup {
+            // The stored placement is edited whatever device the page is set for.
+            return self.page(s).is_some_and(|p| {
+                let saved = cadcraft_render::paper::saved_plot(&p);
+                saved.window.is_some() || saved.extents
+            });
+        }
+        matches!(self.plotted_area(s), "Window" | "Extents")
+    }
+
+    /// The offset: answered, else the stored placement of a layout's stored area, else none
+    /// (centred where only that is available).
     fn offset(&self, s: &Session) -> Offset {
-        self.a.offset.unwrap_or(if self.center_only(s) { Offset::Center } else { Offset::At(0.0, 0.0) })
+        if let Some(o) = self.a.offset {
+            return o;
+        }
+        if self.center_only(s) {
+            return Offset::Center;
+        }
+        if self.places_stored_area(s)
+            && let Some(p) = self.page(s)
+        {
+            let unit = self.unit_mm(s);
+            // A stored pair the plots refuse (a value not finite or past the limit) counts as none.
+            let valid = p.plot_offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_OFFSET_MM);
+            let [x, y] = if valid { p.plot_offset.map(|v| v / unit) } else { [0.0; 2] };
+            return if p.center { Offset::Center } else { Offset::At(x, y) };
+        }
+        Offset::At(0.0, 0.0)
+    }
+
+    /// The `plot` / `pagesetup` parameters of an answered offset on a layout's stored area: its
+    /// centring, and its plot offset in millimetres when not centred. Empty when not answered.
+    fn placement_params(&self, s: &Session, offset_key: &str) -> Vec<(&'static str, Value)> {
+        if !self.places_stored_area(s) {
+            return Vec::new();
+        }
+        match self.a.offset {
+            Some(Offset::Center) => vec![("center", json!(true))],
+            Some(Offset::At(x, y)) => {
+                let unit = self.unit_mm(s);
+                vec![("center", json!(false)), (if offset_key == "offset" { "offset" } else { "plotOffset" }, json!([x * unit, y * unit]))]
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The area a plot of the layout covers, as its keyword: its whole sheet, its extents, a
-    /// picked window (when the saved box is valid) or the live view.
+    /// picked window (when the saved box is valid) or the live view. An SVG layout places its
+    /// saved window, but shows the whole sheet for any other stored area.
     fn plotted_area(&self, s: &Session) -> &'static str {
         let Some(page) = self.page(s) else { return "Layout" };
-        match page.plot_area.to_ascii_lowercase().as_str() {
+        let area = match page.plot_area.to_ascii_lowercase().as_str() {
             "window" if cadcraft_render::paper::page_window(&page).is_ok() => "Window",
             "extents" => "Extents",
             "display" => "Display",
             _ => "Layout",
-        }
+        };
+        let svg = self.device(s).is_some_and(|d| d.output == PlotOutput::Svg);
+        if svg && area != "Window" { "Layout" } else { area }
     }
 
-    /// Whether this plots a layout to SVG, which still exports the whole sheet.
+    /// Whether this plots a layout to SVG, which places a saved window but not the other areas.
     fn svg_plot(&self, s: &Session) -> bool {
         self.form == Form::Plot && self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
@@ -499,10 +551,6 @@ impl PlotM {
     fn shown_area(&self, s: &Session) -> &'static str {
         if !self.on_layout(s) {
             return "Display";
-        }
-        // CADCraft SVG still exports a layout's whole sheet.
-        if self.svg_plot(s) {
-            return "Layout";
         }
         match self.form {
             Form::Plot => self.plotted_area(s),
@@ -682,6 +730,10 @@ impl PlotM {
                 o.insert("window".into(), w);
             }
         }
+        // An answered offset on a layout's stored area is stored with it (#3821).
+        for (k, v) in self.placement_params(s, "plotOffset") {
+            o.insert(k.into(), v);
+        }
         match self.scale(s) {
             Scale::Fit => {
                 o.insert("scaleToFit".into(), json!(true));
@@ -737,8 +789,6 @@ impl PlotM {
                 if let Some(w) = window {
                     o.insert("window".into(), w);
                 }
-            } else if self.svg_plot(s) {
-                o.insert("plotArea".into(), json!("layout"));
             }
         } else {
             let (area, window) = match self.a.area.unwrap_or(Area::Display) {
@@ -765,6 +815,11 @@ impl PlotM {
                     o.insert("center".into(), json!(false));
                     o.insert("offset".into(), json!([x * unit, y * unit]));
                 }
+            }
+        } else {
+            // A layout's stored area is placed by the answered offset, not the page setup's.
+            for (k, v) in self.placement_params(s, "offset") {
+                o.insert(k.into(), v);
             }
         }
         o.insert("fit".into(), json!(self.scale(s) == Scale::Fit));
@@ -876,8 +931,8 @@ impl Interactive for PlotM {
             Ask::UpsideDown => yes_no_q("Plot upside down?", false),
             Ask::Area if layout => {
                 // -PLOT shows what the plot covers; -PAGESETUP what the page setup stores. SVG
-                // offers only the sheet it really exports.
-                let areas: &[&str] = if self.svg_plot(s) { &["Layout"] } else { &["Display", "Extents", "Layout", "Window"] };
+                // offers the sheet and a window, not extents or display.
+                let areas: &[&str] = if self.svg_plot(s) { &["Layout", "Window"] } else { &["Display", "Extents", "Layout", "Window"] };
                 Prompt::new("Which plot area?", KW).kw(areas).default(self.shown_area(s))
             }
             Ask::Area => Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Limits", "View", "Window"]).default("Display"),
@@ -897,7 +952,8 @@ impl Interactive for PlotM {
                     Offset::At(x, y) => format!("{},{}", number_text(x), number_text(y)),
                 };
                 let p = Prompt::new(format!("Enter plot offset in {units} (x,y)"), VALUE).default(default);
-                if layout { p } else { p.kw(&["Center"]) }
+                // A layout's stored area can be centred; its sheet plots in place.
+                if layout && !self.places_stored_area(s) { p } else { p.kw(&["Center"]) }
             }
             Ask::Styles => yes_no_q("Plot with plot styles?", true),
             Ask::Table => {
@@ -992,8 +1048,8 @@ impl Interactive for PlotM {
                 // setup stores the same area. Enter leaves the stored area untouched; an explicit
                 // Window answer picks new corners.
                 if let Some(k) = keyword(&i)? {
-                    if self.svg_plot(s) && k != "Layout" {
-                        return Err(refuse("CADCraft SVG plots a layout's whole sheet: choose Layout, or plot with PDF or PNG."));
+                    if self.svg_plot(s) && matches!(k, "Extents" | "Display") {
+                        return Err(refuse("CADCraft SVG plots a layout's sheet or a window: choose Layout or Window, or plot with PDF or PNG."));
                     }
                     match k {
                         "Layout" => self.a.area = Some(Area::Layout),
@@ -1061,7 +1117,7 @@ impl Interactive for PlotM {
                     if self.center_only(s) {
                         return Err(refuse("An SVG plot of model space keeps its extents view: only Center is available."));
                     }
-                    if self.on_layout(s) && (x != 0.0 || y != 0.0) {
+                    if self.on_layout(s) && !self.places_stored_area(s) && (x != 0.0 || y != 0.0) {
                         return Err(refuse("A layout plots its sheet in place: only the offset 0,0 is available."));
                     }
                     let unit = self.unit_mm(s);

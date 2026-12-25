@@ -838,3 +838,22 @@ fn block_editors_and_refedit_keep_lock_and_placement_and_query_works_by_handle_o
     assert!(locked(&s, leaf));
     assert_eq!(block_image(&s, leaf).insert, Vec3::new(10.0, 0.0, 0.0), "an authorized move saves in the definition");
 }
+
+#[test]
+fn imlock_refuses_a_block_that_is_not_a_string_and_changes_nothing() {
+    hooks();
+    let mut s = Session::new();
+    let h = add_image(&mut s, (0.0, 0.0), false);
+    let before = s.state().unwrap().doc.clone();
+    let history = stacks(&s);
+    let by_handle = json!({ "handle": h.hex(), "block": 123, "locked": true });
+    s.set_selection(vec![h]);
+    let by_selection = json!({ "block": ["TITLE"], "locked": true });
+    for params in [by_handle, by_selection] {
+        let e = s.execute("imagepositionlock", &params).expect_err("a non-string block is refused").to_string();
+        assert!(e.contains("`block`"), "the refusal names the parameter: {e}");
+        assert!(!locked(&s, h), "{params}");
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "{params} changed the drawing");
+        assert_eq!(stacks(&s), history, "{params} changed history");
+    }
+}

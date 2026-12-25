@@ -37,6 +37,8 @@ libc = "0.2"
 chrono = { workspace = true, features = ["clock"] }
 
 [dev-dependencies]
+# Counts tag comparisons in the BURST test.
+cadcraft-doc = { workspace = true, features = ["tag-probe"] }
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }
 # Reads the plotted PDFs back in the -PLOT tests, as the io crate's tests do.

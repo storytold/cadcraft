@@ -122,26 +122,32 @@ fn a_sheet_list_resolves_against_its_sheets_not_the_current_tab() {
     assert!(e.contains("limits"), "{e}");
 }
 
-/// A layout SVG plot supports only the whole sheet (its window is #3931's): an explicit area
-/// the SVG writer cannot honour is refused, not reported as a success with the sheet exported.
+/// A layout SVG plot supports the whole sheet or a window: extents and display cannot be
+/// honoured and are refused, not reported as a success with the sheet exported.
 #[test]
 fn a_layout_svg_plot_refuses_an_area_it_cannot_honour() {
     let mut s = session();
     let dir = TempDir::new("plot-layout-svg");
     let out = dir.join("w.svg");
-    let e = s
-        .execute(
-            "plot",
-            &json!({"layout": "Sheet", "output": "svg", "plotArea": "window", "window": [[0, 0], [100, 50]], "path": out.to_string_lossy()}),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("SVG") && e.contains("layout"), "{e}");
-    assert!(!out.exists(), "nothing is written");
-    // The whole sheet still exports.
+    for area in ["extents", "display"] {
+        let e =
+            s.execute("plot", &json!({"layout": "Sheet", "output": "svg", "plotArea": area, "path": out.to_string_lossy()})).unwrap_err().to_string();
+        assert!(e.contains("SVG") && e.contains(area), "{e}");
+        assert!(!out.exists(), "nothing is written");
+    }
+    // The whole sheet and a window still export.
     let r = s.execute("plot", &json!({"layout": "Sheet", "output": "svg", "plotArea": "layout", "path": out.to_string_lossy()})).unwrap();
     assert_eq!(r["format"], json!("svg"));
     assert!(std::fs::read(&out).unwrap().starts_with(b"<svg"));
+    let window_out = dir.join("window.svg");
+    let r = s
+        .execute(
+            "plot",
+            &json!({"layout": "Sheet", "output": "svg", "plotArea": "window", "window": [[0, 0], [100, 50]], "path": window_out.to_string_lossy()}),
+        )
+        .unwrap();
+    assert_eq!(r["format"], json!("svg"));
+    assert!(std::fs::read(&window_out).unwrap().starts_with(b"<svg"));
 }
 
 #[test]

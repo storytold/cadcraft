@@ -202,6 +202,7 @@ pub(super) fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
         preset: bool_or(p, "preset", false),
         lock_position: bool_or(p, "lockPosition", false),
         hidden: false,
+        field_length: 0,
     };
     // Justification and text style as TEXT and MTEXT take them (#1658); present but not a string
     // is an error (#1720).
@@ -408,6 +409,7 @@ impl AttdefM {
                 preset: self.flags & PRESET != 0,
                 lock_position: self.flags & LOCK != 0,
                 hidden: false,
+                field_length: 0,
             },
             end: self.end,
         };

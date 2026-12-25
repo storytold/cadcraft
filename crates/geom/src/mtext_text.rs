@@ -1,0 +1,577 @@
+//! MTEXT inline-format helpers shared by the crates above the geometry layer.
+
+/// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
+/// fullwidth forms): drawn in a square cell, like a big font's characters.
+pub fn is_wide(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFD)
+}
+
+/// Whether an MTEXT's contents show nothing: empty, or only spaces, paragraph breaks and formatting
+/// codes that draw no line. An underlined or overlined `\~` and a stack with a bar or a slash draw
+/// one without any character. Text without codes is checked as it is, without allocating.
+pub fn is_blank_mtext(s: &str) -> bool {
+    let blank = |s: &str| s.chars().all(char::is_whitespace);
+    if blank(s) {
+        return true;
+    }
+    if !s.contains(['\\', '{', '}']) {
+        return false;
+    }
+    let walked = formatted_mtext(s, 1.0, 0.0, 1.0, false, 1.0, 0.0);
+    blank(&walked.text) && !walked.lines_drawn
+}
+
+/// Strip MTEXT formatting codes to plain text with `\n` paragraph breaks.
+/// Stacked fractions `\S1/2;` become `1/2`; `\~` is a space; braces are dropped.
+pub fn plain_mtext(s: &str) -> String {
+    formatted_mtext(s, 1.0, 0.0, 1.0, false, 1.0, 0.0).text
+}
+
+/// Approximate the unwrapped `(width, height)` of the text an MTEXT shows, following the rules
+/// `cadcraft_fonts::layout_mtext_with` lays it out by. `width_factor` and `oblique` (radians) are the
+/// text style's. Every drawn character advances `advance` text heights at its own height, width
+/// factor and tracking, so inline `\H`, `\W` and `\T` codes (absolute or relative, nested groups
+/// restored at their closing brace) scale the run that follows them; tracking that draws characters
+/// closer together is left out, since the last one keeps its width. An East Asian wide character
+/// ([`is_wide`]) advances at least 1.6: a TrueType font draws it an em wide, with the text height as
+/// its cap height.
+/// Spaces that are not drawn (at a line start, or the extra ones in a row) take no room. A line is
+/// as tall as its tallest drawn run (tall glyphs, overlines and stacked text reach further above it,
+/// descenders and stacked text below); the lines are `line_spacing` apart by the renderer's pitch
+/// (5/3 of the line's height, or of the entity height when `exact`). Obliquing, the style's or an
+/// inline `\Q`, leans the ink past the ends of a line. Format codes past the renderer's limit are
+/// ignored, as it ignores them. No font is loaded: another TrueType glyph wider than `advance` (`@` or `W` in some fonts),
+/// or a wide one of a font whose cap height is under 0.625 em, can draw past the estimate.
+pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool, width_factor: f64, oblique: f64) -> MTextSize {
+    formatted_mtext(s, base, advance, line_spacing, exact, width_factor, oblique).size
+}
+
+/// The estimated size of an MTEXT's text: the widest line, the widest `word` (a wrapped text draws one
+/// wider than its column past it, as lines break only at spaces and tabs; Thai text, which breaks
+/// between its words too, counts as one word), the height the lines are stacked over (the renderer's block height), how far the ink rises above the top of that block, and how far it
+/// falls below its bottom (descenders, underlines, stacked text). A drawn line's glyphs, overlines and
+/// stacks can reach above its height, so the first line rises past the top. `offset` is how far
+/// paragraph indents and tab stops (drawing units) can push a line's end beyond `width`, and
+/// `lean_left` and `lean_right` how far oblique ink reaches past a line's ends.
+///
+/// A drawn line sits in its column by the attachment point (`attached`) or by its paragraph's `\p`
+/// alignment: `placed` is the leftmost and rightmost of those, as the share of the column's spare
+/// width left of the line (0 left, 0.5 centre, 1 right). A justified line that does not wrap is
+/// drawn left; a distributed line with a gap between words spans the column, so it counts as both
+/// 0 and 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MTextSize {
+    pub width: f64,
+    pub word: f64,
+    pub height: f64,
+    pub rise: f64,
+    pub fall: f64,
+    pub offset: f64,
+    pub lean_left: f64,
+    pub lean_right: f64,
+    pub attached: bool,
+    pub placed: Option<(f64, f64)>,
+}
+
+/// How far the deepest stroke-font descender reaches below the baseline, in text heights: 2 grid
+/// units under a cap height of 6 (`stroke.rs` in `cadcraft-fonts`, whose `CAP` is 6). It is a copy
+/// because `geom` sits below `fonts`. An underline is drawn at 0.2 heights below the baseline
+/// (`seg_shape` in `fonts/src/mtext.rs`), so the descent covers it.
+const DESCENT: f64 = 2.0 / 6.0;
+
+/// How far the tallest stroke-font glyph (a capital with a circumflex, 9 grid units) reaches above
+/// the baseline, in text heights. It also covers an overline (drawn at 1.2) and a stack's upper text.
+const GLYPH_REACH: f64 = 1.5;
+
+/// The least a wide character advances, in text heights: one em of a TrueType font whose cap height,
+/// which is the text height, is 0.625 em.
+const WIDE_ADVANCE: f64 = 1.6;
+
+/// The largest indent or tab position the renderer accepts (`MAX_UNITS` in `fonts/src/mtext/para.rs`).
+const MAX_UNITS: f64 = 10_000.0;
+
+/// The tab interval past the last tab stop, in entity text heights (`DEFAULT_TAB` in `fonts/src/mtext/para.rs`).
+const DEFAULT_TAB: f64 = 4.0;
+
+/// The scale of a stack's upper and lower text (`STACK_SCALE` in `fonts/src/mtext.rs`).
+const STACK_SCALE: f64 = 0.7;
+
+/// How far a stack reaches below the baseline, in text heights, by its separator and the `\A`
+/// alignment, where `seg_shape` in `fonts/src/mtext.rs` puts its lower text, which may have
+/// descenders at the stack scale.
+fn stack_sink(separator: char, valign: u8) -> f64 {
+    let bottom = match (separator, valign) {
+        // A slanted stack: the lower text and the slash just under the baseline.
+        ('#', _) => -0.1,
+        // A tolerance on the baseline, level with the text, or centred on the line.
+        ('^', 0) => 0.0,
+        ('^', 2) => -STACK_SCALE - 0.1,
+        ('^', _) => 0.45 - STACK_SCALE,
+        // A fraction: the lower text 0.12 under the bar at 0.45.
+        _ => 0.33 - STACK_SCALE,
+    };
+    -bottom + STACK_SCALE * DESCENT
+}
+
+/// The formats the renderer keeps for one MTEXT (`fmts` in `parse`, `fonts/src/mtext.rs`): its own,
+/// and one for each format code until the list is full. Codes after that change nothing.
+const MAX_FORMATS: usize = 100_000;
+
+/// The paragraph property sets the renderer keeps (`MAX_STATES` in `fonts/src/mtext/para.rs`): the
+/// default, and one for each `\p` code until the list is full.
+const MAX_STATES: usize = 10_000;
+
+/// How a paragraph's `\p…q` code aligns its lines.
+#[derive(Clone, Copy, Default)]
+enum Align {
+    /// By the attachment point.
+    #[default]
+    Attachment,
+    Left,
+    Centre,
+    Right,
+    Justify,
+    Distributed,
+}
+
+/// What the `\p` codes of an MTEXT can do to a line: the indents and tab stops that push it right,
+/// the largest over all of them, and the alignment of the open paragraph. Items are read as
+/// `ParaProps::apply` in `fonts/src/mtext/para.rs` reads them.
+#[derive(Default)]
+struct Paragraph {
+    first: f64,
+    left: f64,
+    right: f64,
+    tab: f64,
+    align: Align,
+    codes: usize,
+}
+
+impl Paragraph {
+    fn read(&mut self, argument: &str) {
+        let units = |v: &str| v.trim().parse::<f64>().ok().filter(|v| v.abs() <= MAX_UNITS).map_or(0.0, |v| v.max(0.0));
+        // The renderer keeps the alignment it has once its list of property sets is full.
+        let kept = self.codes + 1 < MAX_STATES;
+        self.codes = self.codes.saturating_add(1);
+        let argument = argument.trim();
+        let mut in_tabs = false;
+        for item in argument.strip_prefix('x').unwrap_or(argument).split(',').map(str::trim) {
+            let mut chars = item.chars();
+            let Some(key) = chars.next() else { continue };
+            let rest = chars.as_str();
+            match key {
+                'c' | 'r' | 'd' if in_tabs => self.tab = self.tab.max(units(rest)),
+                '0'..='9' | '.' | '-' if in_tabs => self.tab = self.tab.max(units(item)),
+                't' => {
+                    in_tabs = true;
+                    self.tab = self.tab.max(units(rest.trim().trim_start_matches(['c', 'r', 'd'])));
+                }
+                _ => {
+                    in_tabs = false;
+                    match key {
+                        'i' => self.first = self.first.max(units(rest)),
+                        'l' => self.left = self.left.max(units(rest)),
+                        'r' => self.right = self.right.max(units(rest)),
+                        'q' if kept => {
+                            self.align = match rest.chars().next() {
+                                Some('l') => Align::Left,
+                                Some('c') => Align::Centre,
+                                Some('r') => Align::Right,
+                                Some('j') => Align::Justify,
+                                Some('d') => Align::Distributed,
+                                Some('*') | None => Align::Attachment,
+                                Some(_) => self.align,
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// How far the indents and tab stops can push a line's end.
+    fn offset(&self) -> f64 {
+        (self.left + self.first).max(self.tab) + self.right
+    }
+}
+
+/// The inline format the walker tracks, saved at `{` and restored at `}`.
+#[derive(Clone, Copy)]
+struct Format {
+    height: f64,
+    factor: f64,
+    /// `\T`: the room of a character, as a factor of its normal advance.
+    tracking: f64,
+    /// `\A`: the vertical alignment of tolerance stacks.
+    valign: u8,
+    /// The tangent of the oblique angle, the style's or that of a `\Q`.
+    shear: f64,
+    underline: bool,
+    overline: bool,
+}
+
+impl Format {
+    /// How wide a character is drawn and spaced: its width factor, and tracking that spreads it.
+    fn spread(self) -> f64 {
+        self.factor * self.tracking.max(1.0)
+    }
+}
+
+/// The running size of the lines laid out so far, one line at a time, as the renderer lays them out.
+struct Lines {
+    base: f64,
+    advance: f64,
+    spacing: f64,
+    exact: bool,
+    width: f64,
+    widest: f64,
+    /// The width of the open word with the tabs before it that can't wrap, and of the widest one so far.
+    word: f64,
+    widest_word: f64,
+    /// Whether the open word has a character or a stack yet.
+    in_word: bool,
+    /// Tallest drawn run of the open line; 0 until it has drawn something.
+    tallest: f64,
+    /// How far the open line's stacks reach below its baseline; 0 without any.
+    sink: f64,
+    /// The width of the space a following word is preceded by, once the line has a drawn run or a
+    /// space after one.
+    pending_space: Option<f64>,
+    /// Height of the format at the latest drawn run, space or line break: the height an undrawn line takes.
+    last: f64,
+    total: f64,
+    rise: f64,
+    /// The deepest reach of a drawn line's ink below the top of the block.
+    deepest: f64,
+    lines: usize,
+    /// Whether the open line has a gap between two words.
+    gap: bool,
+    attached: bool,
+    placed: Option<(f64, f64)>,
+    lean_left: f64,
+    lean_right: f64,
+    /// Whether a line is drawn that no character of the plain text stands for.
+    lines_drawn: bool,
+}
+
+impl Lines {
+    /// Room on the open line for a part of the open word.
+    fn widen(&mut self, by: f64) {
+        self.width += by;
+        self.word += by;
+        self.widest_word = self.widest_word.max(self.word);
+    }
+
+    /// The end of the open word, where the line can wrap; `false` when there is none.
+    fn end_word(&mut self) -> bool {
+        if self.in_word {
+            self.word = 0.0;
+        }
+        std::mem::take(&mut self.in_word)
+    }
+
+    /// A drawn character at `height` and width `factor`.
+    fn word_char(&mut self, height: f64, factor: f64) {
+        if let Some(space) = self.pending_space.take() {
+            // A space is only drawn between two words of a line.
+            if self.tallest > 0.0 {
+                self.width += space;
+                self.gap = true;
+            }
+        }
+        self.widen(height * factor * self.advance);
+        self.tallest = self.tallest.max(height);
+        self.last = height;
+    }
+
+    /// The ink of a character: its underline or overline, and how far obliquing leans it.
+    fn ink(&mut self, format: Format) {
+        self.lines_drawn |= format.underline || format.overline;
+        let (above, below) = (format.shear * format.height * GLYPH_REACH, format.shear * format.height * DESCENT);
+        self.lean_right = self.lean_right.max(above).max(-below);
+        self.lean_left = self.lean_left.max(-above).max(below);
+    }
+
+    /// A character other than a space or a tab.
+    fn drawn_char(&mut self, c: char, format: Format) {
+        self.word_char(format.height, format.spread());
+        self.in_word = true;
+        if is_wide(c) {
+            self.widen(format.height * format.spread() * (WIDE_ADVANCE - self.advance).max(0.0));
+        }
+        self.ink(format);
+    }
+
+    /// A tab: past the last tab stop it moves the text on by up to a whole default interval. A line
+    /// can't wrap before its first word, so tabs there carry the word along, past the column too.
+    fn tab(&mut self, height: f64) {
+        self.word_char(height, 0.0);
+        let interval = self.base * DEFAULT_TAB;
+        self.width += interval;
+        if !self.end_word() {
+            self.word += interval;
+        }
+    }
+
+    /// A drawn stack, after its characters, with its separator.
+    fn stack(&mut self, format: Format, separator: char) {
+        // A bar or a slash takes room of its own, whatever the width factor (`seg_width`).
+        self.widen(
+            format.height
+                * match separator {
+                    '#' => 0.5,
+                    '^' => 0.0,
+                    _ => 0.2,
+                },
+        );
+        self.in_word = true;
+        self.lines_drawn |= separator != '^';
+        self.ink(format);
+        self.sink = self.sink.max(format.height * stack_sink(separator, format.valign));
+    }
+
+    /// A space: a row of them is one space, and none at a line start is drawn.
+    fn space(&mut self, height: f64, factor: f64) {
+        self.last = height;
+        self.end_word();
+        if self.tallest > 0.0 || self.pending_space.is_some() {
+            self.pending_space = Some(height * factor * self.advance);
+        }
+    }
+
+    /// Note where the open line, which has drawn something, sits in its column.
+    fn place(&mut self, align: Align) {
+        let (low, high) = match align {
+            Align::Attachment => {
+                self.attached = true;
+                return;
+            }
+            // Justified: only a wrapped line is spread, and a wrapping text fills its column anyway.
+            Align::Left | Align::Justify => (0.0, 0.0),
+            Align::Centre => (0.5, 0.5),
+            Align::Right => (1.0, 1.0),
+            Align::Distributed => (0.0, if self.gap { 1.0 } else { 0.0 }),
+        };
+        self.placed = Some(self.placed.map_or((low, high), |(a, b)| (a.min(low), b.max(high))));
+    }
+
+    /// The end of a line at a line break in the format of `height`, in a paragraph aligned `align`.
+    fn end_line(&mut self, height: f64, align: Align) {
+        self.last = height;
+        let own = if self.tallest > 0.0 { self.tallest } else { height };
+        self.total += if self.lines == 0 {
+            own
+        } else if self.exact {
+            self.base * 5.0 / 3.0 * self.spacing
+        } else {
+            own * 5.0 / 3.0 * self.spacing
+        };
+        self.lines += 1;
+        // This line's baseline is `total` below the top; its glyphs can reach above its height.
+        if self.tallest > 0.0 {
+            self.place(align);
+            self.rise = self.rise.max(own * GLYPH_REACH - self.total);
+            self.deepest = self.deepest.max(self.total + (own * DESCENT).max(self.sink));
+        }
+        self.widest = self.widest.max(self.width);
+        (self.width, self.tallest, self.pending_space) = (0.0, 0.0, None);
+        (self.sink, self.gap) = (0.0, false);
+        (self.word, self.in_word) = (0.0, false);
+    }
+}
+
+/// What the shared MTEXT walker finds.
+struct Walked {
+    text: String,
+    size: MTextSize,
+    lines_drawn: bool,
+}
+
+/// The shared MTEXT walker: the plain text, and the size of its runs for `base` height, a
+/// per-character `advance` in heights, the line spacing, and the style's width factor and obliquing.
+fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool, width_factor: f64, oblique: f64) -> Walked {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens, split_stack};
+    let base = if base.is_finite() && base > 0.0 { base } else { 1.0 };
+    // Relative heights stay within a thousandth to a thousand times the base height.
+    let (min_height, max_height) = (base * 1e-3, if (base * 1e3).is_finite() { base * 1e3 } else { f64::MAX });
+    // The fonts draw a factor this small at 1.
+    let factor = if width_factor.is_finite() && width_factor > 1e-6 { width_factor } else { 1.0 };
+    let shear = if oblique.is_finite() { oblique.tan().clamp(-10.0, 10.0) } else { 0.0 };
+    let mut format = Format { height: base, factor, tracking: 1.0, valign: 1, shear, underline: false, overline: false };
+    let mut saved_formats = Vec::new();
+    // Format codes applied so far, counted as the renderer counts its list of formats.
+    let mut formats = 1;
+    let mut paragraph = Paragraph::default();
+    let spacing = if line_spacing.is_finite() && line_spacing > 0.0 { line_spacing.clamp(0.25, 4.0) } else { 1.0 };
+    let mut lines = Lines {
+        base,
+        advance,
+        spacing,
+        exact,
+        width: 0.0,
+        widest: 0.0,
+        word: 0.0,
+        widest_word: 0.0,
+        in_word: false,
+        tallest: 0.0,
+        sink: 0.0,
+        pending_space: None,
+        last: base,
+        total: 0.0,
+        rise: 0.0,
+        deepest: 0.0,
+        lines: 0,
+        gap: false,
+        attached: false,
+        placed: None,
+        lean_left: 0.0,
+        lean_right: 0.0,
+        lines_drawn: false,
+    };
+    let s = craft_dxf::mtext::unescape_codes(s);
+    let s = s.as_ref();
+    let mut out = String::with_capacity(s.len());
+    // The text-reading rules of the renderer: a line feed ends the line, a space is a space, a
+    // carriage return is dropped and anything else is drawn.
+    let text = |lines: &mut Lines, c: char, format: Format, align: Align| match c {
+        '\r' => {}
+        '\n' => lines.end_line(format.height, align),
+        ' ' => lines.space(format.height, format.spread()),
+        '\t' => lines.tab(format.height),
+        _ => lines.drawn_char(c, format),
+    };
+    for token in Tokens::new(s, StackMode::Plain) {
+        // The format a code asks for; `None` when the token is no format code.
+        let mut next = None;
+        match token {
+            Token::Control('P' | 'N') => {
+                out.push('\n');
+                lines.end_line(format.height, paragraph.align);
+            }
+            Token::Control('~') => {
+                out.push(' ');
+                text(&mut lines, '\u{a0}', format, paragraph.align);
+            }
+            Token::Control(c @ ('\\' | '{' | '}')) => {
+                out.push(c);
+                text(&mut lines, c, format, paragraph.align);
+            }
+            Token::Control(c @ ('L' | 'l')) => next = Some(Format { underline: c == 'L', ..format }),
+            Token::Control(c @ ('O' | 'o')) => next = Some(Format { overline: c == 'O', ..format }),
+            Token::Argument('p', argument) => paragraph.read(argument),
+            Token::Stack(raw) => {
+                let stack: String = raw.chars().map(|c| if matches!(c, '^' | '#') { '/' } else { c }).collect();
+                if out.chars().last().is_some_and(|c| c.is_ascii_digit()) && stack.starts_with(|c: char| c.is_ascii_digit()) {
+                    out.push(' ');
+                }
+                let shown = stack.trim_end_matches('/');
+                out.push_str(shown);
+                // An empty stack is still one drawn object.
+                for _ in shown.chars().chain(shown.is_empty().then_some(' ')) {
+                    lines.word_char(format.height, format.factor);
+                }
+                lines.stack(format, split_stack(raw).2.unwrap_or('/'));
+            }
+            // An unknown code or a malformed `\U+` / `\M+` is shown as typed:
+            // keep the backslash and read the code as text. A trailing lone backslash is dropped.
+            Token::Unknown(c) => {
+                out.push('\\');
+                text(&mut lines, '\\', format, paragraph.align);
+                if c != '\r' {
+                    out.push(c);
+                }
+                text(&mut lines, c, format, paragraph.align);
+            }
+            Token::Char('\r') => {}
+            Token::Char(c) => {
+                out.push(c);
+                text(&mut lines, c, format, paragraph.align);
+            }
+            Token::Argument(code @ ('H' | 'W' | 'T'), argument) => {
+                let argument = argument.trim();
+                let relative = argument.strip_suffix(['x', 'X']);
+                if let Some(value) = relative.unwrap_or(argument).trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
+                    match code {
+                        // An absolute height is used as written; a relative one compounds within the bounds.
+                        'H' if value > 0.0 && value < 1e6 => {
+                            let height = if relative.is_some() { (format.height * value).min(max_height).max(min_height) } else { value };
+                            next = Some(Format { height, ..format });
+                        }
+                        'W' if value > 0.01 && value < 100.0 => {
+                            let factor = if relative.is_some() { (format.factor * value).clamp(0.01, 100.0) } else { value };
+                            next = Some(Format { factor, ..format });
+                        }
+                        // The range the renderer holds tracking to (`MIN_TRACKING`, `MAX_TRACKING`).
+                        'T' if value > 0.0 => {
+                            let tracking = (if relative.is_some() { format.tracking * value } else { value }).clamp(0.75, 4.0);
+                            next = Some(Format { tracking, ..format });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Token::Argument('Q', argument) => {
+                if let Some(angle) = argument.trim().parse::<f64>().ok().filter(|v| v.abs() < 85.0) {
+                    next = Some(Format { shear: angle.to_radians().tan().clamp(-10.0, 10.0), ..format });
+                }
+            }
+            Token::Argument('A', argument) => {
+                if let Ok(valign @ 0..=2) = argument.trim().parse::<u8>() {
+                    next = Some(Format { valign, ..format });
+                }
+            }
+            // Fonts and colours change no measure, but each takes a place in the list of formats.
+            Token::Argument('f' | 'F', argument) if argument.split('|').next().is_some_and(|name| !name.trim().is_empty()) => {
+                next = Some(format);
+            }
+            Token::Argument('C', argument) if argument.trim().parse::<u16>().is_ok() => next = Some(format),
+            Token::Argument('c', argument) if argument.trim().parse::<u32>().is_ok() => next = Some(format),
+            // The renderer saves at most 256 formats; a closing brace restores the latest saved one.
+            Token::OpenGroup => {
+                if saved_formats.len() < 256 {
+                    saved_formats.push(format);
+                }
+            }
+            Token::CloseGroup => {
+                if let Some(saved) = saved_formats.pop() {
+                    format = saved;
+                }
+            }
+            _ => {}
+        }
+        if let Some(next) = next
+            && formats < MAX_FORMATS
+        {
+            formats += 1;
+            format = next;
+        }
+    }
+    // The last line is always laid out, even when empty; it takes the height of the latest run.
+    lines.end_line(lines.last, paragraph.align);
+    let size = MTextSize {
+        width: lines.widest,
+        word: lines.widest_word,
+        height: lines.total,
+        rise: lines.rise,
+        fall: (lines.deepest - lines.total).max(0.0),
+        offset: paragraph.offset(),
+        lean_left: lines.lean_left,
+        lean_right: lines.lean_right,
+        attached: lines.attached,
+        placed: lines.placed,
+    };
+    Walked { text: out, size, lines_drawn: lines.lines_drawn }
+}
