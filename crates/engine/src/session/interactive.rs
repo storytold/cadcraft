@@ -175,7 +175,8 @@ impl Session {
     /// drawing no longer defines. While a routine runs, a person is offered only a command they
     /// started since it began: its own commands overwrite `last_command`.
     pub fn repeat_command(&self) -> Option<&str> {
-        if self.lisp_running() && !self.program_input {
+        // Not a routine's own input, nor the lines of a script it started.
+        if self.lisp_running() && !self.program_input && !self.in_script {
             let newer = self.lisp_person_starts().is_some_and(|starts| starts != self.person_starts);
             return self.person_last.as_deref().filter(|_| newer);
         }

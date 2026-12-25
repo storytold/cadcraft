@@ -324,3 +324,16 @@ fn a_prefix_on_a_greek_word_still_asks_for_the_command_not_the_routine() {
     assert_eq!(circles(&s), 1, "the bare word still runs c:ΛΤ");
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
 }
+
+#[test]
+fn an_empty_line_of_a_script_a_routine_starts_still_repeats() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let file = std::env::temp_dir().join(format!("cadcraft-repeat-{}.scr", std::process::id()));
+    std::fs::write(&file, "circle 0,0 5\n\n20,0 5\n").unwrap();
+    let path = file.to_string_lossy().replace('\\', "/");
+    let mut s = Session::new();
+    s.cmdline(&format!("(command \"_.SCRIPT\" \"{path}\")")).unwrap();
+    s.lisp_run_until_input();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(circles(&s), 2, "the empty line repeated CIRCLE");
+}
