@@ -79,6 +79,9 @@ impl<'a> Projection<'a> {
                     }
                     // The arc turns on the sheet with the viewport's twist.
                     let twist = self.viewport.view_twist();
+                    // Seen from below it runs the other way, between the mirrored angles.
+                    let (start, end) =
+                        if self.viewport.from_below { (std::f64::consts::PI - end, std::f64::consts::PI - start) } else { (start, end) };
                     SnapCurve::Arc { center, radius, start: start + twist, end: end + twist }
                 }
                 SnapCurve::Line { a, b } => {
@@ -114,4 +117,27 @@ pub(super) fn near<'a>(d: &'a Drawing, space: &Space, cursor: Vec2, aperture: f6
         .filter_map(|(e, vp)| Projection::new(e.handle, vp))
         .filter(|p| p.paper_clip.intersects(&probe))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The arc a deferred snap follows on the sheet has its ends where the model arc's ends show,
+    /// in a turned view and in one from below, where the arc runs the other way.
+    #[test]
+    fn a_deferred_arc_ends_where_the_viewport_shows_its_ends() {
+        let (c, r, start, end) = (Vec2::new(3.0, 1.0), 2.0, 0.2, 1.1);
+        for (from_below, ends) in [(false, [start, end]), (true, [end, start])] {
+            let vp = Viewport { width: 50.0, height: 50.0, view_height: 25.0, id: 2, twist: 0.7, from_below, ..Default::default() };
+            let p = Projection::new(Handle(1), &vp).unwrap();
+            let curve = SnapCurve::Arc { center: c, radius: r, start, end };
+            let hit = SnapHit { point: c, mode: 0, name: "", viewport: None, deferred: Some(Deferred { mode: 0, curve, at: c }), source: None };
+            let Some(SnapCurve::Arc { center, radius, start, end }) = p.hit(hit).and_then(|h| h.deferred).map(|d| d.curve) else { panic!() };
+            let on = |c: Vec2, r: f64, a: f64| c + Vec2::new(r, 0.0).rotate(a);
+            for (sheet, model) in [start, end].into_iter().zip(ends) {
+                assert!(on(center, radius, sheet).near(p.to_paper(on(c, r, model)), 1e-9), "{from_below}");
+            }
+        }
+    }
 }

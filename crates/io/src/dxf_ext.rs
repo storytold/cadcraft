@@ -1367,6 +1367,19 @@ pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraf
     if c.is_finite() { c } else { m }
 }
 
+/// [`dcs_center_to_model`] for a view from below, direction (0,0,-1): its display x axis runs
+/// along -X of the drawing. Turning by the twist and then mirroring is mirroring and then
+/// turning the other way.
+pub(crate) fn below_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: cadcraft_geom::Vec2) -> cadcraft_geom::Vec2 {
+    dcs_center_to_model(cadcraft_geom::Vec2::new(-c.x, c.y), -twist, target)
+}
+
+/// [`model_center_to_dcs`] for a view from below (the inverse of [`below_center_to_model`]).
+pub(crate) fn model_center_to_below(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
+    let c = model_center_to_dcs(m, -twist);
+    cadcraft_geom::Vec2::new(-c.x, c.y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

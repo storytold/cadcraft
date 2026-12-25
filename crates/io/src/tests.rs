@@ -1163,6 +1163,7 @@ fn pdf_layout_one_to_one_with_viewport() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -1541,6 +1542,7 @@ fn viewport_frozen_layers_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -1732,6 +1734,7 @@ fn frozen_vp_dxf() -> (Drawing, Vec<(String, String)>) {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     });
@@ -1879,6 +1882,7 @@ fn viewport_layer_colors_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
