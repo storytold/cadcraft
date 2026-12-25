@@ -126,6 +126,32 @@ fn the_new_block_has_the_kept_data_too() {
     }
 }
 
+/// An attribute has a handle too, by which extended data can name it.
+#[test]
+fn a_line_that_names_an_attribute_names_that_of_its_own_block() {
+    let tag = "0 SECTION|2 BLOCKS|0 BLOCK|5 70|100 AcDbEntity|8 0|100 AcDbBlockBegin|2 TAG|70 0|10 0.0|20 0.0|30 0.0|3 TAG|1 \
+        |0 ENDBLK|5 71|100 AcDbEntity|8 0|100 AcDbBlockEnd";
+    let reference = "|1001 ACME|1005 61|0 INSERT|5 60|100 AcDbEntity|8 0|100 AcDbBlockReference|66 1|2 TAG|10 0.0|20 0.0|30 0.0\
+        |0 ATTRIB|5 61|330 60|100 AcDbEntity|8 0|100 AcDbText|10 0.0|20 0.0|30 0.0|40 1.0|1 A1|100 AcDbAttribute|2 ROOM|70 0\
+        |0 SEQEND|5 62|100 AcDbEntity|8 0|0 ENDBLK|5 21";
+    let mut s = editing(&DOOR.replacen("0 SECTION|2 BLOCKS", tag, 1).replacen("|0 ENDBLK|5 21", reference, 1));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "bclose", json!({ "save": false }));
+    let file = String::from_utf8(cadcraft_io::write(s.doc().unwrap(), "door.dxf").unwrap()).unwrap();
+    let groups: Vec<&str> = file.lines().map(str::trim).collect();
+    let (mut kind, mut attributes, mut named) = ("", Vec::new(), Vec::new());
+    for group in groups.as_chunks::<2>().0 {
+        match (group[0], kind) {
+            ("0", _) => kind = group[1],
+            ("5", "ATTRIB") => attributes.push(group[1]),
+            ("1005", "LINE") => named.push(group[1]),
+            _ => {}
+        }
+    }
+    assert_eq!(attributes.iter().collect::<BTreeSet<_>>().len(), 2, "{attributes:?}");
+    assert_eq!(named, attributes);
+}
+
 #[test]
 fn steps_from_before_the_copy_have_its_handles() {
     let mut s = editing_door();
@@ -230,6 +256,23 @@ fn an_edit_of_an_arrays_source_goes_on_in_the_copy() {
         array.unwrap().array.as_ref().unwrap().source.clone()
     };
     assert_eq!(lines(d, &source("GATE")).len(), 3);
+}
+
+/// Objects erased before the array's source was edited are not part of it when they come back.
+#[test]
+fn an_object_from_before_the_edit_of_a_source_stays_out_of_it() {
+    let mut s = editing_door();
+    let of_door: Vec<String> = handles(s.doc().unwrap(), "DOOR").iter().map(|h| h.hex()).collect();
+    let knob = line(&mut s, 5.0);
+    let array = run(&mut s, "arrayrect", json!({ "handles": [knob], "cols": 2, "rows": 1, "colSpacing": 20 }))["handle"].clone();
+    run(&mut s, "erase", json!({ "handles": of_door }));
+    run(&mut s, "arrayedit", json!({ "handle": array, "source": { "item": [0, 0, 0] } }));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "oops", json!({}));
+    run(&mut s, "arrayclose", json!({}));
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_own_handles(&s);
+    assert_eq!(lines(s.doc().unwrap(), "GATE"), [10.0, 12.0]);
 }
 
 #[test]

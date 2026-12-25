@@ -43,16 +43,16 @@ impl Foreign {
     /// references as they were read, the data of attributes, the geometry of solids in the data
     /// store, and extension dictionaries (fields, the values of a dynamic block reference), whose
     /// objects are copied under handles from `fresh`. What names a copied object names its copy.
-    pub fn keep_for_copies(&mut self, copies: &BTreeMap<Handle, Handle>, mut fresh: impl FnMut() -> Handle) {
+    /// `copies` gains the attributes of copied references that something names.
+    pub fn keep_for_copies(&mut self, copies: &mut BTreeMap<Handle, Handle>, mut fresh: impl FnMut() -> Handle) {
         // An attribute's own handle, which its dictionary names as the owner, stands for the
         // attribute of the copied reference under a handle of its own.
         let owners: Vec<(Handle, ForeignKey)> = self.targets.iter().filter_map(|(h, k)| Some((*h, attribute_of_copy(k, copies)?))).collect();
-        let mut links = copies.clone();
         for (old, key) in owners {
-            let new = fresh();
-            links.insert(old, new);
-            self.targets.insert(new, key);
+            self.targets.insert(*copies.entry(old).or_insert_with(&mut fresh), key);
         }
+        let copies = &*copies;
+        let mut links = copies.clone();
         let attribs: Vec<(ForeignKey, ForeignExtra)> =
             self.records.iter().filter_map(|(k, x)| Some((attribute_of_copy(k, copies)?, x.clone()))).collect();
         let entities: Vec<(Handle, ForeignExtra)> = copies.iter().filter_map(|(from, to)| Some((*to, self.entities.get(from)?.clone()))).collect();
@@ -146,7 +146,8 @@ mod tests {
         let stored = f.data_store.clone();
 
         let mut next = 0x100;
-        f.keep_for_copies(&BTreeMap::from([(insert, Handle(0x20)), (solid, Handle(0x21))]), || {
+        let mut copies = BTreeMap::from([(insert, Handle(0x20)), (solid, Handle(0x21))]);
+        f.keep_for_copies(&mut copies, || {
             next += 1;
             Handle(next)
         });
@@ -160,6 +161,7 @@ mod tests {
         assert_ne!(copy.xdict, was.xdict);
         let owner = Handle::parse_hex(&value(&dictionary.tags, 330)[0]).unwrap();
         assert_eq!(f.targets[&owner], key("20"));
+        assert_eq!(copies.get(&Handle(0x12)), Some(&owner), "for what else names the attribute");
         let record = object(Handle::parse_hex(&value(&dictionary.tags, 360)[0]).unwrap());
         assert_eq!(value(&record.tags, 340), ["50", "20"]);
         assert_eq!(value(&object(Handle(0x41)).tags, 340), ["50", "10"], "the original's stay");
@@ -183,7 +185,7 @@ mod tests {
         f.objects.extend(records.iter().map(|h| ForeignObject { handle: *h, kind: "XRECORD".into(), tags: tags(&[(330, "10")]) }));
 
         let mut next = 0x10000;
-        f.keep_for_copies(&BTreeMap::from([(entity, Handle(2))]), || {
+        f.keep_for_copies(&mut BTreeMap::from([(entity, Handle(2))]), || {
             next += 1;
             Handle(next)
         });

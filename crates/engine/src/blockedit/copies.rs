@@ -72,6 +72,7 @@ pub(super) fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
             changed = true;
         }
     };
+    let mut older = false;
     let mut hidden: Vec<Handle> = d.hidden_objects.iter().copied().collect();
     hidden.iter_mut().for_each(&mut rename);
     d.hidden_objects = hidden.into_iter().collect();
@@ -89,15 +90,16 @@ pub(super) fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
         if let Some(edit) = Arc::make_mut(b).array.as_mut().and_then(|a| a.editing.as_mut()) {
             rename(&mut edit.array);
             edit.objects.iter_mut().for_each(&mut rename);
-            let first = edit.first_new;
+            let (first, before) = (edit.first_new, edit.older.len());
             edit.older.extend(moved.iter().filter(|(from, to)| from.0 < first && first <= to.0).map(|(_, to)| *to));
+            older |= edit.older.len() != before;
         }
     }
     if let Some(model) = renamed_store(&d.model, moved) {
         d.model = model;
         changed = true;
     }
-    if changed {
+    if changed || older {
         *doc = Arc::new(d);
     }
 }
@@ -122,13 +124,14 @@ impl NewBlock {
         let mut seeds = d.clone();
         let first = seeds.next_handle();
         let moved: Moved = left.into_iter().map(|h| (h, seeds.new_handle())).collect();
+        let mut new = NewBlock { moved, seeds, first, kept: Vec::new() };
+        // First, because the attributes that something names are in `moved` after it.
+        new.keep(d);
         if let Some(b) = d.blocks.get_mut(name)
-            && let Some(entities) = renamed_store(&b.entities, &moved)
+            && let Some(entities) = renamed_store(&b.entities, &new.moved)
         {
             Arc::make_mut(b).entities = entities;
         }
-        let mut new = NewBlock { moved, seeds, first, kept: Vec::new() };
-        new.keep(d);
         Some(new)
     }
 
@@ -138,7 +141,7 @@ impl NewBlock {
         let done = self.kept.iter().find(|(was, _)| Arc::ptr_eq(was, &doc.foreign)).map(|(_, kept)| kept.clone());
         doc.foreign = done.unwrap_or_else(|| {
             let mut kept = (*doc.foreign).clone();
-            kept.keep_for_copies(&self.moved, || self.seeds.new_handle());
+            kept.keep_for_copies(&mut self.moved, || self.seeds.new_handle());
             let kept = Arc::new(kept);
             self.kept.push((doc.foreign.clone(), kept.clone()));
             kept
