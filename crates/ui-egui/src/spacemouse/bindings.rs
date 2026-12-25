@@ -180,11 +180,13 @@ pub fn fired(buttons: &Buttons, pressed: u32, allowed: bool) -> Vec<&Binding> {
 /// that runs exactly those parameters. Either way an error is returned for the status line. (This
 /// is [`CadApp::start`] with its errors kept, which `start` leaves to the command history or drops.)
 ///
-/// [`fired`] picked this press before any binding of the same poll ran, so an earlier one may have
-/// opened an unsaved-changes prompt or a dialog since. A press then does nothing, calibrate
-/// excepted: a programmatic `close` must not discard the drawing the prompt is asking about.
+/// Nothing runs while a dialog is open or a question is up ([`CadApp::shows_modal`]: unsaved
+/// changes, the lossy-save warning, a file changed on disk, Drawing Recovery), calibrate excepted:
+/// a command behind a question could change what the answer saves or discards. [`fired`] picked
+/// this press before any binding of the same poll ran, so an earlier one may have raised the
+/// question.
 pub fn run_binding(app: &mut CadApp, binding: &Binding) -> Result<(), String> {
-    if binding.command != CALIBRATE && (app.closing.is_some() || app.ui.dialog.is_some()) {
+    if binding.command != CALIBRATE && (app.closing.is_some() || app.ui.dialog.is_some() || app.shows_modal()) {
         return Ok(());
     }
     if binding.has_params() {

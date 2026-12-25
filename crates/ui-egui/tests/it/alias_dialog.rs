@@ -9,6 +9,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::resolve_alias;
 use cadcraft_ui_egui::aliasdlg::Form;
 use cadcraft_ui_egui::{CadApp, Services, dialogs, theme};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -216,4 +217,37 @@ fn the_dialog_names_the_alias_file_reinit_reads() {
     }
     h.state_mut().run("aliasedit", json!({ "clear": true })).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The filter finds a command that no alias starts, and Add… starts with the one picked (#4846).
+#[test]
+fn the_filter_finds_commands_without_an_alias() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(opened(), false);
+    // QDIM has no alias. CIRCLE has none left once its C starts another command.
+    h.state_mut().alias_dlg.as_mut().unwrap().user.insert("c".into(), "copy".into());
+    for command in ["CIRCLE", "QDIM"] {
+        assert!(h.query_by_role_and_label(Role::Button, command).is_none(), "{command} is not listed without a filter");
+        h.state_mut().alias_dlg.as_mut().unwrap().filter = command.into();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, command).click();
+        h.run_steps(2);
+        h.state_mut().alias_dlg.as_mut().unwrap().filter.clear();
+        h.run_steps(2);
+    }
+    h.get_by_label("Add…").click();
+    h.run_steps(2);
+    let form = |h: &Harness<'_, CadApp>| h.state().alias_dlg.as_ref().unwrap().form.clone().unwrap();
+    assert_eq!(form(&h), Form::default(), "a cleared filter forgets the command picked");
+    // The command line's prefixes are no part of the name.
+    h.state_mut().alias_dlg.as_mut().unwrap().filter = "_qdim".into();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "QDIM").click();
+    h.run_steps(2);
+    h.get_by_label("Add…").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), Form { command: "QDIM".into(), ..Form::default() });
+    fill(&mut h, "zzqd", "QDIM");
+    assert!(user(&h).contains(&("zzqd".into(), "qdim".into())));
+    assert!(h.query_by_role_and_label(Role::Button, "QDIM").is_none(), "its alias has the row now");
 }

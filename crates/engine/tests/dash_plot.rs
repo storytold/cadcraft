@@ -613,12 +613,14 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
 
     // A real stored window is what the plot covers: it is shown, and the sheet is refused.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
-    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
-    let question = asked(&s);
-    assert!(question.contains("<Window>"), "{question}");
-    s.cmdline("L").unwrap();
-    assert_eq!(asked(&s), question, "the stored window is plotted, not the sheet");
-    s.input(Input::Cancel).unwrap();
+    for device in ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"] {
+        s.script(&format!("-PLOT Y\nLayout1\n{device}\n\nM P N\n")).unwrap();
+        let question = asked(&s);
+        assert!(question.contains("<Window>"), "{device}: {question}");
+        s.cmdline("L").unwrap();
+        assert_eq!(asked(&s), question, "{device}: the stored window is plotted, not the sheet");
+        s.input(Input::Cancel).unwrap();
+    }
 
     // Stored extents are what the plot covers too (#3821): shown, and the sheet is refused.
     store_plot_area(&mut s, "Layout1", "extents", [0.0; 4]);
@@ -637,6 +639,54 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert_eq!(page(&mut s, "Layout1")["plotArea"], "extents");
+}
+
+/// An SVG plot of a layout places the saved window by the stored centring and plot offset, so
+/// -PLOT asks about them there; for saved extents it shows the whole sheet, and offers that.
+#[test]
+fn an_svg_device_places_a_layouts_saved_window_but_plots_the_sheet_for_saved_extents() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-svg-layout");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft SVG", "paper": "A4", "landscape": false })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(60.0, 40.0, 0.0) });
+    s.doc_mut().unwrap().add(&paper, Common::default(), line).unwrap();
+    let store = |s: &mut Session, area: &str, window: [f64; 4]| {
+        store_plot_area(s, "Layout1", area, window);
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.center, page.plot_offset) = (false, [20.0, 15.0]);
+    };
+
+    // A saved window: the stored offset is the default, and an answered one is plotted.
+    store(&mut s, "window", [0.0, 0.0, 100.0, 50.0]);
+    let plot = |s: &mut Session, name: &str, answer: &str| -> Vec<u8> {
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nW 1=1\n").unwrap();
+        assert!(asked(s).contains("<20,15>"), "{}", asked(s));
+        s.cmdline(answer).unwrap();
+        let path = out(&dir, name);
+        s.script(&format!("Y\n.\nY N N N\n{path}\nN Y\n")).unwrap();
+        assert!(s.current_prompt().is_none(), "{name}: the command ended: {:?}", s.current_prompt());
+        std::fs::read(&path).unwrap()
+    };
+    let stored = plot(&mut s, "stored.svg", "");
+    let moved = plot(&mut s, "moved.svg", "5,5");
+    assert_ne!(stored, moved, "the answered offset is plotted");
+
+    // Saved extents: the sheet is what is plotted, so Layout is offered and takes no offset.
+    store(&mut s, "extents", [0.0; 4]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<Layout>"), "{question}");
+    s.cmdline("E").unwrap();
+    assert_eq!(asked(&s), question, "an SVG plot does not place the extents");
+    s.script("\n1=1\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<0,0>"), "{question}");
+    s.cmdline("5,5").unwrap();
+    assert_eq!(asked(&s), question, "the sheet plots in place");
+    s.input(Input::Cancel).unwrap();
 }
 
 /// A file name whose type is not what the device writes is refused at the file question, which

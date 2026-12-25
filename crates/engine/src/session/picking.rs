@@ -46,9 +46,9 @@ impl Session {
         // The rounding a twist set as an angle in degrees carries.
         let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
         Ok(if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
-            select::select_window_in(self.doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+            select::select_window_in(&*self.pick_doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
         } else {
-            select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            select::select_turned_window_in(&*self.pick_doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
         })
     }
 
@@ -99,7 +99,7 @@ impl Session {
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        match select::pick_in(self.doc()?, &space, self.viewport_frozen(), p, ap) {
+        match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
             Some(h) => self.idle_pick(h, shift),
             None => {
                 self.pending_window = Some(PendingWindow { corner: p, during_command: false });
@@ -153,7 +153,7 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        self.doc().map(|d| select::pick_all_in(d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
+        self.pick_doc().map(|d| select::pick_all_in(&d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping
@@ -232,7 +232,7 @@ impl Session {
         }
         // The viewport shows model space only: its frozen layers hide nothing on the sheet.
         let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in(d, space, frozen, p, aperture))
+        Ok(select::pick_in(&*self.pick_doc()?, space, frozen, p, aperture))
     }
 }
 

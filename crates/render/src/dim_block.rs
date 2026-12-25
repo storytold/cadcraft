@@ -60,8 +60,9 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
     }
     // The text, and the part after `\X` below the dimension line as a second MTEXT, as AutoCAD
     // writes it (#1055).
-    // The part below is plain text: its braces and backslashes are written as the characters
-    // they are, and a line break as `\P`, or MTEXT would read them as formatting.
+    // The text above keeps its formatting codes (#2854). The part below is plain text: its
+    // braces and backslashes are written as the characters they are, and a line break as `\P`,
+    // or MTEXT would read them as formatting.
     let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
     let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (DimGeometry::mtext_plain(t), *at));
     for (contents, at) in above.into_iter().chain(below) {
