@@ -663,6 +663,8 @@ fn unfinished(s: &Session) -> bool {
 fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
     if !r.originals_untouched(d) {
         Some("objects the drawing had before the edit were changed or removed")
+    } else if !r.definitions_untouched(d) {
+        Some("block definitions the drawing had before the edit were changed or removed")
     } else if unfinished(s) {
         Some("another command or LISP routine has not finished")
     } else if r.begun_outside {

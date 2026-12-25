@@ -1104,6 +1104,86 @@ fn typed_refclose_says_once_what_discard_kept() {
     assert_eq!(s.log.iter().filter(|l| l.contains("were kept")).count(), 1, "{:?}", s.log);
 }
 
+/// Block X = a line, referenced nowhere.
+fn define_x(s: &mut Session) {
+    let l = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    s.execute("block", &json!({ "name": "X", "base": [300, 0], "handles": [l], "keep": "delete" })).unwrap();
+}
+
+/// Insert X and explode it: the line made may be all that is left of X's definition later.
+fn exploded_x(s: &mut Session) -> Vec<String> {
+    let reference = made(s, "insert", json!({ "name": "X", "at": [105, 10] }));
+    let line = made(s, "explode", json!({ "handles": reference }));
+    assert_eq!(line.len(), 1, "{:?}", s.log);
+    line
+}
+
+#[test]
+fn discard_keeps_what_was_drawn_when_a_block_was_redefined_during_the_edit() {
+    let (mut s, a, _) = setup();
+    define_x(&mut s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let line = exploded_x(&mut s);
+    let circle = made(&mut s, "circle", json!({ "center": [400, 0], "radius": 2 }));
+    s.execute("block", &json!({ "name": "X", "base": [400, 0], "handles": circle, "keep": "delete" })).unwrap();
+    kept(&mut s, &line);
+}
+
+#[test]
+fn discard_keeps_what_was_drawn_when_a_block_was_purged_during_the_edit() {
+    let (mut s, a, _) = setup();
+    define_x(&mut s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let line = exploded_x(&mut s);
+    s.execute("purge", &json!({ "type": "blocks", "names": "X" })).unwrap();
+    assert!(s.doc().unwrap().block("X").is_none(), "{:?}", s.log);
+    kept(&mut s, &line);
+}
+
+/// BEDIT is not refused during REFEDIT, so the edited block's own definition can change too.
+#[test]
+fn discard_keeps_what_was_drawn_when_the_block_editor_changed_the_edited_block() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let line = made(&mut s, "line", json!({ "points": [[300, 0], [310, 0]] }));
+    let block = block_objects(&s);
+    s.execute("bedit", &json!({ "name": "B" })).unwrap();
+    s.execute("circle", &json!({ "center": [40, 0], "radius": 2 })).unwrap();
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert_ne!(block_objects(&s), block, "{:?}", s.log);
+    let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert!(placed(&s).contains(&line[0]), "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("block definitions")), "{out}");
+}
+
+#[test]
+fn discard_still_removes_what_was_drawn_when_a_block_was_added_during_the_edit() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let line = made(&mut s, "line", json!({ "points": [[300, 0], [310, 0]] }));
+    s.execute("block", &json!({ "name": "Y", "base": [300, 0], "handles": line, "keep": "delete" })).unwrap();
+    made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    discard(&mut s);
+    assert_eq!(placed(&s), before, "{:?}", s.log);
+}
+
+#[test]
+fn discard_still_removes_what_was_drawn_in_a_drawing_with_dimensions() {
+    let (mut s, a, _) = setup();
+    s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [210, 0], "at": [205, 5] })).unwrap();
+    // As opened from a file, where the dimension's picture is an anonymous block.
+    let file = cadcraft_io::write(s.doc().unwrap(), "a.dxf").unwrap();
+    *s.doc_mut().unwrap() = cadcraft_io::read(&file, "a.dxf").unwrap();
+    assert!(s.doc().unwrap().blocks.values().any(|b| b.anonymous), "no anonymous block to watch");
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    made(&mut s, "dimlinear", json!({ "p1": [100, 20], "p2": [110, 20], "at": [105, 25] }));
+    discard(&mut s);
+    assert_eq!(placed(&s), before, "{:?}", s.log);
+}
+
 /// `entmake` and `entget` need the entity codec. It is process-wide, so a test run alone must install it.
 fn codec() {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });

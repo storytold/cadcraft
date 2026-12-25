@@ -14,20 +14,26 @@ use std::sync::Arc;
 
 use cadcraft_geom::Mat3;
 
-use crate::{Drawing, Entity, EntityStore, Handle, Space};
+use crate::{Block, Drawing, Entity, EntityStore, Handle, NamedMap, Space};
 
-/// The entities of model space and the layouts as REFEDIT found them (the stores share their
-/// chunks with the drawing's). Set once, at REFEDIT.
+/// What REFEDIT found: the entities of model space and the layouts and the block definitions,
+/// all sharing their storage with the drawing's. Set once, at REFEDIT.
 #[derive(Clone)]
-pub struct Originals(Arc<Vec<EntityStore>>);
+pub struct Originals(Arc<Found>);
+
+struct Found {
+    spaces: Vec<EntityStore>,
+    blocks: NamedMap<Arc<Block>>,
+}
 
 impl Originals {
     pub fn of(d: &Drawing) -> Originals {
-        Originals(Arc::new(std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect()))
+        let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect();
+        Originals(Arc::new(Found { spaces, blocks: d.blocks.clone() }))
     }
     /// Whether the drawing held `h` when the edit began.
     pub fn contains(&self, h: Handle) -> bool {
-        self.0.iter().any(|s| s.contains(h))
+        self.0.spaces.iter().any(|s| s.contains(h))
     }
 }
 
@@ -40,7 +46,7 @@ impl PartialEq for Originals {
 
 impl fmt::Debug for Originals {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Originals({} entities)", self.0.iter().map(EntityStore::len).sum::<usize>())
+        write!(f, "Originals({} entities, {} blocks)", self.0.spaces.iter().map(EntityStore::len).sum::<usize>(), self.0.blocks.len())
     }
 }
 
@@ -134,7 +140,7 @@ impl RefEdit {
     /// Whether every object `d` held when the edit began is in it still, as it was. The edited
     /// reference, hidden by the edit, is compared as it was shown.
     pub fn originals_untouched(&self, d: &Drawing) -> bool {
-        self.originals.0.iter().flat_map(EntityStore::iter).all(|was| {
+        self.originals.0.spaces.iter().flat_map(EntityStore::iter).all(|was| {
             d.entity(was.handle).is_some_and(|now| {
                 if Arc::ptr_eq(was, now) {
                     return true;
@@ -147,6 +153,11 @@ impl RefEdit {
                 shown == **was
             })
         })
+    }
+    /// Whether every block definition of then is in `d` still and was not written to since. The
+    /// edited block counts too: REFEDIT leaves it alone until REFCLOSE.
+    pub fn definitions_untouched(&self, d: &Drawing) -> bool {
+        self.originals.0.blocks.iter().all(|(name, was)| d.blocks.get(name).is_some_and(|now| Arc::ptr_eq(was, now)))
     }
     /// Whether `h` is a working set object.
     pub fn is_working(&self, h: Handle) -> bool {
