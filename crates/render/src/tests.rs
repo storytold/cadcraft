@@ -581,6 +581,24 @@ fn layout_viewport_frozen_layer_and_id1() {
     assert!(!build(&d, &Space::Model, &Options::default()).prims.is_empty());
 }
 
+/// AutoCAD keeps dynamic dimensional constraints on its internal layer
+/// `*LayerNameForDynamicConstraint`: they are drawn on screen and left out of a plot, as the
+/// objects beside them on other layers are not.
+#[test]
+fn dynamic_constraints_are_drawn_on_screen_and_not_plotted() {
+    let mut d = Drawing::new_imperial();
+    d.ensure_layer("*LayerNameForDynamicConstraint");
+    let line = |a: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, a, 0.0), b: Vec3::new(10.0, a, 0.0) });
+    d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    let on = Common { layer: "*LayerNameForDynamicConstraint".into(), ..Default::default() };
+    let c = d.add(&Space::Model, on, line(5.0)).unwrap();
+    let screen = build(&d, &Space::Model, &Options::default());
+    let plot = build_plot(&d, &Space::Model, &Options::default());
+    assert!(screen.prims.iter().any(|p| p.handle == c), "drawn on screen");
+    assert!(plot.prims.iter().all(|p| p.handle != c), "left out of the plot");
+    assert!(!plot.prims.is_empty(), "the other objects still plot");
+}
+
 #[test]
 fn a_layouts_main_viewport_freezes_its_paper_space_layers() {
     let mut d = sample();
@@ -2107,7 +2125,13 @@ fn dense_hatch_on_screen_is_one_solid_fill() {
 #[test]
 fn sparse_dots_keep_their_look_when_lines_are_close() {
     // Dot rows half a pixel apart but dots five pixels apart along them: not solid colour.
-    let fam = |dashes: &[f64]| cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 0.5), dashes: dashes.to_vec() };
+    let fam = |dashes: &[f64]| cadcraft_doc::library::PatternLine {
+        angle: 0.0,
+        origin: (0.0, 0.0),
+        delta: (0.0, 0.5),
+        dashes: dashes.to_vec(),
+        file: None,
+    };
     let sparse = Hatch { pattern_lines: vec![fam(&[0.0, -5.0])], ..pattern_hatch("MYDOTS", 1.0, (0.0, 0.0, 40.0, 40.0)) };
     assert!(!crate::hatch::reads_solid(&cadcraft_doc::Drawing::new_imperial(), &sparse, 1.0));
     // Dots closer than a pixel along rows closer than a pixel: solid.
