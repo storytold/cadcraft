@@ -21,6 +21,28 @@ pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     resolve_in(ctx, &e.common, plotting, if kept { &[] } else { ctx.frozen })
 }
 
+/// The layer an object with properties `c` is drawn on: layer "0" inside a block takes the block
+/// reference's layer.
+fn effective_layer<'a>(ctx: &'a Ctx, c: &'a cadcraft_doc::Common) -> &'a str {
+    layer_drawn_on(ctx, &c.layer)
+}
+
+/// [`effective_layer`] for an object on layer `layer`.
+pub(crate) fn layer_drawn_on<'a>(ctx: &'a Ctx, layer: &'a str) -> &'a str {
+    if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer }
+}
+
+/// Whether a block reference that [`resolve`] finds hidden still shows the objects of its block
+/// that are on layers of their own: it is hidden only because its layer is off (or not plotted,
+/// when plotting). As in AutoCAD, the objects on layer 0 take the reference's layer and stay
+/// hidden, the others (attributes too) are drawn when their own layer is on. A frozen layer (also
+/// frozen in the viewport) or an invisible reference hides everything.
+pub(crate) fn contents_outlive_layer(ctx: &Ctx, e: &Entity) -> bool {
+    let c = &e.common;
+    let layer_name = effective_layer(ctx, c);
+    c.visible && !ctx.d.layer(layer_name).is_some_and(|l| l.frozen) && !ctx.frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
+}
+
 /// [`resolve`] for an object's properties `c`.
 pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool) -> Resolved {
     resolve_in(ctx, c, plotting, ctx.frozen)
@@ -29,8 +51,7 @@ pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool
 /// [`resolve_common`] with `frozen` as the layers the viewport leaves out.
 fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[String]) -> Resolved {
     let d = ctx.d;
-    // Layer "0" inside a block takes the insert's layer.
-    let layer_name = if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() };
+    let layer_name = effective_layer(ctx, c);
     let layer = d.layer(layer_name);
     let visible = c.visible
         && layer.is_none_or(|l| l.visible() && (!plotting || l.plot))
@@ -47,12 +68,15 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[Str
         Lineweight::Mm100(v) => f32::from(v) / 100.0,
         _ => default_lineweight(d),
     };
-    let lt_name = match c.linetype.to_ascii_lowercase().as_str() {
-        "bylayer" => layer.map(|l| l.linetype.clone()).unwrap_or_else(|| "Continuous".into()),
-        "byblock" => ctx.block_ltype.clone(),
-        _ => c.linetype.clone(),
+    // Without copying the names: this runs for every object drawn.
+    let lt_name: &str = if c.linetype.eq_ignore_ascii_case("bylayer") {
+        layer.map_or("Continuous", |l| l.linetype.as_str())
+    } else if c.linetype.eq_ignore_ascii_case("byblock") {
+        ctx.block_ltype.as_str()
+    } else {
+        c.linetype.as_str()
     };
-    let lt = d.linetype(&lt_name).filter(|l| !l.pattern.is_empty()).cloned();
+    let lt = d.linetype(lt_name).filter(|l| !l.pattern.is_empty()).cloned();
     let scale = d.header.f64("LTSCALE", 1.0) * c.ltscale * ctx.lt_factor;
     (rgb, lw_mm, lt, scale, visible, layer.map_or(0, |l| l.transparency), lock_fade(d, layer, plotting))
 }

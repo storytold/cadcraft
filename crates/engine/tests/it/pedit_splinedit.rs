@@ -505,3 +505,123 @@ fn the_json_polyline_precision_is_a_whole_number_from_0_to_99() {
     assert_eq!(a, b);
     assert_eq!(a, c);
 }
+
+/// SPLINEDIT Add at an end of an open spline, or past it, keeps the curve: its shape and both end
+/// points. The knot went in at the end parameter itself, which left the curve ending at the origin.
+#[test]
+fn a_control_point_added_at_an_end_keeps_the_spline() {
+    for at in [[10.0, 10.0], [90.0, 45.0], [120.0, 60.0], [-20.0, 0.0]] {
+        let mut s = Session::new();
+        let c = h(&s.execute("spline", &json!({ "control": [[10, 10], [30, 60], [60, -10], [90, 45]] })).unwrap());
+        let before = spline(&s, &c);
+        let ends = |sp: &Spline| {
+            let (lo, hi) = sp.domain();
+            [sp.eval(lo), sp.eval(hi)]
+        };
+        s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd", "at": at })).unwrap();
+        let after = spline(&s, &c);
+        assert!(after.is_valid() && after.control.len() > before.control.len(), "{at:?}");
+        assert!(shape_gap(&before, &after) < 1e-6 && shape_gap(&after, &before) < 1e-6, "{at:?}: the shape changed");
+        for (was, is) in ends(&before).into_iter().zip(ends(&after)) {
+            assert!(was.dist(is) < 1e-6, "{at:?}: an end moved from {was:?} to {is:?}");
+        }
+        let last = after.tessellate(0.01).last().copied();
+        assert!(last.is_some_and(|p| p.dist(ends(&before)[1]) < 1e-6), "{at:?}: drawn to {last:?}");
+    }
+
+    // The same at the seam of a closed spline, where the control points are clamped first.
+    let mut s = Session::new();
+    let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4]], "closed": true })).unwrap());
+    let before = spline(&s, &c);
+    let seam = before.eval(before.domain().0);
+    s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd", "at": [seam.x, seam.y] })).unwrap();
+    let after = spline(&s, &c);
+    assert!(after.closed && after.is_valid() && shape_gap(&before, &after) < 1e-6 && shape_gap(&after, &before) < 1e-6);
+}
+
+/// #4807: Undo after Join gives back the objects that went into the polyline, each with its handle
+/// and its place in the draw order.
+#[test]
+fn pedit_undo_after_join_restores_the_joined_objects() {
+    let mut s = Session::new();
+    s.script("LINE 10,0 10,5\n\nPLINE 0,0 10,0\n\nARC 10,5 15,10 10,15\nCIRCLE 50,50 1\n").unwrap();
+    let model = |s: &Session| s.doc().unwrap().model.iter().map(|e| (e.handle, e.kind.clone())).collect::<Vec<_>>();
+    let before = model(&s);
+    let pline = before.iter().find(|e| matches!(e.1, EntityKind::LwPolyline(_))).unwrap().0;
+    s.set_selection(vec![pline]);
+    // A Join that takes nothing in is no step for Undo.
+    for t in ["PEDIT", "J", "ALL", "", "J", "ALL", "", "W", "1"] {
+        s.cmdline(t).unwrap();
+    }
+    let joined = model(&s);
+    assert_eq!(joined.len(), 2, "the polyline and the circle: {joined:?}");
+    s.cmdline("U").unwrap();
+    assert_eq!(model(&s).len(), 2, "only the width is undone");
+    s.cmdline("U").unwrap();
+    assert_eq!(model(&s), before);
+    // Joined again, it is one polyline once more, and U takes the whole command back.
+    for t in ["J", "ALL", "", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none() && model(&s).len() == 2, "{}", s.prompt_text());
+    s.cmdline("U").unwrap();
+    assert_eq!(model(&s), before);
+}
+
+/// An Undo that cannot be done changes nothing: the polyline is gone for the moment, or the layer
+/// of a joined object is.
+#[test]
+fn pedit_undo_after_join_is_refused_whole() {
+    let joined = || {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "TMP" })).unwrap();
+        s.script("PLINE 0,0 10,0\n\nLINE 10,0 10,5\n\n").unwrap();
+        let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("properties.set", &json!({ "handles": [hs[1]], "layer": "TMP" })).unwrap();
+        let pline = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.set_selection(vec![pline]);
+        for t in ["PEDIT", "J", "ALL", ""] {
+            s.cmdline(t).unwrap();
+        }
+        (s, hs[0].clone())
+    };
+    let shapes = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+    // A refusal goes to the command history and PEDIT stays open.
+    let refused = |s: &mut Session, why: &str| {
+        let mark = s.log.len();
+        s.cmdline("U").unwrap();
+        assert!(s.log.iter().skip(mark).any(|l| l.contains(why)), "{why}: {:?}", s.log);
+        assert!(s.running.is_some(), "{why}: PEDIT ended");
+    };
+
+    let (mut s, pline) = joined();
+    let before = shapes(&s);
+    s.execute("erase", &json!({ "handles": [pline] })).unwrap();
+    refused(&mut s, "no such object");
+    s.execute("oops", &json!({})).unwrap();
+    for t in ["W", "2", "U"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(shapes(&s), before, "only the width is undone");
+
+    // An option refused while the polyline is erased takes no step off: the first Undo after it
+    // undoes the option run since, the second the Join.
+    for option in ["R", "D"] {
+        let (mut s, pline) = joined();
+        s.execute("erase", &json!({ "handles": [pline] })).unwrap();
+        s.cmdline(option).unwrap();
+        s.execute("oops", &json!({})).unwrap();
+        s.cmdline("R").unwrap();
+        assert_ne!(shapes(&s), before, "{option}: reversed");
+        s.cmdline("U").unwrap();
+        assert_eq!(shapes(&s), before, "{option}: only the Reverse is undone");
+        s.cmdline("U").unwrap();
+        assert_eq!(shapes(&s).len(), 2, "{option}: the Join is undone");
+    }
+
+    let (mut s, _) = joined();
+    s.execute("layer.delete", &json!({ "name": "TMP" })).unwrap();
+    let before = shapes(&s);
+    refused(&mut s, "cannot come back");
+    assert_eq!(shapes(&s), before, "the polyline keeps the part that was the line");
+}

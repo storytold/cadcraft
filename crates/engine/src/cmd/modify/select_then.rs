@@ -3,7 +3,7 @@ use super::explode::explode;
 use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, number,
+    mirror_entities, mirror_kind, mtext_span, number,
 };
 
 // ---------------- interactive ----------------
@@ -38,6 +38,10 @@ pub(super) struct SelectThen {
     sel: SelectPhase,
     objs: Vec<Handle>,
     pts: Vec<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a later point, or an Undo of a placement, changes what the session remembers.
+    base_displacement: Option<Vec2>,
     reference: bool,
     /// ROTATE Reference: the reference angle (radians), once known.
     ref_angle: Option<f64>,
@@ -47,6 +51,8 @@ pub(super) struct SelectThen {
     ref_from: Option<Vec2>,
     /// SCALE Reference: the reference length, once known.
     ref_len: Option<f64>,
+    xy: bool,
+    x_factor: Option<f64>,
     copy_mode: bool,
     /// COPY: one copy and done (COPYMODE 1, until the Multiple option), else copies until Exit.
     copy_single: bool,
@@ -74,11 +80,14 @@ impl SelectThen {
             sel: SelectPhase::default(),
             objs: Vec::new(),
             pts: Vec::new(),
+            base_displacement: None,
             reference: false,
             ref_angle: None,
             ref_points: false,
             ref_from: None,
             ref_len: None,
+            xy: false,
+            x_factor: None,
             copy_mode: false,
             copy_single: false,
             copies: Vec::new(),
@@ -121,6 +130,9 @@ impl SelectThen {
 
     /// The preview with the cursor at `c` and the base point at `base`.
     fn preview_from(&self, s: &Session, base: Vec2, c: Vec2) -> Vec<EntityKind> {
+        if self.xy {
+            return Vec::new();
+        }
         let (m, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
@@ -144,7 +156,9 @@ impl SelectThen {
             .map(|e| {
                 let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
-                    mirror_kind(&mut k, &m);
+                    // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                    let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                    mirror_kind(&mut k, &m, span);
                 } else {
                     k.transform(&m);
                 }
@@ -158,6 +172,9 @@ impl SelectThen {
     }
     /// The drag with the cursor at `c` and the base point at `base`.
     fn drag_from(&self, s: &Session, base: Vec2, c: Vec2) -> Option<crate::prompt::Drag> {
+        if self.xy {
+            return None;
+        }
         let (matrix, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
@@ -185,7 +202,9 @@ impl SelectThen {
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
                 let mut k = e.kind.clone();
-                mirror_kind(&mut k, &matrix);
+                // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                let span = if matrix.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                mirror_kind(&mut k, &matrix, span);
                 extra.push(k);
             }
         }
@@ -307,7 +326,8 @@ impl SelectThen {
             (CopyArray::Off, Input::Keyword(kw)) if kw == "Exit" => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) if !self.copies.is_empty() => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) => {
-                transform_entities(s, &self.objs, &Mat3::translate(base), true)?;
+                let d = self.base_displacement.unwrap_or(base);
+                transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
                 return self.copy_done(s);
             }
             (CopyArray::Off, Input::Point(p)) => transform_entities(s, &self.objs, &Mat3::translate(p - base), true)?,
@@ -672,7 +692,8 @@ impl Interactive for SelectThen {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if !self.sel.done {
-            return self.sel.prompt();
+            // EXPLODE can take every proxy of the drawing at once.
+            return if self.op == Op::Explode { self.sel.prompt().kw(&["PRoxies"]) } else { self.sel.prompt() };
         }
         if self.ask_erase {
             return Prompt::new("Erase source objects?", Accept::TEXT).kw(&["Yes", "No"]).default("No");
@@ -686,6 +707,9 @@ impl Interactive for SelectThen {
             return Prompt::new(msg, Accept::POINT).kw(&["cLose"]);
         }
         let k = self.pts.len();
+        if self.xy {
+            return Prompt::new(if self.x_factor.is_none() { "Enter X scale factor" } else { "Enter Y scale factor" }, Accept::NUMBER);
+        }
         let base = self.pts.first().copied();
         if self.op == Op::Scale && self.reference {
             return self.scale_reference_prompt();
@@ -709,7 +733,7 @@ impl Interactive for SelectThen {
                     .base_opt(base)
             }
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
-                .kw(&["Copy", "Reference", "reLative"])
+                .kw(&["Copy", "Reference", "reLative", "Xy"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
                 .factor(self.extents_size())
@@ -722,6 +746,12 @@ impl Interactive for SelectThen {
     /// Advance the selected transform command, applying MIRROR fill policy at commit.
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if !self.sel.done {
+            if self.op == Op::Explode && matches!(&i, Input::Keyword(k) if k == "PRoxies") {
+                let n = super::explode::explode_proxies(s, super::explode::ProxyAs::Objects)?;
+                s.set_selection(Vec::new());
+                s.echo(format!("{n} proxy objects exploded."));
+                return Ok(Step::Done);
+            }
             match self.sel.feed(s, &i)? {
                 SelOutcome::More => return Ok(Step::Continue),
                 SelOutcome::Empty => return Ok(Step::Done),
@@ -756,7 +786,22 @@ impl Interactive for SelectThen {
         if self.op == Op::Rotate && self.reference {
             return self.rotate_reference(s, i);
         }
+        if self.xy {
+            let Input::Text(t) = i else { return Err(EngineError::Other("Requires a positive number.".into())) };
+            let v = super::scale_xy::factor(number(&t).unwrap_or_default())?;
+            if let Some(x) = self.x_factor {
+                super::scale_xy::apply(s, &self.objs, self.pts[0], x, v, self.copy_mode)?;
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+            self.x_factor = Some(v);
+            return Ok(Step::Continue);
+        }
         match (self.op, k, i) {
+            (Op::Scale, 1, Input::Keyword(kw)) if kw.eq_ignore_ascii_case("xy") => {
+                self.xy = true;
+                Ok(Step::Continue)
+            }
             (_, _, Input::Keyword(kw)) if kw == "Copy" => {
                 self.copy_mode = true;
                 if self.op == Op::Scale {
@@ -779,6 +824,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Continue)
             }
             (_, 0, Input::Point(p)) => {
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 self.pts.push(p);
                 Ok(Step::Continue)
             }
@@ -789,7 +835,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
-                let d = self.pts[0];
+                let d = self.base_displacement.unwrap_or(self.pts[0]);
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -860,7 +906,7 @@ impl Interactive for SelectThen {
     /// factor the preview is drawn at. Where a pick would be refused there is none, and the preview
     /// is drawn at [`scale_preview_factor`]'s fallback.
     fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
-        if self.op != Op::Scale || self.reference || !self.sel.done || self.pts.len() != 1 {
+        if self.op != Op::Scale || self.xy || self.reference || !self.sel.done || self.pts.len() != 1 {
             return None;
         }
         positive_length(Some(self.drag_factor(self.pts[0], c)))
@@ -897,10 +943,17 @@ impl DisplaceM {
     }
     /// The second point after a deferred base: the base is resolved from it, then the point
     /// moves or copies the objects as if the base had been picked (COPY keeps the base).
-    /// Anything but a point, or a point the base cannot be resolved from, asks again; the prompt
-    /// then says why ([`Self::second_point_prompt`]), so the text reaches the user translated.
+    /// Enter ends the command with nothing moved or copied: without a base there is no first
+    /// point to use as the displacement (#3693). Anything else, or a point the base cannot be
+    /// resolved from, asks again; the prompt then says why ([`Self::second_point_prompt`]), so the
+    /// text reaches the user translated.
     fn second_point_after_deferred(&mut self, s: &mut Session, d: crate::snap::Deferred, i: Input) -> Result<Step> {
-        let Input::Point(p) = i else { return Ok(Step::Continue) };
+        let p = match i {
+            Input::Point(p) => p,
+            Input::Enter => return self.inner.copy_done(s),
+            Input::Keyword(k) if k == "Exit" => return self.inner.copy_done(s),
+            _ => return Ok(Step::Continue),
+        };
         let Some(base) = Self::resolve_base(d, p) else {
             self.no_base_from_second = true;
             return Ok(Step::Continue);
@@ -918,7 +971,7 @@ impl DisplaceM {
             (true, true) => "No tangent from that point. Specify another second point",
             (true, false) => "No perpendicular from that point. Specify another second point",
         };
-        Prompt::new(message, Accept::POINT)
+        Prompt::new(message, Accept::POINT).kw(&["Exit"]).default("Exit")
     }
     /// The deferred base resolved from the cursor `c`, for the preview.
     fn preview_base(&self, c: Vec2) -> Option<Vec2> {
@@ -936,7 +989,7 @@ impl Interactive for DisplaceM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if self.displacement {
-            return Prompt::new("Specify displacement", Accept::POINT).default("0,0");
+            return Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement();
         }
         if self.ask_mode {
             let current = if s.settings.copymode { "Single" } else { "Multiple" };

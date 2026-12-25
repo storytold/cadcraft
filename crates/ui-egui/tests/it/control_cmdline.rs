@@ -62,3 +62,34 @@ fn open_without_a_path_is_refused_before_the_engine() {
     assert_eq!(call(&mut app, "app.open", json!({})), json!({"ok": false, "error": "missing path"}));
     assert_eq!(call(&mut app, "app.open", json!({"path": 3})), json!({"ok": false, "error": "missing path"}));
 }
+
+/// An input a running command refuses is reported like a line refused at `Command:`, once, and the
+/// command keeps asking. The report is about this input only.
+#[test]
+fn input_a_running_command_refuses_is_reported_in_error() {
+    for lines in [&["polygon", "2"][..], &["circle 0,0", "0"], &["line 0,0", "abc"], &["scale", "abc"], &["circle 0,0 0"], &["line 0,0", "abc 5,5"]] {
+        let mut app = app();
+        let mut r = Value::Null;
+        for line in lines {
+            assert!(r.get("error").is_none(), "{lines:?}: {r}");
+            r = call(&mut app, "cmdline.input", json!({ "text": line }))["result"].clone();
+        }
+        let e = r["error"].as_str().unwrap_or_else(|| panic!("{lines:?}: {r}"));
+        assert_eq!(r["output"].as_array().unwrap().iter().filter(|l| l.as_str() == Some(e)).count(), 1, "{lines:?}: {r}");
+        assert!(r["running"].is_string(), "{lines:?}: {r}");
+        let r = call(&mut app, "cmdline.key", json!({"key": "escape"}))["result"].clone();
+        assert!(r.get("error").is_none(), "{lines:?}: {r}");
+    }
+}
+
+/// The report is about this line, not about a LISP value that was still being worked out for the
+/// prompt before it.
+#[test]
+fn an_accepted_line_does_not_report_a_refused_lisp_answer() {
+    let mut app = app();
+    call(&mut app, "cmdline.input", json!({"text": "circle 0,0"}));
+    call(&mut app, "cmdline.input", json!({"text": "(progn (setq i 0) (while (< i 400000) (setq i (1+ i))) 0)"}));
+    let r = call(&mut app, "cmdline.input", json!({"text": "5"}))["result"].clone();
+    assert!(r["running"].is_null(), "{r}");
+    assert!(r.get("error").is_none(), "{r}");
+}

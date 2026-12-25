@@ -9,8 +9,9 @@
 //! builds the new one. A view that needs a different list cancels the build in flight (dropping
 //! its [`Job`] sets the build's cancel flag, see `cadcraft_render::Options::cancel`) and starts
 //! one for itself, so a long scroll through many zoom bands builds only for where it stops.
-//! Edits still rebuild at once, so a change is never drawn late. The web build has no threads and
-//! rebuilds synchronously.
+//! An edit is still drawn at once, never late: its objects are built on the UI thread and put in
+//! the current list (`cadcraft_render::rebuild_changed`), or everything is. The web build has no
+//! threads and rebuilds synchronously.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,8 @@ use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Space};
 use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::{DisplayList, Kind, Options};
+
+use crate::gpu::Weights;
 
 /// What a build needs: the drawing (shared, never copied), the space and the options.
 pub(super) struct Request {
@@ -37,7 +40,7 @@ pub(super) struct MeshRequest {
     pub view_height: f64,
     pub model_bg: Rgb,
     pub paper_bg: Rgb,
-    pub lwdisplay: bool,
+    pub weights: Weights,
     /// Create the GPU buffers on the worker too, so the frame that swaps the list in only swaps
     /// buffers (`None`: the paint callback uploads them).
     pub device: Option<egui_wgpu::wgpu::Device>,
@@ -54,17 +57,17 @@ pub(super) struct BuiltMesh {
     pub data: crate::gpu::MeshData,
     pub origin: Vec2,
     pub bg: Rgb,
-    pub lwdisplay: bool,
+    pub weights: Weights,
     /// Indices of the infinite lines (drawn on the CPU in GPU mode).
     pub infinite: Vec<usize>,
     pub ms: f64,
 }
 
-/// A build in flight: the list key and area it is for, and where its result arrives. Dropping
-/// it cancels the build.
+/// A build in flight: the list key and options (with the area) it is for, and where its result
+/// arrives. Dropping it cancels the build.
 pub(super) struct Job {
     pub key: super::ListKey,
-    pub window: Option<Bounds2>,
+    pub opts: Options,
     rx: Receiver<Built>,
     cancel: Arc<AtomicBool>,
 }
@@ -94,7 +97,7 @@ impl Job {
 
     /// Whether this build serves list `key` for the visible area `visible`.
     pub fn serves(&self, key: &super::ListKey, visible: &Bounds2) -> bool {
-        self.key == *key && self.window.is_none_or(|w| visible.is_empty() || w.contains_box(visible))
+        self.key == *key && self.opts.view.is_none_or(|w| visible.is_empty() || w.contains_box(visible))
     }
 }
 
@@ -121,7 +124,7 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
             let origin = crate::gpu::choose_origin(&list.bounds, m.view_center, m.view_height);
             let bg = if list.sheet.is_some() { m.paper_bg } else { m.model_bg };
             // Cancelled while converting: no result at all, not a list without its mesh.
-            let mut data = crate::gpu::build_mesh_until(&list, origin, bg, m.lwdisplay, || cancelled(&req.opts))?;
+            let mut data = crate::gpu::build_mesh_until(&list, origin, bg, m.weights, || cancelled(&req.opts))?;
             if cancelled(&req.opts) {
                 return None;
             }
@@ -129,19 +132,20 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
                 data.upload_now(device);
             }
             let infinite = list.prims.iter().enumerate().filter(|(_, p)| matches!(p.kind, Kind::Infinite { .. })).map(|(i, _)| i).collect();
-            Some(BuiltMesh { data, origin, bg, lwdisplay: m.lwdisplay, infinite, ms: crate::now_ms() - t1 })
+            Some(BuiltMesh { data, origin, bg, weights: m.weights, infinite, ms: crate::now_ms() - t1 })
         }
     };
     Some(Built { list, build_ms, mesh })
 }
 
-/// Start building `req` on a worker thread for `key` / `window`; the worker asks `ctx` for a
+/// Start building `req` on a worker thread for `key`; the worker asks `ctx` for a
 /// frame when it is done. `None` when there are no threads (the web build) or none could be
 /// started: the caller builds synchronously.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn(mut req: Request, key: super::ListKey, window: Option<Bounds2>, ctx: &egui::Context) -> Option<Job> {
+pub(super) fn spawn(mut req: Request, key: super::ListKey, ctx: &egui::Context) -> Option<Job> {
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
+    let opts = req.opts.clone();
     req.opts.cancel = Some(cancel.clone());
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new().name("cadcraft-regen".into()).spawn(move || {
@@ -160,7 +164,7 @@ pub(super) fn spawn(mut req: Request, key: super::ListKey, window: Option<Bounds
         }
     });
     match spawned {
-        Ok(_) => Some(Job { key, window, rx, cancel }),
+        Ok(_) => Some(Job { key, opts, rx, cancel }),
         Err(e) => {
             log::warn!("canvas: could not start a regen thread ({e}); rebuilding on the UI thread");
             None
@@ -169,7 +173,7 @@ pub(super) fn spawn(mut req: Request, key: super::ListKey, window: Option<Bounds
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn spawn(_req: Request, _key: super::ListKey, _window: Option<Bounds2>, _ctx: &egui::Context) -> Option<Job> {
+pub(super) fn spawn(_req: Request, _key: super::ListKey, _ctx: &egui::Context) -> Option<Job> {
     None
 }
 
@@ -195,12 +199,12 @@ mod tests {
                 view_height: 20.0,
                 model_bg: Rgb(0, 0, 0),
                 paper_bg: Rgb(255, 255, 255),
-                lwdisplay: false,
+                weights: Weights::Off,
                 device: None,
             }),
         };
         let ctx = egui::Context::default();
-        let Some(job) = spawn(req, Default::default(), None, &ctx) else { panic!("no worker") };
+        let Some(job) = spawn(req, Default::default(), &ctx) else { panic!("no worker") };
         let built = loop {
             match job.poll() {
                 Poll::Done(b) => break b,
@@ -238,13 +242,13 @@ mod tests {
                 view_height: 20.0,
                 model_bg: Rgb(0, 0, 0),
                 paper_bg: Rgb(255, 255, 255),
-                lwdisplay: false,
+                weights: Weights::Off,
                 device: None,
             }),
         };
         let list = cadcraft_render::build(&doc, &Space::Model, &Options::default());
         let mut converting = 0;
-        let Some(_) = crate::gpu::build_mesh_until(&list, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+        let Some(_) = crate::gpu::build_mesh_until(&list, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
             converting += 1;
             false
         }) else {
@@ -277,7 +281,7 @@ mod tests {
     fn dropping_a_job_cancels_its_build() {
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        drop(Job { key: Default::default(), window: None, rx, cancel: cancel.clone() });
+        drop(Job { key: Default::default(), opts: Options::default(), rx, cancel: cancel.clone() });
         assert!(cancel.load(Ordering::Relaxed));
     }
 }

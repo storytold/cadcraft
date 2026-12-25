@@ -20,6 +20,8 @@ mod dxf_xref;
 pub mod pdf;
 pub mod pdf_read;
 pub mod plotter;
+/// System printers as plot devices, through craft-print.
+pub mod printers;
 /// Raster image files (PNG, JPEG, BMP, TIFF) decoded to pixels.
 pub mod raster;
 /// Open → save → reopen comparison and the real-file corpus harness (gaps FF1, FF5).
@@ -39,7 +41,7 @@ pub use cadcraft_doc::Format;
 pub use craft_dxf::Version;
 pub use dxf_raw::{ObjectRecord, object_records};
 pub use dxf_read::entity_from_groups;
-pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, entity_groups, entity_sub_record, proxies_lost};
+pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, dxf_compat_lost, entity_groups, entity_sub_record, proxies_lost};
 pub use pdf::{PdfOptions, pdf, plot};
 
 /// How a drawing is saved as DXF or DWG.
@@ -163,6 +165,16 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
     write_framed(d, name, None)
 }
 
+/// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
+/// but with what a save of that version leaves out where the file can hold it all the same (#4870).
+pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
+    match dxf_write::recovery_tags(d, save_version(d)) {
+        // Only from 2013 on, so the text is UTF-8.
+        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        None => write(d, "recovery.dxf"),
+    }
+}
+
 /// Like [`write`], with the DXF/DWG version and binary DXF chosen by `opts`. Binary applies to
 /// DXF only; asking for it with another format is an error.
 pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<Vec<u8>> {
@@ -222,34 +234,60 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning what an image (PNG, SVG, PDF) draws short of the drawing
-/// because of a render limit, one note each: the dashed runs drawn continuous
-/// ([`undashed_note`]). DXF and DWG have none.
+/// [`write_framed`], also returning notes about dashed runs drawn continuous
+/// ([`undashed_note`]) and SVGs with no geometry despite a populated model.
+/// DXF and DWG have no image notes.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
+    write_framed_noted_with_background(d, name, window, svg::SvgBackground::White)
+}
+
+/// Like [`write_framed_noted`], with the page background of an SVG output (`white` by default;
+/// `transparent` omits the full-page white rectangle). Other formats ignore it.
+pub fn write_framed_noted_with_background(
+    d: &Drawing,
+    name: impl AsRef<Path>,
+    window: Option<Bounds2>,
+    background: svg::SvgBackground,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
-        return write_framed_noted(d, PathBuf::from(dwg), None);
+        return write_framed_noted_with_background(d, PathBuf::from(dwg), None, background);
     }
     if let Some(w) = &window
         && is_image(name)
     {
         check_window(w)?;
     }
+    let mut notes = Vec::new();
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let (svg, undashed) = svg::export_window_noted(d, &Space::Model, window);
-            (svg.into_bytes(), undashed)
+            let output = svg::render(d, &Space::Model, window, true, background);
+            if !d.model.is_empty() && !output.has_geometry {
+                notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
+            }
+            (output.svg.into_bytes(), output.undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
-        Some(Format::Pdf) => pdf::pdf_noted(d, &Space::Model, &PdfOptions { compress: true, window, ..PdfOptions::default() })?,
+        // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
+        // exports do, whatever twist the saved `*Active` tile holds.
+        Some(Format::Pdf) => {
+            let o = PdfOptions { compress: true, window, model_view: Some((0.0, cadcraft_geom::Vec2::ZERO)), ..PdfOptions::default() };
+            pdf::pdf_noted(d, &Space::Model, &o)?
+        }
         _ => return Err(IoError::Unsupported(ext(name))),
     };
-    Ok((bytes, undashed_note(undashed).into_iter().collect()))
+    notes.extend(undashed_note(undashed));
+    Ok((bytes, notes))
+}
+
+/// [`write_framed_noted_with_background`], without the notes.
+pub fn write_framed_with_background(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>, background: svg::SvgBackground) -> Result<Vec<u8>> {
+    write_framed_noted_with_background(d, name, window, background).map(|(bytes, _)| bytes)
 }
 
 /// The note for `n` dashed runs an output drew continuous because of a dash limit
