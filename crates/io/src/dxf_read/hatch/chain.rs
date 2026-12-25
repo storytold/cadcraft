@@ -132,13 +132,14 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
     out
 }
 
-/// Whether the edges of a path meet end to end in closed runs, none left open, and a run is more
-/// than edges back along one line ([`run_has_area`]). `false` when the lookups pass their budget
-/// ([`CHECKS_PER_END`]).
+/// Whether the edges of a path meet end to end in closed runs, none left open, and go round
+/// something: with an edge listed more than once taken once, and dead ends left out
+/// ([`prune_spurs`]), edges remain that don't lie along one line. `false` when the lookups pass
+/// their budget ([`CHECKS_PER_END`]).
 pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
     let Some(frame) = Frame::of(points) else { return false };
     let Some((order, run_ends)) = runs(&frame, points, edges, CHECKS_PER_END, None) else { return false };
-    let (mut from, mut encloses) = (0, false);
+    let mut from = 0;
     for to in run_ends {
         let run = order.get(from..to).unwrap_or_default();
         from = to;
@@ -146,9 +147,23 @@ pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
         if !at(run.first()).zip(at(run.last())).is_some_and(|((start, _), (_, end))| end.near(start, frame.tol)) {
             return false;
         }
-        encloses |= run_has_area(points, edges, run, frame.tol);
     }
-    encloses
+    let mut seen = HashSet::new();
+    let once: Vec<Range<usize>> = edges.iter().filter(|edge| seen.insert(either_way(edge_points(points, edge)))).cloned().collect();
+    let Some(pruned) = prune_spurs(&frame, points, &once, CHECKS_PER_END) else { return false };
+    let left: Vec<(usize, bool)> = (0..once.len()).filter(|&edge| pruned.get(edge) == Some(&false)).map(|edge| (edge, false)).collect();
+    run_has_area(points, &once, &left, frame.tol)
+}
+
+/// An edge's points and bulges as bits, the same whichever end it is listed from.
+fn either_way(pts: &[PolyVertex]) -> Vec<[u64; 3]> {
+    // Adding 0 makes one zero of 0 and -0.
+    let bits = |p: Vec2, bulge: f64| [p.x, p.y, bulge].map(|v| (v + 0.0).to_bits());
+    let bulge = |segment: Option<usize>| segment.and_then(|i| pts.get(i)).map_or(0.0, |v| v.bulge);
+    let last = pts.len().saturating_sub(1);
+    let ahead: Vec<_> = pts.iter().enumerate().map(|(i, v)| bits(v.p, bulge((i < last).then_some(i)))).collect();
+    let back: Vec<_> = pts.iter().enumerate().rev().map(|(i, v)| bits(v.p, -bulge(i.checked_sub(1)))).collect();
+    ahead.min(back)
 }
 
 /// Whether a closed run has non-degenerate geometry (a curved arc with sagitta > `tol`, or

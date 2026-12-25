@@ -6567,8 +6567,23 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
         "72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n10\n-1\n20\n0\n10\n1\n20\n0\n10\n0\n20\n1\n10\n2\n20\n3\n".to_string(),
         line(1.0, 2.0, 0.0, 0.0),
     ];
+    let bent = [line(0.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 2.0, 0.0), line(2.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 0.0, 0.0)];
+    let arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
+    let arc_twice = [arc.clone(), arc];
+    let spur = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 3.0, 0.0), line(3.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)];
+    // A curve within a unit of the origin from (0,0) to (1,0), with a control point of next to no
+    // weight a million units away, and a line that starts half a unit from its end.
+    let far_control = [
+        "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n1\n20\n0\n42\n1\n"
+            .to_string(),
+        line(1.0, 0.5, 0.0, 0.0),
+    ];
     for (name, edges, kept, area) in [
         ("a loop that crosses itself", &bow_tie[..], true, 0.0),
+        ("a bent line there and back", &bent, false, 0.0),
+        ("an arc listed twice", &arc_twice, false, 0.0),
+        ("a triangle with a line out and back", &spur, true, 2.0),
+        ("a gap that is small next to a far control point", &far_control, false, 0.0),
         ("rounded corners", &sides[..], true, 2.0),
         ("mixed edges", &mixed, true, 2.0),
         ("half a circle", &half, true, half_circle),

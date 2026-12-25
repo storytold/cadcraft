@@ -85,11 +85,20 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         let (mut verts, sampled_curve) = if flags & 2 != 0 {
             (polyline_boundary(tags, &mut i)?, false)
         } else {
+            let from = i;
+            let mut path = boundary_edges(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?;
             if not_closed {
-                let (points, edges, _) = boundary_edges(tags, &mut i.clone(), &mut discarded)?;
-                not_closed = !chain::closes(&points, &edges);
+                not_closed = !chain::closes(&path.0, &path.1);
+                // Its curves read in full: their coarse outline can reach far past them, and then
+                // passes for closed over a gap that they leave open.
+                if !not_closed && path.2 {
+                    i = from;
+                    path = boundary_edges(tags, &mut i, &mut budget)?;
+                    not_closed = !chain::closes(&path.0, &path.1);
+                }
             }
-            edge_boundary(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?
+            let (points, edges, sampled_curve) = path;
+            (if not_closed { Vec::new() } else { chain::chain(&points, &edges) }, sampled_curve)
         };
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
@@ -178,15 +187,8 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
     Some(vertices)
 }
 
-/// An edge path's vertices, and whether an elliptic or spline edge was sampled into them. Each
-/// edge is read on its own, then [`chain::chain`] joins them.
-fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, bool)> {
-    let (points, edges, sampled_curve) = boundary_edges(tags, index, budget)?;
-    Some((chain::chain(&points, &edges), sampled_curve))
-}
-
 /// The edges of an edge path, each read on its own: their points back to back, where each edge's
-/// are, and whether an elliptic or spline edge is among them.
+/// are, and whether an elliptic or spline edge is among them. [`chain::chain`] joins them.
 fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<Range<usize>>, bool)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
