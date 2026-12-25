@@ -494,7 +494,7 @@ const MAX_MOVED_ATTRIBS: usize = 64;
 
 /// Whether the text style `name` still draws its texts as `read`, the style it was then, does. The
 /// height last used with the style is no part of that: it is only offered for the next text.
-fn draws_as_read(d: &Drawing, name: &str, read: &cadcraft_doc::TextStyle) -> bool {
+pub(crate) fn draws_as_read(d: &Drawing, name: &str, read: &cadcraft_doc::TextStyle) -> bool {
     let default = cadcraft_doc::TextStyle::default();
     let now = d.text_style(name).unwrap_or(&default);
     now == read || *now == cadcraft_doc::TextStyle { last_height: now.last_height, ..read.clone() }

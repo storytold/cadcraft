@@ -104,7 +104,7 @@ pub(super) fn refresh(
     for (h, list) in &by_text {
         let main = list.iter().find(|o| is_default(o)).or(list.first()).map(|o| o.handle);
         let default = list.iter().find(|o| Some(o.handle) == main).and_then(|o| written_scale(f, roles, o));
-        let edit = f.texts.get(h).zip(now.get(h)).and_then(|(then, now)| Edit::of(then, now));
+        let edit = f.texts.get(h).zip(now.get(h)).and_then(|(then, now)| Edit::of(f, d, then, now));
         let (Some(default), Some(edit)) = (default, edit) else {
             dropped.extend(list.iter().map(|o| o.handle.hex()));
             continue;
@@ -138,8 +138,9 @@ pub(super) fn refresh(
 /// What was done to a text since it was read.
 enum Edit<'a> {
     None,
-    /// With the strings they draw: an attribute definition without a value draws its tag.
-    Text((&'a Text, &'a str), (&'a Text, &'a str)),
+    /// With the string it draws now, and whether that keeps its start point at the same place from
+    /// its alignment point, in text heights.
+    Text(&'a Text, (&'a Text, &'a str), bool),
     MText(&'a MText, &'a MText),
 }
 
@@ -147,17 +148,21 @@ impl<'a> Edit<'a> {
     /// `None` when the contexts of the text as read don't fit it now: it is of another type or in
     /// another plane, or a changed multiline attribute definition, whose contexts hold an MText's
     /// as well.
-    fn of(then: &'a Entity, now: &'a Entity) -> Option<Edit<'a>> {
+    fn of(f: &Foreign, d: &Drawing, then: &'a Entity, now: &'a Entity) -> Option<Edit<'a>> {
         if then.common.extrusion != now.common.extrusion {
             return None;
         }
+        // The style can draw another way by now under the same name (STYLE).
+        let read = f.text_fits.get(&then.handle).and_then(|texts| texts.first()).map(|(_, style)| style);
+        let same_style = |t: &Text| read.is_none_or(|style| crate::dxf_write::draws_as_read(d, &t.style, style));
         match (&then.kind, &now.kind) {
-            (EntityKind::Text(a), EntityKind::Text(b)) => Some(Self::text((a, &a.value), (b, &b.value))),
+            (EntityKind::Text(a), EntityKind::Text(b)) => Some(Self::text((a, &a.value), (b, &b.value), same_style(b))),
             (EntityKind::MText(a), EntityKind::MText(b)) => Some(Self::mtext(a, b)),
             (EntityKind::AttDef(a), EntityKind::AttDef(b)) => match (&a.multiline, &b.multiline) {
-                (None, None) => Some(Self::text((&a.text, drawn(a)), (&b.text, drawn(b)))),
+                (None, None) => Some(Self::text((&a.text, drawn(a)), (&b.text, drawn(b)), same_style(&b.text))),
                 (Some(x), Some(y)) => {
-                    let text = Self::text((&a.text, ""), (&b.text, ""));
+                    // Its MText places the string: a changed font is no reason to drop them.
+                    let text = Self::text((&a.text, ""), (&b.text, ""), true);
                     matches!((text, Self::mtext(&x.mtext, &y.mtext)), (Edit::None, Edit::None)).then_some(Edit::None)
                 }
                 _ => None,
@@ -166,7 +171,7 @@ impl<'a> Edit<'a> {
         }
     }
 
-    fn text((a, was): (&'a Text, &'a str), (b, drawn): (&'a Text, &'a str)) -> Edit<'a> {
+    fn text((a, was): (&'a Text, &'a str), (b, drawn): (&'a Text, &'a str), same_style: bool) -> Edit<'a> {
         let points = same_point(a.insert, b.insert)
             && match (a.align_pt, b.align_pt) {
                 (Some(p), Some(q)) => same_point(p, q),
@@ -174,7 +179,8 @@ impl<'a> Edit<'a> {
             };
         let same = points && turned(a.rotation, b.rotation) == 0.0 && near(a.height, b.height) && (a.halign, a.valign) == (b.halign, b.valign);
         // What a text draws moves its start only where its alignment point places it.
-        if same && (!by_alignment(b) || same_shape((a, was), (b, drawn))) { Edit::None } else { Edit::Text((a, was), (b, drawn)) }
+        let same_start = same_style && was == drawn && same_shape(a, b);
+        if same && (!by_alignment(b) || same_start) { Edit::None } else { Edit::Text(a, (b, drawn), same_start) }
     }
 
     fn mtext(a: &'a MText, b: &'a MText) -> Edit<'a> {
@@ -194,7 +200,7 @@ impl<'a> Edit<'a> {
         let old = o.tags.get(start..end)?;
         let new = match self {
             Edit::None => old.to_vec(),
-            Edit::Text(then, now) => text_context(d, old, *then, *now, size)?,
+            Edit::Text(then, now, same_start) => text_context(d, old, then, *now, *same_start, size)?,
             Edit::MText(then, now) => mtext_context(old, then, now, size)?,
         };
         let mut o = o.clone();
@@ -218,11 +224,11 @@ fn turned(from: f64, to: f64) -> f64 {
     if near(turn.sin(), 0.0) && turn.cos() > 0.0 { 0.0 } else { turn }
 }
 
-/// Whether two texts, with the strings they draw, have their start point at the same place from
-/// their alignment point, in text heights.
-fn same_shape((a, was): (&Text, &str), (b, drawn): (&Text, &str)) -> bool {
+/// Whether two texts of the same string have their start point at the same place from their
+/// alignment point, in text heights.
+fn same_shape(a: &Text, b: &Text) -> bool {
     let flags = |t: &Text| (t.halign, t.valign, t.backwards, t.upside_down);
-    was == drawn && a.style == b.style && flags(a) == flags(b) && near(a.width_factor, b.width_factor) && near(a.oblique, b.oblique)
+    a.style == b.style && flags(a) == flags(b) && near(a.width_factor, b.width_factor) && near(a.oblique, b.oblique)
 }
 
 /// Whether two MTexts differ in place, rotation and contents only.
@@ -263,9 +269,8 @@ fn ratio(then: f64, now: f64) -> Option<f64> {
 
 /// The groups of a text's context after the edit, from the text as it is now. Its offset from the
 /// text itself (none unless it was moved at its scale alone) turns and grows with the text. It is
-/// turned as the context was turned and sized for its scale.
-fn text_context(d: &Drawing, old: &[RawTag], before: (&Text, &str), after: (&Text, &str), size: f64) -> Option<Vec<RawTag>> {
-    let ((then, _), (now, drawn)) = (before, after);
+/// turned as the context was turned and sized for its scale. `same_start`: see [`Edit::Text`].
+fn text_context(d: &Drawing, old: &[RawTag], then: &Text, (now, drawn): (&Text, &str), same_start: bool, size: f64) -> Option<Vec<RawTag>> {
     let anchor = |t: &Text| t.align_pt.filter(|_| by_alignment(t)).unwrap_or(t.insert).xy();
     let (from, to) = (anchor(then), anchor(now));
     let turn = turned(then.rotation, now.rotation);
@@ -281,11 +286,11 @@ fn text_context(d: &Drawing, old: &[RawTag], before: (&Text, &str), after: (&Tex
         t.align_pt = Some(at.to3(0.0));
         // Its own start point, by the font AutoCAD placed it with, moves with its size. One at the
         // alignment point is no start point.
-        let own = point(old, 10).filter(|p| *p != was && by_alignment(then) && same_shape(before, after));
+        let own = point(old, 10).filter(|p| *p != was && by_alignment(then) && same_start);
         t.insert = if let Some(start) = own {
             (at + (start - was).rotate(turn) * height).to3(0.0)
         } else {
-            t.height *= size;
+            t.height = d.text_height(now) * size;
             t.insert = at.to3(0.0);
             t.value = drawn.to_string();
             crate::dxf_write::computed_text_insert(d, &t, t.rotation)
@@ -293,7 +298,17 @@ fn text_context(d: &Drawing, old: &[RawTag], before: (&Text, &str), after: (&Tex
     } else {
         // Without a second point some contexts repeat the first one, others have 0,0.
         let repeated = point(old, 11).is_some_and(|p| p != Vec2::ZERO);
-        let second = now.align_pt.map(|p| (at + (p.xy() - to).rotate(t.rotation - now.rotation)).to3(0.0));
+        // The baseline of aligned and fit text can be longer at that scale: it changes as the
+        // text's own did.
+        let read = then.align_pt.zip(point(old, 11)).filter(|(_, q)| !by_alignment(then) && *q != Vec2::ZERO).map(|(p, q)| (p.xy() - from, q - was));
+        let second = now.align_pt.map(|p| {
+            let line = p.xy() - to;
+            let line = match read.filter(|(a, b)| a.len() > 1e-9 && b.len() > 1e-9) {
+                Some((a, b)) => b.rotate(line.angle() - a.angle()) * (line.len() / a.len()),
+                None => line.rotate(t.rotation - now.rotation),
+            };
+            (at + line).to3(0.0)
+        });
         (t.insert, t.align_pt) = (at.to3(0.0), second.or(repeated.then(|| at.to3(0.0))));
     }
     groups(|out| text_groups(out, &t))

@@ -134,6 +134,14 @@ fn written(text: &str, h: &str) -> (bool, Vec<(String, bool, Groups)>) {
     (marks == 1, list.collect())
 }
 
+/// The groups after the scale of both contexts of `h`, which is still annotative at 1:2 (default)
+/// and 1:10.
+fn both(text: &str, h: &str) -> [Groups; 2] {
+    let (marked, contexts) = written(text, h);
+    assert!(marked && contexts.iter().map(|c| (c.0.as_str(), c.1)).eq([("1:2", true), ("1:10", false)]), "{h}: {contexts:?}");
+    <[_; 2]>::try_from(contexts).unwrap().map(|c| c.2)
+}
+
 fn read() -> Drawing {
     read_dxf(fixture().as_bytes()).unwrap()
 }
@@ -144,7 +152,10 @@ fn save(d: &Drawing) -> String {
 
 /// The fixture with `edit` made to the block's object `h`, saved.
 fn edited(h: &str, edit: impl FnOnce(&mut EntityKind)) -> String {
-    let mut d = read();
+    edited_in(read(), h, edit)
+}
+
+fn edited_in(mut d: Drawing, h: &str, edit: impl FnOnce(&mut EntityKind)) -> String {
     let b = std::sync::Arc::make_mut(d.blocks.values_mut().find(|b| b.name == "LABEL").unwrap());
     assert!(b.entities.modify(Handle::parse_hex(h).unwrap(), |e| edit(&mut e.kind)));
     save(&d)
@@ -171,9 +182,8 @@ fn annotative_text_in_a_block_keeps_its_contexts() {
 fn contexts_follow_a_text_moved_and_turned_in_its_block() {
     let quarter = std::f64::consts::FRAC_PI_2;
     let turn = Mat3::translate(Vec2::new(100.0, 0.0)).then_before(Mat3::rotate(quarter));
-    let (was, now) = (written(&fixture(), MTEXT).1, written(&edited(MTEXT, |k| k.transform(&turn)), MTEXT).1);
-    assert_eq!(now.len(), was.len());
-    for ((_, _, was), (_, _, now)) in was.iter().zip(&now) {
+    let (was, now) = (both(&fixture(), MTEXT), both(&edited(MTEXT, |k| k.transform(&turn)), MTEXT));
+    for (was, now) in was.iter().zip(&now) {
         close(at(now, 11), turn.apply(at(was, 11)));
         close(at(now, 10), Vec2::Y);
         // The rest is its own at that scale.
@@ -181,8 +191,8 @@ fn contexts_follow_a_text_moved_and_turned_in_its_block() {
             assert_eq!(num(now, code), num(was, code), "{code}");
         }
     }
-    let (was, now) = (written(&fixture(), ATTDEF).1, written(&edited(ATTDEF, |k| k.transform(&turn)), ATTDEF).1);
-    for ((_, _, was), (_, _, now)) in was.iter().zip(&now) {
+    let (was, now) = (both(&fixture(), ATTDEF), both(&edited(ATTDEF, |k| k.transform(&turn)), ATTDEF));
+    for (was, now) in was.iter().zip(&now) {
         close(at(now, 10), turn.apply(at(was, 10)));
         assert!((num(now, 50) - 90.0).abs() < 1e-6);
         assert_eq!(now.last(), was.last(), "what follows the text's groups");
@@ -192,18 +202,18 @@ fn contexts_follow_a_text_moved_and_turned_in_its_block() {
 #[test]
 fn contexts_follow_a_text_resized_in_its_block() {
     // The start of a right-justified text is as far again from its alignment point.
-    let start = |text: &str| written(text, RIGHT).1.iter().map(|(_, _, t)| at(t, 11) - at(t, 10)).collect::<Vec<_>>();
+    let start = |text: &str| both(text, RIGHT).map(|t| at(&t, 11) - at(&t, 10));
     let text = edited(RIGHT, |k| k.transform(&Mat3::scale(2.0, 2.0)));
     for (was, now) in start(&fixture()).into_iter().zip(start(&text)) {
         close(now, was * 2.0);
     }
-    let widths = |text: &str| written(text, MTEXT).1.iter().map(|(_, _, t)| num(t, 40)).collect::<Vec<_>>();
+    let widths = |text: &str| both(text, MTEXT).map(|t| num(&t, 40));
     let text = edited(MTEXT, |k| {
         if let EntityKind::MText(t) = k {
             t.width *= 3.0
         }
     });
-    assert_eq!(widths(&text), widths(&fixture()).iter().map(|w| w * 3.0).collect::<Vec<_>>());
+    assert_eq!(widths(&text), widths(&fixture()).map(|w| w * 3.0));
 }
 
 /// The Block Editor takes a block's objects to its base point and back, REFEDIT to the reference.
@@ -220,18 +230,25 @@ fn contexts_of_a_text_taken_away_and_back_stay_as_read() {
     }
 }
 
+/// How far the start of [`RIGHT`] is left of its alignment point in each context.
+fn widths(text: &str) -> [f64; 2] {
+    both(text, RIGHT).map(|t| (at(&t, 11) - at(&t, 10)).x)
+}
+
+fn as_text(f: impl FnOnce(&mut cadcraft_doc::Text)) -> impl FnOnce(&mut EntityKind) {
+    |k| {
+        if let EntityKind::Text(t) = k {
+            f(t)
+        }
+    }
+}
+
 #[test]
 fn a_justified_text_s_start_fits_what_it_draws_at_every_scale() {
-    // How far each context's start is left of its alignment point.
-    let widths = |text: &str| written(text, RIGHT).1.iter().map(|(_, _, t)| (at(t, 11) - at(t, 10)).x).collect::<Vec<_>>();
     let was = widths(&fixture());
     let change = |f: fn(&mut cadcraft_doc::Text)| {
-        let text = edited(RIGHT, |k| {
-            if let EntityKind::Text(t) = k {
-                f(t)
-            }
-        });
-        for (_, _, t) in &written(&text, RIGHT).1 {
+        let text = edited(RIGHT, as_text(f));
+        for t in &both(&text, RIGHT) {
             close(at(t, 11), Vec2::new(30.0, 0.0));
         }
         widths(&text)
@@ -241,10 +258,46 @@ fn a_justified_text_s_start_fits_what_it_draws_at_every_scale() {
     let short = change(|t| t.value = "R".into());
     let long = change(|t| t.value = "RIGHT RIGHT".into());
     assert!(short.iter().zip(&long).all(|(short, long)| 0.0 < *short && short < long), "{short:?} vs {long:?}");
-    assert!((long[1] - long[0] * 5.0).abs() < 1e-6, "sized for its scale: {long:?}");
+    let sized = |at: [f64; 2]| assert!((at[1] - at[0] * 5.0).abs() < 1e-6, "sized for its scale: {at:?}");
+    sized(long);
     // Mirrored text still reads from left to right.
     let mirrored = widths(&edited(RIGHT, |k| k.transform(&Mat3::scale(-1.0, 1.0))));
     assert!(mirrored.iter().zip(&was).all(|(now, was)| (now - was).abs() < 1e-6), "{mirrored:?} vs {was:?}");
+
+    // A text without a height of its own has its style's.
+    let unsized_text = fixture().replace("\n40\n2.5\n1\nRIGHT\n", "\n40\n0\n1\nRIGHT\n");
+    assert_ne!(unsized_text, fixture());
+    let own = widths(&edited_in(read_dxf(unsized_text.as_bytes()).unwrap(), RIGHT, as_text(|t| t.value = "RIGHT RIGHT".into())));
+    assert!(own[0] > 1e-3);
+    sized(own);
+
+    // The style draws wider now, under the same name.
+    let mut d = read();
+    let mut style = d.text_style("Standard").cloned().unwrap_or_default();
+    style.font = if style.font.to_ascii_lowercase().contains("mono") { "simplex.shx" } else { "monotxt.shx" }.into();
+    d.text_styles.retain(|s| !s.name.eq_ignore_ascii_case("Standard"));
+    d.text_styles.push(style);
+    let restyled = widths(&save(&d));
+    assert_ne!(restyled, was);
+    sized(restyled);
+}
+
+#[test]
+fn a_fit_text_s_baseline_keeps_its_length_at_every_scale() {
+    let source = fixture().replace("\n72\n2\n", "\n72\n5\n").replace("\n70\n2\n50\n0\n", "\n70\n5\n50\n0\n");
+    let was = both(&source, RIGHT).map(|t| at(&t, 11) - at(&t, 10));
+    assert!(was[1].len() > was[0].len());
+    let line = |m: Mat3| {
+        let text = edited_in(read_dxf(source.as_bytes()).unwrap(), RIGHT, |k| k.transform(&m));
+        both(&text, RIGHT).map(|t| at(&t, 11) - at(&t, 10))
+    };
+    let moved = line(Mat3::translate(Vec2::new(1.0, 2.0)));
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let turned = line(Mat3::scale(2.0, 2.0).then_before(Mat3::rotate(quarter)));
+    for i in 0..2 {
+        close(moved[i], was[i]);
+        close(turned[i], was[i].rotate(quarter) * 2.0);
+    }
 }
 
 #[test]
@@ -261,7 +314,7 @@ fn text_whose_default_scale_was_deleted_is_no_longer_annotative() {
 }
 
 /// AutoCAD scales text marked annotative by its contexts, so a file without them has no mark.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn a_dwg_marks_text_annotative_only_with_its_contexts() {
     cadcraft_io::dwg_worker::allow_in_process();
