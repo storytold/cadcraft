@@ -83,7 +83,7 @@ fn images(d: &Drawing) -> impl Iterator<Item = &Image> {
 }
 
 /// The image files `d` names, each once, in the order they are first used.
-fn paths(d: &Drawing) -> Vec<String> {
+pub(crate) fn paths(d: &Drawing) -> Vec<String> {
     distinct_paths(images(d))
 }
 
@@ -349,6 +349,17 @@ pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<
     let mut rasters = d.rasters.clone();
     let already = rasters.bytes();
     let notes = load_missing(&files, &mut rasters, already, images.searches);
+    d.rasters = rasters;
+    notes
+}
+
+/// Load the image files `added` and the OLE pictures that came into `d`, a drawing at `host`, with
+/// objects of another drawing. Returns one message for each that could not be loaded.
+pub(crate) fn load_added(d: &mut Drawing, added: &[String], host: Option<&str>) -> Vec<String> {
+    let mut rasters = d.rasters.clone();
+    let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
+    let files: Vec<(&str, Option<&str>)> = added.iter().map(|p| (p.as_str(), host)).collect();
+    notes.extend(load_missing(&files, &mut rasters, bytes, MAX_IMAGE_FILES));
     d.rasters = rasters;
     notes
 }
@@ -979,9 +990,18 @@ fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
         .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-/// Whether a lock change on this target is allowed (not a linked drawing or outside a REFEDIT
-/// working set). Checked for every target before any target is written.
+/// Whether a lock change on this target is allowed (not a linked drawing, a host layout while the
+/// Block Editor is editing a block definition, or outside a REFEDIT working set). Checked for
+/// every target before any target is written.
 fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
+    if matches!(store, ImageStore::Paper(_))
+        && let Some(block) = s.state()?.edited_key()
+    {
+        return Err(bad(
+            LOCK_ID,
+            format!("Cannot change a layout image's lock while the Block Editor is editing \"{block}\"; close it first (BCLOSE)."),
+        ));
+    }
     if let Some(r) = s.doc()?.refedit.as_ref() {
         if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
             return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));

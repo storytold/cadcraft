@@ -964,13 +964,13 @@ fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
         gradient: None,
         origin: Vec2::new(2.0, 3.0),
         background: None,
-        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None }],
         pixel_size: None,
     };
 
     // Across any mirror line, through any point: the family drawn after the mirror is the mirror
     // image of the family drawn before it, so its lines fall on the reflected boundary.
-    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None };
     let (b, d, o) = drawn(&hatch(), &family());
     for m in [
         Mat3::mirror(Vec2::ZERO, Vec2::X),
