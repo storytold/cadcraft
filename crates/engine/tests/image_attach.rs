@@ -426,3 +426,104 @@ fn many_files_are_loaded_together_and_reported_in_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A one-pixel 24-bit BMP with a physical resolution of 10,000 pixels/m in each direction.
+fn physical_bmp() -> Vec<u8> {
+    let mut b = vec![0_u8; 58];
+    b[..2].copy_from_slice(b"BM");
+    for (at, v) in [(2, 58_u32), (10, 54), (14, 40), (18, 1), (22, 1), (34, 4), (38, 10_000), (42, 10_000)] {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[26..28].copy_from_slice(&1_u16.to_le_bytes());
+    b[28..30].copy_from_slice(&24_u16.to_le_bytes());
+    b[54..57].copy_from_slice(&[17, 22, 33]);
+    b
+}
+
+#[test]
+fn physical_image_sizing_uses_metadata_or_the_chosen_fallback() {
+    hooks();
+    let mut s = Session::new();
+    let data = base64_encode(&physical_bmp());
+    let auto = s.execute("imageattach", &json!({"path":"a.bmp", "data":data, "dpi":127, "autoDpi":true, "unitMm":1})).unwrap();
+    let manual = s.execute("imageattach", &json!({"path":"a.bmp", "dpi":127, "autoDpi":false, "unitMm":1})).unwrap();
+    let metres = s.execute("imageattach", &json!({"path":"a.bmp", "dpi":127, "autoDpi":true, "unitMm":1000})).unwrap();
+    let fallback = s.execute("imageattach", &json!({"path":"b.png", "data":base64_encode(&png()), "dpi":127, "autoDpi":true})).unwrap();
+    let w = |v: &Value| v["size"][0].as_f64().unwrap();
+    assert!((w(&auto) - 0.1).abs() < 1e-6);
+    assert!((w(&manual) / w(&auto) - 2.0).abs() < 1e-6);
+    assert!((w(&auto) / w(&metres) - 1000.0).abs() < 1e-6);
+    assert!((w(&fallback) - 0.8).abs() < 1e-6);
+    assert!(s.execute("imageattach", &json!({"path":"a.bmp", "dpi":127, "width":2})).is_err());
+    assert!(s.execute("imageattach", &json!({"path":"a.bmp", "dpi":127, "unitMm":0})).is_err());
+    assert_eq!(images(&s).len(), 4);
+}
+
+#[test]
+fn image_edit_respects_position_lock_but_allows_display_changes() {
+    hooks();
+    let mut s = Session::new();
+    let a = s.execute("imageattach", &json!({"path":"locked.png","data":base64_encode(&png())})).unwrap();
+    let h = &a["handle"];
+    s.execute("imagepositionlock", &json!({"handle":h, "locked":true})).unwrap();
+    let before = images(&s);
+    for params in [json!({"handle":h,"insert":[4,5],"brightness":80}), json!({"handle":h,"width":8}), json!({"handle":h,"rotation":20})] {
+        assert!(s.execute("imageedit", &params).is_err());
+        assert_eq!(images(&s), before);
+    }
+    s.execute("imageedit", &json!({"handle":h,"brightness":80})).unwrap();
+    assert_eq!(images(&s)[0].brightness, 80);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(images(&s), before);
+}
+
+#[test]
+fn image_edit_preserves_the_other_reference_and_can_be_undone() {
+    hooks();
+    let mut s = Session::new();
+    let a = s.execute("imageattach", &json!({"path": "edit.png", "data": base64_encode(&png()), "width": 8})).unwrap();
+    s.execute("imageattach", &json!({"path": "edit.png", "at": [30, 40], "width": 4})).unwrap();
+    let original = images(&s);
+    let pixels = s.doc().unwrap().rasters.get("edit.png").unwrap().clone();
+    let handle = a["handle"].clone();
+    s.execute(
+        "imageedit",
+        &json!({"handle": handle, "insert": [3, 7, 2], "width": 16, "rotation": 90,
+        "brightness": 75, "contrast": 22, "fade": 30, "transparency": true,
+        "clip": [[-0.5,-0.5], [1.5,0.5]], "clipping": true}),
+    )
+    .unwrap();
+    let edited = images(&s);
+    let i = &edited[0];
+    assert_eq!(edited[1], original[1]);
+    assert_eq!((i.insert.x, i.insert.y, i.insert.z), (3.0, 7.0, 2.0));
+    assert!((i.size.x * i.u.xy().len() - 16.0).abs() < 1e-9);
+    assert!((i.size.y * i.v.xy().len() - 8.0).abs() < 1e-9);
+    assert!((i.u.y - 4.0).abs() < 1e-9 && i.u.x.abs() < 1e-9);
+    assert_eq!((i.brightness, i.contrast, i.fade), (75, 22, 30));
+    assert!(i.display & 8 != 0 && i.clipping && i.clip.len() == 2);
+    assert!(std::sync::Arc::ptr_eq(&pixels, s.doc().unwrap().rasters.get("edit.png").unwrap()));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(images(&s), original);
+}
+
+#[test]
+fn image_edit_refuses_invalid_values_before_mutating_geometry() {
+    hooks();
+    let mut s = Session::new();
+    let a = s.execute("imageattach", &json!({"path": "invalid.png", "data": base64_encode(&png())})).unwrap();
+    let handle = a["handle"].clone();
+    let original = images(&s);
+    for invalid in [
+        json!({"handle": handle, "brightness": 101, "width": 2}),
+        json!({"handle": handle, "width": "not a width"}),
+        json!({"handle": handle, "height": 0}),
+        json!({"handle": handle, "insert": [1, 2, "bad"]}),
+        json!({"handle": handle, "rotation": "bad"}),
+        json!({"handle": handle, "clipping": "yes"}),
+        json!({"handle": "not-a-handle", "brightness": 80}),
+    ] {
+        assert!(s.execute("imageedit", &invalid).is_err(), "{invalid}");
+        assert_eq!(images(&s), original);
+    }
+}

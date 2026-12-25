@@ -196,8 +196,8 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v3.json` and saves changes atomically.
-On first use it can read the earlier `workspace.json` without replacing it. The web host likewise
+The native host restores layout choices from `workspace-v4.json` and saves changes atomically.
+On first use it can read the newest available earlier workspace (including `workspace-v3.json` or `workspace.json`) without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
 It stores palette/toolset visibility, selected toolset, collapsed groups, command-line history
@@ -213,7 +213,7 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `images`. The protected center is `canvas`.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
@@ -230,6 +230,18 @@ either. Typed `XREF`/`XR` opens and activates it. **Window > Reference Manager**
 `ui.menu.invoke` with `xref`) opens it too, but closes it when it is present, as Window >
 QuickCalc does; closing leaves the running command and command-line input alone. `xref` with
 JSON parameters lists the references and never opens or closes the palette.
+
+The Image Manager (`images`) opens with `IMAGE` or `IM`. The engine command `image` with JSON
+parameters lists files across the drawing. The panel uses `imageattach` for file insertion,
+`imageedit` for one placement in the current space and `erase` for that placement alone.
+For example, `{"command":"imageattach","params":{"path":"logo.png","dpi":96,"autoDpi":true,"unitMm":1}}`
+uses file resolution when available and otherwise assumes 96 DPI, in millimetre drawing units.
+Omit the DPI options for the usual width or scale. Use the returned handle with
+`{"command":"imageedit","params":{"handle":"ABC","brightness":65,"contrast":55,"fade":10}}`.
+A position lock prevents moves, size changes and rotation. Display settings remain editable.
+The PDF writer reuses a source with identical brightness and contrast across sheets. Export
+reports an error above 4,096 variants or 2 GiB in total, counting the larger of the encoded
+and RGBA sizes for each variant.
 
 The Text Style Manager (`textStyles`) is an on-demand palette. Typed `STYLE`/`ST`,
 **Window > Text Style Manager**, and `ui.panel.textstyles` raise the same panel in an active drawing.

@@ -27,10 +27,47 @@ pub enum Kind {
     Image { index: u32 },
 }
 
+/// Per-placement adjustment, using the curve from the author's earlier CADCraft work (Dievartis/cadcraft).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageTone {
+    pub brightness: u8,
+    pub contrast: u8,
+}
+
+impl Default for ImageTone {
+    fn default() -> Self {
+        Self { brightness: 50, contrast: 50 }
+    }
+}
+
+impl ImageTone {
+    /// The same curve for preview, canvas and printed pixels. Alpha is never adjusted.
+    pub fn lookup(self) -> [u8; 256] {
+        let brightness = (f64::from(self.brightness.min(100)) - 50.0) * 2.55;
+        let c = (f64::from(self.contrast.min(100)) - 50.0) / 50.0;
+        let gain = if c >= 0.0 { 1.0 / (1.0 - c * 0.99) } else { 1.0 + c };
+        std::array::from_fn(|value| ((value as f64 - 127.5) * gain + 127.5 + brightness).round().clamp(0.0, 255.0) as u8)
+    }
+
+    /// Adjust a temporary RGBA row or tile, without duplicating the source image in each display list.
+    pub fn apply_rgba(self, rgba: &mut [u8]) {
+        if self == Self::default() {
+            return;
+        }
+        let lut = self.lookup();
+        for [r, g, b, _] in rgba.as_chunks_mut::<4>().0 {
+            *r = lut[usize::from(*r)];
+            *g = lut[usize::from(*g)];
+            *b = lut[usize::from(*b)];
+        }
+    }
+}
+
 /// A raster image placed in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DImage {
     pub raster: std::sync::Arc<cadcraft_doc::Raster>,
+    pub tone: ImageTone,
     /// Where the top-left corner of the top-left pixel is.
     pub origin: Vec2,
     /// One pixel to the right and one pixel down, in world units.

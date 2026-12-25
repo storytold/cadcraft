@@ -51,6 +51,7 @@ mod renamedlg;
 pub mod spacemouse;
 pub mod switch;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
+mod images;
 pub mod textdlg;
 // The External References palette.
 pub mod xrefs;
@@ -262,6 +263,8 @@ pub struct Services {
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
     pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Pick a PNG, JPEG, BMP or TIFF image for IMAGEATTACH.
+    pub pick_image: Option<Box<dyn Fn() -> Option<String>>>,
     /// Where set, the file dialogs are shown with this instead of calling `pick_open` /
     /// `pick_save` / `pick_lisp` (which must still be set, to say which dialogs there are), and
     /// the answer is acted on in a later frame ([`CadApp::pick_then`]). macOS needs it: a panel run modally
@@ -296,6 +299,7 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 pub enum Pick {
     Open,
     Pdf,
+    Image,
     Save(String),
     PlotStyleOpen,
     PlotStyleSave(String),
@@ -640,6 +644,7 @@ impl CadApp {
             Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
             Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
             Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
+            Pick::Image => self.services.pick_image.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
@@ -675,6 +680,7 @@ impl CadApp {
             Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
             Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
             Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
+            Pick::Image => self.services.pick_image.as_ref().and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),

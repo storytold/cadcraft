@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use cadcraft_doc::{Drawing, EntityKind, Handle, Image, Raster};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 mod paste;
@@ -43,14 +43,19 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("imageattach", "Raster Image Reference...", run_imageattach).alias(&["iat"]).params(
             "{path: PNG/JPEG/BMP/TIFF file (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
              (instead of reading `path`), at?: [x,y] lower-left corner (default 0,0), scale?: number (default 1: the image is one drawing unit \
-             wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
+             wide), width?: width in drawing units (instead of `scale`), dpi?: positive resolution (instead of width/scale), \
+             autoDpi?: use file resolution with dpi as fallback, unitMm?: millimetres per drawing unit (default 1), \
+             rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
         paste::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
+            .menu(&["Insert", "Raster Images"])
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
             .noundo(),
+        CommandSpec::new("imageedit", "Edit Raster Image", run_imageedit)
+            .params("{handle?, brightness?, contrast?, fade?, transparency?, clipping?, clip?, insert?, width?, height?, rotation?} → {handle}"),
         CommandSpec::new("imageframe", "Image Frame", run_imageframe)
             .params("{value?: 0|1|2} (none: report) → {value, message}")
             .transparent()
@@ -63,6 +68,111 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .interactive(|_| Ok(Box::new(ImagePositionLockM::default()))),
     ]
+}
+
+/// Move or adjust one image, retaining the source pixels and the other placements of its file.
+fn run_imageedit(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "imageedit";
+    let handles = super::targets(s, p)?;
+    let [h] = handles.as_slice() else { return Err(bad(CMD, "select exactly one image")) };
+    let h = *h;
+    let d = s.doc()?;
+    if d.space_of(h).as_ref() != Some(&s.space()) {
+        return Err(bad(CMD, "the image must be in the current space"));
+    }
+    let e = d.entity(h).ok_or_else(|| bad(CMD, "object not found"))?;
+    if d.layer(&e.common.layer).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h) {
+        return Err(bad(CMD, "the image is locked"));
+    }
+    let EntityKind::Image(old) = &e.kind else { return Err(bad(CMD, "object is not a raster image")) };
+    let mut image = old.clone();
+    let percent = |key: &str, current: u8| -> Result<u8> {
+        match p.get(key) {
+            None => Ok(current),
+            Some(v) => v
+                .as_f64()
+                .filter(|n| (0.0..=100.0).contains(n))
+                .map(|n| n.round() as u8)
+                .ok_or_else(|| bad(CMD, format!("`{key}` must be a number between 0 and 100"))),
+        }
+    };
+    image.brightness = percent("brightness", image.brightness)?;
+    image.contrast = percent("contrast", image.contrast)?;
+    image.fade = percent("fade", image.fade)?;
+    if let Some(v) = p.get("transparency") {
+        let enabled = v.as_bool().ok_or_else(|| bad(CMD, "`transparency` must be boolean"))?;
+        if enabled {
+            image.display |= 8;
+        } else {
+            image.display &= !8;
+        }
+    }
+    if let Some(v) = p.get("clipping") {
+        image.clipping = v.as_bool().ok_or_else(|| bad(CMD, "`clipping` must be boolean"))?;
+    }
+    if let Some(v) = p.get("clip") {
+        let clip = v.as_array().filter(|v| v.len() <= 100_000).ok_or_else(|| bad(CMD, "`clip` must be an array of at most 100000 points"))?;
+        image.clip = clip.iter().map(point_value).collect::<Option<Vec<_>>>().ok_or_else(|| bad(CMD, "`clip` must contain finite points"))?;
+        if image.clip.len() == 1 {
+            return Err(bad(CMD, "a clip needs two opposite corners or a polygon"));
+        }
+    }
+    if let Some(v) = p.get("insert") {
+        let a = v.as_array().filter(|a| (2..=3).contains(&a.len())).ok_or_else(|| bad(CMD, "`insert` must be [x,y] or [x,y,z]"))?;
+        let xy = point_value(v).ok_or_else(|| bad(CMD, "`insert` must contain finite coordinates"))?;
+        let z = if a.len() == 3 { a[2].as_f64().filter(|z| z.is_finite()).ok_or_else(|| bad(CMD, "invalid Z coordinate"))? } else { image.insert.z };
+        image.insert = xy.to3(z);
+    }
+    let positive = |key: &str| -> Result<Option<f64>> {
+        p.get(key)
+            .map(|v| v.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| bad(CMD, format!("`{key}` must be a positive finite number"))))
+            .transpose()
+    };
+    let (width, height) = (positive("width")?, positive("height")?);
+    if let Some(width) = width {
+        let factor = width / (image.size.x * image.u.xy().len());
+        if !factor.is_normal() || factor <= 0.0 {
+            return Err(bad(CMD, "invalid image width"));
+        }
+        image.u = image.u * factor;
+        if height.is_none() {
+            image.v = image.v * factor;
+        }
+    }
+    if let Some(height) = height {
+        let factor = height / (image.size.y * image.v.xy().len());
+        if !factor.is_normal() || factor <= 0.0 {
+            return Err(bad(CMD, "invalid image height"));
+        }
+        image.v = image.v * factor;
+    }
+    if let Some(v) = p.get("rotation") {
+        let deg = v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(CMD, "`rotation` must be finite"))?;
+        let angle = deg.rem_euclid(360.0).to_radians() - image.u.y.atan2(image.u.x);
+        let (sin, cos) = angle.sin_cos();
+        let rotate = |v: Vec3| Vec3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, v.z);
+        image.u = rotate(image.u);
+        image.v = rotate(image.v);
+    }
+    let u = image.u.xy() * image.size.x;
+    let v = image.v.xy() * image.size.y;
+    let o = image.insert.xy();
+    if ![o, o + u, o + v, o + u + v].iter().all(|q| q.is_finite())
+        || !u.len().is_normal()
+        || !v.len().is_normal()
+        || !image.u.z.is_finite()
+        || !image.v.z.is_finite()
+    {
+        return Err(bad(CMD, "the image placement is not drawable"));
+    }
+    // IMLOCK protects geometry, while display adjustments remain available.
+    if image_lock::is_locked(e) && !image_lock::same_placement_exactly(old, &image) {
+        return Err(image_lock::refusal(&[h]));
+    }
+    if image != *old {
+        s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::Image(image))?;
+    }
+    Ok(json!({"handle": h.hex()}))
 }
 
 /// Whether `ext` (lower case, no dot) is an image file type IMAGEATTACH reads.
@@ -559,12 +669,21 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     if path.len() > MAX_PATH {
         return Err(bad(ID, "`path` is too long"));
     }
-    let place = placement(p)?;
+    let mut place = placement(p)?;
+    let dpi = physical_sizing(p)?;
     if p.get("name").is_some_and(|n| !(n.is_null() || n.is_string())) {
         return Err(bad(ID, "`name` must be text"));
     }
     let raster = pixels(s, p, &path)?;
     let (w, h) = (f64::from(raster.width()), f64::from(raster.height()));
+    let used_dpi = dpi.map(|(fallback, automatic, unit_mm)| {
+        // Retain square drawing pixels: the horizontal resolution determines the physical width,
+        // including when the file records different resolutions on its axes.
+        let metadata = if automatic { raster.dpi() } else { None };
+        let resolution = metadata.map_or(fallback, |d| d[0]);
+        place.width = w / resolution * 25.4 / unit_mm;
+        (resolution, automatic, metadata.is_some())
+    });
     // One pixel in drawing units, along the image's bottom edge (`u`) and its left edge (`v`).
     let pixel = place.width / w;
     let u = Vec2::from_angle(place.rotation) * pixel;
@@ -585,7 +704,38 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.doc_mut()?.rasters.insert(&path, raster);
     let handle = s.add_entity(EntityKind::Image(image))?;
+    if let Some((resolution, automatic, metadata)) = used_dpi {
+        let source = if metadata {
+            "file metadata"
+        } else if automatic {
+            "fallback"
+        } else {
+            "specified resolution"
+        };
+        s.echo(format!("Image resolution: {resolution:.2} DPI ({source})"));
+    }
     Ok(json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": [place.width, pixel * h] }))
+}
+
+/// Opt-in physical sizing. Existing calls without DPI keep their one-unit default.
+fn physical_sizing(p: &Value) -> Result<Option<(f64, bool, f64)>> {
+    let Some(value) = p.get("dpi") else {
+        if p.get("autoDpi").is_some() || p.get("unitMm").is_some() {
+            return Err(bad(ID, "`dpi` is required for physical sizing"));
+        }
+        return Ok(None);
+    };
+    if p.get("width").is_some() || p.get("scale").is_some() {
+        return Err(bad(ID, "use dpi or width/scale, not both"));
+    }
+    let positive = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n > 0.0);
+    let fallback = positive(value).ok_or_else(|| bad(ID, "`dpi` must be positive"))?;
+    let automatic = match p.get("autoDpi") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(ID, "`autoDpi` must be boolean"))?,
+    };
+    let unit_mm = p.get("unitMm").map_or(Some(1.0), positive).ok_or_else(|| bad(ID, "`unitMm` must be positive"))?;
+    Ok(Some((fallback, automatic, unit_mm)))
 }
 
 /// Where and how large IMAGEATTACH puts the image.

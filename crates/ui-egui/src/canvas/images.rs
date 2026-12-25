@@ -4,17 +4,18 @@
 //! resolution that is the file's own pixels, smoothed by the texture filter (the pyramid adds no
 //! detail); zoomed out it is an averaged-down level (halving stops at the first level whose
 //! longer side is 256 px or less). Tiles are uploaded when first seen; once an image holds more
-//! than 64 million texels, those off screen are let go. Images are
+//! than 64 million texels, those off screen are let go. Visible variants share the budget
+//! and can use a coarser level. Images are
 //! drawn as meshes under the drawing's lines (the drawing itself goes through the GPU callback,
 //! so images are not yet interleaved with it in draw order).
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use cadcraft_doc::Raster;
 use cadcraft_geom::{Bounds2, Vec2};
-use cadcraft_render::{DImage, DisplayList, Kind};
+use cadcraft_render::{DImage, DisplayList, ImageTone, Kind};
 use egui::{Color32, Mesh, Rect, Shape, TextureHandle, TextureOptions, epaint::Vertex, pos2};
 
 use super::Xf;
@@ -30,10 +31,10 @@ const SMALLEST_LEVEL: usize = 256;
 struct Level {
     width: usize,
     height: usize,
-    /// Its pixels; empty for the first level, which is the raster's own.
-    rgba: Vec<u8>,
-    /// Tiles uploaded so far, by column and row.
-    tiles: HashMap<(usize, usize), TextureHandle>,
+    /// One CPU buffer per reduced level. Only rebuild it on a texture miss.
+    reduced: Option<(ImageTone, Vec<u8>)>,
+    /// Tiles uploaded so far, by column, row and placement tone.
+    tiles: HashMap<(usize, usize, ImageTone), (TextureHandle, u64)>,
 }
 
 /// The pyramid of one image; it goes when its pixels do.
@@ -48,10 +49,20 @@ struct Pyramid {
 struct Textures(Arc<Mutex<HashMap<usize, Pyramid>>>);
 
 /// `rgba` (`width` x `height`) at half the size, each pixel the average of up to four.
-fn halved(rgba: &[u8], width: usize, height: usize) -> Option<(Vec<u8>, usize, usize)> {
+fn halved(rgba: &[u8], width: usize, height: usize, tone: ImageTone) -> Option<(Vec<u8>, usize, usize)> {
     let (w, h) = (width.div_ceil(2), height.div_ceil(2));
     let mut out = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
-    let pixel = |x: usize, y: usize| rgba.get(y.checked_mul(width)?.checked_add(x)?.checked_mul(4)?..)?.first_chunk::<4>();
+    // Apply the curve to source RGB before averaging, once only. Alpha is linear.
+    let lut = (tone != ImageTone::default()).then(|| tone.lookup());
+    let pixel = |x: usize, y: usize| {
+        let mut px = *rgba.get(y.checked_mul(width)?.checked_add(x)?.checked_mul(4)?..)?.first_chunk::<4>()?;
+        if let Some(lut) = &lut {
+            for channel in &mut px[..3] {
+                *channel = lut[usize::from(*channel)];
+            }
+        }
+        Some(px)
+    };
     for y in 0..h {
         let (y0, y1) = (y * 2, (y * 2 + 1).min(height - 1));
         for x in 0..w {
@@ -79,47 +90,85 @@ fn level_for(img: &DImage, px_per_unit: f64) -> usize {
 impl Pyramid {
     fn new(raster: &Arc<Raster>) -> Option<Pyramid> {
         let (width, height) = (usize::try_from(raster.width()).ok()?, usize::try_from(raster.height()).ok()?);
-        Some(Pyramid { pixels: Arc::downgrade(raster), levels: vec![Level { width, height, rgba: Vec::new(), tiles: HashMap::new() }] })
+        Some(Pyramid { pixels: Arc::downgrade(raster), levels: vec![Level { width, height, reduced: None, tiles: HashMap::new() }] })
     }
 
-    /// Make the levels up to `wanted` (fewer for a small image); the index of the last one to use.
-    fn reach(&mut self, raster: &Raster, wanted: usize) -> usize {
-        while self.levels.len() <= wanted {
-            let Some(last) = self.levels.last() else { return 0 };
-            if last.width.max(last.height) <= SMALLEST_LEVEL {
+    /// Allocate level descriptors only. Different placements share the same grid.
+    fn reach(&mut self, wanted: usize, variants: usize) -> usize {
+        let mut index = 0;
+        let budget = MAX_UPLOADED_TEXELS / variants.max(1);
+        while let Some(level) = self.levels.get(index) {
+            let (w, h) = (level.width, level.height);
+            let over = variants > 1 && w.saturating_mul(h) > budget;
+            if !over && (index >= wanted || w.max(h) <= SMALLEST_LEVEL) || w.max(h) <= 1 {
                 break;
             }
-            let rgba = if last.rgba.is_empty() { raster.rgba() } else { &last.rgba };
-            let Some((rgba, width, height)) = halved(rgba, last.width, last.height) else { break };
-            self.levels.push(Level { width, height, rgba, tiles: HashMap::new() });
+            index += 1;
+            if index == self.levels.len() {
+                self.levels.push(Level { width: w.div_ceil(2), height: h.div_ceil(2), reduced: None, tiles: HashMap::new() });
+            }
         }
-        wanted.min(self.levels.len().saturating_sub(1))
+        index
     }
 
-    fn texels(&self) -> usize {
-        let tile = |t: &TextureHandle| t.size()[0].saturating_mul(t.size()[1]);
-        self.levels.iter().flat_map(|l| l.tiles.values()).map(tile).sum()
+    /// Generate a reduced level from the previous one, never adjusting the same pixel twice.
+    fn prepare(&mut self, raster: &Raster, index: usize, tone: ImageTone) -> Option<()> {
+        for i in 1..=index {
+            let (previous, next) = self.levels.split_at_mut(i);
+            let level = next.first_mut()?;
+            if level.reduced.as_ref().is_some_and(|(t, _)| *t == tone) {
+                continue;
+            }
+            let prev = previous.last()?;
+            let (pixels, adjustment) = match &prev.reduced {
+                Some((_, pixels)) => (pixels.as_slice(), ImageTone::default()),
+                None => (raster.rgba(), tone),
+            };
+            let (rgba, _, _) = halved(pixels, prev.width, prev.height, adjustment)?;
+            level.reduced = Some((tone, rgba));
+        }
+        Some(())
     }
-}
 
-/// The texture of tile (`col`, `row`), `side` pixels on a side at most, of level `l`.
-fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, col: usize, row: usize) -> Option<TextureHandle> {
-    if let Some(t) = l.tiles.get(&(col, row)) {
-        return Some(t.clone());
+    fn trim(&mut self, frame: u64, budget: usize) {
+        let texels = self.levels.iter().flat_map(|l| l.tiles.values()).fold(0usize, |total, (t, _)| {
+            let [w, h] = t.size();
+            total.saturating_add(w.saturating_mul(h))
+        });
+        if texels > budget {
+            for level in &mut self.levels {
+                level.tiles.retain(|_, (_, last)| *last == frame);
+            }
+        }
     }
-    let rgba = if l.rgba.is_empty() { raster.rgba() } else { &l.rgba };
-    let (x, y) = (col.checked_mul(side)?, row.checked_mul(side)?);
-    let (w, h) = (side.min(l.width.checked_sub(x)?), side.min(l.height.checked_sub(y)?));
-    let mut bytes = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
-    for r in y..y + h {
-        let start = r.checked_mul(l.width)?.checked_add(x)?.checked_mul(4)?;
-        bytes.extend_from_slice(rgba.get(start..start.checked_add(w.checked_mul(4)?)?)?);
+
+    fn tile(&mut self, ctx: &egui::Context, raster: &Raster, index: usize, side: usize, at: (usize, usize, ImageTone)) -> Option<TextureHandle> {
+        let frame = ctx.cumulative_frame_nr();
+        if let Some((texture, last)) = self.levels.get_mut(index)?.tiles.get_mut(&at) {
+            *last = frame;
+            return Some(texture.clone());
+        }
+        let (col, row, tone) = at;
+        self.prepare(raster, index, tone)?;
+        let l = self.levels.get_mut(index)?;
+        let rgba = l.reduced.as_ref().map_or_else(|| raster.rgba(), |(_, pixels)| pixels.as_slice());
+        let (x, y) = (col.checked_mul(side)?, row.checked_mul(side)?);
+        let (w, h) = (side.min(l.width.checked_sub(x)?), side.min(l.height.checked_sub(y)?));
+        let mut bytes = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
+        for r in y..y + h {
+            let start = r.checked_mul(l.width)?.checked_add(x)?.checked_mul(4)?;
+            bytes.extend_from_slice(rgba.get(start..start.checked_add(w.checked_mul(4)?)?)?);
+        }
+        if index == 0 {
+            tone.apply_rgba(&mut bytes);
+        }
+        let name =
+            format!("raster-{:x}-{}x{}-{col}-{row}-{}-{}", std::ptr::from_ref(raster) as usize, l.width, l.height, tone.brightness, tone.contrast);
+        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes);
+        let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
+        l.tiles.insert(at, (texture.clone(), frame));
+        Some(texture)
     }
-    let name = format!("raster-{:x}-{}x{}-{col}-{row}", std::ptr::from_ref(raster) as usize, l.width, l.height);
-    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes);
-    let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
-    l.tiles.insert((col, row), texture.clone());
-    Some(texture)
 }
 
 /// `poly` cut to the rectangle `min`..`max` (Sutherland-Hodgman; keeps the order of its points).
@@ -170,12 +219,25 @@ pub(super) fn draw(p: &egui::Painter, xf: &Xf, list: &DisplayList) {
         return;
     }
     let vis = xf.world_bounds();
-    for prim in &list.prims {
-        if let Kind::Image { index } = prim.kind
-            && let Some(img) = list.images.get(index as usize)
-            && Bounds2::from_points(img.corners()).intersects(&vis)
-        {
-            draw_one(p, xf, img, prim.alpha());
+    let scale = xf.scale * f64::from(p.ctx().pixels_per_point());
+    let visible = list.prims.iter().filter_map(|prim| {
+        let Kind::Image { index } = prim.kind else { return None };
+        let img = list.images.get(index as usize)?;
+        Bounds2::from_points(img.corners()).intersects(&vis).then(|| (img, prim.alpha(), level_for(img, scale)))
+    });
+    let mut variants = HashMap::<usize, HashSet<(ImageTone, usize)>>::new();
+    for (img, _, level) in visible.clone() {
+        variants.entry(Arc::as_ptr(&img.raster) as usize).or_default().insert((img.tone, level));
+    }
+    for (img, alpha, level) in visible {
+        let count = variants.get(&(Arc::as_ptr(&img.raster) as usize)).map_or(1, HashSet::len);
+        draw_one(p, xf, img, alpha, level, count);
+    }
+    // Evict only after every placement has marked its tiles for this frame.
+    let frame = p.ctx().cumulative_frame_nr();
+    if let Ok(mut pyramids) = textures(p.ctx()).0.lock() {
+        for pyramid in pyramids.values_mut() {
+            pyramid.trim(frame, MAX_UPLOADED_TEXELS);
         }
     }
 }
@@ -187,7 +249,7 @@ fn textures(ctx: &egui::Context) -> Textures {
 
 /// Draw one image as textured meshes, one per tile on screen: its rectangle, or the outline it is
 /// clipped to.
-fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
+fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8, wanted: usize, variants: usize) {
     let ctx = p.ctx();
     let raster = &img.raster;
     let cut = cut(img, xf, p.clip_rect());
@@ -207,15 +269,16 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
             e.insert(new)
         }
     };
-    let index = pyramid.reach(raster, level_for(img, xf.scale * f64::from(ctx.pixels_per_point())));
-    let Some(level) = pyramid.levels.get_mut(index) else { return };
+    let index = pyramid.reach(wanted, variants);
+    let Some(level) = pyramid.levels.get(index) else { return };
+    let (width, height) = (level.width, level.height);
     let side = ctx.input(|i| i.max_texture_side).clamp(1, MAX_TILE_SIDE);
     // Raster pixels per pixel of this level (not quite 2^index for an odd size).
-    let (kx, ky) = (f64::from(raster.width()) / level.width as f64, f64::from(raster.height()) / level.height as f64);
-    let mut drawn = Vec::new();
-    for row in 0..level.height.div_ceil(side) {
-        for col in 0..level.width.div_ceil(side) {
-            let (tw, th) = (side.min(level.width - col * side), side.min(level.height - row * side));
+    let (kx, ky) = (f64::from(raster.width()) / width as f64, f64::from(raster.height()) / height as f64);
+
+    for row in 0..height.div_ceil(side) {
+        for col in 0..width.div_ceil(side) {
+            let (tw, th) = (side.min(width - col * side), side.min(height - row * side));
             let min = Vec2::new((col * side) as f64 * kx, (row * side) as f64 * ky);
             let max = Vec2::new(((col * side + tw) as f64) * kx, ((row * side + th) as f64) * ky);
             let corners = [img.at(min.x, min.y), img.at(max.x, min.y), img.at(max.x, max.y), img.at(min.x, max.y)];
@@ -240,15 +303,9 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
             if mesh.indices.is_empty() {
                 continue;
             }
-            let Some(texture) = tile(ctx, level, raster, side, col, row) else { continue };
+            let Some(texture) = pyramid.tile(ctx, raster, index, side, (col, row, img.tone)) else { continue };
             mesh.texture_id = texture.id();
             p.with_clip_rect(cut.rect).add(Shape::mesh(mesh));
-            drawn.push((col, row));
-        }
-    }
-    if pyramid.texels() > MAX_UPLOADED_TEXELS {
-        for (i, l) in pyramid.levels.iter_mut().enumerate() {
-            l.tiles.retain(|at, _| i == index && drawn.contains(at));
         }
     }
 }
@@ -353,7 +410,7 @@ mod tests {
     #[test]
     fn each_level_is_half_the_size_and_averages_its_pixels() {
         let r = raster(4, 3);
-        let (half, w, h) = halved(r.rgba(), 4, 3).unwrap();
+        let (half, w, h) = halved(r.rgba(), 4, 3, ImageTone::default()).unwrap();
         assert_eq!((w, h), (2, 2));
         assert_eq!(half.len(), 16);
         // Columns 0 and 1 of rows 0 and 1: red 0.5 rounds up, green likewise.
@@ -364,7 +421,15 @@ mod tests {
 
     #[test]
     fn the_level_follows_the_zoom() {
-        let img = |px: f64| DImage { raster: raster(1, 1), origin: v(0.0, 0.0), right: v(px, 0.0), down: v(0.0, -px), clips: Vec::new(), fade: 0 };
+        let img = |px: f64| DImage {
+            raster: raster(1, 1),
+            tone: ImageTone::default(),
+            origin: v(0.0, 0.0),
+            right: v(px, 0.0),
+            down: v(0.0, -px),
+            clips: Vec::new(),
+            fade: 0,
+        };
         // One raster pixel to a screen pixel or larger: all of them.
         assert_eq!(level_for(&img(1.0), 1.0), 0);
         assert_eq!(level_for(&img(1.0), 5.0), 0);
@@ -417,6 +482,77 @@ mod tests {
         };
         assert_eq!(edge(m[0].1, true), edge(m[1].1, false), "no gap between them");
         assert_ne!(m[0].1.texture_id, m[1].1.texture_id);
+    }
+
+    #[test]
+    fn image_manager_tone_precedes_averaging_and_keeps_alpha() {
+        let pixels = [[0, 0, 0, 80], [255, 255, 255, 180]].concat().repeat(256);
+        let r = Arc::new(Raster::new(512, 1, pixels.clone()).unwrap());
+        let mut p = Pyramid::new(&r).unwrap();
+        let level = p.reach(1, 2);
+        let bright = ImageTone { brightness: 75, contrast: 50 };
+        for tone in [bright, ImageTone::default(), bright] {
+            p.prepare(&r, level, tone).unwrap();
+            let mut expected = pixels.clone();
+            tone.apply_rgba(&mut expected);
+            let (half, _, _) = halved(&expected, 512, 1, ImageTone::default()).unwrap();
+            assert_eq!(p.levels[level].reduced.as_ref().unwrap().1, half);
+            assert_eq!(half[3], 130);
+        }
+        assert_eq!(r.rgba(), pixels);
+    }
+
+    #[test]
+    fn image_manager_shared_budget_reduces_large_variants() {
+        // Descriptors only, with no 64 MiB allocation for each of the placements.
+        let level = Level { width: 4096, height: 4096, reduced: None, tiles: HashMap::new() };
+        let mut p = Pyramid { pixels: Weak::new(), levels: vec![level] };
+        let full = p.reach(0, 1);
+        let shared = p.reach(0, 4);
+        assert!(shared > full);
+        assert!(4 * p.levels[shared].width * p.levels[shared].height <= MAX_UPLOADED_TEXELS);
+        assert_eq!(p.reach(0, 1), full);
+    }
+
+    #[test]
+    fn image_manager_budget_keeps_both_visible_tones() {
+        let ctx = egui::Context::default();
+        let r = raster(4, 4);
+        let mut p = Pyramid::new(&r).unwrap();
+        let mut ids = Vec::new();
+        let mut frame = |p: &mut Pyramid| {
+            let mut current = Vec::new();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                for brightness in [50, 75] {
+                    current.push(p.tile(ui.ctx(), &r, 0, 4, (0, 0, ImageTone { brightness, contrast: 50 })).unwrap().id());
+                }
+                p.trim(ui.ctx().cumulative_frame_nr(), 16);
+            });
+            // This headless test has no renderer to consume the uploads.
+            output.textures_delta.clear();
+            if !ids.is_empty() {
+                assert_eq!(current, ids);
+            }
+            ids = current;
+        };
+        frame(&mut p);
+        frame(&mut p);
+    }
+
+    #[test]
+    fn image_tone_uses_distinct_texture_tiles_for_the_same_source() {
+        let mut l = list(|_| {});
+        let mut img = l.images[0].clone();
+        img.tone = ImageTone { brightness: 75, contrast: 50 };
+        l.images.push(img);
+        let mut prim = *l.prims.iter().find(|p| matches!(p.kind, Kind::Image { .. })).unwrap();
+        prim.kind = Kind::Image { index: 1 };
+        l.prims.push(prim);
+        let (_ctx, shapes) = painted(&l);
+        let m = meshes(&shapes);
+        assert_eq!(m.len(), 2);
+        assert_ne!(m[0].1.texture_id, m[1].1.texture_id);
+        assert!(Arc::ptr_eq(&l.images[0].raster, &l.images[1].raster));
     }
 
     #[test]
