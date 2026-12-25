@@ -251,6 +251,12 @@ fn the_extension_dictionary_keeps_its_other_entries() {
         // The attribute's and the definition's.
         let height = if version == Version::R2018 { 0 } else { 2 };
         assert_eq!(text.lines().filter(|l| *l == "ACAD_MATT_HEIGHT").count(), height, "{version:?}");
+        // One that a 2018 file has too is written once.
+        if version == Version::R2018 {
+            text = text.replace("\r\n", "\n");
+            assert!(text.contains("102\nACME_GROUP\n"));
+            text = text.replace("102\nACME_GROUP\n", "102\nACAD_MATT_HEIGHT\n140\n9\n102\nACME_GROUP\n");
+        }
     }
 }
 
@@ -276,6 +282,69 @@ fn a_damaged_record_loses_no_attribute() {
         assert_eq!(texts(&d), expected, "{what}");
         assert_eq!(definitions(&d).len(), 1, "{what}");
         assert_eq!(texts(&read(&saved(&d, Version::R2013))), expected, "{what}, saved");
+    }
+}
+
+/// Data that is not the attribute's alone, or that another program keeps with a line, stays.
+#[test]
+fn what_is_not_of_the_lines_stays() {
+    let xdict = |at: &str| format!("102\n{{ACAD_XDICTIONARY\n360\n{at}\n102\n}}\n");
+    let xdata = "1001\nACAD\n1000\nacme text\n";
+    let all = vec![("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")];
+    let one = vec![("LABEL", "NORTH\nWELL 7"), ("ROOM", "B2")];
+    let height = "102\nACAD_MATT_HEIGHT\n140\n2\n";
+    let (room, second) = ("5\n43\n", "5\n42\n");
+    let other_dictionary = "0\nDICTIONARY\n5\n80\n330\n42\n100\nAcDbDictionary\n280\n1\n281\n1\n3\nACME_DATA\n360\n801\n\
+         0\nXRECORD\n5\n801\n330\n80\n100\nAcDbXrecord\n280\n1\n1\nacme text\n0\nDICTIONARY\n5\n70\n";
+    for (what, changes, expected, kept) in [
+        ("a dictionary two attributes name", vec![(room, room.to_string() + &xdict("70"))], &all, "ACAD_MLATT"),
+        ("a record two dictionaries name", vec![("360\n601\n", "360\n701\n".into())], &all, "ACAD_MLATT"),
+        ("a null handle", vec![(room, "5\n0\n".into()), ("340\n42\n", "340\n0\n340\n42\n".into())], &one, "B2"),
+        ("a height two dictionaries name", vec![("360\n601\n", "360\n7FF\n".into()), ("360\n602\n", "360\n702\n".into())], &one, "ACAD_MATT_HEIGHT"),
+        (
+            "data with a line",
+            vec![(second, second.to_string() + &xdict("80")), ("0\nDICTIONARY\n5\n70\n", other_dictionary.into())],
+            &all,
+            "acme text",
+        ),
+        ("a line's extended data", vec![("280\n1\n0\nATTRIB\n5\n43\n", format!("280\n1\n{xdata}0\nATTRIB\n5\n43\n"))], &one, "acme text"),
+        ("the height's extended data", vec![(&(height.to_string() + "0\nENDSEC\n"), format!("{height}{xdata}0\nENDSEC\n"))], &one, "acme text"),
+    ] {
+        let mut file = lines_file();
+        for (from, to) in changes {
+            assert_eq!(file.matches(from).count(), 1, "{what}: {from}");
+            file = file.replace(from, &to);
+        }
+        let d = read(&file);
+        assert_eq!(&texts(&d), expected, "{what}");
+        for version in [Version::R2013, Version::R2018] {
+            let text = saved(&d, version);
+            assert!(text.lines().any(|l| l == kept), "{what}: {kept} in {version:?}");
+            assert_eq!(&texts(&read(&text)), expected, "{what} in {version:?}");
+        }
+    }
+}
+
+/// Text that differs from its lines in how it is written only, and is far from the first one
+/// because it is tall or because lines are missing, was not edited and not moved.
+#[test]
+fn an_unedited_text_keeps_its_format_and_place() {
+    let blank = "\\P".repeat(12);
+    for (what, first, second, handle, contents, y) in [
+        ("tall lines", "A", "B", "42", "{\\H9x;A}\\P{\\H9x;B}".to_string(), 26.0),
+        ("missing lines", "NORTH", "WELL 7", "4F", format!("{{\\C1;NORTH}}{blank}WELL 7"), 16.0),
+        ("a character by its code", "\\M+5BCFE", "WELL 7", "42", "{\\C1;\\M+5BCFE}\\PWELL 7".to_string(), 56.0),
+    ] {
+        let file = lines_file()
+            .replace("\nNORTH\n7\n", &format!("\n{first}\n7\n"))
+            .replace("\nWELL 7\n7\n", &format!("\n{second}\n7\n"))
+            .replace("340\n42\n", &format!("340\n{handle}\n"))
+            .replace("Embedded Object\n10\n2\n20\n56\n", &format!("Embedded Object\n10\n2\n20\n{y}\n"))
+            .replace("\n{\\C1;NORTH}\\PWELL 7\n", &format!("\n{contents}\n"));
+        let d = read(&file);
+        let m = &attributes(&d)[0].multiline.as_ref().expect(what).mtext;
+        let contents = contents.replace("\\M+5BCFE", "件");
+        assert_eq!((m.contents.as_str(), m.insert.y), (contents.as_str(), y), "{what}");
     }
 }
 

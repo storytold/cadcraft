@@ -17,6 +17,7 @@ use std::ops::Range;
 
 use cadcraft_doc::{Drawing, MText, mtext_literal};
 use cadcraft_geom::Vec3;
+use craft_dxf::mtext::unescape_codes;
 use craft_dxf::{Tag, Version};
 
 use super::{Fresh, Recs, entries, head, norm, seed, seed_index, split, up};
@@ -67,6 +68,11 @@ fn rebuilt(tags: Vec<Tag>, mut changes: Changes) -> Vec<Tag> {
     out
 }
 
+/// A handle that names an object: `0` names none.
+fn named(handle: Option<String>) -> Option<String> {
+    handle.filter(|h| h != "0")
+}
+
 /// The records both passes look up, as indices into the file's records.
 #[derive(Default)]
 struct Found {
@@ -76,6 +82,9 @@ struct Found {
     /// The dictionaries and the XRECORDs, by handle.
     dictionaries: HashMap<String, usize>,
     xrecords: HashMap<String, usize>,
+    /// How many attributes name each extension dictionary, and how many dictionaries each of the
+    /// records here. What two of them name is no attribute's own.
+    names: HashMap<String, usize>,
     /// The end of the OBJECTS section.
     objects_end: Option<usize>,
 }
@@ -86,6 +95,7 @@ impl Found {
         let mut section = String::new();
         let (mut reference, mut block) = (0, 0);
         for (i, (kind, _, body)) in recs.iter().enumerate() {
+            found.count_names(kind, body);
             if *kind != "ATTRIB" {
                 reference = i;
             }
@@ -99,7 +109,7 @@ impl Found {
                 "ATTRIB" if matches!(section.as_str(), "ENTITIES" | "BLOCKS") => found.attributes.push((i, (false, reference))),
                 "ATTDEF" if matches!(section.as_str(), "ENTITIES" | "BLOCKS") => found.attributes.push((i, (true, block))),
                 "DICTIONARY" | "XRECORD" if section == "OBJECTS" => {
-                    if let Some(h) = head(body).handle {
+                    if let Some(h) = named(head(body).handle) {
                         let map = if *kind == "XRECORD" { &mut found.xrecords } else { &mut found.dictionaries };
                         map.entry(h).or_insert(i);
                     }
@@ -109,6 +119,54 @@ impl Found {
         }
         found
     }
+
+    fn count_names(&mut self, kind: &str, body: &[Tag]) {
+        let handles: Vec<String> = match kind {
+            "ATTRIB" | "ATTDEF" => head(body).xdict.into_iter().collect(),
+            "DICTIONARY" => entries(body).into_iter().filter(|(k, _)| matches!(up(k).as_str(), RECORD | SHARED)).map(|(_, h)| h).collect(),
+            _ => return,
+        };
+        for h in handles {
+            *self.names.entry(h).or_default() += 1;
+        }
+    }
+
+    fn named_once(&self, handle: &str) -> bool {
+        self.names.get(handle) == Some(&1)
+    }
+
+    /// The extension dictionary of the attribute with the groups `body`, when it is its alone.
+    fn dictionary(&self, recs: &Recs, body: &[Tag]) -> Option<usize> {
+        let h = head(body);
+        let at = *self.dictionaries.get(h.xdict.as_ref().filter(|x| self.named_once(x))?)?;
+        let owner = head(recs.get(at)?.2).owner;
+        (owner.is_none() || owner == h.handle).then_some(at)
+    }
+}
+
+/// Whether the extension dictionary `body` of a line has more than the line's annotation scales,
+/// which are the attribute's too.
+fn has_more(body: &[Tag]) -> bool {
+    xdata_at(body) < body.len() || entries(body).iter().any(|(k, _)| up(k) != "ACDBCONTEXTDATAMANAGER")
+}
+
+/// The extended data of the further lines `others`, of the applications the first line `own` has
+/// none of.
+fn further_xdata<'a>(own: &[Tag], others: impl Iterator<Item = &'a [Tag]>) -> Vec<Tag> {
+    let mut known: HashSet<String> = own.iter().filter(|t| t.code == 1001).map(|t| up(&t.str())).collect();
+    let mut out = Vec::new();
+    for body in others {
+        let mut new = false;
+        for t in body.iter().skip(xdata_at(body)) {
+            if t.code == 1001 {
+                new = known.insert(up(&t.str()));
+            }
+            if new {
+                out.push(t.clone());
+            }
+        }
+    }
+    out
 }
 
 /// The lines of each multiline attribute as one attribute with its MTEXT embedded, as a 2018 file
@@ -127,33 +185,28 @@ fn joined(tags: &[Tag]) -> Changes {
     let body = |i: usize| recs.get(i).map_or(&[][..], |r| r.2);
     let mut lines: HashMap<String, (usize, (bool, usize))> = HashMap::new();
     let mut heads = Vec::new();
-    // An extension dictionary has one owner: a second attribute naming it finds nothing there.
-    let mut dictionaries = HashSet::new();
     for &(i, place) in &found.attributes {
-        let h = head(body(i));
-        let dictionary = h.xdict.and_then(|x| found.dictionaries.get(&x)).copied();
-        let keys = dictionary
-            .filter(|d| dictionaries.insert(*d))
-            .map(|d| (d, entries(body(d))))
-            .filter(|(_, keys)| keys.iter().any(|(k, _)| up(k) == RECORD));
-        match keys {
+        let keys = found.dictionary(&recs, body(i)).map(|d| (d, entries(body(d))));
+        match keys.filter(|(_, keys)| keys.iter().any(|(k, _)| up(k) == RECORD)) {
             Some((d, keys)) => heads.push((i, place, d, keys)),
             None => {
-                if let Some(handle) = h.handle {
+                if let Some(handle) = named(head(body(i)).handle) {
                     lines.entry(handle).or_insert((i, place));
                 }
             }
         }
     }
     let mut changes = Changes::new();
-    let mut records = HashSet::new();
     for (i, place, dictionary, keys) in heads {
         let own = body(i);
-        let Some(record) = keys.iter().find(|(k, _)| up(k) == RECORD).and_then(|(_, h)| found.xrecords.get(h)).copied() else { continue };
-        if own.iter().any(|t| t.code == 101) || !records.insert(record) {
+        let record = keys.iter().find(|(k, h)| up(k) == RECORD && found.named_once(h)).and_then(|(_, h)| found.xrecords.get(h)).copied();
+        let Some(record) = record.filter(|_| own.iter().all(|t| t.code != 101)) else { continue };
+        let Some(stored) = Stored::read(body(record)) else { continue };
+        // What another program keeps with a line would have no owner.
+        let line_dictionary = |line: usize| head(body(line)).xdict.and_then(|x| found.dictionaries.get(&x)).copied();
+        if stored.lines.iter().filter_map(|h| lines.get(h)).any(|(l, _)| line_dictionary(*l).is_some_and(|d| has_more(body(d)))) {
             continue;
         }
-        let Some(stored) = Stored::read(body(record)) else { continue };
         // The other lines, each a line of this attribute only.
         let mut others = Vec::new();
         for h in &stored.lines {
@@ -166,13 +219,13 @@ fn joined(tags: &[Tag]) -> Changes {
         let texts: Vec<String> = std::iter::once(&i).chain(&others).map(|&l| line_text(body(l))).collect();
         let kept = without_record(&recs, &found, dictionary, &keys, &mut changes);
         changes.insert(record_start(&recs, record), Vec::new());
-        changes.insert(record_start(&recs, i), stored.attribute(own, place.0, &texts, others.len() == stored.lines.len(), kept));
+        let mut whole = stored.attribute(own, place.0, &texts, others.len() == stored.lines.len(), kept);
+        whole.extend(further_xdata(own, others.iter().map(|&l| body(l))));
+        changes.insert(record_start(&recs, i), whole);
         for line in others {
             changes.insert(record_start(&recs, line), Vec::new());
-            // Its extension dictionary goes with it, unless something else is in there.
-            if let Some(d) = head(body(line)).xdict.and_then(|x| found.dictionaries.get(&x)).copied()
-                && entries(body(d)).is_empty()
-            {
+            // Its extension dictionary goes with it.
+            if let Some(d) = found.dictionary(&recs, body(line)).filter(|&d| entries(body(d)).is_empty()) {
                 changes.insert(record_start(&recs, d), Vec::new());
             }
         }
@@ -189,11 +242,11 @@ fn record_start(recs: &Recs, i: usize) -> usize {
 fn without_record(recs: &Recs, found: &Found, dictionary: usize, keys: &[(String, String)], changes: &mut Changes) -> bool {
     let body = |i: usize| recs.get(i).map_or(&[][..], |r| r.2);
     let mut gone = vec![RECORD];
-    if let Some(&shared) = keys.iter().find(|(k, _)| up(k) == SHARED).and_then(|(_, h)| found.xrecords.get(h))
+    if let Some(&shared) = keys.iter().find(|(k, h)| up(k) == SHARED && found.named_once(h)).and_then(|(_, h)| found.xrecords.get(h))
         && let Some(rest) = without_height(body(shared))
     {
         // Only the cloning flag left: the record was for this alone.
-        let empty = data_of(&rest).is_none_or(|r| rest.get(r).unwrap_or_default().iter().all(|t| t.code == 280));
+        let empty = data_of(&rest).and_then(|r| rest.get(r.start..)).is_some_and(|data| data.iter().all(|t| t.code == 280));
         let mut record = Vec::new();
         if empty {
             gone.push(SHARED);
@@ -203,12 +256,13 @@ fn without_record(recs: &Recs, found: &Found, dictionary: usize, keys: &[(String
         }
         changes.insert(record_start(recs, shared), record);
     }
-    let kept = keys.iter().any(|(k, _)| !gone.contains(&up(k).as_str()));
+    let own = body(dictionary);
+    let kept = xdata_at(own) < own.len() || keys.iter().any(|(k, _)| !gone.contains(&up(k).as_str()));
     let mut record = Vec::new();
     if kept {
         record.push(Tag::s(0, "DICTIONARY"));
         let mut skip = false;
-        for t in body(dictionary) {
+        for t in own {
             match t.code {
                 3 => skip = gone.iter().any(|k| is(t, 3, k)),
                 350 | 360 => {}
@@ -230,9 +284,20 @@ fn without_height(body: &[Tag]) -> Option<Vec<Tag>> {
     Some(body.iter().take(at).chain(body.iter().skip(end)).cloned().collect())
 }
 
+/// An `ACAD_XREC_ROUNDTRIP` record with the groups `height`, in place of any it has.
+fn with_height(body: &[Tag], height: &[Tag]) -> Vec<Tag> {
+    let own = without_height(body).unwrap_or_else(|| body.to_vec());
+    let (data, xdata) = own.split_at(xdata_at(&own));
+    let mut out = vec![Tag::s(0, "XRECORD")];
+    out.extend(data.iter().chain(height).chain(xdata).cloned());
+    out
+}
+
 /// A line's text as an attribute shows it.
 fn line_text(body: &[Tag]) -> String {
-    body.iter().find(|t| t.code == 1).map(|t| mtext_dxf::decode_line(&t.str())).unwrap_or_default()
+    let text = body.iter().find(|t| t.code == 1).map(|t| mtext_dxf::decode_line(&t.str())).unwrap_or_default();
+    // As MTEXT's characters written by their code are read.
+    unescape_codes(&text).into_owned()
 }
 
 /// Whether `lines` are the text `plain`, however it is broken into lines: where a line was wrapped
@@ -298,7 +363,8 @@ impl<'a> Stored<'a> {
     fn attribute(&self, own: &[Tag], definition: bool, lines: &[String], complete: bool, keep_dictionary: bool) -> Vec<Tag> {
         let (own, xdata) = own.split_at(xdata_at(own));
         let mut mtext = self.text(lines, complete);
-        let moved = moved(own, &embedded_mtext(&mtext), lines.len());
+        // How far the text reaches is not known without all of its lines.
+        let moved = if complete { moved(own, &embedded_mtext(&mtext), lines.len()) } else { None };
         if let Some((at, turn)) = moved {
             mtext.retain(|t| !matches!(t.code, 10 | 11 | 20 | 21 | 30 | 31 | 50));
             let along = [Tag::f(11, turn.cos()), Tag::f(21, turn.sin()), Tag::f(31, 0.0)];
@@ -358,10 +424,12 @@ fn moved(own: &[Tag], m: &MText, lines: usize) -> Option<(Vec3, f64)> {
     let line = if rise != 0.0 || value(72).is_some_and(|h| h != 0.0) { at(11).or_else(|| at(10)) } else { at(10) }?;
     let turn = value(50).unwrap_or(0.0).to_radians();
     let height = value(40).unwrap_or(m.height);
-    let pitch = m.height * m.line_spacing * 5.0 / 3.0;
-    let all = m.height + pitch * lines.saturating_sub(1) as f64;
-    let width = cadcraft_geom::mtext_size(&m.contents, m.height, 1.0, m.line_spacing, m.line_spacing_exact, 1.0, 0.0).width;
-    let reach = width.max(m.width) + all + 2.0 * height;
+    let widened = value(41).filter(|w| w.is_finite()).map_or(1.0, |w| w.abs().max(1.0));
+    // As it is laid out: with the heights and the indents in its codes, and wrapped.
+    let size = cadcraft_geom::mtext_size(&m.contents, m.height, 1.0, m.line_spacing, m.line_spacing_exact, widened, 0.0);
+    let pitch = m.height * m.line_spacing.max(0.0) * 5.0 / 3.0;
+    let all = size.height.max(m.height + pitch * lines.saturating_sub(1) as f64);
+    let reach = size.width.max(m.width) + size.offset + all + 2.0 * height;
     let turned = (turn - m.rotation).sin().abs() > 0.01 || (turn - m.rotation).cos() < 0.0;
     if !turned && line.xy().dist(m.insert.xy()) <= reach {
         return None;
@@ -448,14 +516,12 @@ fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
         }
         let (record, height) = (hex(fresh), [Tag::s(102, HEIGHT), Tag::f(140, whole.mtext.height)]);
         let mut added = vec![(RECORD, record.clone())];
-        let shared = kept.as_ref().and_then(|(_, keys)| keys.iter().find(|(k, _)| up(k) == SHARED)).and_then(|(_, h)| found.xrecords.get(h)).copied();
+        let shared = kept.as_ref().and_then(|(_, keys)| keys.iter().find(|(k, _)| up(k) == SHARED));
         let mut round_trip = None;
-        if let Some(at) = shared {
-            let own = body(at);
-            let (data, xdata) = own.split_at(xdata_at(own));
-            let mut joint = vec![Tag::s(0, "XRECORD")];
-            joint.extend(data.iter().chain(&height).chain(xdata).cloned());
-            changes.insert(record_start(&recs, at), joint);
+        if let Some((_, h)) = shared {
+            if let Some(&at) = found.xrecords.get(h) {
+                changes.entry(record_start(&recs, at)).or_insert_with(|| with_height(body(at), &height));
+            }
         } else {
             let h = hex(fresh);
             added.push((SHARED, h.clone()));
