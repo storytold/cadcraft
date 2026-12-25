@@ -1508,7 +1508,9 @@ fn lock_position_attribs(d: &Drawing) -> usize {
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
+/// While REFEDIT is open the file is written without its working copies, so they don't count.
 pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
+    let d = &*d.committed();
     if !is_dxf_file(path) {
         return if drops_unknown(path) { not_saved_as(d, version) } else { Default::default() };
     }

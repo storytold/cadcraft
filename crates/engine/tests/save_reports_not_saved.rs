@@ -293,6 +293,33 @@ fn the_note_counts_the_host_drawing_while_a_block_is_edited() {
     assert_eq!(r["notSaved"], json!({ "REGION": 1 }));
 }
 
+/// REFEDIT puts a working copy of the block's objects in the drawing, which no file holds: an
+/// export while it is open lists the block's object once.
+#[test]
+fn an_export_during_refedit_does_not_count_the_working_copies() {
+    use cadcraft_engine::cmd::file::left_out_message;
+    let mut d = Drawing::new_imperial();
+    let mut b = Block::new("Part");
+    let h = d.new_handle();
+    b.entities.push(cadcraft_engine::doc::Entity { handle: h, common: Common::default(), kind: unknown("MLINE") });
+    d.blocks.insert("Part".into(), std::sync::Arc::new(b));
+    let mut s = Session::empty();
+    s.open_drawing(d, "part.dwg", None);
+    s.execute("insert", &json!({ "name": "Part", "at": [0, 0] })).unwrap();
+    let before = left_out_message(s.doc().unwrap(), "part.dwg");
+    assert!(before.as_ref().is_some_and(|m| m.contains("1 MLINE")), "{before:?}");
+    s.execute("refedit", &json!({ "name": "Part" })).unwrap();
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Unknown(_))), "a working copy is in the drawing");
+    assert_eq!(left_out_message(s.doc().unwrap(), "part.dwg"), before);
+
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"x".to_vec()), plot: None });
+    set_write_as(|_, _, _: &SaveAs| Ok(b"x".to_vec()));
+    let path = std::env::temp_dir().join(format!("cadcraft-refedit-export-{}.dwg", std::process::id()));
+    let r = s.execute("export", &json!({ "path": path.to_string_lossy() }));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r.unwrap()["notSaved"], json!({ "MLINE": 1 }));
+}
+
 /// A DWG before 2013 writes a solid's SAT text of ACIS 7.0 and later, so a save there doesn't list
 /// a solid that holds it; from 2013 the geometry must be in the data store and SAT text alone is
 /// lost, so the save lists it. Older SAT (ACIS 4.0) and a solid with neither are always listed
