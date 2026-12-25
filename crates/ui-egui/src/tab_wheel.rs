@@ -6,21 +6,38 @@ use egui::{Event, MouseWheelSource, MouseWheelUnit, Rect, TouchPhase};
 /// before, down for the one after, a tab a notch, stopping at the ends. None when it stays, as
 /// while a menu or a list is open, which a click would close first.
 pub(crate) fn turned_to(ui: &egui::Ui, bar: Rect, current: usize, count: usize) -> Option<usize> {
-    let busy = !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) || ui.input(|i| i.pointer.any_down());
-    if busy || !ui.rect_contains_pointer(bar) {
-        return None;
-    }
-    let turned: f32 = ui.input(|i| i.raw.events.iter().map(notches).sum());
-    if turned == 0.0 {
+    let last = count.checked_sub(1)?;
+    let id = ui.scope_id().with("tab_wheel");
+    let clicking = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
+    if clicking || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) || !ui.rect_contains_pointer(bar) {
+        ui.data_mut(|d| d.remove::<f32>(id));
         return None;
     }
     // A finely stepped wheel sends parts of a notch: what doesn't make a whole one is kept, until
-    // the wheel turns back.
-    let id = ui.scope_id().with("tab_wheel");
-    let kept = ui.data(|d| d.get_temp::<f32>(id)).filter(|k| k * turned > 0.0).unwrap_or(0.0);
-    let steps = (kept + turned).trunc();
-    ui.data_mut(|d| d.insert_temp(id, kept + turned - steps));
-    let to = current.saturating_add_signed(-steps as isize).min(count.checked_sub(1)?);
+    // the wheel turns back or the pointer leaves.
+    let mut kept = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let mut turns: Vec<f32> = ui.input(|i| i.raw.events.iter().map(notches).filter(|n| *n != 0.0).collect());
+    // A text field applies what was typed in it when it loses the keyboard, which a click on a tab
+    // takes away. The wheel does the same, and turns the tab a frame later, once the field is done.
+    if !turns.is_empty() && ui.ctx().text_edit_focused() {
+        ui.memory_mut(|m| m.focused().into_iter().for_each(|field| m.surrender_focus(field)));
+        ui.data_mut(|d| d.insert_temp(id, kept + turns.iter().sum::<f32>()));
+        ui.ctx().request_repaint();
+        return None;
+    }
+    if turns.is_empty() && kept.abs() >= 1.0 {
+        turns.push(std::mem::take(&mut kept));
+    }
+    let mut to = current;
+    for turn in turns {
+        if kept * turn < 0.0 {
+            kept = 0.0;
+        }
+        let steps = (kept + turn).trunc();
+        kept += turn - steps;
+        to = to.saturating_add_signed(-steps as isize).min(last);
+    }
+    ui.data_mut(|d| d.insert_temp(id, kept));
     (to != current).then_some(to)
 }
 

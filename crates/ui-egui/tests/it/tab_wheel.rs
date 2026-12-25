@@ -60,6 +60,21 @@ fn it_walks_the_drawings_and_stops_at_the_ends() {
         notch(&mut h, y);
         assert_eq!(current(&h), now, "after {y}");
     }
+    // Two notches in one frame: past the first tab there is nothing to turn back from.
+    notch(&mut h, 1.0);
+    assert_eq!(current(&h), Some(0));
+    for y in [1.0, 1.0, -1.0] {
+        // `Harness::event` would give each a frame of its own.
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, y),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert_eq!(current(&h), Some(0), "Start, no further, and back");
 }
 
 #[test]
@@ -91,10 +106,28 @@ fn it_walks_the_options_tabs() {
     let at = h.get_all_by_label("Profiles").last().unwrap().rect().center();
     h.event(Event::PointerMoved(at));
     h.run_steps(2);
-    let before = h.state().ui.dialog.clone();
     notch(&mut h, -1.0);
-    assert_ne!(h.state().ui.dialog, before);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:files"), "the tab after Display");
     assert_eq!(current(&h), Some(2), "nothing under the dialog moves");
+}
+
+/// The wheel leaves a text field as a click on a tab does: what was typed is applied, though the
+/// page with the field goes.
+#[test]
+fn a_path_typed_in_options_is_applied_before_the_tab_turns() {
+    let mut h = harness();
+    h.state_mut().ui.dialog = Some("options:files".into());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Default template").focus();
+    h.run_steps(2);
+    h.event(Event::Text("plan.dwt".into()));
+    h.run_steps(2);
+    let at = h.get_all_by_label("Profiles").last().unwrap().rect().center();
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    notch(&mut h, 1.0);
+    assert_eq!(h.state().session.settings.qnewtemplate, "plan.dwt");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"));
 }
 
 #[test]
