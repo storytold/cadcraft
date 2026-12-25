@@ -179,13 +179,6 @@ pub fn xdata_locks_position(xdata: &[RawTag]) -> bool {
 }
 
 impl Common {
-    /// Whether the normal is 0,0,-1, up to the noise in x and y a DXF reader allows for: an arc
-    /// drawn with it keeps the angles seen from below, so it runs clockwise seen from above.
-    pub fn faces_straight_down(&self) -> bool {
-        let n = self.extrusion;
-        n.is_finite() && n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.z.abs()
-    }
-
     /// Whether "Match orientation to layout" is on for this annotative object (AutoCAD's
     /// `AcadAnnoPO` xdata = 1). AutoCAD draws such text upright and ignores its stored rotation.
     /// The object's own `AcadAnnotative` xdata never reaches [`Common::xdata`] (the reader drops

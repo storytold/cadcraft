@@ -1029,11 +1029,12 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.s(1000, g.color2.name());
 }
 
-/// The groups of the arc `a` from its circle on. One facing straight down is written as it was read
-/// (#4695): with its normal, the centre and the angles seen from below. Seen from above its angles run
-/// the other way, so without the normal its start and end would change places.
+/// The groups of the arc `a` from its circle on. One facing down is written with normal 0,0,-1, the
+/// centre and the angles seen from below, as it was read (#4695): seen from above its angles run the
+/// other way, so without the normal its start and end would change places. The arc is held flat, so a
+/// tilted one is written flat too.
 fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
-    if e.common.faces_straight_down() {
+    if e.common.extrusion.z < 0.0 {
         if e.common.thickness != 0.0 {
             w.f(39, e.common.thickness);
         }

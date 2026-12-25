@@ -110,7 +110,7 @@ fn an_arc_facing_down_runs_from_its_own_start() {
 }
 
 /// The start and end an arc is asked for are the ones `entget` and a saved file give, whatever its
-/// normal: straight down past angle 0, a whole turn, and tilted, which is written without its normal.
+/// normal: straight down past angle 0, a whole turn, and tilted, which is written facing straight down.
 #[test]
 fn an_arc_facing_down_is_measured_as_it_is_written() {
     let mut s = session();

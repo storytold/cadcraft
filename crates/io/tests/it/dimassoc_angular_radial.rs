@@ -2,7 +2,7 @@
 //! and ordinate dimensions already are, so AutoCAD follows their geometry. The standard objects
 //! alone (CADCraft xdata stripped) must associate the same points, in DXF and in DWG.
 
-use cadcraft_doc::{AssocSnap, Circle, Common, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Line, Space};
+use cadcraft_doc::{Arc, AssocSnap, Circle, Common, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Line, Space};
 use cadcraft_geom::Vec3;
 use cadcraft_io::{Version, read, read_dxf, write_dxf};
 
@@ -336,4 +336,41 @@ fn a_self_referential_dimension_writes_its_reactor_once() {
     let start = dimension.iter().position(|(code, value)| *code == 102 && value == "{ACAD_REACTORS").expect("reactor group");
     let end = start + 1 + dimension.iter().skip(start + 1).position(|(code, value)| *code == 102 && value == "}").expect("reactor group end");
     assert_eq!(dimension[start + 1..end].iter().filter(|(code, value)| *code == 330 && value == reactor).count(), 1);
+}
+
+/// A file names an arc's ends as the arc runs in it: one facing down starts there at the end CADCraft
+/// holds, so a dimension on its start names the file's end (#4695).
+#[test]
+fn a_dimension_on_an_arc_facing_down_names_the_ends_as_the_file_has_them() {
+    for normal in [Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.1, 0.0, -1.0)] {
+        let mut d = Drawing::new_metric();
+        let common = Common { extrusion: normal, ..Common::default() };
+        let held = Arc { center: Vec3::new(30.0, 20.0, 0.0), radius: 10.0, start: 0.0, end: std::f64::consts::FRAC_PI_2 };
+        let arc = d.add(&Space::Model, common, EntityKind::Arc(held)).unwrap();
+        let links = vec![
+            DimAssoc { point: "p13".into(), handle: arc, snap: AssocSnap::Start },
+            DimAssoc { point: "p14".into(), handle: arc, snap: AssocSnap::End },
+        ];
+        let (start, end) = (Vec3::new(40.0, 20.0, 0.0), Vec3::new(30.0, 30.0, 0.0));
+        let dm = dim(DimKind::Aligned, Vec3::new(45.0, 35.0, 0.0), start, end, Vec3::ZERO, Vec3::ZERO, links.clone());
+        let h = d.add(&Space::Model, Common::default(), dm).unwrap();
+
+        let text = write_dxf(&d);
+        // The ends of the arc as the file draws it.
+        let rec = records(&text).into_iter().find(|r| r[0].1 == "ARC").expect("the arc");
+        let real = |code: i32| rec.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let side = if real(230) < 0.0 { -1.0 } else { 1.0 };
+        let at = |angle: f64| Vec3::new(side * (real(10) + real(40) * angle.to_radians().cos()), real(20) + real(40) * angle.to_radians().sin(), 0.0);
+        let refs = point_refs(&dimassoc(&text, h).expect("a DIMASSOC"));
+        for (r, held_at) in refs.iter().zip([start, end]) {
+            let named = if int(r, 72) == Some(13) { at(real(50)) } else { at(real(51)) };
+            assert!((named - held_at).len() < 1e-9, "{normal:?}: {r:?} is at {named:?}, the dimension at {held_at:?}");
+        }
+        assert_eq!(refs.len(), 2, "{normal:?}");
+
+        let back = read_dxf(without_cadcraft_xdata(&text).as_bytes()).expect("read");
+        assert_eq!(assoc_of(&back, h), links, "{normal:?}");
+        let EntityKind::Arc(a) = &back.entity(arc).unwrap().kind else { panic!("the arc") };
+        assert!((a.start - 0.0).abs() < 1e-9 && (a.end - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{normal:?}: {a:?}");
+    }
 }

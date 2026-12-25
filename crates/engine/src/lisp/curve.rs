@@ -182,9 +182,9 @@ impl Curve {
             }
             EntityKind::Arc(a) => {
                 let sweep = GArc::new(a.center.xy(), a.radius, a.start, a.end).sweep();
-                // An arc whose normal points straight down runs clockwise seen from above, from its
-                // `end`, and is measured by the angles seen from below, as a saved file has it.
-                let down = e.common.faces_straight_down();
+                // An arc whose normal points down runs clockwise seen from above, from its `end`,
+                // and is measured by the angles seen from below, as a saved file has it.
+                let down = e.common.extrusion.z < 0.0;
                 let (a0, turn) = if down { (a.start + sweep, -sweep) } else { (a.start, sweep) };
                 let from = if down { cadcraft_geom::norm_angle(std::f64::consts::PI - a.end) } else { a.start };
                 let seg = Seg::Arc { c: a.center.xy(), r: a.radius, a0, turn, z: a.center.z };
