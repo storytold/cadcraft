@@ -981,6 +981,12 @@ fn join_type_add_puts_a_segment_across_the_gap() {
     // The gap that closes the polyline gets its segment too.
     let (v, closed) = joined_as("LINE 0,0 10,0\n\nLINE 10,0 10,5\n\nLINE 10,5 0,0.4\n\n", "Add", "0.5", Vec2::ZERO);
     assert!(closed && v.len() == 4, "{:?}", at(&v));
+    // Lines all along one line, near enough to close: every overlap is trimmed, and only the closing
+    // segment runs back.
+    let (v, closed) = joined_as("LINE 0,0 0.6,0\n\nLINE 0.5,0 0.9,0\n\n", "Both", "1", Vec2::ZERO);
+    assert!(closed && near(&v, &[(0.0, 0.0), (0.5, 0.0), (0.9, 0.0)]), "{:?}", at(&v));
+    let (v, closed) = joined_as("LINE 0,0 10,0\n\nLINE 7,0 14,0\n\nLINE 12,0 24,0\n\n", "Both", "25", Vec2::ZERO);
+    assert!(closed && near(&v, &[(0.0, 0.0), (7.0, 0.0), (12.0, 0.0), (24.0, 0.0)]), "{:?}", at(&v));
 }
 
 #[test]
@@ -1006,5 +1012,7 @@ fn join_type_add_leaves_the_vertices_of_a_polyline() {
     lines(&mut s, &[[200.0, 130.3, 230.0, 135.0]]);
     let other = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
     s.execute("pedit", &json!({ "handle": h, "option": "join", "join": [other], "fuzz": 0.5, "joinType": "add" })).unwrap();
-    assert_eq!(only_polyline(&s).0.len(), 5);
+    let v = &polys(&s)[0].vertices;
+    let want = [(0.0, 0.0), (200.0, 110.0), (200.0, 130.0), (200.0, 130.3), (230.0, 135.0)];
+    assert!(v.len() == 5 && v.iter().zip(want).all(|(v, (x, y))| v.p.near(Vec2::new(x, y), 1e-6)), "{v:?}");
 }

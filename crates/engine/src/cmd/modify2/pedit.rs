@@ -478,8 +478,10 @@ fn trim_overlaps(chain: &mut Chain, fuzz: f64) {
         along_one_line(a, b).then_some((a, b, along, along.x > 0.0 || (along.x == 0.0 && along.y > 0.0)))
     };
     // An open chain starts after its last segment; a closed one after a corner, so that no run of
-    // lines is cut in two.
-    let last = if chain.closed { (0..n).find(|i| pair(&chain.segs, *i).is_none()).unwrap_or(0) } else { n.saturating_sub(1) };
+    // lines is cut in two. One all along one line has no corner: the gap left out is the one that
+    // closes it, back over the whole run.
+    let corner = (0..n).find(|i| pair(&chain.segs, *i).is_none()).filter(|_| chain.closed);
+    let last = corner.unwrap_or(n.saturating_sub(1));
     let gaps: Vec<usize> = (1..n).map(|k| (last + k) % n).collect();
     for (i, right) in gaps.iter().map(|i| (*i, true)).chain(gaps.iter().rev().map(|i| (*i, false))) {
         let Some((a, b, along, _)) = pair(&chain.segs, i).filter(|p| p.3 == right) else { continue };
