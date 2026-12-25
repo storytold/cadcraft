@@ -44,12 +44,12 @@ pub(super) fn multiline_attrib(embedded: Option<&[Tag]>, c: &Common) -> Option<M
 /// its attribute subclass), with its `text` as read. Only for one in the XY plane, whose points
 /// are written as read. Groups inside application-defined groups (`102 {` to `102 }`) are not its.
 pub(super) fn keep_single_line(m: &mut MultilineAttrib, own: &T, text: &Text) {
+    let own: Vec<Tag> = outside_app(own.0).map(|(_, t)| t.clone()).collect();
+    let own = T(&own);
     let n = Vec3::new(own.fd(210, 0.0), own.fd(220, 0.0), own.fd(230, 1.0));
     if n.x != 0.0 || n.y != 0.0 || n.z <= 0.0 {
         return;
     }
-    let own: Vec<Tag> = outside_app(own.0).map(|(_, t)| t.clone()).collect();
-    let own = T(&own);
     let sub = own.0.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute"));
     let rest = sub.and_then(|i| own.0.get(i..)).unwrap_or_default();
     let after_flag = rest.iter().position(|t| t.code == 71).and_then(|i| rest.get(i + 1..)).map(T);

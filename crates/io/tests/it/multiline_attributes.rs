@@ -413,6 +413,14 @@ fn an_application_point_is_not_taken_for_the_alignment_point() {
     assert_eq!(saved_line_and_point(&save(&d)).1, (5.0, 6.0));
 }
 
+#[test]
+fn an_application_extrusion_does_not_tilt_the_attribute() {
+    // An application's 210 says nothing of the attribute's plane: both fields are kept as read.
+    let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", "71 2\n102 {ACME_APP\n210 1\n102 }\n72 1\n11 5", 1);
+    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    assert_eq!(saved_line_and_point(&save(&d)), ("FIRST".to_string(), (5.0, 6.0)));
+}
+
 /// The first group 1 of `tags`.
 fn group_1(tags: &[craft_dxf::Tag]) -> String {
     tags.iter().find(|t| t.code == 1).map(|t| t.str()).unwrap_or_default()
@@ -426,12 +434,12 @@ fn autolisp_sees_the_whole_value_as_group_1() {
     let d = read_dxf(dxf(&src).as_bytes()).unwrap();
     let e = d.model.iter().next().unwrap();
     let (_, attrib) = cadcraft_io::entity_sub_record(&d, e, 0).unwrap();
-    assert!(group_1(&attrib).starts_with("FIRST LINE"), "{}", group_1(&attrib));
+    assert_eq!(group_1(&attrib), "FIRST LINE\nSECOND");
     let Some(e) = d.block("TAG").and_then(|b| b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_)))) else {
         panic!("no definition");
     };
     let (kind, mut groups) = cadcraft_io::entity_groups(&d, e);
-    assert!(group_1(&groups).starts_with("SITE") && group_1(&groups) != "SITE", "{}", group_1(&groups));
+    assert_eq!(group_1(&groups), "SITE\nNAME");
     // A list made back into an ATTDEF keeps nothing as read: its group 1 follows its value.
     if let Some(t) = groups.iter_mut().find(|t| t.code == 1) {
         *t = craft_dxf::Tag::s(1, "SITE");
