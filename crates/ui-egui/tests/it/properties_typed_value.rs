@@ -218,3 +218,12 @@ fn a_transparency_typed_in_its_menu_reaches_only_the_first() {
     };
     assert_eq!((transparency(&first), transparency(&second)), ("40".to_string(), "ByLayer".to_string()));
 }
+
+#[test]
+fn esc_drops_what_was_typed() {
+    let (mut h, first, _) = two_lines();
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().session.selection().is_empty());
+    assert_eq!(start_x(&h, &first), 0.0);
+}

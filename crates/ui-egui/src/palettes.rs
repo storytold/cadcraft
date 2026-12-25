@@ -702,8 +702,9 @@ fn note_typing(ui: &egui::Ui, field: egui::Id) {
 /// The objects whose rows the palette draws this frame: the selected ones. A field applies its text in
 /// the frame it loses the keyboard, but the click that takes the keyboard away can also pick another
 /// object before the palette is drawn. The rows then stay on the objects the text was typed for one
-/// more frame, or their field would be gone, and the text with it (#4994). Not when the drawing
-/// changed as well: after an undo the text would edit the drawing again and empty Redo.
+/// more frame, or their field would be gone, and the text with it (#4994). Not after Esc, which
+/// drops the text, nor when the drawing changed as well: after an undo the text would edit the
+/// drawing again and empty Redo.
 fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc::Handle>, revision: u64) -> Vec<cadcraft_engine::doc::Handle> {
     let typing = ui.data_mut(|d| {
         d.remove::<egui::Id>(typing_field());
@@ -719,7 +720,7 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
         }
         return selected;
     }
-    if typing.revision != revision {
+    if typing.revision != revision || crate::framework::escape_pressed(ui.ctx()) {
         return selected;
     }
     ui.memory_mut(|m| m.surrender_focus(typing.field));
