@@ -1116,8 +1116,10 @@ fn bounds_in<'a>(
                     let scale = s.effective_scale(d.header.f64("DIMSCALE", 1.0));
                     match d.text_style(&s.text_style).map_or(0.0, |t| t.height) {
                         // The text is drawn at the height its text style fixes, which DIMTXT and
-                        // the scale don't change. The arrows are still scaled.
-                        fixed if fixed > 0.0 => fixed.max(s.arrow_size * scale),
+                        // the scale don't change. The arrows are still scaled, and so is the reach
+                        // of the extension lines past the dimension line, which has to fit in the
+                        // 2.5 heights of room below.
+                        fixed if fixed > 0.0 => fixed.max(s.arrow_size * scale).max(s.ext_extend * scale / 2.5),
                         _ => s.text_height * scale,
                     }
                 })
