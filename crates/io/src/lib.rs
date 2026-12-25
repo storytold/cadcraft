@@ -278,7 +278,10 @@ pub fn write_framed_noted_with_svg(
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let output = svg::render(d, &Space::Model, window, true, options);
+            let output = match options.true_size {
+                Some(mm) => svg::render_true_size(d, &Space::Model, window, true, options.background, mm)?,
+                None => svg::render(d, &Space::Model, window, true, options.background),
+            };
             if !d.model.is_empty() && !output.has_geometry {
                 notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
             }

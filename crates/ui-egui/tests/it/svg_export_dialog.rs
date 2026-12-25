@@ -1,7 +1,7 @@
 //! EXPORT to an SVG file asks whether the picture states its true size and has a background.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, NotedIo, set_io, set_noted_io};
+use cadcraft_engine::cmd::file::{ImageBackground, IoHooks, NotedIo, set_io, set_noted_io};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -16,7 +16,11 @@ fn harness(path: &std::path::Path) -> Harness<'static, CadApp> {
     });
     set_noted_io(NotedIo {
         write: |d, name, o| {
-            let options = cadcraft_io::svg::SvgOptions { true_size: o.true_size, ..Default::default() };
+            let background = match o.background {
+                ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+                ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+            };
+            let options = cadcraft_io::svg::SvgOptions { background, true_size: o.true_size };
             cadcraft_io::write_framed_noted_with_svg(d, name, None, options).map_err(|e| e.to_string())
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),

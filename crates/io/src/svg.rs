@@ -86,7 +86,7 @@ pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, 
 
 /// [`export_noted`] with `background`.
 pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
-    let output = render(d, space, window, transparency, SvgOptions { background, true_size: None });
+    let output = render(d, space, window, transparency, background);
     (output.svg, output.undashed)
 }
 
@@ -96,26 +96,47 @@ pub(super) struct Output {
     pub has_geometry: bool,
 }
 
-pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, options: SvgOptions) -> Output {
-    let mut build = cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() };
-    let Some(mm) = options.true_size.filter(|mm| mm.is_finite() && *mm > 0.0) else {
-        return render_list(&cadcraft_render::build(d, space, &build), window, None, options.background, None, None);
-    };
-    // Curves within 0.01 mm of their true shape, whatever the drawing's unit.
-    build.tolerance = build.tolerance.min(0.01 / mm);
-    let list = cadcraft_render::build_plot(d, space, &build);
-    let window = window.filter(|w| !w.is_empty()).unwrap_or_else(|| at_least(list.bounds, 1.0 / mm));
-    render_list(&list, Some(window), None, options.background, None, Some(mm))
+pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
+    let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
+    render_list(&list, window, None, background, None, None)
 }
 
-/// `b` widened about its centre so neither side is shorter than `side`: a viewer draws nothing of
-/// a picture without a height, such as that of one horizontal line.
-fn at_least(b: Bounds2, side: f64) -> Bounds2 {
-    if b.is_empty() {
-        return b;
+/// The export at its true size, `mm` millimetres per drawing unit ([`SvgOptions::true_size`]), or
+/// an error when the picture has no size or one that numbers can't hold.
+pub(super) fn render_true_size(
+    d: &Drawing,
+    space: &Space,
+    window: Option<Bounds2>,
+    transparency: bool,
+    background: SvgBackground,
+    mm: f64,
+) -> crate::Result<Output> {
+    /// 1000 km: no part is as large, and the numbers still hold a hundredth of a millimetre.
+    const MAX_MM: f64 = 1e9;
+    let window = window.filter(|w| !w.is_empty());
+    let extents = window.unwrap_or_else(|| d.extents(space));
+    let side = extents.width().max(extents.height());
+    // Curves within 0.01 mm of their true shape, or a ten millionth of the picture when that is more.
+    let default = cadcraft_render::Options::default();
+    let fine = (0.01 / mm).max(if side.is_finite() { side * 1e-7 } else { 0.0 });
+    let tolerance = if fine > 0.0 { default.tolerance.min(fine) } else { default.tolerance };
+    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency, tolerance, ..default });
+    let area = window.unwrap_or(list.bounds);
+    if area.is_empty() {
+        return Err(crate::IoError::Format("nothing that plots has a size, so there is no true size to write".into()));
     }
-    let grow = Vec2::new((side - b.width()).max(0.0) / 2.0, (side - b.height()).max(0.0) / 2.0);
-    Bounds2 { min: b.min - grow, max: b.max + grow }
+    // A viewer draws nothing of a picture without a height, such as that of one horizontal line.
+    let least = 1.0 / mm;
+    let grow = Vec2::new((least - area.width()).max(0.0) / 2.0, (least - area.height()).max(0.0) / 2.0);
+    let area = Bounds2 { min: area.min - grow, max: area.max + grow };
+    let (short, long) = (area.width().min(area.height()), area.width().max(area.height()));
+    // The writer takes sides under 1e-9 units as none; far from the origin a short side is lost.
+    if !(short > 1e-8 && short * mm > 0.5 && long * mm <= MAX_MM) {
+        return Err(crate::IoError::Format(
+            "the drawing is too large, too small or too far from the origin for its true size in millimetres; check its unit (UNITS)".into(),
+        ));
+    }
+    Ok(render_list(&list, Some(area), None, background, None, Some(mm)))
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -365,7 +386,7 @@ mod tests {
     }
 
     fn true_size(d: &Drawing, mm: f64) -> String {
-        render(d, &Space::Model, None, true, SvgOptions { background: SvgBackground::Transparent, true_size: Some(mm) }).svg
+        render_true_size(d, &Space::Model, None, true, SvgBackground::Transparent, mm).unwrap().svg
     }
 
     /// The numbers of the root's `width`, `height` (millimetres) and `viewBox` size.
@@ -394,6 +415,21 @@ mod tests {
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
         let [w, h, vw, vh] = sizes(&true_size(&d, 1.0));
         assert!(w == vw && h == vh && h > 0.0 && (w - 100.0).abs() < 1e-6, "{w} {h} {vw} {vh}");
+    }
+
+    #[test]
+    fn a_drawing_without_a_true_size_is_refused() {
+        let refused = |d: &Drawing, mm: f64| render_true_size(d, &Space::Model, None, true, SvgBackground::White, mm).is_err();
+        assert!(refused(&Drawing::new_metric(), 1.0), "empty");
+        assert!(refused(&drawing(), 3e19), "ten parsecs");
+        let line = |y: f64, x: f64| {
+            let mut d = Drawing::new_metric();
+            let line = EntityKind::Line(Line { a: Vec3::new(-x, y, 0.0), b: Vec3::new(x, y, 0.0) });
+            d.add(&Space::Model, Common::default(), line).unwrap();
+            d
+        };
+        assert!(refused(&line(1e17, 100.0), 1.0), "no room for a height that far away");
+        assert!(refused(&line(0.0, 1e308), 1.0), "overflow");
     }
 
     #[test]
@@ -436,14 +472,14 @@ mod tests {
 
     #[test]
     fn a_wipeout_mask_alone_is_not_visible_geometry() {
-        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgOptions::default());
+        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgBackground::White);
         assert!(output.svg.contains(r##"<path fill="#ffffff""##), "the mask is still painted: {}", output.svg);
         assert!(!output.has_geometry, "a white mask on a white page looks blank");
     }
 
     #[test]
     fn a_wipeout_frame_is_visible_geometry() {
-        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgOptions::default()).has_geometry);
+        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgBackground::White).has_geometry);
     }
 
     #[test]
@@ -451,6 +487,6 @@ mod tests {
         let mut d = wipeout_only(0);
         let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
         d.add(&Space::Model, Common::default(), line).unwrap();
-        assert!(render(&d, &Space::Model, None, true, SvgOptions::default()).has_geometry);
+        assert!(render(&d, &Space::Model, None, true, SvgBackground::White).has_geometry);
     }
 }
