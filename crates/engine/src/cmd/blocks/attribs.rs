@@ -103,9 +103,15 @@ impl Interactive for AttdispM {
 pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib> {
     let m = ins.transform(blk.base.xy());
     // The reference's attributes by tag, gathered once for all the definitions (#1923).
-    let carried = ins.attribs_by_tag();
+    // DXF fields belong to an occurrence of a tag. Copying the first value to every
+    // occurrence would make the writer mistake a sync for an explicit text edit.
+    let mut carried = std::collections::BTreeMap::new();
+    for a in &ins.attribs {
+        let (values, _) = carried.entry(TagKey(&a.tag)).or_insert_with(|| (Vec::new(), 0usize));
+        values.push(&a.text.value);
+    }
     #[cfg(test)]
-    let carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
+    let mut carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
     defs.iter()
         .map(|ad| {
             let mut k = EntityKind::Text(ad.text.clone());
@@ -114,7 +120,11 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
             let key = TagKey(&ad.tag);
             #[cfg(test)]
             let key = tests::MeasuredTag(key);
-            t.value = carried.get(&key).map_or_else(|| ad.text.value.clone(), |a| a.text.value.clone());
+            if let Some((values, next)) = carried.get_mut(&key) {
+                // A new definition without a matching occurrence still inherits the first value.
+                t.value.clone_from(values.get(*next).copied().unwrap_or(values[0]));
+                *next += 1;
+            }
             Attrib {
                 tag: ad.tag.clone(),
                 text: t,

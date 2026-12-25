@@ -1137,10 +1137,7 @@ fn owned_by_the_attribute(dxf: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// An attribute with a field of no cached text shows the tab until it is edited; the edit shows,
-/// and is saved as plain text.
-#[test]
-fn an_edit_to_an_uncached_attribute_field_is_kept() {
+fn attribute_sheet(nth: usize) -> (Drawing, Handle, Handle) {
     let mut d = Drawing::new_metric();
     d.layouts.push(Layout::new("S1", 10));
     d.blocks.insert("TB".into(), Arc::new(Block::new("TB")));
@@ -1159,7 +1156,7 @@ fn an_edit_to_an_uncached_attribute_field_is_kept() {
         insert: Vec3::new(0.0, 50.0, 0.0),
         scale: Vec3::new(1.0, 1.0, 1.0),
         rotation: 0.0,
-        attribs: vec![attrib],
+        attribs: vec![attrib; nth + 1],
         cols: 1,
         rows: 1,
         col_spacing: 0.0,
@@ -1168,8 +1165,59 @@ fn an_edit_to_an_uncached_attribute_field_is_kept() {
     };
     let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Insert(insert)).unwrap();
     let dict = field_objects(&mut d, h, CODE, "");
-    let key = cadcraft_doc::field::attrib_key(h, "Sheet", 0);
+    let key = cadcraft_doc::field::attrib_key(h, "Sheet", nth);
     Arc::make_mut(&mut d.foreign).records.insert(key, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    (d, h, dict)
+}
+
+#[test]
+fn a_shared_dictionary_moves_between_a_text_and_the_second_attribute_with_the_same_tag() {
+    for attribute_owns in [true, false] {
+        let (mut d, _, dict) = attribute_sheet(1);
+        let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+        Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        let root = object_mut(&mut d, dict);
+        root.tags.iter_mut().find(|t| t.code == 330).unwrap().value = h.hex();
+        let mut file = cadcraft_io::write_dxf(&d);
+        if attribute_owns {
+            file = owned_by_the_attribute(&file);
+        }
+        let mut back = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
+        let insert_of =
+            |d: &Drawing| d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+        let ih = insert_of(&back);
+        let th = texts_of(&back)[0];
+        assert!(back.foreign.attrib_field(ih, "Sheet", 1).is_some());
+        assert!(back.foreign.text_field(th).is_some());
+        if attribute_owns {
+            back.modify_entity(ih, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.attribs[1].text.value = "HELLO".into();
+                }
+            })
+            .unwrap();
+        } else {
+            edit(&mut back, th, "HELLO");
+        }
+        let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+        let f = &again.foreign;
+        let ih = insert_of(&again);
+        let th = texts_of(&again)[0];
+        assert_eq!(f.text_field(th).is_some(), attribute_owns);
+        assert_eq!(f.attrib_field(ih, "Sheet", 1).is_some(), !attribute_owns);
+        let key = cadcraft_doc::field::attrib_key(ih, "Sheet", 1);
+        let (owner, extra) =
+            if attribute_owns { (th, &f.entities[&th]) } else { (*f.handles.iter().find(|(_, k)| **k == key).unwrap().0, &f.records[&key]) };
+        let root = f.objects.iter().find(|o| Some(o.handle) == extra.xdict).unwrap();
+        assert_eq!(root.tags.iter().find(|t| t.code == 330).unwrap().value, owner.hex());
+    }
+}
+
+/// An attribute with a field of no cached text shows the tab until it is edited; the edit shows,
+/// and is saved as plain text.
+#[test]
+fn an_edit_to_an_uncached_attribute_field_is_kept() {
+    let (d, _, _) = attribute_sheet(0);
     let insert_of = |d: &Drawing| d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
     let shown = |d: &Drawing, value: &str| d.foreign.attrib_field(insert_of(d), "Sheet", 0).and_then(|f| f.text_for(value, "S1"));
     let file = owned_by_the_attribute(&cadcraft_io::write_dxf(&d));
@@ -1490,4 +1538,45 @@ fn only_the_text_left_with_a_shared_dictionary_stays_its_reactor() {
     let listed: Vec<&str> = kept.tags.iter().skip_while(|t| t.code != 102).skip(1).take_while(|t| t.code != 102).map(|t| t.value.as_str()).collect();
     assert_eq!(listed, [last.hex()]);
     assert_eq!(dangling(&again), []);
+}
+
+#[test]
+fn distinct_dictionaries_sharing_one_field_take_linear_work() {
+    let work = |n, ownerless| {
+        let (mut d, a, dict) = one_field();
+        let mut edited = vec![a];
+        let mut reactors = vec![tag(102, "{ACAD_REACTORS"), tag(330, &dict.hex())];
+        for _ in 0..n {
+            let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+            let (other, _) = name_the_same_fields(&mut d, h, dict);
+            reactors.push(tag(330, &other.hex()));
+            edited.push(h);
+        }
+        let keeper = edited.pop().unwrap();
+        let (last, fields) = (
+            d.foreign.entities[&keeper].xdict.unwrap(),
+            object_mut(&mut d, dict).tags.iter().find(|t| t.code == 350).and_then(|t| Handle::parse_hex(&t.value)).unwrap(),
+        );
+        if ownerless {
+            for o in &mut Arc::make_mut(&mut d.foreign).objects {
+                if o.handle == fields {
+                    o.tags.retain(|t| t.code != 330);
+                } else if o.kind == "DICTIONARY" {
+                    o.tags.iter_mut().find(|t| t.code == 350).unwrap().code = 360;
+                }
+            }
+        }
+        reactors.push(tag(102, "}"));
+        object_mut(&mut d, fields).tags.splice(1..1, reactors);
+        let f = Arc::make_mut(&mut d.foreign);
+        f.drop_fields(&edited, &[], [], None);
+        assert!(f.text_field(keeper).is_some());
+        let kept = f.objects.iter().find(|o| o.handle == fields).unwrap();
+        assert_eq!(kept.tags.iter().filter(|t| t.code == 330).map(|t| t.value.clone()).collect::<Vec<_>>(), [last.hex(), last.hex()]);
+        f.object_index.save_work()
+    };
+    for ownerless in [true, false] {
+        let (few, many) = (work(100, ownerless), work(200, ownerless));
+        assert!(many <= 2 * few + 16, "{few} {many}");
+    }
 }

@@ -130,6 +130,11 @@ struct Links {
     /// For each field dictionary, the extension dictionaries naming it that stay.
     sharers: HashMap<Handle, BTreeSet<u64>>,
     looks: usize,
+    // Original ATTRIB handles are remapped through their record identities on save.
+    attributes: HashMap<ForeignKey, Handle>,
+    owners: HashMap<Handle, Handle>,
+    trees: HashMap<Handle, Option<Arc<HashSet<Handle>>>>,
+    transfers: HashMap<Handle, Transfer>,
 }
 
 impl Links {
@@ -144,8 +149,15 @@ impl Links {
             staying: HashMap::new(),
             sharers: HashMap::new(),
             looks: MAX_LOOKS,
+            attributes: f.handles.iter().chain(&f.targets).filter(|(_, k)| k.0 == "ATTRIB").map(|(&h, k)| (k.clone(), h)).collect(),
+            owners: HashMap::new(),
+            trees: HashMap::new(),
+            transfers: HashMap::new(),
         };
         for o in &f.objects {
+            if let Some(owner) = owner_of(o).filter(|h| h.0 != 0) {
+                links.owners.insert(o.handle, owner);
+            }
             for (i, to) in links_of(o) {
                 // Only 330 links can be rewritten by reown. XDATA and other pointers survive.
                 let owner_or_reactor = o.tags.get(i).is_some_and(|t| t.code == 330);
@@ -235,12 +247,8 @@ impl Links {
         // The field dictionary's links back to its owner and reactors go with it, or are
         // moved to the text that keeps it.
         t.handed_over = self.sharer(t.fields, t.xdict).is_some();
-        if t.handed_over {
-            // The field tree survives the transfer, so its other links still count.
-            t.removed.retain(|&h| h == t.xdict);
-        }
         let back = !t.orphans || t.handed_over;
-        let keeps = !shared && self.linked_outside(&t.removed, t.fields, back);
+        let keeps = !shared && self.linked_outside(t, back);
         if keeps {
             self.keep(&t.owner);
         }
@@ -253,22 +261,29 @@ impl Links {
         self.sharers.get(&fields)?.iter().map(|&h| Handle(h)).find(|&h| h != xdict)
     }
 
-    /// What is left to do for the dictionaries that entities let go of, in one pass over the
+    fn handle(&self, owner: &Owner) -> Option<Handle> {
+        match owner {
+            Owner::Entity(h) => Some(*h),
+            Owner::Record(k) => self.attributes.get(k).copied(),
+        }
+    }
+
+    /// What is left to do for the dictionaries that entities or attributes let go of, in one pass over the
     /// holders for all of them. First, for each dictionary of `handoff` (with the owner that let
-    /// go of it) that a written entity still links: the dictionary, that owner and the new one,
-    /// the first such entity (by handle) not edited, else the first edited one, which may keep the
+    /// go of it) that a written holder still links: the dictionary, that owner and the new one,
+    /// the first such holder (by handle) not edited, else the first edited one, which may keep the
     /// dictionary for its other entries. Second, for each dictionary, the others that let go of
     /// it: they are its reactors no more (the old owner's link is moved with the ownership).
     fn hand_over(&self, handoff: &HashMap<Handle, Handle>) -> (Vec<(Handle, Handle, Handle)>, HashMap<Handle, HashSet<Handle>>) {
         let mut best: HashMap<Handle, (bool, u64)> = HashMap::new();
         let mut left: HashMap<Handle, HashSet<Handle>> = HashMap::new();
         for (owner, &at) in &self.places {
-            let Owner::Entity(h) = owner else { continue };
+            let Some(h) = self.handle(owner) else { continue };
             let Some(holder) = self.holders.get(at) else { continue };
             let Some(x) = holder.xdict else { continue };
             if holder.unlinked {
-                if handoff.get(&x) != Some(h) {
-                    left.entry(x).or_default().insert(*h);
+                if handoff.get(&x) != Some(&h) {
+                    left.entry(x).or_default().insert(h);
                 }
             } else if holder.live && handoff.contains_key(&x) {
                 let this = (holder.edited, h.0);
@@ -303,8 +318,13 @@ impl Links {
     /// set itself, an edited text's link to its own extension dictionary, the entry by which an
     /// extension dictionary names `fields`, and, with `back`, the links `fields` itself has to
     /// its owner and reactors.
-    fn linked_outside(&mut self, set: &HashSet<Handle>, fields: Handle, back: bool) -> bool {
-        for &to in set {
+    fn linked_outside(&mut self, target: &Target, back: bool) -> bool {
+        let fields = target.fields;
+        let root = target.empties.then_some(target.xdict);
+        // Shared trees stay intact during a transfer. Keep the per-text root separate
+        // so even many hard links to an ownerless tree share one allocation.
+        let tree = (!target.handed_over).then_some(&target.removed);
+        for to in root.into_iter().chain(tree.into_iter().flat_map(|set| set.iter().copied())) {
             let Some(by) = self.to.get(&to) else { continue };
             for (by, &n) in by {
                 let Some(left) = self.looks.checked_sub(1) else { return true };
@@ -313,7 +333,7 @@ impl Links {
                     && match *by {
                         Linker::Object { source: o, owner_or_reactor } => {
                             let entry = !owner_or_reactor && to == fields && n == 1 && self.names.get(&o) == Some(&fields);
-                            !((back && owner_or_reactor && o == fields) || set.contains(&o) || entry)
+                            !((back && owner_or_reactor && o == fields) || root == Some(o) || tree.is_some_and(|set| set.contains(&o)) || entry)
                         }
                         Linker::Dictionary => self.staying.get(&to).is_some_and(|&n| n > 0),
                         Linker::Retained | Linker::Named => true,
@@ -327,13 +347,20 @@ impl Links {
     }
 }
 
+/// Extension dictionaries letting go of a single surviving field dictionary.
+#[derive(Default)]
+struct Transfer {
+    departing: HashSet<Handle>,
+    owner: Option<(Handle, Handle)>,
+}
+
 /// An edited text whose extension dictionary holds a field.
 struct Target {
     owner: Owner,
     xdict: Handle,
     fields: Handle,
     /// What goes with the field when nothing else needs it.
-    removed: HashSet<Handle>,
+    removed: Arc<HashSet<Handle>>,
     /// Whether the extension dictionary goes too (the field is its only entry).
     empties: bool,
     /// Whether the entry is a hard-owner link (group 360).
@@ -351,7 +378,7 @@ struct Target {
 #[derive(Clone)]
 struct Found {
     fields: Handle,
-    removed: HashSet<Handle>,
+    removed: Arc<HashSet<Handle>>,
     empties: bool,
     hard: bool,
     orphans: bool,
@@ -510,7 +537,7 @@ impl Foreign {
             .collect();
         let mut links = Links::new(self, held, written, &edited);
         let mut found = HashMap::new();
-        let mut targets: Vec<Target> = edited.into_iter().filter_map(|owner| self.target(owner, &mut found)).collect();
+        let mut targets: Vec<Target> = edited.into_iter().filter_map(|owner| self.target(owner, &mut found, &mut links)).collect();
         // A text that must keep its field counts for the others as one not edited, which only
         // ever frees them (the field stays with it).
         targets.retain_mut(|t| links.still_drops(t));
@@ -525,11 +552,20 @@ impl Foreign {
         // Once for each dictionary, not from each text to the next: many can link one.
         self.object_index.count_save_work(links.places.len());
         let (owners, left) = links.hand_over(&handoff);
+        for (fields, transfer) in links.transfers {
+            self.leave_reactors(fields, &transfer.departing);
+            if let Some((from, to)) = transfer.owner {
+                self.reown(fields, from, to);
+            }
+        }
         for (xdict, who) in left {
             self.leave_reactors(xdict, &who);
         }
         for (xdict, from, to) in owners {
-            self.reown(xdict, from, to, false);
+            if let Some(key) = self.handles.get(&to).filter(|k| k.0 == "ATTRIB") {
+                self.targets.entry(to).or_insert_with(|| key.clone());
+            }
+            self.reown(xdict, from, to);
         }
         // Dictionaries were changed in place, which the shape of the objects does not show.
         self.object_index.forget_fields();
@@ -554,28 +590,33 @@ impl Foreign {
     /// The field of `owner`, if it has one, and what would go with it. `found` is what each
     /// extension dictionary looked at holds: many texts can link one, which is looked through
     /// once.
-    fn target(&self, owner: Owner, found: &mut HashMap<Handle, Option<Found>>) -> Option<Target> {
+    fn target(&self, owner: Owner, found: &mut HashMap<Handle, Option<Found>>, links: &mut Links) -> Option<Target> {
         let xdict = self.extra(&owner)?.xdict?;
-        let Found { fields, removed, empties, hard, orphans, owned_by } = found.entry(xdict).or_insert_with(|| self.found(xdict)).clone()?;
+        let Found { fields, removed, empties, hard, orphans, owned_by } = found.entry(xdict).or_insert_with(|| self.found(xdict, links)).clone()?;
         Some(Target { owner, xdict, fields, removed, empties, hard, orphans, owned_by, handed_over: false })
     }
 
-    fn found(&self, xdict: Handle) -> Option<Found> {
+    fn found(&self, xdict: Handle, links: &mut Links) -> Option<Found> {
         let o = self.object(xdict)?;
         self.object_index.count_save_work(o.tags.len());
         let (_, at_handle, fields) = acad_entry(&o.tags, "ACAD_FIELD")?;
         let hard = o.tags.get(at_handle).is_some_and(|t| t.code == 360);
         // Nothing is touched unless the entry names a field dictionary: a file's groups can
         // make another link pass for the entry's.
-        self.field_dictionary_text(fields)?;
-        let mut removed = self.field_objects_under(fields, xdict, hard).unwrap_or_default();
+        let owns = links.owners.get(&fields).map_or(hard, |&h| h == xdict);
+        let tree = links
+            .trees
+            .entry(fields)
+            .or_insert_with(|| {
+                self.field_dictionary_text(fields)?;
+                Some(Arc::new(self.field_objects_under(fields, &links.owners).unwrap_or_default()))
+            })
+            .as_ref()?;
+        let removed = if owns { Arc::clone(tree) } else { Arc::default() };
         // A nested extension dictionary still needs its owner even after the last named entry goes.
         let empties = o.tags.iter().filter(|t| t.code == 3).take(2).count() == 1
             && !o.tags.iter().enumerate().any(|(i, t)| i != at_handle && matches!(t.code, 350 | 360));
-        let orphans = empties && self.owns(xdict, fields, hard) && !removed.contains(&fields);
-        if empties {
-            removed.insert(xdict);
-        }
+        let orphans = empties && owns && !removed.contains(&fields);
         Some(Found { fields, removed, empties, hard, orphans, owned_by: owner_of(o) })
     }
 
@@ -613,13 +654,13 @@ impl Foreign {
     /// A dictionary whose owner lets go of it while others link it is put in `handoff` with
     /// that owner.
     fn drop_field(&mut self, target: Target, links: &mut Links, gone: &mut HashSet<Handle>, handoff: &mut HashMap<Handle, Handle>) {
-        let Target { owner, xdict, fields, mut removed, empties, hard, owned_by, .. } = target;
+        let Target { owner, xdict, fields, removed, empties, hard, owned_by, .. } = target;
         // Another entity or record links the same extension dictionary: only this one lets go.
         if links.dictionary_links(xdict) > 1 {
             self.unlink_dictionary(&owner);
             links.unlinked(&owner, xdict);
             // A dictionary this entity owned is read back only for an entity it names as owner.
-            if let Owner::Entity(h) = owner
+            if let Some(h) = links.handle(&owner)
                 && owned_by == Some(h)
             {
                 handoff.insert(xdict, h);
@@ -637,16 +678,22 @@ impl Foreign {
             }
         }
         if empties {
+            gone.insert(xdict);
             self.unlink_dictionary(&owner);
             links.unlinked(&owner, xdict);
         }
         // Another text still shows the field: it stays, owned by that text's dictionary when
         // this one owned it.
         if let Some(sharer) = links.sharer(fields, xdict) {
-            self.reown(fields, xdict, sharer, hard);
-            removed.retain(|&h| h == xdict);
+            let transfer = links.transfers.entry(fields).or_default();
+            if transfer.owner.is_none() && links.owners.get(&fields).map_or(hard, |&h| h == xdict) {
+                transfer.owner = Some((xdict, sharer));
+            } else {
+                transfer.departing.insert(xdict);
+            }
+        } else if !gone.contains(&fields) {
+            gone.extend(removed.iter().copied());
         }
-        gone.extend(removed);
     }
 
     /// Takes `who` out of the reactors of the object `h`.
@@ -666,14 +713,16 @@ impl Foreign {
         });
     }
 
-    /// `from` lets go of the object `h`, which `to` keeps: where `from` owned it
-    /// ([`Self::owns`], `hard` for its hard-owner link) `to` does, in its owner group and its
-    /// reactors; else `from` only leaves its reactors.
-    fn reown(&mut self, h: Handle, from: Handle, to: Handle, hard: bool) {
+    /// Move the owner and its reactor to the surviving holder.
+    fn reown(&mut self, h: Handle, from: Handle, to: Handle) {
         let Some(at) = self.object_index.position(&self.objects, h) else { return };
-        let owned = self.owns(from, h, hard);
         let Some(o) = self.objects.get_mut(at) else { return };
-        let unowned = owner_of(o).is_none_or(|x| x.0 == 0);
+        self.object_index.count_save_work(o.tags.len());
+        let owner = owner_of(o).filter(|h| h.0 != 0);
+        if owner.is_some_and(|h| h != from) {
+            return;
+        }
+        let unowned = owner.is_none();
         let names = |t: &RawTag, h: Handle| t.code == 330 && Handle::parse_hex(t.value.trim()) == Some(h);
         let listed = o.tags.iter().any(|t| names(t, to));
         let mut depth = 0usize;
@@ -683,46 +732,30 @@ impl Foreign {
                 102 if t.value.trim().starts_with('{') => depth += 1,
                 102 => depth = depth.saturating_sub(1),
                 // A null owner group becomes `to`.
-                330 if owned && unowned && depth == 0 && !set => {
+                330 if unowned && depth == 0 && !set => {
                     t.value = to.hex();
                     set = true;
                 }
                 _ if names(t, from) => {
                     // A reactor already there is not listed twice.
-                    if depth > 0 && (listed || !owned) {
+                    if depth > 0 && listed {
                         return false;
                     }
-                    if owned {
-                        t.value = to.hex();
-                    }
+                    t.value = to.hex();
                 }
                 _ => {}
             }
             true
         });
         // No owner group at all: one goes after the handle.
-        if owned && unowned && !set {
+        if unowned && !set {
             let at = o.tags.iter().position(|t| t.code == 5).map_or(0, |i| i + 1);
             o.tags.insert(at, RawTag { code: 330, value: to.hex() });
         }
     }
 
-    /// Whether `parent` owns `child`: its owner group says so; with none (or a null one) a hard
-    /// link (`hard`) is taken as the ownership.
-    fn owns(&self, parent: Handle, child: Handle, hard: bool) -> bool {
-        self.object(child).is_some_and(|c| match owner_of(c) {
-            Some(o) if o.0 != 0 => o == parent,
-            _ => hard,
-        })
-    }
-
-    /// The field dictionary `fields` (linked from `xdict`, `hard` for a hard-owner link) and
-    /// everything under it that it owns; `None` when the dictionary is not owned by `xdict` or
-    /// the whole does not fit the bounds.
-    fn field_objects_under(&self, fields: Handle, xdict: Handle, hard: bool) -> Option<HashSet<Handle>> {
-        if !self.owns(xdict, fields, hard) {
-            return None;
-        }
+    /// The bounded tree under a field dictionary, independent of which text owns it.
+    fn field_objects_under(&self, fields: Handle, owners: &HashMap<Handle, Handle>) -> Option<HashSet<Handle>> {
         let mut gone: HashSet<Handle> = HashSet::from([fields]);
         let mut queue = vec![fields];
         let (mut i, mut looked) = (0, 0usize);
@@ -736,7 +769,8 @@ impl Foreign {
                 }
                 if let Some(c) = Handle::parse_hex(t.value.trim())
                     && !gone.contains(&c)
-                    && self.owns(h, c, t.code == 360)
+                    && self.object(c).is_some()
+                    && owners.get(&c).map_or(t.code == 360, |&owner| owner == h)
                 {
                     if gone.len() >= MAX_GONE {
                         return None;

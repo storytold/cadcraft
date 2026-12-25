@@ -4786,7 +4786,7 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
 }
 
 /// A text in a drawing whose field (with `code`) caches `MODEL`, as a block would hold it.
-fn text_with_field(code: &str) -> (Drawing, cadcraft_doc::Entity) {
+pub(super) fn text_with_field(code: &str) -> (Drawing, cadcraft_doc::Entity) {
     use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
     use cadcraft_doc::{Handle, RawTag};
     let mut d = Drawing::new_imperial();

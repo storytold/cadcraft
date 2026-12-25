@@ -100,3 +100,27 @@ fn attsync_keeps_the_value_of_the_first_attribute_of_a_tag() {
     let a = attribs(&s, h);
     assert_eq!(a.iter().map(|a| (a.tag.as_str(), a.text.value.as_str())).collect::<Vec<_>>(), [("T", "first")]);
 }
+
+/// Reusing the first value twice looks like an edit to the second ATTRIB and drops its DXF field.
+#[test]
+fn attsync_keeps_repeated_tags_in_occurrence_order() {
+    let (mut s, h) = reference(0);
+    let d = s.doc_mut().unwrap();
+    let handle = d.new_handle();
+    let blk = Arc::make_mut(d.blocks.get_mut("B").unwrap());
+    let mut def = blk.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().as_ref().clone();
+    def.handle = handle;
+    blk.entities.push(def);
+    d.modify_entity(h, |e| {
+        if let EntityKind::Insert(ins) = &mut e.kind {
+            let mut second = ins.attribs[0].clone();
+            second.tag = "t".into();
+            second.text.value = "MODEL".into();
+            ins.attribs.push(second);
+        }
+    })
+    .unwrap();
+    s.execute("attsync", &json!({"name": "B"})).unwrap();
+    let a = attribs(&s, h);
+    assert_eq!(a.iter().map(|a| a.text.value.as_str()).collect::<Vec<_>>(), ["v", "MODEL"]);
+}
