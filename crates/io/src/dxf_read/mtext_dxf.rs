@@ -7,7 +7,7 @@
 //! ATTRIB and DIMENSION strings use the same encoding ([`encode_line`]): AutoCAD reads a bare
 //! `^2` in `10^2` as a control character.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, MText, MTextColumnType, MTextColumns};
@@ -19,10 +19,16 @@ const MAX_COLUMNS: usize = 1_000;
 /// The runs of an MTEXT's `ACAD` xdata before R2018, each between a string `<name>_BEGIN` and a
 /// string `<name>_END`: the column definition, the MTEXTs holding the second and later columns
 /// (their text is not in this one), and the column height. The numbers are pairs: the group code
-/// they have in an MTEXT record (1070), then the value.
+/// they have in an MTEXT record (1070), then the value. The ezdxf documentation shows such a
+/// record and those of its other columns ("Static Columns R2000"):
+/// <https://ezdxf.readthedocs.io/en/stable/dxfinternals/entities/mtext.html>
 const COLUMN_INFO: &str = "ACAD_MTEXT_COLUMN_INFO";
 const LINKED_COLUMNS: &str = "ACAD_MTEXT_COLUMNS";
 const DEFINED_HEIGHT: &str = "ACAD_MTEXT_DEFINED_HEIGHT";
+
+/// The string in CADCraft's own xdata of an MTEXT that is a column of another
+/// ([`linked_columns`]): its width is its own, not the total width that other programs write.
+const OWN_WIDTH: &str = "COLUMN_WIDTH";
 
 /// Decode the contents' `^I` (tab), `^J` (line feed), `^M` (carriage return, as AutoCAD writes
 /// the CR of a CR LF line break) and `^ ` (caret). Other carets stay as they are (older files
@@ -127,11 +133,20 @@ fn is_marker(t: &Tag, name: &str, end: &str) -> bool {
     t.code == 1000 && t.str_ref().and_then(|s| s.trim().strip_prefix(name)) == Some(end)
 }
 
-/// Where the run `name` stands in xdata `x`, its two strings included.
+/// Where the first run `name` stands in xdata `x`, its two strings included. One left open before
+/// it is no part of it.
 fn run(x: &[Tag], name: &str) -> Option<std::ops::Range<usize>> {
-    let start = x.iter().position(|t| is_marker(t, name, "_BEGIN"))?;
-    let len = x.iter().skip(start).position(|t| is_marker(t, name, "_END"))?;
-    Some(start..start + len + 1)
+    let mut start = None;
+    for (i, t) in x.iter().enumerate() {
+        if is_marker(t, name, "_BEGIN") {
+            start = Some(i);
+        } else if is_marker(t, name, "_END")
+            && let Some(start) = start
+        {
+            return Some(start..i + 1);
+        }
+    }
+    None
 }
 
 /// The value after group code `code` in the run `name` of xdata `x`: its place in `x`.
@@ -155,19 +170,22 @@ pub(crate) fn defines_columns(x: &[Tag]) -> bool {
     x.iter().any(|t| is_marker(t, COLUMN_INFO, "_BEGIN"))
 }
 
-/// Remove an MTEXT's column runs from its `ACAD` xdata, each as often as it is there: the model
-/// writes them. A definition left open is none any more without its first string.
+/// Remove an MTEXT's column runs ([`run`]) from its `ACAD` xdata, each as often as it is there: the
+/// model writes them. A definition left open is none any more without its first string.
 pub(crate) fn remove_columns(x: &mut Vec<Tag>) {
     for name in [COLUMN_INFO, LINKED_COLUMNS, DEFINED_HEIGHT] {
-        let Some(last) = x.iter().rposition(|t| is_marker(t, name, "_END")) else { continue };
-        let (mut at, mut inside) = (0, false);
-        x.retain(|t| {
-            inside |= at < last && is_marker(t, name, "_BEGIN");
-            let keep = !inside;
-            inside &= !is_marker(t, name, "_END");
-            at += 1;
-            keep
-        });
+        let (mut rest, mut start) = (Vec::with_capacity(x.len()), None);
+        for t in x.drain(..) {
+            if is_marker(&t, name, "_BEGIN") {
+                start = Some(rest.len());
+            }
+            let end = is_marker(&t, name, "_END");
+            rest.push(t);
+            if let Some(start) = start.take_if(|_| end) {
+                rest.truncate(start);
+            }
+        }
+        *x = rest;
     }
     x.retain(|t| !is_marker(t, COLUMN_INFO, "_BEGIN"));
 }
@@ -187,22 +205,51 @@ pub(crate) fn linked_columns(tags: &[Tag]) -> Option<(f64, f64, Vec<Handle>)> {
     Some((width, count * width + (count - 1.0) * value(49), handles))
 }
 
+/// The MTEXTs that others of `entities` have as their second and later columns.
+pub(crate) fn linked_texts<'a>(entities: impl Iterator<Item = &'a Entity>) -> HashSet<Handle> {
+    entities
+        .filter(|e| matches!(&e.kind, EntityKind::MText(t) if t.columns.is_none()))
+        .map(|e| &e.common.xdata)
+        .filter(|x| x.iter().any(|t| t.value.trim_start().starts_with(LINKED_COLUMNS)))
+        .filter_map(|x| linked_columns(&x.iter().map(crate::dxf_raw::tag).collect::<Vec<_>>()))
+        .flat_map(|(_, _, handles)| handles)
+        .collect()
+}
+
+/// The xdata that says the width of one of the [`linked_texts`] is its own ([`OWN_WIDTH`]).
+pub(crate) fn own_width_xdata() -> Vec<Tag> {
+    vec![Tag::s(1001, crate::dxf_ext::APP), Tag::s(1000, OWN_WIDTH)]
+}
+
+fn has_own_width(tags: &[Tag]) -> bool {
+    crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str_ref().is_some_and(|s| s.trim() == OWN_WIDTH))
+}
+
 /// Give the MTEXTs that are the second and later columns of another ([`linked_columns`]) their
 /// column's width: AutoCAD gives them the total width of all columns, and wrapped at that they
-/// would be drawn over each other. One whose width is another keeps it.
+/// would be drawn over each other. One whose width is another keeps it, and so does one CADCraft
+/// wrote ([`own_width_xdata`]): there the total may be the width the user gave it.
 pub(crate) fn narrow_linked_columns(secs: &[SectionRef<'_>], d: &mut Drawing) {
     let mut widths: HashMap<Handle, (f64, f64)> = HashMap::new();
+    let mut own_width: HashSet<Handle> = HashSet::new();
     for s in secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")) {
         for record in s.tags.chunk_by(|_, next| next.code != 0) {
             let Some((kind, tags)) = record.split_first() else { continue };
-            if kind.str_ref().is_some_and(|k| k.trim() == "MTEXT")
-                && let Some((width, total, handles)) = linked_columns(tags)
+            if kind.str_ref().is_none_or(|k| k.trim() != "MTEXT") {
+                continue;
+            }
+            if has_own_width(tags) {
+                own_width.extend(tags.iter().find(|t| t.code == 5).and_then(|t| Handle::parse_hex(&t.str())));
+            }
+            if let Some((width, total, handles)) = linked_columns(tags)
                 && width > 0.0
+                && total.is_finite()
             {
                 widths.extend(handles.into_iter().map(|h| (h, (width, total))));
             }
         }
     }
+    widths.retain(|h, _| !own_width.contains(h));
     if widths.is_empty() {
         return;
     }
@@ -251,7 +298,7 @@ fn read_xdata_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
     let auto_height = value(79).is_some_and(|t| t.i64() != 0);
     let manual = kind == MTextColumnType::Dynamic && !auto_height;
     let count = value(76).filter(|_| !manual || heights.is_empty()).map_or(heights.len() as i64, Tag::i64);
-    let own_46 = super::common::outside_app(own(tags)).map(|(_, t)| t).find(|t| t.code == 46 && t.f64() > 0.0);
+    let own_46 = super::common::outside_app(own(tags)).map(|(_, t)| t).find(|t| t.code == 46 && finite(t.f64()) > 0.0);
     let defined = positive(own_46.or_else(|| run_value(x, DEFINED_HEIGHT, 46).and_then(|i| x.get(i))));
     let c = MTextColumns {
         kind,

@@ -122,7 +122,7 @@ fn raw(t: &Tag) -> RawTag {
 
 /// A kept group with the value type its code has (so binary output encodes it right); text that
 /// doesn't parse as that type stays text.
-fn tag(r: &RawTag) -> Tag {
+pub(crate) fn tag(r: &RawTag) -> Tag {
     use craft_dxf::{Kind, Value, kind_of};
     let v = r.value.trim();
     let value = match kind_of(r.code) {
@@ -316,6 +316,8 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
     let Some(start) = tags.iter().position(|t| t.code == 1001) else { return Vec::new() };
     let rest = tags.get(start..).unwrap_or(&[]);
     let mut out = Vec::new();
+    // Whether the model has this MTEXT's columns: read once, however many `ACAD` runs there are.
+    let mut columns = None;
     let mut i = 0;
     while let Some(first) = rest.get(i) {
         let len = rest.get(i + 1..).map_or(0, |r| r.iter().position(|t| t.code == 1001).unwrap_or(r.len()));
@@ -325,7 +327,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
         // A leader's DSTYLE list is modelled (its overrides), and an MTEXT's columns unless they
         // are MTEXTs of their own; the rest of the `ACAD` run is kept.
-        let modelled = app == "ACAD" && (kind == "LEADER" || (kind == "MTEXT" && mtext_dxf::read_columns(tags).is_some()));
+        let modelled = app == "ACAD"
+            && match kind {
+                "LEADER" => true,
+                "MTEXT" => *columns.get_or_insert_with(|| mtext_dxf::read_columns(tags).is_some()),
+                _ => false,
+            };
         let split = modelled.then(|| acad_rest(kind, chunk));
         let chunk = split.as_deref().unwrap_or(chunk);
         if app.is_empty() || own || chunk.is_empty() || out.len() + chunk.len() > MAX_XDATA_GROUPS {
