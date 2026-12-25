@@ -316,12 +316,14 @@ fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) 
     seen
 }
 
-/// The blocks object `e` names: the one it draws and its arrowhead overrides.
+/// The blocks object `e` names: the one it draws (also a dimension kept as it was read) and its
+/// arrowhead overrides.
 fn block_roots(e: &Entity) -> Vec<String> {
     let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
     match &e.kind {
         EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
         EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
+        EntityKind::Unknown(u) => roots.extend(u.dimension_block().map(str::to_string)),
         _ => {}
     }
     roots

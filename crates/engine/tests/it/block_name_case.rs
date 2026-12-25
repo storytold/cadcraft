@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, ReplacedItem};
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, RawTag, ReplacedItem, Unknown};
 use serde_json::json;
 
 fn siblings() -> Session {
@@ -700,6 +700,13 @@ fn reference(block: &str) -> Entity {
     Entity::new(Handle(0), EntityKind::Insert(serde_json::from_value(json!({"block":block,"insert":[0,0,0]})).unwrap()))
 }
 
+/// A dimension CADCraft keeps as it was read, whose picture is `block`.
+fn kept_dimension(block: &str) -> Entity {
+    let tag = |code, value: &str| RawTag { code, value: value.into() };
+    let tags = vec![tag(100, "AcDbEntity"), tag(100, "AcDbDimension"), tag(2, block), tag(100, "AcDbArcDimension")];
+    Entity::new(Handle(0), EntityKind::Unknown(Unknown { dxf_type: "ARC_DIMENSION".into(), tags, graphics: Vec::new() }))
+}
+
 /// A drawing of blocks `TAG` (a small circle), `tag` (a large one and block `Deep`), `Asm` (both) and `Large` (only
 /// `tag`), with a reference to `Asm`.
 fn library() -> Drawing {
@@ -773,6 +780,36 @@ fn both_spellings_of_another_drawing_arrive_and_survive_a_dwg_file() {
         let bytes = cadcraft_io::write(d, "out.dwg").unwrap();
         assert_both_drawn(&cadcraft_io::read(&bytes, "out.dwg").unwrap(), &format!("{cmd}, saved"));
     }
+}
+
+/// A dimension kept as it was read names its picture too, whose name can be another spelling of a block that
+/// comes along.
+#[test]
+fn a_kept_dimension_brings_its_own_picture() {
+    crate::refedit_xref::hooks();
+    let mut src = library();
+    let part = Block::new("Part");
+    for (name, ents) in [("*D1", vec![disc(1.0)]), ("*d1", vec![disc(7.0)]), ("Part", vec![kept_dimension("*D1"), reference("*d1")])] {
+        let mut b = Block { name: name.into(), ..part.clone() };
+        for mut e in ents {
+            e.handle = src.new_handle();
+            b.entities.push(e);
+        }
+        src.blocks.insert(name.into(), Arc::new(b));
+    }
+    let mut s = Session::new();
+    s.open_drawing(src, "library", None);
+    let h = insert(&mut s, "Part");
+    s.execute("copyclip", &json!({"handles":[h.hex()]})).unwrap();
+    s.open_drawing(Drawing::new_metric(), "host", None);
+    s.execute("pasteclip", &json!({"at":[0,0]})).unwrap();
+    let d = s.doc().unwrap();
+    let pictures = d.block("Part").unwrap().entities.iter().filter_map(|e| match &e.kind {
+        EntityKind::Unknown(u) => u.dimension_block(),
+        EntityKind::Insert(i) => Some(i.block.as_str()),
+        _ => None,
+    });
+    assert_eq!(pictures.map(|b| radius(d, b)).collect::<Vec<_>>(), [1.0, 7.0]);
 }
 
 /// Only what is asked for comes along: a spelling that is not needed renames nothing.

@@ -86,6 +86,9 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
     block_renames_of(d, src, defining, None, |_| true)
 }
 
+/// The longest part of a name a number is added to, in bytes.
+const MAX_BASE: usize = 240;
+
 /// [`block_renames`] of the blocks of `src` that `need` accepts. `picked` is the block of `src`
 /// that `defining` is made from: another spelling of its name is another block, not `defining`.
 pub(crate) fn block_renames_of(
@@ -123,7 +126,11 @@ pub(crate) fn block_renames_of(
     // Generated destinations also stay clear of every source name, processed or
     // not: renaming `B` onto a later source block's own `B1` would then shadow
     // that block (its INSERTs would draw `B`'s geometry instead of its own).
-    let src_names: std::collections::HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+    let mut avoid: HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+    // Nor may one be the name before the `|` of blocks or layers here: an xref under it would
+    // take them for its own.
+    let symbols = d.blocks.keys().chain(d.layers.iter().map(|l| &l.name));
+    avoid.extend(symbols.filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
     // The next number to try per generated prefix: numbers below it are taken.
     let mut next: HashMap<String, usize> = HashMap::new();
     for (name, b) in &src.blocks {
@@ -138,25 +145,13 @@ pub(crate) fn block_renames_of(
             // A name of the user's is kept whole: `m8` becomes `m8_2`.
             let (prefix, mark, from) =
                 if generated { (name.chars().take_while(|c| !c.is_ascii_digit()).collect(), "", 1) } else { (name.clone(), "_", 2) };
-            let cursor = next.entry(format!("{prefix}{mark}").to_ascii_uppercase()).or_insert(from);
-            // The suffix fits the 255-byte block-name limit: the prefix is
-            // truncated on a char boundary to make room for it.
-            let candidate = |i: usize| {
-                let suffix = format!("{mark}{i}");
-                let room = 255usize.saturating_sub(suffix.len());
-                let mut base = prefix.clone();
-                if base.len() > room {
-                    let mut cut = room;
-                    while cut > 0 && !base.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    base.truncate(cut);
-                }
-                format!("{base}{suffix}")
-            };
+            // With its number it fits the 255 bytes a block name may have. Names that are the
+            // same up to there share one search.
+            let base = format!("{}{mark}", &prefix[..prefix.floor_char_boundary(MAX_BASE)]);
+            let cursor = next.entry(base.to_ascii_uppercase()).or_insert(from);
             match (*cursor..=1_000_000)
-                .map(|i| (i, candidate(i)))
-                .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !src_names.contains(&n.to_ascii_uppercase()))
+                .map(|i| (i, format!("{base}{i}")))
+                .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !avoid.contains(&n.to_ascii_uppercase()))
             {
                 Some((i, n)) => {
                     *cursor = i + 1;
@@ -536,6 +531,22 @@ mod tests {
         let to = renames.get(&long).expect("the colliding block is renamed");
         assert!(to.len() <= 255, "destination fits the limit: {} bytes", to.len());
         assert_ne!(to, &long);
+    }
+
+    /// A free name is not the one an earlier xref had, whose blocks and layers are still here: an
+    /// xref that got it would take them for its own.
+    #[test]
+    fn a_free_name_leaves_the_symbols_of_another_xref_alone() {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("site_2|Door".into(), Arc::new(Block::new("site_2|Door")));
+        d.layers.push(Layer::new("SITE_3|WALLS"));
+        let mut src = Drawing::new_imperial();
+        for name in ["SITE", "site"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let renames = block_renames(&d, &src, None);
+        assert_eq!(renames["SITE"], "SITE");
+        assert!(!["site", "site_2", "site_3"].contains(&renames["site"].to_ascii_lowercase().as_str()), "{renames:?}");
     }
 
     /// Rename lookups resolve a differently-cased reference to the renamed
