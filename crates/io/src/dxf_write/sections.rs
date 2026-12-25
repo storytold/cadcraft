@@ -1361,7 +1361,8 @@ fn write_annotation_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
 fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
-    let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
+    let mut written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
+    written.extend(crate::dxf_raw::unknown_handles(plan.d));
     let groups: Vec<(&Group, String)> =
         plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
@@ -1892,11 +1893,10 @@ pub(super) fn tags_kept_for(
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
     // The handles are allocated here, before the entities are written, so common_x can give
     // each member its back-pointer; write_objects reuses them. Entities kept as raw records
-    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
-    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
-    // the reactors earlier groups added.
-    let present: std::collections::HashSet<Handle> =
-        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
+    // (Unknown) are placed by dxf_raw::finish, which gives them theirs, and takes those it leaves
+    // out off the GROUP's 340 list again. Members deduplicate per group, not by scanning the
+    // reactors earlier groups added.
+    let present: std::collections::HashSet<Handle> = every.iter().map(|e| e.handle).collect();
     cx.group_handles = d
         .groups
         .iter()

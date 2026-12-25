@@ -397,6 +397,10 @@ impl Session {
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
     }
+    /// The drawing to pick and select in ([`DocState::pick_doc`]).
+    pub fn pick_doc(&self) -> Result<Arc<Drawing>> {
+        Ok(self.state()?.pick_doc())
+    }
     /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
     pub fn viewport_frozen(&self) -> &[String] {

@@ -445,11 +445,12 @@ fn cached(d: &Drawing, store: &EntityStore, tab: &str) -> Option<Arc<SpatialInde
     Some(ix)
 }
 
-/// An index of `store` built afresh. The most recent index is the likeliest ancestor of this
-/// store (one edit ago): its unchanged chunks are reused. Built outside the lock so other
+/// An index of `store` built afresh. The most recent index that measures as `d` does is the
+/// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. The very last
+/// one may measure at another annotation scale ([`crate::DocState::pick_doc`]). Built outside the lock so other
 /// threads aren't blocked.
 fn build(d: &Drawing, store: &EntityStore, tab: &str) -> SpatialIndex {
-    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last().cloned();
+    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d, tab)).cloned();
     SpatialIndex::build_from(d, store, tab, prev.as_deref())
 }
 

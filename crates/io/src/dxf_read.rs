@@ -578,8 +578,26 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
     place_list_common_groups(&mut tags);
+    drop_hatch_list_z(kind, &mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
+}
+
+/// A HATCH's boundary, edge and seed points are 2D in a file, and the hatch reader takes each
+/// group by its place. An entity list holds a point as one group, and its groups come here with
+/// a z (30 to 33) for every point, which put the reader off: the hatch's own `entget` list made
+/// no hatch (#4784). Drop them after the loop count (91), where a hatch has no such group of its
+/// own; the z of the elevation point is before it and stays.
+fn drop_hatch_list_z(kind: &str, tags: &mut Vec<Tag>) {
+    if !kind.eq_ignore_ascii_case("HATCH") {
+        return;
+    }
+    let Some(loops) = tags.iter().position(|t| t.code == 91) else { return };
+    let mut index = 0;
+    tags.retain(|t| {
+        index += 1;
+        index <= loops || !(30..=33).contains(&t.code)
+    });
 }
 
 /// LISP can append or replace common properties in an entget list (#3964). Place the colour,
