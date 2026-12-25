@@ -14,7 +14,7 @@ use cadcraft_doc::{AssocSnap, DimAssoc, Drawing, Entity, EntityKind, Group, Hand
 use serde_json::{Value, json};
 
 use super::super::blocks::insert_file::{adopt, blocks_shown_by, copy_blocks, merge_tables};
-use super::super::blocks::xref;
+use super::super::blocks::{roomtag, xref};
 use super::super::file::{base64_decode, io};
 use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames, merge_named, rename_style_arrows};
 use super::super::qselect::wildcard;
@@ -170,11 +170,16 @@ impl Source {
             }
         }
         let placed = links.clone();
+        let on_sheets = added.iter().flat_map(|(from, _)| from.entities.iter()).map(AsRef::as_ref);
+        roomtag::check_reused_definitions(&d, &src, ID, on_sheets, &renames)?;
+        roomtag::check_transferred_blocks(&d, ID, renames.exact.values())?;
+        roomtag::check_transfer(&d, ID, placed.values().filter_map(|h| d.entity(*h)).map(AsRef::as_ref))?;
         links.extend(copied.iter().flat_map(|b| b.objects.iter().map(|(from, to)| (*from, *to))));
         for (from, to) in &added {
             relink_layout(&mut d, &src, from, to, &links);
         }
         relink_blocks(&mut d, &src, &copied, &links);
+        roomtag::relink(&mut d, &placed.iter().map(|(from, to)| (*from, *to)).collect::<Vec<_>>());
         copy_groups(&mut d, &self.drawing, &placed);
         let constraints = copy_constraints(&mut d, &src, &placed);
         let copies: Vec<(Handle, Handle)> = links.iter().map(|(from, to)| (*from, *to)).collect();
@@ -504,9 +509,17 @@ fn relink_assoc(a: &DimAssoc, links: &BTreeMap<Handle, Handle>) -> Option<DimAss
     Some(DimAssoc { point: a.point.clone(), handle: *links.get(&a.handle)?, snap })
 }
 
-/// Extended data's handles: a copied object's copy, else none.
+/// Extended data's handles: a copied object's copy, else none. A room label's link is left to [`roomtag::relink`], which
+/// reads the file's handles.
 fn relink_tags(tags: &mut [RawTag], links: &BTreeMap<Handle, Handle>) {
-    for t in tags.iter_mut().filter(|t| is_handle_group(t.code)) {
+    let mut label = false;
+    for t in tags {
+        if t.code == 1001 {
+            label = roomtag::is_link(t.value.trim());
+        }
+        if label || !is_handle_group(t.code) {
+            continue;
+        }
         t.value = Handle::parse_hex(t.value.trim()).and_then(|h| links.get(&h)).map_or_else(|| "0".to_string(), |h| h.hex());
     }
 }

@@ -430,6 +430,56 @@ fn a_hatch_and_a_dimension_in_a_block_keep_their_objects() {
     assert_eq!((hatches, dims), (1, 1));
 }
 
+/// A room label drawn on the sheet itself goes on measuring its outline, which came along too. A block of the same name
+/// here whose area attribute is another one is refused, as INSERT and IMPORT refuse it.
+#[test]
+fn a_room_label_on_the_sheet_follows_its_outline() {
+    hooks();
+    let dir = TempDir::new("layout-template-room");
+    let metres = |s: &mut Session| drop(run(s, "setvar", json!({ "name": "INSUNITS", "value": 6 })));
+    let area = |s: &Session, layout: &str| -> Vec<String> {
+        let labels =
+            s.doc().unwrap().layout(layout).unwrap().entities.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None });
+        labels.flat_map(|i| &i.attribs).filter(|a| a.tag == "AREA").map(|a| a.text.value.clone()).collect()
+    };
+    let mut t = Session::new();
+    metres(&mut t);
+    run(&mut t, "layout.new", json!({ "name": "Sheet" }));
+    run(&mut t, "layout.set", json!({ "name": "Sheet" }));
+    let room = run(&mut t, "pline", json!({ "points": [[0, 0], [5, 0], [5, 4], [0, 4]], "closed": true }));
+    let outline = room["handle"].as_str().or_else(|| room["handles"][0].as_str()).unwrap().to_string();
+    run(&mut t, "roomtag", json!({ "block": "Starter", "height": 0.3, "outline": outline }));
+    let shown = area(&t, "Sheet");
+    assert!(shown.len() == 1 && shown[0].starts_with("20"), "{shown:?}");
+    let path = save(&mut t, &dir, "rooms.dxf");
+
+    // More objects than the file has, so that no copy gets a handle the file uses.
+    let mut s = Session::new();
+    metres(&mut s);
+    (0..200).for_each(|i| drop(run(&mut s, "circle", json!({ "center": [i, 0], "radius": 1 }))));
+    run(&mut s, "layout.template", json!({ "path": path, "layouts": ["Sheet"] }));
+    assert_eq!(area(&s, "Sheet"), shown);
+    let outline = s.doc().unwrap().layout("Sheet").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().handle;
+    run(&mut s, "layout.set", json!({ "name": "Sheet" }));
+    run(&mut s, "scale", json!({ "handles": [outline.hex()], "base": [0, 0], "factor": 2 }));
+    assert!(area(&s, "Sheet")[0].starts_with("80"), "{:?}", area(&s, "Sheet"));
+
+    let block = t
+        .doc()
+        .unwrap()
+        .layout("Sheet")
+        .unwrap()
+        .entities
+        .iter()
+        .find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None });
+    let mut s = Session::new();
+    let other = run(&mut s, "attdef", json!({ "tag": "AREA", "prompt": "Area", "default": "0 ft²", "at": [0, 0], "height": 2 }))["handle"].clone();
+    run(&mut s, "block", json!({ "name": block, "base": [0, 0], "handles": [other], "keep": "delete" }));
+    let before = names(s.doc().unwrap());
+    let refused = s.execute("layout.template", &json!({ "path": path, "layouts": ["Sheet"] }));
+    assert!(refused.is_err() && names(s.doc().unwrap()) == before, "{refused:?}");
+}
+
 /// Layouts whose names differ only in letter case are asked for by their own spelling: ticking one brings that one.
 #[test]
 fn layouts_named_in_other_letter_case_come_as_asked() {
