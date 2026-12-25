@@ -257,10 +257,10 @@ impl QDimM {
             ask: Ask::Position,
         }
     }
-    /// The datum point: the picked one, or in Ordinate mode the current UCS origin, as
+    /// The datum point: the picked one, or in Ordinate mode [`Session::ordinate_datum`], as
     /// DIMORDINATE measures. Placement and preview share it, so the preview shows the values placed.
     fn effective_datum(&self, s: &Session) -> Option<Vec2> {
-        self.datum.or_else(|| (self.mode == Mode::Ordinate).then(|| s.input_ucs().origin.xy()))
+        self.datum.or_else(|| (self.mode == Mode::Ordinate).then(|| s.ordinate_datum()))
     }
     fn params(&self, s: &Session, at: Vec2) -> Value {
         let pts = |v: &[Vec2]| v.iter().map(|q| json!([q.x, q.y])).collect::<Vec<_>>();
