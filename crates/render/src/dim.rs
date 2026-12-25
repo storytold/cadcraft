@@ -725,9 +725,15 @@ fn split_items(text: &str) -> (Vec<Item>, String) {
                 // slashes at its end: those are markup, as are the bytes of the code itself.
                 let shown = arg.trim_end_matches(['^', '#', '/']).len();
                 markup.push_str("\\S");
-                for raw in arg[..shown].chars() {
-                    let ch = if matches!(raw, '^' | '#') { '/' } else { raw };
-                    items.push(Item { markup: std::mem::take(&mut markup), ch, raw: raw.to_string() });
+                // `plain_mtext` decodes `\U+` and `\M+` escapes before it tokenizes, so an escape in
+                // the argument is a character of the stack, and its bytes are what is written.
+                let body = &arg[..shown];
+                let mut at = 0;
+                while let Some(c) = body[at..].chars().next() {
+                    let (raw_ch, len) = unicode_escape(&body[at..]).unwrap_or((c, c.len_utf8()));
+                    let ch = if matches!(raw_ch, '^' | '#') { '/' } else { raw_ch };
+                    items.push(Item { markup: std::mem::take(&mut markup), ch, raw: body[at..at + len].to_string() });
+                    at += len;
                 }
                 markup.push_str(&arg[shown..]);
                 markup.push_str(&rest[end..stop]);
