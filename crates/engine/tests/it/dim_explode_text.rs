@@ -82,12 +82,11 @@ fn exploded_dimension_keeps_the_text_below_the_line() {
     }
 }
 
-/// Braces and a backslash in the part below the line are text, and stay text in its MTEXT, and a
-/// second line stays one: read back, the MTEXT says what the dimension draws below its line.
-#[test]
-fn exploded_text_below_the_line_keeps_its_braces_and_backslashes() {
+/// Draw a dimension with `text`, explode it, and return the text drawn below the line with the
+/// contents of the MTEXT EXPLODE makes of it.
+fn drawn_and_exploded_below(text: &str) -> (String, String) {
     let mut s = Session::new();
-    let p = json!({"p1": [0, 0], "p2": [40, 0], "at": [20, 10], "text": "<>\\X\\{REF\\} A\\\\B\\PC"});
+    let p = json!({"p1": [0, 0], "p2": [40, 0], "at": [20, 10], "text": text});
     let r = s.execute("dimlinear", &p).unwrap();
     let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
     let drawn = match &s.doc().unwrap().entity(h).unwrap().kind {
@@ -95,18 +94,30 @@ fn exploded_text_below_the_line_keeps_its_braces_and_backslashes() {
         k => panic!("not a dimension: {k:?}"),
     };
     let (below, _) = drawn.below.expect("the dimension has text below its line");
-    assert!(below.contains('{') && below.contains('}') && below.contains('\\') && below.contains('\n'), "drawn below the line: {below:?}");
     s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
-    let texts: Vec<String> = s
-        .doc()
-        .unwrap()
-        .model
-        .iter()
-        .filter_map(|e| match &e.kind {
-            EntityKind::MText(m) => Some(m.contents.clone()),
-            _ => None,
-        })
-        .collect();
-    let exploded = texts.last().expect("the MTEXT of the part below");
-    assert_eq!(cadcraft_engine::fonts::plain_mtext(exploded), below, "the MTEXT {exploded:?}");
+    let texts = s.doc().unwrap().model.iter().filter_map(|e| match &e.kind {
+        EntityKind::MText(m) => Some(m.contents.clone()),
+        _ => None,
+    });
+    (below, texts.last().expect("the MTEXT of the part below"))
+}
+
+/// Braces and a backslash in the part below the line are text, and stay text in its MTEXT, and a
+/// second line stays one: read back, the MTEXT says what the dimension draws below its line.
+#[test]
+fn exploded_text_below_the_line_keeps_its_braces_and_backslashes() {
+    let (below, exploded) = drawn_and_exploded_below("<>\\X\\{REF\\} A\\\\B\\PC");
+    assert!(below.contains('{') && below.contains('}') && below.contains('\\') && below.contains('\n'), "drawn below the line: {below:?}");
+    assert_eq!(cadcraft_engine::fonts::plain_mtext(&exploded), below, "the MTEXT {exploded:?}");
+}
+
+/// Percent signs drawn below the line are text too: the MTEXT, drawn with its `%%` codes
+/// read, must not turn a drawn `%%c` into a diameter sign.
+#[test]
+fn exploded_text_below_the_line_keeps_its_percent_signs() {
+    let (below, exploded) = drawn_and_exploded_below("<>\\X%%%%%%c6");
+    assert!(below.contains("%%c"), "drawn below the line: {below:?}");
+    let plain = cadcraft_engine::fonts::plain_mtext(&exploded);
+    let drawn: String = cadcraft_engine::fonts::decode_controls(&plain).into_iter().map(|(c, ..)| c).collect();
+    assert_eq!(drawn, below, "the MTEXT {exploded:?}");
 }
