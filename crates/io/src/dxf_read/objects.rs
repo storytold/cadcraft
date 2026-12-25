@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::common::T;
 use super::dimassoc::dimassoc;
 use super::document::sortents_table;
@@ -260,7 +262,10 @@ impl<'a> Objects<'a> {
         }
     }
 
-    fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) {
+    /// Give the tables of other programs their style, and their title and header rows. Returns the
+    /// tables whose rows would be others without their table content.
+    fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) -> HashSet<Handle> {
+        let mut from_content = HashSet::new();
         let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
         for (h, sh, off) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
@@ -279,10 +284,18 @@ impl<'a> Objects<'a> {
                         t.style = name;
                     }
                     t.text_height = height;
+                    let mut inferred = (!rows.is_empty()).then(|| t.clone());
                     crate::dxf_table::set_row_kinds(t, &rows, suppressed);
+                    if let Some(inferred) = &mut inferred {
+                        crate::dxf_table::set_row_kinds(inferred, &[], suppressed);
+                        if !inferred.same_model(t) {
+                            from_content.insert(*h);
+                        }
+                    }
                 }
             });
         }
+        from_content
     }
 
     /// The TABLECONTENT of each table: it belongs to an XRECORD (`ACAD_XREC_ROUNDTRIP`) in the
@@ -307,7 +320,7 @@ impl<'a> Objects<'a> {
 
     /// Give each table of another program the groups and `*T` block it was read with, as the
     /// model stands after its style is known (#4178).
-    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx) {
+    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx, from_content: &HashSet<Handle>) {
         for (h, block, groups) in &rx.table_keep {
             // A block of two tables is no table's own display block: leave both to the model.
             if rx.table_block_claims.get(block) != Some(&1) {
@@ -335,6 +348,7 @@ impl<'a> Objects<'a> {
                         groups: groups.clone(),
                         block: block.clone(),
                         modern,
+                        rows_in_xdict: from_content.contains(h),
                     }));
                 }
             });
@@ -446,8 +460,8 @@ impl<'a> Objects<'a> {
         }
         self.apply_ucs_name(d);
         self.apply_table_styles(d);
-        self.apply_table_style_fixes(d, rx);
-        self.apply_kept_tables(d, rx);
+        let from_content = self.apply_table_style_fixes(d, rx);
+        self.apply_kept_tables(d, rx, &from_content);
         // Parametric constraints and parameters.
         if let Some((c, p)) = self.xrecord_text(crate::dxf_ext::CONSTRAINTS_KEY).and_then(|t| crate::dxf_ext::parse_constraints(&t)) {
             d.constraints = c;
