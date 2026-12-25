@@ -996,6 +996,23 @@ fn a_shared_field_keeps_the_dictionary_its_xdata_names() {
     assert_the_field_stays(&d);
 }
 
+/// An edited text looked at later can turn out to keep the shared field; the dictionary the
+/// field's extended data names then stays too, whichever of the two texts that is.
+#[test]
+fn a_sharer_kept_later_keeps_the_dictionary_the_xdata_names() {
+    for named in [0, 1] {
+        let (mut d, _, dict) = one_field();
+        let b = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+        let (second, fields) = name_the_same_fields(&mut d, b, dict);
+        let (xdata, held) = if named == 0 { (dict, second) } else { (second, dict) };
+        object_mut(&mut d, fields).tags.extend([tag(1001, "MYAPP"), tag(1005, &xdata.hex())]);
+        held_by_a_record(&mut d, held);
+        let texts = texts_of(&d);
+        Arc::make_mut(&mut d.foreign).drop_fields(&texts, &[], std::iter::empty(), None);
+        assert_eq!(dangling(&d), [], "named {named}");
+    }
+}
+
 #[test]
 fn a_nested_dictionary_survives_removing_the_last_named_field() {
     let (mut d, _, dict) = one_field();

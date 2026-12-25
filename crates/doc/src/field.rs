@@ -227,6 +227,26 @@ impl Links {
         }
     }
 
+    /// Whether the field of `t` can still be taken from its text; a text that has to keep it is
+    /// counted as staying ([`Self::keep`]).
+    fn still_drops(&mut self, t: &mut Target) -> bool {
+        // A dictionary another text keeps: this one only lets go of it.
+        let shared = self.staying.get(&t.xdict).is_some_and(|&n| n > 0);
+        // The field dictionary's links back to its owner and reactors go with it, or are
+        // moved to the text that keeps it.
+        t.handed_over = self.sharer(t.fields, t.xdict).is_some();
+        if t.handed_over {
+            // The field tree survives the transfer, so its other links still count.
+            t.removed.retain(|&h| h == t.xdict);
+        }
+        let back = !t.orphans || t.handed_over;
+        let keeps = !shared && self.linked_outside(&t.removed, t.fields, back);
+        if keeps {
+            self.keep(&t.owner);
+        }
+        !keeps
+    }
+
     /// The first extension dictionary (by handle) other than `xdict` that names `fields` and
     /// stays.
     fn sharer(&self, fields: Handle, xdict: Handle) -> Option<Handle> {
@@ -323,6 +343,8 @@ struct Target {
     orphans: bool,
     /// The owner the extension dictionary names.
     owned_by: Option<Handle>,
+    /// Whether another text kept the field when this one was last looked at.
+    handed_over: bool,
 }
 
 /// What an extension dictionary that holds a field says ([`Target`]).
@@ -489,25 +511,12 @@ impl Foreign {
         let mut links = Links::new(self, held, written, &edited);
         let mut found = HashMap::new();
         let mut targets: Vec<Target> = edited.into_iter().filter_map(|owner| self.target(owner, &mut found)).collect();
-        // A text that must keep its field counts for the others as one not edited. That only
-        // ever frees them (the field stays with it), so one pass is enough.
-        targets.retain_mut(|t| {
-            // A dictionary another text keeps: this one only lets go of it.
-            let shared = links.staying.get(&t.xdict).is_some_and(|&n| n > 0);
-            // The field dictionary's links back to its owner and reactors go with it, or are
-            // moved to the text that keeps it.
-            let handed_over = links.sharer(t.fields, t.xdict).is_some();
-            if handed_over {
-                // The field tree survives the transfer, so its other links still count.
-                t.removed.retain(|&h| h == t.xdict);
-            }
-            let back = !t.orphans || handed_over;
-            let keeps = !shared && links.linked_outside(&t.removed, t.fields, back);
-            if keeps {
-                links.keep(&t.owner);
-            }
-            !keeps
-        });
+        // A text that must keep its field counts for the others as one not edited, which only
+        // ever frees them (the field stays with it).
+        targets.retain_mut(|t| links.still_drops(t));
+        // One looked at before the text that keeps its field was: the field tree now survives,
+        // so what it links counts after all.
+        targets.retain_mut(|t| t.handed_over || links.sharer(t.fields, t.xdict).is_none() || links.still_drops(t));
         let mut gone = HashSet::new();
         let mut handoff = HashMap::new();
         for t in targets {
@@ -548,7 +557,7 @@ impl Foreign {
     fn target(&self, owner: Owner, found: &mut HashMap<Handle, Option<Found>>) -> Option<Target> {
         let xdict = self.extra(&owner)?.xdict?;
         let Found { fields, removed, empties, hard, orphans, owned_by } = found.entry(xdict).or_insert_with(|| self.found(xdict)).clone()?;
-        Some(Target { owner, xdict, fields, removed, empties, hard, orphans, owned_by })
+        Some(Target { owner, xdict, fields, removed, empties, hard, orphans, owned_by, handed_over: false })
     }
 
     fn found(&self, xdict: Handle) -> Option<Found> {
