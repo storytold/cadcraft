@@ -999,8 +999,8 @@ fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
     Ok(())
 }
 
-/// Refuse new locks that a save would lose, naming every such image. Checked before any target is
-/// written.
+/// Refuse new locks that a save would lose, naming the first few such images and how many more
+/// there are, as [`image_lock::refusal`] does. Checked before any target is written.
 fn check_lock_room<'a>(d: &Drawing, targets: impl Iterator<Item = &'a LockTarget>) -> Result<()> {
     let full: Vec<Handle> = targets
         .filter(|t| image_lock::entity_in(d, &t.store, t.handle).is_some_and(|e| !image_lock::has_room_for_lock(&e)))
