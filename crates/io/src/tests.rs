@@ -1113,6 +1113,26 @@ fn view_box(svg: &str) -> String {
     svg[i..].split('"').next().unwrap_or("").to_string()
 }
 
+/// The size in a bare JPEG XL codestream's header: after the signature, a bit for small sizes, then
+/// height, a three-bit aspect ratio (0: the width follows) and width, each least significant bit first.
+pub(crate) fn jxl_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes.strip_prefix(&[0xff, 0x0a])?;
+    let mut bits = header.iter().flat_map(|byte| (0..8).map(move |i| u32::from(byte >> i & 1)));
+    let mut take = |n: u32| (0..n).try_fold(0, |v, i| Some(v | bits.next()? << i));
+    if take(1)? != 0 {
+        return None;
+    }
+    let side = |take: &mut dyn FnMut(u32) -> Option<u32>| {
+        let width = [9, 13, 18, 30][take(2)? as usize];
+        Some(take(width)? + 1)
+    };
+    let height = side(&mut take)?;
+    if take(3)? != 0 {
+        return None;
+    }
+    Some((side(&mut take)?, height))
+}
+
 #[test]
 fn image_export_frames_window() {
     use cadcraft_geom::Bounds2;
@@ -1139,6 +1159,10 @@ fn image_export_frames_window() {
     let jpeg_framed = write_framed(&d, "a.jpeg", Some(win)).unwrap();
     assert!(jpeg_framed.starts_with(&[0xff, 0xd8, 0xff]));
     assert_ne!(jpeg_framed, write(&d, "a.jpg").unwrap());
+    // So does JPEG XL, at the same size.
+    let jxl_framed = write_framed(&d, "a.jxl", Some(win)).unwrap();
+    assert_eq!(jxl_size(&jxl_framed), Some((2400, 1600)));
+    assert_ne!(jxl_framed, write(&d, "a.jxl").unwrap());
     // PDF: the window is fitted to the sheet instead of the extents.
     let pdf_framed = write_framed(&d, "a.pdf", Some(win)).unwrap();
     check_pdf(&pdf_framed);

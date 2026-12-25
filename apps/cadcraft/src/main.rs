@@ -344,14 +344,15 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
 /// filter's extension, and macOS accepts only listed extensions, replacing any other with the
 /// first one. DWG must be listed for a `.dwg` name to survive, and a drawing opened from DWG
 /// then defaults to DWG; other names keep DXF first.
-fn filters_for_save(name: &str) -> [(&'static str, &'static [&'static str]); 7] {
-    let mut filters: [(&str, &[&str]); 7] = [
+fn filters_for_save(name: &str) -> [(&'static str, &'static [&'static str]); 8] {
+    let mut filters: [(&str, &[&str]); 8] = [
         ("Drawing (DXF)", &["dxf"]),
         ("Drawing (DWG)", &["dwg"]),
         ("Drawing Template (DWT)", &["dwt"]),
         ("SVG", &["svg"]),
         ("PNG", &["png"]),
         ("JPEG", &["jpg", "jpeg"]),
+        ("JPEG XL", &["jxl"]),
         ("PDF", &["pdf"]),
     ];
     let lower = name.to_ascii_lowercase();
@@ -1031,6 +1032,7 @@ mod tests {
         assert_eq!(first("plan.pdf"), "pdf");
         assert_eq!(first("Drawing1-Layout1.jpg"), "jpg", "a plot to the JPEG device keeps its extension");
         assert_eq!(first("Drawing1-Layout1.jpeg"), "jpg", "either spelling is a JPEG");
+        assert_eq!(first("Drawing1-Layout1.jxl"), "jxl");
         assert_eq!(first("office.dwt"), "dwt");
         for name in ["a.dwg", "b.dxf", "c"] {
             let exts: Vec<_> = filters_for_save(name).iter().flat_map(|(_, e)| *e).copied().collect();

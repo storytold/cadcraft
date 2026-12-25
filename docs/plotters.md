@@ -13,6 +13,7 @@ The built-in devices come first:
 | `CADCraft PDF` | vector PDF |
 | `CADCraft PNG` | raster PNG on white paper at the device resolution (300 dpi) |
 | `CADCraft JPEG` | raster JPEG, as PNG; the file records its resolution, so it opens at the paper's size |
+| `CADCraft JPEG XL` | raster JPEG XL, as PNG and lossless; the file records no resolution |
 | `CADCraft SVG` | vector SVG |
 
 They offer the standard sizes:
@@ -108,8 +109,8 @@ spooler of craft-libs:
 }
 ```
 
-- `output` is `pdf`, `png`, `jpg` or `svg`.
-- `resolution` is in dots per inch (50–2400) and applies to PNG and JPEG. A PNG or JPEG plot holds at most
+- `output` is `pdf`, `png`, `jpg`, `jxl` or `svg`.
+- `resolution` is in dots per inch (50–2400) and applies to PNG, JPEG and JPEG XL. A PNG, JPEG or JPEG XL plot holds at most
   40 megapixels and 16384 pixels a side; a sheet past that is drawn at a lower resolution, and the plot says which.
 - `orientation` (`portrait` or `landscape`) is used when a page setup switches to the device.
 - Paper sizes are in millimetres on the portrait sheet. `margins` are left, bottom, right and
@@ -142,7 +143,7 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   Built-in devices can't be edited or deleted.
 - Typed `PLOTTERMANAGER` or `-PLOTTERMANAGER` prompts for an option:
   - `?` lists the devices.
-  - `New` asks for a name and an output (`Pdf`, `PNg`, `Jpg`, `Svg`).
+  - `New` asks for a name and an output (`Pdf`, `PNg`, `Jpg`, `JXl`, `Svg`).
   - `Delete` asks for a device.
   - `Paper` asks for a device, a paper name and `width,height` in mm, and adds that paper.
 - `pagesetup {layout, device, paper?}` sets the layout's device. `paper` names one of the
@@ -158,10 +159,10 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   - For Model plots, `center` defaults to `true`, preserving the existing centered output. Set
     `center: false` with `offset: [x, y]` to place the plotted bounds' lower-left corner from the
     printable area's lower-left origin; offsets are millimetres, default to `[0, 0]`, and are
-    bounded to ±100,000 mm. PDF, PNG and JPEG support these controls. SVG plots keep their extents view;
+    bounded to ±100,000 mm. PDF, PNG, JPEG and JPEG XL support these controls. SVG plots keep their extents view;
     an active offset is rejected rather than ignored. A layout's saved plot window or extents sit by its
     page setup's centring and plot offset, or by the call's `center` and `offset` (an `offset` without
-    `center` places the plot there). For the Layout area, PDF, PNG, JPEG and preview use the saved offset
+    `center` places the plot there). For the Layout area, PDF, PNG, JPEG, JPEG XL and preview use the saved offset
     from the sheet corner, ignoring margins, centring and the call's offset. The move stays in
     millimetres at any scale. Quarter turns exchange the axes. The paper edge clips the result.
     Explicit `fit: true` still centres the fitted drawing. SVG places a saved window as above
@@ -179,8 +180,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   rectangle.
 
 Model-space PDF plots apply the device paper's margins as the printable area (#633; `io/src/pdf.rs`),
-as PNG and JPEG plots do. SVG plots show a layout's whole sheet. If the page setup has a saved window, SVG
-places it on the printable area as PDF, PNG and JPEG do. The drawing is clipped to the window and the
+as PNG, JPEG and JPEG XL plots do. SVG plots show a layout's whole sheet. If the page setup has a saved window, SVG
+places it on the printable area as PDF, PNG, JPEG and JPEG XL do. The drawing is clipped to the window and the
 printable area. In model space, SVG shows the extents or the window given.
 
 ## At the command line: -PLOT and -PAGESETUP
@@ -206,7 +207,7 @@ above with the answers and add no plot behaviour of their own.
      the scripted `plot` command `fit: false` without a `scale` for the plain sheet). An SVG device
      plots the whole sheet for saved extents, so it offers `Layout` there;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
-  9. the offset in the chosen paper units. For the Layout area, PDF, PNG and JPEG show the stored
+  9. the offset in the chosen paper units. For the Layout area, PDF, PNG, JPEG and JPEG XL show the stored
      offset. Press Enter or type the displayed pair to confirm it. A fitted sheet or an SVG
      sheet shows only `0,0`. Model and stored windows or extents take `x,y` or `Center`, with
      the stored placement as the default for windows and extents. Model SVG takes only `Center`;
@@ -292,9 +293,9 @@ reference's when ByBlock) only when asked, as in AutoCAD:
 - `PLOTTRANSPARENCYOVERRIDE` decides first: 0 never plots transparency, 1 (default) uses the
   setting above, 2 always plots it.
 
-PDF plots write it as alpha (`/ExtGState` with `/ca` and `/CA`), PNG and JPEG plots blend it, SVG plots use
+PDF plots write it as alpha (`/ExtGState` with `/ca` and `/CA`), PNG, JPEG and JPEG XL plots blend it, SVG plots use
 `opacity`. A plot without transparency is written exactly as before. The DXF plot layout flags
 have no bit for the option, so it isn't saved in DXF or DWG files.
 
 On screen, `TRANSPARENCYDISPLAY` (on by default; the status bar's Transparency button) shows
-transparency; PNG, JPEG and SVG exports of a drawing always draw it.
+transparency; PNG, JPEG, JPEG XL and SVG exports of a drawing always draw it.

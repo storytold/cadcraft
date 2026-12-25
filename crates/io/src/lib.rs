@@ -1,4 +1,4 @@
-//! CADCraft file formats: DXF/DWG read, SVG/SVGZ import, PDF page conversion and SVG/PNG/JPEG/PDF plotting.
+//! CADCraft file formats: DXF/DWG read, SVG/SVGZ import, PDF page conversion and SVG/PNG/JPEG/JPEG XL/PDF plotting.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -159,7 +159,7 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
     Ok((d, None))
 }
 
-/// Write a drawing in the format chosen by the name's extension. Images (PNG, JPEG, SVG, PDF) show
+/// Write a drawing in the format chosen by the name's extension. Images (PNG, JPEG, JPEG XL, SVG, PDF) show
 /// model space fitted to its extents. DXF and DWG are written in the drawing's version
 /// ([`save_version`]), DXF as ASCII.
 pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
@@ -230,7 +230,7 @@ fn write_dwg(d: &Drawing, version: Version) -> Result<(Vec<u8>, craft_dwg::Unwri
     Ok((bytes, unwritten))
 }
 
-/// Like [`write`], but image formats (PNG, JPEG, SVG, PDF) show `window` (a model-space rectangle in
+/// Like [`write`], but image formats (PNG, JPEG, JPEG XL, SVG, PDF) show `window` (a model-space rectangle in
 /// drawing units, centred and scaled to fit the image without distortion) instead of the
 /// extents. Formats that are not images (DXF, DWG) ignore the window. The window is checked with
 /// [`check_window`].
@@ -238,7 +238,7 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning notes: what an image (PNG, JPEG, SVG, PDF) draws short of the
+/// [`write_framed`], also returning notes: what an image (PNG, JPEG, JPEG XL, SVG, PDF) draws short of the
 /// drawing because of a render limit, such as the dashed runs drawn continuous
 /// ([`undashed_note`]), and SVGs with no geometry despite a populated model. DXF and DWG have no
 /// image notes.
@@ -292,6 +292,7 @@ pub fn write_framed_noted_with_svg(
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
         Some(Format::Jpg) => framed_noted(d, &Space::Model, (2400, 1600), window, cadcraft_render::raster::render_jpeg)?,
+        Some(Format::Jxl) => framed_noted(d, &Space::Model, (2400, 1600), window, cadcraft_render::raster::render_jxl)?,
         // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
         // exports do, whatever twist the saved `*Active` tile holds.
         Some(Format::Pdf) => {
@@ -322,7 +323,7 @@ pub fn undashed_note(n: usize) -> Option<String> {
     })
 }
 
-/// Whether `name` is written as an image (PNG, JPEG, SVG, PDF), i.e. whether framing applies to it.
+/// Whether `name` is written as an image (PNG, JPEG, JPEG XL, SVG, PDF), i.e. whether framing applies to it.
 pub fn is_image(name: impl AsRef<Path>) -> bool {
     Format::from_path(name).is_some_and(Format::is_image)
 }

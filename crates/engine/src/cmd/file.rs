@@ -97,7 +97,7 @@ pub struct ImageOptions {
     pub true_size: Option<f64>,
 }
 
-/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, JPEG, SVG, PDF) draws
+/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, JPEG, JPEG XL, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
 /// see `cadcraft_io::write_framed_noted` and `cadcraft_io::plotter::plot_noted`). EXPORT, QSAVE
@@ -1354,7 +1354,7 @@ pub(crate) fn backup(path: &std::path::Path) -> std::io::Result<bool> {
 /// Store the bytes, then mark the drawing saved under `path`. If storing fails the drawing keeps
 /// its unsaved changes, file name and title. On the web a started download counts as saved: the
 /// browser owns the file from there (we can't see whether the user keeps it), and the name stays so
-/// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, JPEG, PDF) only
+/// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, JPEG, JPEG XL, PDF) only
 /// stores the file: the drawing keeps its name, title and unsaved changes, so closing still asks.
 fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&str, &[u8]) -> Result<()>) -> Result<usize> {
     s.state()?;

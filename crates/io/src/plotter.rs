@@ -1,7 +1,7 @@
-//! The plot hook the apps install ([`plot`]): PDF, PNG, JPEG or SVG output of a plotter configuration (`output`), on
+//! The plot hook the apps install ([`plot`]): PDF, PNG, JPEG, JPEG XL or SVG output of a plotter configuration (`output`), on
 //! the device's paper (`width`/`height`, `margins` in mm) at its `resolution`.
 //!
-//! PDF goes to [`crate::pdf`]. PNG and JPEG draw the sheet on white paper at the device resolution
+//! PDF goes to [`crate::pdf`]. PNG, JPEG and JPEG XL draw the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
 //! SVG shows the whole layout sheet. A saved window is placed on the printable area and clipped
 //! to the window and the printable area. In model space, SVG shows the extents or the window given.
@@ -17,14 +17,14 @@ use serde_json::Value;
 
 use crate::{IoError, PdfOptions, Result, pdf};
 
-/// Largest PNG or JPEG plot (pixels); larger sheets are drawn at a lower resolution.
+/// Largest PNG, JPEG or JPEG XL plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 
-/// Longest side of a PNG or JPEG plot (pixels); longer sheets are drawn at a lower resolution.
+/// Longest side of a PNG, JPEG or JPEG XL plot (pixels); longer sheets are drawn at a lower resolution.
 const MAX_PNG_SIDE: u32 = 16384;
 
 /// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png`,
-/// `jpg` or `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
+/// `jpg`, `jxl` or `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
 pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
@@ -44,7 +44,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     let background = svg_background(opts)?;
     let of_svg = previews_svg(space, output.as_deref(), opts)?;
     if matches!(space, Space::Model) && output.as_deref() == Some("svg") && opts.get("center").and_then(Value::as_bool) == Some(false) {
-        return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG/JPEG or center the plot".into()));
+        return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG/JPEG/JPEG XL or center the plot".into()));
     }
     let margins = pdf::margins(opts.get("margins"));
     let with_margins;
@@ -62,8 +62,8 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     let mut resolution = None;
     let (bytes, undashed) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
-        Some(o @ ("png" | "jpg" | "jpeg")) => {
-            let (bytes, undashed, note) = image(d, space, opts, o != "png", of_svg)?;
+        Some(o @ ("png" | "jpg" | "jpeg" | "jxl")) => {
+            let (bytes, undashed, note) = image(d, space, opts, o, of_svg)?;
             resolution = note;
             (bytes, undashed)
         }
@@ -73,7 +73,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     Ok((bytes, resolution.into_iter().chain(crate::undashed_note(undashed)).collect()))
 }
 
-/// The note for a PNG or JPEG plot (`format`) of `width` x `height` pixels drawn at `used` dpi because
+/// The note for a PNG, JPEG or JPEG XL plot (`format`) of `width` x `height` pixels drawn at `used` dpi because
 /// `asked` dpi is past the size limits ([`MAX_PNG_PIXELS`], [`MAX_PNG_SIDE`]).
 fn resolution_note(format: &str, asked: f64, used: f64, width: u32, height: u32) -> String {
     // Rounded down, so a slightly lowered resolution never reads as the one asked for.
@@ -118,9 +118,14 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG (or JPEG) plot, the dashed runs it drew continuous because of a dash limit, and the note
+/// The PNG (or JPEG, or JPEG XL) plot, the dashed runs it drew continuous because of a dash limit, and the note
 /// for a resolution lowered to fit the size limits. With `of_svg` it shows a layout as [`svg`] plots it.
-fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> Result<(Vec<u8>, usize, Option<String>)> {
+fn image(d: &Drawing, space: &Space, opts: &Value, output: &str, of_svg: bool) -> Result<(Vec<u8>, usize, Option<String>)> {
+    let format = match output {
+        "jxl" => "JPEG XL",
+        "jpg" | "jpeg" => "JPEG",
+        _ => "PNG",
+    };
     let mut o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, mut page) = sheet(d, space, &o)?;
     if of_svg && o.window.is_none_or(|w| w.is_empty()) {
@@ -138,14 +143,14 @@ fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> 
     }
     k *= shrink;
     let mut used = dpi * shrink;
-    if jpeg && used >= 1.0 {
+    if format == "JPEG" && used >= 1.0 {
         // JPEG records whole dots per inch: at a fraction the image would not measure the paper.
         used = (used + 1e-6).floor();
         k = used * sheet.unit_mm / 25.4;
     }
     let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
-    let note = (shrink < 1.0).then(|| resolution_note(if jpeg { "JPEG" } else { "PNG" }, dpi, used, width, height));
+    let note = (shrink < 1.0).then(|| resolution_note(format, dpi, used, width, height));
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     // A layout's SVG follows "Display plot styles".
     let styled = !of_svg || page.show_plot_styles;
@@ -240,7 +245,11 @@ fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> 
     if ss > 1 {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
-    let bytes = if jpeg { raster::encode_jpeg(&pm, Some(used)) } else { raster::encode_png(&pm) };
+    let bytes = match format {
+        "JPEG" => raster::encode_jpeg(&pm, Some(used)),
+        "JPEG XL" => raster::encode_jxl(&pm),
+        _ => raster::encode_png(&pm),
+    };
     Ok((bytes.ok_or_else(|| IoError::Format("render failed".into()))?, list.undashed, note))
 }
 
@@ -483,6 +492,23 @@ mod tests {
             let (png, jpeg) = (png.to_rgba8(), jpeg.to_rgba8());
             let off = png.iter().zip(&jpeg).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(off < 64, "a pixel is off by {off}");
+        }
+    }
+
+    /// A JPEG XL plot has the PNG's size, also on a sheet drawn below the resolution asked for and on
+    /// the thinnest sheet at the lowest resolution, which still has the two pixels the format needs.
+    #[test]
+    fn a_jpeg_xl_plot_has_the_pngs_size() {
+        let d = drawing();
+        let image = |output: &str, (resolution, width, height): (u32, f64, f64)| {
+            let o =
+                json!({"output": output, "resolution": resolution, "width": width, "height": height, "landscape": false, "margins": [0, 0, 0, 0]});
+            plot_noted(&d, &Space::Model, &o).unwrap()
+        };
+        for sheet in [(300, 50.0, 80.0), (300, 594.0, 841.0), (1, 0.1, 80.0)] {
+            let ((png, asked), (jxl, notes)) = (image("png", sheet), image("jxl", sheet));
+            assert_eq!(crate::tests::jxl_size(&jxl), Some(png_size(&png)));
+            assert_eq!(notes, asked.iter().map(|n| n.replace("PNG", "JPEG XL")).collect::<Vec<_>>());
         }
     }
 
