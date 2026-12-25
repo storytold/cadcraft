@@ -57,14 +57,17 @@ fn a_recovered_file_is_safe_from_a_second_window() {
         std::fs::write(dir.join(name), b"0\nEOF\n").unwrap();
     }
     std::fs::write(dir.join("Broken.dxf_1-a_5.sv$"), b"broken").unwrap();
+    std::fs::write(dir.join("Typed.dxf_1-a_6.sv$"), b"0\nEOF\n").unwrap();
     // Both windows show the list before either acts on it.
     let (mut a, mut b) = (window(&dir, "2-a"), window(&dir, "3-b"));
-    assert_eq!((a.recovery.items.len(), b.recovery.items.len()), (4, 4));
+    assert_eq!((a.recovery.items.len(), b.recovery.items.len()), (5, 5));
 
     a.recover_item(listed(&a, "Plan.dxf")).unwrap();
     let site = a.recovery.items[listed(&a, "Site.dwg")].path.clone();
     a.run("drawingrecovery", json!({ "action": "open", "path": site })).unwrap();
     assert!(a.recovery.items.iter().all(|r| r.path != site), "opened, so no longer listed");
+    let typed = json!({ "action": "open", "path": a.recovery.items[listed(&a, "Typed.dxf")].path });
+    assert_eq!(a.cmdline(&format!("DRAWINGRECOVERY {typed}")), None);
     assert_eq!(offered(&dir), ["Awake.dxf", "Broken.dxf"], "not the files of a running window");
     let own = a.run("drawingrecovery", json!({})).unwrap();
     assert_eq!(own["files"].as_array().map(Vec::len), Some(2), "nor by the window that recovered them: {own}");
@@ -73,7 +76,7 @@ fn a_recovered_file_is_safe_from_a_second_window() {
     assert!(b.recover_item(listed(&b, "Site.dwg")).is_err());
     assert!(b.session.docs.is_empty() && b.recovery.items.iter().all(|r| r.drawing != "Site.dwg"));
     let kept = a.autosave.as_ref().unwrap().files();
-    assert!(kept.len() == 2 && kept.iter().all(|f| Path::new(f).exists()), "{kept:?}");
+    assert!(kept.len() == 3 && kept.iter().all(|f| Path::new(f).exists()), "{kept:?}");
 
     // An app that only looked stopped (its lock was old) is back when Discard is clicked.
     std::fs::write(dir.join("4-d.lock"), b"4").unwrap();
@@ -87,7 +90,7 @@ fn a_recovered_file_is_safe_from_a_second_window() {
 
     // The first window crashes too: its recovered drawings are offered again.
     drop(a);
-    assert_eq!(offered(&dir), ["Broken.dxf", "Plan.dxf", "Site.dwg"]);
+    assert_eq!(offered(&dir), ["Broken.dxf", "Plan.dxf", "Site.dwg", "Typed.dxf"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

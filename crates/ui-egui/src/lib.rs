@@ -843,7 +843,11 @@ impl CadApp {
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
-            let json_form = text.trim_start().get(first.len()..).is_some_and(|rest| rest.trim_start().starts_with('{'));
+            let json = text.trim_start().get(first.len()..).map(str::trim).filter(|rest| rest.starts_with('{'));
+            if let Some(shown) = json.and_then(|json| self.recover_by_typed(first, json)) {
+                return shown;
+            }
+            let json_form = json.is_some();
             // A name typed with the Greek keyboard layout active (ΨΛΟΣΕ for CLOSE) is the Latin name's
             // keys, unless it is a command of its own, as it is when the engine starts it: the
             // interface's own commands answer to it too (CLOSE asks about unsaved changes).

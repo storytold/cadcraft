@@ -396,7 +396,24 @@ mod native {
         let path = Path::new(path);
         let Some(dir) = path.parent() else { return false };
         let instance = path.file_name().and_then(std::ffi::OsStr::to_str).and_then(parse_file_name).map(|(_, instance, _)| instance);
-        instance.is_some_and(|i| !owner_alive(dir, i)) && path.is_file()
+        // Only a file that is gone counts as gone: one that can't be looked at now is still there.
+        let there = std::fs::metadata(path).map_or_else(|e| e.kind() != std::io::ErrorKind::NotFound, |m| m.is_file());
+        instance.is_some_and(|i| !owner_alive(dir, i)) && there
+    }
+
+    /// Give a file taken with [`Autosaver::claim`] its old name `path` back, so it is offered again.
+    /// Its first owner may only have looked stopped and have written `path` anew since: that newer
+    /// file is never replaced (`AlreadyExists`), and the claimed one keeps its name.
+    pub fn give_back(claimed: &str, path: &str) -> std::io::Result<()> {
+        use std::io::ErrorKind::AlreadyExists;
+        // A rename would replace the file; a link can't.
+        match std::fs::hard_link(claimed, path) {
+            Ok(()) => std::fs::remove_file(claimed),
+            Err(e) if e.kind() == AlreadyExists => Err(e),
+            // A disk without hard links.
+            Err(_) if Path::new(path).try_exists()? => Err(AlreadyExists.into()),
+            Err(_) => std::fs::rename(claimed, path),
+        }
     }
 
     /// Delete a recovery file the user discarded (or that was recovered and then saved), and lock
@@ -741,6 +758,24 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_given_back_never_replaces_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-give-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (claimed, old) = (dir.join("Plan.dxf_2-a_1.sv$"), dir.join("Plan.dxf_1-a_3.sv$"));
+        let back = || give_back(&claimed.to_string_lossy(), &old.to_string_lossy());
+        std::fs::write(&claimed, b"older").unwrap();
+        // The first owner was only asleep and saved again meanwhile.
+        std::fs::write(&old, b"newer").unwrap();
+        assert!(back().is_err());
+        assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&claimed).unwrap()), (b"newer".to_vec(), b"older".to_vec()));
+        std::fs::remove_file(&old).unwrap();
+        back().unwrap();
+        assert!(!claimed.exists() && std::fs::read(&old).unwrap() == b"older");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_name_fits_255_bytes_for_multibyte_titles() {

@@ -115,8 +115,8 @@ impl CadApp {
                 (Some(claimed), Some(uid), Some(saver)) => saver.adopt(&self.session, uid, &claimed),
                 // Not opened: back to its old name, so it is offered again.
                 (Some(claimed), None, _) => {
-                    if let Err(e) = std::fs::rename(&claimed, path) {
-                        log::warn!("autosave: can't rename {claimed} back: {e}");
+                    if let Err(e) = autosave::give_back(&claimed, path) {
+                        log::warn!("autosave: can't give {claimed} its old name back: {e}");
                     }
                 }
                 // The file stays another app's, so the drawing gets one of its own now.
@@ -147,6 +147,15 @@ impl CadApp {
             self.recovery.items.retain(|item| item.path != path);
         }
         Some(r)
+    }
+
+    /// The same for a typed `DRAWINGRECOVERY {"action":"open",...}`, with the result or the error
+    /// echoed as the engine does. The inner value is the error.
+    pub(crate) fn recover_by_typed(&mut self, name: &str, json: &str) -> Option<Option<String>> {
+        let id = cadcraft_engine::cmd::resolve_alias(&name.to_ascii_lowercase());
+        let r = self.recover_by_command(&id, &serde_json::from_str(json).ok()?)?;
+        self.session.echo(r.as_ref().map_or_else(Clone::clone, Value::to_string));
+        Some(r.err())
     }
 
     /// Delete recovery item `i`'s file, unless a running window uses it by now.
