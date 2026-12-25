@@ -776,7 +776,13 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                if block.as_ref().is_some_and(|b| !crate::cmd::blocks::attedit::spec_matches(b, &i.block)) {
+                // A dynamic block reference with values of its own shows an anonymous copy (`*U12`):
+                // it is still a reference to its dynamic block.
+                let refers_to = |b: &str| {
+                    let matches = |name: &str| crate::cmd::blocks::attedit::spec_matches(b, name);
+                    matches(&i.block) || crate::cmd::blocks::bedit::dynamic_definition(&st.doc, &i.block).is_some_and(|n| matches(&n))
+                };
+                if block.as_ref().is_some_and(|b| !refers_to(b)) {
                     continue;
                 }
                 for a in i.attribs.iter().filter(|a| a.shown() && tag.as_ref().is_none_or(|t| crate::cmd::blocks::attedit::spec_matches(t, &a.tag))) {

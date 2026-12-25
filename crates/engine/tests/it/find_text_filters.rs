@@ -57,6 +57,20 @@ fn block_keeps_only_the_attributes_of_that_blocks_references() {
 }
 
 #[test]
+fn block_keeps_a_dynamic_block_reference_whose_values_were_changed() {
+    // Door has a visibility parameter and an attribute; changing the state of one of its two
+    // references moves that one to an anonymous block.
+    let mut s = super::dynamic_block_data::session_with(true);
+    let changed = s.doc().unwrap().model.handles()[0].hex();
+    s.execute("insert", &json!({"name": "Door", "at": [50, 0]})).unwrap();
+    let before = handles(&texts(&mut s, json!({"block": "door"})));
+    assert!(before.len() > 1 && before.contains(&changed));
+    s.execute("blocks.reference.set", &json!({"handle": changed, "name": "Visibility1", "value": "Closed"})).unwrap();
+    assert_eq!(handles(&texts(&mut s, json!({"block": "door"}))), before);
+    assert!(texts(&mut s, json!({"block": "Window"})).is_empty());
+}
+
+#[test]
 fn layout_keeps_the_texts_its_viewports_show() {
     let mut s = session();
     let all = texts(&mut s, json!({}));
