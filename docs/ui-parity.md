@@ -55,7 +55,7 @@ percentages below are from 2026-10-11 and were not re-measured. Remaining: **≈
 | Point filters `.x`, `.y`, `.xy`, `.z` | yes | yes (`.x` … `.yz`, "(need YZ):"); Z is asked for and dropped (no 3D) | `pointmod.rs` |
 | Angle override `<45` | yes | yes: `<a`, `<<a`, `<<<a`; a typed distance or a pick follows the angle, typed coordinates win | `pointmod.rs` |
 | Object snap overrides (`END`, `MID`, `INT` … `NON`) | yes | yes, every mode and `NON`, with long names and `_`/`'` prefixes, for the next pick only; a typed point is snapped within the aperture; a command's own keyword wins (`_cen` always snaps); also from the snap menu | `pointmod.rs` |
-| Typed calculator `'CAL` | yes | no | |
+| Typed calculator `'CAL` | yes | yes: the value answers the prompt it was typed at | `cmd/utility.rs` |
 
 ## Object snaps (≈ 45%)
 
@@ -135,7 +135,7 @@ dimensions are edited).
 | Lasso | yes | **no** |
 | Selection cycling (SELECTIONCYCLING) | yes | yes (#1143): SELECTIONCYCLING 2 lists the objects under a click (type, layer; the row under the pointer highlights its object), 1 the badge; Shift+Space steps the highlight through them (#1145); no Ctrl+W |
 | Selection preview, hover highlight | yes | selected and hovered objects redrawn in the selection colour, fills half see-through (SELECTIONEFFECT 1; 0 dashed), selection effect color; HIGHLIGHT (not saved), SELECTIONPREVIEW, PREVIEWEFFECT, PREVIEWFILTER (Visual Effect Settings) |
-| PICKADD, PICKFIRST, PICKAUTO | yes | PICKADD (Shift), PICKFIRST |
+| PICKADD, PICKFIRST, PICKAUTO | yes | PICKADD (Shift), PICKFIRST; PICKDESELECT 1 (CADCraft only, Options ▸ Selection): a click on empty space clears the selection |
 | Stability of outlined fill highlights | yes | closed contours keep the same start, direction and ordering on repaints and GPU rebuilds; dashed filled glyphs, hatch/solid regions, arrowheads and wipeout outlines no longer shift with pointer movement |
 | QSELECT, SELECTSIMILAR, FILTER | yes | QSELECT dialog; SELECTSIMILAR with SELECTSIMILARMODE (#428, SEttings asks for the bit code; no dialog); no FILTER |
 | Object isolate/hide (ISOLATEOBJECTS, HIDEOBJECTS) | yes | yes, temporary (OBJECTISOLATIONMODE 0; #428): Tools > Isolate, UNISOLATEOBJECTS; no status-bar button |
@@ -155,7 +155,7 @@ dimensions are edited).
 | UNDO with Mark, Back, BEgin, End, Auto, Control | yes | count only, whole-document snapshots capped at 2,000 (`lib.rs:477`, `edit.rs:56`) |
 | SETVAR for every system variable | ~1,000 sysvars | about 60 session/header variables by name (`sysvars.rs`, counted 2026-10-10); [gaps.md](gaps.md) U10 counts about 150 with the dimension variables; not recounted |
 | Scripts (SCRIPT, `.scr`) | yes | the SCRIPT command runs a `.scr` file (#693); script text via CLI/MCP/control too |
-| Floating/docked command window, transparency, lines of history | yes | floating overlay, history lines setting |
+| Floating/docked command window, transparency, lines of history | yes | floating overlay, or a strip of its own below the drawing (`dockCommandLine`, Options ▸ Display); history lines setting |
 
 ## Chrome and palettes (≈ 45%)
 
@@ -183,7 +183,7 @@ dimensions are edited).
 |---|---|---|
 | ZOOM Extents, All, Window, Previous, In/Out, Center, Scale, Object | yes | yes, 50-entry history (`cmd/view.rs:107-149`) |
 | ZOOM Realtime (drag), Dynamic | yes | yes (`zoom.realtime`, `zoom.dynamic`, `cmd/view.rs`) |
-| Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR is a setting (`Session::zoomfactor`, 3–100, default 60); ZOOMWHEEL not checked |
+| Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR (3–100, default 60) is the percentage one wheel notch zooms by; ZOOMWHEEL 1 reverses the wheel (#3959) |
 | Crosshair size (CURSORSIZE 1–100, Options) | yes; 100 spans the whole drawing area | yes (#951): a share of the drawing area's height; at 100 the arms run out to every edge wherever the cursor is |
 | Middle-drag pan, double-middle-click extents | yes | yes (`canvas.rs:538-583`) |
 | Trackpad two-finger pan, pinch zoom (macOS) | yes | yes (#58) |
@@ -203,7 +203,8 @@ dimensions are edited).
   Clipboard ▸, Isolate ▸, the selection's editing commands, Draw Order ▸, Group, the selected
   object type's edit commands, Select Similar, Deselect All, Undo/Redo, Pan/Zoom; #325, #512).
   The command line, drawing tabs, layout tabs, Layers palette rows and the Properties palette
-  have menus too (#512). Still missing: in-place layout tab rename, Move or Copy, Select All
+  have menus too (#512). From Template... on a layout tab, and Insert ▸ Layout ▸ Layout from
+  Template..., pick a file and ask which of its layouts to add (#1183). Still missing: in-place layout tab rename, Move or Copy, Select All
   Layouts.
 
 ## Revision history

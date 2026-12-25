@@ -75,6 +75,8 @@ struct State {
     rows: Vec<Row>,
     /// The row Enter and Replace act on.
     current: Option<usize>,
+    /// Bring the current row into view on the next frame.
+    show_current: bool,
     message: String,
 }
 
@@ -113,7 +115,9 @@ fn reveal(app: &mut CadApp, st: &State, index: usize) {
 }
 
 /// Replace inside the objects the result list already holds. `only` limits it to one row, so
-/// Replace touches the object the user is looking at and Replace All touches the whole list.
+/// Replace touches the object the user is looking at and Replace All touches the whole list. The row
+/// after that one is then the current one, so pressing Replace again goes through the list, also past
+/// objects that still match: on a locked layer, or where the replacement holds the text looked for.
 fn replace(app: &mut CadApp, st: &mut State, only: Option<usize>) {
     if st.find.trim().is_empty() {
         return;
@@ -130,7 +134,7 @@ fn replace(app: &mut CadApp, st: &mut State, only: Option<usize>) {
         "replace": st.replace,
         "matchCase": st.match_case,
         "wholeWord": st.whole_word,
-        "handles": handles,
+        "handles": &handles,
     });
     match app.run("find", params) {
         Ok(v) => {
@@ -139,6 +143,12 @@ fn replace(app: &mut CadApp, st: &mut State, only: Option<usize>) {
             // the user ends up reading.
             let replaced = v.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
             search(app, st);
+            if let (Some(i), [done]) = (only, handles.as_slice()) {
+                let next = st.rows.iter().position(|r| r.handle == *done).map_or(i, |at| at + 1);
+                // After the last row, the first again.
+                st.current = (!st.rows.is_empty()).then_some(if next < st.rows.len() { next } else { 0 });
+                st.show_current = true;
+            }
             if !replaced.is_empty() {
                 st.message = replaced;
             }
@@ -223,12 +233,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             job.append(&after, 0.0, plain);
                             ui.add(egui::Label::new(job).wrap());
                         });
+                        if st.show_current && st.current == Some(i) {
+                            inner.response.scroll_to_me(None);
+                        }
                         let click = ui.interact(inner.response.rect, ui.scope_id().with(("find_row", i)), Sense::click());
                         if click.clicked() {
                             st.current = Some(i);
                             pick = Some(i);
                         }
                     }
+                    st.show_current = false;
                 });
             });
             ui.add_space(4.0);

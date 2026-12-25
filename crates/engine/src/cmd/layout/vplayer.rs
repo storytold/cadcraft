@@ -350,7 +350,7 @@ impl Interactive for VplayerM {
                     Change::Reset => "to reset",
                     Change::Color(_) => "to change color",
                 };
-                Prompt::new(format!("Enter layer name(s) {what}"), NAME)
+                Prompt::new(format!("Enter layer name(s) {what}"), NAME).quoted_names()
             }
             Stage::Apply(..) => {
                 if active(s).is_some() {
@@ -360,8 +360,8 @@ impl Interactive for VplayerM {
                 }
             }
             Stage::Select(..) => Prompt::new("Select viewports", Accept::POINT),
-            Stage::Newfrz => Prompt::new("Enter name(s) of new layers frozen in all viewports", NAME),
-            Stage::VisLayers => Prompt::new("Enter layer name(s) to change default viewport visibility", NAME),
+            Stage::Newfrz => Prompt::new("Enter name(s) of new layers frozen in all viewports", NAME).quoted_names(),
+            Stage::VisLayers => Prompt::new("Enter layer name(s) to change default viewport visibility", NAME).quoted_names(),
             Stage::VisDefault(_) => Prompt::new("Enter a default viewport visibility option", KW).kw(&["Frozen", "Thawed"]).default("Thawed"),
         }
     }

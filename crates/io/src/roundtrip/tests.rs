@@ -105,6 +105,120 @@ fn geometry_is_compared_by_handle_within_the_tolerance() {
     assert_eq!(c.tally(Category::Geometry).changed, 1);
 }
 
+/// The reported SOLID square: four straight edges (group 92 = 1) rather than a polyline.
+fn square_edge_hatch_round_trip() -> (Drawing, Drawing) {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n\
+               0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
+               10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n1\n93\n4\n\
+               72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n72\n1\n10\n10\n20\n0\n11\n10\n21\n10\n\
+               72\n1\n10\n10\n20\n10\n11\n0\n21\n10\n72\n1\n10\n0\n20\n10\n11\n0\n21\n0\n\
+               97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let before = crate::read_dxf(dxf.as_bytes()).unwrap();
+    let after = crate::read_dxf(crate::write_dxf(&before).as_bytes()).unwrap();
+    (before, after)
+}
+
+#[test]
+fn hatch_boundary_representation_is_not_a_geometry_change() {
+    let (before, after) = square_edge_hatch_round_trip();
+    let get_loop = |d: &Drawing| {
+        let e = d.model.iter().next().unwrap();
+        let EntityKind::Hatch(h) = &e.kind else { panic!("expected HATCH") };
+        assert_eq!(h.loops.len(), 1);
+        h.loops[0].clone()
+    };
+    let a = get_loop(&before);
+    let b = get_loop(&after);
+    assert_eq!((a.boundary_flags, b.boundary_flags), (Some(1), Some(3)));
+    assert_eq!(a.vertices.len(), 4);
+    assert_eq!(a.vertices, b.vertices);
+    assert_eq!(a.outer, b.outer);
+    let c = cmp(&before, &after);
+    assert_eq!(
+        c.tally(Category::Geometry).changed,
+        0,
+        "the same square is not a geometry change: {:?}",
+        only(&c, Category::Geometry, Change::Changed)
+    );
+    let representation = only(&c, Category::Representation, Change::Changed);
+    assert_eq!(representation.len(), 1);
+    assert!(representation[0].detail.contains("loops[0].boundary_flags: 1 → 3"));
+}
+
+#[test]
+fn hatch_boundary_representation_does_not_hide_a_geometry_change() {
+    let (before, mut after) = square_edge_hatch_round_trip();
+    let h = first_handle(&after, "HATCH");
+    // Compare against the edge-list original with one genuine change on the polyline side.
+    after
+        .modify_entity(h, |e| {
+            let EntityKind::Hatch(h) = &mut e.kind else { panic!("expected HATCH") };
+            h.loops[0].vertices[1].p.x += 1.0;
+        })
+        .unwrap();
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1, "{:#?}", c.differences);
+    assert!(changes[0].detail.contains("vertices[1]"), "{:?}", changes[0]);
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
+#[test]
+fn hatch_boundary_representation_does_not_hide_other_flags() {
+    let (before, mut after) = square_edge_hatch_round_trip();
+    let h = first_handle(&after, "HATCH");
+    after
+        .modify_entity(h, |e| {
+            let EntityKind::Hatch(h) = &mut e.kind else { panic!("expected HATCH") };
+            // Set Outermost (16) as well as the polyline bit.
+            h.loops[0].boundary_flags = Some(19);
+        })
+        .unwrap();
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].detail.contains("loops[0].boundary_flags: 1 → 19"));
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
+/// A D-shaped SOLID hatch whose curved side is one elliptic edge (group 92 = 1). Reading samples
+/// that edge into straight segments, and the writer saves the sampled loop as a polyline.
+fn elliptic_edge_hatch_round_trip() -> (Drawing, Drawing) {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n\
+               0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
+               10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n1\n93\n3\n\
+               72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n\
+               72\n3\n10\n0\n20\n0\n11\n10\n21\n0\n40\n0.5\n50\n0\n51\n90\n73\n1\n\
+               72\n1\n10\n0\n20\n5\n11\n0\n21\n0\n\
+               97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let before = crate::read_dxf(dxf.as_bytes()).unwrap();
+    let after = crate::read_dxf(crate::write_dxf(&before).as_bytes()).unwrap();
+    (before, after)
+}
+
+#[test]
+fn hatch_boundary_sampled_from_an_elliptic_edge_is_a_geometry_change() {
+    let (before, after) = elliptic_edge_hatch_round_trip();
+    let get_loop = |d: &Drawing| {
+        let e = d.model.iter().next().unwrap();
+        let EntityKind::Hatch(h) = &e.kind else { panic!("expected HATCH") };
+        assert_eq!(h.loops.len(), 1);
+        h.loops[0].clone()
+    };
+    let a = get_loop(&before);
+    let b = get_loop(&after);
+    assert_eq!(a.boundary_flags.map(|f| f & !HatchLoop::SAMPLED_CURVE), Some(1));
+    assert!(a.boundary_flags.is_some_and(|f| f & HatchLoop::SAMPLED_CURVE != 0), "the read side is marked sampled");
+    assert_eq!(b.boundary_flags, Some(3));
+    assert!(a.vertices.len() > 4, "the elliptic edge is sampled: {:?}", a.vertices);
+    assert_eq!(a.vertices, b.vertices);
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1, "sampling the elliptic edge changes the geometry: {:#?}", c.differences);
+    assert!(changes[0].detail.contains("loops[0].boundary_flags:"), "{:?}", changes[0]);
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
 #[test]
 fn angles_a_whole_turn_apart_are_the_same() {
     let mut a = drawing();
@@ -661,6 +775,24 @@ fn more_differences_than_the_baseline_fail_and_fewer_only_say_so() {
     assert!(reg.is_empty(), "{reg:?}");
     assert_eq!(imp.len(), 1, "{imp:?}");
     assert!(imp[0].contains("geometry lost 2 → 0"), "{imp:?}");
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn hatch_boundary_representation_is_informational_for_baselines() {
+    use baseline::Baseline;
+    let mut newer = baseline_report();
+    let mut older = newer.clone();
+    older.files[0].routes[0].comparison.totals.insert(Category::Geometry, Tally { changed: 1, ..Tally::default() });
+    let (before, after) = square_edge_hatch_round_trip();
+    let representation = cmp(&before, &after).tally(Category::Representation);
+    assert_eq!(representation.changed, 1);
+    newer.files[0].routes[0].comparison.totals.insert(Category::Representation, representation);
+    let base = Baseline::from_report(&older);
+    let (regressions, improvements) = verdict(&base, &newer);
+    assert!(regressions.is_empty(), "{regressions:?}");
+    assert_eq!(improvements, ["a.dxf (dxf → dxf): geometry changed 1 → 0"]);
+    assert!(!Baseline::from_report(&newer).to_json().contains("representation"));
 }
 
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]

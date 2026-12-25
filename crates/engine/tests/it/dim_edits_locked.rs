@@ -352,3 +352,59 @@ fn dimspace_puts_no_angular_dimension_on_one_it_may_not_move() {
         assert!((beyond - 10.0).abs() < 1e-9, "{what}: the free arc is {beyond} beyond the locked one");
     }
 }
+
+/// DIMSPACE puts no dimension close in front of one on a locked layer either. Where its place
+/// would be less than half a spacing before the locked one, it goes one spacing beyond the locked
+/// one; a locked one further out leaves the place free. It was put there whenever the locked one
+/// was beyond the place, however little.
+#[test]
+fn dimspace_puts_no_dimension_close_in_front_of_one_it_may_not_move() {
+    type At = fn(&Session, &String) -> f64;
+    let height: At = |s, h| dim(s, h).defpt.y;
+    let radius: At = |s, h| dim(s, h).defpt.xy().len();
+    let arcs = |radii: &[f64]| {
+        let mut s = Session::new();
+        let dims = radii.iter().map(|r| {
+            let at = r * std::f64::consts::FRAC_1_SQRT_2;
+            s.execute("dimangular", &json!({ "vertex": [0, 0], "p1": [50, 0], "p2": [0, 50], "at": [at, at] })).unwrap();
+            s.doc().unwrap().model.last().unwrap().handle.hex()
+        });
+        let dims: Vec<String> = dims.collect();
+        (s, dims)
+    };
+    let (base_at, spacing) = (10.0, 10.0);
+    // How far the locked one is beyond the place the free one would get, and whether that is close.
+    for (ahead, close) in [(0.5, true), (3.0, true), (7.0, false), (9.9, false)] {
+        let lines = [base_at, base_at + spacing + ahead, base_at + 5.0];
+        for (kind, (mut s, hs), at) in [("linear", stack(&lines), height), ("angular", arcs(&lines), radius)] {
+            let what = format!("{kind}, locked {ahead} beyond the place");
+            let [base, held, free] = &hs[..] else { panic!("three dimensions") };
+            lock(&mut s, held);
+            let before = dim(&s, held);
+            s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": spacing })).unwrap();
+            assert_eq!(dim(&s, held), before, "{what}");
+            let (spaced_from, name) = if close { (held, "locked one") } else { (base, "base") };
+            let beyond = at(&s, free) - at(&s, spaced_from);
+            assert!((beyond - spacing).abs() < 1e-9, "{what}: the free one is {beyond} beyond the {name}");
+        }
+    }
+
+    // Exactly half a spacing beyond the place leaves it free, also with coordinates that are not
+    // exact in binary: 1.15 - 1 is a little under 0.15.
+    let (mut s, hs) = stack(&[1.0, 1.15, 1.05]);
+    let [base, held, free] = &hs[..] else { panic!("three dimensions") };
+    lock(&mut s, held);
+    s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": 0.1 })).unwrap();
+    let beyond = height(&s, free) - height(&s, base);
+    assert!((beyond - 0.1).abs() < 1e-9, "locked half a spacing beyond the place: the free one is {beyond} beyond the base");
+
+    // A spacing so small that the tolerance is more than half of it: the locked one lies on the
+    // place, and the free one still goes one spacing beyond it, not on it.
+    let spacing = 1.5e-9;
+    let (mut s, hs) = stack(&[1.0, 1.0 + spacing, 1.0 + spacing / 3.0]);
+    let [base, held, free] = &hs[..] else { panic!("three dimensions") };
+    lock(&mut s, held);
+    s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": spacing })).unwrap();
+    let beyond = height(&s, free) - height(&s, held);
+    assert!((beyond - spacing).abs() < spacing / 100.0, "a spacing of {spacing}: the free one is {beyond} beyond the locked one");
+}

@@ -1,4 +1,4 @@
-use super::common::{T, common, ocs_n};
+use super::common::{T, common, ocs_n, outside_app};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
 /// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
@@ -15,12 +15,15 @@ pub(super) fn attrib_props(t: &T) -> AttribProps {
 
 /// An attribute's modes from its own groups: flags (70) 4 verify and 8 preset, and Lock
 /// position, the 280 after its tag in its subclass (a 280 before the tag is the subclass version).
+/// Its field length is the 73 in its subclass (`own` ends before any embedded multiline text,
+/// whose own 73 is its line spacing style), outside any application-defined group.
 pub(super) fn attrib_modes(own: &[Tag]) -> AttribModes {
     let flags = own.iter().find(|t| t.code == 70).map(Tag::i64).unwrap_or(0);
-    let sub = own.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).unwrap_or(0);
+    let sub = outside_app(own).find(|(_, t)| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).map_or(0, |(i, _)| i);
     let rest = own.get(sub..).unwrap_or_default();
     let lock_position = rest.iter().position(|t| t.code == 2).is_some_and(|at| rest.iter().skip(at + 1).any(|t| t.code == 280 && t.i64() != 0));
-    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position, hidden: false }
+    let field_length = outside_app(rest).find(|(_, t)| t.code == 73).and_then(|(_, t)| i16::try_from(t.i64()).ok()).unwrap_or(0);
+    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position, hidden: false, field_length }
 }
 
 /// An ATTRIB's or ATTDEF's groups split at its embedded multiline text (`101 Embedded Object`):
@@ -44,6 +47,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     // The MTEXT's own groups: an embedded object (group 101) reuses their codes (44 is its
     // column width, not the line spacing factor).
     let columns = mtext_dxf::read_columns(tags);
+    let linked = mtext_dxf::linked_columns(tags);
     let tags = mtext_dxf::own(tags);
     let t = T(tags);
     // Contents: code 3 chunks followed by code 1.
@@ -87,8 +91,9 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
         height: t.fd(40, 0.2).max(1e-9),
         // An MTEXT's width is one column's: with columns, the column width (48, or 44 of the
         // embedded object) rather than 41, which ZWCAD and AutoCAD write as the total width.
-        width: match &columns {
-            Some((_, w)) if *w > 0.0 => *w,
+        width: match (&columns, &linked) {
+            (Some((_, w)), _) if *w > 0.0 => *w,
+            (_, Some((w, _, _))) if *w > 0.0 => *w,
             _ => t.fd(41, 0.0).max(0.0),
         },
         attach,

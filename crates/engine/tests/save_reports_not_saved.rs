@@ -297,6 +297,32 @@ fn a_dwg_keeps_sat_text_solids_only_before_2013() {
     assert_eq!(not_saved_as(&d, Version::R2010), [("3DSOLID".to_string(), 3)].into_iter().collect(), "encoded ACIS 4.0 SAT is listed");
 }
 
+/// A DWG saved from the Block Editor holds the host drawing too, so the question before the save,
+/// the save's note and `document.bytes` list what the host loses, and nothing of the open block.
+#[test]
+fn a_dwg_lists_what_the_host_drawing_loses_while_a_block_is_edited() {
+    use cadcraft_engine::cmd::file::loss_on_save;
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"x".to_vec()), plot: None });
+    set_write_as(|_, _, _: &SaveAs| Ok(b"x".to_vec()));
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
+    d.blocks.insert("Door".into(), std::sync::Arc::new(Block::new("Door")));
+    let mut s = Session::empty();
+    s.open_drawing(d, "host.dwg", None);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    let st = s.state_mut().unwrap();
+    std::sync::Arc::make_mut(&mut st.doc).add(&Space::Model, Common::default(), unknown("ACAD_TABLE_X")).unwrap();
+
+    let host: std::collections::BTreeMap<_, _> = [("MLINE".to_string(), 1)].into_iter().collect();
+    assert_eq!(loss_on_save(&s, "host.dwg"), host, "the question");
+    let bytes = s.execute("document.bytes", &json!({ "format": "dwg" })).unwrap();
+    assert_eq!(bytes["notSaved"], json!(host), "document.bytes");
+    let path = std::env::temp_dir().join(format!("cadcraft-bedit-loss-{}.dwg", std::process::id()));
+    let r = s.execute("saveas", &json!({ "path": path.to_string_lossy() }));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r.unwrap()["notSaved"], json!(host), "the save");
+}
+
 /// The DWG bridge writes OLE objects (`ole2frame_roundtrip` in the io tests), so saving one as
 /// DWG reports nothing for them, at any version, while other unmodelled types are still listed.
 /// The type is matched as stored: the bridge gets it as stored too, and acadrust reads only the
