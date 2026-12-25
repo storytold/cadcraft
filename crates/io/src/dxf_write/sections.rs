@@ -1015,7 +1015,7 @@ fn page_setup_unchanged(s: &NamedPageSetup) -> bool {
 fn named_page(s: &NamedPageSetup) -> std::borrow::Cow<'_, PageSetup> {
     let Some(x) = &s.file else { return std::borrow::Cow::Borrowed(&s.page) };
     let (page, own) = (&s.page, &x.page);
-    let file_paper = own.file_paper.filter(|&kept| file_paper_fits(page, kept)).or(page.file_paper);
+    let file_paper = own.file_paper.and_then(|kept| file_paper_for_page(page, kept)).or(page.file_paper);
     let file_standard_scale = own.file_standard_scale.filter(|&kept| file_standard_fits(page, kept)).or(page.file_standard_scale);
     if page.file_plot_settings == own.file_plot_settings
         && page.file_plot_flags == own.file_plot_flags
@@ -2258,7 +2258,7 @@ fn plot_settings_compatibility(tags: &mut Vec<Tag>, target: Version) {
 /// rotation relative to it, so readers that take the media's size from its name agree with
 /// groups 44 and 45 (#1463). Other media are written as before.
 fn plot_paper(page: &PageSetup) -> (f64, f64, i64) {
-    if let Some(kept) = page.file_paper.filter(|&kept| file_paper_fits(page, kept)) {
+    if let Some(kept) = page.file_paper.and_then(|kept| file_paper_for_page(page, kept)) {
         return kept;
     }
     if media_is_landscape(&page.paper) {
@@ -2269,12 +2269,25 @@ fn plot_paper(page: &PageSetup) -> (f64, f64, i64) {
     }
 }
 
-/// Whether a paper size and rotation as a file stored them (`file_paper`: groups 44, 45, 73) still
-/// describe `page`'s sheet: its size and orientation.
-fn file_paper_fits(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> bool {
+/// Keep a paper size and rotation as the file stored them (groups 44, 45, 73) when they still
+/// describe the page. For a saved half-turn, also accept the plotter's paper tolerance, but
+/// write the current size in the file's dimension order rather than restoring the old size.
+fn file_paper_for_page(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> Option<(f64, f64, i64)> {
     let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
     let landscape = matches!(rotation, 1 | 3) != (w > h);
-    same(w.min(h), page.width_mm) && same(w.max(h), page.height_mm) && landscape == page.landscape
+    if same(w.min(h), page.width_mm) && same(w.max(h), page.height_mm) && landscape == page.landscape {
+        Some((w, h, rotation))
+    } else if crate::pdf::saved_half_turn_fits(page, (w, h, rotation)) {
+        let (short, long) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+        if short == long {
+            // Equal sides cannot carry the old dimension order: encode the orientation in
+            // the rotation itself, keeping the half-turn.
+            return Some((short, long, if page.landscape { 3 } else { 2 }));
+        }
+        Some(if w > h { (long, short, rotation) } else { (short, long, rotation) })
+    } else {
+        None
+    }
 }
 
 /// Whether a standard scale as a file chose it (`file_standard_scale`: code, scale read with it)
