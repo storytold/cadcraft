@@ -10,26 +10,14 @@ pub(crate) fn turned_to(ui: &egui::Ui, bar: Rect, current: usize, count: usize) 
     let id = ui.scope_id().with("tab_wheel");
     let clicking = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
     if clicking || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) || !ui.rect_contains_pointer(bar) {
-        ui.data_mut(|d| d.remove::<f32>(id));
+        ui.data_mut(|d| d.remove::<(f32, Option<usize>)>(id));
         return None;
     }
     // A finely stepped wheel sends parts of a notch: what doesn't make a whole one is kept, until
-    // the wheel turns back or the pointer leaves.
-    let mut kept = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
-    let mut turns: Vec<f32> = ui.input(|i| i.raw.events.iter().map(notches).filter(|n| *n != 0.0).collect());
-    // A text field applies what was typed in it when it loses the keyboard, which a click on a tab
-    // takes away. The wheel does the same, and turns the tab a frame later, once the field is done.
-    if !turns.is_empty() && ui.ctx().text_edit_focused() {
-        ui.memory_mut(|m| m.focused().into_iter().for_each(|field| m.surrender_focus(field)));
-        ui.data_mut(|d| d.insert_temp(id, kept + turns.iter().sum::<f32>()));
-        ui.ctx().request_repaint();
-        return None;
-    }
-    if turns.is_empty() && kept.abs() >= 1.0 {
-        turns.push(std::mem::take(&mut kept));
-    }
-    let mut to = current;
-    for turn in turns {
+    // the wheel turns back or the pointer leaves. `held` is a tab reached but not turned to yet.
+    let (mut kept, held) = ui.data(|d| d.get_temp::<(f32, Option<usize>)>(id)).unwrap_or_default();
+    let mut to = held.unwrap_or(current).min(last);
+    for turn in ui.input(|i| i.raw.events.iter().map(notches).filter(|n| *n != 0.0).collect::<Vec<_>>()) {
         if kept * turn < 0.0 {
             kept = 0.0;
         }
@@ -37,8 +25,15 @@ pub(crate) fn turned_to(ui: &egui::Ui, bar: Rect, current: usize, count: usize) 
         kept += turn - steps;
         to = to.saturating_add_signed(-steps as isize).min(last);
     }
-    ui.data_mut(|d| d.insert_temp(id, kept));
-    (to != current).then_some(to)
+    // A text field applies what was typed in it when it loses the keyboard, which a click on a tab
+    // takes away. The wheel does the same, and turns the tab a frame later, once the field is done.
+    let hold = to != current && held.is_none() && ui.ctx().text_edit_focused();
+    if hold {
+        ui.memory_mut(|m| m.focused().into_iter().for_each(|field| m.surrender_focus(field)));
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, (kept, hold.then_some(to))));
+    (to != current && !hold).then_some(to)
 }
 
 /// How many notches up a wheel event is, one at most. Scrolling in points comes from a trackpad or

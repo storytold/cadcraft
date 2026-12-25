@@ -46,6 +46,20 @@ fn notch(h: &mut Harness<'_, CadApp>, y: f32) {
     scroll(h, MouseWheelUnit::Line, MouseWheelSource::Unknown, y);
 }
 
+/// Notches that come in one frame. `Harness::event` would give each a frame of its own.
+fn notches_at_once(h: &mut Harness<'_, CadApp>, ys: &[f32]) {
+    for y in ys {
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, *y),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
 /// The current drawing, or None on the Start tab.
 fn current(h: &Harness<'_, CadApp>) -> Option<usize> {
     let app = h.state();
@@ -63,17 +77,7 @@ fn it_walks_the_drawings_and_stops_at_the_ends() {
     // Two notches in one frame: past the first tab there is nothing to turn back from.
     notch(&mut h, 1.0);
     assert_eq!(current(&h), Some(0));
-    for y in [1.0, 1.0, -1.0] {
-        // `Harness::event` would give each a frame of its own.
-        h.input_mut().events.push(Event::MouseWheel {
-            unit: MouseWheelUnit::Line,
-            delta: vec2(0.0, y),
-            phase: TouchPhase::Move,
-            source: MouseWheelSource::Unknown,
-            modifiers: Modifiers::NONE,
-        });
-    }
-    h.run_steps(3);
+    notches_at_once(&mut h, &[1.0, 1.0, -1.0]);
     assert_eq!(current(&h), Some(0), "Start, no further, and back");
 }
 
@@ -125,6 +129,10 @@ fn a_path_typed_in_options_is_applied_before_the_tab_turns() {
     let at = h.get_all_by_label("Profiles").last().unwrap().rect().center();
     h.event(Event::PointerMoved(at));
     h.run_steps(2);
+    // To the first tab, no further, and back: the field is not left.
+    notches_at_once(&mut h, &[1.0, 1.0, -1.0]);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:files"));
+    assert!(h.get_by_role_and_label(Role::TextInput, "Default template").is_focused());
     notch(&mut h, 1.0);
     assert_eq!(h.state().session.settings.qnewtemplate, "plan.dwt");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"));
