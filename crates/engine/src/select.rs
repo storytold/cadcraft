@@ -40,7 +40,7 @@ impl<'a, const N: usize> From<&'a [String; N]> for Sight<'a> {
 
 impl<'a> Sight<'a> {
     /// The tab the texts read on: the one this names, else `space`'s own.
-    fn tab_of(&self, space: &'a Space) -> &'a str {
+    pub(crate) fn tab_of(&self, space: &'a Space) -> &'a str {
         self.tab.unwrap_or_else(|| space.tab_name())
     }
 }
@@ -58,6 +58,13 @@ fn draws_pattern_lines(h: &cadcraft_doc::Hatch) -> bool {
 /// Polylines approximating an entity for hit testing, tessellated at `tol`.
 pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
     hit_polylines_in(d, e, &mut ViewportBounds::new(&[]), tol)
+}
+
+/// [`hit_polylines`] with the texts read on `tab`. A command that also selects with a fence or a
+/// window asks with the tab the selection used ([`Sight::tab_of`]): a block reference's geometry
+/// is kept for one tab, so asking with another builds it again each time.
+pub(crate) fn hit_polylines_on(d: &Drawing, e: &Entity, tol: f64, tab: &str) -> Vec<Vec<Vec2>> {
+    hit_polylines_in(d, e, &mut ViewportBounds::new(&[]).on_tab(tab), tol)
 }
 
 /// [`hit_polylines`] through the layout viewport `view`: the parts of a block reference on the
@@ -263,6 +270,12 @@ fn insert_hit_for_pick(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], tab
 thread_local! {
     /// Builds of all of a block reference ([`whole_insert_geometry`]) on this thread.
     static WHOLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`WHOLE_BUILDS`], for the tests of the commands.
+#[cfg(test)]
+pub(crate) fn whole_builds() -> usize {
+    WHOLE_BUILDS.get()
 }
 
 /// The weight ([`object_weight`]) of what a block reference draws from which a pick takes it to
@@ -1086,9 +1099,10 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 }
 
 /// [`entity_distance`] for a caller that only asks whether it is at most `reach`: a greater one
-/// may come back as any larger value. Of a very large block only what is near `p` is drawn.
-pub(crate) fn entity_distance_within(d: &Drawing, e: &Entity, p: Vec2, tol: f64, reach: f64) -> f64 {
-    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol, reach)
+/// may come back as any larger value. Of a very large block only what is near `p` is drawn. The
+/// texts are read on `tab` ([`hit_polylines_on`]).
+pub(crate) fn entity_distance_within(d: &Drawing, e: &Entity, p: Vec2, tol: f64, reach: f64, tab: &str) -> f64 {
+    entity_distance_in(d, e, &mut ViewportBounds::new(&[]).on_tab(tab), p, tol, reach)
 }
 
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the

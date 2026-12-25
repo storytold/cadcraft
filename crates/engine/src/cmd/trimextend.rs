@@ -77,9 +77,11 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
     let fb = Bounds2::from_points(pts.iter().copied());
     let tol = crate::select::window_tol(&fb);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
-    for h in crate::select::select_fence_crossings_in(d, &space, s.sight(), pts) {
+    let sight = s.sight();
+    let tab = sight.tab_of(&space);
+    for h in crate::select::select_fence_crossings_in(d, &space, sight, pts) {
         let Some(e) = d.entity(h) else { continue };
-        let polys = crate::select::hit_polylines(d, e, tol);
+        let polys = crate::select::hit_polylines_on(d, e, tol, tab);
         let mut xs: Vec<Vec2> = Vec::new();
         for f in pts.windows(2) {
             let (Some(a), Some(b)) = (f.first(), f.get(1)) else { continue };
@@ -131,10 +133,12 @@ fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2
     ];
     let inside = |p: Vec2| bx.expand(tol).contains(p);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
-    for h in crate::select::select_window_in(d, &space, s.sight(), bx, true) {
+    let sight = s.sight();
+    let tab = sight.tab_of(&space);
+    for h in crate::select::select_window_in(d, &space, sight, bx, true) {
         let Some(e) = d.entity(h) else { continue };
         let mut best: Option<Vec2> = None;
-        for pl in crate::select::hit_polylines(d, e, tol) {
+        for pl in crate::select::hit_polylines_on(d, e, tol, tab) {
             for w in pl.windows(2) {
                 let (Some(p), Some(q)) = (w.first(), w.get(1)) else { continue };
                 let seg = Line::new(*p, *q);
@@ -176,6 +180,8 @@ fn picks_preview(
     px: f64,
 ) -> Vec<(Handle, EntityKind)> {
     let Ok(d) = s.doc() else { return Vec::new() };
+    let (space, sight) = (s.space(), s.sight());
+    let tab = sight.tab_of(&space);
     let mut overlay = Overlay::new();
     let mut out = Vec::new();
     // Handles for the pieces a trim makes, apart from any in the drawing.
@@ -195,7 +201,7 @@ fn picks_preview(
             let target = live
                 .iter()
                 .enumerate()
-                .map(|(i, (ph, k))| (i, crate::select::entity_distance_within(d, &entity(*ph, k), *x, tol, 3.0 * tol)))
+                .map(|(i, (ph, k))| (i, crate::select::entity_distance_within(d, &entity(*ph, k), *x, tol, 3.0 * tol, tab)))
                 .filter(|(_, dist)| *dist <= 3.0 * tol)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i);
@@ -254,9 +260,11 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
         let mut live = vec![h];
         for x in picks {
             let target = {
+                let (space, sight) = (s.space(), s.sight());
+                let tab = sight.tab_of(&space);
                 let d = s.doc()?;
                 live.iter()
-                    .filter_map(|l| d.entity(*l).map(|e| (*l, crate::select::entity_distance_within(d, e, x, tol, 3.0 * tol))))
+                    .filter_map(|l| d.entity(*l).map(|e| (*l, crate::select::entity_distance_within(d, e, x, tol, 3.0 * tol, tab))))
                     .filter(|(_, dist)| *dist <= 3.0 * tol)
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(l, _)| l)
@@ -871,4 +879,42 @@ fn chains(pls: Vec<Vec<Vec2>>) -> Vec<Vec<Vec2>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{Block, Common, Insert, Line as DocLine, Space};
+    use cadcraft_geom::Vec3;
+
+    /// The selection and the trim lines of a fence or a crossing window ask a block reference's
+    /// geometry for the same tab: each asking for its own built it twice on every cursor move.
+    #[test]
+    fn fence_and_crossing_previews_build_a_block_reference_once() {
+        let mut s = Session::new();
+        for layout in ["Model", "Layout1"] {
+            s.execute("layout.set", &json!({ "name": layout })).unwrap();
+            let space = s.space();
+            let d = s.doc_mut().unwrap();
+            let mut block = Block::new("B");
+            let line = DocLine { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) };
+            block.entities.push(cadcraft_doc::Entity::new(Handle(0x900), EntityKind::Line(line)));
+            d.blocks.insert("B".into(), std::sync::Arc::new(block));
+            d.add(&space, Common::default(), EntityKind::Insert(Insert { block: "B".into(), ..Default::default() })).unwrap();
+            assert_eq!(matches!(space, Space::Model), layout == "Model");
+
+            let fence = [Vec2::new(5.0, -5.0), Vec2::new(5.0, 5.0)];
+            let preview = || {
+                let (work, tol) = fence_work(&s, &fence).unwrap();
+                assert_eq!(work.len(), 1, "the fence crosses the reference");
+                picks_preview(&s, &work, false, Edges { only: None, implied: false }, false, tol, tol);
+                assert_eq!(crossing_work(&s, Vec2::new(4.0, -5.0), Vec2::new(6.0, 5.0)).unwrap().0.len(), 1);
+            };
+            preview();
+            let built = crate::select::whole_builds();
+            preview();
+            preview();
+            assert_eq!(crate::select::whole_builds() - built, 0, "{layout}: kept between cursor moves");
+        }
+    }
 }
