@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{
-    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_string_stream,
+    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, old_visual_style, proxy_has_string_stream,
 };
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
@@ -1690,7 +1690,7 @@ pub type ObjectRecord = (String, Vec<Tag>, Option<ForeignKey>);
 /// the written file's: the same for the same drawing. AutoLISP's dictionary and table functions
 /// (`namedobjdict`, `dictsearch`, `tblobjname`, `entget` of a non-graphic object) read it.
 pub fn object_records(d: &Drawing) -> Vec<ObjectRecord> {
-    let tags = crate::dxf_write::tags(d, craft_dxf::Version::R2018);
+    let tags = crate::dxf_write::record_tags(d);
     let recs = written_records(&tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -2193,6 +2193,8 @@ pub(crate) struct FinishOpts<'a> {
     pub modern: bool,
     pub target_modern: bool,
     pub strings: bool,
+    /// Whether the text may hold visual styles in the layout from before 2013 ([`old_visual_style`]).
+    pub old_visual_styles: bool,
     pub bridge: bool,
     pub renames: BlockRenames<'a>,
 }
@@ -2202,7 +2204,7 @@ pub(crate) struct FinishOpts<'a> {
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
-    let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let FinishOpts { modern, target_modern, strings, old_visual_styles, bridge, renames } = opts;
     let layout_src = renames.layout;
     // The named page setups go into the dictionary the file had, when they changed.
     let patched = crate::dxf_write::page_setups_foreign(d);
@@ -2328,7 +2330,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             let groups: Vec<(i32, &str)> = o.tags.iter().map(|r| (r.code, r.value.as_str())).collect();
             no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
         };
-        for o in f.objects.iter().filter(|o| is_proxy(&o.kind) && dropped(o)) {
+        let refused = |o: &ForeignObject| !old_visual_styles && old_visual_style(o);
+        for o in f.objects.iter().filter(|o| (is_proxy(&o.kind) && dropped(o)) || refused(o)) {
             alive_memo.insert(o.handle.hex(), false);
         }
         for o in &all {

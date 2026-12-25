@@ -229,12 +229,12 @@ impl Interactive for SeqM {
             return Ok(Step::Continue);
         }
         if i == Input::Enter && self.v == ArcV::ThreeP && self.vals.is_empty() {
-            let Some((st, dir, z)) = curves::last_curve_end(s) else {
+            let Some(end) = curves::last_curve_end(s) else {
                 s.echo("No line or arc to continue.");
                 return Ok(Step::Cancel);
             };
-            self.cont = Some((st, dir));
-            self.z = z;
+            self.cont = Some((end.at.xy(), end.dir));
+            self.z = end.at.z;
             return Ok(Step::Continue);
         }
         let Some((_, ask)) = self.ask() else { return Ok(Step::Done) };
@@ -336,7 +336,7 @@ pub(super) fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
     let e = point_req("arc.continue", p, "end")?;
     let (st, dir, z) = match (point_param(p, "start"), direction_param(p)) {
         (Some(st), Some(d)) => (st, Vec2::from_angle(d), 0.0),
-        _ => curves::last_curve_end(s).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?,
+        _ => curves::last_curve_end(s).map(|e| (e.at.xy(), e.dir, e.at.z)).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?,
     };
     let a = curves::arc_sed(st, e, dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
     let h = s.add_entity(raised(arc(&a), z))?;
@@ -356,7 +356,7 @@ impl Interactive for ArcContinueM {
         "ARC"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        self.from = curves::last_curve_end(s);
+        self.from = curves::last_curve_end(s).map(|e| (e.at.xy(), e.dir, e.at.z));
         if self.from.is_none() {
             s.echo("No line or arc to continue.");
             return Ok(Step::Cancel);
