@@ -334,6 +334,14 @@ impl Pictures {
         if !area.is_finite() || area == 0.0 || !img.clips.iter().all(|c| encloses(c.iter().map(|q| at(*q)))) {
             return;
         }
+        // Nor of one that its outlines leave nothing of, or that is faded away.
+        let shown = img.clips.iter().fold(Bounds2::from_points(img.corners()), |b, c| {
+            let c = Bounds2::from_points(c.iter().copied());
+            Bounds2 { min: b.min.max(c.min), max: b.max.min(c.max) }
+        });
+        if opacity <= 0.0 || shown.min.x >= shown.max.x || shown.min.y >= shown.max.y {
+            return;
+        }
         let key = std::sync::Arc::as_ptr(&img.raster);
         let id = match self.written.iter().position(|k| *k == key) {
             Some(id) => id,

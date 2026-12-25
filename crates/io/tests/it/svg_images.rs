@@ -57,12 +57,12 @@ fn an_image_is_drawn_where_it_lies() {
     }
 }
 
-/// A picture alone is something drawn; one cut to an outline that holds nothing is not, and the
-/// export says that the file is empty.
+/// A picture alone is something drawn; one cut to an outline that holds nothing of it is not, nor
+/// one faded away, and the export says that the file is empty.
 #[test]
 fn a_picture_cut_to_nothing_is_left_out() {
-    let export = |clip: Vec<Vec2>| {
-        let mut d = drawing(|i| (i.clipping, i.clip) = (!clip.is_empty(), clip));
+    let export = |clip: Vec<Vec2>, fade: u8| {
+        let mut d = drawing(|i| (i.clipping, i.clip, i.fade) = (!clip.is_empty(), clip, fade));
         d.header.set_i64("IMAGEFRAME", 0);
         let (bytes, notes) = cadcraft_io::write_framed_noted(&d, "site.svg", None).unwrap();
         (String::from_utf8(bytes).unwrap().contains("<image"), notes.iter().any(|n| n.contains("no drawing geometry")))
@@ -71,11 +71,13 @@ fn a_picture_cut_to_nothing_is_left_out() {
     // An outline that crosses itself has something inside, though the two halves' areas cancel.
     let bow = vec![a, c, b, Vec2::new(-0.5, 2.5)];
     for drawn in [vec![], vec![a, c], vec![a, b, c], bow] {
-        assert_eq!(export(drawn.clone()), (true, false), "{drawn:?}");
+        assert_eq!(export(drawn.clone(), 99), (true, false), "{drawn:?}");
     }
-    for empty in [vec![a, b], vec![a, a, a], vec![a, Vec2::new(0.5, -0.5), b], vec![Vec2::new(f64::NAN, -0.5), b, c]] {
-        assert_eq!(export(empty.clone()), (false, true), "{empty:?}");
+    let beside = vec![Vec2::new(9.5, 9.5), Vec2::new(10.5, 10.5)];
+    for empty in [vec![a, b], vec![a, a, a], vec![a, Vec2::new(0.5, -0.5), b], vec![Vec2::new(f64::NAN, -0.5), b, c], beside] {
+        assert_eq!(export(empty.clone(), 0), (false, true), "{empty:?}");
     }
+    assert_eq!(export(vec![], 100), (false, true), "faded away");
 }
 
 /// The pixels are in the file once, however many viewports show them, and each shows its own part.
