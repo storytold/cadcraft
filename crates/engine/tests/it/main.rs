@@ -99,6 +99,7 @@ mod extrim;
 mod feet_inch_input;
 mod fillet_chamfer;
 mod fillet_parallel_lines;
+mod find_text_filters;
 mod fix_holds_grips;
 mod followups_626;
 mod greek_keyboard;
@@ -147,6 +148,7 @@ mod layerp_renamed_linetype;
 mod layoff_repeat;
 mod layout_extents_sheet_viewport;
 mod layout_prompts;
+mod layout_template;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod leader_text_scale;
