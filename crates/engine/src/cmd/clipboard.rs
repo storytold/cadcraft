@@ -265,8 +265,7 @@ impl Used {
         let mut blocks = purge::object_blocks(e);
         let mut dim_style = |name: &str| {
             if self.dim_styles.insert(up(name)) {
-                let style = src.dim_styles.iter().filter(|st| st.name.eq_ignore_ascii_case(name));
-                blocks.extend(style.flat_map(purge::style_arrows));
+                blocks.extend(src.dim_style(name).into_iter().flat_map(purge::style_arrows));
             }
         };
         match &e.kind {
@@ -429,8 +428,8 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
 /// `defs`, what the objects `ents` need, for a paste into `d`: without the dimension styles that `d`
 /// has already and keeps, and what only they need, such as their arrowheads.
 fn without_own_arrows(d: &Drawing, defs: &Arc<Drawing>, ents: &[Entity]) -> Arc<Drawing> {
-    let own = |name: &str| d.dim_styles.iter().any(|st| st.name.eq_ignore_ascii_case(name));
-    if !defs.dim_styles.iter().any(|st| own(&st.name) && purge::style_arrows(st).next().is_some()) {
+    let own = |name: &str| d.dim_style(name).is_some();
+    if !defs.dim_styles.iter().any(|st| purge::style_arrows(st).next().is_some() && own(&st.name)) {
         return defs.clone();
     }
     let mut others = (**defs).clone();
