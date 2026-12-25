@@ -1,8 +1,8 @@
 use crate::DisplayOnly;
 
 use super::{
-    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Space,
-    Step, Value, Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
+    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, Prompt, Result, Running, Session, Snapshot, Space, Step, Value,
+    Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
 impl Session {
@@ -496,7 +496,8 @@ impl Session {
                 match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
                     Some(h) => Ok(Some(Input::Pick(cmd::groups::expand(self, vec![h])))),
                     None => {
-                        self.pending_window = Some(PendingWindow { corner: p, during_command: true });
+                        let window = self.fresh_window(p, true);
+                        self.pending_window = Some(window);
                         Ok(None)
                     }
                 }

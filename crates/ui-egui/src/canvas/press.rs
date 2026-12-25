@@ -192,6 +192,20 @@ mod tests {
     }
 
     #[test]
+    fn a_press_owns_only_the_window_it_opened() {
+        use cadcraft_geom::Vec2;
+        let first = PendingWindow { id: 1, corner: Vec2::ZERO, during_command: false };
+        let later = PendingWindow { id: 2, corner: Vec2::ZERO, during_command: false };
+        let mut p = Press::new(pos2(100.0, 100.0), true);
+        p.remember_window(first);
+        assert!(p.owns_window(Some(first)), "the press still owns its unchanged window");
+        assert!(!p.owns_window(Some(later)), "a later window at the same corner is a different one");
+        assert!(!p.owns_window(None), "a cancelled window is not owned");
+        p.retire_window();
+        assert!(!p.opened_window && !p.owns_window(Some(first)), "a retired press owns nothing");
+    }
+
+    #[test]
     fn a_grip_press_is_a_click_where_it_went_down_only_when_let_go_near_it() {
         let p = Press::on_grip(pos2(100.0, 100.0), Modifiers::SHIFT);
         assert!(p.is_on_grip());

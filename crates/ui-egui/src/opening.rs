@@ -448,7 +448,7 @@ mod tests {
         crate::cmdline::escape(&mut app);
         assert!(app.cmd.preedit.is_empty(), "Esc dropped the IME composition");
         assert!(app.opening.busy(), "and left the opens running");
-        app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: cadcraft_engine::geom::Vec2::ZERO, during_command: false });
+        app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: cadcraft_engine::geom::Vec2::ZERO, during_command: false });
         crate::cmdline::escape(&mut app);
         assert!(app.session.pending_window.is_none(), "Esc dropped the half-drawn window");
         assert!(app.opening.busy(), "and left the opens running");

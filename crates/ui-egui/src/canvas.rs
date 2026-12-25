@@ -1206,6 +1206,18 @@ pub(crate) fn discard_uncovered_selection(app: &mut CadApp) {
     }
 }
 
+/// Retire a held press whose selection window is no longer pending: another path cancelled it or
+/// opened a different window, so the old release must not complete or clear that window.
+pub(crate) fn retire_unowned_window(app: &mut CadApp) {
+    let current = app.session.pending_window;
+    if let Some(press) = app.canvas.press.as_mut()
+        && press.opened_window
+        && !press.owns_window(current)
+    {
+        press.retire_window();
+    }
+}
+
 struct PressContext {
     rect: Rect,
     xf: Xf,
@@ -1232,6 +1244,7 @@ struct PressContext {
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
+    retire_unowned_window(app);
     let mut click_used = false;
     for step in steps {
         // An earlier step (ending a transparent command) can restore a saved window whose corner

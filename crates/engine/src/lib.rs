@@ -237,6 +237,8 @@ pub struct Session {
     /// command started (a paused routine's `*error*` handler can copy). Taken by the paste.
     pub paste_expects: Option<u64>,
     pub pending_window: Option<PendingWindow>,
+    /// Serial for the next pending selection window's identity.
+    window_id: u64,
     /// The document and selection at the press that opened `pending_window` with no command
     /// running and no Shift, until [`Session::idle_release`] takes them.
     idle_press_state: Option<(u64, Vec<Handle>)>,
@@ -352,6 +354,7 @@ impl Session {
             clipboard_base: Vec2::ZERO,
             paste_expects: None,
             pending_window: None,
+            window_id: 0,
             idle_press_state: None,
             select_mode: None,
             select_single: false,

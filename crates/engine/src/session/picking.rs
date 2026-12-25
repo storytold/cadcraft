@@ -1,4 +1,4 @@
-use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Session, Space, Vec2, cmd, select};
+use super::{Bounds2, Drawing, Entity, Handle, Input, Result, Session, Space, Vec2, cmd, select};
 
 impl Session {
     // ---------------- picking without a command ----------------
@@ -24,7 +24,8 @@ impl Session {
         if !self.settings.pickdrag || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
             return false;
         }
-        self.pending_window = Some(PendingWindow { corner, during_command });
+        let window = self.fresh_window(corner, during_command);
+        self.pending_window = Some(window);
         true
     }
 
@@ -109,7 +110,8 @@ impl Session {
         match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
             Some(h) => self.idle_pick(h, shift),
             None => {
-                self.pending_window = Some(PendingWindow { corner: p, during_command: false });
+                let window = self.fresh_window(p, false);
+                self.pending_window = Some(window);
                 if !shift {
                     self.idle_press_state = self.state().ok().map(|st| (st.uid, st.selection.clone()));
                 }

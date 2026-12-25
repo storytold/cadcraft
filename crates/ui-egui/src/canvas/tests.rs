@@ -419,7 +419,7 @@ fn dynamic_input_distance_follows_the_drawing_units() {
     assert!(arch(c.len()) != arch(c.x) && arch(c.len()) != arch(c.y), "{c:?}");
     assert!(text.contains(&arch(c.len())), "no {} in:\n{text}", arch(c.len()));
     // Without the value boxes (a window corner pending) the tooltip shows the distance too.
-    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::ZERO, during_command: true });
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::ZERO, during_command: true });
     let text = painted_text(&mut app, &ctx, at);
     assert!(text.contains(&format!("   {}  <", arch(c.len()))), "no {} in:\n{text}", arch(c.len()));
 }
@@ -493,7 +493,7 @@ fn cursor_shows_pickbox_only_at_command_object_selection_prompts() {
     app.session.settings.pickbox = 3.0;
 
     // 6. While picking the second corner of a selection window, the crosshair lines return.
-    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::ZERO, during_command: true });
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::ZERO, during_command: true });
     assert_eq!(paint(&app), (4, 0), "selection window second corner");
     app.session.pending_window = None;
     app.session.cancel();
@@ -992,7 +992,7 @@ fn an_uncovered_press_does_not_open_or_pick_through_selection_cycling() {
 #[test]
 fn a_covered_press_does_not_complete_a_window_whose_corner_is_undrawn() {
     let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport();
-    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-61.0, -10.0), during_command: false });
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::new(-61.0, -10.0), during_command: false });
     let at = xf.to_screen(Vec2::new(-40.0, 10.0));
     press_at(&mut app, &xf, &ctx, at, egui::Modifiers::NONE);
     assert!(app.session.selection().is_empty(), "the window completed against unseen geometry: {:?}", app.session.selection());
@@ -1031,10 +1031,10 @@ fn an_uncovered_typed_selection_footprint_is_dropped_before_enter() {
 #[test]
 fn an_implied_window_whose_corner_became_undrawn_is_dropped() {
     let (mut app, _ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
-    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-40.0, 0.0), during_command: false });
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::new(-40.0, 0.0), during_command: false });
     discard_uncovered_selection(&mut app);
     assert!(app.session.pending_window.is_some(), "a covered corner keeps the window");
-    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-57.5, 0.0), during_command: false });
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::new(-57.5, 0.0), during_command: false });
     discard_uncovered_selection(&mut app);
     assert!(app.session.pending_window.is_none(), "an undrawn corner drops the window");
     let covered = cadcraft_engine::select::SelectMode {
@@ -1132,12 +1132,49 @@ fn a_coverage_miss_control_click_retires_a_held_drag_window() {
     assert!(app.session.selection().is_empty(), "the old release selected from the replacement: {:?}", app.session.selection());
 }
 
+/// A held PICKDRAG window cancelled by a coverage-miss Control click must not let the old
+/// release complete a replacement window reopened at the exact same corner and command state.
+#[test]
+fn a_cancelled_drag_does_not_complete_a_same_corner_replacement_window() {
+    let (mut app, ctx, xf, drawn, undrawn) = panned_split_viewport();
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(drawn), button(drawn, true)]);
+    let original = app.session.pending_window.expect("the covered press opens a window");
+    assert!(app.canvas.press.is_some_and(|p| p.opened_window), "the press owns the window");
+    app.canvas.xf = Some(xf);
+    // A coverage-miss Control click cancels the held window; the press must be retired.
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": undrawn.x, "y": undrawn.y, "space": "screen"}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    assert!(app.session.pending_window.is_none(), "the coverage-miss click cancelled the held window");
+    assert!(app.canvas.press.is_some_and(|p| !p.opened_window), "the coverage-miss click did not retire the held press");
+    // Reopen a replacement at the cancelled window's exact corner and command state.
+    let (req, _reply) = crate::control::ControlRequest::new("ui.pointer", serde_json::json!({"x": original.corner.x, "y": original.corner.y}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    let replacement = app.session.pending_window.expect("the covered control click opened a replacement window");
+    assert!(
+        replacement.corner == original.corner && replacement.during_command == original.during_command,
+        "the replacement reuses the exact corner and command state: {replacement:?} vs {original:?}"
+    );
+    // The old physical drag release must leave the same-corner replacement pending.
+    let drag = xf.to_screen(Vec2::new(-36.0, 0.0));
+    press_frame(&mut app, &ctx, xf, 0.1, vec![egui::Event::PointerMoved(drag)]);
+    press_frame(&mut app, &ctx, xf, 0.4, vec![egui::Event::PointerMoved(drag), button(drag, false)]);
+    let remaining = app.session.pending_window.expect("the old release completed the replacement window");
+    assert_eq!(remaining, replacement, "the old release changed the replacement window");
+    assert!(app.session.selection().is_empty(), "the old release selected from the replacement: {:?}", app.session.selection());
+}
+
 /// A selection window corner or typed selection vertex that is off screen is not a blank area
 /// the installed viewport has failed to draw: it must stay open across canvas passes.
 #[test]
 fn an_offscreen_selection_corner_is_not_dropped_by_coverage() {
     let (mut app, _ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
-    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(1000.0, 1000.0), during_command: false });
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::new(1000.0, 1000.0), during_command: false });
     discard_uncovered_selection(&mut app);
     assert!(app.session.pending_window.is_some(), "an off-screen window corner was dropped");
     let offscreen = cadcraft_engine::select::SelectMode {

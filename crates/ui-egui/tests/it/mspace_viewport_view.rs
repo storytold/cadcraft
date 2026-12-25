@@ -736,7 +736,7 @@ fn a_screen_control_click_drops_an_uncovered_window_before_completing_it() {
     let view = h.state().session.state().unwrap().view();
     let xf = cadcraft_ui_egui::canvas::Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height, twist: view.twist };
     h.state_mut().canvas.xf = Some(xf);
-    h.state_mut().session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-62.0, -10.0), during_command: false });
+    h.state_mut().session.pending_window = Some(cadcraft_engine::PendingWindow { id: 0, corner: Vec2::new(-62.0, -10.0), during_command: false });
     let click = Vec2::new(-40.0, 10.0);
     let at = xf.to_screen(click);
     control(h.state_mut(), &ctx, "ui.pointer", json!({"x": at.x, "y": at.y, "space": "screen"}));

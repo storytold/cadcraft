@@ -16,6 +16,14 @@ mod zoom;
 
 pub(crate) use picking::group_10;
 
+impl Session {
+    /// A pending selection window with a fresh identity.
+    pub(crate) fn fresh_window(&mut self, corner: Vec2, during_command: bool) -> PendingWindow {
+        self.window_id = self.window_id.wrapping_add(1);
+        PendingWindow { id: self.window_id, corner, during_command }
+    }
+}
+
 /// What is pending at a command's prompt besides the prompt itself, kept while a transparent
 /// command runs inside the command ([`Session::suspended`]).
 #[derive(Default)]
