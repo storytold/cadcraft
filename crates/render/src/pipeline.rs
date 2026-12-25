@@ -106,10 +106,10 @@ pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
 /// `MSLTSCALE` 1 it is the current annotation scale's factor. Autodesk's help says of the variable:
 /// "Scales linetypes displayed on the model tab by the annotation scale"
 /// (<https://help.autodesk.com/view/ACD/2023/ENU/?guid=GUID-023B046C-56EA-463C-A867-DF713666A69E>).
-/// Which way is seen in Autodesk's sample `civil_example-imperial.dwg`, at 1:50: in the preview
-/// picture AutoCAD stored in it, a PHANTOM line (a pattern 2.5 units long) repeats about every 125
-/// units. Seen through a layout viewport the viewport's own scale applies instead (`PSLTSCALE`,
-/// [`super::viewports`]). The reader sets the variable; a drawing without it is drawn unscaled.
+/// Which way is observed, not documented: in the preview picture AutoCAD stored in Autodesk's
+/// sample `civil_example-imperial.dwg`, at 1:50, dashes are drawn longer, not shorter. Seen through
+/// a layout viewport the viewport's own scale applies instead (`PSLTSCALE`, [`super::viewports`]).
+/// The reader sets the variable; a drawing without it is drawn unscaled.
 pub(crate) fn model_lt_factor(d: &Drawing) -> f64 {
     if d.header.i64("MSLTSCALE", 0) == 0 {
         return 1.0;

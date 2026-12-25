@@ -231,9 +231,12 @@ impl AnnoOthers {
         if self.key != key {
             let others = session.selection_anno_others();
             self.list = match session.state() {
-                Ok(st) if !others.is_empty() => {
-                    cadcraft_render::build_entities(&st.doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
-                }
+                Ok(st) if !others.is_empty() => cadcraft_render::build_entities_in(
+                    &st.doc,
+                    &st.space,
+                    others.iter(),
+                    &cadcraft_render::Options { tolerance, ..Default::default() },
+                ),
                 _ => DisplayList::default(),
             };
             self.key = key;

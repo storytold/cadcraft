@@ -80,6 +80,11 @@ fn drawing(value: Option<&str>) -> Drawing {
         Some(v) => FIXTURE.replace("MSLTSCALE_VALUE", v),
         None => FIXTURE.replace("3 MSLTSCALE\n350 61\n", "").replace("1 MSLTSCALE_VALUE", "1 1"),
     };
+    read(&src)
+}
+
+/// The drawing of a DXF written one "code value" pair a line.
+fn read(src: &str) -> Drawing {
     let text: String = src
         .lines()
         .map(str::trim)
@@ -131,13 +136,71 @@ fn msltscale_from_the_variable_dictionary_scales_model_space_linetypes() {
     }
 }
 
-/// A file with a current annotation scale is from a release that has MSLTSCALE, whose initial value
-/// is 1: it is on when the file doesn't say.
+/// A file with a current annotation scale and no MSLTSCALE is taken to mean its initial value, 1
+/// (an assumption, see `dxf_msltscale::said`).
 #[test]
 fn a_file_with_an_annotation_scale_and_no_msltscale_means_1() {
     let d = with_scale_only();
     assert_eq!((d.header.str("CANNOSCALE", "").as_str(), d.header.i64("MSLTSCALE", 0)), ("1:50", 1));
     assert!((longest_dash(&d) - 25.0).abs() < 1e-6, "dash {}", longest_dash(&d));
+}
+
+/// `d` saved as a DWG and opened again.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn through_dwg(d: &Drawing) -> Drawing {
+    cadcraft_io::dwg_worker::allow_in_process();
+    cadcraft_io::read(&cadcraft_io::write(d, "x.dwg").unwrap(), "x.dwg").unwrap()
+}
+
+/// The DWG writer gives a drawing that has no variable dictionary one with CANNOSCALE in it and no
+/// MSLTSCALE. That is no switch: the drawing is off after the save, and after the next one, if
+/// nobody touched MSLTSCALE and if it was switched off.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_save_does_not_switch_msltscale_on() {
+    for (what, mut d) in [("read", drawing(None)), ("made here", Drawing::new_metric())] {
+        for off in [false, true] {
+            if off {
+                d.header.set_i64("MSLTSCALE", 0);
+            }
+            let once = through_dwg(&d);
+            for (saves, back) in [(1, &once), (2, &through_dwg(&once))] {
+                assert_eq!(back.header.i64("MSLTSCALE", 0), 0, "{what}, switched off: {off}, saves: {saves}");
+            }
+        }
+    }
+    // A file that means 1 goes on doing so.
+    assert_eq!(through_dwg(&with_scale_only()).header.i64("MSLTSCALE", 0), 1);
+}
+
+/// The writer and the reader agree on when a file has a current annotation scale: an entry whose
+/// object has no value is none, so switching MSLTSCALE on beside it is saved.
+#[test]
+fn a_scale_entry_without_a_value_switches_nothing_on() {
+    let mut d = read(&FIXTURE.replace("3 MSLTSCALE\n", "3 CANNOSCALE\n").replace("1 MSLTSCALE_VALUE\n", ""));
+    assert_eq!(d.header.i64("MSLTSCALE", 0), 0);
+    d.header.set_i64("MSLTSCALE", 1);
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(back.header.i64("MSLTSCALE", 0), 1);
+}
+
+/// A dictionary that names one object for both variables: the value goes into an object of its own,
+/// not over the name of the scale.
+#[test]
+fn msltscale_is_not_written_over_the_scale() {
+    let mut d = with_scale_only();
+    for o in &mut std::sync::Arc::make_mut(&mut d.foreign).objects {
+        let Some(at) = o.tags.iter().position(|t| t.code == 3 && t.value == "CANNOSCALE") else { continue };
+        let mut both = o.tags[at..at + 2].to_vec();
+        both[0].value = "MSLTSCALE".into();
+        o.tags.splice(at..at, both);
+    }
+    let mut d = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    for value in [0, 1] {
+        d.header.set_i64("MSLTSCALE", value);
+        d = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+        assert_eq!((d.header.str("CANNOSCALE", "").as_str(), d.header.i64("MSLTSCALE", 0)), ("1:50", value));
+    }
 }
 
 /// A value set in the drawing (SETVAR puts it in the header) is the one the saved file has,

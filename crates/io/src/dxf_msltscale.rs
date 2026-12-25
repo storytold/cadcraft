@@ -13,19 +13,29 @@ use cadcraft_doc::{Drawing, HVal, Handle, RawTag};
 const NAME: &str = "MSLTSCALE";
 const DICTIONARY: &str = "AcDbVariableDictionary";
 
-/// Whether a file switches it on, by its entry's `value` and whether it has a `CANNOSCALE` entry.
-/// `None` when it says nothing of either.
+/// What the DWG writer's own variable dictionary holds, given to a drawing that has none
+/// (`craft_dwg`'s `add_variable_dictionary`).
+const ADDED: [&str; 7] = ["CMLEADERSTYLE", "CTABLESTYLE", "CANNOSCALE", "DIMASSOC", "HIDETEXT", "LAYEREVAL", "LAYERNOTIFY"];
+
+/// Whether a file switches it on, by the `value` of its entry, whether it has a `CANNOSCALE` with a
+/// value, and the names of its variable dictionary's entries. `None` when it says nothing.
 ///
-/// Autodesk's help gives 1 as the initial value, and 0 for drawings of Release 2007 and earlier
-/// (<https://help.autodesk.com/view/ACD/2023/ENU/?guid=GUID-023B046C-56EA-463C-A867-DF713666A69E>).
-/// A file can leave an initial value out: Autodesk's sample `civil_example-imperial.dwg` has
-/// `CANNOSCALE` 1:50 and no `MSLTSCALE`, and the preview AutoCAD stored in it draws its linetypes
-/// scaled. A release that writes `CANNOSCALE` is a later one than 2007, so there 1 is meant.
-pub(crate) fn said(value: Option<&str>, has_scale: bool) -> Option<bool> {
-    match value.and_then(|v| v.trim().parse::<i64>().ok()) {
-        Some(n) => Some(n != 0),
-        None => has_scale.then_some(true),
+/// That a file with `CANNOSCALE` and without `MSLTSCALE` means 1 is an assumption: Autodesk's help
+/// gives 1 as the initial value, and 0 for drawings of Release 2007 and earlier
+/// (<https://help.autodesk.com/view/ACD/2023/ENU/?guid=GUID-023B046C-56EA-463C-A867-DF713666A69E>),
+/// but not what a missing entry stands for. Published files fit it: ACadSharp's
+/// `samples/sample_AC1015_ascii.dxf` and `sample_AC1018_ascii.dxf` store the variable switched on,
+/// and the same drawing in the 2007 and later formats (`sample_AC1021_ascii.dxf` to
+/// `sample_AC1032_ascii.dxf`) has no entry, as if the initial value were left out.
+///
+/// A dictionary with the entries of [`ADDED`] and no other is taken for the one a DWG save adds,
+/// which says nothing of the variable: that comes before the assumption.
+pub(crate) fn said(value: Option<&str>, has_scale: bool, names: &[String]) -> Option<bool> {
+    if let Some(n) = value.and_then(|v| v.trim().parse::<i64>().ok()) {
+        return Some(n != 0);
     }
+    let added = names.len() == ADDED.len() && ADDED.iter().all(|a| names.iter().any(|n| n.trim().eq_ignore_ascii_case(a)));
+    (has_scale && !added).then_some(true)
 }
 
 fn tag(code: i32, value: impl Into<String>) -> RawTag {
@@ -49,9 +59,13 @@ fn entry(dict: &ForeignObject, name: &str) -> Option<Handle> {
 pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let on = d.header.get(NAME).and_then(HVal::as_i64)? != 0;
     let dict = dictionary(&d.foreign);
-    let held = dict.and_then(|o| entry(o, NAME)).filter(|h| d.foreign.objects.iter().any(|o| o.handle == *h));
-    let value = held.and_then(|h| d.foreign.objects.iter().find(|o| o.handle == h)?.tags.iter().find(|t| t.code == 1)).map(|t| t.value.as_str());
-    if said(value, dict.and_then(|o| entry(o, "CANNOSCALE")).is_some()).unwrap_or(false) == on {
+    let object = |h: Handle| d.foreign.objects.iter().find(|o| o.handle == h);
+    let value = |h: Handle| object(h)?.tags.iter().find(|t| t.code == 1).map(|t| t.value.as_str());
+    let scale = dict.and_then(|o| entry(o, "CANNOSCALE"));
+    // Not an object the scale has too: its name is not to be written over.
+    let held = dict.and_then(|o| entry(o, NAME)).filter(|h| object(*h).is_some() && Some(*h) != scale);
+    let names: Vec<String> = dict.iter().flat_map(|o| &o.tags).filter(|t| t.code == 3).map(|t| t.value.clone()).collect();
+    if said(held.and_then(value), scale.and_then(value).is_some(), &names) == Some(on) {
         return None;
     }
     let dict = dict.map(|o| o.handle);
@@ -87,7 +101,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         return Some(out);
     }
     if let Some(o) = f.objects.iter_mut().find(|o| o.handle == owner) {
-        // An entry whose object is missing is replaced.
+        // An entry whose object is missing, or is the scale's, is replaced.
         if let Some(at) = o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(NAME)) {
             let end = if o.tags.get(at + 1).is_some_and(|t| matches!(t.code, 350 | 360)) { at + 2 } else { at + 1 };
             o.tags.drain(at..end);

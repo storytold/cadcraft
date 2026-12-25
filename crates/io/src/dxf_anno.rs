@@ -452,7 +452,8 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
     });
     current_scale(&objs, d);
     let read = |name: &str| dictionary_variable(&objs, name);
-    if let Some(on) = crate::dxf_msltscale::said(read("MSLTSCALE").as_deref(), read("CANNOSCALE").is_some()) {
+    let names: Vec<String> = variable_dictionary(&objs).iter().flat_map(|t| own(t)).filter(|t| t.code == 3).map(Tag::str).collect();
+    if let Some(on) = crate::dxf_msltscale::said(read("MSLTSCALE").as_deref(), read("CANNOSCALE").is_some(), &names) {
         d.header.set_i64("MSLTSCALE", i64::from(on));
     }
     if !objs.values().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) {
@@ -532,12 +533,16 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
 }
 
-/// The value (group 1) of the variable `name` in the named object dictionary's
-/// `AcDbVariableDictionary`, a DICTIONARYVAR object.
-fn dictionary_variable(objs: &HashMap<Handle, (String, &[Tag])>, name: &str) -> Option<String> {
+/// The named object dictionary's `AcDbVariableDictionary`.
+fn variable_dictionary<'a>(objs: &HashMap<Handle, (String, &'a [Tag])>) -> Option<&'a [Tag]> {
     let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
     let (_, (_, root)) = root.min_by_key(|(h, _)| h.0)?;
-    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, name)).and_then(|c| objs.get(&c));
+    entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).map(|(_, t)| *t)
+}
+
+/// The value (group 1) of the variable `name` in the variable dictionary, a DICTIONARYVAR object.
+fn dictionary_variable(objs: &HashMap<Handle, (String, &[Tag])>, name: &str) -> Option<String> {
+    let var = variable_dictionary(objs).and_then(|t| entry(t, name)).and_then(|c| objs.get(&c));
     var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str))
 }
 
