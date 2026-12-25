@@ -200,9 +200,10 @@ impl Source {
         // The files the layouts show: xrefs first, as they can hold images.
         let xrefs: Vec<String> =
             copied.iter().filter(|b| d.block(&b.to).is_some_and(|b| b.xref_path.is_some() && !b.name.contains('|'))).map(|b| b.to.clone()).collect();
-        notes.extend(xref::load::load_each(&mut d, &xrefs, host.as_deref(), false).iter().map(xref::load::Outcome::message));
+        // Loading an xref loads its images too, so the others are those the drawing names before that.
         let (own, theirs) = (image::paths(s.doc()?), image::paths(&src));
         let images: Vec<String> = image::paths(&d).into_iter().filter(|p| !own.contains(p) || theirs.contains(p)).collect();
+        notes.extend(xref::load::load_each(&mut d, &xrefs, host.as_deref(), false).iter().map(xref::load::Outcome::message));
         notes.extend(image::load_added(&mut d, &images, host.as_deref()));
         let layouts: Vec<Value> = added.iter().map(|(from, to)| json!({ "name": to, "from": from.name })).collect();
         *s.doc_mut()? = d;
