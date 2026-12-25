@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{DimStyle, Drawing, EntityKind, Layer, Layout, Linetype};
+use cadcraft_doc::foreign::{Foreign, ForeignKey, is_handle_group};
+use cadcraft_doc::{DimStyle, Drawing, EntityKind, Handle, Layer, Layout, Linetype};
 use serde_json::Value;
 
 /// The longest part of a name a number is added to, in bytes: the whole stays within the 255 a
@@ -50,6 +50,9 @@ pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
     }
     // The block of a layout has a name too, which no new name may take.
     taken.extend(Layout::block_record_names(&d.paper_space_layouts()).iter().map(|n| folded(n)));
+    // Nor may one take the layers and linetypes an xref had that is gone (`site_2|WALLS`).
+    let symbols = d.layers.iter().map(|l| &l.name).chain(d.linetypes.iter().map(|t| &t.name));
+    taken.extend(symbols.filter_map(|n| Some(folded(n.split_once('|')?.0))));
     // The next number to try per base: the ones below it are taken, so many names of one base
     // cost one search between them.
     let mut next: HashMap<String, usize> = HashMap::new();
@@ -110,9 +113,12 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
             }
         }
     }
+    // The xrefs that still have their layers under their own names.
+    let mut xrefs: Vec<&String> = d.blocks.iter().filter(|(n, b)| b.xref_path.is_some() && !crate::dxf_xref::dependent(n)).map(|(n, _)| n).collect();
     for (from, to) in &names {
-        if out.blocks.get(to).is_some_and(|b| b.xref_path.is_some()) {
-            with_layers_of_xref(&mut out, from, to);
+        if d.blocks.get(from).is_some_and(|b| b.xref_path.is_some()) {
+            xrefs.retain(|n| *n != from);
+            layers_of_xref(&mut out, from, to, xrefs.iter().any(|n| n.eq_ignore_ascii_case(from)));
         }
     }
     let take = |e: &cadcraft_doc::Entity| repointed(&e.kind, &new);
@@ -138,33 +144,102 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
     Some(out)
 }
 
-/// The host's settings for the layers of xref `from` (`site|WALLS`) for the xref as `to` too: two
-/// xrefs whose names differ only in case have one set of layers between them in the open drawing.
-fn with_layers_of_xref(d: &mut Drawing, from: &str, to: &str) {
+/// The host's settings for the layers of xref `from` (`site|WALLS`), for the xref under its new
+/// name `to`: the layers and their linetypes, what the viewports and the layer states set for
+/// them, and what is kept for them. Two xrefs whose names differ only in the case of ASCII letters
+/// have one set of layers between them in the open drawing (`shared`), so `to` gets a copy;
+/// otherwise the layers are the xref's own and take its new name.
+fn layers_of_xref(d: &mut Drawing, from: &str, to: &str, shared: bool) {
     let its = |name: &str| {
-        let (xref, layer) = name.split_once('|')?;
-        (folded(xref) == folded(from)).then(|| format!("{to}|{layer}"))
+        let (xref, own) = name.split_once('|')?;
+        xref.eq_ignore_ascii_case(from).then(|| format!("{to}|{own}"))
     };
-    let linetypes: Vec<Linetype> = d.linetypes.iter().filter_map(|t| Some(Linetype { name: its(&t.name)?, ..t.clone() })).collect();
-    d.linetypes.extend(linetypes);
+    rename_or_copy(&mut d.linetypes, shared, |t: &Linetype| Some(Linetype { name: its(&t.name)?, ..t.clone() }));
     let layer = |l: &Layer| Some(Layer { name: its(&l.name)?, linetype: its(&l.linetype).unwrap_or_else(|| l.linetype.clone()), ..l.clone() });
-    let layers: Vec<Layer> = d.layers.iter().filter_map(layer).collect();
-    d.layers.extend(layers);
+    rename_or_copy(&mut d.layers, shared, layer);
+    for state in &mut d.layer_states {
+        rename_or_copy(&mut state.layers, shared, layer);
+        if let Some(current) = its(&state.current).filter(|_| !shared) {
+            state.current = current;
+        }
+    }
     let in_viewport = |e: &cadcraft_doc::Entity| {
         let EntityKind::Viewport(v) = &e.kind else { return None };
-        let frozen: Vec<String> = v.frozen_layers.iter().filter_map(|l| its(l)).collect();
-        let colors: Vec<_> = v.layer_colors.iter().filter_map(|(l, color)| Some((its(l)?, *color))).collect();
-        if frozen.is_empty() && colors.is_empty() {
+        if !v.frozen_layers.iter().chain(v.layer_colors.iter().map(|(l, _)| l)).any(|l| its(l).is_some()) {
             return None;
         }
         let mut v = v.clone();
-        v.frozen_layers.extend(frozen);
-        v.layer_colors.extend(colors);
+        rename_or_copy(&mut v.frozen_layers, shared, |l| its(l));
+        rename_or_copy(&mut v.layer_colors, shared, |(l, color)| Some((its(l)?, *color)));
         Some(EntityKind::Viewport(v))
     };
     for layout in &mut d.layouts {
         layout.entities.modify_each(in_viewport, |e, kind| e.kind = kind);
     }
+    let role = |(kind, name): &ForeignKey| {
+        let kept = kind == "LAYER" || kind == "LTYPE";
+        Some((kind.clone(), its(name).filter(|_| kept)?.to_ascii_uppercase()))
+    };
+    if shared {
+        copy_kept(d, role);
+    } else if d.foreign.records.keys().chain(d.foreign.targets.values()).any(|k| role(k).is_some()) {
+        let kept = Arc::make_mut(&mut d.foreign);
+        kept.records = std::mem::take(&mut kept.records).into_iter().map(|(k, extra)| (role(&k).unwrap_or(k), extra)).collect();
+        for target in kept.targets.values_mut() {
+            if let Some(renamed) = role(target) {
+                *target = renamed;
+            }
+        }
+    }
+}
+
+/// Give what `list` holds and `new` renames its new name, or with `copy` add it under that name.
+fn rename_or_copy<T>(list: &mut Vec<T>, copy: bool, new: impl Fn(&T) -> Option<T>) {
+    if copy {
+        let more: Vec<T> = list.iter().filter_map(new).collect();
+        list.extend(more);
+    } else {
+        for item in list {
+            if let Some(renamed) = new(item) {
+                *item = renamed;
+            }
+        }
+    }
+}
+
+/// Keep for each record `new` gives a second name what is kept for it: its data of other programs
+/// and a copy of its extension dictionary, where a layer has what single viewports set for it. The
+/// copy names what the first one does, but the records with a second name by that name.
+fn copy_kept(d: &mut Drawing, new: impl Fn(&ForeignKey) -> Option<ForeignKey>) {
+    let kept = Arc::clone(&d.foreign);
+    let copies: Vec<_> = kept.records.iter().filter_map(|(k, extra)| Some((new(k)?, extra.clone()))).collect();
+    if copies.is_empty() {
+        return;
+    }
+    let objects = kept.object_index();
+    let mut handles: BTreeMap<ForeignKey, Handle> = BTreeMap::new();
+    for (key, mut extra) in copies {
+        // What reacts to the first record knows nothing of the copy.
+        extra.reactors.clear();
+        if let Some(root) = extra.xdict.filter(|h| objects.contains_key(h)) {
+            let tree = Foreign::tree_in(&objects, root);
+            let fresh: Vec<Handle> = (0..tree.len() + 2).map(|_| d.new_handle()).collect();
+            extra.xdict = fresh.first().copied();
+            let named = tree.iter().filter_map(|h| objects.get(h)).flat_map(|o| &o.tags).filter(|t| is_handle_group(t.code));
+            let mut links = BTreeMap::new();
+            for h in named.filter_map(|t| Handle::parse_hex(t.value.trim())) {
+                let to = match kept.targets.get(&h).and_then(&new) {
+                    Some(role) => *handles.entry(role).or_insert_with(|| d.new_handle()),
+                    None => h,
+                };
+                links.insert(h, to);
+            }
+            let owner = *handles.entry(key.clone()).or_insert_with(|| d.new_handle());
+            Arc::make_mut(&mut d.foreign).adopt_linked_tree(&kept, &objects, &tree, &fresh, owner, &links);
+        }
+        Arc::make_mut(&mut d.foreign).records.insert(key, extra);
+    }
+    Arc::make_mut(&mut d.foreign).targets.extend(handles.into_iter().map(|(role, h)| (h, role)));
 }
 
 /// `kind` with the blocks it refers to under their `new` names, or `None` when it refers to none

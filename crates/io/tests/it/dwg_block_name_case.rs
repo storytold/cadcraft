@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use cadcraft_color::Color;
-use cadcraft_doc::foreign::ForeignExtra;
+use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+use cadcraft_doc::vp_layers::seen_through;
 use cadcraft_doc::{
-    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Insert, Layer, Layout, Leader, Line, Linetype, MLeader,
-    RawTag, RectArray, ReplacedItem, Space, Viewport,
+    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, LayerState, Layout, Leader, Line,
+    Linetype, MLeader, RawTag, RectArray, ReplacedItem, Space, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::{SaveOptions, Version, dwg_notes};
@@ -203,27 +204,81 @@ fn viewport(frozen_layers: Vec<String>) -> Viewport {
     }
 }
 
-/// Two such xrefs have one set of layers in the drawing; in the DWG each has the host's settings.
+/// An xref `name` of the file `path`.
+fn attach(d: &mut Drawing, name: &str, path: &str) {
+    d.blocks.insert(name.into(), Arc::new(Block { xref_path: Some(path.into()), ..Block::new(name) }));
+}
+
+/// Keep for `layer` that `viewport` shows it in red, as AutoCAD does: a record in the layer's
+/// extension dictionary.
+fn red_in(d: &mut Drawing, layer: &str, viewport: Handle) {
+    let [dictionary, record, owner] = std::array::from_fn(|_| d.new_handle());
+    let kept = Arc::make_mut(&mut d.foreign);
+    let role = ("LAYER".to_string(), layer.to_ascii_uppercase());
+    kept.records.insert(role.clone(), ForeignExtra { xdict: Some(dictionary), ..ForeignExtra::default() });
+    kept.targets.insert(owner, role);
+    let mut tags = vec![raw(5, &dictionary.hex()), raw(330, &owner.hex()), raw(100, "AcDbDictionary"), raw(280, "1"), raw(281, "1")];
+    tags.extend([raw(3, "ADSK_XREC_LAYER_COLOR_OVR"), raw(360, &record.hex())]);
+    kept.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".into(), tags });
+    let mut tags = vec![raw(5, &record.hex()), raw(330, &dictionary.hex()), raw(100, "AcDbXrecord"), raw(280, "1")];
+    tags.extend([raw(102, "{ADSK_LYR_COLOR_OVERRIDE"), raw(335, &viewport.hex()), raw(420, "-1023410175"), raw(102, "}")]);
+    kept.objects.push(ForeignObject { handle: record, kind: "XRECORD".into(), tags });
+}
+
+/// Two such xrefs have one set of layers in the drawing; in the DWG each has the host's settings,
+/// also those of a viewport and of a layer state.
 #[test]
 fn an_xref_under_a_new_name_keeps_the_settings_of_its_layers() -> TestResult {
     let mut d = Drawing::new_metric();
-    for (name, path) in [("SITE", "a/site.dwg"), ("site", "b/site.dwg")] {
-        define(&mut d, name, []);
-        d.blocks.get_mut(name).map(Arc::make_mut).ok_or("no block")?.xref_path = Some(path.into());
-    }
+    attach(&mut d, "SITE", "a/site.dwg");
+    attach(&mut d, "site", "b/site.dwg");
     d.linetypes.push(Linetype { name: "SITE|DASHES".into(), ..Linetype::continuous() });
     d.layers.push(Layer { name: "SITE|WALLS".into(), color: Color::Index(3), linetype: "SITE|DASHES".into(), frozen: true, ..Layer::default() });
+    let on = Layer { name: "SITE|WALLS".into(), color: Color::Index(4), ..Layer::default() };
+    d.layer_states.push(LayerState::new("Walls", vec![on], "0"));
     let sheet = Space::Paper(d.layouts[0].name.clone());
-    d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["SITE|WALLS".into()])))?;
+    let sees = d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["SITE|WALLS".into()])))?;
+    red_in(&mut d, "SITE|WALLS", sees);
     let back = through_dwg(&d, Version::R2018)?;
-    let viewports = back.layouts[0].entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None });
-    let frozen: Vec<_> = viewports.map(|v| v.frozen_layers.clone()).filter(|f| !f.is_empty()).collect();
-    assert_eq!(frozen, [["SITE|WALLS", "site_2|WALLS"]]);
+    let viewports = back.layouts[0].entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some((e.handle, v)) } else { None });
+    let (sees, frozen) = viewports.map(|(h, v)| (h, v.frozen_layers.clone())).find(|(_, f)| !f.is_empty()).ok_or("no viewport")?;
+    assert_eq!(frozen, ["SITE|WALLS", "site_2|WALLS"]);
+    let seen = seen_through(&back, sees).ok_or("the viewport sets nothing")?;
     for (name, path) in [("SITE", "a/site.dwg"), ("site_2", "b/site.dwg")] {
         assert_eq!(back.block(name).and_then(|b| b.xref_path.as_deref()), Some(path));
-        let layer = back.layer(&format!("{name}|WALLS")).ok_or("no layer")?;
+        let walls = format!("{name}|WALLS");
+        let layer = back.layer(&walls).ok_or("no layer")?;
         assert_eq!((layer.color, layer.frozen), (Color::Index(3), true), "{name}");
         assert_eq!(layer.linetype, format!("{name}|DASHES"));
+        assert_eq!(seen.layer(&walls).map(|l| l.color), Some(Color::Index(1)), "{name} in the viewport");
+        let state = back.layer_states.first().ok_or("no layer state")?;
+        assert_eq!(state.layers.iter().find(|l| l.name == walls).map(|l| l.color), Some(Color::Index(4)), "{name} in the layer state");
     }
+    Ok(())
+}
+
+/// The drawing tells `É` from `é`, so each such xref has layers of its own, and takes them along
+/// to a new name. That name is not one whose layers are there from an earlier xref.
+#[test]
+fn an_xref_takes_the_layers_of_its_own_to_its_new_name() -> TestResult {
+    let mut d = Drawing::new_metric();
+    attach(&mut d, "É", "a/e.dwg");
+    attach(&mut d, "é", "b/e.dwg");
+    let layers = [("É|WALLS", 3), ("é|WALLS", 2), ("é_2|WALLS", 5)];
+    d.layers.extend(layers.map(|(name, color)| Layer { name: name.into(), color: Color::Index(color), ..Layer::default() }));
+    let sheet = Space::Paper(d.layouts[0].name.clone());
+    let sees = d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["é|WALLS".into()])))?;
+    red_in(&mut d, "é|WALLS", sees);
+    let back = through_dwg(&d, Version::R2018)?;
+    assert_eq!(back.block("é_3").and_then(|b| b.xref_path.as_deref()), Some("b/e.dwg"));
+    let mut walls: Vec<_> = back.layers.iter().filter(|l| l.name.ends_with("|WALLS")).map(|l| (l.name.as_str(), l.color)).collect();
+    walls.sort_by_key(|(name, _)| *name);
+    assert_eq!(walls, [("É|WALLS", Color::Index(3)), ("é_2|WALLS", Color::Index(5)), ("é_3|WALLS", Color::Index(2))]);
+    let viewports = back.layouts[0].entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some((e.handle, v)) } else { None });
+    let (sees, frozen) = viewports.map(|(h, v)| (h, v.frozen_layers.clone())).find(|(_, f)| !f.is_empty()).ok_or("no viewport")?;
+    assert_eq!(frozen, ["é_3|WALLS"]);
+    let seen = seen_through(&back, sees).ok_or("the viewport sets nothing")?;
+    let colors = ["É|WALLS", "é_3|WALLS"].map(|name| seen.layer(name).map(|l| l.color));
+    assert_eq!(colors, [Some(Color::Index(3)), Some(Color::Index(1))]);
     Ok(())
 }
