@@ -803,7 +803,9 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     let mut w = match t.width {
         column if column > 0.0 => column.max(word + offset).min(shown),
         _ => shown,
-    };
+    }
+    // Finite, so that a share of 0 of it is 0.
+    .min(f64::MAX);
     // How far the attachment point is along the box, as a share of its width.
     let anchor = match t.attach {
         2 | 5 | 8 => 0.5,
@@ -824,12 +826,15 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         x1 = start(low).max(start(high)) + w;
     }
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
-        // Columns side by side, the text flowing down each in turn.
+        // Columns side by side, the text flowing down each in turn; a word wider than its column is
+        // drawn past the first or the last one as it is past a single one.
+        let left = (-anchor * t.width - x0).max(0.0);
+        let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);
-        x0 = -anchor * w;
-        x1 = x0 + w;
+        x0 = -anchor * w - left;
+        x1 = (1.0 - anchor) * w + right;
     }
     // Oblique ink leans past the ends of its line.
     x0 -= lean_left;

@@ -59,8 +59,8 @@ pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bo
 }
 
 /// The estimated size of an MTEXT's text: the widest line, the widest `word` (a wrapped text draws one
-/// wider than its column past it, as lines break only at spaces and tabs), the height the lines are
-/// stacked over (the renderer's block height), how far the ink rises above the top of that block, and how far it
+/// wider than its column past it, as lines break only at spaces and tabs; Thai text, which breaks
+/// between its words too, counts as one word), the height the lines are stacked over (the renderer's block height), how far the ink rises above the top of that block, and how far it
 /// falls below its bottom (descenders, underlines, stacked text). A drawn line's glyphs, overlines and
 /// stacks can reach above its height, so the first line rises past the top. `offset` is how far
 /// paragraph indents and tab stops (drawing units) can push a line's end beyond `width`, and
@@ -238,9 +238,11 @@ struct Lines {
     exact: bool,
     width: f64,
     widest: f64,
-    /// The width of the open word, and of the widest one so far.
+    /// The width of the open word with the tabs before it that can't wrap, and of the widest one so far.
     word: f64,
     widest_word: f64,
+    /// Whether the open word has a character or a stack yet.
+    in_word: bool,
     /// Tallest drawn run of the open line; 0 until it has drawn something.
     tallest: f64,
     /// How far the open line's stacks reach below its baseline; 0 without any.
@@ -273,6 +275,14 @@ impl Lines {
         self.widest_word = self.widest_word.max(self.word);
     }
 
+    /// The end of the open word, where the line can wrap; `false` when there is none.
+    fn end_word(&mut self) -> bool {
+        if self.in_word {
+            self.word = 0.0;
+        }
+        std::mem::take(&mut self.in_word)
+    }
+
     /// A drawn character at `height` and width `factor`.
     fn word_char(&mut self, height: f64, factor: f64) {
         if let Some(space) = self.pending_space.take() {
@@ -298,17 +308,22 @@ impl Lines {
     /// A character other than a space or a tab.
     fn drawn_char(&mut self, c: char, format: Format) {
         self.word_char(format.height, format.spread());
+        self.in_word = true;
         if is_wide(c) {
             self.widen(format.height * format.spread() * (WIDE_ADVANCE - self.advance).max(0.0));
         }
         self.ink(format);
     }
 
-    /// A tab: past the last tab stop it moves the text on by up to a whole default interval.
+    /// A tab: past the last tab stop it moves the text on by up to a whole default interval. A line
+    /// can't wrap before its first word, so tabs there carry the word along, past the column too.
     fn tab(&mut self, height: f64) {
         self.word_char(height, 0.0);
-        self.width += self.base * DEFAULT_TAB;
-        self.word = 0.0;
+        let interval = self.base * DEFAULT_TAB;
+        self.width += interval;
+        if !self.end_word() {
+            self.word += interval;
+        }
     }
 
     /// A drawn stack, after its characters, with its separator.
@@ -322,6 +337,7 @@ impl Lines {
                     _ => 0.2,
                 },
         );
+        self.in_word = true;
         self.lines_drawn |= separator != '^';
         self.ink(format);
         self.sink = self.sink.max(format.height * stack_sink(separator, format.valign));
@@ -330,7 +346,7 @@ impl Lines {
     /// A space: a row of them is one space, and none at a line start is drawn.
     fn space(&mut self, height: f64, factor: f64) {
         self.last = height;
-        self.word = 0.0;
+        self.end_word();
         if self.tallest > 0.0 || self.pending_space.is_some() {
             self.pending_space = Some(height * factor * self.advance);
         }
@@ -372,7 +388,8 @@ impl Lines {
         }
         self.widest = self.widest.max(self.width);
         (self.width, self.tallest, self.pending_space) = (0.0, 0.0, None);
-        (self.sink, self.gap, self.word) = (0.0, false, 0.0);
+        (self.sink, self.gap) = (0.0, false);
+        (self.word, self.in_word) = (0.0, false);
     }
 }
 
@@ -390,7 +407,8 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
     let base = if base.is_finite() && base > 0.0 { base } else { 1.0 };
     // Relative heights stay within a thousandth to a thousand times the base height.
     let (min_height, max_height) = (base * 1e-3, if (base * 1e3).is_finite() { base * 1e3 } else { f64::MAX });
-    let factor = if width_factor.is_finite() && width_factor > 0.0 { width_factor } else { 1.0 };
+    // The fonts draw a factor this small at 1.
+    let factor = if width_factor.is_finite() && width_factor > 1e-6 { width_factor } else { 1.0 };
     let shear = if oblique.is_finite() { oblique.tan().clamp(-10.0, 10.0) } else { 0.0 };
     let mut format = Format { height: base, factor, tracking: 1.0, valign: 1, shear, underline: false, overline: false };
     let mut saved_formats = Vec::new();
@@ -407,6 +425,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
         widest: 0.0,
         word: 0.0,
         widest_word: 0.0,
+        in_word: false,
         tallest: 0.0,
         sink: 0.0,
         pending_space: None,

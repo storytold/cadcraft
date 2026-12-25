@@ -1,7 +1,7 @@
 //! An MTEXT's box (`entity_bounds`, which feeds the spatial index, picking and zoom extents) holds every
 //! stroke the renderer draws for it when it has no wrap width, and is never grossly larger than the layout.
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, MText};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, MText, MTextColumns};
 use cadcraft_fonts::{MTextParams, layout_mtext_with};
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
 
@@ -338,7 +338,8 @@ fn an_mtext_box_holds_tracked_text() {
 }
 
 /// Lines break only between words, so a word wider than its column is drawn past it: to the side, or
-/// sides, that the attachment or the paragraph's alignment leaves free.
+/// sides, that the attachment or the paragraph's alignment leaves free. Only the sides are compared:
+/// the box doesn't count the lines a column wraps the text to.
 #[test]
 fn an_mtext_box_holds_a_word_wider_than_its_column() {
     let inputs = [
@@ -351,12 +352,36 @@ fn an_mtext_box_holds_a_word_wider_than_its_column() {
         ("indented", r"\pi2;mmmmmmmmmm"),
         ("tracked", r"\T2;mmmmmm"),
         ("with a stack", r"mmmmmm\S1/2;"),
+        ("after a tab", "\tA"),
+        ("after tabs and a space", "\t \t\tA"),
+        ("after tabs that start a new line", "m\t\t\t\tmm"),
     ];
     let mut failures = Vec::new();
     for (name, s) in inputs {
         for attach in 1u8..=9 {
             for width in [0.5, 4.0] {
-                check_contains(name, &mtext(s, 1.0, attach, 1.0, false, width), &mut failures);
+                let t = mtext(s, 1.0, attach, 1.0, false, width);
+                let ((ink, _), b) = (rendered(&t), the_box(&t));
+                if b.min.x > ink.min.x + 1e-6 || b.max.x < ink.max.x - 1e-6 {
+                    failures.push(format!("{}\n    box {b:?}\n    ink {ink:?}", describe(name, &t)));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The same past the first or the last of an MTEXT's columns.
+#[test]
+fn an_mtext_box_holds_a_word_wider_than_its_columns() {
+    let inputs = ["mmmmmmmmmm", r"\pxqr;mmmmmmmmmm", r"\pxqc;mmmmmmmmmm\Pmm", "\tmmm"];
+    let mut failures = Vec::new();
+    for s in inputs {
+        for attach in 1u8..=9 {
+            for count in [1, 2] {
+                let columns = Some(MTextColumns { count, gutter: 1.0, height: 10.0, ..Default::default() });
+                let t = MText { columns, ..mtext(s, 1.0, attach, 1.0, false, 4.0) };
+                check_contains_in(&Drawing::default(), &format!("{count} columns"), &t, &mut failures);
             }
         }
     }
