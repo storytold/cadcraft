@@ -234,6 +234,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     // What the reference drew so far (its clip frame) is on its layer, before clipped attributes
     // are appended after it with layers of their own.
     claim_layer(b, ctx, || common_layer(ctx, &e.common));
+    attribute_copies(b, ctx, e, ins, rgb, own);
+}
+
+/// The attributes of reference `e`, on every copy of an array, each copy cut by the reference's clip.
+fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
     if ins.attribs.is_empty() {
         return;
     }
