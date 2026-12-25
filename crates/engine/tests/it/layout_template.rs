@@ -383,6 +383,51 @@ fn two_layouts_of_one_name_both_come() {
     // As opening the file shows them: what both hold is read onto the first.
     assert_eq!((ends("One"), ends("One (2)")), (vec![3.0, 7.0], vec![]), "{r}");
     assert_eq!(r["layouts"].as_array().unwrap().len(), 2, "{r}");
+    // Without names every layout of the file comes, these two once each as well.
+    let r = run(&mut Session::new(), "layout.template", json!({ "path": path }));
+    assert_eq!(r["layouts"].as_array().unwrap().iter().filter(|l| l["from"] == "One").count(), 2, "{r}");
+}
+
+/// In a title block that comes along, a hatch and a dimension stay attached to the block's own objects.
+#[test]
+fn a_hatch_and_a_dimension_in_a_block_keep_their_objects() {
+    hooks();
+    let dir = TempDir::new("layout-template-block-links");
+    let mut t = Session::new();
+    let edge = run(&mut t, "circle", json!({ "center": [0, 0], "radius": 5 }))["handle"].clone();
+    let hatch = run(&mut t, "hatch", json!({ "pattern": "ANSI31", "handles": [edge] }))["handle"].clone();
+    let line = run(&mut t, "line", json!({ "points": [[10, 0], [40, 0]] }))["handles"][0].clone();
+    let dim = run(&mut t, "dimlinear", json!({ "object": line, "at": [25, 10] }))["handle"].clone();
+    run(&mut t, "block", json!({ "name": "TB", "base": [0, 0], "handles": [edge, hatch, line, dim], "keep": "delete" }));
+    run(&mut t, "layout.new", json!({ "name": "Sheet" }));
+    run(&mut t, "layout.set", json!({ "name": "Sheet" }));
+    run(&mut t, "insert", json!({ "name": "TB", "at": [20, 20] }));
+    let path = save(&mut t, &dir, "links.dxf");
+
+    // More objects than the file has, so that no copy gets a handle the file uses.
+    let mut s = Session::new();
+    (0..200).for_each(|i| drop(run(&mut s, "circle", json!({ "center": [i, 0], "radius": 1 }))));
+    run(&mut s, "layout.template", json!({ "path": path, "layouts": ["Sheet"] }));
+    let b = s.doc().unwrap().block("TB").unwrap().clone();
+    let (mut hatches, mut dims) = (0, 0);
+    for e in b.entities.iter() {
+        match &e.kind {
+            EntityKind::Hatch(h) => {
+                hatches += 1;
+                let of = h.loops.iter().flat_map(|l| &l.sources).map(|h| b.entities.get(*h)).collect::<Vec<_>>();
+                assert!(h.associative && !of.is_empty(), "{h:?}");
+                assert!(of.iter().all(|e| e.is_some_and(|e| matches!(e.kind, EntityKind::Circle(_)))), "{of:?}");
+            }
+            EntityKind::Dimension(dm) => {
+                dims += 1;
+                assert!(!dm.assoc.is_empty(), "{dm:?}");
+                let on_line = |h| b.entities.get(h).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)));
+                assert!(dm.assoc.iter().all(|a| on_line(a.handle)), "{dm:?}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((hatches, dims), (1, 1));
 }
 
 /// Layouts whose names differ only in letter case are asked for by their own spelling: ticking one brings that one.

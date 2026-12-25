@@ -429,6 +429,7 @@ fn read_budgeted(
     // A file CADCraft wrote names its own next handle (#495): its table records and objects
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
+    let older_styles = objs.xrecord_text(crate::dxf_ext::OLDER_STYLES_KEY).is_some();
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
@@ -468,6 +469,9 @@ fn read_budgeted(
     }
     rx.check()?;
     crate::dxf_raw::read(&secs, &mut d);
+    if older_styles {
+        std::sync::Arc::make_mut(&mut d.foreign).older_styles = true;
+    }
     rx.check()?;
     crate::dxf_clip::read(&mut d);
     #[cfg(test)]

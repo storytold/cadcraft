@@ -48,13 +48,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(AreaM::default()))),
         CommandSpec::new("time", "Time", run_time).menu(&["Tools", "Inquiry", "Time"]).noundo(),
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
-        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
+        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool (default false; true adds up to limit entities with handles and geometry), layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?: bool (each adds that full list), limit?: n (default 200)} → a summary: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, skipped records and readNotes").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
             .noundo(),
-        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
+        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
-        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
+        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
             .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
@@ -79,6 +79,26 @@ pub fn specs() -> Vec<CommandSpec> {
 fn fmt_d(s: &Session, v: f64) -> String {
     let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
+}
+/// An area. Decimal, scientific and fractional units show the plain number; architectural and
+/// engineering units, whose distances are feet and inches, show square inches with the square
+/// feet after it, as `2853856.0000 sq in (19818.4444 sq ft)` (issue #1956). An area is never
+/// written as a feet-and-inches length.
+fn fmt_area(s: &Session, v: f64) -> String {
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    area_string(v, u, p)
+}
+
+pub(crate) fn area_string(v: f64, lunits: i64, luprec: i64) -> String {
+    match lunits {
+        3 | 4 => {
+            let p = luprec.clamp(0, 8) as usize;
+            format!("{} sq in ({} sq ft)", crate::units::fixed(v, p), crate::units::fixed(v / 144.0, p))
+        }
+        // Fractional units are unitless, and a fraction of a square unit reads as a length.
+        5 => format_distance(v, 2, luprec),
+        _ => format_distance(v, lunits, luprec),
+    }
 }
 /// Format an angle with the drawing's `AUNITS` and `AUPREC` (decimal degrees, whole degrees by
 /// default).
@@ -333,7 +353,7 @@ fn face_z(c: &[Vec3; 4], p: Vec2) -> Option<f64> {
             return None;
         }
         let inside = cadcraft_geom::point_in_polygon(&[a.xy(), b.xy(), d.xy()], p);
-        inside.then(|| a.z - (n.x * (p.x - a.x) + n.y * (p.y - a.y)) / n.z)
+        inside.then_some(a.z - (n.x * (p.x - a.x) + n.y * (p.y - a.y)) / n.z)
     };
     tri(c[0], c[1], c[2]).or_else(|| if c[3] == c[2] { None } else { tri(c[0], c[2], c[3]) })
 }
@@ -376,7 +396,7 @@ fn list_text(s: &Session, h: Handle) -> String {
                 fmt_d(s, c.center.z),
                 fmt_d(s, c.radius),
                 fmt_d(s, c.radius * cadcraft_geom::TAU),
-                fmt_d(s, c.radius * c.radius * cadcraft_geom::PI)
+                fmt_area(s, c.radius * c.radius * cadcraft_geom::PI)
             ));
         }
         EntityKind::Arc(a) => {
@@ -394,7 +414,7 @@ fn list_text(s: &Session, h: Handle) -> String {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             t.push_str(&format!("\n            {}\n    Constant width    {}", if p.closed { "Closed" } else { "Open" }, fmt_d(s, p.const_width)));
             if p.closed {
-                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_d(s, pl.area().abs()), fmt_d(s, pl.len())));
+                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_area(s, pl.area().abs()), fmt_d(s, pl.len())));
             } else {
                 t.push_str(&format!("\n           length   {}", fmt_d(s, pl.len())));
             }
@@ -469,7 +489,7 @@ fn run_area(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn area_text(s: &Session, a: f64, per: f64) -> String {
-    format!("Area = {}, Perimeter = {}", fmt_d(s, a), fmt_d(s, per))
+    format!("Area = {}, Perimeter = {}", fmt_area(s, a), fmt_d(s, per))
 }
 
 /// MEASUREGEOM's Volume option: the area of a polygon of three or more points, or of a 2D object
@@ -514,8 +534,8 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area of what a hatch fills and the length of its loops; `None` when comparing every loop with every
-/// other would take more than `max_work` (loops × vertices).
+/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
+/// loop with every other would take more than `max_work` (loops × vertices).
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
@@ -530,12 +550,20 @@ pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)
     let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
     // Nested as the fill nests them: loops may share an edge.
     let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
-    let mut total = (0.0, 0.0);
-    for (g, depth) in geoms.iter().zip(depths) {
-        total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-        total.1 += g.len();
-    }
-    Some(total)
+    let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
+    let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
+    let perimeter = geoms.iter().map(Polyline::len).sum();
+    // That is the area unless loops cross each other or themselves. Then what they cut each other
+    // into is measured, or how much crossing changes the area of the flattened loops when they are
+    // too many or too fine for that.
+    let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
+        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let change = flat.filled - nested(&flat.loops);
+        (change.abs() > flat.slack).then_some(by_nesting + change)
+    });
+    // A difference this small is rounding.
+    let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);
+    Some((area, perimeter))
 }
 
 /// Area and perimeter of a closed object (AREA's Object option).
@@ -603,6 +631,36 @@ fn entity_summary(e: &cadcraft_doc::Entity) -> Value {
     json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind })
 }
 
+/// The brief form of an entity (#4581): handle, type, layer and a minimal geometry — a block
+/// reference as its block, placement and {TAG: value} attributes, not their full text objects;
+/// a line as its endpoints; TEXT and MTEXT as the insertion point and the plain string. Kinds
+/// without a compact form keep their full geometry — polylines among them, so a bulge, width or
+/// elevation is never silently dropped. Attributes map by tag: repeated tags keep the last value.
+fn entity_brief(e: &cadcraft_doc::Entity) -> Value {
+    use cadcraft_doc::EntityKind as K;
+    let geometry = match &e.kind {
+        K::Line(l) => json!({ "a": l.a, "b": l.b }),
+        K::Text(t) => json!({ "insert": t.insert, "text": t.value }),
+        K::MText(t) => json!({ "insert": t.insert, "text": cadcraft_fonts::plain_mtext(&t.contents) }),
+        K::Insert(i) => {
+            let mut g = json!({
+                "block": i.block, "insert": i.insert, "rotation": i.rotation, "scale": i.scale,
+                "attribs": i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<std::collections::BTreeMap<_, _>>(),
+            });
+            // A MINSERT reads as more than one reference.
+            if i.cols > 1 || i.rows > 1 {
+                g["cols"] = json!(i.cols);
+                g["rows"] = json!(i.rows);
+                g["colSpacing"] = json!(i.col_spacing);
+                g["rowSpacing"] = json!(i.row_spacing);
+            }
+            g
+        }
+        _ => json!(e.kind),
+    };
+    json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "geometry": geometry })
+}
+
 fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.state()?;
     let d = &st.doc;
@@ -624,13 +682,13 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         "entityCount": d.entity_count(),
         "counts": counts,
         "extents": if ext.is_empty() { Value::Null } else { json!([[ext.min.x, ext.min.y], [ext.max.x, ext.max.y]]) },
-        "layers": d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>(),
         "currentLayer": d.header.str("CLAYER", "0"),
-        "linetypes": d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "textStyles": d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "dimStyles": d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "blocks": d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>(),
-        "layouts": d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "layerCount": d.layers.len(),
+        "linetypeCount": d.linetypes.len(),
+        "textStyleCount": d.text_styles.len(),
+        "dimStyleCount": d.dim_styles.len(),
+        "blockCount": d.blocks.keys().filter(|k| !k.starts_with('*')).count(),
+        "layoutCount": d.layouts.len(),
         "selection": st.shown_selection().iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "undo": st.undo.iter().rev().take(20).map(|u| u.label.clone()).collect::<Vec<_>>(),
         "view": { "center": [st.view().center.x, st.view().center.y], "height": st.view().height },
@@ -639,7 +697,39 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         // What reading the file left out, in words (a damaged DWG's unreadable object records).
         "readNotes": d.read_notes,
     });
-    if bool_or(p, "entities", true)
+    // The default stays a summary a large drawing's agent can read (#4585): each long list and
+    // the entities themselves come only when asked.
+    if bool_or(p, "layers", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("layers".into(), json!(d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "linetypes", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("linetypes".into(), json!(d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "textStyles", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("textStyles".into(), json!(d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "dimStyles", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("dimStyles".into(), json!(d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "blocks", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("blocks".into(), json!(d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>()));
+    }
+    if bool_or(p, "layouts", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("layouts".into(), json!(d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "entities", false)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
         o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(e)).collect()));
@@ -671,6 +761,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let crossing = given("crossing").map_or(Ok(true), |v| v.as_bool().ok_or_else(|| bad(CMD, "`crossing` must be true or false")))?;
     let selected = given("selected").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`selected` must be true or false")))?;
+    let brief = given("brief").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`brief` must be true or false")))?;
     let xdata = super::props::xdata::XdataSelect::parse(given("xdata")).map_err(|m| bad(CMD, m))?;
     let limit = count("limit", 500)?;
     let offset = count("offset", 0)?;
@@ -692,7 +783,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .skip(offset)
         .take(limit)
         .map(|e| {
-            let mut v = entity_summary(e);
+            let mut v = if brief { entity_brief(e) } else { entity_summary(e) };
             if let (Some(x), Some(o)) = (xdata.json(&e.common.xdata), v.as_object_mut()) {
                 o.insert("xdata".into(), x);
             }
@@ -1227,7 +1318,7 @@ impl AreaM {
         }
         self.total = total;
         s.area = total;
-        s.echo(format!("Total area = {}", fmt_d(s, self.total)));
+        s.echo(format!("Total area = {}", fmt_area(s, self.total)));
         Step::Continue
     }
     /// Close the boundary picked so far (Enter or Total at the next-point prompt).

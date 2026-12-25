@@ -339,6 +339,36 @@ pub(crate) fn cut(e: &mut Entity) {
     }
 }
 
+/// The link of `e` when it is dead, written as cut once (a refresh seals the in-block label of a
+/// copy, one cut more).
+fn dead_once(e: &mut Entity) -> Option<Link> {
+    let mut link = Link::of(e).filter(|l| l.cuts > 0)?;
+    link.cuts = 1;
+    link.write(e);
+    Some(link)
+}
+
+/// Whether the area attribute of the label `e` (the only one with its tag) shows ####.
+fn shows_unknown(e: &Entity, link: &Link) -> Option<bool> {
+    let EntityKind::Insert(ins) = &e.kind else { return None };
+    let mut fields = ins.attribs.iter().filter(|a| a.tag.eq_ignore_ascii_case(link.displayed_field()));
+    let field = fields.next().filter(|_| fields.next().is_none())?;
+    Some(field.text.value.trim() == UNKNOWN)
+}
+
+/// Make two copies of a label with a dead link look the same when a refresh is all that tells them
+/// apart, so they compare equal: the cut count (a refresh seals the link of an in-block label) and
+/// the area, which a refresh then shows as ####. A live link, and an area that is not ####, stay as
+/// they are.
+pub(crate) fn dead_alike(a: &mut Entity, b: &mut Entity) {
+    let (Some(la), Some(lb)) = (dead_once(a), dead_once(b)) else { return };
+    match (shows_unknown(a, &la), shows_unknown(b, &lb)) {
+        (Some(true), Some(false)) => show(b, lb.displayed_field(), UNKNOWN),
+        (Some(false), Some(true)) => show(a, la.displayed_field(), UNKNOWN),
+        _ => {}
+    }
+}
+
 /// Link `e`, which was [`cut`] once, to the copy of its outline when that is in `copies` (old
 /// handle to new). A link that was dead before stays dead.
 fn revive(e: &mut Entity, copied: impl Fn(Handle) -> Option<Handle>) {

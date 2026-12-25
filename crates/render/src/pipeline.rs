@@ -393,6 +393,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     win: Bounds2,
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
+    kept.builds += 1;
     build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
 }
 

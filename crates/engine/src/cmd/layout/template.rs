@@ -482,13 +482,14 @@ fn relink_one(c: &mut Entity, from: &Entity, links: &BTreeMap<Handle, Handle>) {
             // The visual style, sun and the like, which only the file has.
             v.extra.retain(|t| !is_handle_group(t.code));
         }
-        (EntityKind::Hatch(h), _) => {
-            for l in &mut h.loops {
-                l.sources = l.sources.iter().filter_map(|h| links.get(h).copied()).collect();
+        // From the file's own links: those of a copied block's objects are moved along already.
+        (EntityKind::Hatch(h), EntityKind::Hatch(from)) => {
+            for (l, from) in h.loops.iter_mut().zip(&from.loops) {
+                l.sources = from.sources.iter().filter_map(|h| links.get(h).copied()).collect();
             }
-            h.associative &= h.loops.iter().any(|l| !l.sources.is_empty());
+            h.associative = from.associative && h.loops.iter().any(|l| !l.sources.is_empty());
         }
-        // `adopt` took the links off; a layout's dimension of model space objects stays without.
+        // A layout's dimension of model space objects stays without.
         (EntityKind::Dimension(c), EntityKind::Dimension(from)) => c.assoc = from.assoc.iter().filter_map(|a| relink_assoc(a, links)).collect(),
         _ => {}
     }
