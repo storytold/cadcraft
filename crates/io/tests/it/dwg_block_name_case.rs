@@ -4,14 +4,19 @@
 
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::ForeignExtra;
 use cadcraft_doc::{
-    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Insert, Leader, Line, MLeader, RectArray, ReplacedItem,
-    Space,
+    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Insert, Layout, Leader, Line, MLeader, RawTag, RectArray,
+    ReplacedItem, Space,
 };
 use cadcraft_geom::Vec3;
 use cadcraft_io::{SaveOptions, Version, dwg_notes};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn raw(code: i32, value: &str) -> RawTag {
+    RawTag { code, value: value.into() }
+}
 
 fn line() -> EntityKind {
     EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) })
@@ -84,6 +89,8 @@ fn a_dwg_keeps_both_blocks_and_what_each_reference_draws() -> TestResult {
 #[test]
 fn what_else_names_the_second_block_follows_it() -> TestResult {
     let mut d = siblings();
+    // The arrowhead new dimensions get, set beside the current style.
+    d.header.set_str("DIMBLK1", "tag");
     d.dim_styles.push(DimStyle { name: "ARROWS".into(), arrow_block1: "tag".into(), arrow_block2: "TAG".into(), ..DimStyle::default() });
     let overrides = serde_json::json!({ "DIMLDRBLK": "tag" }).as_object().cloned().unwrap_or_default();
     let vertices = vec![Vec3::ZERO, Vec3::new(40.0, 40.0, 0.0)];
@@ -115,6 +122,7 @@ fn what_else_names_the_second_block_follows_it() -> TestResult {
     d.add(&Space::Model, Common::default(), insert("*U9"))?;
 
     let back = through_dwg(&d, Version::R2018)?;
+    assert_eq!(drawn(&back, &back.header.str("DIMBLK1", "")), "circle", "the current arrowhead");
     let style = back.dim_style("ARROWS").ok_or("no style")?;
     assert_eq!([&style.arrow_block1, &style.arrow_block2].map(|n| drawn(&back, n)), ["circle", "line"]);
     let named = back.model.iter().find_map(|e| match &e.kind {
@@ -135,17 +143,41 @@ fn the_new_name_is_free_and_noted() -> TestResult {
     let mut d = siblings();
     assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"tag\" as \"tag_2\"")), "{:?}", dwg_notes(&d));
     define(&mut d, "Tag_2", []);
+    // The block of a layout has this name.
+    d.layouts.push(Layout { block_name: Some("TAG_3".into()), ..Layout::new("Sheet", 7) });
     // Letters outside ASCII have case too, and a name can have no room for a number.
     define(&mut d, "GRÖSSE", [line()]);
     define(&mut d, "grösse", [circle()]);
     let long = "ä".repeat(127);
     define(&mut d, &long.to_uppercase(), [line()]);
     define(&mut d, &long, [circle()]);
+    // What is kept for the second one stays with it.
+    let kept = |tag: &str| ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, tag)], ..ForeignExtra::default() };
+    let foreign = Arc::make_mut(&mut d.foreign);
+    foreign.records.insert(("BLOCK_RECORD".into(), "GRÖSSE".into()), kept("first"));
+    foreign.records.insert(("BLOCK_RECORD".into(), "GRöSSE".into()), kept("second"));
     let count = d.blocks.len();
     let back = through_dwg(&d, Version::R2018)?;
     assert_eq!(back.blocks.len(), count, "{:?}", back.blocks.keys());
     assert_eq!(back.block("Tag_2").map(|b| b.entities.len()), Some(0), "the block that had the name keeps it");
     assert!(back.blocks.keys().all(|n| n.len() <= 255));
     assert_eq!(dwg_notes(&back), Vec::<String>::new());
+    let notes = dwg_notes(&d).concat();
+    let given: Vec<&str> = notes.split(" as \"").skip(1).filter_map(|n| n.split('"').next()).collect();
+    assert!(given.len() == 3 && given.iter().all(|n| back.blocks.contains_key(*n)), "the note has the names of the file: {notes}");
+    let kept_for = |block: &str| {
+        let name = back.block(block).map(|b| b.name.to_ascii_uppercase()).unwrap_or_default();
+        let extra = back.foreign.records.get(&("BLOCK_RECORD".to_string(), name));
+        extra.and_then(|x| x.xdata.iter().find(|t| t.code == 1000)).map(|t| t.value.clone())
+    };
+    assert_eq!([kept_for("GRÖSSE"), kept_for("grösse_2")], [Some("first".into()), Some("second".into())]);
     Ok(())
+}
+
+/// The layers of an xref have its name before theirs, so the other block gets the new name.
+#[test]
+fn an_xref_keeps_its_name() {
+    let mut d = siblings();
+    d.blocks.get_mut("tag").map(Arc::make_mut).expect("tag").xref_path = Some("tag.dwg".into());
+    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"TAG\" as \"TAG_2\"")), "{:?}", dwg_notes(&d));
 }

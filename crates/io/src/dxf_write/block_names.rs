@@ -9,7 +9,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{DimStyle, Drawing, EntityKind};
+use cadcraft_doc::foreign::Foreign;
+use cadcraft_doc::{DimStyle, Drawing, EntityKind, Layout};
 use serde_json::Value;
 
 /// The longest part of a name a number is added to, in bytes: the whole stays within the 255 a
@@ -30,18 +31,25 @@ fn folded(name: &str) -> String {
 }
 
 /// The blocks a DWG can't hold under their own names, and the names it holds them under. Of the
-/// names a DWG takes for one, the first in name order stays: a reference that spells the name in
-/// a third way draws that block ([`Drawing::block`]). Blocks a file doesn't keep (an xref's own)
-/// and the spaces are left out.
+/// names a DWG takes for one, an xref's stays, as its layers and linetypes have it before theirs
+/// (`site|WALLS`), else the first in name order. Blocks a file doesn't keep (an xref's own) and
+/// the paper spaces are left out.
 pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
     let mut taken = HashSet::new();
     let mut second = Vec::new();
-    for name in d.blocks.keys().filter(|n| !crate::dxf_xref::dependent(n)) {
+    let is_xref = |name: &&String| d.blocks.get(*name).is_some_and(|b| b.xref_path.is_some());
+    let (xrefs, others): (Vec<_>, Vec<_>) = d.blocks.keys().filter(|n| !crate::dxf_xref::dependent(n)).partition(is_xref);
+    for name in xrefs.into_iter().chain(others) {
         let key = folded(name);
-        if !key.starts_with("*MODEL_SPACE") && !key.starts_with("*PAPER_SPACE") && !taken.insert(key) {
+        if !key.starts_with("*PAPER_SPACE") && !taken.insert(key) {
             second.push(name);
         }
     }
+    if second.is_empty() {
+        return BTreeMap::new();
+    }
+    // The block of a layout has a name too, which no new name may take.
+    taken.extend(Layout::block_record_names(&d.paper_space_layouts()).iter().map(|n| folded(n)));
     // The next number to try per base: the ones below it are taken, so many names of one base
     // cost one search between them.
     let mut next: HashMap<String, usize> = HashMap::new();
@@ -81,6 +89,18 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
         if let Some(mut block) = out.blocks.remove(from) {
             Arc::make_mut(&mut block).name.clone_from(to);
             out.blocks.insert(to.clone(), block);
+        }
+    }
+    // What is kept for a block goes by its name without ASCII case, and stays with the block that
+    // still has that name.
+    for (from, to) in &names {
+        if !out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from)) {
+            Foreign::rename_shared(&mut out.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], from, to);
+        }
+    }
+    for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
+        if let Some(to) = out.header.get(var).and_then(|v| new(v.as_str()?.trim())) {
+            out.header.set_str(var, &to);
         }
     }
     for style in &mut out.dim_styles {
