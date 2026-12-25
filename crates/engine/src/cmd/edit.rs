@@ -48,18 +48,18 @@ pub fn specs() -> Vec<CommandSpec> {
             .key("Cmd+V")
             .params("{at?: [x,y]} (where the base point lands; default: the original coordinates)")
             .enabled(clipboard::has_clip)
-            .interactive(|_| Ok(Box::new(PasteM { mode: PasteMode::Clip }))),
+            .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Clip)))),
         CommandSpec::new("pasteblock", "Paste as Block", run_pasteblock)
             .menu(&["Edit", "Paste as Block"])
             .key("Cmd+Shift+V")
             .params("{at?: [x,y]} (insertion point; default: the original coordinates)")
             .enabled(clipboard::has_clip)
-            .interactive(|_| Ok(Box::new(PasteM { mode: PasteMode::Block }))),
+            .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Block)))),
         CommandSpec::new("pasteorig", "Paste to Original Coordinates", run_pasteorig)
             .menu(&["Edit", "Paste to Original Coordinates"])
             .params("{} (only into a drawing other than the one copied from)")
             .enabled(clipboard::can_paste_orig)
-            .interactive(|_| Ok(Box::new(PasteM { mode: PasteMode::Orig }))),
+            .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Orig)))),
         CommandSpec::new("erase.selection", "Clear", run_clear).menu(&["Edit", "Clear"]).key("Delete").enabled(has_selection).params("{}"),
         CommandSpec::new("selectall", "Select All", run_selectall).menu(&["Edit", "Select All"]).key("Cmd+A").alias(&["ai_selall"]).noundo(),
         CommandSpec::new("ai_deselect", "Deselect All", run_deselect).params("{}").noundo(),
@@ -638,6 +638,18 @@ enum PasteMode {
 
 struct PasteM {
     mode: PasteMode,
+    /// The clipboard that was active when the insertion prompt started.
+    serial: Option<u64>,
+}
+
+impl PasteM {
+    fn new(mode: PasteMode) -> Self {
+        Self { mode, serial: None }
+    }
+
+    fn same_clipboard(&self, s: &Session) -> bool {
+        !s.clipboard.is_empty() && self.serial == s.clipboard_source.as_ref().map(|src| src.serial)
+    }
 }
 
 impl Interactive for PasteM {
@@ -653,16 +665,32 @@ impl Interactive for PasteM {
             s.echo("Clipboard is empty.");
             return Ok(Step::Done);
         }
+        self.serial = s.clipboard_source.as_ref().map(|src| src.serial);
+        if s.paste_expects.take().is_some_and(|expected| Some(expected) != self.serial) {
+            s.echo("Clipboard changed. Paste cancelled.");
+            return Ok(Step::Done);
+        }
         if self.mode == PasteMode::Orig {
             paste(s, Vec2::ZERO)?;
             return Ok(Step::Done);
         }
         Ok(Step::Continue)
     }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        let open = self.mode != PasteMode::Orig && !s.clipboard.is_empty();
+        if open {
+            self.serial = s.clipboard_source.as_ref().map(|src| src.serial);
+        }
+        open
+    }
     fn prompt(&self, _s: &Session) -> Prompt {
         Prompt::new("Specify insertion point", Accept::POINT)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if matches!(i, Input::Point(_)) && !self.same_clipboard(s) {
+            s.echo("Clipboard changed. Paste cancelled.");
+            return Ok(Step::Done);
+        }
         match i {
             Input::Point(p) if self.mode == PasteMode::Block => {
                 clipboard::paste_block(s, p)?;
@@ -678,12 +706,15 @@ impl Interactive for PasteM {
         }
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
-        if self.mode == PasteMode::Orig || s.clipboard.is_empty() {
+        if self.mode == PasteMode::Orig || !self.same_clipboard(s) {
             return None;
         }
         Some(crate::prompt::Drag { handles: Vec::new(), matrix: Mat3::translate(c - s.clipboard_base), extra: Vec::new(), clipboard: true })
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
+        if !self.same_clipboard(s) {
+            return Vec::new();
+        }
         let m = Mat3::translate(c - s.clipboard_base);
         s.clipboard
             .iter()

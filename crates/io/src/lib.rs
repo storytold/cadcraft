@@ -41,7 +41,7 @@ pub use cadcraft_doc::Format;
 pub use craft_dxf::Version;
 pub use dxf_raw::{ObjectRecord, object_records};
 pub use dxf_read::entity_from_groups;
-pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, entity_groups, entity_sub_record, proxies_lost};
+pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, dxf_compat_lost, entity_groups, entity_sub_record, proxies_lost};
 pub use pdf::{PdfOptions, pdf, plot};
 
 /// How a drawing is saved as DXF or DWG.
@@ -165,6 +165,16 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
     write_framed(d, name, None)
 }
 
+/// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
+/// but with what a save of that version leaves out where the file can hold it all the same (#4870).
+pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
+    match dxf_write::recovery_tags(d, save_version(d)) {
+        // Only from 2013 on, so the text is UTF-8.
+        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        None => write(d, "recovery.dxf"),
+    }
+}
+
 /// Like [`write`], with the DXF/DWG version and binary DXF chosen by `opts`. Binary applies to
 /// DXF only; asking for it with another format is an error.
 pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<Vec<u8>> {
@@ -224,9 +234,9 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning what an image (PNG, SVG, PDF) draws short of the drawing
-/// because of a render limit, one note each: the dashed runs drawn continuous
-/// ([`undashed_note`]). DXF and DWG have none.
+/// [`write_framed`], also returning notes about dashed runs drawn continuous
+/// ([`undashed_note`]) and SVGs with no geometry despite a populated model.
+/// DXF and DWG have no image notes.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
     write_framed_noted_with_background(d, name, window, svg::SvgBackground::White)
 }
@@ -252,11 +262,15 @@ pub fn write_framed_noted_with_background(
     {
         check_window(w)?;
     }
+    let mut notes = Vec::new();
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let (svg, undashed) = svg::export_noted_with(d, &Space::Model, window, true, background);
-            (svg.into_bytes(), undashed)
+            let output = svg::render(d, &Space::Model, window, true, background);
+            if !d.model.is_empty() && !output.has_geometry {
+                notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
+            }
+            (output.svg.into_bytes(), output.undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
         // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
@@ -267,7 +281,8 @@ pub fn write_framed_noted_with_background(
         }
         _ => return Err(IoError::Unsupported(ext(name))),
     };
-    Ok((bytes, undashed_note(undashed).into_iter().collect()))
+    notes.extend(undashed_note(undashed));
+    Ok((bytes, notes))
 }
 
 /// [`write_framed_noted_with_background`], without the notes.

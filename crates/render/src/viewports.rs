@@ -29,10 +29,10 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
     }
     let unit_mm = paper::unit_mm_of(d, e.handle);
     match &poly {
-        Some(p) => contents(b, d, vp, p.bounds(), &Clip::Poly(p), unit_mm),
+        Some(p) => contents(b, d, (e.handle, vp), p.bounds(), &Clip::Poly(p), unit_mm),
         None => {
             if let Some(rect) = viewport_rect(vp) {
-                contents(b, d, vp, rect, &Clip::Rect(rect), unit_mm);
+                contents(b, d, (e.handle, vp), rect, &Clip::Rect(rect), unit_mm);
             }
         }
     }
@@ -93,14 +93,14 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    contents(&mut b, d, vp, area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
+    contents(&mut b, d, (handle, vp), area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
     b.list
 }
 
-/// Model space seen through `vp`, in paper units, appended to `b`'s list clipped to `clip`;
-/// `area` (the clip's bounds on paper) picks the model objects to draw, and the objects inside
-/// blocks: those that cannot reach it are not built (#1719).
-fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64) {
+/// Model space seen through viewport `handle` (`vp`), in paper units, appended to `b`'s list
+/// clipped to `clip`; `area` (the clip's bounds on paper) picks the model objects to draw, and the
+/// objects inside blocks: those that cannot reach it are not built (#1719).
+fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::Viewport), area: Bounds2, clip: &Clip, unit_mm: f64) {
     if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
         return;
     }
@@ -119,6 +119,9 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     if !ok(s) {
         return;
     }
+    // The layers with the properties AutoCAD's VP overrides give them in this viewport.
+    let seen_through = cadcraft_doc::vp_layers::seen_through(d, handle);
+    let d = seen_through.as_ref().unwrap_or(d);
     // Model space scaled onto the sheet and turned by the viewport's view twist.
     let xf = vp.model_to_paper_matrix();
     // The model box the area covers (turned, with a twist), with slack: entity bounds are

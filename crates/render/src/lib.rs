@@ -36,7 +36,7 @@ pub use dim::{
     ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrow, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
     format_linear_value,
 };
-pub use fill::triangulate_evenodd;
+pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
     fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
 };
@@ -225,13 +225,61 @@ struct Cull<'a> {
 /// a set holds only while those definitions are alive: the caller keeps one no longer than that.
 /// It holds no object, only places and boxes: some 70 bytes an object of the blocks drawn.
 #[derive(Default)]
-pub struct BlockBoxes(std::collections::HashMap<usize, BlockIndex>);
+pub struct BlockBoxes {
+    blocks: std::collections::HashMap<usize, BlockIndex>,
+    /// How many builds have used the set: the number of the last one ([`BlockIndex::used`]).
+    builds: u64,
+    /// `builds` when the current pick began, and when the one before it did
+    /// ([`BlockBoxes::begin_pick`]), for [`BlockBoxes::trim`].
+    pick_from: u64,
+    previous_from: u64,
+}
 
 impl BlockBoxes {
     /// About how many bytes the boxes and their trees hold: a caller that keeps them counts them,
     /// as they grow with each block first met.
     pub fn bytes(&self) -> usize {
-        self.0.values().map(BlockIndex::bytes).sum()
+        self.blocks.values().map(BlockIndex::bytes).sum()
+    }
+
+    /// Marks the start of a pick: the builds that follow, up to the next call, are one pick's,
+    /// however many references it tests ([`BlockBoxes::trim`] spares the blocks of this pick and
+    /// the one before it while the set is within its `max`). A caller that builds near a point and
+    /// keeps the set calls it once per pick; without it the set takes everything built to be one
+    /// pick.
+    pub fn begin_pick(&mut self) {
+        self.previous_from = self.pick_from;
+        self.pick_from = self.builds;
+    }
+
+    /// Lets go of whole blocks, the longest unused first, while the set takes more than `idle`
+    /// bytes: those that neither the current pick nor the one before it
+    /// ([`BlockBoxes::begin_pick`]) used, and, while it takes more than `max` bytes in all, those
+    /// they used too. The blocks under a resting or slowly moving cursor are used by every pick
+    /// there, however many of them a pick tests: letting go of one of them for another would
+    /// measure each of them again on every move.
+    pub fn trim(&mut self, idle: usize, max: usize) {
+        let mut bytes = self.bytes();
+        // Within `max` with every block in use none goes, so there is nothing to sort.
+        if bytes <= idle || (bytes <= max && self.blocks.values().all(|ix| ix.used > self.previous_from)) {
+            return;
+        }
+        // Sorted once, longest unused first: removing a block leaves the order of the others.
+        let mut order: Vec<(u64, usize, usize)> = self.blocks.iter().map(|(&key, ix)| (ix.used, key, ix.bytes())).collect();
+        order.sort_unstable();
+        let mut dropped = false;
+        for (used, key, size) in order {
+            if bytes <= idle || (bytes <= max && used > self.previous_from) {
+                break;
+            }
+            bytes -= size;
+            self.blocks.remove(&key);
+            dropped = true;
+        }
+        if dropped {
+            // The table keeps its room for the most blocks it held, which `bytes` doesn't count.
+            self.blocks.shrink_to_fit();
+        }
     }
 }
 
@@ -243,6 +291,8 @@ struct BlockIndex {
     boxes: Vec<Option<Bounds2>>,
     tree: rstar::RTree<PlacedBox>,
     unboxed: Vec<usize>,
+    /// The number of the last build that looked here ([`BlockBoxes::builds`]).
+    used: u64,
 }
 
 /// A box in a [`BlockIndex`]'s tree with the place of its object.
@@ -402,7 +452,7 @@ impl<'a> Cull<'a> {
         let Some(win) = self.win else { return true };
         let known = kept
             .borrow()
-            .0
+            .blocks
             .get(&(std::ptr::from_ref(blk) as usize))
             .filter(|ix| ix.token == blk.entities.content_token())
             .and_then(|ix| ix.boxes.get(at).copied());
@@ -433,7 +483,7 @@ impl<'a> Cull<'a> {
         let key = std::ptr::from_ref(blk) as usize;
         let token = blk.entities.content_token();
         let mut kept = kept.borrow_mut();
-        if kept.0.get(&key).is_none_or(|ix| ix.token != token) {
+        if kept.blocks.get(&key).is_none_or(|ix| ix.token != token) {
             let mut boxes: Vec<Option<Bounds2>> = Vec::with_capacity(blk.entities.len());
             for e in blk.entities.iter() {
                 if cancelled() {
@@ -455,9 +505,11 @@ impl<'a> Cull<'a> {
                     })
                     .collect(),
             );
-            kept.0.insert(key, BlockIndex { token, boxes, tree, unboxed });
+            kept.blocks.insert(key, BlockIndex { token, boxes, tree, unboxed, used: 0 });
         }
-        let ix = kept.0.get(&key)?;
+        let build = kept.builds;
+        let ix = kept.blocks.get_mut(&key)?;
+        ix.used = build;
         let found = ix.tree.locate_in_envelope_intersecting(rstar::AABB::from_corners([local.min.x, local.min.y], [local.max.x, local.max.y]));
         let mut places: Vec<usize> = found.map(|g| g.data).chain(ix.unboxed.iter().copied()).collect();
         places.sort_unstable();

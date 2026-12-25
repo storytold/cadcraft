@@ -24,15 +24,18 @@ struct Row {
     pixels: Option<[u32; 2]>,
 }
 
-type Rows = ((u64, u64), std::sync::Arc<Vec<Row>>);
+type Rows = ((u64, u64), f64, std::sync::Arc<Vec<Row>>);
 
 /// List the file references of the whole drawing, as in the author's earlier CADCraft manager (Dievartis/cadcraft).
 fn rows(app: &mut CadApp, ui: &egui::Ui) -> std::sync::Arc<Vec<Row>> {
     let Ok(st) = app.session.state() else { return Default::default() };
     let key = (st.uid, st.revision);
     let id = egui::Id::unique("raster-image-rows");
-    if let Some((cached, rows)) = ui.data(|d| d.get_temp::<Rows>(id))
+    let now = ui.input(|i| i.time);
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    if let Some((cached, refreshed, rows)) = ui.data(|d| d.get_temp::<Rows>(id))
         && cached == key
+        && now - refreshed < 1.0
     {
         return rows;
     }
@@ -55,7 +58,7 @@ fn rows(app: &mut CadApp, ui: &egui::Ui) -> std::sync::Arc<Vec<Row>> {
             })
             .collect::<Vec<_>>(),
     );
-    ui.data_mut(|d| d.insert_temp(id, (key, rows.clone())));
+    ui.data_mut(|d| d.insert_temp(id, (key, now, rows.clone())));
     rows
 }
 
@@ -120,8 +123,22 @@ fn placement_label(app: &CadApp, h: Handle) -> String {
     }
 }
 
+// A selection change invalidates drafts even when the drawing revision is unchanged.
+fn editor_epoch(ui: &egui::Ui, target: Option<(u64, Handle)>) -> u64 {
+    let id = egui::Id::unique("raster-image-editor-target");
+    ui.data_mut(|d| {
+        let (previous, mut epoch) = d.get_temp::<(Option<(u64, Handle)>, u64)>(id).unwrap_or_default();
+        if previous != target {
+            epoch = epoch.wrapping_add(1);
+        }
+        d.insert_temp(id, (target, epoch));
+        epoch
+    })
+}
+
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(uid) = app.session.try_state().map(|st| st.uid) else {
+        editor_epoch(ui, None);
         ui.label(crate::tl!("No drawing is open."));
         return;
     };
@@ -254,11 +271,13 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     // The handles above belong to the previous row. Do not edit or erase one on a row switch.
     if previous != selected {
+        editor_epoch(ui, None);
         ui.data_mut(|d| d.remove::<(Handle, usize)>(handle_id));
         ui.ctx().request_repaint();
         return;
     }
     let Some(row) = selected.as_ref().and_then(|(_, path)| rows.iter().find(|r| &r.path == path)) else {
+        editor_epoch(ui, None);
         ui.label(crate::tl!("No raster images match the search."));
         return;
     };
@@ -269,6 +288,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.label(crate::tf!("Status: {status}", status = status_label(&row.status)));
     ui.label(crate::i18n::count(row.references as u64, "{n} reference", "{n} references"));
     if pick == ImageSelection::Multiple {
+        editor_epoch(ui, None);
         ui.label(crate::tl!("Select one image in the drawing, or clear the selection to choose a placement here."));
         return;
     }
@@ -296,9 +316,13 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             _ => None,
         });
         if let Some((image, locked)) = image {
-            ui.push_id((uid, h.hex()), |ui| edit_placement(app, ui, h, &image, locked));
+            let epoch = editor_epoch(ui, Some((uid, h)));
+            ui.push_id((uid, h.hex()), |ui| edit_placement(app, ui, h, &image, locked, epoch));
+        } else {
+            editor_epoch(ui, None);
         }
     } else {
+        editor_epoch(ui, None);
         ui.label(crate::tl!("Select a placement in the current space to edit or erase it."));
     }
     ui.separator();
@@ -311,12 +335,12 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
 fn edit_number<T: Copy + PartialEq + Send + Sync + 'static>(
     ui: &mut egui::Ui,
     key: &str,
-    revision: u64,
+    revision: (u64, u64),
     initial: T,
     show: impl FnOnce(&mut egui::Ui, &mut T) -> egui::Response,
 ) -> Option<T> {
     let id = ui.make_persistent_id(("image-edit", key));
-    let pending = ui.data(|d| d.get_temp::<(u64, T)>(id)).filter(|(rev, _)| *rev == revision);
+    let pending = ui.data(|d| d.get_temp::<((u64, u64), T)>(id)).filter(|(rev, _)| *rev == revision);
     let mut value = pending.map_or(initial, |(_, v)| v);
     let response = show(ui, &mut value);
     if !response.changed() && pending.is_none() {
@@ -326,13 +350,13 @@ fn edit_number<T: Copy + PartialEq + Send + Sync + 'static>(
         ui.data_mut(|d| d.insert_temp(id, (revision, value)));
         return None;
     }
-    ui.data_mut(|d| d.remove::<(u64, T)>(id));
+    ui.data_mut(|d| d.remove::<((u64, u64), T)>(id));
     (value != initial).then_some(value)
 }
 
 /// Placement controls adapted from the author's earlier CADCraft work (Dievartis/cadcraft).
-fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &cadcraft_engine::doc::Image, locked: bool) {
-    let Some(revision) = app.session.try_state().map(|st| st.revision) else { return };
+fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &cadcraft_engine::doc::Image, locked: bool, epoch: u64) {
+    let Some(revision) = app.session.try_state().map(|st| (st.revision, epoch)) else { return };
     let mut params = json!({"handle": handle.hex()});
     egui::CollapsingHeader::new(crate::tl!("Placement")).default_open(true).show(ui, |ui| {
         if locked {
@@ -344,7 +368,7 @@ fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &c
                 edit_number(ui, key, revision, initial, |ui, value| {
                     let drag = egui::DragValue::new(value);
                     let drag = match key {
-                        "width" | "height" => drag.range(0.000001..=1e12),
+                        "width" | "height" => drag.range(0.000001..=1e12).clamp_existing_to_range(false),
                         "rotation" => drag.suffix("°"),
                         _ => drag,
                     };
@@ -421,6 +445,23 @@ fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &c
 mod tests {
     use super::*;
     use egui_kittest::kittest::{Queryable, by};
+
+    #[test]
+    fn image_manager_editor_epoch_invalidates_previous_placement() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let a = Some((1, Handle::parse_hex("10").unwrap()));
+            let b = Some((1, Handle::parse_hex("11").unwrap()));
+            let first = editor_epoch(ui, a);
+            assert_eq!(editor_epoch(ui, a), first);
+            assert_ne!(editor_epoch(ui, b), first);
+            assert_ne!(editor_epoch(ui, a), first);
+            let before_clear = editor_epoch(ui, a);
+            editor_epoch(ui, None);
+            assert_ne!(editor_epoch(ui, a), before_clear);
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn image_manager_prefixes_open_the_panel_without_changing_json_listing() -> Result<(), String> {

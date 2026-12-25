@@ -4680,10 +4680,10 @@ fn a_build_near_a_point_keeps_the_letters_of_underlined_truetype_text() {
     assert!(near(&d, &e, far, &mut kept).prims.is_empty(), "and nothing far from the text");
 }
 
-/// [`DisplayList::fill_outlines_near`] is [`DisplayList::fill_outlines`] inside the window: the
+/// [`DisplayList::fill_boundary_near`] is [`DisplayList::fill_boundary`] inside the window: the
 /// outline of a wide polyline of many vertices measures the same from each point near it.
 #[test]
-fn fill_outlines_near_a_window_are_the_whole_outlines_there() {
+fn fill_boundary_near_a_window_is_the_whole_boundary_there() {
     let vertices = (0..400).map(|i| PolyVertex { p: Vec2::new(i as f64, if i % 2 == 0 { 0.0 } else { 3.0 }), ..Default::default() }).collect();
     let wide = EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.8, elevation: 0.0, plinegen: false });
     let (d, e) = block_drawing(vec![wide]);
@@ -4692,13 +4692,13 @@ fn fill_outlines_near_a_window_are_the_whole_outlines_there() {
     let dist = |outlines: &[Vec<Vec2>], p: Vec2| {
         outlines.iter().flat_map(|o| o.windows(2).map(move |w| cadcraft_geom::Line::new(w[0], w[1]).dist(p))).fold(f64::INFINITY, f64::min)
     };
-    let whole = list.fill_outlines(fill);
+    let whole = list.fill_boundary(fill);
     let reach = 0.75;
     for i in 0..60 {
         for j in 0..12 {
             let p = Vec2::new(150.0 + i as f64 * 0.37, -1.0 + j as f64 * 0.43);
             let win = Bounds2::new(p, p).expand(reach);
-            let (a, b) = (dist(&whole, p), dist(&list.fill_outlines_near(fill, &win), p));
+            let (a, b) = (dist(&whole, p), dist(&list.fill_boundary_near(fill, &win), p));
             if a <= reach {
                 assert!((a - b).abs() < 1e-9, "at {p:?}: {a} whole, {b} near");
             } else {
@@ -4777,4 +4777,90 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
     for list in [first, next] {
         assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
     }
+}
+
+/// `count` blocks of a thousand lines each, named by their number, with a reference to each.
+fn block_refs(count: usize) -> (Drawing, Vec<Entity>) {
+    let mut d = Drawing::new_metric();
+    let mut refs = Vec::new();
+    for b in 0..count {
+        let name = format!("B{b}");
+        let mut blk = cadcraft_doc::Block::new(&name);
+        for i in 0..1_000 {
+            let (h, x) = (10_000 * (b as u64 + 1) + i, i as f64);
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) });
+            blk.entities.push(Entity::new(cadcraft_doc::Handle(h), line));
+        }
+        d.blocks.insert(name.clone(), std::sync::Arc::new(blk));
+        let h = d.add(&Space::Model, Common::default(), insert_of(&name)).unwrap();
+        refs.push(d.model.get(h).unwrap().as_ref().clone());
+    }
+    (d, refs)
+}
+
+/// Past its limit a set of block boxes lets go of the blocks no longer used, not of those that
+/// picks go on using by turns: each would be measured again every time. Past the limit for all of
+/// them the longest unused goes first.
+#[test]
+fn block_boxes_let_go_of_blocks_no_longer_used() {
+    let (d, refs) = block_refs(3);
+    let win = Bounds2::new(Vec2::new(500.0, 0.5), Vec2::new(500.0, 0.5)).expand(0.25);
+    let mut kept = BlockBoxes::default();
+    // Builds near a block of each letter, and how many of the three blocks are kept after.
+    let one = {
+        let mut kept = BlockBoxes::default();
+        assert_eq!(near(&d, &refs[0], win, &mut kept).prims.len(), 1);
+        kept.bytes()
+    };
+    // Each string is one pick, testing the blocks of its letters in turn.
+    let mut pick = |order: &str, idle: usize, max: usize| {
+        kept.begin_pick();
+        for c in order.bytes() {
+            assert_eq!(near(&d, &refs[usize::from(c - b'A')], win, &mut kept).prims.len(), 1);
+            kept.trim(idle, max);
+        }
+        kept.bytes() / one
+    };
+    for _ in 0..3 {
+        assert_eq!(pick("AB", one, 3 * one), 2, "both are in use, past the idle limit");
+    }
+    assert_eq!(pick("C", one, 3 * one), 3, "so are all three, the pick before counting too");
+    assert_eq!(pick("C", one, 3 * one), 1, "the two left alone are let go");
+    assert_eq!(pick("ABC", 3 * one, 3 * one), 3, "none goes within the idle limit");
+    for _ in 0..20 {
+        assert_eq!(pick("C", 3 * one, 3 * one), 3, "however long it is left alone");
+    }
+    assert_eq!(pick("A", one, 2 * one), 2, "past the limit for all, one goes though in use");
+    assert_eq!(pick("A", 0, 0), 0, "and one that is too large alone");
+}
+
+/// A pick that tests more blocks than any fixed number of builds spares all of them: they are
+/// used by every pick, and measuring them again on each move is what the set is kept to avoid.
+#[test]
+fn block_boxes_keep_every_block_one_pick_tests() {
+    let (d, refs) = block_refs(40);
+    let win = Bounds2::new(Vec2::new(500.0, 0.5), Vec2::new(500.0, 0.5)).expand(0.25);
+    let mut kept = BlockBoxes::default();
+    let one = {
+        let mut kept = BlockBoxes::default();
+        assert_eq!(near(&d, &refs[0], win, &mut kept).prims.len(), 1);
+        kept.bytes()
+    };
+    let mut grew = Vec::new();
+    for _ in 0..4 {
+        kept.begin_pick();
+        for r in &refs {
+            assert_eq!(near(&d, r, win, &mut kept).prims.len(), 1);
+            kept.trim(one, 100 * one);
+        }
+        grew.push(kept.bytes() / one);
+    }
+    assert_eq!(grew, [40; 4], "all are kept, past the idle limit");
+    // Picks that leave them alone let them go, the longest unused first.
+    for _ in 0..2 {
+        kept.begin_pick();
+        near(&d, &refs[0], win, &mut kept);
+        kept.trim(one, 100 * one);
+    }
+    assert_eq!(kept.bytes() / one, 1);
 }

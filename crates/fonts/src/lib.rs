@@ -142,23 +142,7 @@ pub fn char_advance(c: char) -> f64 {
     }
 }
 
-/// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
-/// fullwidth forms): drawn in a square cell, like a big font's characters.
-pub fn is_wide(c: char) -> bool {
-    matches!(u32::from(c),
-        0x1100..=0x115F
-            | 0x2E80..=0x303E
-            | 0x3041..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA000..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x20000..=0x3FFFD)
-}
+pub use cadcraft_geom::is_wide;
 
 /// Where a CJK font's ideographic em box starts below the baseline, in em: the common value
 /// (fonts put the box from -0.12 em to 0.88 em).
