@@ -227,3 +227,47 @@ fn a_block_name_that_differs_only_in_case_is_reported_as_a_block_change() {
     });
     assert!(!entry(&r, "Block Reference")["detail"]["block"].is_null(), "{r}");
 }
+
+/// `base` with a second attribute, BATCH, and a copy opened as "B".
+fn two_attributes() -> Session {
+    let mut s = base();
+    let h = handle_of(&s, "Block Reference");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                let mut a = i.attribs[0].clone();
+                a.tag = "BATCH".into();
+                a.text.insert.y += 2.0;
+                i.attribs.push(a);
+            }
+        })
+        .unwrap();
+    let d: Drawing = s.doc().unwrap().clone();
+    s.open_drawing(d, "B", None);
+    s
+}
+
+#[test]
+fn an_attribute_moved_by_its_grip_is_reported_as_moved() {
+    let mut s = two_attributes();
+    let h = handle_of(&s, "Block Reference");
+    // Grip 0 is the insertion point, grip 1 the first attribute.
+    s.execute("grip.stretch", &json!({ "handle": h.hex(), "index": 1, "to": [8, 13] })).unwrap();
+    let r = s.execute("compare", &json!({"document": "drawing1"})).unwrap();
+    let d = &entry(&r, "Block Reference")["detail"];
+    assert_eq!(d["attribs"], json!([{ "tag": "PART_NUMBER", "moved": true }]), "{r}");
+    assert!(d.get("moved").is_none(), "{r}");
+}
+
+#[test]
+fn attributes_that_follow_a_rotated_and_scaled_reference_are_not_moved() {
+    let mut s = two_attributes();
+    let h = handle_of(&s, "Block Reference");
+    s.execute("properties.set", &json!({"handles": [h.hex()], "rotation": 30})).unwrap();
+    s.execute("properties.set", &json!({"handles": [h.hex()], "scale": 2})).unwrap();
+    let r = s.execute("compare", &json!({"document": "drawing1"})).unwrap();
+    let d = &entry(&r, "Block Reference")["detail"];
+    assert_eq!((d["rotated"].as_bool(), d["scaled"].as_bool()), (Some(true), Some(true)), "{r}");
+    assert!(d.get("attribs").is_none(), "{r}");
+}

@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::doc::geom::Vec3;
-use crate::doc::{Attrib, Entity, EntityKind, HAlign, Text, VAlign};
+use crate::doc::geom::{Mat3, Vec2, Vec3};
+use crate::doc::{Attrib, Entity, EntityKind, HAlign, Insert, Text, VAlign};
 
 use super::rounded;
 
@@ -60,7 +60,7 @@ pub(super) fn detail(here: &Entity, there: &Entity, props: bool) -> Value {
             if a.block != b.block {
                 o.insert("block".into(), old_new(&b.block, &a.block));
             }
-            let attribs = attrib_changes(&a.attribs, &b.attribs);
+            let attribs = attrib_changes(a, b);
             if !attribs.is_empty() {
                 o.insert("attribs".into(), Value::Array(attribs));
             }
@@ -101,9 +101,31 @@ pub(super) fn detail(here: &Entity, there: &Entity, props: bool) -> Value {
     Value::Object(o)
 }
 
+/// Whether an attribute was moved by itself: it is placed at another point of the drawing, and
+/// that point is not where the change of its reference (move, rotation, scale, mirror) carries the
+/// old one. So an attribute that follows its reference, or stays while only the reference changes,
+/// is not one that moved.
+fn attrib_moved(x: &Text, y: &Text, here: &Insert, there: &Insert) -> bool {
+    let (now, was) = (placed(x), placed(y));
+    if !apart(now, was) {
+        return false;
+    }
+    // From the other drawing's reference to this one's; a reference scaled to nothing has no
+    // inverse, and then only its displacement is followed.
+    let carried = there
+        .transform(Vec2::ZERO)
+        .inverse()
+        .map_or_else(|| Mat3::translate(here.insert.xy() - there.insert.xy()), |back| here.transform(Vec2::ZERO).then_before(back));
+    let xy = carried.apply(was.xy());
+    let z = was.z + (here.insert.z - there.insert.z);
+    (now.x - xy.x).abs() > 1e-6 || (now.y - xy.y).abs() > 1e-6 || (now.z - z).abs() > 1e-6
+}
+
 /// The attributes that differ: the nth attribute of a tag is compared with the nth of that tag in
-/// the other reference (a tag can repeat), `null` for one with no counterpart.
-fn attrib_changes(here: &[Attrib], there: &[Attrib]) -> Vec<Value> {
+/// the other reference (a tag can repeat), `null` for one with no counterpart. One that was moved by
+/// itself has `moved`, and "old" and "new" only if its value changed too.
+fn attrib_changes(reference: &Insert, other: &Insert) -> Vec<Value> {
+    let (here, there) = (&reference.attribs, &other.attribs);
     let mut theirs: HashMap<String, Vec<&Attrib>> = HashMap::new();
     for y in there {
         theirs.entry(y.tag.to_ascii_lowercase()).or_default().push(y);
@@ -116,8 +138,22 @@ fn attrib_changes(here: &[Attrib], there: &[Attrib]) -> Vec<Value> {
         let y = theirs.get(&key).and_then(|v| v.get(*n));
         *n += 1;
         match y {
-            Some(y) if y.text.value != x.text.value => out.push(json!({ "tag": x.tag, "old": y.text.value, "new": x.text.value })),
-            Some(_) => {}
+            Some(y) => {
+                let edited = y.text.value != x.text.value;
+                let moved = attrib_moved(&x.text, &y.text, reference, other);
+                if edited || moved {
+                    let mut a = Map::new();
+                    a.insert("tag".into(), x.tag.clone().into());
+                    if edited {
+                        a.insert("old".into(), y.text.value.clone().into());
+                        a.insert("new".into(), x.text.value.clone().into());
+                    }
+                    if moved {
+                        a.insert("moved".into(), true.into());
+                    }
+                    out.push(Value::Object(a));
+                }
+            }
             None => out.push(json!({ "tag": x.tag, "old": Value::Null, "new": x.text.value })),
         }
     }

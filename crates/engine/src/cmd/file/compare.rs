@@ -81,7 +81,7 @@ pub fn specs() -> Vec<CommandSpec> {
                  differ. Handles in xdata are compared only between objects with the same handle. \
                  detail says what changed inside the object; \"old\" is the value in the other drawing (the one compared with), \"new\" the value in this drawing: \
                  {text: {old, new}} for TEXT and MTEXT, {attribs: [{tag, old, new}]} for a block reference (null when only one has the tag; the nth attribute of a repeated tag is compared with the nth of the other), \
-                 {moved} for TEXT, MTEXT and a reference, {scaled, rotated, block: {old, new}} for a reference, {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry or xdata changed",
+                 {moved} for TEXT, MTEXT and a reference, {scaled, rotated, block: {old, new}} for a reference, an attribs entry {tag, moved} for an attribute moved by itself (with old and new only if its value changed too; one that follows its moved, rotated or scaled reference is not listed), {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry or xdata changed",
             )
             .noundo()
             .report_only()
