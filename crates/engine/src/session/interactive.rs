@@ -374,7 +374,7 @@ impl Session {
     /// Whether the selection at the prompt has a window, a polygon or a fence begun, whose next point it keeps or
     /// completes the selection with.
     pub(crate) fn awaits_corner(&self) -> bool {
-        self.select_mode.is_some() || self.pending_window.is_some()
+        super::awaits_corner(self.select_mode.as_ref(), self.pending_window.as_ref())
     }
 
     /// Gives an input to the running command, and says whether the command got it (not when the selection handling

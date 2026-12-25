@@ -575,7 +575,8 @@ impl Session {
                     run.waiting = Some(Need::Pause);
                     run.pause_mods = self.pending_mods();
                     run.pause_nested = self.suspended.is_some();
-                    run.pause_corner = self.awaits_corner();
+                    // (the corner a transparent command of the routine's works out is for the selection it put aside)
+                    run.pause_corner = self.awaits_corner() || self.suspended_input.awaits_corner();
                     self.lisp.run = Some(run);
                     return;
                 }

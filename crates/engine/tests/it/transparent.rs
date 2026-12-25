@@ -297,6 +297,10 @@ fn a_pause_for_a_corner_ends_with_that_corner() {
         ("\"_W\" \"0,0\" pause", &["5,5"]),
         ("\"_WP\" pause pause pause \"\"", &["0,0", "9,0", "0,9"]),
         ("\"_W\" pause pause", &["'_zoom", "W", "-5,-5", "15,15", "0,0", "5,5"]),
+        // a corner worked out by a CAL the routine starts, and by one the user starts
+        ("\"_W\" \"'_CAL\" pause \"5,5\"", &["[0,0]"]),
+        ("\"_W\" \"0,0\" \"'_CAL\" pause", &["[5,5]"]),
+        ("\"_W\" pause \"5,5\"", &["'_CAL", "[0,0]"]),
     ] {
         let mut s = Session::new();
         s.script("LINE 1,1 2,2\n\nLINE 20,20 21,21\n\n").unwrap();
@@ -309,6 +313,19 @@ fn a_pause_for_a_corner_ends_with_that_corner() {
         assert!(s.running.is_none(), "{given} {typed:?}: {}", s.prompt_text());
         assert_eq!(lines(&s), 1, "{given} {typed:?}");
     }
+}
+
+/// `_G` asks for a name: a point there is refused, so it is not a corner a pause waits for.
+#[test]
+fn a_point_at_the_group_name_does_not_answer_a_pause() {
+    let mut s = Session::new();
+    s.script("LINE 1,1 2,2\n\nLINE 20,20 21,21\n\n").unwrap();
+    s.cmdline("(command \"_.ERASE\" \"_G\" pause \"_L\" \"\")").unwrap();
+    let asked = s.prompt_text();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_eq!(s.prompt_text(), asked);
+    assert!(s.running.is_some(), "the routine still waits for the name");
+    assert_eq!(lines(&s), 2);
 }
 
 /// A pause that began inside `'CAL` is for CAL: when CAL ends with a value for a tracking point, a transparent command
