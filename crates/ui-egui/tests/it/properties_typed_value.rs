@@ -131,6 +131,24 @@ fn a_field_nothing_is_typed_in_follows_an_undo() {
     assert_eq!(start_x(&h, &first), 3.0);
 }
 
+/// Typed text stays through a script setting the same value and an undo of that.
+#[test]
+fn typed_text_outlives_a_drawing_that_agrees_with_it_for_a_while() {
+    let (mut h, first, second) = two_lines();
+    // As the field shows 3, so that the drawing's value reads the same.
+    type_into(&mut h, "Start X", "3.0000");
+    h.state_mut().run("properties.set", json!({ "handles": [first], "start": [3.0, 0.0] })).unwrap();
+    h.run_steps(3);
+    assert_eq!(start_x(&h, &first), 3.0);
+    h.state_mut().run("undo", json!({})).unwrap();
+    h.state_mut().run("select", json!({ "handles": [first] })).unwrap();
+    h.run_steps(3);
+    assert_eq!(start_x(&h, &first), 0.0);
+    h.state_mut().run("select", json!({ "handles": [second] })).unwrap();
+    h.run_steps(3);
+    assert_eq!(start_x(&h, &first), 3.0);
+}
+
 #[test]
 fn a_current_property_typed_with_nothing_selected_is_set_when_an_object_is_picked() {
     let mut h = window(|app| {

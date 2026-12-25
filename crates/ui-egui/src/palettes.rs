@@ -727,12 +727,13 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
     typing.objects
 }
 
-/// An editable numeric/text field that commits on Enter or focus loss. While it has the keyboard it
-/// keeps its text and the value that text was typed over: a field nothing was typed in follows the
-/// drawing, or leaving it would write back a value an undo had changed.
+/// An editable numeric/text field that commits on Enter or focus loss. Typed text is kept while the
+/// field has the keyboard; until something is typed the field follows the drawing, or leaving it
+/// would write back a value an undo had changed.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
-    let kept = ui.data(|d| d.get_temp::<(String, String)>(id)).filter(|(over, text)| over != text);
-    let mut buf = kept.map_or_else(|| value.clone(), |(_, text)| text);
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let was_typed = typed.is_some();
+    let mut buf = typed.unwrap_or_else(|| value.clone());
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
@@ -741,9 +742,11 @@ fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> 
     // unfocused, which dropped the typed text every frame.
     if ui.memory(|m| m.has_focus(te)) {
         note_typing(ui, te);
-        ui.data_mut(|d| d.insert_temp(id, (value.clone(), buf.clone())));
+        if was_typed || resp.changed() {
+            ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        }
     } else {
-        ui.data_mut(|d| d.remove::<(String, String)>(id));
+        ui.data_mut(|d| d.remove::<String>(id));
     }
     if resp.lost_focus() && buf != value {
         out = Some(buf);
