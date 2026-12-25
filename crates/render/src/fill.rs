@@ -88,19 +88,19 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
 }
 
 /// What `f` gives for the lowest of the steps 0 to `last` it gives anything for, without going through them all. It is taken
-/// to give nothing up to that step and something from there to whichever answers first of the last step and one at three
-/// quarters of the way; the steps before that one are then tried by halves. The second is for a hatch near the limit of the
-/// fill: arcs flattened to a chord or two can cross more edges than finer ones do, so the coarsest can fail where that one
-/// does not.
+/// to give nothing up to that step and something from there to whichever answers first of the last step, one at three
+/// quarters of the way and one at half way; the steps before that one are then tried by halves. The second and the third are
+/// for a hatch near the limit of the fill: arcs flattened to a chord or two can cross more edges than finer ones do, so the
+/// coarser steps can fail where a finer one does not. A hatch that gives something only between the steps tried gets nothing.
 fn finest_step<T>(last: u32, mut f: impl FnMut(u32) -> Option<T>) -> Option<T> {
     let first = f(0);
     if first.is_some() || last == 0 {
         return first;
     }
     let (mut fails, mut gives) = (0, last);
-    let mut best = f(last).or_else(|| {
-        gives = last * 3 / 4;
-        f(gives)
+    let mut best = [last, last * 3 / 4, last / 2].into_iter().find_map(|n| {
+        gives = n;
+        f(n)
     })?;
     while gives - fails > 1 {
         let mid = fails + (gives - fails) / 2;
@@ -1317,7 +1317,7 @@ pub(crate) mod tests {
     #[test]
     fn the_finest_step_is_found_in_a_few_tries() {
         let steps = 14;
-        let coarse = steps * 3 / 4;
+        let coarse = steps / 2;
         for first in 0..=steps {
             for end in first.max(coarse)..=steps {
                 let mut tries = 0;
