@@ -1,8 +1,8 @@
 //! Command-line behaviour of the SPLINE, POLYGON and CIRCLE prompt machines.
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_engine::Session;
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 
 fn last(s: &Session) -> EntityKind {
     s.doc().unwrap().model.iter().last().map(|e| e.kind.clone()).unwrap()
@@ -122,4 +122,120 @@ fn polygon_radius_must_be_positive() {
         assert_eq!(s.doc().unwrap().model.len(), 1, "{input}: one polygon");
         assert!(matches!(last(&s), EntityKind::LwPolyline(p) if p.closed), "{input}");
     }
+}
+
+/// The ends of the lines drawn, in order.
+fn drawn_lines(s: &Session) -> Vec<(Vec2, Vec2)> {
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a.xy(), l.b.xy())) } else { None }).collect()
+}
+
+/// Enter at LINE's first point starts where the last line or arc ended. After an arc the line is
+/// tangent to it and only its length is asked.
+#[test]
+fn line_enter_continues_the_last_line_or_arc() {
+    let at = |x: f64, y: f64| Vec2::new(x, y);
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.script("LINE\n\n@0,5\n\n").unwrap();
+    assert_eq!(drawn_lines(&s), [(at(0.0, 0.0), at(10.0, 0.0)), (at(10.0, 0.0), at(10.0, 5.0))]);
+
+    // At its height too, which `@` keeps.
+    let mut s = Session::new();
+    s.script("LINE 0,0,5 10,0,5\n\nLINE\n\n@0,5\n\n").unwrap();
+    let level = |e: &EntityKind| matches!(e, EntityKind::Line(l) if l.a.z == 5.0 && l.b.z == 5.0);
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| level(&e.kind)).count(), 2);
+
+    // A vertical line's top end.
+    let mut s = Session::new();
+    s.script("LINE 0,0,0 10,0,0\n\nLINE 3,3,0 3,3,5\n\nLINE\n\n@0,5\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("no line") };
+    assert!((l.a.z, l.b.z) == (5.0, 5.0) && l.b.xy().near(at(3.0, 8.0), 1e-9), "{l:?}");
+
+    // A half circle drawn clockwise from 0,0 over 5,5 to 10,0 leaves downwards.
+    let mut s = Session::new();
+    s.script("ARC 0,0 5,5 10,0\n").unwrap();
+    s.script("LINE\n\n").unwrap();
+    let shown = s.preview(at(13.0, 4.0));
+    let Some(EntityKind::Line(l)) = shown.first().map(|e| &e.kind) else { panic!("no rubber band") };
+    assert!(l.b.xy().near(at(10.0, -5.0), 1e-9), "{l:?}");
+    s.script("3\n").unwrap();
+    // Relative polar tracking measures from the segment drawn.
+    assert!(s.last_segment.is_some_and(|(a, b)| a.near(at(10.0, 0.0), 1e-9) && b.near(at(10.0, -3.0), 1e-9)), "{:?}", s.last_segment);
+    // Undo asks for the length again, and once more for the first point, where Enter finds the
+    // same end; then points as usual.
+    s.script("U\nU\n\n4\n@1,0\n\n").unwrap();
+    let lines = drawn_lines(&s);
+    let near = |a: Vec2, b: Vec2| a.near(b, 1e-9);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(near(lines[0].0, at(10.0, 0.0)) && near(lines[0].1, at(10.0, -4.0)) && near(lines[1].1, at(11.0, -4.0)), "{lines:?}");
+
+    // A first point given after Undo is an ordinary one: the next point is asked, not a length.
+    let mut s = Session::new();
+    s.script("ARC 0,0 5,5 10,0\nLINE\n\nU\n20,0\n@1,0\n\n").unwrap();
+    assert_eq!(drawn_lines(&s), [(at(20.0, 0.0), at(21.0, 0.0))]);
+
+    let mut s = Session::new();
+    s.script("LINE\n\n").unwrap();
+    assert!(s.running.is_none() && logged(&s, "No line or arc to continue."));
+}
+
+/// A polyline's elevation runs along its normal: one facing down at elevation 5 lies at Z -5, and
+/// the line continued from it starts there.
+#[test]
+fn line_enter_continues_a_polyline_at_its_world_height() {
+    for (normal_z, height) in [(-1.0, -5.0), (1.0, 5.0)] {
+        let mut s = Session::new();
+        let made = s.execute("pline", &serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(handle, |e| {
+                e.common.extrusion = Vec3::new(0.0, 0.0, normal_z);
+                if let EntityKind::LwPolyline(p) = &mut e.kind {
+                    p.elevation = 5.0;
+                }
+            })
+            .unwrap();
+        s.script("LINE\n\n@0,5\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("no line") };
+        assert_eq!((l.a.z, l.b.z), (height, height), "normal Z {normal_z}");
+    }
+}
+
+/// The end Enter continued from belongs to the space it was found in: a program switching to
+/// paper space while LINE waits ends LINE instead of drawing from a model-space point.
+#[test]
+fn line_continuation_ends_when_the_space_changes() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &serde_json::json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    s.execute("mspace", &serde_json::json!({ "handle": vp["viewports"][0] })).unwrap();
+    s.script("LINE\n\n").unwrap();
+    assert!(s.running.is_some(), "continues from the model-space line");
+    s.execute("pspace", &serde_json::json!({})).unwrap();
+    let paper = cadcraft_doc::Space::Paper("Layout1".into());
+    let before = s.doc().unwrap().space(&paper).unwrap().iter().count();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), before, "nothing drawn in paper space");
+    assert_eq!(drawn_lines(&s).len(), 1);
+}
+
+/// The Block Editor shows another drawing as model space: a LINE continued before it opens or
+/// closes ends instead of drawing there.
+#[test]
+fn line_continuation_ends_when_the_block_editor_swaps_the_drawing() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\nLINE\n\n").unwrap();
+    s.execute("bedit", &serde_json::json!({ "name": "K", "create": true })).unwrap();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(drawn_lines(&s), [], "nothing drawn in the block");
+
+    s.script("LINE 0,0 0,10\n\nLINE\n\n").unwrap();
+    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(drawn_lines(&s).len(), 1, "only the line the drawing had");
 }

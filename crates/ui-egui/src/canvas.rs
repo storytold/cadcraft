@@ -117,6 +117,8 @@ pub struct CanvasState {
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,
+    /// What `list` was built of, for bringing it up to date after an edit.
+    built_of: Option<list::BuiltOf>,
     /// A rebuild for a new view running on a worker thread (see [`rebuild`]); `list` is drawn
     /// meanwhile.
     job: Option<rebuild::Job>,
@@ -296,6 +298,11 @@ impl CanvasState {
             highlight_key: self.hl_key,
             highlight_origin: self.hl_origin,
         }
+    }
+
+    /// No drawing is open: let go of the last one.
+    pub(crate) fn drawings_closed(&mut self) {
+        self.built_of = None;
     }
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
@@ -1009,7 +1016,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         {
             let filter = app.session.settings.previewfilter;
             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
+            app.canvas.hover = cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
             app.canvas.hover_world = view;

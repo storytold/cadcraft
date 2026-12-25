@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use cadcraft_geom::{Ellipse as GEllipse, Mat3};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc, json, line, lwpoly, targets, v3};
@@ -44,12 +46,14 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
         }
         _ => return None,
     };
-    // The pieces of a polyline are new objects, as when it explodes itself: its xdata goes.
-    let mut common = be.common.clone();
+    // The pieces of a polyline are new objects, as when it explodes itself: its xdata goes, and no
+    // piece stands for it. An ellipse does stand for its circle or arc: links to that follow.
+    let (mut handle, mut common) = (be.handle, be.common.clone());
     if matches!(be.kind, EntityKind::LwPolyline(_)) {
+        handle = Handle(0);
         common.xdata.clear();
     }
-    Some(kinds.into_iter().map(|kind| Entity { handle: Handle(0), common: common.clone(), kind }).collect())
+    Some(kinds.into_iter().map(|kind| Entity { handle, common: common.clone(), kind }).collect())
 }
 
 /// Put `piece`, made from the object `from` of block `blk` and already placed in plan, at the
@@ -246,18 +250,24 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
         });
     }
     v.extend(marks(true).filter_map(&line_entity));
-    if !g.value.is_empty() {
+    // The text, and the part after `\X` below the dimension line as an MTEXT of its own, as the
+    // dimension's `*D` block has them (#4861). The text above is the geometry's MTEXT contents,
+    // so it follows what that method gives; the part below is plain text, whose braces and
+    // backslashes are text in its MTEXT too.
+    let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
+    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (cadcraft_render::DimGeometry::mtext_plain(t), *at));
+    for (contents, at) in above.into_iter().chain(below) {
         v.push(Entity {
             handle: Handle(0),
             common: e.common.clone(),
             kind: EntityKind::MText(cadcraft_doc::MText {
-                insert: v3(g.text_pos),
+                insert: v3(at),
                 height: g.text_height,
                 width: 0.0,
                 attach: 5,
                 rotation: g.text_angle,
                 style: style.text_style.clone(),
-                contents: g.mtext_contents(),
+                contents,
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
@@ -452,34 +462,54 @@ fn explode_in(
             continue;
         }
         let Some(e) = s.doc()?.entity(*h).map(|e| (**e).clone()) else { continue };
-        let Some(parts) = pieces(s.doc()?, &e) else { continue };
+        let Some(mut parts) = pieces(s.doc()?, &e) else { continue };
         // The pieces of an object are new objects: its xdata goes with it. A block reference's
         // pieces are copies of the block's objects and keep theirs.
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
         let Some(removed) = d.remove_entity(*h) else { continue };
-        let mut copies = Vec::new();
-        for mut p in parts {
-            if own_pieces {
-                p.common.xdata.clear();
-            }
-            let old = p.handle;
-            p.handle = d.new_handle();
-            crate::cmd::blocks::roomtag::cut(&mut p);
-            copies.push((old, p.handle));
-            out.push(p.handle);
-            if let Some(st) = d.space_mut(space) {
-                st.push(p);
-            }
+        if own_pieces {
+            parts.iter_mut().for_each(|p| p.common.xdata.clear());
         }
-        // Room labels of a file inserted exploded: its block still has their links.
-        crate::cmd::blocks::roomtag::relink(d, &copies);
+        out.extend(push_pieces(d, space, parts));
         if !own_pieces && let Some(names) = s.record_names() {
             names.erased(&removed);
         }
     }
     s.set_selection(Vec::new());
     Ok(out)
+}
+
+/// Put `pieces`, the placed copies of a block's objects that still have those objects' handles, in
+/// `space` with new handles. Dimensions, hatches and room labels follow the pieces their own
+/// objects became. Returns the new handles.
+pub(crate) fn push_pieces(d: &mut cadcraft_doc::Drawing, space: &cadcraft_doc::Space, mut pieces: Vec<Entity>) -> Vec<Handle> {
+    let mut items = Vec::new();
+    let mut rest = pieces.as_mut_slice();
+    while !rest.is_empty() {
+        // An associative array gives its source objects once for each item: each item has its own
+        // links. A piece without a handle stands for no object of the block.
+        let mut seen = HashSet::new();
+        let n = rest.iter().take_while(|p| p.handle == Handle(0) || seen.insert(p.handle)).count();
+        let (item, others) = rest.split_at_mut(n);
+        items.push(crate::cmd::blocks::renumber(d, item));
+        crate::assoc::resnap(d, item);
+        rest = others;
+    }
+    let mut out = Vec::new();
+    for mut p in pieces {
+        crate::cmd::blocks::roomtag::cut(&mut p);
+        out.push(p.handle);
+        if let Some(st) = d.space_mut(space) {
+            st.push(p);
+        }
+    }
+    // Room labels of a file inserted exploded: its block still has their links. Each item of an
+    // array follows its own copies of the outlines.
+    for copies in &items {
+        crate::cmd::blocks::roomtag::relink(d, copies);
+    }
+    out
 }
 
 pub(super) fn run_explode(s: &mut Session, p: &Value) -> Result<Value> {

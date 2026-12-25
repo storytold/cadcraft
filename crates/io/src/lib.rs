@@ -165,6 +165,16 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
     write_framed(d, name, None)
 }
 
+/// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
+/// but with what a save of that version leaves out where the file can hold it all the same (#4870).
+pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
+    match dxf_write::recovery_tags(d, save_version(d)) {
+        // Only from 2013 on, so the text is UTF-8.
+        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        None => write(d, "recovery.dxf"),
+    }
+}
+
 /// Like [`write`], with the DXF/DWG version and binary DXF chosen by `opts`. Binary applies to
 /// DXF only; asking for it with another format is an error.
 pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<Vec<u8>> {
@@ -185,7 +195,9 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
         // The DWG bridge reads our R2000 DXF and writes the DWG at the version asked for. Without
         // one, at least 2004: R2000 DWG has no true colours, transparency, table styles or
         // gradients, so a drawing from an R2000 DXF doesn't lose them by default.
-        Some(Format::Dwg) if !opts.binary => write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg),
+        Some(Format::Dwg | Format::Dwt) if !opts.binary => {
+            write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg)
+        }
         _ if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{}`", ext(name)))),
         _ => write_framed(d, name, None),
     }
@@ -196,7 +208,7 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
 /// objects); for other formats, nothing.
 pub fn write_noted(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
     let name = name.as_ref();
-    if matches!(Format::from_path(name), Some(Format::Dwg)) && !opts.binary {
+    if matches!(Format::from_path(name), Some(Format::Dwg | Format::Dwt)) && !opts.binary {
         return write_dwg(d, opts.version.unwrap_or_else(|| save_version(d).max(Version::R2004)));
     }
     write_with(d, name, opts).map(|b| (b, craft_dwg::Unwritten::new()))

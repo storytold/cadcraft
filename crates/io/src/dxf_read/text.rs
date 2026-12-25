@@ -47,6 +47,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     // The MTEXT's own groups: an embedded object (group 101) reuses their codes (44 is its
     // column width, not the line spacing factor).
     let columns = mtext_dxf::read_columns(tags);
+    let linked = mtext_dxf::linked_columns(tags);
     let tags = mtext_dxf::own(tags);
     let t = T(tags);
     // Contents: code 3 chunks followed by code 1.
@@ -90,8 +91,9 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
         height: t.fd(40, 0.2).max(1e-9),
         // An MTEXT's width is one column's: with columns, the column width (48, or 44 of the
         // embedded object) rather than 41, which ZWCAD and AutoCAD write as the total width.
-        width: match &columns {
-            Some((_, w)) if *w > 0.0 => *w,
+        width: match (&columns, &linked) {
+            (Some((_, w)), _) if *w > 0.0 => *w,
+            (_, Some((w, _, _))) if *w > 0.0 => *w,
             _ => t.fd(41, 0.0).max(0.0),
         },
         attach,
