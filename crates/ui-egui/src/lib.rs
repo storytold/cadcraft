@@ -799,6 +799,9 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
+        // A built-in alias turned off can be a user alias too: that one routes as its command, as when typed.
+        let user = cadcraft_engine::cmd::file::built_in_alias_off(name).then(|| cadcraft_engine::cmd::file::user_alias_command(name)).flatten();
+        let name = user.as_deref().unwrap_or(name);
         if clipboard::defer(self, name, None) {
             return;
         }

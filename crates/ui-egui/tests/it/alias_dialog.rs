@@ -270,19 +270,28 @@ fn a_built_in_alias_can_be_renamed_and_turned_off() {
     click(&mut h, "Edit…");
     fill(&mut h, "zzci", "CIRCLE");
     assert_eq!(resolve_alias("c"), "circle", "nothing is applied yet");
+    // A script turns L off and gives ZZCO to COPY meanwhile: the dialog does not undo it later.
+    h.state_mut().run("aliasedit", json!({ "set": { "zzco": "copy" }, "builtin": { "l": false } })).unwrap();
     click(&mut h, "Apply");
     assert_eq!((resolve_alias("c").as_str(), resolve_alias("zzci").as_str()), ("c", "circle"));
     // H opens the Hatch dialog when typed, until it is turned off.
     select(&mut h, "h");
     click(&mut h, "Turn off");
     click(&mut h, "OK");
+    assert_eq!((resolve_alias("l").as_str(), resolve_alias("zzco").as_str()), ("l", "copy"), "the script's changes stay");
     // Enter on a typed H does not take HATCH from the suggestions either.
     h.state_mut().cmd.buffer = "h".into();
     cadcraft_ui_egui::cmdline::submit(h.state_mut());
     h.state_mut().start("h");
     assert_eq!(h.state().ui.dialog, None, "H starts nothing");
     h.state_mut().cmdline("hatch");
-    assert!(h.state().ui.dialog.is_some(), "HATCH still opens its dialog");
+    let hatch = h.state_mut().ui.dialog.take();
+    assert!(hatch.is_some(), "HATCH still opens its dialog");
+    // So does H as the user's own alias, started from a script or a button.
+    h.state_mut().run("aliasedit", json!({ "set": { "h": "hatch" } })).unwrap();
+    h.state_mut().start("h");
+    assert_eq!(h.state().ui.dialog, hatch);
+    h.state_mut().run("aliasedit", json!({ "remove": ["h"] })).unwrap();
     // Turned on again, both are as they were.
     h.state_mut().ui.dialog = None;
     h.state_mut().cmdline("aliasedit");

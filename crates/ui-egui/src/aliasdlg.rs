@@ -147,17 +147,28 @@ pub fn save_form(st: &mut AliasDlgState) {
 
 /// Send the changes to ALIASEDIT; true when it took them all. ALIASEDIT applies aliases one by
 /// one, so after a refusal the dialog reads back what it holds instead of assuming nothing changed.
+/// The edits then go on top of what was read, so the next Apply does not undo a change a script made
+/// while the dialog was open.
 pub fn apply(app: &mut CadApp) -> bool {
     let Some(st) = app.alias_dlg.as_ref() else { return true };
     let set: Map<String, Value> = st.user.iter().filter(|(a, c)| st.applied.get(*a) != Some(*c)).map(|(a, c)| (a.clone(), json!(c))).collect();
-    let remove: Vec<&String> = st.applied.keys().filter(|a| !st.user.contains_key(*a)).collect();
-    let builtin: Map<String, Value> = st.off.symmetric_difference(&st.applied_off).map(|a| (a.clone(), json!(!st.off.contains(a)))).collect();
+    let remove: Vec<String> = st.applied.keys().filter(|a| !st.user.contains_key(*a)).cloned().collect();
+    let (turn_off, turn_on): (Vec<String>, Vec<String>) = st.off.symmetric_difference(&st.applied_off).cloned().partition(|a| st.off.contains(a));
+    let builtin: Map<String, Value> =
+        turn_off.iter().map(|a| (a.clone(), json!(false))).chain(turn_on.iter().map(|a| (a.clone(), json!(true)))).collect();
     if set.is_empty() && remove.is_empty() && builtin.is_empty() {
         return true;
     }
     let r = app.run("aliasedit", json!({ "set": set, "remove": remove, "builtin": builtin }));
     let (applied, applied_off, file) = current(app);
     let Some(st) = app.alias_dlg.as_mut() else { return r.is_ok() };
+    let edited: Vec<(String, String)> = set.keys().filter_map(|a| st.user.get_key_value(a)).map(|(a, c)| (a.clone(), c.clone())).collect();
+    st.user = applied.clone();
+    st.user.retain(|a, _| !remove.contains(a));
+    st.user.extend(edited);
+    st.off = applied_off.clone();
+    st.off.retain(|a| !turn_on.contains(a));
+    st.off.extend(turn_off);
     st.applied = applied;
     st.applied_off = applied_off;
     st.file = file;
