@@ -1,13 +1,14 @@
  # File-format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-14 · **Change:** minor (the corpus baseline: what it records and how to run and update it; named page setups (PLOTSETTINGS) read and written (#1563); previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-24 · **Change:** minor (headline: what saving can still lose; previously: the corpus baseline: what it records and how to run and update it; named page setups (PLOTSETTINGS) read and written (#1563); previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
 
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
 [target-app-parity.md](target-app-parity.md).
 
 **Headline (estimated):** file formats ≈ **30%** of AutoCAD's. Opening the commonest 2D DXF/DWG
-drawings works, but saving is lossy: everything CADCraft doesn't model is dropped, and no test
+drawings works, but saving can still lose data (DXF writes back what CADCraft doesn't model; through DWG,
+custom-class objects without data for the version written are dropped), and no test
 uses a real third-party file. DXF and DWG save at 2000–2018 (2018 by default, #421). Remaining: **≈ 170–280 Opus 5.5 hours**:
 ≈ 40–60 h for DXF/DWG fidelity (the part that decides beta), ≈ 110–180 h for the other formats
 below, and ≈ 20–40 h for 3D exchange formats that wait for 3D modelling.
@@ -189,6 +190,7 @@ cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | Headline: DXF writes back what isn't modelled; percentages not re-scored |
 | 2026-12-14 | minor | Tests: the corpus baseline (`crates/io/corpus/baseline.json`, `cargo xtask corpus --baseline FILE`): a run fails on a file or route that does worse than recorded, and how to update it. Percentages and hours not re-scored |
 | 2026-12-07 | minor | Named page setups (the PLOTSETTINGS objects of the `ACAD_PLOTSETTINGS` dictionary) are read into the drawing and written from it in DXF and DWG, instead of kept raw (#1563) |
 | 2026-12-04 | minor | Re-audit against main 9a1c0919 (code only, nothing run): PDF import row (PDFIMPORT landed, #3419 which lands #3375; PDFATTACH still missing); SHX fonts are read and drawn (#1944); dynamic block reference actions and grips (#3424); proxy entities drawn from their proxy graphics (#2697, #3435, #3437); three duplicate DIMENSION rows merged into one; raster pyramid noted (#2505, which lands #1756); DXF and DWG code now lives in craft-libs, so the paths are corrected; io test count 86 → 197. Percentages and hours not re-scored |
