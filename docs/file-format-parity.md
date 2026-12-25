@@ -1,6 +1,6 @@
  # File-format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-04 · **Change:** minor (re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-14 · **Change:** minor (the corpus baseline: what it records and how to run and update it; named page setups (PLOTSETTINGS) read and written (#1563); previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
 
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
@@ -42,7 +42,8 @@ title/header suppression.
 
 | DWG version | Code | AutoCAD 2027 | CADCraft read | CADCraft write | Tested how |
 |---|---|---|---|---|---|
-| R1.0–R2.6, R9, R10, R11/R12 | MC0.0–AC1009 | read | **no** (`is_dwg`, now `craft_dwg::is_dwg` in craft-libs and not re-read on 2026-12-04, accepted only `AC10xx` magic; acadrust doesn't target pre-R13) | no | — |
+| R11/R12 | AC1009 | read | **yes** (#4313): `craft_dwg::is_dwg` accepts the magic and acadrust 0.6.9's legacy dispatch (`AC1009`/`AD1009`) reads it with no version gate | no | synthetic read (`r12_ac1009_dwg_reads`, #4313) |
+| R1.0–R2.6, R9, R10 | MC0.0–AC1006 | read | **no** outside `AC1009`: `is_dwg` needs an `AC10` magic (rejects `MC0.0`); acadrust's dispatch also names `AC1006` (R10) but nothing proves it, and refuses `AC1002`/`AC1004` | no | — |
 | R13 | AC1012 | read | acadrust claims support; untested | no | none |
 | R14 | AC1014 | read, write | acadrust claims support; untested | **no** | none |
 | 2000–2002 | AC1015 | read, write | yes via bridge | yes, when asked for (no true colours, transparency or table styles: the format has none) | synthetic round trips (`dwg_at_every_version_reads_back`, `dwg_roundtrip_keeps_non_ascii_text`) |
@@ -112,7 +113,8 @@ R2000 structure with the selected `$ACADVER`, version-specific groups and UTF-8 
 | Tables: VPORT, VIEW, UCS, APPID | yes | yes: saved viewport configurations (#504) with each tile's view twist (51), named views, UCSs | UCS elevation lost |
 | Objects: LAYOUT, DICTIONARY, XRECORD, TABLESTYLE, DIMASSOC | yes | yes | |
 | Objects: GROUP, MLINESTYLE, MLEADERSTYLE, IMAGEDEF, SCALE | yes | yes (groups #417, scale list #468) | |
-| Objects: VISUALSTYLE, PLOTSETTINGS, materials, field objects and other unmodelled objects | kept raw (#528) | written back as read; a proxy object (ACAD_PROXY_OBJECT) keeps its class: its group 91 is renumbered to the written CLASSES, which keep the class it names, and one whose number names no class is dropped (#1812) | not editable |
+| Objects: PLOTSETTINGS (named page setups, `ACAD_PLOTSETTINGS` dictionary) | yes | yes: each setup's name, Model or layout kind (group 70 bit 1024) and page settings; a setup not changed is written back as read, and a changed one keeps the groups CADCraft doesn't model, its xdata, extension dictionary and reactors (#1563) | no command lists or applies them yet (#1563); a dictionary with a default (ACDBDICTIONARYWDFLT) and objects it doesn't list are kept raw, not read |
+| Objects: VISUALSTYLE, materials, field objects and other unmodelled objects | kept raw (#528) | written back as read, but a DXF 2013 or later leaves out visual styles that came from an earlier file in its layout, with what they own, and says so (#4785); a proxy object (ACAD_PROXY_OBJECT) keeps its class: its group 91 is renumbered to the written CLASSES, which keep the class it names, and one whose number names no class is dropped (#1812) | not editable |
 | Foreign xdata, extension dictionaries, reactors, unmodelled objects, colour books | kept raw (#528); an entity's xdata is part of the entity, so COPY, MIRROR, ARRAY and paste keep it on the copies (EXPLODE pieces don't); a renamed layer, block, linetype, text style or dimension style keeps its own; readable per application through `entities {xdata}`, `properties` and AutoLISP `entget` (`-3`) | written back, handles remapped, references to deleted objects dropped; an entity's xdata is editable (`properties.set {xdata}`, `entmod`, `entmake`), with an APPID record written for each application | through DWG: xdata on table records and blocks, entity colour books and reactors, custom-class objects lost (acadrust) |
 | Objects: dynamic block data (ACAD_EVALUATION_GRAPH, BLOCK…PARAMETER, BLOCK…ACTION, grips) | read into a model (`dynblock`, `blocks.dynamic`): parameters, visibility states, value sets, stretch and lookup actions; references: their dynamic block, values and custom properties (`blocks.reference`, Properties ▸ Custom); kept raw (#528) | written back as read; a changed reference is written as AutoCAD writes it (a new anonymous block with its `AcDbBlockRepBTag`, the objects' `AcDbBlockRepETag`, the reference's representation data) | visibility states, lookups (both ways), distances and positions can be changed (`blocks.reference.set`, Properties ▸ Custom, #860, #878), running the stretch and move actions that follow, and their grips show and drag (#883); polar, XY, angle, position, flip, base point and alignment parameters and the rotate, flip, scale, array and polar stretch actions are applied too, with their grips (#3424, which lands #963, #993, #1030, #1098, #1699, #1723 and #1752; `crates/doc/src/dynblock/apply.rs`; the new grips were not looked at on screen, as gaps.md F3 says); no authoring; DWG open and save keep it too (checked with an AutoCAD dynamic block; PR #1000, which kept the C++ class names the file gives, was closed without merging; whether DWG keeps them since is not checked) |
 | Handles and owners | entity handles kept; others regenerated | consistent | stable across CADCraft re-saves (#495); other programs' table and object handles renumbered once |
@@ -124,7 +126,7 @@ R2000 structure with the selected `$ACADVER`, version-specific groups and UTF-8 
 
 | Format | AutoCAD 2027 | CADCraft | Hours to parity (est.) |
 |---|---|---|---|
-| DWT templates | open, save | NEW/QNEW from `.dwt` and `.dxf` templates, SAVEAS `.dwt` (#552); LAYOUT SAveas writes one layout and the named objects it uses as a `.dwt` (`layout.saveas`) | 0–1 |
+| DWT templates | open, save | NEW/QNEW from `.dwt` and `.dxf` templates, SAVEAS `.dwt` (#552); LAYOUT SAveas writes one layout and the named objects it uses as a `.dwt` (`layout.saveas`), and LAYOUT Template adds layouts of a `.dwt`, `.dwg` or `.dxf` with what they use (`layout.template`, #1183) | 0–1 |
 | DWS standards | open, save, CHECKSTANDARDS | no | 6–10 |
 | PDF output (PLOT, EXPORTPDF) | multi-sheet, layers, searchable text, hyperlinks | vector PDF with lineweights, real text in embedded TrueType subsets, layers (OCG), several sheets per file and hyperlinks (#567, #571); object transparency as PDF alpha when "Plot transparency" is on (the option isn't saved in DXF/DWG: no public plot layout flag) | 1–2 |
 | PDF import (PDFIMPORT) and PDF underlays (PDFATTACH) | yes | **partial**: PDFIMPORT (alias PDFI, #3419, which lands #3375; `crates/io/src/pdf_read.rs`, [pdf-import.md](pdf-import.md)) imports one page as lines, polylines, solid hatches and text; raster images, Type 3 glyphs, gradient and pattern fills are not imported, each named in a read note. PDFATTACH: **no** (no command in `crates`) | not re-estimated (was 15–25) |
@@ -152,10 +154,43 @@ external validator runs in CI (ezdxf's audit was run by hand once, 2026-10-06). 
 a licensed real-file corpus with an open → save → re-open → compare test per file, and checking
 our output in AutoCAD black-box.
 
+### Corpus baseline
+
+`cargo xtask corpus ../cadcraft-corpus` opens, saves and reopens every drawing of a checkout of
+`storytold/cadcraft-corpus` and reports what each round trip lost, added or changed (it reports;
+only `CADCRAFT_CORPUS_STRICT=1` fails, on a file that does not open, save or reopen). A baseline
+turns the report into a check: `crates/io/corpus/baseline.json` holds, per corpus file and route,
+whether it opens and saves, the records the writer cannot write, and the lost, added and changed
+counts per category. Counts only, no detail text, so rewording a detail or renumbering a handle
+does not change it.
+
+```sh
+# check a run: fails on a regression
+cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json
+# after a fix, or when the corpus changed: rewrite the baseline, read the diff, commit it
+cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json --update-baseline
+```
+
+- **Regression (fails):** a file that no longer opens, a route that no longer saves or reopens, any
+  panic (even if the baseline was written with it; the DWG library's own caught panics, "failed on this file" and "worker stopped", count), a file whose census did not run, a lost, added or changed count above the
+  baseline's, a new type the writer cannot write, a corpus file with no baseline row, or a baseline
+  row whose file is not in the corpus.
+- **Better than the baseline (said, not failed):** the same counts below the baseline's. Lower the
+  baseline in the same pull request as the fix, so a later regression is caught from the new level;
+  `--baseline-exact` fails on this too.
+- **A new corpus file** fails until its rows are in the baseline: `--update-baseline`, then read
+  what the file loses in the diff. Accepting a loss is a visible change to the file.
+- A baseline run needs the whole folder, both routes and the file census, so `--baseline` refuses a
+  single file, `--same-format`, `--no-census` and `--tolerance`. It also fails when the walk could
+  not read the folder in full (an unreadable subfolder, a folder past the limits), and refuses a
+  baseline file inside the report folder, which the run rewrites.
+
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-14 | minor | Tests: the corpus baseline (`crates/io/corpus/baseline.json`, `cargo xtask corpus --baseline FILE`): a run fails on a file or route that does worse than recorded, and how to update it. Percentages and hours not re-scored |
+| 2026-12-07 | minor | Named page setups (the PLOTSETTINGS objects of the `ACAD_PLOTSETTINGS` dictionary) are read into the drawing and written from it in DXF and DWG, instead of kept raw (#1563) |
 | 2026-12-04 | minor | Re-audit against main 9a1c0919 (code only, nothing run): PDF import row (PDFIMPORT landed, #3419 which lands #3375; PDFATTACH still missing); SHX fonts are read and drawn (#1944); dynamic block reference actions and grips (#3424); proxy entities drawn from their proxy graphics (#2697, #3435, #3437); three duplicate DIMENSION rows merged into one; raster pyramid noted (#2505, which lands #1756); DXF and DWG code now lives in craft-libs, so the paths are corrected; io test count 86 → 197. Percentages and hours not re-scored |
 | 2026-10-30 | minor | Raster images: the picture is loaded from its file when a drawing opens and drawn on screen and in PNG output (#1756, viewport part; based on #1029) |
 | 2026-10-30 | minor | An entity's xdata is exposed: `entities {xdata: true or "APP"}` and `properties` list it typed by group code, `properties.set {xdata}` replaces or removes one application's data (checked as hostile input), AutoLISP `entget` takes the application list and returns the `-3` group, `entmod`/`entmake` take it, `regapp` registers names; the APPID table is written as before |

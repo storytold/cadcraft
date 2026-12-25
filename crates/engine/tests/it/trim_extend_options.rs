@@ -106,6 +106,27 @@ fn fence_crossing_one_line_twice_trims_both_parts() {
     assert_eq!(lines(&s), with_edges(&[((-5.0, 0.0), (15.0, 0.0)), ((0.0, 2.0), (10.0, 2.0))]));
 }
 
+/// The fence cuts away the part of `edge` that crosses the last line before it comes to that line.
+#[test]
+fn a_part_the_fence_has_trimmed_away_cuts_nothing_after() {
+    let mut s = Session::new();
+    let mut line = |a: [f64; 2], b: [f64; 2]| s.execute("line", &json!({ "points": [a, b] })).unwrap()["handles"][0].clone();
+    let (stop, edge) = (line([2.0, -5.0], [2.0, 5.0]), line([-5.0, 0.0], [10.0, 0.0]));
+    line([6.0, -5.0], [6.0, 5.0]);
+    s.execute("trim", &json!({ "fence": [[8, -1], [8, 2], [5, 2]], "edges": [stop, edge] })).unwrap();
+    assert_eq!(lines(&s), vec![((-5.0, 0.0), (2.0, 0.0)), ((2.0, -5.0), (2.0, 5.0)), ((6.0, -5.0), (6.0, 5.0))]);
+}
+
+/// A text's box is wider than its letters: a window that touches only the box finds nothing to trim.
+#[test]
+fn a_window_beside_a_text_does_not_say_the_text_cannot_be_trimmed() {
+    let mut s = Session::new();
+    s.execute("text", &json!({ "at": [0, 0], "height": 1, "text": "LEVEL il." })).unwrap();
+    let mut trim = |x: f64| s.execute("trim", &json!({ "crossing": [[x, -3], [x, 3]] })).unwrap_err().to_string();
+    assert_eq!(trim(1.0), "Cannot trim that object.");
+    assert_eq!(trim(7.0), "No objects found.");
+}
+
 #[test]
 fn crossing_window_trims_what_it_touches() {
     let mut s = ladder();
@@ -235,4 +256,26 @@ fn json_forms_take_fence_crossing_edge_mode_and_mode() {
     let r = s.execute("extend", &json!({ "fence": [[3, -1], [3, 1]] })).unwrap();
     assert_eq!(r["extended"], 1);
     assert_eq!(lines(&s), vec![((0.0, 0.0), (10.0, 0.0)), ((10.0, -5.0), (10.0, 5.0))]);
+}
+
+#[test]
+fn quick_mode_trims_a_circle_back_to_a_tangent_circle() {
+    // #3843: a fillet circle tangent to a boss off the axes (the centre distance rounds an ulp
+    // past the radii sum). Trimming its outer part leaves the arc from the tangent point to the line.
+    let mut s = Session::new();
+    s.script("CIRCLE -0.75,1.875 0.8125\nCIRCLE 0.5859769567836768,2.405633414838367 0.625\nLINE 0.586,1.5 0.586,3.5\n\n").unwrap();
+    s.script("TRIM -0.039,2.4056\n\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let arcs: Vec<_> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Arc(a) = &e.kind { Some((a.radius, a.start.to_degrees(), a.end.to_degrees())) } else { None })
+        .collect();
+    assert_eq!(arcs.len(), 1, "the fillet circle was erased or left whole: {arcs:?}");
+    let (radius, start, end) = arcs[0];
+    assert!((radius - 0.625).abs() < 1e-9, "{arcs:?}");
+    assert!((start.rem_euclid(360.0) - 201.66).abs() < 0.01, "should start at the tangent point: {arcs:?}");
+    assert!((end.rem_euclid(360.0) - 90.0).abs() < 0.1, "should end at the line: {arcs:?}");
 }

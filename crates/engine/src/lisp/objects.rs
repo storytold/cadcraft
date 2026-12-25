@@ -20,7 +20,7 @@ use cadcraft_doc::{Drawing, Handle};
 use craft_dxf::Tag;
 
 use super::LispError;
-use super::drawing::{arity, ename, groups_to_list, string};
+use super::drawing::{arity, convert_angles, ename, groups_to_list, string};
 use super::eval::{Ctx, Flow};
 use super::value::Value;
 
@@ -144,11 +144,16 @@ fn pointer_group(code: i32) -> bool {
 }
 
 /// The object `written` as an entity list: `(-1 . name)`, its type and its groups, with its
-/// handle (group 5, a DIMSTYLE's 105) as its name's and pointers as entity names.
+/// handle (group 5, a DIMSTYLE's 105) as its name's and pointers as entity names. The angles of a
+/// text style, view or viewport are in radians, as in an entity's list and as `entmake` reads them.
 fn object_list(names: &mut Names, d: &Drawing, recs: &Records, name: Handle, written: &str) -> Value {
     let Some((kind, tags, _)) = recs.record(written) else { return Value::Nil };
     let mut items = vec![Value::cons(Value::Int(-1), Value::Ename(name)), Value::cons(Value::Int(0), Value::str(kind))];
-    for v in groups_to_list(tags) {
+    let mut tags = tags.to_vec();
+    if matches!(kind.as_str(), "STYLE" | "VIEW" | "VPORT") {
+        convert_angles(kind, &mut tags, f64::to_radians);
+    }
+    for v in groups_to_list(&tags) {
         let code = v.car().as_number().map(|c| c as i32);
         let text = match v.cdr() {
             Value::Str(s) => Some(s.to_string()),

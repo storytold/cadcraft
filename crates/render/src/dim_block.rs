@@ -2,16 +2,17 @@
 
 use cadcraft_doc::{Common, Dimension, Line, MText, Solid};
 
-use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dimension_in};
+use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dimension_in_space};
 
 /// Anonymous dimension blocks (`*D1`…) with the rendered geometry, as consumers expect.
 ///
-/// The entities of the block of dimension `dm` on layer `layer`, with handle 0. The DXF/DWG
-/// writer makes the blocks of a saved file with it.
-pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str) -> Vec<Entity> {
+/// The entities of the block of dimension `dm` on layer `layer`, with handle 0, measured as in
+/// paper space (`paper`) or model space. The DXF/DWG writer makes the blocks of a saved file
+/// with it.
+pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in(d, dm);
+    let g = dimension_in_space(d, dm, paper);
     let mut out = Vec::new();
     // Each part in its style colour (DIMCLRD, DIMCLRE, DIMCLRT), ByBlock when the style says so,
     // as AutoCAD writes them: readers that draw the block drew every part ByBlock, i.e. in the
@@ -59,8 +60,10 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str) -> Vec<Entit
     }
     // The text, and the part after `\X` below the dimension line as a second MTEXT, as AutoCAD
     // writes it (#1055).
-    let texts = std::iter::once((g.value.clone(), g.text_pos)).chain(g.below.clone());
-    for (contents, at) in texts.filter(|(t, _)| !t.is_empty()) {
+    // The text above keeps its formatting codes (#2854); the part below is plain text.
+    let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
+    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (DimGeometry::plain_mtext_code(t), *at));
+    for (contents, at) in above.into_iter().chain(below) {
         out.push(Entity {
             handle: Handle(0),
             common: text_c.clone(),
@@ -71,7 +74,7 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str) -> Vec<Entit
                 attach: 5,
                 rotation: g.text_angle,
                 style: style.text_style.clone(),
-                contents: DimGeometry::mtext_code(&contents),
+                contents,
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,

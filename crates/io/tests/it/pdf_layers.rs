@@ -273,3 +273,265 @@ fn layers_past_the_cap_print_without_a_pdf_layer() {
     assert_eq!(pdf_read::drawn(c).iter().filter(|o| o.op == "m").count(), 4097);
     assert_eq!((pdf_read::count(c, "BDC"), pdf_read::count(c, "EMC")), (4096, 4096));
 }
+
+#[test]
+fn portrait_media_turns_landscape_sheets_for_printers() {
+    let d = layered();
+    let page = |o: serde_json::Value| read(&plot(&d, &Space::Model, &o).unwrap()).pages.into_iter().next().unwrap();
+    // The page's transforms (`cm`): the writer's own y flip, and the quarter turn when turned.
+    let cms = |p: &pdf_read::Page| -> Vec<Vec<f64>> { pdf_read::ops(&p.content).into_iter().filter(|o| o.op == "cm").map(|o| o.nums).collect() };
+    let plain = page(json!({ "paper": "Letter", "landscape": true }));
+    assert_eq!(plain.media, [0.0, 0.0, 792.0, 612.0]);
+    assert!(cms(&plain).is_empty());
+    // On portrait media: a portrait page, the sheet turned a quarter turn counterclockwise.
+    let turned = page(json!({ "paper": "Letter", "landscape": true, "portraitMedia": true }));
+    assert_eq!(turned.media, [0.0, 0.0, 612.0, 792.0]);
+    assert!(cms(&turned).iter().any(|m| m == &[0.0, 1.0, -1.0, 0.0, 612.0, 0.0]), "{:?}", cms(&turned));
+    // A portrait sheet is not turned.
+    let portrait = page(json!({ "paper": "Letter", "landscape": false, "portraitMedia": true }));
+    assert_eq!(portrait.media, [0.0, 0.0, 612.0, 792.0]);
+    assert!(cms(&portrait).is_empty());
+}
+
+fn plot_a4_with_saved_rotation(rotation: i64, options: serde_json::Value) -> pdf_read::Page {
+    let mut d = Drawing::new_metric();
+    let space = Space::Paper("Layout1".into());
+    add_line(&mut d, &space, "0", (20.0, 20.0), (120.0, 20.0));
+    add_line(&mut d, &space, "0", (120.0, 20.0), (120.0, 60.0));
+
+    let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    page.paper = "A4".into();
+    page.width_mm = 210.0;
+    page.height_mm = 297.0;
+    page.landscape = matches!(rotation, 1 | 3);
+    page.file_paper = Some((210.0, 297.0, rotation));
+    let dxf = cadcraft_io::write(&d, "rotation.dxf").unwrap();
+    let reopened = cadcraft_io::read(&dxf, "rotation.dxf").unwrap();
+    assert_eq!(reopened.layout("Layout1").unwrap().page.file_paper, Some((210.0, 297.0, rotation)));
+    read(&plot(&reopened, &space, &raw(options)).unwrap()).pages.into_iter().next().unwrap()
+}
+
+fn check_saved_half_turn(size_mm: (f64, f64), options: serde_json::Value, turns: bool) {
+    let points = |page: &pdf_read::Page| -> Vec<Vec<f64>> {
+        pdf_read::drawn(&page.content).into_iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).map(|o| o.nums).collect()
+    };
+    for (a, b) in [(0, 2), (1, 3)] {
+        let (normal, opposite) = (plot_a4_with_saved_rotation(a, options.clone()), plot_a4_with_saved_rotation(b, options.clone()));
+        assert_eq!(normal.media, opposite.media, "group 73 values {a} and {b} must keep the same page size; options: {options}");
+        let (w, h) = if a == 0 { size_mm } else { (size_mm.1, size_mm.0) };
+        assert!(
+            (normal.media[2] - w * 72.0 / 25.4).abs() < 0.02 && (normal.media[3] - h * 72.0 / 25.4).abs() < 0.02,
+            "wrong media for group 73 {a}: {:?}; options: {options}",
+            normal.media
+        );
+        let (first, second) = (points(&normal), points(&opposite));
+        assert!(!first.is_empty(), "the asymmetric mark must be plotted");
+        if !turns {
+            assert_eq!(first, second, "different paper must not use the saved half-turn; options: {options}");
+            continue;
+        }
+        assert_ne!(first, second, "opposite group 73 rotations {a} and {b} must not plot identical marks; options: {options}");
+        assert_eq!(first.len(), second.len());
+        for (p, q) in first.iter().zip(&second) {
+            assert!(
+                (p[0] + q[0] - normal.media[2]).abs() < 0.02 && (p[1] + q[1] - normal.media[3]).abs() < 0.02,
+                "group 73 values {a} and {b}: {p:?} and {q:?} must differ by a half-turn about the page centre; options: {options}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opposite_dxf_plot_rotations_turn_the_pdf_marks() {
+    check_saved_half_turn((210.0, 297.0), json!({}), true);
+    check_saved_half_turn((210.0, 297.0), json!({"width": 210.0, "height": 297.0}), true);
+}
+
+#[test]
+fn a_small_paper_size_difference_keeps_the_saved_half_turn() {
+    check_saved_half_turn((209.9, 297.0), json!({"width": 209.9, "height": 297.0}), true);
+}
+
+#[test]
+fn reversed_paper_dimensions_keep_the_saved_half_turn() {
+    check_saved_half_turn((210.0, 297.0), json!({"width": 297.0, "height": 210.0}), true);
+}
+
+#[test]
+fn different_paper_does_not_inherit_the_saved_half_turn() {
+    check_saved_half_turn((297.0, 420.0), json!({"width": 297.0, "height": 420.0}), false);
+    check_saved_half_turn((210.0, 296.4), json!({"width": 210.0, "height": 296.4}), false);
+}
+
+#[test]
+fn saving_a_resized_layout_keeps_its_plotted_half_turn_and_current_size() {
+    let space = Space::Paper("Layout1".into());
+    let points = |p: &pdf_read::Page| -> Vec<Vec<f64>> {
+        pdf_read::drawn(&p.content).into_iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).map(|o| o.nums).collect()
+    };
+    for (w, h, rotation) in [(210.0, 297.0, 2), (210.0, 297.0, 3), (297.0, 210.0, 2), (297.0, 210.0, 3)] {
+        let mut d = Drawing::new_metric();
+        add_line(&mut d, &space, "0", (20.0, 20.0), (120.0, 60.0));
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        page.paper = "A4".into();
+        page.width_mm = 210.0;
+        page.height_mm = 297.0;
+        page.landscape = (rotation == 3) != (w > h);
+        page.file_paper = Some((w, h, rotation));
+        let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "turn.dxf").unwrap(), "turn.dxf").unwrap();
+        let mut d = reopen(&d);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert_eq!(page.file_paper, Some((w, h, rotation)));
+        // Resize the short side, once with the page dimensions in opposite order. Neither
+        // edit changes the orientation the saved plot uses.
+        let (short, long) = (209.9, 297.0);
+        (page.width_mm, page.height_mm) = if w > h { (long, short) } else { (short, long) };
+        let plot_page = |drawing: &Drawing| read(&plot(drawing, &space, &raw(json!({}))).unwrap()).pages.into_iter().next().unwrap();
+        let before = plot_page(&d);
+        let reopened = reopen(&d);
+        let actual = &reopened.layout("Layout1").unwrap().page;
+        let expected = if w > h { (long, short, rotation) } else { (short, long, rotation) };
+        assert_eq!(actual.file_paper, Some(expected));
+        assert_eq!((actual.width_mm, actual.height_mm), (short, long));
+        let after = plot_page(&reopened);
+        assert_eq!(before.media, after.media);
+        let (first, second) = (points(&before), points(&after));
+        assert!(!first.is_empty());
+        assert_eq!(first, second, "saving must not turn the plotted marks");
+    }
+}
+
+#[test]
+fn a_resized_named_page_setup_keeps_its_own_half_turn() {
+    use cadcraft_doc::{NamedPageSetup, PageSetup};
+
+    let mut d = Drawing::new_metric();
+    d.page_setups.push(NamedPageSetup {
+        name: "Saved turn".into(),
+        model: false,
+        page: PageSetup {
+            paper: "A4".into(),
+            width_mm: 210.0,
+            height_mm: 297.0,
+            landscape: true,
+            file_paper: Some((297.0, 210.0, 2)),
+            ..PageSetup::default()
+        },
+        file: None,
+    });
+    let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "setup.dxf").unwrap(), "setup.dxf").unwrap();
+    let mut d = reopen(&d);
+    assert_eq!(d.page_setups[0].page.file_paper, Some((297.0, 210.0, 2)));
+    let page = &mut d.page_setups[0].page;
+    page.width_mm = 209.9;
+    page.file_paper = None; // A new page given to the setup has no file convention of its own.
+    let reopened = reopen(&d);
+    let page = &reopened.page_setups[0].page;
+    assert_eq!((page.width_mm, page.height_mm, page.landscape), (209.9, 297.0, true));
+    assert_eq!(page.file_paper, Some((297.0, 209.9, 2)));
+}
+
+#[test]
+fn resizing_to_a_square_keeps_the_orientation_and_half_turn_of_layouts_and_named_setups() {
+    use cadcraft_doc::{NamedPageSetup, PageSetup};
+
+    for (w, h, rotation) in [(210.2, 210.0, 2), (210.2, 210.0, 3), (210.0, 210.2, 2), (210.0, 210.2, 3)] {
+        let landscape = (rotation == 3) != (w > h);
+        let page = PageSetup {
+            paper: "Custom".into(),
+            width_mm: 210.0,
+            height_mm: 210.2,
+            landscape,
+            file_paper: Some((w, h, rotation)),
+            ..PageSetup::default()
+        };
+        let mut d = Drawing::new_metric();
+        d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page = page.clone();
+        d.page_setups.push(NamedPageSetup { name: "Saved turn".into(), model: false, page, file: None });
+
+        let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "square.dxf").unwrap(), "square.dxf").unwrap();
+        let mut d = reopen(&d);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert_eq!((page.landscape, page.file_paper), (landscape, Some((w, h, rotation))));
+        page.height_mm = 210.0;
+        let page = &mut d.page_setups[0].page;
+        assert_eq!((page.landscape, page.file_paper), (landscape, Some((w, h, rotation))));
+        page.height_mm = 210.0;
+        page.file_paper = None; // A named setup also retains its own convention after replacement.
+
+        let reopened = reopen(&d);
+        for page in [&reopened.layout("Layout1").unwrap().page, &reopened.page_setups[0].page] {
+            assert_eq!((page.width_mm, page.height_mm, page.landscape), (210.0, 210.0, landscape));
+            assert_eq!(page.file_paper, Some((210.0, 210.0, if landscape { 3 } else { 2 })));
+        }
+    }
+}
+
+/// The page-space centre and bounds of each image drawn (`Do`): the image's unit square mapped
+/// through the transformation matrix it is drawn under.
+fn image_boxes(content: &str) -> Vec<((f64, f64), [f64; 4])> {
+    let mut stack = vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]];
+    let mut out = Vec::new();
+    for o in pdf_read::ops(content) {
+        let ctm = *stack.last().expect("a graphics state");
+        match o.op.as_str() {
+            "q" => stack.push(ctm),
+            "Q" => {
+                stack.pop();
+            }
+            "cm" if o.nums.len() == 6 => {
+                let m = [o.nums[0], o.nums[1], o.nums[2], o.nums[3], o.nums[4], o.nums[5]];
+                *stack.last_mut().expect("a graphics state") = pdf_read::mul(m, ctm);
+            }
+            "Do" => {
+                let at = |x: f64, y: f64| (ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]);
+                let corners = [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)];
+                let b =
+                    corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, &(x, y)| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]);
+                out.push((at(0.5, 0.5), b));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_raster_image_turns_with_the_sheet_on_portrait_media() {
+    let mut d = layered();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    d.rasters.insert("site.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, rgba.to_vec()).unwrap()));
+    // Wider than tall and away from the sheet's centre, so a missed turn shows in both its
+    // place and its shape.
+    let img = cadcraft_doc::Image {
+        insert: Vec3::new(10.0, 5.0, 0.0),
+        u: Vec3::new(20.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 5.0, 0.0),
+        size: Vec2::new(2.0, 2.0),
+        path: "site.png".into(),
+        name: "site".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let page = |o: serde_json::Value| read(&plot(&d, &Space::Model, &o).unwrap()).pages.into_iter().next().unwrap();
+    let plain = image_boxes(&page(json!({ "paper": "Letter", "landscape": true })).content);
+    let turned_page = page(json!({ "paper": "Letter", "landscape": true, "portraitMedia": true }));
+    let turned = image_boxes(&turned_page.content);
+    assert_eq!((plain.len(), turned.len()), (1, 1), "one image on each page");
+    let ((px, py), pb) = plain[0];
+    let ((tx, ty), tb) = turned[0];
+    // The sheet's (x, y) lands at (h - y, x) on the turned page, h the sheet's height (612 pt).
+    assert!((tx - (612.0 - py)).abs() < 0.01 && (ty - px).abs() < 0.01, "plain centre ({px}, {py}), turned ({tx}, {ty})");
+    // Its width on the sheet becomes its height on the page.
+    assert!(((tb[3] - tb[1]) - (pb[2] - pb[0])).abs() < 0.01 && ((tb[2] - tb[0]) - (pb[3] - pb[1])).abs() < 0.01, "plain {pb:?}, turned {tb:?}");
+    // And it stays on the page.
+    let m = turned_page.media;
+    assert!(tb[0] >= m[0] && tb[1] >= m[1] && tb[2] <= m[2] && tb[3] <= m[3], "{tb:?} outside {m:?}");
+}

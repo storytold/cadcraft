@@ -65,6 +65,168 @@ fn getvar(s: &mut Session, name: &str) -> serde_json::Value {
 }
 
 #[test]
+fn options_spacing_has_its_own_undo_step() {
+    for name in ["SNAPUNIT", "GRIDUNIT"] {
+        let mut s = Session::new();
+        let before = getvar(&mut s, name);
+        s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let changed = s.execute("options", &json!({(name): [2, 3]})).unwrap();
+        assert_ne!(changed[name], before);
+
+        s.execute("u", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1, "undoing {name} must leave the line");
+        assert_eq!(getvar(&mut s, name), before);
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty());
+
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        assert_eq!(getvar(&mut s, name), before);
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(getvar(&mut s, name), changed[name]);
+    }
+}
+
+#[test]
+fn options_undo_groups_both_spacings_but_leaves_profile_settings_alone() {
+    let mut s = Session::new();
+    let before = profile(&s);
+    let edit = json!({"SNAPUNIT": [2, 3], "GRIDUNIT": [4, 5], "PICKBOX": 7});
+    let changed = s.execute("options", &edit).unwrap();
+    s.execute("options", &edit).unwrap(); // Repeating the same values adds no step.
+
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "SNAPUNIT"), before["SNAPUNIT"]);
+    assert_eq!(getvar(&mut s, "GRIDUNIT"), before["GRIDUNIT"]);
+    assert_eq!(getvar(&mut s, "PICKBOX"), changed["PICKBOX"]);
+
+    // A reset, a profile change and a refused edit must all preserve Redo.
+    s.execute("options", &json!({"reset": true})).unwrap();
+    s.execute("options", &json!({"PICKBOX": 9})).unwrap();
+    assert!(s.execute("options", &json!({"GRIDUNIT": [6, 7], "SNAPUNIT": "bad"})).is_err());
+    assert!(!s.state().unwrap().is_dirty());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "SNAPUNIT"), changed["SNAPUNIT"]);
+    assert_eq!(getvar(&mut s, "GRIDUNIT"), changed["GRIDUNIT"]);
+    assert_eq!(getvar(&mut s, "PICKBOX"), json!(9.0));
+}
+
+#[test]
+fn options_spacing_does_not_solve_existing_constraints() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("gchorizontal", &json!({"h1": h.hex()})).unwrap();
+
+    // An external edit moved an endpoint but left the drawing's horizontal constraint.
+    let mut drawing = s.doc().unwrap().clone();
+    drawing.model.modify(h, |e| {
+        if let cadcraft_engine::doc::EntityKind::Line(line) = &mut e.kind {
+            line.b.y += 3.0;
+        }
+    });
+    s.open_drawing(drawing, "Edited", None);
+    let line = s.doc().unwrap().entity(h).unwrap().clone();
+    let before = getvar(&mut s, "GRIDUNIT");
+    s.execute("options", &json!({"GRIDUNIT": [4, 5]})).unwrap();
+    assert_eq!(s.doc().unwrap().entity(h), Some(&line));
+    assert_ne!(getvar(&mut s, "GRIDUNIT"), before);
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "GRIDUNIT"), before);
+    assert_eq!(s.doc().unwrap().entity(h), Some(&line));
+}
+
+#[test]
+fn options_aliases_that_restore_the_original_spacing_keep_redo() {
+    let mut s = Session::new();
+    let original = getvar(&mut s, "SNAPUNIT");
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    s.execute("options", &json!({"SNAPUNIT": [2, 3], "snapunit ": original, "PICKBOX": 7})).unwrap();
+    assert_eq!(getvar(&mut s, "SNAPUNIT"), original);
+    assert_eq!(getvar(&mut s, "PICKBOX"), json!(7.0));
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    s.execute("u", &json!({})).unwrap();
+    assert!(!s.state().unwrap().is_dirty());
+}
+
+#[test]
+fn options_undo_restores_an_absent_snap_setting() {
+    let mut s = Session::new();
+    let mut drawing = s.doc().unwrap().clone();
+    drawing.header.vars.remove("SNAPUNIT");
+    s.open_drawing(drawing, "Imported", None);
+    let default = getvar(&mut s, "SNAPUNIT");
+
+    // Writing the fallback value still adds an entry to the drawing.
+    s.execute("options", &json!({"SNAPUNIT": default})).unwrap();
+    assert!(s.doc().unwrap().header.get("SNAPUNIT").is_some());
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().header.get("SNAPUNIT").is_none());
+    assert!(!s.state().unwrap().is_dirty());
+    s.execute("redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().header.get("SNAPUNIT").is_some());
+}
+
+#[test]
+fn options_spacing_waits_for_a_paused_lisp_routine() {
+    let mut s = Session::new();
+    let before = profile(&s);
+    let code = r#"(progn (command "LINE" '(0 0) '(10 0) "") (getpoint))"#;
+    assert!(s.lisp_eval(code, false, false, vec![]).unwrap().is_none());
+    let edit = json!({"SNAPUNIT": [2, 3], "PICKBOX": 7});
+    assert!(s.execute("options", &edit).is_err());
+    assert_eq!(profile(&s), before);
+
+    s.cmdline("20,0").unwrap();
+    s.execute("options", &edit).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "SNAPUNIT"), before["SNAPUNIT"]);
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.is_empty());
+}
+
+#[test]
+fn options_cannot_capture_a_partial_line_in_undo() {
+    let mut s = Session::new();
+    s.cmdline("LINE 0,0 10,0").unwrap();
+    let snap = getvar(&mut s, "SNAPUNIT");
+    let prefs = s.execute("options", &json!({"PICKBOX": 7, "SNAPUNIT": snap})).unwrap();
+    let mixed = json!({"reset": true, "APERTURE": 15, "SNAPUNIT": [2, 3]});
+    assert!(s.execute("options", &mixed).is_err());
+    assert_eq!(s.execute("options", &json!({})).unwrap(), prefs);
+
+    s.cmdline("20,0").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 2);
+    s.execute("options", &mixed).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 2);
+    assert_eq!(getvar(&mut s, "SNAPUNIT"), snap);
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.is_empty());
+    assert!(s.state().unwrap().undo.is_empty());
+}
+
+#[test]
+fn options_during_a_transparent_prompt_preserve_redo() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    s.cmdline("LINE 0,0 'ZOOM").unwrap();
+    let before = profile(&s);
+    assert!(s.execute("options", &json!({"GRIDUNIT": [4, 5], "PICKBOX": 7})).is_err());
+    assert_eq!(profile(&s), before);
+    assert_eq!(s.active_command_id(), Some("zoom"));
+    s.cancel();
+    assert!(!s.state().unwrap().is_dirty());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+}
+
+#[test]
 fn selection_highlight_variables() {
     let mut s = Session::new();
     // AutoCAD's defaults: highlighted, the colour effect, preview with and without a command,
@@ -185,4 +347,22 @@ fn preview_filter_excludes_each_kind_it_names() {
     let line = d.entity(line.handle).unwrap();
     assert!(preview_filtered(d, line, 1) && !preview_filtered(d, line, 62));
     assert!(preview_filtered(d, &mtext, 32));
+}
+
+#[test]
+fn proxyobjectsimport_is_a_profile_variable_so_it_survives_restarts() {
+    let mut a = Session::new();
+    assert_eq!(profile(&a)["PROXYOBJECTSIMPORT"], json!(0), "proxies stay as read by default");
+    a.execute("options", &json!({"PROXYOBJECTSIMPORT": 2})).unwrap();
+    let saved = profile(&a);
+    assert_eq!(saved["PROXYOBJECTSIMPORT"], json!(2));
+    // A new session restores it, as the app does at start.
+    let mut b = Session::new();
+    restore(&mut b, &saved);
+    assert_eq!(profile(&b)["PROXYOBJECTSIMPORT"], json!(2));
+    // A value out of range is skipped, and reset puts it back.
+    restore(&mut b, &json!({"PROXYOBJECTSIMPORT": 7}));
+    assert_eq!(profile(&b)["PROXYOBJECTSIMPORT"], json!(2));
+    let r = b.execute("options", &json!({"reset": true})).unwrap();
+    assert_eq!(r["PROXYOBJECTSIMPORT"], json!(0));
 }

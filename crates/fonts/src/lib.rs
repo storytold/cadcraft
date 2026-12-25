@@ -32,9 +32,25 @@ pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, 
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
+#[cfg(target_arch = "wasm32")]
+pub use craft_fonts::{SERVED_FONTS, ServedFace};
 
 /// Name of the built-in font.
 pub const BUILTIN_FONT: &str = "CADCraft Stroke";
+
+/// Whether a style font name denotes an SHX font. An extensionless installed outline font keeps
+/// its outline behavior; an unrecognized bare name is treated as an SHX name without `.shx`.
+pub fn is_shx_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(BUILTIN_FONT) {
+        return false;
+    }
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if let Some((_, extension)) = file.rsplit_once('.') {
+        return extension.eq_ignore_ascii_case("shx");
+    }
+    ttf::find(name).is_none()
+}
 
 /// One laid-out run of text: strokes in local coordinates (baseline at y = 0, x from 0).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -126,23 +142,7 @@ pub fn char_advance(c: char) -> f64 {
     }
 }
 
-/// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
-/// fullwidth forms): drawn in a square cell, like a big font's characters.
-pub fn is_wide(c: char) -> bool {
-    matches!(u32::from(c),
-        0x1100..=0x115F
-            | 0x2E80..=0x303E
-            | 0x3041..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA000..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x20000..=0x3FFFD)
-}
+pub use cadcraft_geom::is_wide;
 
 /// Where a CJK font's ideographic em box starts below the baseline, in em: the common value
 /// (fonts put the box from -0.12 em to 0.88 em).
@@ -283,11 +283,47 @@ pub(crate) fn draw_stroke_glyph(out: &mut Shaped, spec: &str, x: f64, sc: f64, w
     }
 }
 
+/// Number of polyline vertices [`draw_stroke_glyph`] appends for `spec` (a one-point stroke
+/// expands to a short two-point dash).
+pub(crate) fn stroke_glyph_points(spec: &str) -> usize {
+    stroke::strokes(spec).iter().map(|st| if st.len() == 1 { 2 } else { st.len() }).sum()
+}
+
+/// Draw `c` in the built-in stroke font at pen position `x` (`h` = text height), as SHX text
+/// draws it: what TrueType text shows for a character neither its face nor any fallback font
+/// has, instead of the face's missing-glyph box (few fonts have `⌀`, the `%%c` sign). Returns
+/// the character's advance, or `None` when the stroke font lacks it too or it is whitespace
+/// (which keeps the face's own advance); geometry is skipped
+/// once `points_left` would be exceeded while keeping the advance.
+pub(crate) fn draw_stroke_stand_in(out: &mut Shaped, c: char, x: f64, h: f64, wf: f64, shear: f64, points_left: &mut usize) -> Option<f64> {
+    let advance = stroke_stand_in_advance(c, h, wf)?;
+    let (_, spec) = stroke::glyph(c)?;
+    if let Some(rest) = points_left.checked_sub(stroke_glyph_points(spec)) {
+        *points_left = rest;
+        draw_stroke_glyph(out, spec, x, h / stroke::CAP, wf, shear);
+    }
+    Some(advance)
+}
+
+/// The advance [`draw_stroke_stand_in`] gives `c`, or `None` when the stroke font lacks it or it
+/// is whitespace.
+pub(crate) fn stroke_stand_in_advance(c: char, h: f64, wf: f64) -> Option<f64> {
+    (!c.is_whitespace() && stroke::glyph(c).is_some()).then(|| char_advance(c) * h * wf)
+}
+
 /// A character no font has: a small box, like a missing-glyph rectangle (`k` = text height /
 /// cap height × width factor).
 fn missing_glyph_box(out: &mut Shaped, x: f64, h: f64, k: f64) {
     let w = 4.0 * k;
     out.strokes.push(vec![Vec2::new(x, 0.0), Vec2::new(x + w, 0.0), Vec2::new(x + w, h), Vec2::new(x, h), Vec2::new(x, 0.0)]);
+}
+
+/// Whether `stroke` is a [`missing_glyph_box`]: closed, with level and upright sides only (a dot
+/// of the stroke font is a closed stroke of as many points, with slanted sides).
+#[cfg(test)]
+pub(crate) fn is_missing_glyph_box(stroke: &[Vec2]) -> bool {
+    let straight = |w: &[Vec2]| (w[0].x - w[1].x).abs() < 1e-9 || (w[0].y - w[1].y).abs() < 1e-9;
+    stroke.len() == 5 && stroke.first() == stroke.last() && stroke.windows(2).all(straight)
 }
 
 /// Lay out a single line at `height`, with `width_factor` and `oblique` (radians), in the
@@ -738,6 +774,80 @@ pub fn place_text(
 mod tests {
     use super::*;
 
+    /// No glyph inks past its advance (the text boxes of cadcraft-doc count on
+    /// it): a typo that draws past another character's place fails here.
+    #[test]
+    fn no_glyph_inks_past_its_advance() {
+        let inked_past: Vec<char> = (0x20u32..=0x2FFF)
+            .filter_map(char::from_u32)
+            .filter_map(|c| {
+                let (width, strokes) = stroke::glyph(c)?;
+                let max_x = stroke::strokes(strokes).iter().flatten().map(|p| p.0).fold(0.0, f64::max);
+                (max_x > width).then_some(c)
+            })
+            .collect();
+        assert!(inked_past.is_empty(), "{inked_past:?}");
+    }
+
+    /// Relational invariants between glyph advances and outlines, so widening
+    /// or reshaping one glyph cannot pass merely by staying inside the grid
+    /// bounds checked above. These assert relationships (equal/shared/widest/
+    /// narrowest), not the calibrated measurements themselves.
+    #[test]
+    fn glyph_advances_and_outlines_keep_their_relationships() {
+        let advance = |c: char| stroke::glyph(c).unwrap().0;
+        let points = |c: char| stroke::strokes(stroke::glyph(c).unwrap().1).into_iter().flatten().collect::<Vec<_>>();
+        let max_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MIN, f64::max);
+        let min_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MAX, f64::min);
+
+        // Tabular figures: every digit shares one advance, '1' included
+        // (Hershey Simplex figures are tabular).
+        for d in "123456789".chars() {
+            assert_eq!(advance(d), advance('0'), "digit {d} advance differs from '0'");
+        }
+
+        // M and W are equal, and at least as wide as every other capital.
+        assert_eq!(advance('M'), advance('W'));
+        for c in 'A'..='Z' {
+            if c != 'M' && c != 'W' {
+                assert!(advance('M') >= advance(c), "'M' narrower than {c}");
+            }
+        }
+
+        // Flat-topped capitals share the cap height; no capital but Q descends
+        // below the baseline, and no digit does.
+        let cap = max_y('H');
+        for c in "EFI".chars() {
+            assert_eq!(max_y(c), cap, "{c} does not reach the cap height 'H' reaches");
+        }
+        for c in 'A'..='Z' {
+            if c != 'Q' {
+                assert!(min_y(c) >= 0.0, "capital {c} descends below the baseline");
+            }
+        }
+        for c in '0'..='9' {
+            assert!(min_y(c) >= 0.0, "digit {c} descends below the baseline");
+        }
+
+        // Lowercase letters do not descend except the descender letters.
+        for c in 'a'..='z' {
+            if !"gjpqy".contains(c) {
+                assert!(min_y(c) >= 0.0, "lowercase {c} descends below the baseline");
+            }
+        }
+
+        // 'i' is the narrowest lowercase letter; 'm' or 'w' is the widest.
+        let lowercase_advances: Vec<f64> = ('a'..='z').map(advance).collect();
+        let narrowest = lowercase_advances.iter().cloned().fold(f64::MAX, f64::min);
+        let widest = lowercase_advances.iter().cloned().fold(f64::MIN, f64::max);
+        assert_eq!(advance('i'), narrowest, "'i' is not the narrowest lowercase letter");
+        assert!(advance('m') == widest || advance('w') == widest, "neither 'm' nor 'w' is the widest lowercase letter");
+
+        // The space advances without drawing ink.
+        let (space_advance, space_spec) = stroke::glyph(' ').unwrap();
+        assert!(space_advance > 0.0 && space_spec.trim().is_empty());
+    }
+
     /// A TEXT that starts with neutral characters before a Hebrew word ("- פרוייקט") keeps them
     /// on the left, as `AutoCAD` draws it; the line's own direction (first strong character) would
     /// put the dash on the right (#2500).
@@ -779,13 +889,40 @@ mod tests {
     }
 
     #[test]
+    fn every_latin_1_printable_has_a_glyph() {
+        // What AutoCAD's standard SHX fonts cover (the Western code page), the stroke font draws
+        // itself, so such text keeps one font instead of taking a fallback font's for a character
+        // (#3752). The soft hyphen is a format control, not a printable.
+        for c in ('\u{00A1}'..='\u{00FF}').filter(|c| *c != '\u{00AD}') {
+            let Some((w, spec)) = stroke::glyph(c) else { panic!("missing glyph {c:?}") };
+            for st in stroke::strokes(spec) {
+                for (x, y) in st {
+                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
+                    assert!((-2.0..=9.0).contains(&y), "{c:?} y={y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn german_text_stays_in_the_stroke_font() {
+        if ttf::fallback_glyph('ß').is_none() {
+            return; // No installed font has ß: none could be drawn from a fallback.
+        }
+        let shaped = shape_stroke("Straße", 1.0, 1.0, 0.0);
+        assert!(shaped.text.is_empty(), "a letter of Straße drawn from a fallback font");
+    }
+
+    #[test]
     fn glyph_points_stay_in_grid() {
         for c in ' '..='~' {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
                     assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
-                    assert!((-2.0..=6.0).contains(&y), "{c:?} y={y}");
+                    // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
+                    // the cap height by 4 of its 21 units.
+                    assert!((-2.0..=25.0 * stroke::CAP / 21.0).contains(&y), "{c:?} y={y}");
                 }
             }
         }
@@ -955,7 +1092,7 @@ mod ttf_tests {
         let sh = crate::shape_stroke("A\u{E000}", 1.0, 1.0, 0.0);
         let sh2 = crate::shape_stroke("A\u{E000}B", 1.0, 1.0, 0.0);
         assert!(sh.glyphs.is_empty() && sh2.glyphs.is_empty());
-        let boxed = sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last() && s.iter().any(|p| (p.y - 1.0).abs() < 1e-9));
+        let boxed = sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s) && s.iter().any(|p| (p.y - 1.0).abs() < 1e-9));
         assert!(boxed, "missing-glyph box");
         assert!((crate::line_width("A\u{E000}B", 1.0, 1.0) - sh2.width).abs() < 1e-9);
     }
@@ -978,6 +1115,7 @@ mod ttf_tests {
 
     #[test]
     fn font_alt_that_is_not_installed_keeps_the_stroke_font() {
+        let _prefs = crate::ttf::PREFS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::ttf::set_fallback_fonts(" no-such-font-130 ; . ,other-missing ");
         assert_eq!(crate::ttf::fallback_fonts(), "no-such-font-130, other-missing");
         crate::ttf::set_fallback_fonts("");
@@ -996,7 +1134,7 @@ mod ttf_tests {
         }
         let sh = crate::shape_stroke("AB\u{4E2D}\u{6587}", 1.0, 1.0, 0.0);
         assert_eq!(sh.glyphs.len(), 2, "two fallback glyphs");
-        assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph boxes");
+        assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no missing-glyph boxes");
         assert!((crate::line_width("AB\u{4E2D}\u{6587}", 1.0, 1.0) - sh.width).abs() < 1e-9);
     }
 

@@ -54,19 +54,22 @@ fn editing_a_block(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Commands that leave model space, which the Block Editor is: not available while it is open.
+/// Commands that leave model space, which the Block Editor is, or that link objects of the drawing:
+/// not available while it is open.
 const NOT_IN_EDITOR: &[&str] = &[
     "layout",
     "layout.new",
     "layout.delete",
     "layout.rename",
     "layout.copy",
+    "layout.template",
     "layout.set",
     "mview",
     "mview.polygonal",
     "mspace",
     "pspace",
     "chspace",
+    "roomtag",
 ];
 
 /// Why command `id` can't run now, when the Block Editor is open and it is one of [`NOT_IN_EDITOR`].
@@ -86,7 +89,7 @@ pub(super) fn block_of(d: &Drawing, h: Handle) -> Option<String> {
 /// The dynamic block whose anonymous block `name` is (a dynamic block reference with values of
 /// its own shows one, `*U12`): its BLOCK_RECORD's `AcDbBlockRepBTag` xdata names the dynamic
 /// block's record. `None` for other blocks.
-fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
+pub(crate) fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
     if !name.starts_with('*') {
         return None;
     }
@@ -118,7 +121,7 @@ fn check_target(s: &Session, name: &str, create: bool) -> Result<()> {
 fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result<Value> {
     let mut saved = None;
     if let Some(current) = s.state()?.block_editor().map(str::to_string) {
-        if current.eq_ignore_ascii_case(name.trim()) {
+        if s.state()?.edits_block(name) {
             s.echo(format!("The Block Editor is already editing \"{current}\"."));
             return Ok(json!({ "block": current, "new": false }));
         }
@@ -147,10 +150,17 @@ fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
     s.state_mut()?.open_block_editor(name, create)?;
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
-    // The block's objects with room around them (and the editor's bar above them).
-    s.zoom_extents()?;
-    let c = s.state()?.view().center;
-    s.zoom_about(0.75, c)?;
+    // The block's objects with room around them (and the editor's bar above them). Objects too
+    // large for a view keep the editor's start view (no fit was made, as the command line
+    // says), with no room to add (#3812). So does a block whose fit is not under the height
+    // `zoom_about` keeps: above it, `zoom_about` would cut the fit down. A shorter fit gets its
+    // room, up to that height.
+    if s.zoom_extents()?.is_none() {
+        let v = s.state()?.view();
+        if v.height < Session::MAX_ZOOM_HEIGHT {
+            s.zoom_about(0.75, v.center)?;
+        }
+    }
     s.echo(if new {
         format!("Block Editor: new block \"{name}\". BSAVE creates it in the drawing; BCLOSE closes the editor.")
     } else {
@@ -213,7 +223,7 @@ fn check_save_as(s: &Session, name: &str, replace: bool) -> Result<()> {
         return Err(bad("bsaveas", format!("\"{name}\" is not a valid block name")));
     }
     let d = s.doc()?;
-    let current = s.state()?.block_editor().is_some_and(|b| b.eq_ignore_ascii_case(name));
+    let current = s.state()?.edits_block(name);
     if !current && !replace && d.block(name).is_some() {
         return Err(bad("bsaveas", format!("Block \"{name}\" already exists; pass `replace: true` to redefine it")));
     }
@@ -236,10 +246,14 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
-    s.state_mut()?.close_block_editor(save)?;
+    let st = s.state_mut()?;
+    st.close_block_editor(save)?;
+    // The drawing is back: its room labels take the block's new sample at once.
+    let notes = super::roomtag::refresh(&mut st.doc).notes();
     if saved {
         s.echo(format!("Block \"{name}\" saved."));
     }
+    notes.into_iter().for_each(|n| s.echo(n));
     Ok(json!({ "block": name, "saved": saved }))
 }
 
@@ -261,8 +275,7 @@ impl BeditM {
     /// Go to block `name`: at once, or after asking about the changes not saved yet.
     fn go(&mut self, s: &mut Session, name: &str) -> Result<Step> {
         let st = s.state()?;
-        let other = st.block_editor().is_some_and(|b| !b.eq_ignore_ascii_case(name.trim()));
-        if other && st.block_unsaved() {
+        if st.block_unsaved() && !st.edits_block(name) {
             // A block it can't switch to is refused before the question, which would trap the user.
             check_target(s, name.trim(), false)?;
             self.pending = Some(name.trim().to_string());
@@ -389,8 +402,7 @@ impl Interactive for BsaveasM {
             Input::Enter => return Ok(Step::Done),
             _ => return Ok(Step::Continue),
         };
-        let current = s.state()?.block_editor().is_some_and(|b| b.eq_ignore_ascii_case(&name));
-        if !current && s.doc()?.block(&name).is_some() {
+        if !s.state()?.edits_block(&name) && s.doc()?.block(&name).is_some() {
             check_save_as(s, &name, true)?;
             self.name = Some(name);
             return Ok(Step::Continue);

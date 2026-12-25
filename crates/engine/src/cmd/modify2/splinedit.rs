@@ -125,7 +125,7 @@ fn spline_open(sp: &Spline) -> Spline {
     if sp.fit.len() >= 2 { sp.refit(&trim(&sp.fit), false) } else { Spline::from_control(trim(&sp.control), sp.degree) }
 }
 
-fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
+pub(super) fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
     let (lo, hi) = sp.domain();
     let n = (precision.clamp(1, 99) * sp.control.len().max(2)).min(MAX_GEN);
     let mut vs = (0..=n).map(|i| PolyVertex::new(sp.eval(lo + (hi - lo) * i as f64 / n as f64))).collect::<Vec<_>>();
@@ -357,12 +357,25 @@ fn join(s: &mut Session, h: Handle, sp: &Spline, others: &[Handle]) -> Result<Ve
     Ok(before.into_iter().filter(|(_, e)| d.entity(e.handle).is_none()).collect())
 }
 
+/// How far inside an end of the range, as a part of the range, Add puts the knot for a pick at
+/// that end: far enough to be another number than the end, near enough to be the end to the eye.
+const END_INSET: f64 = 1e-13;
+
 /// A control point added by inserting a knot where the curve passes nearest `at`; the curve
 /// keeps its shape. Control points that wrap round are clamped at the seam first.
 fn add_control(sp: &Spline, at: Vec2) -> Result<Spline> {
-    let base = if sp.wraps() { sp.clamped().ok_or_else(|| other("Cannot add a control point to this spline."))? } else { sp.clone() };
-    let t = curves::spline_param_of(&base, at);
-    let mut out = base.insert_knot(t).ok_or_else(|| other("Cannot add a control point to this spline."))?;
+    let refused = || other("Cannot add a control point to this spline.");
+    let base = if sp.wraps() { sp.clamped().ok_or_else(refused)? } else { sp.clone() };
+    // The knot goes strictly inside the range. For a pick at an end, or past it, the nearest
+    // parameter is the end itself, and a knot there would repeat the end knot once too often: the
+    // curve would then end at the origin. Such a pick gets its knot a hair inside the end.
+    let (lo, hi) = base.domain();
+    let inset = (hi - lo) * END_INSET;
+    let t = curves::spline_param_of(&base, at).max(lo + inset).min(hi - inset);
+    if !(t > lo && t < hi) {
+        return Err(refused());
+    }
+    let mut out = base.insert_knot(t).ok_or_else(refused)?;
     out.closed = sp.closed;
     Ok(out)
 }

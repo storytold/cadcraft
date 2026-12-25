@@ -618,6 +618,96 @@ fn block_entity_on_layer_zero_counts_even_if_layer_zero_is_off_or_missing() {
 }
 
 #[test]
+fn a_nested_reference_on_a_layer_that_is_off_leaves_out_what_it_has_on_layer_zero() {
+    // Each outer block holds a near line and a reference to INNER; INNER has a far line on layer 0 (which takes
+    // the reference's layer) and one on its own layer. The reference sits on a layer that is off or on.
+    let mut d = Drawing::new_imperial();
+    let mut off = Layer::new("Off");
+    off.on = false;
+    d.layers.push(off);
+    d.layers.push(Layer::new("On"));
+    d.layers.push(Layer::new("Own"));
+    let mut inner = Block::new("INNER");
+    inner.entities.push(far_line("0"));
+    inner.entities.push(on_layer("Own", line((-300.0, -300.0), (-200.0, -200.0)), 3));
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner));
+    for (name, layer) in [("OUT_OFF", "Off"), ("OUT_ON", "On")] {
+        let mut outer = Block::new(name);
+        outer.entities.push(Entity::new(Handle(1), line((0.0, 0.0), (1.0, 1.0))));
+        outer.entities.push(on_layer(layer, plain_insert("INNER"), 4));
+        d.blocks.insert(name.into(), std::sync::Arc::new(outer));
+    }
+    let reference = |name: &str| Entity::new(Handle(9), plain_insert(name));
+    // One cache for both, the one that is off asked first: its measure of INNER must not answer
+    // for the reference on a layer that is on.
+    let mut cache = BlockBoundsCache::default();
+    let (off, on) = (reference("OUT_OFF"), reference("OUT_ON"));
+    let hidden = entity_bounds_cached(&d, &off, 0, &mut cache);
+    let shown = entity_bounds_cached(&d, &on, 0, &mut cache);
+    // The part on its own layer counts either way, the one on layer 0 only where its layer is on.
+    assert_eq!((hidden.min, hidden.max), (Vec2::new(-300.0, -300.0), Vec2::new(1.0, 1.0)));
+    assert_eq!((shown.min, shown.max), (Vec2::new(-300.0, -300.0), Vec2::new(6000.0, 6000.0)));
+    // The drawing's extents count a layer that is off, layer 0 parts included.
+    assert_eq!(extent_bounds(&d, &off).max, Vec2::new(6000.0, 6000.0));
+}
+
+#[test]
+fn a_reference_dimension_or_proxy_in_a_reference_on_a_layer_that_is_off_takes_its_own_layer_for_layer_zero() {
+    // OFF_REF (on a layer that is off) holds, on layer 0, a reference to INNER, and on layer Own a
+    // dimension and a proxy, each with a far line on layer 0 in its block or graphics. INNER has a
+    // far line on layer 0 and one on Own. A reference on layer 0 takes the layer that is off, so
+    // its layer-0 line stays out but its Own line counts; a dimension or proxy on Own takes Own for
+    // its layer-0 line, which counts.
+    let mut d = Drawing::new_imperial();
+    let mut off = Layer::new("Off");
+    off.on = false;
+    d.layers.push(off);
+    d.layers.push(Layer::new("Own"));
+    let mut inner = Block::new("INNER");
+    inner.entities.push(far_line("0"));
+    inner.entities.push(on_layer("Own", line((-300.0, -300.0), (-200.0, -200.0)), 3));
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner));
+    let mut dim_block = Block::new("*D1");
+    dim_block.entities.push(on_layer("0", line((0.0, 7000.0), (1.0, 7001.0)), 5));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(dim_block));
+    let dim = EntityKind::Dimension(Dimension {
+        kind: DimKind::Linear { rotation: 0.0 },
+        defpt: Vec3::ZERO,
+        text_mid: Vec3::ZERO,
+        p13: Vec3::ZERO,
+        p14: Vec3::ZERO,
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 1.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("*D1".into()),
+        overrides: Default::default(),
+        assoc: vec![],
+        marks: Default::default(),
+        insertion_point: Vec3::ZERO,
+    });
+    let proxy = EntityKind::Unknown(Unknown {
+        dxf_type: "ACAD_PROXY_ENTITY".into(),
+        tags: Vec::new(),
+        graphics: vec![on_layer("0", line((0.0, -7000.0), (1.0, -6999.0)), 6)],
+    });
+    let mut outer = Block::new("OFF_REF");
+    outer.entities.push(on_layer("0", plain_insert("INNER"), 4));
+    outer.entities.push(on_layer("Own", dim, 7));
+    outer.entities.push(on_layer("Own", proxy, 8));
+    d.blocks.insert("OFF_REF".into(), std::sync::Arc::new(outer));
+    let mut e = Entity::new(Handle(9), plain_insert("OFF_REF"));
+    e.common.layer = "Off".into();
+    let b = entity_bounds(&d, &e, 0);
+    // INNER's Own line, the dimension's and the proxy's layer-0 lines count; INNER's layer-0 line not.
+    assert_eq!((b.min.x, b.min.y), (-300.0, -7000.0));
+    assert!(b.max.y > 7000.0 && b.max.x < 100.0, "{b:?}");
+}
+
+#[test]
 fn block_entity_on_undefined_layer_counts() {
     // An unknown layer name is not hidden (is_none_or).
     let d = drawing_with_block(far_line("Nowhere"));
@@ -800,6 +890,7 @@ fn rotating_a_gradient_hatch_turns_its_gradient() {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: vec![],
+        pixel_size: None,
     });
     k.transform(&Mat3::rotate(std::f64::consts::FRAC_PI_2));
     let EntityKind::Hatch(h) = k else { panic!("a hatch") };
@@ -832,6 +923,7 @@ fn mirroring_a_gradient_hatch_reflects_its_angles() {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: vec![],
+            pixel_size: None,
         })
     };
     let quarter = std::f64::consts::FRAC_PI_4;
@@ -872,12 +964,13 @@ fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
         gradient: None,
         origin: Vec2::new(2.0, 3.0),
         background: None,
-        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None }],
+        pixel_size: None,
     };
 
     // Across any mirror line, through any point: the family drawn after the mirror is the mirror
     // image of the family drawn before it, so its lines fall on the reflected boundary.
-    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None };
     let (b, d, o) = drawn(&hatch(), &family());
     for m in [
         Mat3::mirror(Vec2::ZERO, Vec2::X),
@@ -947,9 +1040,102 @@ fn new_handles_in_the_reserved_band_skip_every_held_handle_and_wrap() {
     assert_eq!(d.next_handle(), Handle(HANDLE_LIMIT + 1), "a held handle was offered");
     assert_eq!(d.new_handle(), Handle(HANDLE_LIMIT + 1));
     assert_eq!(d.handseed, HANDLE_LIMIT + 2);
-    // Handle 0 means "no handle" in a file; a seed there moves on.
+    // The wrap starts the next pass: the next handle follows the seed, and it counts as given
+    // out.
+    let next = d.new_handle();
+    assert_eq!(next, Handle(HANDLE_LIMIT + 2));
+    assert!(d.passed_over.is_empty() && d.gave_out(next), "{:?}", d.passed_over);
+    // Handle 0 means "no handle" in a file; a seed there moves on. (A fresh drawing: this one's
+    // handle floor already stands at the top of the band.)
+    let mut d = Drawing::new_metric();
     d.handseed = 0;
     assert_eq!(d.new_handle(), Handle(1));
+}
+
+/// The top handle is given out once: the seed after it goes on at the band's start in the next
+/// pass, so the next handle is not the top one again.
+#[test]
+fn the_top_handle_is_given_out_once() {
+    let mut d = Drawing::new_metric();
+    d.handseed = u64::MAX - 1;
+    let hs = [d.new_handle(), d.new_handle(), d.new_handle()];
+    assert_eq!(hs, [Handle(u64::MAX - 1), Handle(u64::MAX), Handle(HANDLE_LIMIT)]);
+}
+
+/// An undo step from before the wrap (#4010): the copy with the seed at the top does not give the
+/// top handle out again once a later copy took it and went on at the band's start.
+#[test]
+fn an_older_copy_at_the_top_gives_out_no_handle_a_later_one_did_past_the_wrap() {
+    let mut d = Drawing::new_metric();
+    d.handseed = u64::MAX;
+    let before = d.clone();
+    let top = d.new_handle();
+    assert_eq!(top, Handle(u64::MAX));
+    d.model.push(Entity::new(top, line((0.0, 0.0), (1.0, 0.0))));
+    let band = d.new_handle();
+    assert_eq!(band, Handle(HANDLE_LIMIT));
+    let mut older = before.clone();
+    assert_eq!(older.next_handle(), Handle(HANDLE_LIMIT + 1), "HANDSEED offers a handle given out");
+    let next = older.new_handle();
+    assert_eq!(next, Handle(HANDLE_LIMIT + 1));
+    assert!(older.gave_out(next) && !older.gave_out(top) && !older.gave_out(band), "{:?}", older.passed_over);
+    // Another copy from before the wrap goes on after that one.
+    assert_eq!(before.clone().new_handle(), Handle(HANDLE_LIMIT + 2));
+}
+
+/// The same inside the reserved band: a file whose `$HANDSEED` is [`HANDLE_LIMIT`], a line, an
+/// undo, another line. The second line does not take the first one's handle (#4010).
+#[test]
+fn an_older_copy_in_the_reserved_band_gives_out_no_handle_a_later_one_did() {
+    let mut d = Drawing::new_metric();
+    d.handseed = HANDLE_LIMIT;
+    let before = d.clone();
+    let first = d.new_handle();
+    d.model.push(Entity::new(first, line((0.0, 0.0), (1.0, 0.0))));
+    let mut older = before.clone();
+    let second = older.new_handle();
+    assert_ne!(second, first);
+    assert!(older.gave_out(second) && !older.gave_out(first));
+}
+
+/// An older copy of a drawing (an undo step) gives out no handle a later copy gave out, and knows
+/// it did not give those out itself (#4010).
+#[test]
+fn an_older_copy_gives_out_no_handle_a_later_one_did() {
+    let mut d = Drawing::new_imperial();
+    let before = d.clone();
+    let taken = d.new_handle();
+    assert!(d.gave_out(taken));
+    let mut older = before.clone();
+    let next = older.new_handle();
+    assert!(next > taken);
+    assert!(!older.gave_out(taken), "the older copy never had {taken:?}");
+    assert!(older.gave_out(next));
+    // The floor is history, not content: a copy that went on still equals one that did not.
+    let (mut a, b) = (before.clone(), before.clone());
+    a.new_handle();
+    a.handseed = b.handseed;
+    a.passed_over.clone_from(&b.passed_over);
+    assert_eq!(a, b);
+}
+
+/// A detached copy is a drawing of its own: handles given out in either leave the other's next
+/// handle as it was.
+#[test]
+fn a_detached_copy_keeps_its_own_floor() {
+    let mut d = Drawing::new_imperial();
+    d.new_handle();
+    let mut copy = d.clone();
+    copy.detach_floor();
+    let next = copy.next_handle();
+    for _ in 0..3 {
+        d.new_handle();
+    }
+    assert_eq!(copy.next_handle(), next);
+    copy.new_handle();
+    let mine = d.next_handle();
+    copy.new_handle();
+    assert_eq!(d.next_handle(), mine);
 }
 
 /// Several spellings of one DIM field apply once, the last in the map's order, and none is rejected.

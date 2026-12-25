@@ -156,6 +156,10 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
             if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
                 v.push(("attedit", Some("Edit Attributes...")));
             }
+            // A single selected associative array: ARRAYEDIT opens the live window on it.
+            if ents.len() == 1 && d.array_params(first).is_some() {
+                v.push(("arrayedit", None));
+            }
             v
         }
         EntityKind::Hatch(_) => vec![("hatchedit", None), ("hatchgenerateboundary", None)],
@@ -219,13 +223,14 @@ fn dimension_entries(app: &CadApp) -> Vec<Entry> {
         .collect();
     styles.extend(item(app, "dimstyle.saveas", None));
     out.extend(sub("Dimension Style", styles));
-    let precision = (0..=8usize)
-        .map(|n| Entry::Item {
-            label: if n == 0 { "0".into() } else { format!("0.{}", "0".repeat(n)) },
-            id: format!("{DIM_PRECISION}{n}"),
-            shortcut: None,
-            enabled: true,
-        })
+    // The precisions as samples in the selected dimensions' unit format when they share one:
+    // linear ones in DIMLUNIT, an angular dimension's in DIMAUNIT (#3691); else plain decimals.
+    let labels = crate::palettes::selected_precision_labels(d, &dims)
+        .unwrap_or_else(|| (0..=8usize).map(|n| if n == 0 { "0".to_string() } else { format!("0.{}", "0".repeat(n)) }).collect());
+    let precision = labels
+        .into_iter()
+        .enumerate()
+        .map(|(n, label)| Entry::Item { label, id: format!("{DIM_PRECISION}{n}"), shortcut: None, enabled: true })
         .collect();
     out.extend(sub("Precision", precision));
     // Available while some selected dimension overrides its style.
@@ -316,6 +321,10 @@ pub fn choose(app: &mut CadApp, id: &str) {
         let _ = app.run("properties.set", json!({ "handles": hs, "dimStyle": name }));
     } else if let Some(n) = id.strip_prefix(DIM_PRECISION).and_then(|n| n.parse::<u8>().ok()) {
         set_precision(app, n.min(8));
+    } else if id == "arrayedit" {
+        // A single selected array: ARRAYEDIT (null params) and the live window on it.
+        app.cmd.buffer.clear();
+        crate::arraydlg::open_edit(app);
     } else {
         activate(app, id);
     }
@@ -402,21 +411,26 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
     let snap = app.canvas.snap_menu;
     // Right-Click Customization: with the time-sensitive right-click off and nothing selected
     // (Default mode) or a selection (Edit mode), a right-click may repeat the last command instead
-    // of opening the menu. With no last command yet, it opens the menu. With the time-sensitive
+    // of opening the menu, and enters the text on the command line when there is some. With
+    // nothing typed and no last command yet, it opens the menu. With the time-sensitive
     // right-click on, a quick click is already Enter ([`in_command`]) and a longer one is this
     // menu, as in AutoCAD.
     let o = &app.options;
     let mode =
         if o.right_click_default == o.right_click_edit || app.session.selection().is_empty() { o.right_click_default } else { o.right_click_edit };
-    if !snap
-        && !o.time_sensitive_right_click
-        && mode == crate::options::IdleClick::Repeat
-        && let Some(last) = app.session.last_command.clone()
-    {
-        if resp.secondary_clicked() {
-            app.start(&last);
+    if !snap && !o.time_sensitive_right_click && mode == crate::options::IdleClick::Repeat {
+        let clicked = resp.secondary_clicked();
+        // Text on the command line comes first: the click enters it, as the Enter key does.
+        if clicked && !app.cmd.buffer.trim().is_empty() {
+            crate::cmdline::submit(app);
+            return;
         }
-        return;
+        if let Some(last) = app.session.last_command.clone() {
+            if clicked {
+                app.start(&last);
+            }
+            return;
+        }
     }
     popup(resp).show(|ui| {
         let groups = if snap { snap_entries(app) } else { entries(app) };

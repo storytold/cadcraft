@@ -8,6 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::template::{self, Param};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_io::Format;
 use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
@@ -105,6 +106,10 @@ pub(crate) struct ConvertArgs {
     pub(crate) output: PathBuf,
     #[command(flatten)]
     pub(crate) framing: FramingArgs,
+    /// SVG page background: white (default) or transparent; only the page background changes,
+    /// so opaque entities such as WIPEOUT still paint as before
+    #[arg(long, value_name = "white|transparent", value_enum, ignore_case = true)]
+    pub(crate) background: Option<Background>,
     /// Allow an output that is an input file, replacing the original
     #[arg(long)]
     pub(crate) in_place: bool,
@@ -175,11 +180,46 @@ pub(crate) enum ViewMode {
     Current,
 }
 
+/// `--background`: the page background of an SVG output (opaque entities such as WIPEOUT still
+/// paint as before).
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub(crate) enum Background {
+    /// Keep the white page rectangle (default)
+    White,
+    /// Omit the white page rectangle
+    Transparent,
+}
+
+impl Background {
+    pub(crate) fn svg(self) -> cadcraft_io::svg::SvgBackground {
+        match self {
+            Self::White => cadcraft_io::svg::SvgBackground::White,
+            Self::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+        }
+    }
+}
+
 /// Open drawings (or start a new one), run scripts and commands in order, save or export the result
 ///
 /// Drawings open in the order given, and the last one is current; without any, a new imperial
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
+/// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
+/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
+/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
+/// it trims leading and trailing whitespace from each "command"; an empty or whitespace-only ID is
+/// still a usage error (exit 2). The file is UTF-8, or UTF-16 with a byte-order mark (as Windows
+/// PowerShell 5.1 writes with `>`), and is limited to 16 MiB.
+/// With --commands, --params-file F.json loads a JSON object of template parameters (also UTF-8 or
+/// UTF-16 with a byte-order mark, at most 16 MiB) and repeatable --param K=V adds or overrides them
+/// (a valid JSON value, otherwise a string); both require --commands. In an entry's params, a
+/// JSON string that is solely "{{name}}" takes that parameter's typed value, and "{{expression}}"
+/// evaluates bounded arithmetic (+ - * /, parentheses, numeric parameters and pi). An entry may
+/// also carry "as": "name" (keeps its last returned handle) or "append_to": "group" (appends all
+/// returned handles); a later params string of exactly "{ref:name}" is replaced by the handle or
+/// handle array. Only placeholders written directly in the template are replaced; parameter
+/// values from --param / --params-file stay literal and are forwarded unchanged even if their
+/// text is "{last}" or "{ref:name}".
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -191,7 +231,24 @@ pub(crate) enum ViewMode {
     --cmd 'mview {"p1":[20,20],"p2":[200,150]}'        prints {"viewports":["100"]}
     --cmd 'viewport.set {"handle":"{last}","scale":1}' changes viewport 100
   It works in any parameter, at any depth (e.g. "handles":["{last}"]); every other string is
-  passed unchanged. With no earlier returned handle the run fails and says so."#)]
+  passed unchanged. With no earlier returned handle the run fails and says so.
+  Commands that only report on objects (audit, compare, constraints.dof, constraints.inspect,
+  loops, massprop, properties, shapes) leave "{last}" as it was.
+
+--commands templates:
+  --params-file F.json is a JSON object of parameters; --param K=V parses K's value as JSON when
+  valid, otherwise keeps it as a string, and overrides the file on the same key. Both need
+  --commands.
+  In an entry's params, a string solely "{{name}}" takes the parameter's typed JSON value; a
+  string solely "{{expression}}" evaluates + - * /, parentheses, numeric parameters and pi.
+  Missing variables, non-numeric operands, syntax errors, division by zero and non-finite results
+  are usage errors (exit 2) before any drawing opens.
+  An entry may set "as": "name" (its last returned handle) or "append_to": "group" (all returned
+  handles appended to a group), then a later params value of exactly "{ref:name}" is replaced by
+  the handle string or a JSON array of handles. Bindings reset when the active drawing changes,
+  like "{last}". Every entry is checked before any step runs.
+  Only placeholders written directly in the template are replaced; "{last}" or "{ref:name}" text
+  supplied through --param or --params-file is literal data, passed unchanged at any depth."#)]
 pub(crate) struct RunArgs {
     #[arg(value_name = "FILE", help = open_help())]
     pub(crate) files: Vec<PathBuf>,
@@ -210,17 +267,30 @@ pub(crate) struct RunArgs {
     /// An engine command and its JSON parameters (default {}); see "--cmd chaining" in --help
     #[arg(long, value_name = "id {json}", action = ArgAction::Append, value_parser = cmd_step)]
     pub(crate) cmd: Vec<CmdStep>,
+    /// A JSON file with an array of {"command": "...", "params": {...}} entries to run in order
+    #[arg(long, value_name = "F.json", conflicts_with_all = ["script", "script_file", "cmd"])]
+    pub(crate) commands: Option<PathBuf>,
+    /// A template parameter K=V for --commands; repeatable, overrides --params-file
+    #[arg(long, value_name = "K=V", action = ArgAction::Append, value_parser = param_arg, requires = "commands")]
+    pub(crate) param: Vec<Param>,
+    /// A JSON object file of template parameters for --commands
+    #[arg(long, value_name = "F.json", requires = "commands")]
+    pub(crate) params_file: Option<PathBuf>,
     #[arg(long, value_name = "OUT.dxf", help = save_help())]
     pub(crate) save: Option<PathBuf>,
     #[arg(long, value_name = "OUT.png", help = export_help())]
     pub(crate) export: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) framing: FramingArgs,
+    /// SVG page background: white (default) or transparent; only the page background changes,
+    /// so opaque entities such as WIPEOUT still paint as before
+    #[arg(long, value_name = "white|transparent", value_enum, ignore_case = true)]
+    pub(crate) background: Option<Background>,
     /// Allow an output that is an input file, replacing the original
     #[arg(long)]
     pub(crate) in_place: bool,
     #[command(flatten)]
-    pub(crate) settings: Settings,
+    pub(crate) settings: Box<Settings>,
     /// The drawings, in command-line order, set by [`parse`].
     #[arg(skip)]
     pub(crate) drawings: Vec<Drawing>,
@@ -332,6 +402,10 @@ fn perf_target(p: PathBuf) -> PerfTarget {
 ///
 /// FOLDER defaults to $CADCRAFT_CORPUS_DIR. With CADCRAFT_CORPUS_STRICT=1 it fails when a file
 /// doesn't open, save or reopen, or loses records on save.
+///
+/// With --baseline FILE (a folder only) it also fails when a file does worse than the baseline
+/// records: stops opening, saving or reopening, panics, or has more lost, added or changed items.
+/// --update-baseline writes the file from the run.
 #[derive(Args)]
 pub(crate) struct RoundtripArgs {
     /// A drawing, or a folder of them
@@ -352,6 +426,15 @@ pub(crate) struct RoundtripArgs {
     /// How far numbers may move and still count as equal
     #[arg(long, value_name = "T", default_value_t = cadcraft_io::roundtrip::Options::default().abs_tol, value_parser = tolerance)]
     pub(crate) tolerance: f64,
+    /// Check the run against this baseline (what each file may lose, add or change) and fail on a regression
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["same_format", "no_census", "tolerance"])]
+    pub(crate) baseline: Option<PathBuf>,
+    /// With --baseline: write the baseline from this run instead of checking it
+    #[arg(long, requires = "baseline")]
+    pub(crate) update_baseline: bool,
+    /// With --baseline: also fail when the run is better than the baseline, so it must be lowered
+    #[arg(long, requires = "baseline", conflicts_with = "update_baseline")]
+    pub(crate) baseline_exact: bool,
 }
 
 /// `--tolerance`: a finite number, 0 or more.
@@ -418,6 +501,8 @@ pub(crate) enum ValueError {
     Tolerance(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
     WhenClosed(String),
+    #[error(transparent)]
+    Param(#[from] template::ParamError),
 }
 
 /// Why `parse` refuses flags clap accepted: clap prints it as a usage error (exit 2).
@@ -426,9 +511,21 @@ enum UsageError {
     /// The framing flags choose what an image shows; a drawing file has nothing to frame.
     #[error("{flag} only applies to image output (png, svg, pdf), not `{}`", .out.display())]
     FramingNeedsImage { flag: &'static str, out: PathBuf },
+    /// `--background` only changes SVG output.
+    #[error("--background only applies to SVG output, not `{}`", .out.display())]
+    BackgroundNeedsSvg { out: PathBuf },
+    /// `--background` needs an output file, and `run` writes SVG with `--export` or `--save`.
+    #[error("--background needs an SVG output file; pass --export OUT.svg")]
+    BackgroundNeedsOutput,
     /// The output is one of the input files, so writing it would replace the original.
     #[error("{} is an input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// The output is the `--commands` file, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --commands input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsCommands(PathBuf),
+    /// The output is the `--params-file`, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --params-file input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsParamsFile(PathBuf),
     /// The automation roots confine the headless server; a running app enforces its own access.
     #[error(
         "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
@@ -440,7 +537,13 @@ impl UsageError {
     /// This error in clap's form, so it prints with the usual usage text.
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
-            Self::FramingNeedsImage { .. } | Self::OutIsInput(_) | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
+            Self::FramingNeedsImage { .. }
+            | Self::BackgroundNeedsSvg { .. }
+            | Self::BackgroundNeedsOutput
+            | Self::OutIsInput(_)
+            | Self::OutIsCommands(_)
+            | Self::OutIsParamsFile(_)
+            | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
     }
@@ -465,6 +568,11 @@ pub(crate) fn parse_window(text: &str) -> Result<Bounds2, WindowError> {
     let w = Bounds2 { min: Vec2::new(x0, y0), max: Vec2::new(x1, y1) };
     cadcraft_io::check_window(&w)?;
     Ok(w)
+}
+
+/// `run --param K=V`: a valid template parameter name and its JSON-or-string value.
+fn param_arg(s: &str) -> Result<Param, ValueError> {
+    template::parse_param(s).map_err(ValueError::from)
 }
 
 /// `run --cmd 'id {json}'`: the id up to the first space, then JSON parameters (default `{}`).
@@ -512,6 +620,26 @@ fn framing_error(cli: &Cli) -> Option<UsageError> {
     (!cadcraft_io::is_image(out)).then(|| UsageError::FramingNeedsImage { flag, out: out.to_path_buf() })
 }
 
+/// `--background` given where no SVG file is written.
+fn background_error(cli: &Cli) -> Option<UsageError> {
+    match &cli.command {
+        Command::Convert(c) if c.background.is_some() => {
+            (Format::from_path(&c.output) != Some(Format::Svg)).then(|| UsageError::BackgroundNeedsSvg { out: c.output.clone() })
+        }
+        Command::Run(r) if r.background.is_some() => {
+            let outs: Vec<&PathBuf> = r.save.iter().chain(r.export.iter()).collect();
+            if outs.is_empty() {
+                Some(UsageError::BackgroundNeedsOutput)
+            } else if !outs.iter().any(|p| Format::from_path(p) == Some(Format::Svg)) {
+                Some(UsageError::BackgroundNeedsSvg { out: outs[0].to_path_buf() })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The automation roots confine the headless server only, as the other Craft apps' do.
 fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
     let Command::Mcp(m) = &cli.command else { return None };
@@ -519,16 +647,34 @@ fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
         .then_some(UsageError::AutomationRootsNeedHeadless)
 }
 
-/// An output that is the same file as an input, without `--in-place`. An output that doesn't exist
-/// can't be an input, and an I/O error in the comparison is left to the open or write that follows.
+/// An output that is the same file as an input (without `--in-place`), or the `--commands` file
+/// (never overwritable, even with `--in-place`). Also resolves missing parent segments such as
+/// `missing/../file` that `create_dir_all` would later turn into an existing input. An I/O
+/// error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
-    let same = |input: &Path, out: &Path| out.exists() && same_file::is_same_file(input, out).unwrap_or(false);
+    let same = |input: &Path, out: &Path| {
+        (out.exists() && same_file::is_same_file(input, out).unwrap_or(false))
+            || crate::roundtrip::resolved(out).is_ok_and(|r| r.exists() && same_file::is_same_file(input, &r).unwrap_or(false))
+    };
     match &cli.command {
         Command::Convert(c) if !c.in_place && same(&c.input, &c.output) => Some(UsageError::OutIsInput(c.output.clone())),
-        Command::Run(r) if !r.in_place => {
-            let inputs = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None });
-            let inputs: Vec<&PathBuf> = inputs.collect();
-            [&r.save, &r.export].into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()))
+        Command::Run(r) => {
+            let outs = [&r.save, &r.export];
+            if let Some(cmds) = &r.commands
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(cmds, out))
+            {
+                return Some(UsageError::OutIsCommands(out.clone()));
+            }
+            if let Some(params) = &r.params_file
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(params, out))
+            {
+                return Some(UsageError::OutIsParamsFile(out.clone()));
+            }
+            if !r.in_place {
+                let inputs: Vec<&PathBuf> = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None }).collect();
+                return outs.into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()));
+            }
+            None
         }
         _ => None,
     }
@@ -634,7 +780,7 @@ fn parse_with(mut cmd: clap::Command, args: &[OsString]) -> Result<Cli, clap::Er
     if let (Command::Run(r), Some((_, m))) = (&mut cli.command, matches.subcommand()) {
         (r.drawings, r.steps) = run_order(m);
     }
-    if let Some(e) = framing_error(&cli).or_else(|| out_is_input(&cli)).or_else(|| roots_need_headless(&cli)) {
+    if let Some(e) = framing_error(&cli).or_else(|| background_error(&cli)).or_else(|| out_is_input(&cli)).or_else(|| roots_need_headless(&cli)) {
         if let Some(sub) = matches.subcommand_name().and_then(|n| cmd.find_subcommand_mut(n)) {
             return Err(e.into_clap(sub));
         }
@@ -791,6 +937,21 @@ mod tests {
     }
 
     #[test]
+    fn commands_file_cannot_be_mixed_with_other_steps() {
+        let Command::Run(r) = parse_args(&["run", "--commands", "cmds.json"]).unwrap().command else { panic!("not run") };
+        assert_eq!(r.commands, Some(PathBuf::from("cmds.json")));
+        assert!(r.steps.is_empty());
+        for extra in [&["--cmd", "line"][..], &["--script", "LINE"][..], &["--script-file", "a.scr"][..]] {
+            let args: Vec<&str> = ["run", "--commands", "cmds.json"].iter().chain(extra).copied().collect();
+            assert_eq!(parse_args(&args).map(|_| ()).unwrap_err().kind(), ErrorKind::ArgumentConflict, "{extra:?}");
+        }
+        assert_eq!(parse_args(&["run", "--commands"]).map(|_| ()).unwrap_err().kind(), ErrorKind::InvalidValue);
+        // Repeating the file flag is a usage error too (exit 2), never an implicit overwrite.
+        let repeated = ["run", "--commands", "a.json", "--commands", "b.json"];
+        assert_eq!(parse_args(&repeated).map(|_| ()).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
     fn cmd_values() {
         assert_eq!(cmd_step("line").unwrap(), CmdStep { id: "line".into(), params: json!({}) });
         assert_eq!(cmd_step("line [1]").unwrap(), CmdStep { id: "line".into(), params: json!([1]) });
@@ -832,6 +993,36 @@ mod tests {
         assert_eq!(kind("b.png", &["--window", "0,0,2,1", "--view", "extents"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind("b.dxf", &["--view", "extents"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind("b.dxf", &["--window", "0,0,2,1"]), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn background_option_applies_to_svg_output_only() {
+        let svg_bg = |sub: &str, extra: &[&str]| -> Result<Option<Background>, clap::Error> {
+            let args: Vec<&str> = match sub {
+                "convert" => ["convert", "a.dxf", "b.svg"].into_iter().chain(extra.iter().copied()).collect(),
+                _ => ["run", "--sample"].into_iter().chain(extra.iter().copied()).collect(),
+            };
+            match parse_args(&args)?.command {
+                Command::Convert(c) => Ok(c.background),
+                Command::Run(r) => Ok(r.background),
+                _ => panic!("unexpected subcommand"),
+            }
+        };
+        assert_eq!(svg_bg("convert", &[]).unwrap(), None);
+        assert_eq!(svg_bg("convert", &["--background", "transparent"]).unwrap(), Some(Background::Transparent));
+        assert_eq!(svg_bg("convert", &["--background", "WHITE"]).unwrap(), Some(Background::White));
+        assert_eq!(svg_bg("run", &["--export", "x.svg", "--background", "transparent"]).unwrap(), Some(Background::Transparent));
+        assert_eq!(svg_bg("run", &["--save", "x.svg", "--background", "transparent"]).unwrap(), Some(Background::Transparent));
+
+        let kind = |sub: &str, extra: &[&str]| svg_bg(sub, extra).map(|_| ()).unwrap_err().kind();
+        assert_eq!(kind("convert", &["--background", "none"]), ErrorKind::InvalidValue);
+        let e = parse_args(&["convert", "a.dxf", "b.png", "--background", "transparent"]).map(|_| ()).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::ArgumentConflict, "SVG only");
+        assert!(e.to_string().contains("SVG output") && e.to_string().contains("b.png"), "{e}");
+        assert_eq!(kind("run", &["--background", "transparent"]), ErrorKind::ArgumentConflict, "needs an output");
+        assert_eq!(kind("run", &["--export", "x.png", "--background", "transparent"]), ErrorKind::ArgumentConflict);
+        // A non-SVG output beside an SVG one is allowed: the option applies to the SVG file.
+        assert_eq!(svg_bg("run", &["--save", "x.dxf", "--export", "x.svg", "--background", "transparent"]).unwrap(), Some(Background::Transparent));
     }
 
     #[test]

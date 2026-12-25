@@ -1,9 +1,9 @@
 use super::break_join::{join, join_makes_circle};
 use super::explode::explode;
-use super::transform::{at_elevation, erase, scale_entities, transform_entities};
+use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, number,
+    mirror_entities, mirror_kind, mtext_span, number,
 };
 
 // ---------------- interactive ----------------
@@ -38,6 +38,10 @@ pub(super) struct SelectThen {
     sel: SelectPhase,
     objs: Vec<Handle>,
     pts: Vec<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a later point, or an Undo of a placement, changes what the session remembers.
+    base_displacement: Option<Vec2>,
     reference: bool,
     /// ROTATE Reference: the reference angle (radians), once known.
     ref_angle: Option<f64>,
@@ -47,6 +51,8 @@ pub(super) struct SelectThen {
     ref_from: Option<Vec2>,
     /// SCALE Reference: the reference length, once known.
     ref_len: Option<f64>,
+    xy: bool,
+    x_factor: Option<f64>,
     copy_mode: bool,
     /// COPY: one copy and done (COPYMODE 1, until the Multiple option), else copies until Exit.
     copy_single: bool,
@@ -58,8 +64,9 @@ pub(super) struct SelectThen {
     join_source: Option<Handle>,
     /// JOIN of arcs that make a circle: asking whether to.
     ask_circle: bool,
-    /// SCALE: the selection's extents, measured once when the selection is done, for the size
-    /// Dynamic Input shows beside the factor.
+    /// SCALE: the extents of what the scale changes ([`Self::measure`]), measured when the selection
+    /// is done and again when Copy is chosen, for the size Dynamic Input shows beside the factor and
+    /// for reLative's unit.
     extents: Option<cadcraft_geom::Bounds2>,
     /// SCALE reLative, for this run only: a point's factor is measured against the selection
     /// ([`Self::point_unit`]) instead of being its distance from the base point.
@@ -73,11 +80,14 @@ impl SelectThen {
             sel: SelectPhase::default(),
             objs: Vec::new(),
             pts: Vec::new(),
+            base_displacement: None,
             reference: false,
             ref_angle: None,
             ref_points: false,
             ref_from: None,
             ref_len: None,
+            xy: false,
+            x_factor: None,
             copy_mode: false,
             copy_single: false,
             copies: Vec::new(),
@@ -102,7 +112,7 @@ impl SelectThen {
                 Ok(Step::Done)
             }
             Op::Scale => {
-                self.extents = s.doc().ok().and_then(|d| selection_extents(d, &self.objs));
+                self.measure(s);
                 Ok(Step::Continue)
             }
             Op::Join => {
@@ -120,6 +130,9 @@ impl SelectThen {
 
     /// The preview with the cursor at `c` and the base point at `base`.
     fn preview_from(&self, s: &Session, base: Vec2, c: Vec2) -> Vec<EntityKind> {
+        if self.xy {
+            return Vec::new();
+        }
         let (m, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
@@ -143,7 +156,9 @@ impl SelectThen {
             .map(|e| {
                 let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
-                    mirror_kind(&mut k, &m);
+                    // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                    let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                    mirror_kind(&mut k, &m, span);
                 } else {
                     k.transform(&m);
                 }
@@ -157,6 +172,9 @@ impl SelectThen {
     }
     /// The drag with the cursor at `c` and the base point at `base`.
     fn drag_from(&self, s: &Session, base: Vec2, c: Vec2) -> Option<crate::prompt::Drag> {
+        if self.xy {
+            return None;
+        }
         let (matrix, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
@@ -184,7 +202,9 @@ impl SelectThen {
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
                 let mut k = e.kind.clone();
-                mirror_kind(&mut k, &matrix);
+                // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                let span = if matrix.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                mirror_kind(&mut k, &matrix, span);
                 extra.push(k);
             }
         }
@@ -194,42 +214,30 @@ impl SelectThen {
     /// SCALE: the factor a point `c` gives with the base point at `base`, dragged, picked or typed:
     /// its distance from the base, or after reLative that distance over [`Self::point_unit`].
     fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        let d = base.dist(c);
-        self.point_unit(base).map_or(d, |r| d / r)
+        scale_drag_factor(self.point_unit(base), base, c)
     }
 
-    /// SCALE: the distance from `base` that gives a point a factor of 1. After reLative it is the
-    /// unit radius ([`Self::unit_radius`]), so the selection's farthest corner gives 1 whatever
-    /// the drawing's units and size. Otherwise, or with no unit radius, there is none, and a
-    /// point's factor is its distance from the base.
+    /// SCALE: the distance from `base` that gives a point a factor of 1, after reLative only
+    /// ([`scale_point_unit`]).
     fn point_unit(&self, base: Vec2) -> Option<f64> {
-        if self.relative { self.unit_radius(base) } else { None }
+        scale_point_unit(self.relative, self.extents, base)
     }
 
-    /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`: the factor
-    /// a pick there applies, unchanged (any [`Self::drag_factor`] that [`positive_length`]
-    /// accepts), or [`REFUSED_PICK_PREVIEW_FACTOR`] where a pick would be refused (the cursor on the
-    /// base point, a factor too small for [`positive_length`], or one not finite), so that the
-    /// preview is still drawn. That fallback is larger than the smallest factors a pick accepts, so
-    /// the preview jumps up in size as the cursor enters the refused zone around the base point.
+    /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`
+    /// ([`scale_preview_factor`]).
     fn preview_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        positive_length(Some(self.drag_factor(base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
+        scale_preview_factor(self.point_unit(base), base, c)
     }
 
-    /// SCALE reLative ([`Self::point_unit`]): the distance from `base` that gives a factor of 1: to
-    /// the farthest corner of the selection's extents, unless it is not finite or no more than
-    /// rounding (the selection is a point at the base point, or a rounding error away from it). The
-    /// extents run along the world axes (and text boxes are estimated), so for a selection turned
-    /// off those axes that corner can lie outside the objects.
-    fn unit_radius(&self, base: Vec2) -> Option<f64> {
-        let r = self.extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
-        let rounding = UNIT_RADIUS_ROUNDING_EPSILONS * f64::EPSILON * base.x.abs().max(base.y.abs()).max(1.0);
-        (r.is_finite() && r > rounding).then_some(r)
+    /// SCALE: measure the extents of what the scale changes ([`selection_extents`]): the objects not
+    /// on a locked layer, or all of them once Copy makes copies.
+    fn measure(&mut self, s: &Session) {
+        self.extents = s.try_doc().and_then(|d| selection_extents(d, &self.objs, self.copy_mode));
     }
 
     /// SCALE: the width and height of the selection's extents, for Dynamic Input.
     fn extents_size(&self) -> Option<[f64; 2]> {
-        self.extents.map(|b| [b.width(), b.height()])
+        extents_size(self.extents)
     }
 
     /// COPY's prompt once the base point is known, as AutoCAD 2024 asks it.
@@ -285,9 +293,10 @@ impl SelectThen {
                 let p = if let Input::Point(p) = i { p } else { base };
                 let step = if fit { (p - base) * (1.0 / f64::from(n - 1)) } else { p - base };
                 self.copy_array = CopyArray::Off;
+                say_skipped(s, &self.objs);
                 let mut made = Vec::new();
                 for k in 1..n {
-                    match transform_entities(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
+                    match transform_entities_quiet(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
                         Ok(hs) => made.extend(hs),
                         Err(e) => {
                             // The items made so far are a placement Undo takes back.
@@ -317,7 +326,8 @@ impl SelectThen {
             (CopyArray::Off, Input::Keyword(kw)) if kw == "Exit" => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) if !self.copies.is_empty() => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) => {
-                transform_entities(s, &self.objs, &Mat3::translate(base), true)?;
+                let d = self.base_displacement.unwrap_or(base);
+                transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
                 return self.copy_done(s);
             }
             (CopyArray::Off, Input::Point(p)) => transform_entities(s, &self.objs, &Mat3::translate(p - base), true)?,
@@ -580,19 +590,64 @@ const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
 /// ([`SelectThen::preview_factor`]): the selection shrunk almost to the base point.
 const REFUSED_PICK_PREVIEW_FACTOR: f64 = 1e-9;
 
-/// A unit radius ([`SelectThen::unit_radius`]) up to this many machine epsilons of the base point's
+/// A unit radius ([`scale_unit_radius`]) up to this many machine epsilons of the base point's
 /// largest coordinate (at least 1), 64 to 128 units in its last place, is rounding, not a size: a
 /// point object a rounding error away from a base point computed or snapped to it. That is about
 /// 1.4e-14 near the origin and 0.014 a million million units out.
 const UNIT_RADIUS_ROUNDING_EPSILONS: f64 = 64.0;
 
-/// The extents of the objects `hs` that are still in the drawing, when not empty (a selection of
-/// nothing but construction lines has none). One block-bounds cache serves the whole selection.
-fn selection_extents(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> Option<cadcraft_geom::Bounds2> {
+/// A scale factor given by a point (SCALE, the `** SCALE **` grip mode, MOCORO's Scale): the
+/// factor the point `c` gives with the base point at `base`, dragged, picked or typed: its
+/// distance from the base, or that distance over `unit` when there is one ([`scale_point_unit`]).
+pub(crate) fn scale_drag_factor(unit: Option<f64>, base: Vec2, c: Vec2) -> f64 {
+    let d = base.dist(c);
+    unit.map_or(d, |r| d / r)
+}
+
+/// The factor a scale preview and drag are drawn at with the cursor at `c`: the factor a pick
+/// there applies, unchanged (any [`scale_drag_factor`] that [`positive_length`] accepts), or
+/// [`REFUSED_PICK_PREVIEW_FACTOR`] where a pick would be refused (the cursor on the base point, a
+/// factor too small for [`positive_length`], or one not finite), so that the preview is still
+/// drawn. That fallback is larger than the smallest factors a pick accepts, so the preview jumps
+/// up in size as the cursor enters the refused zone around the base point.
+pub(crate) fn scale_preview_factor(unit: Option<f64>, base: Vec2, c: Vec2) -> f64 {
+    positive_length(Some(scale_drag_factor(unit, base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
+}
+
+/// The distance from `base` that gives a point a scale factor of 1: after the reLative option
+/// (`relative`), the unit radius ([`scale_unit_radius`]) of the selection's `extents`, so its
+/// farthest corner gives 1 whatever the drawing's units and size. Otherwise, or with no unit
+/// radius, there is none, and a point's factor is its distance from the base.
+pub(crate) fn scale_point_unit(relative: bool, extents: Option<cadcraft_geom::Bounds2>, base: Vec2) -> Option<f64> {
+    if relative { scale_unit_radius(extents, base) } else { None }
+}
+
+/// The reLative option's unit ([`scale_point_unit`]): the distance from `base` to the farthest
+/// corner of the selection's `extents`, unless there are none, or it is not finite or no more
+/// than rounding (the selection is a point at the base point, or a rounding error away from it).
+/// The extents run along the world axes (and text boxes are estimated), so for a selection turned
+/// off those axes that corner can lie outside the objects.
+pub(crate) fn scale_unit_radius(extents: Option<cadcraft_geom::Bounds2>, base: Vec2) -> Option<f64> {
+    let r = extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
+    let rounding = UNIT_RADIUS_ROUNDING_EPSILONS * f64::EPSILON * base.x.abs().max(base.y.abs()).max(1.0);
+    (r.is_finite() && r > rounding).then_some(r)
+}
+
+/// The width and height of a selection's `extents`, for Dynamic Input at a scale factor prompt.
+pub(crate) fn extents_size(extents: Option<cadcraft_geom::Bounds2>) -> Option<[f64; 2]> {
+    extents.map(|b| [b.width(), b.height()])
+}
+
+/// The extents of the objects `hs` that a scale changes and that are still in the drawing, when not
+/// empty (a selection of nothing but construction lines has none). An edit in place leaves an
+/// object on a locked layer alone, so it is left out here too, unless the edit makes `copy`ies
+/// (a copy of a locked object is scaled). One block-bounds cache serves the whole selection.
+pub(crate) fn selection_extents(d: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> Option<cadcraft_geom::Bounds2> {
     let mut cache = cadcraft_doc::BlockBoundsCache::default();
     let b = hs
         .iter()
         .filter_map(|h| d.entity(*h))
+        .filter(|e| copy || !d.layer(&e.common.layer).is_some_and(|l| l.locked))
         .fold(cadcraft_geom::Bounds2::EMPTY, |b, e| b.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)));
     (!b.is_empty()).then_some(b)
 }
@@ -637,7 +692,8 @@ impl Interactive for SelectThen {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if !self.sel.done {
-            return self.sel.prompt();
+            // EXPLODE can take every proxy of the drawing at once.
+            return if self.op == Op::Explode { self.sel.prompt().kw(&["PRoxies"]) } else { self.sel.prompt() };
         }
         if self.ask_erase {
             return Prompt::new("Erase source objects?", Accept::TEXT).kw(&["Yes", "No"]).default("No");
@@ -651,6 +707,9 @@ impl Interactive for SelectThen {
             return Prompt::new(msg, Accept::POINT).kw(&["cLose"]);
         }
         let k = self.pts.len();
+        if self.xy {
+            return Prompt::new(if self.x_factor.is_none() { "Enter X scale factor" } else { "Enter Y scale factor" }, Accept::NUMBER);
+        }
         let base = self.pts.first().copied();
         if self.op == Op::Scale && self.reference {
             return self.scale_reference_prompt();
@@ -674,7 +733,7 @@ impl Interactive for SelectThen {
                     .base_opt(base)
             }
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
-                .kw(&["Copy", "Reference", "reLative"])
+                .kw(&["Copy", "Reference", "reLative", "Xy"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
                 .factor(self.extents_size())
@@ -687,6 +746,12 @@ impl Interactive for SelectThen {
     /// Advance the selected transform command, applying MIRROR fill policy at commit.
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if !self.sel.done {
+            if self.op == Op::Explode && matches!(&i, Input::Keyword(k) if k == "PRoxies") {
+                let n = super::explode::explode_proxies(s, super::explode::ProxyAs::Objects)?;
+                s.set_selection(Vec::new());
+                s.echo(format!("{n} proxy objects exploded."));
+                return Ok(Step::Done);
+            }
             match self.sel.feed(s, &i)? {
                 SelOutcome::More => return Ok(Step::Continue),
                 SelOutcome::Empty => return Ok(Step::Done),
@@ -721,9 +786,27 @@ impl Interactive for SelectThen {
         if self.op == Op::Rotate && self.reference {
             return self.rotate_reference(s, i);
         }
+        if self.xy {
+            let Input::Text(t) = i else { return Err(EngineError::Other("Requires a positive number.".into())) };
+            let v = super::scale_xy::factor(number(&t).unwrap_or_default())?;
+            if let Some(x) = self.x_factor {
+                super::scale_xy::apply(s, &self.objs, self.pts[0], x, v, self.copy_mode)?;
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+            self.x_factor = Some(v);
+            return Ok(Step::Continue);
+        }
         match (self.op, k, i) {
+            (Op::Scale, 1, Input::Keyword(kw)) if kw.eq_ignore_ascii_case("xy") => {
+                self.xy = true;
+                Ok(Step::Continue)
+            }
             (_, _, Input::Keyword(kw)) if kw == "Copy" => {
                 self.copy_mode = true;
+                if self.op == Op::Scale {
+                    self.measure(s);
+                }
                 s.echo("Rotating/scaling a copy of the selected objects.");
                 Ok(Step::Continue)
             }
@@ -741,6 +824,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Continue)
             }
             (_, 0, Input::Point(p)) => {
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 self.pts.push(p);
                 Ok(Step::Continue)
             }
@@ -751,7 +835,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
-                let d = self.pts[0];
+                let d = self.base_displacement.unwrap_or(self.pts[0]);
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -818,9 +902,11 @@ impl Interactive for SelectThen {
         let base = self.pts.first().copied()?;
         self.drag_from(s, base, c)
     }
-    /// SCALE at "Specify scale factor": the factor the cursor gives, as the preview draws it.
+    /// SCALE at "Specify scale factor": the factor a pick at the cursor would apply, which is the
+    /// factor the preview is drawn at. Where a pick would be refused there is none, and the preview
+    /// is drawn at [`scale_preview_factor`]'s fallback.
     fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
-        if self.op != Op::Scale || self.reference || !self.sel.done || self.pts.len() != 1 {
+        if self.op != Op::Scale || self.xy || self.reference || !self.sel.done || self.pts.len() != 1 {
             return None;
         }
         positive_length(Some(self.drag_factor(self.pts[0], c)))
@@ -857,10 +943,17 @@ impl DisplaceM {
     }
     /// The second point after a deferred base: the base is resolved from it, then the point
     /// moves or copies the objects as if the base had been picked (COPY keeps the base).
-    /// Anything but a point, or a point the base cannot be resolved from, asks again; the prompt
-    /// then says why ([`Self::second_point_prompt`]), so the text reaches the user translated.
+    /// Enter ends the command with nothing moved or copied: without a base there is no first
+    /// point to use as the displacement (#3693). Anything else, or a point the base cannot be
+    /// resolved from, asks again; the prompt then says why ([`Self::second_point_prompt`]), so the
+    /// text reaches the user translated.
     fn second_point_after_deferred(&mut self, s: &mut Session, d: crate::snap::Deferred, i: Input) -> Result<Step> {
-        let Input::Point(p) = i else { return Ok(Step::Continue) };
+        let p = match i {
+            Input::Point(p) => p,
+            Input::Enter => return self.inner.copy_done(s),
+            Input::Keyword(k) if k == "Exit" => return self.inner.copy_done(s),
+            _ => return Ok(Step::Continue),
+        };
         let Some(base) = Self::resolve_base(d, p) else {
             self.no_base_from_second = true;
             return Ok(Step::Continue);
@@ -878,7 +971,7 @@ impl DisplaceM {
             (true, true) => "No tangent from that point. Specify another second point",
             (true, false) => "No perpendicular from that point. Specify another second point",
         };
-        Prompt::new(message, Accept::POINT)
+        Prompt::new(message, Accept::POINT).kw(&["Exit"]).default("Exit")
     }
     /// The deferred base resolved from the cursor `c`, for the preview.
     fn preview_base(&self, c: Vec2) -> Option<Vec2> {
@@ -896,7 +989,7 @@ impl Interactive for DisplaceM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if self.displacement {
-            return Prompt::new("Specify displacement", Accept::POINT).default("0,0");
+            return Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement();
         }
         if self.ask_mode {
             let current = if s.settings.copymode { "Single" } else { "Multiple" };
