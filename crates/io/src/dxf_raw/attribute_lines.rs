@@ -272,7 +272,7 @@ fn joined(tags: &[Tag]) -> Changes {
     let mut changes = Changes::new();
     for First { at, place, dictionary, keys, record, stored, others } in firsts(&recs, &found) {
         // What one attribute has no place for stays with the lines.
-        if others.iter().flatten().any(|&l| found.has_data(&recs, body(l))) {
+        if others.iter().flatten().any(|&l| found.has_data(&recs, body(l)) || properties(body(l)) != properties(body(at))) {
             continue;
         }
         let lines: Vec<Option<&[Tag]>> = std::iter::once(Some(at)).chain(others.iter().copied()).map(|l| l.map(body)).collect();
@@ -350,6 +350,77 @@ fn with_height(body: &[Tag], height: &[Tag]) -> Vec<Tag> {
     let mut out = vec![Tag::s(0, "XRECORD")];
     out.extend(data.iter().chain(height).chain(xdata).cloned());
     out
+}
+
+/// The layer, the colour and the other properties a line has as an object, where it names them.
+fn properties(body: &[Tag]) -> Vec<(i32, String)> {
+    let mut group = false;
+    let mut out = Vec::new();
+    for t in body.iter().take_while(|t| !is(t, 100, "AcDbText")) {
+        if t.code == 102 {
+            group = t.str().trim().starts_with('{');
+        }
+        let unset = match t.code {
+            _ if group => continue,
+            6 => "BYLAYER",
+            8 | 60 | 440 => "0",
+            48 => "1",
+            62 => "256",
+            370 => "-1",
+            390 | 420 | 430 => "",
+            _ => continue,
+        };
+        let value = up(&t.str());
+        if value != unset {
+            out.push((t.code, value));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The text heights in the MTEXT `contents` of height `base`: that one, then those its codes set.
+fn heights(contents: &str, base: f64) -> Vec<f64> {
+    let (mut now, mut outer, mut out) = (base, Vec::new(), vec![base]);
+    let mut chars = contents.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => outer.push(now),
+            '}' => now = outer.pop().unwrap_or(now),
+            '\\' if chars.next() == Some('H') => {
+                let value: String = chars.by_ref().take_while(|c| *c != ';').collect();
+                let factor = value.trim().strip_suffix(['x', 'X']);
+                if let Ok(v) = factor.unwrap_or(value.trim()).parse::<f64>() {
+                    now = if factor.is_some() { now * v } else { v };
+                    out.push(now);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How many times the height of the text `m` that of its `lines` is, and their text style when it
+/// is another one: a program that knows nothing of the record leaves these behind too. `None` when
+/// one attribute cannot have what the lines have: they differ, and not as the codes in it say.
+fn look(lines: &[&[Tag]], m: &MText) -> Option<(f64, Option<String>)> {
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b.abs();
+    let of = |l: &[Tag], c: i32| l.iter().skip_while(|t| !is(t, 100, "AcDbText")).find(|t| t.code == c).cloned();
+    let tall: Vec<f64> = lines.iter().map(|l| of(l, 40).map_or(m.height, |t| t.f64())).collect();
+    let known = heights(&m.contents, m.height);
+    let first = *tall.first()?;
+    let scale = if tall.iter().all(|h| known.iter().any(|k| same(*h, *k))) {
+        1.0
+    } else if known.len() == 1 && tall.iter().all(|h| same(*h, first)) {
+        Some(first / m.height).filter(|s| s.is_finite() && *s > 0.0)?
+    } else {
+        return None;
+    };
+    let mut styles = lines.iter().map(|l| of(l, 7).map_or_else(|| "Standard".to_string(), |t| t.str().trim().to_string()));
+    let style = styles.next()?;
+    let one = styles.all(|s| s.eq_ignore_ascii_case(&style));
+    one.then(|| (scale, Some(style).filter(|s| !s.eq_ignore_ascii_case(m.style.trim()))))
 }
 
 /// A line's text as an attribute shows it.
@@ -476,11 +547,11 @@ impl<'a> Stored<'a> {
         Some(Stored { locked: own.iter().filter(|t| t.code == 70).nth(1).map(|t| t.i64() != 0), lines, at, tag, mtext })
     }
 
-    /// The MTEXT's groups with the text and the place of the lines, the first one first, where
+    /// The MTEXT's groups with the text, the place, the height and the style of the lines, the first one first, where
     /// these are not the record's: a program that knows nothing of the record (CADCraft was one)
     /// leaves it as it was when a line is edited, so the lines are the newer ones. Whether the
     /// place is theirs comes with it. `None` when one attribute cannot be both, or cannot be known
-    /// to be: a line was moved alone, all of them are blank, or one is missing (`None`) and the
+    /// to be: a line was moved alone, they have no [`look`] in common, all of them are blank, or one is missing (`None`) and the
     /// others may have been edited.
     fn text(&self, lines: &[Option<&[Tag]>]) -> Option<(Vec<Tag>, bool)> {
         let text = |t: &&&Tag| matches!(t.code, 1 | 3);
@@ -503,8 +574,20 @@ impl<'a> Stored<'a> {
         }
         let first = there.first()?;
         let mut m = embedded_mtext(&tags);
+        let (scale, style) = look(&there, &m)?;
+        let scaled = scale != 1.0;
+        if scaled {
+            // The height, the width of the box, the size of the text and the columns.
+            tags.iter_mut().filter(|t| matches!(t.code, 40..=43 | 46 | 48 | 49)).for_each(|t| *t = Tag::f(t.code, t.f64() * scale));
+        }
+        if let Some(style) = style {
+            tags.retain(|t| t.code != 7);
+            tags.push(Tag::s(7, style));
+        }
+        m = embedded_mtext(&tags);
         let extent = Extent::new(first, &m, lines.len());
-        let moved_to = moved(first, &m, &extent);
+        // The place in the record is not that of the scaled text, however near.
+        let moved_to = if scaled { Some(hung(first, &m, &extent).filter(|_| normal(first).is_none())?) } else { moved(first, &m, &extent) };
         if let Some((at, turn)) = moved_to {
             tags.retain(|t| !matches!(t.code, 10 | 11 | 20 | 21 | 30 | 31 | 50));
             let along = [Tag::f(11, turn.cos()), Tag::f(21, turn.sin()), Tag::f(31, 0.0)];
@@ -621,14 +704,21 @@ fn moved(own: &[Tag], m: &MText, extent: &Extent) -> Option<(Vec3, f64)> {
         return None;
     }
     let (line, turn) = place(own)?;
-    let value = |c: i32| own.iter().find(|t| t.code == c).map(Tag::f64);
-    let rise = value(74).unwrap_or(0.0);
-    let height = value(40).unwrap_or(m.height);
+    let height = own.iter().find(|t| t.code == 40).map_or(m.height, Tag::f64);
     let turned = (turn - m.rotation).sin().abs() > 0.01 || (turn - m.rotation).cos() < 0.0;
     if !turned && line.xy().dist(m.insert.xy()) <= extent.reach + 2.0 * height {
         let level = (line.z - m.insert.z).abs() <= 1e-9 * line.z.abs().max(1.0);
         return (!level && line.z.is_finite()).then(|| (Vec3::new(m.insert.x, m.insert.y, line.z), m.rotation));
     }
+    hung(own, m, extent)
+}
+
+/// The place and the rotation of the text `m` with `own` as its first line.
+fn hung(own: &[Tag], m: &MText, extent: &Extent) -> Option<(Vec3, f64)> {
+    let (line, turn) = place(own)?;
+    let value = |c: i32| own.iter().find(|t| t.code == c).map(Tag::f64);
+    let rise = value(74).unwrap_or(0.0);
+    let height = value(40).unwrap_or(m.height);
     // From the line's point up to its top, then down to the row the text hangs from.
     let top = if rise == 3.0 {
         0.0
@@ -696,9 +786,12 @@ fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
             continue;
         }
         let texts = whole.lines(d);
-        // [`joined`] takes lines away from their text for moved ones.
+        // [`joined`] takes lines away from their text for moved ones, and their height and style for
+        // newer ones.
         let placed = whole.at_its_text(texts.len());
         let whole = placed.as_deref().and_then(Whole::read).unwrap_or(whole);
+        let alike = whole.like_its_text();
+        let whole = alike.as_deref().and_then(Whole::read).unwrap_or(whole);
         let kind = if definition { "ATTDEF" } else { "ATTRIB" };
         let mut handles = Vec::new();
         let mut records = Vec::new();
@@ -714,7 +807,8 @@ fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
         let shared = kept.as_ref().and_then(|(_, keys)| keys.iter().find(|(k, _)| up(k) == SHARED));
         let mut round_trip = None;
         if let Some((_, h)) = shared {
-            if let Some(&at) = found.xrecords.get(h) {
+            // One that another dictionary names too is not this attribute's alone.
+            if let Some(&at) = found.xrecords.get(h).filter(|_| found.named_once(h)) {
                 changes.entry(record_start(&recs, at)).or_insert_with(|| with_height(body(at), &height));
             }
         } else {
@@ -832,6 +926,27 @@ impl<'a> Whole<'a> {
             }
             if i == self.text_at && turn != 0.0 {
                 out.push(Tag::f(50, turn.to_degrees()));
+            }
+        }
+        Some(out)
+    }
+
+    /// The attribute's groups with its own height and style those of its MTEXT, when they differ.
+    fn like_its_text(&self) -> Option<Vec<Tag>> {
+        let start = self.own.iter().position(|t| is(t, 100, "AcDbText"))?;
+        let end = start + 1 + self.own.get(start + 1..)?.iter().position(|t| t.code == 100)?;
+        if look(&[self.own.get(start..end)?], &self.mtext).is_some_and(|(scale, style)| scale == 1.0 && style.is_none()) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.body.len() + 1);
+        for (i, t) in self.body.iter().enumerate() {
+            match t.code {
+                40 if (start..end).contains(&i) => out.push(Tag::f(40, self.mtext.height)),
+                7 if (start..end).contains(&i) => {}
+                _ => out.push(t.clone()),
+            }
+            if i == self.text_at {
+                out.push(Tag::s(7, self.mtext.style.clone()));
             }
         }
         Some(out)

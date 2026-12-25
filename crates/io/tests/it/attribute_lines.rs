@@ -230,6 +230,41 @@ fn lines_moved_without_their_record_are_kept_where_they_are() {
     assert!((m.rotation - 1.0).abs() < 1e-9);
 }
 
+/// Such a program scales the lines with their block reference, or gives them another style.
+#[test]
+fn lines_scaled_or_restyled_without_their_record_keep_their_look() {
+    let look = |changes: &[(&str, &str, &str)]| {
+        changes.iter().fold(lines_file(), |file, (text, height, style)| {
+            let from = format!("40\n2\n1\n{text}\n7\nStandard\n");
+            assert!(file.contains(&from));
+            file.replace(&from, &format!("40\n{height}\n1\n{text}\n7\n{style}\n"))
+        })
+    };
+    let d = read(&look(&[("NORTH", "4", "Standard"), ("WELL 7", "4", "Standard")]));
+    let label = &attributes(&d)[0];
+    let m = &label.multiline.as_ref().expect("multiline").mtext;
+    assert_eq!((label.text.height, m.height, m.contents.as_str()), (4.0, 4.0, "{\\C1;NORTH}\\PWELL 7"));
+    assert!(m.insert.y < 56.0, "it hangs from its first line: {}", m.insert.y);
+    let d = read(&look(&[("NORTH", "2", "Notes"), ("WELL 7", "2", "Notes")]));
+    assert_eq!(attributes(&d)[0].multiline.as_ref().expect("multiline").mtext.style, "Notes");
+    // One attribute has not both.
+    for second in [("WELL 7", "4", "Standard"), ("WELL 7", "2", "Notes")] {
+        let d = read(&look(&[second]));
+        assert_eq!(texts(&d), [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
+    }
+    // Heights set in the text are no change, and neither is a height the attribute itself has.
+    let coded = look(&[("NORTH", "6", "Standard")]).replace("{\\C1;NORTH}", "{\\H3x;NORTH}");
+    let mut d = read(&coded);
+    assert_eq!(attributes(&d)[0].multiline.as_ref().expect("multiline").mtext.height, 2.0);
+    edit(&mut d, |a| {
+        let m = &mut a.multiline.as_mut().unwrap().mtext;
+        (m.height, m.style) = (3.0, "Notes".into());
+    });
+    let again = read(&saved(&d, Version::R2013));
+    let [m, was] = [&again, &d].map(|d| &attributes(d)[0].multiline.as_ref().expect("multiline").mtext);
+    assert_eq!((m.height, &m.style, &m.contents), (was.height, &was.style, &was.contents));
+}
+
 #[test]
 fn a_file_before_2018_has_the_lines_and_their_record() {
     let mut d = read(&lines_file());
@@ -399,6 +434,8 @@ fn what_is_not_of_the_lines_stays() {
             &all,
             "acme text",
         ),
+        ("another line's layer", vec![(second, second.to_string() + "8\nACME\n")], &all, "ACME"),
+        ("another line's colour", vec![(second, second.to_string() + "62\n3\n")], &all, "ACAD_MLATT"),
         ("another line's extended data", vec![(second_end, with_xdata(second_end))], &all, "acme text"),
         ("the record's extended data", vec![("44\n1\n0\nXRECORD\n5\n702\n", format!("44\n1\n{xdata}0\nXRECORD\n5\n702\n"))], &all, "acme text"),
         ("another program's group in the record", vec![("5\n701\n", format!("5\n701\n{group}"))], &all, "acme text"),
@@ -418,6 +455,11 @@ fn what_is_not_of_the_lines_stays() {
             assert_eq!(&texts(&read(&text)), expected, "{what} in {version:?}");
         }
     }
+    // A height two dictionaries name is not written over.
+    let shared =
+        lines_file().replace("360\n601\n", "360\n7FF\n").replace("360\n602\n", "360\n702\n").replace(height, "102\nACAD_MATT_HEIGHT\n140\n9\n");
+    let text = saved(&read(&shared), Version::R2013);
+    assert!(records_of(&text, "XRECORD").iter().any(|r| values(r, "140").iter().any(|h| h.parse() == Ok(9.0))));
     // A dictionary with a group alone is not saved, but the lines of the open drawing stay.
     let other = format!("0\nDICTIONARY\n5\n80\n{group}330\n42\n100\nAcDbDictionary\n281\n1\n{own_dictionary}");
     let file = lines_file().replacen(second, &(second.to_string() + &xdict("80")), 1).replacen(own_dictionary, &other, 1);
