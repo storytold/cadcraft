@@ -107,12 +107,19 @@ fn candidates(c: char, font: &ShxFont) -> [Option<u16>; 4] {
         let (win, dos) = font.hebrew_places();
         return [win.then(|| code(u - 0x05D0 + 0xE0)).flatten(), dos.then(|| code(u - 0x05D0 + 0x80)).flatten(), None, None];
     }
-    // A single-byte font: the Windows Latin-1 code of the character (not the old special
-    // codes 127–129).
+    // U+0080..U+009F are codes, not printable characters: a byte Windows-1252 leaves
+    // unassigned, or `%%nnn`. In a one-byte font the shape number is the code (inferred: the
+    // help on shape fonts numbers text shapes by their character code).
+    if (0x80..=0x9F).contains(&u) {
+        return [code(u), None, None, None];
+    }
+    // A single-byte font: the Windows Latin-1 code of the character. Byte 0x80 (the euro sign)
+    // is the old plus/minus place, or a Hebrew letter in a DOS 862 font. A font that has shape
+    // 257 for plus/minus is taken not to use 128 for it (an inference).
     let mut buf = [0u8; 4];
     let (bytes, _, errors) = encoding_rs::WINDOWS_1252.encode(c.encode_utf8(&mut buf));
     match (errors, bytes.as_ref()) {
-        (false, [b]) if !(127..=129).contains(b) => [Some(u16::from(*b)), None, None, None],
+        (false, [b]) if *b != 0x80 || (font.has_shape(257) && !font.hebrew_places().1) => [Some(u16::from(*b)), None, None, None],
         _ => [None, None, None, None],
     }
 }

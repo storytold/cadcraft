@@ -2,7 +2,7 @@
 
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Space};
-use cadcraft_geom::Bounds2;
+use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::Kind;
 
 /// The background of an SVG export.
@@ -76,12 +76,46 @@ pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, 
 
 /// [`export_noted`] with `background`.
 pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
+    let output = render(d, space, window, transparency, background);
+    (output.svg, output.undashed)
+}
+
+pub(super) struct Output {
+    pub svg: String,
+    pub undashed: usize,
+    pub has_geometry: bool,
+}
+
+pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    (export_list_with(&list, window, None, background), list.undashed)
+    render_list(&list, window, None, background, None)
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
 /// opaque one).
+/// The part of the line (a ray from `base`, or both ways) through `base` along `dir` that lies in
+/// the box `lo`..`hi`, as its two ends, or `None` when it has no finite part there. Every sum is
+/// of a point in the box and a distance inside it, so none overflows when the box is finite.
+fn clip_infinite(base: Vec2, dir: Vec2, lo: Vec2, hi: Vec2, ray: bool) -> Option<(Vec2, Vec2)> {
+    let (mut t0, mut t1) = (if ray { 0.0 } else { f64::NEG_INFINITY }, f64::INFINITY);
+    for (p, d, l, h) in [(base.x, dir.x, lo.x, hi.x), (base.y, dir.y, lo.y, hi.y)] {
+        if d == 0.0 {
+            if !(l..=h).contains(&p) {
+                return None;
+            }
+        } else {
+            let (a, b) = ((l - p) / d, (h - p) / d);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    if !(t0 <= t1 && t0.is_finite() && t1.is_finite()) {
+        return None;
+    }
+    let (a, e) = (base + dir * t0, base + dir * t1);
+    (a.is_finite() && e.is_finite()).then_some((a, e))
+}
+
 fn opacity(p: &cadcraft_render::DPrim) -> Option<String> {
     (p.transparency != 0).then(|| format!("{:.2}", f64::from(p.alpha()) / 255.0))
 }
@@ -97,14 +131,35 @@ pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: 
     export_list_with(list, window, None, background)
 }
 
-/// [`export_list_with_background`] clipping further to `polygon` (a twisted plot window), if
-/// given: geometry past its slanted edges stays out of the output.
+/// [`export_list_with_background`] clipping the drawing to `polygon`, if given.
 pub fn export_list_with(
     list: &cadcraft_render::DisplayList,
     window: Option<Bounds2>,
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
 ) -> String {
+    render_list(list, window, polygon, background, None).svg
+}
+
+/// Write a plot. Pass millimetres per display-list unit when plotting with lineweights,
+/// or `None` to use the legacy SVG hairline for all strokes.
+pub(crate) fn export_plot_list(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+    mm_per_unit: Option<f64>,
+) -> String {
+    render_list(list, window, polygon, background, mm_per_unit).svg
+}
+
+fn render_list(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+    mm_per_unit: Option<f64>,
+) -> Output {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
     // A single point (or a zero-size window) has no extent: show a unit box centred on it.
@@ -135,7 +190,7 @@ pub fn export_list_with(
         .root()
         .attr("viewBox", format!("0 0 {} {}", num(vw, dp), num(vh, dp)))
         .attr("width", format!("{:.0}", 1600.0))
-        .attr("height", format!("{:.0}", 1600.0 * vh / vw))
+        .attr("height", format!("{:.0}", 1600.0 * (vh / vw)))
         .open();
     if background == SvgBackground::White {
         writer.tag("rect").attr("width", "100%").attr("height", "100%").attr("fill", "white").empty();
@@ -143,8 +198,6 @@ pub fn export_list_with(
     let white = Rgb(255, 255, 255);
     let tx = |x: f64| x - x0;
     let ty = |y: f64| y1 - y;
-    // A twisted window clips to its rotated polygon, not the viewBox rectangle:
-    // geometry past the slanted edges stays out of the output.
     let clipped = polygon.is_some();
     if let Some(poly) = polygon {
         let points = craft_svg::drawing_write::points(poly.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
@@ -153,10 +206,28 @@ pub fn export_list_with(
         writer.close();
         writer.tag("g").attr("clip-path", "url(#twist-window)").open();
     }
+    // Count only what the primitive loop writes. The page and clip are not drawing
+    // geometry, and some primitives (such as images) write no SVG element. A wipeout's
+    // white mask alone leaves the page looking blank, so masks don't count either.
+    let mut geometry_bytes = 0;
     for p in &list.prims {
+        let before = writer.len();
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
         let pts = list.points(p);
+        let stroke_width = || {
+            // SVG cannot draw a zero-width stroke. Use a thin paper width for 0.00 mm
+            // when lineweights are enabled, independent of the viewBox or paper size.
+            const ZERO_LINEWEIGHT_MM: f64 = 0.01;
+            let paper_width = if p.lw == 0.0 { ZERO_LINEWEIGHT_MM } else { f64::from(p.lw) };
+            let width = mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| *w > 0.0 && w.is_finite());
+            let Some(width) = width else { return num(stroke, dp).to_string() };
+            // Widths in plot units can be much smaller than the legacy hairline.
+            // Give them enough digits of their own, using SVG's exponent notation
+            // when fixed decimals would need more than the writer's precision cap.
+            let places = 6.0 - width.log10().floor();
+            if places > 15.0 { format!("{width:.6e}") } else { num(width, dp.max(places as usize)).to_string() }
+        };
         match p.kind {
             Kind::Polyline => {
                 let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
@@ -164,7 +235,7 @@ pub fn export_list_with(
                 if let Some(op) = &op {
                     tag = tag.attr("opacity", op);
                 }
-                tag.attr("stroke-width", num(stroke, dp))
+                tag.attr("stroke-width", stroke_width())
                     .attr("stroke-linecap", "round")
                     .attr("stroke-linejoin", "round")
                     .attr("points", points)
@@ -195,29 +266,41 @@ pub fn export_list_with(
             }
             Kind::Infinite { ray } => {
                 if let (Some(bp), Some(dir)) = (pts.first(), pts.get(1)) {
-                    let far = (vw + vh) * 2.0 + if window.is_some() { bp.dist(b.center()) } else { 0.0 };
-                    let a = if ray { *bp } else { *bp - *dir * far };
-                    let e = *bp + *dir * far;
+                    // Cut the line to the picture, plus room for its stroke, in picture coordinates:
+                    // nothing is added to a far coordinate, so no sum can overflow (the writer
+                    // would write an infinity as 0), however large the picture is.
+                    let paper_width = if p.lw == 0.0 { 0.01 } else { f64::from(p.lw) };
+                    let width =
+                        mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| w.is_finite()).unwrap_or(stroke);
+                    let margin = (vw.max(vh) * 0.05).max(2.0 * width).min(f64::MAX / 4.0);
+                    let base = Vec2::new(tx(bp.x), ty(bp.y));
+                    let (lo, hi) = (Vec2::new(-margin, -margin), Vec2::new((vw + margin).min(f64::MAX), (vh + margin).min(f64::MAX)));
+                    // A line with no finite part in the picture is not drawn.
+                    let Some((a, e)) = clip_infinite(base, Vec2::new(dir.x, -dir.y), lo, hi, ray) else { continue };
                     let mut tag = writer
                         .tag("line")
-                        .attr("x1", num(tx(a.x), dp))
-                        .attr("y1", num(ty(a.y), dp))
-                        .attr("x2", num(tx(e.x), dp))
-                        .attr("y2", num(ty(e.y), dp))
+                        .attr("x1", num(a.x, dp))
+                        .attr("y1", num(a.y, dp))
+                        .attr("x2", num(e.x, dp))
+                        .attr("y2", num(e.y, dp))
                         .attr("stroke", &c);
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
                     }
-                    tag.attr("stroke-width", num(stroke, dp)).empty();
+                    tag.attr("stroke-width", stroke_width()).empty();
                 }
             }
         }
+        if p.kind != Kind::Mask {
+            geometry_bytes += writer.len() - before;
+        }
     }
+    let has_geometry = geometry_bytes > 0;
     if clipped {
         writer.close();
     }
     writer.close();
-    writer.finish()
+    Output { svg: writer.finish(), undashed: list.undashed, has_geometry }
 }
 
 #[cfg(test)]
@@ -267,5 +350,33 @@ mod tests {
         let svg = export_with_background(&d, &Space::Model, SvgBackground::Transparent);
         assert!(!svg.contains(PAGE_RECT), "the page background is omitted: {svg}");
         assert!(svg.contains(r##"<path fill="#ffffff""##), "the WIPEOUT mask still paints white: {svg}");
+    }
+
+    fn wipeout_only(frames: i64) -> Drawing {
+        let mut d = Drawing::new_metric();
+        let boundary = vec![Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];
+        d.add(&Space::Model, Common::default(), EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary })).unwrap();
+        d.header.set_i64("WIPEOUTFRAME", frames);
+        d
+    }
+
+    #[test]
+    fn a_wipeout_mask_alone_is_not_visible_geometry() {
+        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgBackground::White);
+        assert!(output.svg.contains(r##"<path fill="#ffffff""##), "the mask is still painted: {}", output.svg);
+        assert!(!output.has_geometry, "a white mask on a white page looks blank");
+    }
+
+    #[test]
+    fn a_wipeout_frame_is_visible_geometry() {
+        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgBackground::White).has_geometry);
+    }
+
+    #[test]
+    fn a_line_with_a_frameless_wipeout_is_visible_geometry() {
+        let mut d = wipeout_only(0);
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        assert!(render(&d, &Space::Model, None, true, SvgBackground::White).has_geometry);
     }
 }

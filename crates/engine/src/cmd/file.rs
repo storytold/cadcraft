@@ -232,6 +232,33 @@ pub fn set_dwg_compat_lost(f: DwgCompatLost) {
     let _ = DWG_COMPAT_LOST.set(f);
 }
 
+/// Version-specific DXF omissions of kept objects, counted by the host's actual writer (see
+/// `cadcraft_io::dxf_compat_lost`).
+pub type DxfCompatLost = fn(&Drawing, Version) -> std::collections::BTreeMap<String, usize>;
+
+static DXF_COMPAT_LOST: OnceLock<DxfCompatLost> = OnceLock::new();
+
+pub fn set_dxf_compat_lost(f: DxfCompatLost) {
+    let _ = DXF_COMPAT_LOST.set(f);
+}
+
+/// Writes a drawing as a DXF to recover it from after a crash (see `cadcraft_io::write_recovery`).
+pub type RecoveryWrite = fn(&Drawing) -> std::result::Result<Vec<u8>, String>;
+
+static RECOVERY_WRITE: OnceLock<RecoveryWrite> = OnceLock::new();
+
+pub fn set_recovery_write(f: RecoveryWrite) {
+    let _ = RECOVERY_WRITE.set(f);
+}
+
+/// The drawing as autosave writes it: by [`set_recovery_write`]'s writer, else as a DXF save.
+/// `None` when the build has no file formats.
+pub(crate) fn recovery_writer() -> Option<RecoveryWrite> {
+    let as_saved: RecoveryWrite =
+        |d| io().map_or_else(|| Err("file formats are not available in this build".into()), |h| (h.write)(d, "autosave.dxf"));
+    RECOVERY_WRITE.get().copied().or_else(|| io().map(|_| as_saved))
+}
+
 /// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
 /// elements than a DWG can count (installed by the app with the DWG writer, a lower layer; see
 /// `cadcraft_io::dwg_notes`).
@@ -578,12 +605,23 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
     }
 }
 
+/// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
+/// index building since it opened measured it without them; where they changed what it measures it
+/// is no longer used, and one is started with them (otherwise this starts nothing).
+fn load_referenced(s: &mut Session, i: usize) {
+    super::blocks::xref::after_open(s, i);
+    super::image::after_open(s, i);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(st) = s.docs.get(i) {
+        let _ = crate::spatial::warm(&st.doc);
+    }
+}
+
 /// Add a [`read_file`] result to the session as the active drawing: the fast half of OPEN.
 pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     let ReadFile { drawing, binary_dxf, name, path, disk } = f;
     let i = add_read(s, drawing, binary_dxf, &name, path, disk);
-    super::blocks::xref::after_open(s, i);
-    super::image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, true))
 }
 
@@ -658,12 +696,22 @@ fn add_read(
         2 => Some(super::modify::ProxyAs::Blocks),
         _ => None,
     };
+    // The model space the index build started by opening is measuring ([`Session::open_drawing`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    let building = how.and_then(|_| s.docs.get(i)).map(|st| st.doc.model.clone());
     if let Some(how) = how
         && let Ok(n) = super::modify::explode_proxies(s, how)
         && n > 0
     {
         let into = if how == super::modify::ProxyAs::Blocks { "blocks" } else { "ordinary objects" };
         s.echo(format!("{n} proxy objects made into {into} (PROXYOBJECTSIMPORT)."));
+    }
+    // Changed by it, that model space is in no drawing: its build would only fill a cache slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(building) = building
+        && s.docs.get(i).is_none_or(|st| !st.doc.model.same_as(&building))
+    {
+        crate::spatial::forget_builds_of(&building);
     }
     for note in notes {
         s.echo(note);
@@ -714,8 +762,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
-            super::blocks::xref::after_open(s, i);
-            super::image::after_open(s, i);
+            load_referenced(s, i);
             return Ok(opened(s, i, true));
         }
         #[cfg(target_arch = "wasm32")]
@@ -725,8 +772,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = base64_decode(data).ok_or_else(|| bad("open", "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf");
     let i = open_bytes(s, &bytes, name, None)?;
-    super::blocks::xref::after_open(s, i);
-    super::image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, false))
 }
 
@@ -894,6 +940,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             *st.drawing_arc_mut() = d;
         }
     }
+    refresh_output(s, path)?;
     let (bytes, notes) = if is_drawing_file(path) {
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
@@ -912,6 +959,22 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
     }
     Ok((n, notes))
+}
+
+fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
+    if !is_drawing_file(path) {
+        return update_room_labels(s);
+    }
+    let notes = super::blocks::roomtag::refresh(s.state_mut()?.drawing_arc_mut()).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(())
+}
+
+/// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
+pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
+    let notes = super::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(())
 }
 
 /// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
@@ -1307,6 +1370,7 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let lost = not_saved_as(s.doc()?, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
+    refresh_output(s, &name)?;
     let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
     let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
@@ -1408,7 +1472,12 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
     let version = drawing_version(s, path);
     if is_dxf_file(path) {
-        return host_dxf_lost(s, version);
+        let mut lost = host_dxf_lost(s, version);
+        // The lock-position flag is reported in notSaved and on the command line, but does not
+        // ask the interactive "will remove content" question: -ATTDEF locks by default and
+        // INSERT copies the lock, so the dialog would interrupt common QSAVEs (#4584 review).
+        lost.remove("attribute lock position");
+        return lost;
     }
     if !drops_unknown(path) {
         return Default::default();
@@ -1424,15 +1493,42 @@ fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<St
 
 /// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
 /// version has no place for (#2334: SAT text alone from 2013, data store geometry alone before),
-/// and before 2007 proxies whose strings it can't hold, with the objects that go with them
-/// (#3229). The two never name the same record: a solid lost before 2013 is lost in 2007 too.
+/// before 2007 proxies whose strings it can't hold, with the objects that go with them (#3229),
+/// and from 2013 visual styles that came in the layout of an earlier file (#4785). The first two
+/// never name the same record: a solid lost before 2013 is lost in 2007 too.
 fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut lost = cadcraft_doc::foreign::acis_dropped(d, version >= Version::R2013);
-    for (kind, n) in proxies_lost(d, version) {
+    let styles = DXF_COMPAT_LOST.get().map(|f| f(d, version)).unwrap_or_default();
+    for (kind, n) in proxies_lost(d, version).into_iter().chain(styles) {
         let m = lost.entry(kind).or_insert(0);
         *m = m.saturating_add(n);
     }
+    // The lock-position flag of attributes (DXF group 280) exists only from 2007 (#4584).
+    // Count the committed drawing: a REFEDIT's working copies are not what the save writes.
+    if version < Version::R2007 {
+        let n = lock_position_attribs(&d.committed());
+        if n > 0 {
+            lost.insert("attribute lock position".into(), n);
+        }
+    }
     lost
+}
+
+/// Attributes whose lock-position flag a DXF before 2007 cannot hold (#4584): the references'
+/// ATTRIBs and the definitions' ATTDEFs the save writes — xref blocks stay in their own file.
+fn lock_position_attribs(d: &Drawing) -> usize {
+    let count = |e: &cadcraft_doc::Entity| match &e.kind {
+        cadcraft_doc::EntityKind::Insert(i) => i.attribs.iter().filter(|a| a.modes.lock_position).count(),
+        cadcraft_doc::EntityKind::AttDef(a) => usize::from(a.modes.lock_position),
+        _ => 0,
+    };
+    d.model.iter().map(|e| count(e)).sum::<usize>()
+        + d.layouts.iter().map(|l| l.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
+        + d.blocks
+            .values()
+            .filter(|b| b.xref_path.is_none() && !b.name.contains('|'))
+            .map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>())
+            .sum::<usize>()
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
@@ -1475,9 +1571,14 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     if lost.is_empty() {
         return None;
     }
-    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
+    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229) or, from 2013, visual
+    // styles (#4785), each with its reason.
     let list = |solids: bool| -> Vec<String> {
-        lost.iter().filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids).map(|(t, n)| format!("{n} {t}")).collect()
+        lost.iter()
+            .filter(|(t, _)| t.as_str() != "attribute lock position")
+            .filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids)
+            .map(|(t, n)| format!("{n} {t}"))
+            .collect()
     };
     let mut parts = Vec::new();
     let solids = list(true);
@@ -1491,10 +1592,15 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     }
     let others = list(false);
     if !others.is_empty() {
-        parts.push(format!(
-            "Not saved in the DXF file (proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them): {}",
-            others.join(", ")
-        ));
+        let why = if version >= Version::R2013 {
+            "visual styles in the layout of 2010 and earlier files, and the objects that go with them; views open in the default style; save as 2010 or earlier to keep them"
+        } else {
+            "proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them"
+        };
+        parts.push(format!("Not saved in the DXF file ({why}): {}", others.join(", ")));
+    }
+    if let Some(n) = lost.get("attribute lock position") {
+        parts.push(format!("Not saved in the DXF file (the lock-position flag of attributes exists only in 2007 and later; save as 2007 or later to keep it): {n} attribute lock position"));
     }
     Some(parts.join(" "))
 }
