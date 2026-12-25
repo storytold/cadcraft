@@ -88,15 +88,15 @@ pub enum Frame {
     /// the prompt below asks again.
     TempTrack,
     /// `TK` (tracking): a run of points, each straight across or up from the one before; Enter
-    /// ends it and hands down the last.
-    Track { last: Option<Vec2> },
+    /// ends it and hands down the last (with its Z).
+    Track { last: Option<Vec2>, z: f64 },
 }
 
 impl Frame {
     /// Whether it was given its first point, which `@` is measured from next.
     pub(crate) fn has_point(self) -> bool {
         match self {
-            Frame::From { base: p } | Frame::Mid { first: p, .. } | Frame::Filter { first: p, .. } | Frame::Track { last: p } => p.is_some(),
+            Frame::From { base: p } | Frame::Mid { first: p, .. } | Frame::Filter { first: p, .. } | Frame::Track { last: p, .. } => p.is_some(),
             Frame::Angle { .. } => true,
             Frame::Snap { .. } | Frame::TempTrack => false,
         }
@@ -191,8 +191,8 @@ impl Session {
             Frame::Filter { keep, first: None } => Prompt::new(format!("{} of", keep.name()), point).base_opt(p.base),
             Frame::Filter { keep, first: Some(_) } => Prompt::new(format!("(need {})", keep.need()), point).base_opt(p.base),
             Frame::TempTrack => Prompt::new("Specify temporary OTRACK point", point),
-            Frame::Track { last: None } => Prompt::new("First tracking point", point),
-            Frame::Track { last: Some(l) } => Prompt::new("Next point (Press ENTER to end tracking)", point).base(l),
+            Frame::Track { last: None, .. } => Prompt::new("First tracking point", point),
+            Frame::Track { last: Some(l), .. } => Prompt::new("Next point (Press ENTER to end tracking)", point).base(l),
             Frame::Angle { .. } | Frame::Snap { mode: 0 } => p,
             // "Endpoint of:", keeping the base and deferral PER/TAN need.
             Frame::Snap { mode } => Prompt { message: format!("{} of", snap_name(mode)), keywords: Vec::new(), default: None, ..p },
@@ -236,8 +236,8 @@ impl Session {
             "m2p" | "mtp" => Some(Frame::Mid { first: None, z: 0.0 }),
             "tt" => Some(Frame::TempTrack),
             // TK, or TRACKING from three letters (TRA, TRACK).
-            "tk" => Some(Frame::Track { last: None }),
-            _ if b.len() >= 3 && "tracking".starts_with(&b) => Some(Frame::Track { last: None }),
+            "tk" => Some(Frame::Track { last: None, z: 0.0 }),
+            _ if b.len() >= 3 && "tracking".starts_with(&b) => Some(Frame::Track { last: None, z: 0.0 }),
             _ => None,
         }
     }
@@ -266,7 +266,7 @@ impl Session {
         }
         // A distance at "Next point" of TK: straight across or up from the last tracking point,
         // the way the cursor lies from it.
-        if let Some(Frame::Track { last: Some(l) }) = self.point_mods.last().copied()
+        if let Some(Frame::Track { last: Some(l), .. }) = self.point_mods.last().copied()
             && self.parse_typed_point(t, self.last_point).is_none()
             && let Some(d) = crate::units::parse_distance(t)
         {
@@ -311,9 +311,13 @@ impl Session {
             // Enter ends tracking with its last point; otherwise it drops the modifiers and
             // returns to the command's prompt.
             Input::Enter => match self.point_mods.last().copied() {
-                Some(Frame::Track { last: Some(l) }) => {
+                Some(Frame::Track { last: Some(l), z }) => {
                     self.point_mods.pop();
-                    self.modifier_point(l)
+                    // Enter comes without a Z: the point keeps its own.
+                    let before = std::mem::replace(&mut self.point_z, z);
+                    let result = self.modifier_point(l);
+                    self.point_z = before;
+                    result
                 }
                 _ => {
                     self.point_mods.clear();
@@ -353,11 +357,13 @@ impl Session {
                     self.point_mods.push(Frame::From { base: Some(p) });
                     // `@dx,dy` at "<Offset>:" is measured from the base point.
                     self.last_point = p;
+                    self.last_point_z = (p, self.point_z());
                     return Ok(());
                 }
                 Frame::Mid { first: None, .. } => {
                     self.point_mods.push(Frame::Mid { first: Some(p), z: self.point_z });
                     self.last_point = p;
+                    self.last_point_z = (p, self.point_z());
                     return Ok(());
                 }
                 Frame::Filter { keep, first: None } => {
@@ -367,13 +373,15 @@ impl Session {
                 Frame::TempTrack => {
                     self.tracking.acquire_temporary(p);
                     self.last_point = p;
+                    self.last_point_z = (p, self.point_z());
                     return Ok(());
                 }
-                Frame::Track { last } => {
+                Frame::Track { last, .. } => {
                     // Each point after the first goes straight across or up from the last one.
                     let q = last.map_or(p, |l| crate::snap::ortho_at(l, p, self.drafting_settings().ucs_angle));
-                    self.point_mods.push(Frame::Track { last: Some(q) });
+                    self.point_mods.push(Frame::Track { last: Some(q), z: self.point_z() });
                     self.last_point = q;
+                    self.last_point_z = (q, self.point_z());
                     return Ok(());
                 }
                 // The offset point is already measured from the base (`@` reads the last point).
