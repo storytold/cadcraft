@@ -150,6 +150,8 @@ fn an_edit_is_saved_in_a_file_of_any_version() {
 fn a_line_edited_without_its_record_is_kept() {
     let d = read(&lines_file().replace("\nWELL 7\n7\n", "\nWELL {9}\n7\n"));
     assert_eq!(texts(&d), [("LABEL", "NORTH\nWELL {9}"), ("ROOM", "B2")]);
+    let d = read(&lines_file().replace("\nWELL 7\n7\n", "\nWELL #7\n7\n"));
+    assert_eq!(texts(&d)[0], ("LABEL", "NORTH\nWELL #7"));
     // The same text wrapped at other places is no edit: the formatting stays.
     let d = read(&lines_file().replace("\nNORTH\n7\n", "\nNORTH WELL\n7\n").replace("\nWELL 7\n7\n", "\n7\n7\n"));
     assert_eq!(attributes(&d)[0].multiline.as_ref().unwrap().mtext.contents, "{\\C1;NORTH}\\PWELL 7");
@@ -175,6 +177,10 @@ fn lines_moved_without_their_record_are_kept_where_they_are() {
         let off = (m.insert.x - 902.0).hypot(m.insert.y - 856.0);
         assert!(off < 10.0, "{turn}: the text is at its first line, not {off} from it");
     }
+    // Up only, the text is where it was above the ground.
+    let raised = lines_file().replacen("2\n20\n56\n30\n0\n40\n2\n1\nNORTH", "2\n20\n56\n30\n9\n40\n2\n1\nNORTH", 1);
+    let m = attributes(&read(&raised))[0].multiline.clone().expect("multiline").mtext;
+    assert_eq!((m.insert.x, m.insert.y, m.insert.z), (2.0, 56.0, 9.0));
     // A text drawn away from its attribute's own point is not a moved one when it is read again.
     let mut d = read(&lines_file());
     edit(&mut d, |a| {
@@ -273,6 +279,7 @@ fn a_damaged_record_loses_no_attribute() {
         ("no tag", "40\n1\n2\nLABEL\n1\nEmbedded Object\n10\n2\n20\n56", "40\n1\n1\nEmbedded Object\n10\n2\n20\n56", all.to_vec()),
         ("no place", "Embedded Object\n10\n2\n20\n56\n", "Embedded Object\n", all.to_vec()),
         ("itself as a line", record, "340\n41\n10\n2\n20\n56", vec![label, all[1], all[2]]),
+        ("another attribute as a line", record, "340\n43\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("the definition's line", record, "340\n32\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line twice", record, "340\n42\n340\n42\n10\n2\n20\n56", vec![label, all[2]]),
     ] {
@@ -290,24 +297,42 @@ fn a_damaged_record_loses_no_attribute() {
 fn what_is_not_of_the_lines_stays() {
     let xdict = |at: &str| format!("102\n{{ACAD_XDICTIONARY\n360\n{at}\n102\n}}\n");
     let xdata = "1001\nACAD\n1000\nacme text\n";
+    // Where the groups of the first and of the second line end.
+    let (first_end, second_end) = ("280\n1\n0\nATTRIB\n5\n42\n", "280\n1\n0\nATTRIB\n5\n43\n");
+    let with_xdata = |end: &str| end.replace("280\n1\n", &format!("280\n1\n{xdata}"));
     let all = vec![("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")];
     let one = vec![("LABEL", "NORTH\nWELL 7"), ("ROOM", "B2")];
     let height = "102\nACAD_MATT_HEIGHT\n140\n2\n";
     let (room, second) = ("5\n43\n", "5\n42\n");
+    let own_dictionary = "0\nDICTIONARY\n5\n70\n";
+    let (root_end, root_with_entry) = ("281\n1\n0\nDICTIONARY\n5\n60\n", "281\n1\n3\nACME\n350\n80\n0\nDICTIONARY\n5\n60\n");
+    let another_name = "0\nDICTIONARY\n5\n80\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nACME_DATA\n360\n701\n";
     let other_dictionary = "0\nDICTIONARY\n5\n80\n330\n42\n100\nAcDbDictionary\n280\n1\n281\n1\n3\nACME_DATA\n360\n801\n\
-         0\nXRECORD\n5\n801\n330\n80\n100\nAcDbXrecord\n280\n1\n1\nacme text\n0\nDICTIONARY\n5\n70\n";
+         0\nXRECORD\n5\n801\n330\n80\n100\nAcDbXrecord\n280\n1\n1\nacme text\n";
     for (what, changes, expected, kept) in [
         ("a dictionary two attributes name", vec![(room, room.to_string() + &xdict("70"))], &all, "ACAD_MLATT"),
         ("a record two dictionaries name", vec![("360\n601\n", "360\n701\n".into())], &all, "ACAD_MLATT"),
         ("a null handle", vec![(room, "5\n0\n".into()), ("340\n42\n", "340\n0\n340\n42\n".into())], &one, "B2"),
-        ("a height two dictionaries name", vec![("360\n601\n", "360\n7FF\n".into()), ("360\n602\n", "360\n702\n".into())], &one, "ACAD_MATT_HEIGHT"),
         (
-            "data with a line",
-            vec![(second, second.to_string() + &xdict("80")), ("0\nDICTIONARY\n5\n70\n", other_dictionary.into())],
+            "a record another program names",
+            vec![(root_end, root_with_entry.into()), (own_dictionary, another_name.to_string() + own_dictionary)],
+            &all,
+            "ACAD_MLATT",
+        ),
+        (
+            "two data of an application",
+            vec![(first_end, with_xdata(first_end)), (second_end, with_xdata(second_end).replace("acme", "other"))],
             &all,
             "acme text",
         ),
-        ("a line's extended data", vec![("280\n1\n0\nATTRIB\n5\n43\n", format!("280\n1\n{xdata}0\nATTRIB\n5\n43\n"))], &one, "acme text"),
+        ("a height two dictionaries name", vec![("360\n601\n", "360\n7FF\n".into()), ("360\n602\n", "360\n702\n".into())], &one, "ACAD_MATT_HEIGHT"),
+        (
+            "data with a line",
+            vec![(second, second.to_string() + &xdict("80")), (own_dictionary, other_dictionary.to_string() + own_dictionary)],
+            &all,
+            "acme text",
+        ),
+        ("a line's extended data", vec![(second_end, with_xdata(second_end))], &one, "acme text"),
         ("the height's extended data", vec![(&(height.to_string() + "0\nENDSEC\n"), format!("{height}{xdata}0\nENDSEC\n"))], &one, "acme text"),
     ] {
         let mut file = lines_file();

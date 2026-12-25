@@ -309,6 +309,9 @@ fn read_budgeted(
     let image_frame = frame::image_frame(bytes, &tags);
     // A multiline attribute of a file before 2018 is a line per attribute there: one from here on.
     let tags = crate::dxf_raw::attribute_lines::join(tags);
+    if control.cancelled() {
+        return Err(IoError::Cancelled);
+    }
     let secs = section_slices(&tags);
     if secs.is_empty() {
         return Err(IoError::Format("no sections found".into()));
