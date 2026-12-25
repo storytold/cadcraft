@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{DimStyle, Drawing, EntityKind, Layout};
+use cadcraft_doc::{DimStyle, Drawing, EntityKind, Layer, Layout, Linetype};
 use serde_json::Value;
 
 /// The longest part of a name a number is added to, in bytes: the whole stays within the 255 a
@@ -110,6 +110,11 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
             }
         }
     }
+    for (from, to) in &names {
+        if out.blocks.get(to).is_some_and(|b| b.xref_path.is_some()) {
+            with_layers_of_xref(&mut out, from, to);
+        }
+    }
     let take = |e: &cadcraft_doc::Entity| repointed(&e.kind, &new);
     out.model.modify_each(take, |e, kind| e.kind = kind);
     for layout in &mut out.layouts {
@@ -131,6 +136,35 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
         }
     }
     Some(out)
+}
+
+/// The host's settings for the layers of xref `from` (`site|WALLS`) for the xref as `to` too: two
+/// xrefs whose names differ only in case have one set of layers between them in the open drawing.
+fn with_layers_of_xref(d: &mut Drawing, from: &str, to: &str) {
+    let its = |name: &str| {
+        let (xref, layer) = name.split_once('|')?;
+        (folded(xref) == folded(from)).then(|| format!("{to}|{layer}"))
+    };
+    let linetypes: Vec<Linetype> = d.linetypes.iter().filter_map(|t| Some(Linetype { name: its(&t.name)?, ..t.clone() })).collect();
+    d.linetypes.extend(linetypes);
+    let layer = |l: &Layer| Some(Layer { name: its(&l.name)?, linetype: its(&l.linetype).unwrap_or_else(|| l.linetype.clone()), ..l.clone() });
+    let layers: Vec<Layer> = d.layers.iter().filter_map(layer).collect();
+    d.layers.extend(layers);
+    let in_viewport = |e: &cadcraft_doc::Entity| {
+        let EntityKind::Viewport(v) = &e.kind else { return None };
+        let frozen: Vec<String> = v.frozen_layers.iter().filter_map(|l| its(l)).collect();
+        let colors: Vec<_> = v.layer_colors.iter().filter_map(|(l, color)| Some((its(l)?, *color))).collect();
+        if frozen.is_empty() && colors.is_empty() {
+            return None;
+        }
+        let mut v = v.clone();
+        v.frozen_layers.extend(frozen);
+        v.layer_colors.extend(colors);
+        Some(EntityKind::Viewport(v))
+    };
+    for layout in &mut d.layouts {
+        layout.entities.modify_each(in_viewport, |e, kind| e.kind = kind);
+    }
 }
 
 /// `kind` with the blocks it refers to under their `new` names, or `None` when it refers to none

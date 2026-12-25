@@ -4,12 +4,13 @@
 
 use std::sync::Arc;
 
+use cadcraft_color::Color;
 use cadcraft_doc::foreign::ForeignExtra;
 use cadcraft_doc::{
-    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Insert, Layout, Leader, Line, MLeader, RawTag, RectArray,
-    ReplacedItem, Space,
+    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Insert, Layer, Layout, Leader, Line, Linetype, MLeader,
+    RawTag, RectArray, ReplacedItem, Space, Viewport,
 };
-use cadcraft_geom::Vec3;
+use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::{SaveOptions, Version, dwg_notes};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -180,4 +181,49 @@ fn an_xref_keeps_its_name() {
     let mut d = siblings();
     d.blocks.get_mut("tag").map(Arc::make_mut).expect("tag").xref_path = Some("tag.dwg".into());
     assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"TAG\" as \"TAG_2\"")), "{:?}", dwg_notes(&d));
+}
+
+fn viewport(frozen_layers: Vec<String>) -> Viewport {
+    Viewport {
+        center: Vec3::new(50.0, 40.0, 0.0),
+        width: 80.0,
+        height: 60.0,
+        view_center: Vec2::new(10.0, 10.0),
+        view_height: 50.0,
+        id: 2,
+        locked: false,
+        frozen_layers,
+        layer_colors: Vec::new(),
+        clip: None,
+        on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
+        twist: 0.0,
+    }
+}
+
+/// Two such xrefs have one set of layers in the drawing; in the DWG each has the host's settings.
+#[test]
+fn an_xref_under_a_new_name_keeps_the_settings_of_its_layers() -> TestResult {
+    let mut d = Drawing::new_metric();
+    for (name, path) in [("SITE", "a/site.dwg"), ("site", "b/site.dwg")] {
+        define(&mut d, name, []);
+        d.blocks.get_mut(name).map(Arc::make_mut).ok_or("no block")?.xref_path = Some(path.into());
+    }
+    d.linetypes.push(Linetype { name: "SITE|DASHES".into(), ..Linetype::continuous() });
+    d.layers.push(Layer { name: "SITE|WALLS".into(), color: Color::Index(3), linetype: "SITE|DASHES".into(), frozen: true, ..Layer::default() });
+    let sheet = Space::Paper(d.layouts[0].name.clone());
+    d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["SITE|WALLS".into()])))?;
+    let back = through_dwg(&d, Version::R2018)?;
+    let viewports = back.layouts[0].entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None });
+    let frozen: Vec<_> = viewports.map(|v| v.frozen_layers.clone()).filter(|f| !f.is_empty()).collect();
+    assert_eq!(frozen, [["SITE|WALLS", "site_2|WALLS"]]);
+    for (name, path) in [("SITE", "a/site.dwg"), ("site_2", "b/site.dwg")] {
+        assert_eq!(back.block(name).and_then(|b| b.xref_path.as_deref()), Some(path));
+        let layer = back.layer(&format!("{name}|WALLS")).ok_or("no layer")?;
+        assert_eq!((layer.color, layer.frozen), (Color::Index(3), true), "{name}");
+        assert_eq!(layer.linetype, format!("{name}|DASHES"));
+    }
+    Ok(())
 }
