@@ -90,7 +90,8 @@ pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>
             AssocSnap::Vertex { .. } => (1, 0.0, None),
             AssocSnap::Mid => (2, 0.0, None),
             AssocSnap::Center => (if matches!(ent.kind, EntityKind::Point(_)) { 4 } else { 3 }, 0.0, None),
-            AssocSnap::OnCircle { angle } => (10, *angle, None),
+            // The angle is held as seen from above; an arc facing down is written as seen from below.
+            AssocSnap::OnCircle { angle } => (10, if from_end { cadcraft_geom::norm_angle(std::f64::consts::PI - *angle) } else { *angle }, None),
             AssocSnap::Intersection { other } => {
                 if !d.entity(*other).is_some_and(|o| whole_object_ref(&o.kind)) {
                     continue;
