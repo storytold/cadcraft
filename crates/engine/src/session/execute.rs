@@ -1,4 +1,4 @@
-use super::{Arc, EngineError, Result, Session, Snapshot, Value, cmd, find_command};
+use super::{Arc, Drawing, EngineError, Result, Session, Snapshot, Value, cmd, find_command};
 
 impl Session {
     // ---------------- programmatic execution ----------------
@@ -72,11 +72,36 @@ impl Session {
         };
         let grouped = self.lisp_groups_undo();
         let mut in_routine = None;
+        // The drawing this edit started from, so a command that has not changed the drawing yet
+        // does not later record this step as its own when it is cancelled.
+        let started = before.as_ref().map(|(doc, _, uid)| (Arc::clone(doc), *uid));
+        // This command already changed the drawing. Park that baseline under the new edit, or
+        // finishing would undo both as one step.
+        let parked = (!grouped && spec.undoable)
+            .then(|| {
+                let (doc, _, uid) = before.as_ref()?;
+                let run = self.running.as_ref()?;
+                // The command belongs to the drawing it started in. Another drawing's edit is its own.
+                if run.doc_uid != *uid || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc) {
+                    return None;
+                }
+                Some(Snapshot {
+                    label: find_command(&run.id).map(|c| c.label).unwrap_or("Command").to_string(),
+                    doc: Arc::clone(&run.before),
+                    selection: run.selection_before.clone(),
+                })
+            })
+            .flatten();
+        let parked_baseline = parked.is_some();
+        let mut recorded = false;
         if spec.undoable
             && let Some((doc, sel, uid)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
+            if let Some(prior) = parked {
+                st.push_undo(prior);
+            }
             let snap = Snapshot { label: spec.label.to_string(), doc, selection: sel };
             // Inside a LISP routine the routine's single undo step records it, and the routine
             // keeps it for U inside it.
@@ -86,6 +111,18 @@ impl Session {
                 st.push_undo(snap);
             }
             st.revision += 1;
+            recorded = true;
+        }
+        if recorded
+            && let Some((doc, uid)) = started
+            && let Some(run) = self.running.as_mut()
+            && run.doc_uid == uid
+            && (parked_baseline || Arc::ptr_eq(&run.before, &doc))
+            && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
+        {
+            // The undo baseline follows this edit. The drawing the command opened on stays put,
+            // so the passes after it still see what it did before this edit.
+            run.before = Arc::clone(&st.doc);
         }
         if let Some(snap) = in_routine {
             self.lisp_record_step(snap);
@@ -109,32 +146,63 @@ impl Session {
         if let Some(why) = self.lisp_undo_barrier() {
             return Err(EngineError::Other(why));
         }
+        let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(false) {
+            if let Some(pre) = pre {
+                self.follow_live_baseline(&pre);
+            }
             return Ok(Some(label));
         }
-        let st = self.state_mut()?;
-        if let Some(why) = st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)) {
-            return Err(EngineError::Other(why));
-        }
-        let Some(snap) = st.undo.pop() else { return Ok(None) };
-        let cur = st.swap_in(snap);
-        let label = cur.label.clone();
-        st.redo.push(cur);
+        let (label, pre) = {
+            let st = self.state_mut()?;
+            if let Some(why) = st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)) {
+                return Err(EngineError::Other(why));
+            }
+            let Some(snap) = st.undo.pop() else { return Ok(None) };
+            let pre = Arc::clone(&st.doc);
+            let cur = st.swap_in(snap);
+            let label = cur.label.clone();
+            st.redo.push(cur);
+            (label, pre)
+        };
+        self.follow_live_baseline(&pre);
         self.lisp_rebase();
         Ok(Some(label))
     }
 
     /// Bring back what the last undo took back; inside a LISP routine, what U inside it took first.
     pub fn redo(&mut self) -> Result<Option<String>> {
+        let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
+            if let Some(pre) = pre {
+                self.follow_live_baseline(&pre);
+            }
             return Ok(Some(label));
         }
-        let st = self.state_mut()?;
-        let Some(snap) = st.redo.pop() else { return Ok(None) };
-        let cur = st.swap_in(snap);
-        let label = cur.label.clone();
-        st.undo.push(cur);
+        let (label, pre) = {
+            let st = self.state_mut()?;
+            let Some(snap) = st.redo.pop() else { return Ok(None) };
+            let pre = Arc::clone(&st.doc);
+            let cur = st.swap_in(snap);
+            let label = cur.label.clone();
+            st.undo.push(cur);
+            (label, pre)
+        };
+        self.follow_live_baseline(&pre);
         self.lisp_rebase();
         Ok(Some(label))
+    }
+
+    /// A command whose baseline still is the drawing on screen did not make the step just taken
+    /// back or restored. Follow the drawing, or cancelling it would record that step again.
+    fn follow_live_baseline(&mut self, pre: &Arc<Drawing>) {
+        let Some(uid) = self.state().ok().map(|st| st.uid) else { return };
+        if !self.running.as_ref().is_some_and(|run| run.doc_uid == uid && Arc::ptr_eq(&run.before, pre)) {
+            return;
+        }
+        let Some(doc) = self.state().ok().map(|st| Arc::clone(&st.doc)) else { return };
+        if let Some(run) = self.running.as_mut() {
+            run.before = doc;
+        }
     }
 }

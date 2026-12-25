@@ -101,7 +101,7 @@ impl SelectPhase {
                         s.echo(format!("{} total", self.picked.len()));
                         s.set_selection(self.picked.clone());
                     }
-                    _ => s.echo("*Invalid selection*"),
+                    _ => s.refuse("*Invalid selection*"),
                 }
                 Ok(SelOutcome::More)
             }
