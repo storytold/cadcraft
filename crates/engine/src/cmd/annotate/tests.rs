@@ -732,6 +732,63 @@ fn table_create_edit_merge() {
 }
 
 #[test]
+fn table_col_width_takes_a_width_per_column() {
+    let mut s = Session::new();
+    let get = |s: &Session, r: &Value| match &s.doc().unwrap().entity(h(r)).unwrap().kind {
+        EntityKind::Table(t) => t.col_widths.clone(),
+        _ => panic!("not a table"),
+    };
+    // An array sets one width per column when `cols` is omitted and matches `cells` / `header`.
+    let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["No", "Name"]], "colWidth": [4.0, 40.0] })).unwrap();
+    assert_eq!(get(&s, &r), vec![4.0, 40.0]);
+    let r = s.execute("table", &json!({ "at": [0, 5], "colWidth": [4.0, 40.0] })).unwrap();
+    assert_eq!(get(&s, &r), vec![4.0, 40.0]);
+    // A single number sets every column.
+    let r = s.execute("table", &json!({ "at": [0, 10], "cols": 2, "colWidth": 7.0 })).unwrap();
+    assert_eq!(get(&s, &r), vec![7.0, 7.0]);
+    // Width lists that disagree with `cols`, `cells`, `header`, or a 1-item array for >1 cols are refused.
+    for p in [
+        json!({ "at": [0, 0], "cols": 3, "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cells": [["1", "Bolt", "M8"]], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "header": ["a", "b", "c"], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cols": 3, "colWidth": [40.0] }),
+    ] {
+        let msg = s.execute("table", &p).unwrap_err().to_string();
+        assert!(msg.contains("colWidth"), "unexpected error: {msg}");
+    }
+    let msg = s.execute("table", &json!({ "at": [0, 0], "colWidths": [4.0, 40.0] })).unwrap_err().to_string();
+    assert!(msg.contains("colWidths"), "unexpected error: {msg}");
+    // Rows or headers wider than an explicit `cols` are rejected rather than truncated.
+    for p in [
+        json!({ "at": [0, 0], "cols": 2, "cells": [["1", "Bolt", "M8"]], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cols": 2, "header": ["a", "b", "c"], "colWidth": [4.0, 40.0] }),
+    ] {
+        let msg = s.execute("table", &p).unwrap_err().to_string();
+        assert!(msg.contains("exceeding `cols`"), "unexpected error: {msg}");
+    }
+}
+
+/// Text the table has no room for is refused, never left out: too many rows for `rows`, or a list over the limits.
+#[test]
+fn table_refuses_cells_it_has_no_room_for() {
+    let mut s = Session::new();
+    let long = vec![json!(["Bolt"]); 2_500];
+    let wide = vec![json!("Bolt"); 250];
+    for p in [
+        json!({ "at": [0, 0], "rows": 1, "cells": [["1", "Bolt"], ["2", "Nut"]] }),
+        json!({ "at": [0, 0], "cells": long }),
+        json!({ "at": [0, 0], "rows": 5, "cells": long }),
+        json!({ "at": [0, 0], "cells": [wide] }),
+    ] {
+        let error = s.execute("table", &p).unwrap_err().to_string();
+        assert!(error.contains("rows") || error.contains("columns"), "{error}");
+    }
+    assert!(s.doc().unwrap().model.is_empty(), "no table was made");
+    // More rows than the text fills are still blank rows.
+    s.execute("table", &json!({ "at": [0, 0], "rows": 3, "cells": [["1", "Bolt"]] })).unwrap();
+}
+
+#[test]
 fn covered_text_survives_save_and_unmerge() {
     let text = "CoveredText".repeat(30);
     let table = cadcraft_doc::Table {
