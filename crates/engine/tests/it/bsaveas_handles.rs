@@ -101,14 +101,16 @@ fn both_blocks_come_back_from_dwg_and_dxf() {
 
 #[test]
 fn the_new_block_has_the_kept_data_too() {
-    // The first line in a colour book's colour too.
-    let mut s = editing(&DOOR.replacen("|8 0|100 AcDbLine", "|8 0|62 1|420 13382451|430 RAL$RAL 3020|100 AcDbLine", 1));
+    // The first line in a colour book's colour too, and with extended data that names its record.
+    let door = DOOR.replacen("|8 0|100 AcDbLine", "|8 0|62 1|420 13382451|430 RAL$RAL 3020|100 AcDbLine", 1);
+    let mut s = editing(&door.replacen("|0 LINE|5 31", "|1001 ACME|1005 51|0 LINE|5 31", 1));
     run(&mut s, "bsaveas", json!({ "name": "GATE" }));
     run(&mut s, "bclose", json!({ "save": false }));
     let d = s.doc().unwrap();
     for name in ["door.dxf", "door.dwg"] {
         let back = cadcraft_io::read(&cadcraft_io::write(d, name).unwrap(), name).unwrap();
-        let first = |block: &str| back.block(block).unwrap().entities.iter().next().unwrap().handle;
+        let line = |block: &str| back.block(block).unwrap().entities.iter().next().unwrap();
+        let first = |block: &str| line(block).handle;
         let mut records = BTreeSet::new();
         for block in ["DOOR", "GATE"] {
             let kept = &back.foreign.entities[&first(block)];
@@ -120,6 +122,8 @@ fn the_new_block_has_the_kept_data_too() {
             assert_eq!(owner, Some(first(block).hex()), "{block} in {name}");
             let record = object(&tree[1]);
             assert!(record.tags.iter().any(|t| t.value == "door-data"), "{block} in {name}");
+            let named = line(block).common.xdata.iter().find(|t| t.code == 1005).map(|t| t.value.clone());
+            assert_eq!(named, Some(record.handle.hex()), "{block} in {name}");
             records.insert(record.handle);
         }
         assert_eq!(records.len(), 2, "{name}");
@@ -172,6 +176,29 @@ fn steps_from_before_the_copy_have_its_handles() {
     assert_eq!(lines(d, "SHUTTER"), [10.0, 12.0, 15.0]);
     assert_eq!(handles(d, "GATE"), of_gate, "the first copy keeps its own");
     assert!(!d.block("SHUTTER").unwrap().entities.iter().any(|e| e.handle.hex() == drawn));
+}
+
+/// A routine has undo steps of its own, which are from before a BSAVEAS in it too.
+#[test]
+fn a_step_of_a_routine_has_the_kept_data_too() {
+    let u = "(progn (command \"_.LINE\" '(0.0 5.0) '(9.0 5.0) \"\") (command \"_.BSAVEAS\" \"GATE\") (command \"_.U\"))";
+    for (routine, undo) in [("(command \"_.BSAVEAS\" \"GATE\")", true), (u, false)] {
+        let mut s = editing_door();
+        s.cmdline(routine).unwrap();
+        if undo {
+            s.undo().unwrap();
+        }
+        line(&mut s, 6.0);
+        run(&mut s, "bsave", json!({}));
+        assert_own_handles(&s);
+        let d = s.state().unwrap().drawing();
+        assert_eq!(lines(d, "GATE"), [10.0, 12.0, 16.0], "{routine}");
+        for block in ["DOOR", "GATE"] {
+            let first = d.block(block).unwrap().entities.iter().next().unwrap().handle;
+            let kept = d.foreign.entities.get(&first).and_then(|x| x.xdict);
+            assert!(kept.is_some_and(|x| d.foreign.tree(x).len() == 2), "{block} after {routine}");
+        }
+    }
 }
 
 #[test]
@@ -258,21 +285,30 @@ fn an_edit_of_an_arrays_source_goes_on_in_the_copy() {
     assert_eq!(lines(d, &source("GATE")).len(), 3);
 }
 
-/// Objects erased before the array's source was edited are not part of it when they come back.
+/// Objects from before the edit of an array's source are not part of it, also when they were erased
+/// and come back.
 #[test]
 fn an_object_from_before_the_edit_of_a_source_stays_out_of_it() {
-    let mut s = editing_door();
-    let of_door: Vec<String> = handles(s.doc().unwrap(), "DOOR").iter().map(|h| h.hex()).collect();
-    let knob = line(&mut s, 5.0);
-    let array = run(&mut s, "arrayrect", json!({ "handles": [knob], "cols": 2, "rows": 1, "colSpacing": 20 }))["handle"].clone();
-    run(&mut s, "erase", json!({ "handles": of_door }));
-    run(&mut s, "arrayedit", json!({ "handle": array, "source": { "item": [0, 0, 0] } }));
-    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
-    run(&mut s, "oops", json!({}));
-    run(&mut s, "arrayclose", json!({}));
-    run(&mut s, "bclose", json!({ "save": true }));
-    assert_own_handles(&s);
-    assert_eq!(lines(s.doc().unwrap(), "GATE"), [10.0, 12.0]);
+    for (names, erased) in [(&["GATE"][..], true), (&["GATE", "SHUTTER"], true), (&["GATE", "SHUTTER"], false)] {
+        let mut s = editing_door();
+        let of_door: Vec<String> = handles(s.doc().unwrap(), "DOOR").iter().map(|h| h.hex()).collect();
+        let knob = line(&mut s, 5.0);
+        let array = run(&mut s, "arrayrect", json!({ "handles": [knob], "cols": 2, "rows": 1, "colSpacing": 20 }))["handle"].clone();
+        if erased {
+            run(&mut s, "erase", json!({ "handles": of_door }));
+        }
+        run(&mut s, "arrayedit", json!({ "handle": array, "source": { "item": [0, 0, 0] } }));
+        for name in names {
+            run(&mut s, "bsaveas", json!({ "name": name }));
+        }
+        if erased {
+            run(&mut s, "oops", json!({}));
+        }
+        run(&mut s, "arrayclose", json!({}));
+        run(&mut s, "bclose", json!({ "save": true }));
+        assert_own_handles(&s);
+        assert_eq!(lines(s.doc().unwrap(), names[names.len() - 1]), [10.0, 12.0], "{names:?}, erased: {erased}");
+    }
 }
 
 #[test]

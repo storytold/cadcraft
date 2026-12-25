@@ -5,12 +5,14 @@
 //! block's keep theirs, by which kept data of other programs names them.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, follow_handles};
+use cadcraft_doc::foreign::follow_handles;
 use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, EntityStore, Handle};
 
-/// Handles of the edited block's objects before a BSAVEAS, and what they are since.
+/// Handles of the edited block's objects, and of what is kept for them, before a BSAVEAS, and what
+/// they are since.
 pub(super) type Moved = BTreeMap<Handle, Handle>;
 
 fn now(moved: &Moved, h: Handle) -> Handle {
@@ -60,7 +62,7 @@ fn renamed_store(store: &EntityStore, moved: &Moved) -> Option<EntityStore> {
 
 /// Give the objects of `doc`, a drawing of the editor, their handles in `moved`, wherever it has or
 /// names them. A drawing that has them already (one from after the BSAVEAS) stays as it is.
-pub(super) fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
+fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
     if moved.is_empty() {
         return;
     }
@@ -90,8 +92,10 @@ pub(super) fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
         if let Some(edit) = Arc::make_mut(b).array.as_mut().and_then(|a| a.editing.as_mut()) {
             rename(&mut edit.array);
             edit.objects.iter_mut().for_each(&mut rename);
-            let (first, before) = (edit.first_new, edit.older.len());
-            edit.older.extend(moved.iter().filter(|(from, to)| from.0 < first && first <= to.0).map(|(_, to)| *to));
+            let was = |from: &Handle, to: &Handle| edit.older.contains(from) || (from.0 < edit.first_new && edit.first_new <= to.0);
+            let since: Vec<Handle> = moved.iter().filter(|(from, to)| was(from, to)).map(|(_, to)| *to).collect();
+            let before = edit.older.len();
+            edit.older.extend(since);
             older |= edit.older.len() != before;
         }
     }
@@ -104,16 +108,15 @@ pub(super) fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
     }
 }
 
-/// A BSAVEAS: the new handles, and what the drawings keep for the objects that have them.
+/// A BSAVEAS that made a new block.
+#[derive(Clone, Debug)]
 pub(super) struct NewBlock {
     pub moved: Moved,
     /// A copy of the drawing that gives the handles out: a handle one copy gives out no other does
     /// ([`Drawing::handle_floor`]).
     seeds: Drawing,
-    /// The first handle given out.
-    first: Handle,
-    /// Each kept data as it was and with the new objects' (undo steps mostly share one).
-    kept: Vec<(Arc<Foreign>, Arc<Foreign>)>,
+    /// The handles given out at first. A drawing that has them has the new objects.
+    given: Range<u64>,
 }
 
 impl NewBlock {
@@ -122,10 +125,10 @@ impl NewBlock {
     pub fn of(d: &mut Drawing, source: &str, name: &str) -> Option<NewBlock> {
         let left = d.blocks.get(source).filter(|b| !b.entities.is_empty())?.entities.handles();
         let mut seeds = d.clone();
-        let first = seeds.next_handle();
+        let first = seeds.next_handle().0;
         let moved: Moved = left.into_iter().map(|h| (h, seeds.new_handle())).collect();
-        let mut new = NewBlock { moved, seeds, first, kept: Vec::new() };
-        // First, because the attributes that something names are in `moved` after it.
+        let mut new = NewBlock { moved, seeds, given: first..first };
+        // First, because what is kept for the objects is in `moved` after it.
         new.keep(d);
         if let Some(b) = d.blocks.get_mut(name)
             && let Some(entities) = renamed_store(&b.entities, &new.moved)
@@ -135,21 +138,29 @@ impl NewBlock {
         Some(new)
     }
 
+    /// Bring `doc`, a drawing of the editor, up to this BSAVEAS when it is from before it (an undo
+    /// step, or what a routine brings back).
+    pub fn follow(&mut self, doc: &mut Arc<Drawing>) {
+        if !doc.gave_out(Handle(self.given.start)) {
+            self.keep(Arc::make_mut(doc));
+        }
+        rename_editor(doc, &self.moved);
+    }
+
     /// Keep in `doc`, a copy of the drawing, for the new block's objects what it keeps for the
     /// source block's.
-    pub fn keep(&mut self, doc: &mut Drawing) {
-        let done = self.kept.iter().find(|(was, _)| Arc::ptr_eq(was, &doc.foreign)).map(|(_, kept)| kept.clone());
-        doc.foreign = done.unwrap_or_else(|| {
-            let mut kept = (*doc.foreign).clone();
-            kept.keep_for_copies(&mut self.moved, || self.seeds.new_handle());
-            let kept = Arc::new(kept);
-            self.kept.push((doc.foreign.clone(), kept.clone()));
-            kept
-        });
-        // The new handles are this drawing's too; those before them that it had not reached are not.
-        if doc.handseed < self.first.0 {
-            doc.passed_over.push(doc.handseed..self.first.0);
+    fn keep(&mut self, doc: &mut Drawing) {
+        Arc::make_mut(&mut doc.foreign).keep_for_copies(&mut self.moved, || self.seeds.new_handle());
+        let end = self.seeds.handseed;
+        if self.given.is_empty() {
+            self.given.end = end;
         }
-        doc.handseed = doc.handseed.max(self.seeds.handseed);
+        // The new handles are this drawing's too; the others up to them that it had not reached
+        // are not.
+        let given = &self.given;
+        doc.passed_over.extend([doc.handseed..given.start, doc.handseed.max(given.end)..end]);
+        let without = |r: &Range<u64>| [r.start..r.end.min(given.start), r.start.max(given.end)..r.end];
+        doc.passed_over = doc.passed_over.iter().flat_map(without).filter(|r| !r.is_empty()).collect();
+        doc.handseed = doc.handseed.max(end);
     }
 }

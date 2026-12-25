@@ -1,7 +1,6 @@
 //! What is kept for an object that is copied inside its own drawing.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Foreign, ForeignExtra, ForeignKey, ForeignObject, data_store_owner, data_store_records, is_handle_group};
 use crate::{Handle, RawTag};
@@ -43,7 +42,8 @@ impl Foreign {
     /// references as they were read, the data of attributes, the geometry of solids in the data
     /// store, and extension dictionaries (fields, the values of a dynamic block reference), whose
     /// objects are copied under handles from `fresh`. What names a copied object names its copy.
-    /// `copies` gains the attributes of copied references that something names.
+    /// `copies` gains what else has a copy: the objects of the dictionaries, and the attributes that
+    /// something names.
     pub fn keep_for_copies(&mut self, copies: &mut BTreeMap<Handle, Handle>, mut fresh: impl FnMut() -> Handle) {
         // An attribute's own handle, which its dictionary names as the owner, stands for the
         // attribute of the copied reference under a handle of its own.
@@ -51,16 +51,14 @@ impl Foreign {
         for (old, key) in owners {
             self.targets.insert(*copies.entry(old).or_insert_with(&mut fresh), key);
         }
-        let copies = &*copies;
-        let mut links = copies.clone();
         let attribs: Vec<(ForeignKey, ForeignExtra)> =
             self.records.iter().filter_map(|(k, x)| Some((attribute_of_copy(k, copies)?, x.clone()))).collect();
         let entities: Vec<(Handle, ForeignExtra)> = copies.iter().filter_map(|(from, to)| Some((*to, self.entities.get(from)?.clone()))).collect();
         let roots: Vec<Handle> = entities.iter().map(|(_, x)| x).chain(attribs.iter().map(|(_, x)| x)).filter_map(|x| x.xdict).collect();
-        self.copy_dictionaries(&roots, &mut links, fresh);
-        self.entities.extend(entities.iter().map(|(to, x)| (*to, copied(x, &links))).filter(|(_, x)| !x.is_empty()));
-        self.records.extend(attribs.iter().map(|(key, x)| (key.clone(), copied(x, &links))));
-        for (from, to) in copies {
+        self.copy_dictionaries(&roots, copies, fresh);
+        self.entities.extend(entities.iter().map(|(to, x)| (*to, copied(x, copies))).filter(|(_, x)| !x.is_empty()));
+        self.records.extend(attribs.iter().map(|(key, x)| (key.clone(), copied(x, copies))));
+        for (from, to) in &*copies {
             if let Some(fits) = self.text_fits.get(from).cloned() {
                 self.text_fits.insert(*to, fits);
             }
@@ -79,10 +77,13 @@ impl Foreign {
         let index = self.object_index();
         let mut objects: Vec<&ForeignObject> = Vec::new();
         let mut owned: VecDeque<Handle> = roots.iter().copied().collect();
+        let mut seen = BTreeSet::new();
         while let Some(h) = owned.pop_front() {
             // An object two dictionaries own is copied once.
-            if let (Entry::Vacant(to), Some(o)) = (links.entry(h), index.get(&h)) {
-                to.insert(fresh());
+            if let Some(o) = index.get(&h)
+                && seen.insert(h)
+            {
+                links.entry(h).or_insert_with(&mut fresh);
                 objects.push(o);
                 owned.extend(o.tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim())));
             }
@@ -123,6 +124,10 @@ mod tests {
         groups.iter().map(|(c, v)| RawTag { code: *c, value: (*v).into() }).collect()
     }
 
+    fn value(tags: &[RawTag], code: i32) -> Vec<String> {
+        tags.iter().filter(|t| t.code == code).map(|t| t.value.clone()).collect()
+    }
+
     /// A copied reference's attribute and a copied solid have what the original's have, each naming
     /// its own; what both share is still shared.
     #[test]
@@ -152,7 +157,6 @@ mod tests {
             Handle(next)
         });
 
-        let value = |tags: &[RawTag], code: i32| tags.iter().filter(|t| t.code == code).map(|t| t.value.clone()).collect::<Vec<_>>();
         let (was, copy) = (&f.records[&key("10")], &f.records[&key("20")]);
         assert_eq!(was.xdict, Some(Handle(0x40)));
         assert_eq!(copy.props, was.props, "a shared material");
@@ -191,8 +195,11 @@ mod tests {
         });
 
         let copy = f.entities[&Handle(2)].xdict.unwrap();
-        let owned = f.tree(copy);
-        assert!(owned.iter().all(|h| *h != root && !records.contains(h)));
-        assert_eq!(f.objects.len(), 2 * (records.len() + 1));
+        let copied: BTreeSet<Handle> = f.objects[1 + records.len()..].iter().map(|o| o.handle).filter(|h| *h != copy).collect();
+        assert_eq!(copied.len(), records.len());
+        assert!(records.iter().chain([&root]).all(|h| !copied.contains(h)));
+        let copy = f.objects.iter().find(|o| o.handle == copy).unwrap();
+        let owned: BTreeSet<Handle> = value(&copy.tags, 360).iter().filter_map(|h| Handle::parse_hex(h)).collect();
+        assert_eq!(owned, copied);
     }
 }

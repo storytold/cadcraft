@@ -62,9 +62,9 @@ pub struct BlockEdit {
     base: Vec2,
     /// The editor is open on the drawing itself ([`CURRENT_DRAWING`]).
     pub current: bool,
-    /// The handles BSAVEAS gave the objects, by those they had before: an undo step from before it
-    /// has them still.
-    moved: copies::Moved,
+    /// Each BSAVEAS that made a new block, in order: it gave the objects other handles, and an undo
+    /// step from before it still has the old ones.
+    copies: Vec<copies::NewBlock>,
 }
 
 /// Why a block can't be opened in the Block Editor, if it can't.
@@ -102,7 +102,7 @@ impl BlockEdit {
 
     /// The handle that the object which had `h` has now: BSAVEAS gives the objects others.
     pub(crate) fn handle_now(&self, h: Handle) -> Handle {
-        self.moved.get(&h).copied().unwrap_or(h)
+        self.copies.iter().fold(h, |h, c| c.moved.get(&h).copied().unwrap_or(h))
     }
 
     /// Whether `name` means the edited block in `d`, not another block whose name differs only by
@@ -295,7 +295,7 @@ impl DocState {
                 original: EntityStore::new(),
                 base: Vec2::ZERO,
                 current: true,
-                moved: Default::default(),
+                copies: Vec::new(),
             });
             return Ok(());
         }
@@ -325,7 +325,7 @@ impl DocState {
             original: block.entities.clone(),
             base,
             current: false,
-            moved: Default::default(),
+            copies: Vec::new(),
         });
         Ok(())
     }
@@ -368,7 +368,7 @@ impl DocState {
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
         // The edited block stays beside the one BSAVEAS makes, with its objects' handles.
         let source = be.key_in(&self.doc);
-        let mut new = if name == source { None } else { copies::NewBlock::of(&mut d, source, &name) };
+        let new = if name == source { None } else { copies::NewBlock::of(&mut d, source, &name) };
         let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         // When BSAVEAS saves the block under another name, the editor's drawing and each undo and
         // redo step get the block as saved and the edited block as the drawing has it, so a later
@@ -376,11 +376,8 @@ impl DocState {
         if name != be.name {
             let was = be.key_in(&self.doc).to_string();
             let host = &be.host.doc.blocks;
-            let mut reconcile = |doc: &mut Arc<Drawing>| {
+            let reconcile = |doc: &mut Arc<Drawing>| {
                 let editor = Arc::make_mut(doc);
-                if let Some(new) = &mut new {
-                    new.keep(editor);
-                }
                 // Another spelling of these two is their name before a rename, unless the drawing
                 // had it as a block of its own, beside the one saved over.
                 editor.blocks.retain(|k, _| {
@@ -400,7 +397,7 @@ impl DocState {
             }
         }
         if let Some(new) = new {
-            self.rename_edited(new.moved);
+            self.rename_edited(new);
         }
         let editor = self.doc.clone();
         let Some(be) = &mut self.block_edit else { return Ok(()) };
@@ -416,28 +413,24 @@ impl DocState {
         Ok(())
     }
 
-    /// The editor's objects have the handles `moved` gives them from now on.
-    fn rename_edited(&mut self, moved: copies::Moved) {
-        copies::rename_editor(&mut self.doc, &moved);
+    /// The editor's objects have the handles `new` gives them from now on.
+    fn rename_edited(&mut self, mut new: copies::NewBlock) {
+        new.follow(&mut self.doc);
         for h in self.selection.iter_mut().chain(&mut self.previous_selection) {
-            *h = moved.get(h).copied().unwrap_or(*h);
+            *h = new.moved.get(h).copied().unwrap_or(*h);
         }
-        self.erased.rename(&moved);
+        self.erased.rename(&new.moved);
         self.expire_names();
         if let Some(be) = &mut self.block_edit {
-            // A step from before an earlier BSAVEAS goes straight to the handles of today.
-            for h in be.moved.values_mut() {
-                *h = moved.get(h).copied().unwrap_or(*h);
-            }
-            be.moved.extend(moved);
+            be.copies.push(new);
         }
     }
 
-    /// Give the objects of an undo step just shown in the Block Editor the handles BSAVEAS gave them
-    /// since.
+    /// Give the objects of a drawing just shown in the Block Editor the handles BSAVEAS gave them
+    /// since, with what is kept for them.
     pub(crate) fn follow_block_copies(&mut self) {
-        if let Some(be) = &self.block_edit {
-            copies::rename_editor(&mut self.doc, &be.moved);
+        if let Some(be) = &mut self.block_edit {
+            be.copies.iter_mut().for_each(|c| c.follow(&mut self.doc));
         }
     }
 
