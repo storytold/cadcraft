@@ -282,7 +282,8 @@ impl Interactive for RevcloudM {
         if let Some((h, pts)) = self.picked.take() {
             let reverse = matches!(&i, Input::Keyword(k) | Input::Text(k) if k.to_ascii_lowercase().starts_with('y'));
             let vs = cloud_vertices(&pts, self.arc_len, false, reverse).ok_or_else(|| other("The object has no area."))?;
-            add_cloud(s, vs, self.calligraphy, self.arc_len, Some(h))?;
+            // Refused (its tab was left meanwhile), the command asks for another object.
+            add_cloud(s, vs, self.calligraphy, self.arc_len, Some(h)).inspect_err(|_| self.object = true)?;
             s.echo("Revision cloud finished.");
             return Ok(Step::Done);
         }

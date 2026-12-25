@@ -81,6 +81,7 @@ fn a_cloud_is_made_only_of_an_object_in_the_current_space() {
         s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
         let line = s.execute("line", &json!({"points": [[0, 0], [50, 0]]})).unwrap()["handles"][0].as_str().and_then(Handle::parse_hex).unwrap();
         let here = h(&s.execute("circle", &json!({"center": [50, 50], "radius": 20})).unwrap());
+        let second = h(&s.execute("circle", &json!({"center": [150, 50], "radius": 10})).unwrap());
         let before = s.doc().unwrap().entity_count();
 
         // Only an object of another space: refused, and nothing is changed.
@@ -91,14 +92,22 @@ fn a_cloud_is_made_only_of_an_object_in_the_current_space() {
         assert_eq!(s.doc().unwrap().entity_count(), before, "DELOBJ {delobj}");
         assert!(s.doc().unwrap().entity(elsewhere).is_some(), "DELOBJ {delobj}");
 
+        // Left for another tab before the last question: the same, and it asks for an object again.
+        s.input(Input::Pick(vec![here])).unwrap();
+        s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+        let _ = s.input(Input::Keyword("No".into()));
+        assert!(s.prompt_text().contains("Select object"), "DELOBJ {delobj}: asks again: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().entity_count(), before, "DELOBJ {delobj}");
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+
         // Mixed: the first one of this space that a cloud can be made of.
-        s.input(Input::Pick(vec![elsewhere, line, here])).unwrap();
+        s.input(Input::Pick(vec![elsewhere, line, here, second])).unwrap();
         s.input(Input::Keyword("No".into())).unwrap();
         assert!(!s.prompting(), "{}", s.prompt_text());
         let d = s.doc().unwrap();
         let cloud = d.space(&s.space()).unwrap().iter().last().unwrap().handle;
         assert_cloud(d, cloud, 5.0);
-        assert!(d.entity(elsewhere).is_some() && d.entity(line).is_some(), "DELOBJ {delobj}");
+        assert!([elsewhere, line, second].iter().all(|h| d.entity(*h).is_some()), "DELOBJ {delobj}");
         assert_eq!(d.entity(here).is_some(), delobj == 0, "DELOBJ {delobj}");
     }
 }
