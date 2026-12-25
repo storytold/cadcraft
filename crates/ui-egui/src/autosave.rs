@@ -80,7 +80,7 @@ impl CadApp {
         let r = self.recover_file(&item.path, &item.drawing);
         // One that couldn't be opened stays listed, unless another window has taken it.
         #[cfg(not(target_arch = "wasm32"))]
-        let listed = r.is_err() && autosave::left_behind(&item.path);
+        let listed = r.is_err() && self.recovery.items.get(i).is_some_and(|item| autosave::left_behind(&item.path));
         #[cfg(target_arch = "wasm32")]
         let listed = r.is_err();
         if !listed {
@@ -113,12 +113,11 @@ impl CadApp {
             let uid = r.as_ref().ok().and_then(|r| r.get("uid")).and_then(Value::as_u64);
             match (claimed, uid, &mut self.autosave) {
                 (Some(claimed), Some(uid), Some(saver)) => saver.adopt(&self.session, uid, &claimed),
-                // Not opened: back to its old name, so it is offered again.
-                (Some(claimed), None, _) => {
-                    if let Err(e) = autosave::give_back(&claimed, path) {
-                        log::warn!("autosave: can't give {claimed} its old name back: {e}");
-                    }
-                }
+                // Not opened: back to its first owner, so it is offered again.
+                (Some(claimed), None, _) => match autosave::give_back(&claimed, path) {
+                    Ok(now) => self.recovery.items.iter_mut().filter(|item| item.path == path).for_each(|item| item.path.clone_from(&now)),
+                    Err(e) => log::warn!("autosave: can't give {claimed} its old name back: {e}"),
+                },
                 // The file stays another app's, so the drawing gets one of its own now.
                 (None, Some(_), Some(saver)) => {
                     saver.save_now(&self.session);
