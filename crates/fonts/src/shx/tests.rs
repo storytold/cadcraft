@@ -376,8 +376,8 @@ fn text_metrics_follow_the_font() {
     assert_eq!(crate::space_width(&f, h, 1.0), 3.0);
 }
 
-/// A font whose glyphs keep a left bearing, as AutoCAD's romans.shx does: "1" draws its ink 6..11
-/// of a 20-unit advance, "7" 3..17 (Hershey Roman Simplex, cap 21).
+/// A font whose glyphs keep a left bearing, as Hershey Roman Simplex does: "1" draws its ink 6..11
+/// of a 20-unit advance, "7" 3..17, under a cap of 21.
 const LEFT_BEARING_FONT: &str = "\
 ;; CADCraft test font with left bearings (written for the tests)
 *0,4,cadcraft bearing test
@@ -400,8 +400,8 @@ fn ink_ends(sh: &crate::Shaped) -> (f64, f64) {
 
 #[test]
 fn centred_shx_text_centres_its_ink_when_glyphs_keep_a_left_bearing() {
-    // AutoCAD's romans.shx: a centred "1" stores its alignment point 8.5 units (of a 21-unit cap)
-    // from its start, the middle of its ink 6..11; right-justified, 11 (the ink's right edge).
+    // From the start of the line to the middle and to the right edge of its ink, by the bearings
+    // of the font above. AutoCAD justifies SHX text so (see `justify_ends`).
     reg("cadcraft-test-bearing.shx", LEFT_BEARING_FONT);
     let f = TextFont::resolve_style("CADCRAFT-TEST-BEARING", "", false);
     assert!(f.is_shx());

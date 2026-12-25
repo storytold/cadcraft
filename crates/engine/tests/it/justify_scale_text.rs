@@ -160,11 +160,17 @@ fn justifytext_leaves_fit_text_drawn_as_it_was() {
 fn session_with_shx_text(font: &str, p: Value) -> (Session, Handle) {
     let src = "*0,4,cadcraft bearing test\n21,7,0,0\n*49,16,c49\n2,8,(6,0),1,8,(0,21),8,(5,0),2,8,(9,-21),0\n\
                *55,16,c55\n2,8,(3,21),1,8,(14,0),8,(-10,-21),2,8,(13,0),0\n";
+    session_with_text_in(font, src, false, p)
+}
+
+/// A session with a TEXT in the SHX font compiled from `src`, set `vertical` or not.
+fn session_with_text_in(font: &str, src: &str, vertical: bool, p: Value) -> (Session, Handle) {
     cadcraft_fonts::shx::register(font, &cadcraft_fonts::shx::compile(src).unwrap()).unwrap();
     let (mut s, h) = session_with_text(p);
     let mut style = s.doc().unwrap().text_style("Standard").cloned().unwrap();
     style.name = "Shx".into();
     style.font = font.into();
+    style.vertical = vertical;
     s.doc_mut().unwrap().text_styles.push(style);
     s.execute("properties.set", &json!({"handles": [h.hex()], "style": "Shx"})).unwrap();
     (s, h)
@@ -189,6 +195,33 @@ fn justifytext_keeps_shx_text_drawn_where_it_is_to_and_from_fit_and_align() {
             same(&stretched, &ink(s.doc().unwrap(), &text_of(&s, h)), &format!("{two} to {one}, oblique {oblique}"));
         }
     }
+}
+
+/// Vertical SHX text is measured with its lean between the points of Align and Fit: as it is drawn
+/// between them, and where JUSTIFYTEXT and Properties put the second one.
+#[test]
+fn obliqued_vertical_shx_text_reaches_the_second_point_of_fit_and_align() {
+    // "A" leans over its top right corner, the furthest it reaches.
+    let src = "*0,4,cadcraft vertical test\n6,2,2,0\n*65,7,UCA\n1,064,040,06C,2,020,0\n";
+    let reach = |s: &Session, h| ink(s.doc().unwrap(), &text_of(s, h)).iter().fold(f64::MIN, |x, q| x.max(q.x));
+    let (mut s, h) = session_with_text_in("cadcraft-engine-vertical.shx", src, true, json!({"at": [10, 5], "text": "A", "height": 6}));
+    s.execute("properties.set", &json!({"handles": [h.hex()], "oblique": 45})).unwrap();
+    let before = ink(s.doc().unwrap(), &text_of(&s, h));
+    // 4 wide, and 6 more over its height.
+    assert!((reach(&s, h) - 20.0).abs() < 1e-9, "{}", reach(&s, h));
+    for command in ["justifytext", "properties.set"] {
+        for name in ["Fit", "Align"] {
+            s.execute(command, &json!({"handles": [h.hex()], "justify": name})).unwrap();
+            let end = text_of(&s, h).align_pt.unwrap();
+            assert!((end.x - 20.0).abs() < 1e-9 && (end.y - 5.0).abs() < 1e-9, "{command} {name}: {end:?}");
+            same(&before, &ink(s.doc().unwrap(), &text_of(&s, h)), &format!("{command} {name}"));
+            s.execute(command, &json!({"handles": [h.hex()], "justify": "Left"})).unwrap();
+        }
+    }
+    // Drawn between other points: the ink still ends on the second.
+    s.execute("justifytext", &json!({"handles": [h.hex()], "justify": "Align"})).unwrap();
+    s.execute("properties.set", &json!({"handles": [h.hex()], "alignmentX": 30, "alignmentY": 5})).unwrap();
+    assert!((reach(&s, h) - 30.0).abs() < 1e-9, "{}", reach(&s, h));
 }
 
 /// Fit and Align without a second point (Justify in Properties, ATTDEF) put it where the text ends,

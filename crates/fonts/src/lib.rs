@@ -667,10 +667,9 @@ fn ink_middle(sh: &Shaped) -> Option<f64> {
 /// glyph leans back over its start.
 ///
 /// `AutoCAD` justifies SHX text by its ink: the space after the last character, a part of its
-/// advance, is not counted. No documentation says so; it is seen in the points stored in Autodesk's
-/// sample drawings. In `plot_screening_and_fill_patterns.dwg` a centred romans.shx "1" (ink 6..11
-/// of a 20-unit advance) starts 8.5 units before its alignment point (handle 263) and a
-/// right-justified one 11 units (1B7).
+/// advance, is not counted. No documentation says so; the points stored for the centred, middle and
+/// right-justified texts of Autodesk's sample drawings (`plot_screening_and_fill_patterns.dwg` is
+/// one) lie where this rule puts them.
 fn justify_ends(font: &TextFont, sh: &Shaped) -> (f64, f64) {
     if matches!(font, TextFont::Shx(t) if !t.vertical) {
         let xs = sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).map(|q| q.x).filter(|x| x.is_finite());
@@ -685,11 +684,12 @@ fn justify_ends(font: &TextFont, sh: &Shaped) -> (f64, f64) {
 /// How long a line is between the two points of Aligned or Fit text, at `height` and
 /// `width_factor`: from its baseline start to where a right-justified line ends ([`justify_ends`]).
 /// It is measured upright: the lean of obliqued text goes past the second point. ezdxf's
-/// `examples_dxf/text_fonts.dxf` stores Fit and Aligned txt.shx text so, at the width factor and
-/// height that end its ink on the second point, and `text_stacked_shx_font.dxf` stores one height
-/// for an Aligned line obliqued by 5 degrees and upright.
-pub fn fit_width(font: &TextFont, s: &str, height: f64, width_factor: f64) -> f64 {
-    let sh = shape_line_dir(font, s, height, width_factor, 0.0, TEXT_BASE_RTL);
+/// `examples_dxf/text_fonts.dxf` and `text_stacked_shx_font.dxf` store Fit and Aligned txt.shx text
+/// so. Vertical SHX text is measured with its lean (`oblique`, radians): its width is how far its
+/// strokes reach.
+pub fn fit_width(font: &TextFont, s: &str, height: f64, width_factor: f64, oblique: f64) -> f64 {
+    let oblique = if matches!(font, TextFont::Shx(t) if t.vertical) { oblique } else { 0.0 };
+    let sh = shape_line_dir(font, s, height, width_factor, oblique, TEXT_BASE_RTL);
     let (_, right) = justify_ends(font, &sh);
     if right > 0.0 { right } else { sh.width }
 }
@@ -745,7 +745,7 @@ pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
     }
     fitted.rotation = p.insert.angle_to(second);
     let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
-    let width = fit_width(font, s, height, p.width_factor);
+    let width = fit_width(font, s, height, p.width_factor, p.oblique);
     if width.is_finite() && width > 1e-12 {
         let scale = distance / width;
         if p.h == Align::Aligned {

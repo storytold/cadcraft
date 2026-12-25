@@ -115,7 +115,7 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         rot: fitted.rotation,
         height,
         wf,
-        width: cadcraft_fonts::fit_width(&font, &t.value, height, wf),
+        width: cadcraft_fonts::fit_width(&font, &t.value, height, wf, t.oblique),
         font,
         backwards: t.backwards,
         upside_down: t.upside_down,
