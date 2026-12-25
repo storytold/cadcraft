@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, EntityKind, ReplacedItem};
+use cadcraft_engine::doc::geom::Vec3;
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, ReplacedItem};
 use serde_json::json;
 
 fn siblings() -> Session {
@@ -689,4 +690,130 @@ fn bsaveas_checks_for_loops_through_the_saved_source() {
     s.execute("erase", &json!({"handles":[inner.hex()]})).unwrap();
     insert(&mut s, "TAG");
     assert!(s.execute("bsaveas", &json!({"name":"tag","replace":true})).is_err(), "saved TAG -> tag -> TAG");
+}
+
+fn disc(radius: f64) -> Entity {
+    Entity::new(Handle(0), EntityKind::Circle(Circle { center: Vec3::ZERO, radius }))
+}
+
+fn reference(block: &str) -> Entity {
+    Entity::new(Handle(0), EntityKind::Insert(serde_json::from_value(json!({"block":block,"insert":[0,0,0]})).unwrap()))
+}
+
+/// A drawing of blocks `TAG` (a small circle), `tag` (a large one and block `Deep`), `Asm` (both) and `Large` (only
+/// `tag`), with a reference to `Asm`.
+fn library() -> Drawing {
+    let mut d = Drawing::new_metric();
+    let asm = vec![reference("TAG"), reference("tag")];
+    let blocks = [
+        ("TAG", vec![disc(1.0)]),
+        ("tag", vec![disc(7.0), reference("Deep")]),
+        ("Deep", vec![disc(3.0)]),
+        ("Asm", asm),
+        ("Large", vec![reference("tag")]),
+    ];
+    for (name, ents) in blocks {
+        let mut b = Block::new(name);
+        for mut e in ents {
+            e.handle = d.new_handle();
+            b.entities.push(e);
+        }
+        d.blocks.insert(name.into(), Arc::new(b));
+    }
+    let mut e = reference("Asm");
+    e.handle = d.new_handle();
+    d.model.push(e);
+    d
+}
+
+fn references(d: &Drawing, block: &str) -> Vec<String> {
+    let inserts = d.block(block).unwrap().entities.iter();
+    inserts.filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).collect()
+}
+
+fn radius(d: &Drawing, block: &str) -> f64 {
+    let mut ents = d.block(block).unwrap().entities.iter();
+    ents.find_map(|e| if let EntityKind::Circle(c) = &e.kind { Some(c.radius) } else { None }).unwrap()
+}
+
+/// `Asm` still draws both circles, and the block nested only in the large one is there.
+fn assert_both_drawn(d: &Drawing, how: &str) -> String {
+    let refs = references(d, "Asm");
+    let radii: Vec<f64> = refs.iter().map(|b| radius(d, b)).collect();
+    assert_eq!(radii, [1.0, 7.0], "{how}: {refs:?}");
+    assert_eq!(references(d, &refs[1]), ["Deep"], "{how}");
+    assert_eq!(radius(d, "Deep"), 3.0, "{how}");
+    refs[1].clone()
+}
+
+#[test]
+fn both_spellings_of_another_drawing_arrive_and_survive_a_dwg_file() {
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    cadcraft_io::dwg_worker::allow_in_process();
+    crate::refedit_xref::hooks();
+    let temp = crate::temp_dir::TempDir::new("block-name-case");
+    let path = temp.file("library.dxf", cadcraft_io::write(&library(), "library.dxf").unwrap());
+    for (cmd, params) in [
+        ("import", json!({"path":path})),
+        ("insert", json!({"name":"Part","file":path,"at":[0,0]})),
+        ("blocklibimport", json!({"path":path,"block":"Asm"})),
+        ("pasteclip", json!({"at":[0,0]})),
+    ] {
+        let mut s = Session::new();
+        if cmd == "pasteclip" {
+            s.open_drawing(library(), "library", None);
+            let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+            s.execute("copyclip", &json!({"handles":[h.hex()]})).unwrap();
+            s.open_drawing(Drawing::new_metric(), "host", None);
+        }
+        s.execute(cmd, &params).unwrap();
+        let d = s.doc().unwrap();
+        let name = assert_both_drawn(d, cmd);
+        assert!(s.log.iter().any(|m| m.contains("\"tag\"") && m.contains(&format!("\"{name}\""))), "{cmd}: {:?}", s.log);
+        let bytes = cadcraft_io::write(d, "out.dwg").unwrap();
+        assert_both_drawn(&cadcraft_io::read(&bytes, "out.dwg").unwrap(), &format!("{cmd}, saved"));
+    }
+}
+
+/// Only what is asked for comes along: a spelling that is not needed renames nothing.
+#[test]
+fn a_spelling_that_comes_alone_keeps_its_name() {
+    crate::refedit_xref::hooks();
+    let temp = crate::temp_dir::TempDir::new("block-name-case-alone");
+    let path = temp.file("library.dxf", cadcraft_io::write(&library(), "library.dxf").unwrap());
+    let mut s = Session::new();
+    s.execute("blocklibimport", &json!({"path":path,"block":"Large"})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(references(d, "Large"), ["tag"]);
+    assert_eq!(radius(d, "tag"), 7.0);
+    assert!(!d.blocks.contains_key("TAG"));
+
+    s.open_drawing(library(), "library", None);
+    let h = insert(&mut s, "tag");
+    s.execute("copyclip", &json!({"handles":[h.hex()]})).unwrap();
+    s.open_drawing(Drawing::new_metric(), "host", None);
+    s.execute("pasteclip", &json!({"at":[0,0]})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(radius(d, "tag"), 7.0);
+    assert!(!d.blocks.contains_key("TAG"));
+}
+
+/// The block picked from a library is one spelling, a block inside it the other.
+#[test]
+fn a_picked_block_can_hold_the_other_spelling() {
+    crate::refedit_xref::hooks();
+    let mut src = library();
+    let mut b = (*src.blocks["tag"]).clone();
+    let mut e = reference("TAG");
+    e.handle = src.new_handle();
+    b.entities.push(e);
+    src.blocks.insert("tag".into(), Arc::new(b));
+    let temp = crate::temp_dir::TempDir::new("block-name-case-picked");
+    let path = temp.file("library.dxf", cadcraft_io::write(&src, "library.dxf").unwrap());
+    let mut s = Session::new();
+    s.execute("blocklibimport", &json!({"path":path,"block":"tag"})).unwrap();
+    let d = s.doc().unwrap();
+    let refs = references(d, "tag");
+    assert_eq!(radius(d, "tag"), 7.0);
+    assert_eq!(radius(d, &refs[1]), 1.0, "{refs:?}");
 }

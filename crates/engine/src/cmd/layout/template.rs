@@ -191,11 +191,12 @@ impl Source {
         // blocks that only that one used came along without being shown.
         let mut came: BTreeSet<&str> = src.layouts.iter().flat_map(|l| l.entities.iter()).filter_map(|e| image_path(e)).collect();
         let reached = blocks_shown_by(&src, src.layouts.iter().flat_map(|l| l.entities.iter()), |n| renames.copied_definition(&src, n));
-        let shown = src.blocks.values().filter(|b| renames.exact.contains_key(&b.name) && reached.contains(&b.name.to_ascii_uppercase()));
+        let shown = src.blocks.values().filter(|b| renames.exact.contains_key(&b.name) && reached.contains(&b.name));
         for b in shown {
             came.extend(b.xref_path.as_deref().into_iter().chain(b.entities.iter().filter_map(|e| image_path(e))));
         }
         notes.extend(elsewhere.into_iter().filter(|(path, _)| came.contains(path.as_str())).map(|(_, note)| note));
+        notes.extend(renames.case_notes(&d));
         if constraints > 0 {
             notes.push(format!("Dimensional constraints left out: {constraints}."));
         }
