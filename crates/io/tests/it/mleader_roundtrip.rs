@@ -368,6 +368,21 @@ fn the_background_of_a_multileaders_text_is_kept() {
     }
 }
 
+/// The size of that background is read within the limits it is written in.
+#[test]
+fn the_background_of_a_multileaders_text_has_a_scale_up_to_5() {
+    let mut m = text_mleader();
+    m.text.as_mut().unwrap().background = Some(MTextBackground { mask: 3, color: None, scale: 1.25 });
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common { layer: "0".into(), ..Common::default() }, EntityKind::MLeader(m)).unwrap();
+    let text = roundtrip(&d).0.replace("\r\n", "\n");
+    assert_eq!(text.matches("\n141\n1.25\n").count(), 1);
+    for (file, read) in [("1.25", 1.25), ("9.0", 5.0), ("0.0", 1.5)] {
+        let back = cadcraft_io::read_dxf(text.replace("\n141\n1.25\n", &format!("\n141\n{file}\n")).as_bytes()).unwrap();
+        assert_eq!(mleaders(&back)[0].text.as_ref().unwrap().background.as_ref().map(|b| b.scale), Some(read), "{file}");
+    }
+}
+
 /// The leaders a multileader becomes in a 2004 file, read back from DXF and from DWG. The DWG
 /// bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
 fn leaders_in_2004(m: MLeader) -> Vec<Vec<Leader>> {

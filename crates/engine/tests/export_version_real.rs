@@ -115,11 +115,12 @@ fn mleader_session() -> Session {
     s
 }
 
-/// Whether the DXF at `path` holds a MULTILEADER.
-fn holds_mleader(path: &str) -> bool {
+/// How many MULTILEADER, LEADER and MTEXT entities the DXF at `path` holds.
+fn mleaders_and_pieces(path: &str) -> [usize; 3] {
     let text = std::fs::read_to_string(path).unwrap();
     let mut lines = text.lines().map(str::trim);
-    std::iter::from_fn(|| Some((lines.next()?, lines.next()?))).any(|p| p == ("0", "MULTILEADER"))
+    let pairs: Vec<_> = std::iter::from_fn(|| Some((lines.next()?, lines.next()?))).collect();
+    ["MULTILEADER", "LEADER", "MTEXT"].map(|kind| pairs.iter().filter(|p| **p == ("0", kind)).count())
 }
 
 /// Saving as an older version makes that the drawing's version, but not the version its
@@ -133,15 +134,15 @@ fn a_multileader_saved_as_2000_is_written_the_same_way_every_time() {
     let twice = |s: &mut Session, what: &str| {
         for n in ["first", "second"] {
             s.execute("saveas", &json!({ "path": copy, "version": "2000" })).unwrap();
-            assert!(!holds_mleader(&copy), "{what}, the {n} save");
+            assert_eq!(mleaders_and_pieces(&copy), [0, 1, 1], "{what}, the {n} save");
         }
         s.execute("qsave", &json!({})).unwrap();
-        assert!(!holds_mleader(&copy), "{what}, saved again");
+        assert_eq!(mleaders_and_pieces(&copy), [0, 1, 1], "{what}, saved again");
     };
     // Made here, then read from a 2018 file.
     s.execute("saveas", &json!({ "path": file })).unwrap();
     twice(&mut s, "a new drawing");
-    assert!(holds_mleader(&file));
+    assert_eq!(mleaders_and_pieces(&file), [1, 0, 0]);
     s.execute("open", &json!({ "path": file })).unwrap();
     twice(&mut s, "a 2018 drawing");
 }
@@ -160,5 +161,5 @@ fn wblock_from_a_2004_drawing_keeps_its_multileader() {
     let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).unwrap().handle.hex();
     s.execute("wblock", &json!({ "path": out, "handles": [h] })).unwrap();
     assert_eq!(header_version(&std::fs::read_to_string(&out).unwrap()), "AC1018");
-    assert!(holds_mleader(&out));
+    assert_eq!(mleaders_and_pieces(&out), [1, 0, 0]);
 }

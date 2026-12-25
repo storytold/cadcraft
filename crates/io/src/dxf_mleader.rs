@@ -389,7 +389,8 @@ fn background(p: &Parsed) -> Option<MTextBackground> {
     }
     let color = p.fill_color.and_then(color_of_raw).filter(|_| p.fill_window != Some(true));
     let mask = if color.is_some() { 1 } else { 3 };
-    Some(MTextBackground { mask, color, scale: p.fill_scale.filter(|s| *s >= 1.0).unwrap_or(1.5) })
+    // Up to 5, as an MTEXT's.
+    Some(MTextBackground { mask, color, scale: p.fill_scale.filter(|s| *s >= 1.0).map_or(1.5, |s| s.min(5.0)) })
 }
 
 /// The MText attachment point (1..=9) of the text: its column from the text side (171), its
