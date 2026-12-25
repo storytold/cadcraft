@@ -168,9 +168,10 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
 /// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
 /// but with what a save of that version leaves out where the file can hold it all the same (#4870).
 pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
-    match dxf_write::recovery_tags(d, save_version(d)) {
-        // Only from 2013 on, so the text is UTF-8.
-        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+    let version = save_version(d);
+    match dxf_write::recovery_tags(d, version) {
+        Some(tags) if version.utf8() => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        Some(tags) => Ok(craft_dxf::write_ascii_in(&tags, &dxf_write::code_page(d, version))),
         None => write(d, "recovery.dxf"),
     }
 }

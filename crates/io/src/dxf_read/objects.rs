@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::common::T;
 use super::dimassoc::dimassoc;
 use super::document::sortents_table;
@@ -199,6 +201,12 @@ impl<'a> Objects<'a> {
             text.push_str(&t.str());
         }
         Some(text)
+    }
+
+    /// The handles in the 340 groups of the XRECORD under `key`.
+    pub(super) fn xrecord_pointers(&self, key: &str) -> HashSet<Handle> {
+        let tags = self.names.iter().find(|(_, n)| n.as_str() == key).and_then(|(h, _)| self.xrecords.get(h).copied()).unwrap_or(&[]);
+        tags.iter().filter(|t| t.code == 340).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
     }
 
     /// Model space's UCS name ($UCSNAME, or CADCraft's copy when the file lost it, as through
