@@ -278,6 +278,20 @@ fn a_second_reset_wins_over_an_answer_still_worked_out() {
     assert_eq!(of(&h, a), (50, 50, 0));
 }
 
+/// The command ended and `-IMAGEADJUST` was typed before the next frame: the new command has no window.
+#[test]
+fn a_command_line_form_started_before_the_next_frame_has_no_window() {
+    let (mut h, [a, _]) = harness();
+    click(&mut h, Vec2::new(0.0, 5.0), PointerButton::Primary, 2);
+    assert!(shown(&h));
+    h.state_mut().session.cancel();
+    h.state_mut().session.set_selection(vec![a]);
+    h.state_mut().cmdline("-imageadjust");
+    h.run_steps(3);
+    assert!(h.state().session.image_adjust().is_some(), "the command runs");
+    assert!(!shown(&h), "on the command line only");
+}
+
 #[test]
 fn the_shortcut_menu_offers_it_for_images_only() {
     let (mut h, [a, _]) = harness();

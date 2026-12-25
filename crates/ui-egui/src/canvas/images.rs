@@ -45,6 +45,10 @@ struct Pyramid {
     /// The brightness and contrast settings its tiles are for, each with the last egui pass that
     /// had an image with them.
     tones: HashMap<Tone, u64>,
+    /// The tiles drawn in the egui pass `drawn_in`, as (level, column, row, tone): what the images of
+    /// one pass share is kept together when the texels are over the limit.
+    drawn: std::collections::HashSet<(usize, usize, usize, Tone)>,
+    drawn_in: u64,
 }
 
 /// Pyramids by the address of the pixels they were made from, kept between frames. Behind a
@@ -116,7 +120,7 @@ fn level_for(img: &DImage, px_per_unit: f64) -> usize {
 
 impl Pyramid {
     fn new(raster: &Arc<Raster>) -> Pyramid {
-        Pyramid { pixels: Arc::downgrade(raster), levels: Vec::new(), tones: HashMap::new() }
+        Pyramid { pixels: Arc::downgrade(raster), levels: Vec::new(), tones: HashMap::new(), drawn: Default::default(), drawn_in: 0 }
     }
 
     /// Level `wanted`, made if need be, or the last one of a small image, and its place.
@@ -291,6 +295,11 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
     let key = Arc::as_ptr(raster) as usize;
     let pyramid = pyramids.entry(key).or_insert_with(|| Pyramid::new(raster));
     let wanted = level_for(img, xf.scale * f64::from(ctx.pixels_per_point()));
+    let now = ctx.cumulative_pass_nr();
+    if pyramid.drawn_in != now {
+        pyramid.drawn.clear();
+        pyramid.drawn_in = now;
+    }
     let Some((index, level)) = pyramid.reach(raster, wanted) else { return };
     let side = ctx.input(|i| i.max_texture_side).clamp(1, MAX_TILE_SIDE);
     // Raster pixels per pixel of this level (not quite 2^index for an odd size).
@@ -330,9 +339,13 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
             drawn.push(at);
         }
     }
+    pyramid.drawn.extend(drawn.into_iter().map(|(col, row, tone)| (index, col, row, tone)));
     if pyramid.texels() > MAX_UPLOADED_TEXELS {
-        for (i, l) in pyramid.levels.iter_mut().enumerate() {
-            l.tiles.retain(|at, _| i == index && drawn.contains(at));
+        // Tiles of other images of this pass (the same pixels with another tone) stay: they
+        // would be made again at the next frame, one tone letting go of the other's.
+        let Pyramid { levels, drawn, .. } = pyramid;
+        for (i, l) in levels.iter_mut().enumerate() {
+            l.tiles.retain(|(col, row, tone), _| drawn.contains(&(i, *col, *row, *tone)));
         }
     }
 }
