@@ -27,7 +27,7 @@
 //! Not yet: annotative scale contexts, attribute synchronisation and xrefs nested in xrefs (open
 //! those with XOPEN).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
@@ -497,7 +497,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         let h = doc.new_handle();
         put(doc, &r, to_host(&to_world, e, h))?;
         if working {
-            r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false });
+            r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false, attached: false });
         } else {
             r.ghosts.push((h, e.handle));
         }
@@ -594,11 +594,11 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             if let Some(cur) = cur {
                 let c = doc.new_handle();
                 put(doc, &r, to_host(&r.to_world, cur, c))?;
-                r.items.push(WorkItem { copy: c, source: Some(src), imported: false });
+                r.items.push(WorkItem { copy: c, source: Some(src), imported: false, attached: false });
                 added += 1;
             }
         } else {
-            r.items.push(WorkItem { copy: *h, source: None, imported: true });
+            r.items.push(WorkItem { copy: *h, source: None, imported: true, attached: false });
             added += 1;
         }
     }
@@ -649,7 +649,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut objects = 0;
     let mut written = None;
     if save {
-        objects = commit_block(&mut nd, &r)?;
+        let (n, added) = commit_block(&mut nd, &r)?;
+        objects = n;
         if let Some(x) = &r.xref {
             // Opened in another tab since the edit began: that tab would hold a stale drawing.
             if open_in_another_tab(s, std::path::Path::new(&x.file)) {
@@ -658,26 +659,26 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                     format!("{} is open in another drawing tab: close it there first; the edit stays open (REFCLOSE Discard ends it)", x.file),
                 ));
             }
-            // The block as the edit found it (the drawing open is not committed yet): what tells
-            // the objects taken out of the working set with edits from those taken out as they were.
-            let before = s.doc()?.blocks.get(&r.block).cloned();
             // The file first: when it can't be written the edit stays open (Discard ends it).
-            written = Some(write_back(&nd, &r, x, before.as_deref())?);
+            let host = s.state().ok().and_then(|st| st.path.clone());
+            written = Some(write_back(s.doc()?, &nd, &r, &added, x, host.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     if let (Some(x), Some(_)) = (&r.xref, &written) {
         let host = s.state().ok().and_then(|st| st.path.clone());
-        notes = load::load(&mut nd, &x.xref, host.as_deref(), false);
-        crate::cmd::image::load_pictures_of(&mut nd);
+        // Those the xref showed before the edit: what the edit erased or gave another file is not among its images now.
+        let pictures = crate::cmd::image::loaded_in(s.doc()?, std::slice::from_ref(&x.xref));
+        crate::cmd::image::let_go(&mut nd, pictures);
+        notes.extend(load::load(&mut nd, &x.xref, host.as_deref(), false).iter().map(load::Outcome::message));
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.
     s.state_mut()?.erased.forget(|h| r.owns(h));
     s.set_selection(Vec::new());
-    for o in notes {
-        s.echo(o.message());
+    for n in notes {
+        s.echo(n);
     }
     let mut out = json!({ "block": r.block, "saved": save, "objects": objects });
     if let (Some(x), Some(w)) = (&r.xref, written) {
@@ -715,8 +716,8 @@ struct Written {
 }
 
 /// Replace the block's objects by the working set (and move the drawing objects added to it
-/// into the block). Returns the number of objects the block has now.
-fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
+/// into the block). Returns the number of objects the block has now, and which of them were the drawing's or attached.
+fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>)> {
     // A drawing object REFSET added keeps its handle and owning space until this save moves it into
     // the definition. One that became locked while it stood in the edit would change both under its
     // lock, so the save is refused before an object leaves its space or takes a definition handle.
@@ -759,11 +760,15 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
         }
     }
     let mut moved = Vec::new();
+    let mut added = HashSet::new();
     for i in r.items.iter().filter(|i| i.source.is_none()) {
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
             ents.push(to_block(&inv, &c, h));
             moved.push(i.copy);
+            if i.imported || i.attached {
+                added.insert(h);
+            }
         }
     }
     if references_block(nd, &ents, &r.block) {
@@ -784,14 +789,53 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     for h in moved {
         nd.remove_entity(h);
     }
-    Ok(n)
+    Ok((n, added))
 }
 
 // ---------------- writing an xref back ----------------
 
-/// Write the edited block of `nd` (committed) into xref source `x`. `before` is the block as the
-/// edit found it.
-fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> Result<Written> {
+/// The images of the edited block of `nd` that came from the xref's drawing `src` and still name the file they did in
+/// `before`, the drawing before the edit was committed: by handle, each with its name in `src`. So do those the edit made
+/// that name such a file, as a copy does (by the name that reaches the file by its own place, not one that finds it only
+/// beside the drawing: the copy keeps the file's full name then), but not those that were `added` from the drawing or
+/// attached: there the name is from the drawing's folder.
+fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
+    let path = |st: &EntityStore, h: Handle| match &st.get(h)?.kind {
+        EntityKind::Image(i) => Some(i.path.clone()),
+        _ => None,
+    };
+    let theirs = match &x.block {
+        None => Some(&src.model),
+        Some(n) => src.block(n).map(|b| &b.entities),
+    };
+    let (Some(was), Some(now), Some(theirs)) = (before.block(&r.block), nd.block(&r.block), theirs) else { return BTreeMap::new() };
+    let mut names = BTreeMap::new();
+    let mut by_file = BTreeMap::new();
+    for (h, source) in &x.sources {
+        let (Some(file), Some(name)) = (path(&was.entities, *h), path(theirs, *source)) else { continue };
+        if path(&now.entities, *h).as_ref() == Some(&file) {
+            names.insert(*h, name.clone());
+        }
+        // A name that finds the file only beside the drawing is not the name of a copy of it: a file at the place it says
+        // would be shown instead.
+        if crate::cmd::image::names_directly(&name, &file, &x.file) {
+            by_file.entry(file).or_insert(name);
+        }
+    }
+    let sources: HashSet<Handle> = x.sources.iter().map(|(h, _)| *h).collect();
+    for e in now.entities.iter().filter(|e| !sources.contains(&e.handle) && !added.contains(&e.handle)) {
+        if let EntityKind::Image(i) = &e.kind
+            && let Some(name) = by_file.get(&i.path)
+        {
+            names.insert(e.handle, name.clone());
+        }
+    }
+    names
+}
+
+/// Write the edited block of `nd` (committed) into xref source `x`. `before` is the drawing, at `host`, as it was before
+/// that: its block tells the objects taken out of the working set with edits from those taken out as they were. `added` are the block's objects that were the drawing's own or attached.
+fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, host: Option<&str>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -806,12 +850,15 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, before: Option<&Block>)
     let (mut src, read_as, _) = load::read_file(file).map_err(|e| bad("refclose", format!("{}: {e}", file.display())))?;
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
+    let mut nd = nd.clone();
+    let own = own_image_names(before, &nd, r, added, x, &src);
+    crate::cmd::image::name_for_source(&mut nd, host, &src, &x.file, &r.block, &own);
     // What the file's labels hold is told apart before the edit, which can change their samples.
     // Only the labels of objects the edit worked on: the rest of the file stays as it was.
-    let mut worked = working_handles(r, x, before);
+    let mut worked = working_handles(r, x, before.blocks.get(&r.block).map(AsRef::as_ref));
     super::roomtag::receive_source(&mut src, x.block.as_deref(), &worked);
-    let (dropped, added) = put_edit(nd, r, x, &mut src)?;
-    worked.extend(added);
+    let (dropped, new) = put_edit(&nd, r, x, &mut src)?;
+    worked.extend(new);
     let mut src = Arc::new(src);
     // A nested block edit changes only the labels drawn with that block, not others in a shared file.
     super::roomtag::refresh_source(&mut src, x.block.as_deref(), &worked)
@@ -1221,10 +1268,21 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     for store in stores(&st.doc) {
         new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && !ra.owns(*h)));
     }
+    // A copy names the file its original does. When the xref and this drawing both have an image of that name in the edit,
+    // it is taken to be a copy of this drawing's, whose picture it shows.
+    let image = |d: &Drawing, h: Handle| match &d.entity(h)?.kind {
+        EntityKind::Image(i) => Some(i.path.clone()),
+        _ => None,
+    };
+    // Those REFSET added while the command waited are there only now.
+    let had = rb.items.iter().map(|i| (before, i)).chain(ra.items.iter().map(|i| (&st.doc, i)));
+    let ours: HashSet<String> = had.filter(|(_, i)| i.imported || i.attached).filter_map(|(d, i)| image(d, i.copy)).collect();
+    let attached = |h: Handle| image(&st.doc, h).is_some_and(|path| id == "imageattach" || ours.contains(&path));
+    let new: Vec<WorkItem> = new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false, attached: attached(copy) }).collect();
     if !new.is_empty()
         && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut()
     {
-        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false }));
+        r.items.extend(new);
     }
     None
 }
