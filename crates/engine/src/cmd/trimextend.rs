@@ -77,7 +77,7 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
     let fb = Bounds2::from_points(pts.iter().copied());
     let tol = crate::select::window_tol(&fb);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
-    for h in crate::select::select_fence_in(d, &space, s.viewport_frozen(), pts) {
+    for h in crate::select::select_fence_crossings_in(d, &space, s.viewport_frozen(), pts) {
         let Some(e) = d.entity(h) else { continue };
         let polys = crate::select::hit_polylines(d, e, tol);
         let mut xs: Vec<Vec2> = Vec::new();
@@ -93,6 +93,11 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
             here.sort_by(|x, y| x.dist(*a).total_cmp(&y.dist(*a)));
             here.dedup_by(|x, y| x.near(*y, tol));
             xs.extend(here);
+        }
+        // Nothing cuts a block reference: one pick says so. A fence can cross the boundary of a
+        // very large fill in one thousands of times, and each pick measures the distance to it.
+        if matches!(e.kind, EntityKind::Insert(_)) {
+            xs.truncate(1);
         }
         work.push((h, xs));
     }
@@ -190,20 +195,29 @@ fn picks_preview(
             let target = live
                 .iter()
                 .enumerate()
-                .map(|(i, (ph, k))| (i, crate::select::entity_distance(d, &entity(*ph, k), *x, tol)))
+                .map(|(i, (ph, k))| (i, crate::select::entity_distance_within(d, &entity(*ph, k), *x, tol, 3.0 * tol)))
                 .filter(|(_, dist)| *dist <= 3.0 * tol)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i);
             let Some(i) = target else { continue };
             let Some((ph, piece)) = live.get(i).cloned() else { continue };
             overlay.insert(*h, live.clone());
-            let Ok(cut) = edge_segments_over(s, edges, ph, &overlay) else { continue };
+            let cut = match edge_segments_over(s, edges, ph, &overlay) {
+                Ok(cut) => cut,
+                Err(e) => {
+                    log::trace!("trim/extend: no edge segments for {ph:?}: {e}");
+                    continue;
+                }
+            };
             if extending {
-                if let Ok(grown) = extend_kind(&piece, *x, &cut) {
-                    out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
-                    if let Some(slot) = live.get_mut(i) {
-                        slot.1 = grown;
+                match extend_kind(&piece, *x, &cut) {
+                    Ok(grown) => {
+                        out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
+                        if let Some(slot) = live.get_mut(i) {
+                            slot.1 = grown;
+                        }
                     }
+                    Err(e) => log::trace!("trim/extend: cannot extend {ph:?}: {e}"),
                 }
                 break;
             }
@@ -222,7 +236,8 @@ fn picks_preview(
                     out.push((*h, piece));
                     live.remove(i);
                 }
-                Ok(None) | Err(_) => {}
+                Ok(None) => {}
+                Err(e) => log::trace!("trim/extend: cannot trim {ph:?}: {e}"),
             }
         }
         overlay.insert(*h, live);
@@ -241,7 +256,7 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
             let target = {
                 let d = s.doc()?;
                 live.iter()
-                    .filter_map(|l| d.entity(*l).map(|e| (*l, crate::select::entity_distance(d, e, x, tol))))
+                    .filter_map(|l| d.entity(*l).map(|e| (*l, crate::select::entity_distance_within(d, e, x, tol, 3.0 * tol))))
                     .filter(|(_, dist)| *dist <= 3.0 * tol)
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(l, _)| l)
@@ -389,7 +404,13 @@ impl TrimM {
         let doc = Arc::as_ptr(&s.state().ok()?.doc) as usize;
         let mut cache = self.cut.borrow_mut();
         if !cache.as_ref().is_some_and(|c| c.doc == doc && c.h == h && c.quick == quick && c.implied == implied) {
-            let cut = edge_segments(s, self.edges(quick, implied), h).ok()?;
+            let cut = match edge_segments(s, self.edges(quick, implied), h) {
+                Ok(cut) => cut,
+                Err(err) => {
+                    log::trace!("trim/extend: no edge segments for {h:?}: {err}");
+                    return None;
+                }
+            };
             *cache = Some(CutCache { doc, h, quick, implied, cut });
         }
         let cut = &cache.as_ref()?.cut;
@@ -399,14 +420,24 @@ impl TrimM {
         let tol = (s.pixel_size() / 2.0).max(1e-9);
         let extending = self.extend ^ (s.shift_down && s.person_input());
         let part = if extending {
-            let grown = Entity { kind: extended(s, h, cursor, cut).ok()?, ..(**e).clone() };
+            let kind = match extended(s, h, cursor, cut) {
+                Ok(kind) => kind,
+                Err(err) => {
+                    log::trace!("trim/extend: cannot extend {h:?}: {err}");
+                    return None;
+                }
+            };
+            let grown = Entity { kind, ..(**e).clone() };
             uncovered(d, &grown, std::slice::from_ref(&e.kind), tol)
         } else {
             match trimmed(s, h, cursor, self.edges(quick, implied), cut) {
                 Ok(Some(kept)) => uncovered(d, e, &kept, tol),
                 Ok(None) => return None,
                 Err(err) if quick && misses_edges(&err) => vec![e.kind.clone()],
-                Err(_) => return None,
+                Err(err) => {
+                    log::trace!("trim/extend: cannot trim {h:?}: {err}");
+                    return None;
+                }
             }
         };
         (!part.is_empty()).then_some(part)

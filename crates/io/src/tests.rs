@@ -323,6 +323,28 @@ fn reads_r12_style_polyline_and_paper_flag() {
     assert_eq!(d.layouts[0].entities.len(), 1);
 }
 
+/// #4578: a written GROUP's members name it as a persistent reactor (ACAD_REACTORS), as AutoCAD
+/// writes it, so other readers keep the membership live.
+#[test]
+fn group_members_name_their_group_as_a_reactor() {
+    let mut d = Drawing::new_metric();
+    let h1 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+    let h2 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(0.0, 1.0, 0.0) })).unwrap();
+    d.groups.push(Group { name: "G1".into(), description: String::new(), selectable: true, members: vec![h1, h2] });
+    let text = write_dxf(&d);
+    // DXF group codes are right-aligned to three characters ("  0", "  5").
+    let marker = "\r\n  0\r\nGROUP\r\n  5\r\n";
+    let at = text.find(marker).expect("a GROUP object") + marker.len();
+    let gh = &text[at..at + text[at..].find("\r\n").unwrap()];
+    for h in [h1, h2] {
+        let hex = h.hex();
+        let eat = text.find(&format!("\r\n  5\r\n{hex}\r\n")).expect("the member is written");
+        let record = &text[eat..eat + text[eat..].find("\r\n  0\r\n").unwrap()];
+        assert!(record.contains("{ACAD_REACTORS"), "member {hex} has reactors: {record}");
+        assert!(record.contains(&format!("\r\n330\r\n{gh}\r\n")), "member {hex} names group {gh}: {record}");
+    }
+}
+
 #[test]
 fn entity_transparency_roundtrips_as_group_440() {
     // Issue #132: ByLayer writes nothing, ByBlock 0x01000000, a percentage its alpha | 0x02000000.
@@ -992,6 +1014,25 @@ fn image_export_frames_window() {
     assert_ne!(pdf_framed, write(&d, "a.pdf").unwrap());
     // Non-image formats ignore the window.
     assert_eq!(write_framed(&d, "a.dxf", Some(win)).unwrap(), write(&d, "a.dxf").unwrap());
+}
+
+/// EXPORT is not a plot of the Model tab: a saved `*Active` tile twist does not turn it, in any
+/// format (the PDF export once turned while SVG and PNG stayed unturned).
+#[test]
+fn exports_do_not_follow_the_model_view_twist() {
+    let plain = sample();
+    let mut twisted = plain.clone();
+    twisted.vports.push(VportConfig {
+        name: VportConfig::ACTIVE.to_string(),
+        tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..VportTile::default() }],
+    });
+    for name in ["a.pdf", "a.png", "a.svg"] {
+        assert_eq!(
+            write_framed(&twisted, name, None).unwrap(),
+            write_framed(&plain, name, None).unwrap(),
+            "{name} ignores the saved Model view twist"
+        );
+    }
 }
 
 #[test]
@@ -1910,6 +1951,8 @@ fn full_dim_style() -> DimStyle {
         alt_round: 0.005,
         alt_unit: 6,
         alt_zero_suppression: 4,
+        alt_tol_zero_tight: 3,
+        user_positioned_text: true,
         angular_unit: 1,
         suppress_ext1: true,
         suppress_ext2: true,
@@ -2038,6 +2081,61 @@ fn dimension_overrides_roundtrip_as_dstyle_xdata() {
     assert_eq!(again.overrides, got.overrides);
 }
 
+#[test]
+fn dimension_text_inside_before_roundtrips_as_cadcraft_xdata() {
+    use serde_json::json;
+
+    let roundtrip_with = |overrides: serde_json::Value| {
+        let mut d = Drawing::new_imperial();
+        let mut dm = dim(DimKind::Linear { rotation: 0.0 }, Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        dm.overrides = overrides.as_object().unwrap().clone();
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+        let text = write_dxf(&d);
+        let back = read_dxf(text.as_bytes()).unwrap();
+        let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        (text, back, got)
+    };
+
+    for (raw, want) in [
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: null }), json!(null)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }), json!(false)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: true }), json!(true)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: 0 }), json!(false)),
+    ] {
+        let (text, back, got) = roundtrip_with(raw);
+        assert!(text.contains("TIXBEFORE"), "saved under CADCRAFT xdata");
+        assert!(!text.contains(Dimension::TEXT_INSIDE_BEFORE), "must not be written as a DXF dimension variable");
+        assert_eq!(got.overrides.get("textInside"), Some(&json!(true)));
+        assert_eq!(got.overrides.get(Dimension::TEXT_INSIDE_BEFORE), Some(&want));
+        let again = first(&roundtrip(&back), |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        assert_eq!(again.overrides, got.overrides);
+    }
+
+    // Stale saved state when textInside is false or absent is neither written nor restored.
+    for raw in [
+        json!({ "textJust": 1, "textInside": false, Dimension::TEXT_INSIDE_BEFORE: false }),
+        json!({ "textJust": 1, Dimension::TEXT_INSIDE_BEFORE: false }),
+    ] {
+        let (text, _, got) = roundtrip_with(raw);
+        assert!(!text.contains("TIXBEFORE"), "{text}");
+        assert!(!got.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", got.overrides);
+    }
+
+    // Damaged TIXBEFORE xdata is ignored on read.
+    let (text, _, _) = roundtrip_with(json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }));
+    for bad in [
+        text.replacen("1000\r\nfalse\r\n", "1000\r\nbogus\r\n", 1),
+        text.replacen("1000\r\nfalse\r\n", "1070\r\n0\r\n", 1),
+        text.replacen("1000\r\nTIXBEFORE\r\n1002\r\n{\r\n1000\r\nfalse\r\n1002\r\n}\r\n", "1000\r\nTIXBEFORE\r\n1002\r\n{\r\n1000\r\nnone\r\n", 1),
+    ] {
+        assert_ne!(bad, text);
+        let back = read_dxf(bad.as_bytes()).unwrap();
+        let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        assert_eq!(got.overrides.get("textInside"), Some(&json!(true)));
+        assert!(!got.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", got.overrides);
+    }
+}
+
 /// A drawing with `n` lines, circles and polylines on a grid (issue #57's tests).
 fn many_entities(n: usize) -> Drawing {
     let mut d = Drawing::new_imperial();
@@ -2131,6 +2229,134 @@ fn shared_dwg_diagnostics_keep_cadcraft_vocabulary() {
     );
 }
 
+/// An attribute's vertical alignment is group 74; its group 73 is the field length. acadrust's
+/// DWG bridge writes the field length (0) for every ATTRIB and ATTDEF, and the reader took it
+/// for the alignment, so a middle-centred attribute from any DWG was drawn with its baseline on
+/// the alignment point, half a height too high (a top-aligned one a whole height, a
+/// bottom-aligned one a third below); left-aligned ones were saved by their precomputed
+/// insertion point.
+#[test]
+fn attribute_vertical_alignment_is_group_74_not_the_field_length() {
+    let dxf = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n66\n1\n2\nB\n10\n0\n20\n0\n\
+0\nATTRIB\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n11\n5\n21\n7\n2\nT\n70\n0\n73\n0\n72\n1\n74\n3\n\
+0\nSEQEND\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n3\nP\n11\n5\n21\n7\n2\nT\n70\n0\n73\n0\n72\n2\n74\n2\n\
+0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n11\n5\n21\n7\n72\n1\n73\n2\n\
+0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "x.dxf").unwrap();
+    let ins = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    let a = &ins.attribs[0].text;
+    assert_eq!(
+        (a.halign, a.valign, a.align_pt),
+        (HAlign::Center, VAlign::Top, Some(Vec3::new(5.0, 7.0, 0.0))),
+        "placed attribute: 74 = 3 is top, 73 = 0 is the field length"
+    );
+    let def = d.model.iter().find_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(&a.text) } else { None }).unwrap();
+    assert_eq!(
+        (def.halign, def.valign, def.align_pt),
+        (HAlign::Right, VAlign::Middle, Some(Vec3::new(5.0, 7.0, 0.0))),
+        "definition: 74 = 2 is middle"
+    );
+    let t = d.model.iter().find_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.halign, t.valign), (HAlign::Center, VAlign::Middle), "TEXT keeps group 73");
+}
+
+/// The writer's side of the above: an attribute definition and an attribute in each of the 15
+/// justifications come back with the same one from a DXF CADCraft saved (it writes the
+/// alignment as group 74 and no field length) and from a DWG saved from that DXF, whose
+/// DWG→DXF rendition writes the field length `73 0` before `74`.
+#[test]
+fn attributes_keep_all_fifteen_justifications_through_dxf_and_dwg() {
+    use HAlign as H;
+    use VAlign as V;
+    let justifications = [
+        (H::Left, V::Baseline),
+        (H::Center, V::Baseline),
+        (H::Right, V::Baseline),
+        (H::Aligned, V::Baseline),
+        (H::Middle, V::Baseline),
+        (H::Fit, V::Baseline),
+        (H::Left, V::Top),
+        (H::Center, V::Top),
+        (H::Right, V::Top),
+        (H::Left, V::Middle),
+        (H::Center, V::Middle),
+        (H::Right, V::Middle),
+        (H::Left, V::Bottom),
+        (H::Center, V::Bottom),
+        (H::Right, V::Bottom),
+    ];
+    let text = |i: usize, (halign, valign): (HAlign, VAlign)| Text {
+        insert: Vec3::new(0.0, 10.0 * i as f64, 0.0),
+        align_pt: ((halign, valign) != (H::Left, V::Baseline)).then(|| Vec3::new(20.0, 10.0 * i as f64, 0.0)),
+        height: 2.5,
+        value: format!("V{i}"),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign,
+        valign,
+        backwards: false,
+        upside_down: false,
+    };
+    let attrib = |i: usize, j: (HAlign, VAlign)| Attrib {
+        tag: format!("T{i}"),
+        text: text(i, j),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut d = Drawing::new_metric();
+    let mut b = Block::new("J");
+    for (i, &j) in justifications.iter().enumerate() {
+        b.entities.push(Entity::new(Handle(0x50 + i as u64), EntityKind::AttDef(attrib(i, j))));
+    }
+    d.blocks.insert("J".into(), std::sync::Arc::new(b));
+    let insert = Insert {
+        block: "J".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: justifications.iter().enumerate().map(|(i, &j)| attrib(i, j)).collect(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    let dxf = write_dxf(&d);
+    // The DWG half needs the DWG bridge, which wasm32 and FreeBSD aarch64 build without
+    // (craft-dwg's build script); the DXF half runs everywhere.
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let from_dwg = Some(read_dxf(&craft_dwg::dwg_to_dxf(&craft_dwg::dxf_to_dwg(dxf.as_bytes()).unwrap()).unwrap()).unwrap());
+    #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+    let from_dwg = None;
+    for (back, what) in [Some((read_dxf(dxf.as_bytes()).unwrap(), "DXF")), from_dwg.map(|d| (d, "DWG"))].into_iter().flatten() {
+        let ins = first(&back, |k| if let EntityKind::Insert(i) = k { Some(i.clone()) } else { None });
+        let defs: Vec<Attrib> = back
+            .block("J")
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a.clone()) } else { None })
+            .collect();
+        for (i, &j) in justifications.iter().enumerate() {
+            let tag = format!("T{i}");
+            let att = ins.attribs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("{what}: attribute {tag}"));
+            assert_eq!((att.text.halign, att.text.valign), j, "{what}: attribute {tag}");
+            let def = defs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("{what}: definition {tag}"));
+            assert_eq!((def.text.halign, def.text.valign), j, "{what}: definition {tag}");
+        }
+    }
+}
+
 /// Issue #800: one unreadable object record doesn't fail the whole DWG. The reader skips it, the
 /// rest opens, and the drawing's read notes say how many records were left out and of which
 /// types, so a partial read never passes for a complete one. A complete read has no notes.
@@ -2165,6 +2391,40 @@ fn damaged_dwg_opens_partially_and_says_what_it_left_out() {
         }
     }
     assert!(partial > 0, "no damaged copy read partially");
+}
+
+/// #4313: an R11/R12 DWG (AC1009) opens. `craft_dwg::is_dwg` accepts the magic and acadrust
+/// 0.6.9's legacy dispatch (`AC1009`/`AD1009`) reads the file with no version gate, so the
+/// parity table's "read: no" for R12 ("acadrust doesn't target pre-R13") was stale: acadrust
+/// has shipped AC1009 DWG read since 0.6.2, with comprehensive support since 0.6.6.
+/// CADCraft cannot *write* R12 DWG (`craft_dwg::encode` starts at AC1012), so the fixture
+/// comes from acadrust itself, at the version it names.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn r12_ac1009_dwg_reads() {
+    use acadrust::{CadDocument, DwgWriter, DxfVersion, EntityType, Line};
+    crate::dwg_worker::allow_in_process();
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    let lines = [(0.0, 0.0, 100.0, 50.0), (10.0, 20.0, 30.0, 40.0), (-5.0, 1.0, 0.0, 2.5)];
+    for &(x1, y1, x2, y2) in &lines {
+        doc.add_entity(EntityType::Line(Line::from_coords(x1, y1, 0.0, x2, y2, 0.0))).unwrap();
+    }
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    assert_eq!(craft_dwg::version(&dwg).as_deref(), Some("AC1009"));
+    let back = read(&dwg, "x.dwg").unwrap();
+    assert_eq!(back.entity_count(), lines.len(), "every line opens");
+    assert!(back.read_notes.is_empty(), "a whole read leaves no notes: {:?}", back.read_notes);
+    let got: Vec<((f64, f64), (f64, f64))> = back
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(((l.a.x, l.a.y), (l.b.x, l.b.y))),
+            _ => None,
+        })
+        .collect();
+    for &(x1, y1, x2, y2) in &lines {
+        assert!(got.contains(&((x1, y1), (x2, y2))), "line ({x1}, {y1})-({x2}, {y2}) lost; got {got:?}");
+    }
 }
 
 /// A dimension's standard DIMASSOC objects carry the same associations as CADCraft's xdata, so
@@ -2529,6 +2789,7 @@ fn text_style_flags_roundtrip() {
         font: "romans.shx".into(),
         big_font: "bigfont.shx".into(),
         height: 0.0,
+        last_height: 3.7,
         width_factor: 0.8,
         oblique: 15f64.to_radians(),
         backwards: true,
@@ -3309,8 +3570,8 @@ fn dwg_roundtrip_keeps_extension_data() {
     crate::dwg_worker::allow_in_process();
     let d = extension_sample();
     let back = read(&write(&d, "x.dwg").unwrap(), "x.dwg").unwrap();
-    // The bridge loses DIMFXL and DIMJOGANG (0 and its 5° minimum come back).
-    let norm = |s: Option<&DimStyle>| s.cloned().map(|s| DimStyle { fixed_ext_length: 1.0, jog_angle: 45.0, ..s });
+    // The bridge loses DIMFXL (0 comes back).
+    let norm = |s: Option<&DimStyle>| s.cloned().map(|s| DimStyle { fixed_ext_length: 1.0, ..s });
     assert_eq!(norm(back.dim_style("Mech")), norm(d.dim_style("Mech")));
     assert_eq!(back.constraints, d.constraints);
     assert_eq!(back.parametric, d.parametric);
@@ -3515,12 +3776,39 @@ fn hatches(d: &Drawing) -> Vec<Hatch> {
     d.model.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).collect()
 }
 
+/// `d` as an R2004 DXF, the first version with gradient groups, in ASCII with `\U+` escapes.
+fn dxf_2004(d: &Drawing) -> String {
+    craft_dxf::write_ascii(&dxf_write::tags(d, Version::R2004))
+}
+
+/// #4756: AutoCAD refuses a DXF 2000 with gradient groups, so only 2004 and later have them; the
+/// gradient comes back from the xdata. The DWG bridge's R2000 text keeps them for the DWG writer.
+#[test]
+fn gradient_groups_start_at_dxf_2004() {
+    let (d, gradients) = gradient_sample();
+    // How many hatches have any of the gradient groups.
+    let native = |text: &str| {
+        let pairs = dxf_pairs(text);
+        let is_native = |p: &(String, String)| matches!(p.0.parse::<i32>(), Ok(63 | 421 | 450..=470));
+        dxf_records(&pairs, "HATCH").into_iter().filter(|h| h.iter().any(is_native)).count()
+    };
+    for (version, count) in [(Version::R2000, 0), (Version::R2004, 2), (Version::R2018, 2)] {
+        let bytes = write_with(&d, "g.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap();
+        assert_eq!(native(std::str::from_utf8(&bytes).unwrap()), count, "{version:?}");
+        let back = read(&bytes, "g.dxf").unwrap();
+        assert_eq!(hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(), gradients, "{version:?}");
+    }
+    for version in Version::ALL {
+        assert_eq!(native(&dxf_write::dwg_bridge(&d, version).0), 2, "DWG {version:?}");
+    }
+}
+
 /// Issue #80: a DXF save/reopen keeps each hatch's gradient (name, both colours, angle and
 /// centered setting) as native HATCH groups 450–470, and a plain solid stays plain.
 #[test]
 fn gradient_hatch_roundtrips_through_dxf() {
     let (d, gradients) = gradient_sample();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     for code in ["450", "451", "452", "453", "460", "461", "462", "463", "421", "470"] {
         assert!(text.lines().any(|l| l.trim() == code), "missing group {code}");
     }
@@ -3539,7 +3827,7 @@ fn gradient_hatch_roundtrips_through_dxf() {
 #[test]
 fn gradient_falls_back_to_xdata_and_native_groups_win() {
     let (d, gradients) = gradient_sample();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     // Strip groups 450–470 and 63/421 (pairs of lines) from every entity.
     let lines: Vec<&str> = text.lines().collect();
     let mut stripped = String::new();
@@ -3607,11 +3895,13 @@ fn hostile_gradient_groups_never_panic() {
             }
         }
         let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
-        assert_eq!(
-            hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(),
-            hatches(&d).into_iter().map(|h| h.gradient).collect::<Vec<_>>()
-        );
+        for text in [write_dxf(&d), dxf_2004(&d)] {
+            let back = read_dxf(text.as_bytes()).unwrap();
+            assert_eq!(
+                hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(),
+                hatches(&d).into_iter().map(|h| h.gradient).collect::<Vec<_>>()
+            );
+        }
     }
 }
 
@@ -3626,9 +3916,9 @@ fn long_gradient_name_is_cut_only_in_xdata() {
         g.name = name.clone();
     }
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     let lines: Vec<&str> = text.lines().collect();
-    // Non-ASCII text is written as \U+ escapes (R2000 files are ANSI).
+    // Non-ASCII text is written as \U+ escapes (R2004 files are ANSI).
     assert!(lines.contains(&"\\U+00C4".repeat(200).as_str()));
     assert!(lines.contains(&"\\U+00C4".repeat(127).as_str()));
     let back = read_dxf(text.as_bytes()).unwrap();
@@ -4193,6 +4483,24 @@ fn hatch_edges_keep_full_circles_splines_and_clockwise_ellipses() {
     near(hatch_edge_extents(&ellipse(1)), [-5.0, 0.0, 5.0, 2.5]);
 }
 
+/// A solid HATCH loop flagged as not closed (92 bit 32), here three lines that don't meet, isn't
+/// filled: joined into one polygon it filled a wedge between the lines. The closed loop stays.
+#[test]
+fn hatch_loop_flagged_not_closed_is_not_filled() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let square = [line(0.0, 0.0, 1.0, 0.0), line(1.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 0.0, 1.0), line(0.0, 1.0, 0.0, 0.0)].concat();
+    let open = [line(10.0, 0.0, 10.0, 50.0), line(40.0, 30.0, 40.0, 20.0), line(30.0, 40.0, 30.0, 10.0)].concat();
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n\
+         91\n2\n92\n1\n93\n4\n{square}97\n0\n92\n33\n93\n3\n{open}97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "h.dxf").unwrap();
+    let h = hatches(&d);
+    assert_eq!(h[0].loops.len(), 1, "only the closed loop is kept");
+    let b = d.extents(&Space::Model);
+    assert!(b.max.x <= 1.0 + 1e-9 && b.max.y <= 1.0 + 1e-9, "extents {b:?}");
+}
+
 /// Issue #923: a HATCH spline edge caps its degree at 10 like the SPLINE reader does, both when the
 /// knots are valid for the stated degree and when the reader falls back to the control polygon.
 #[test]
@@ -4229,7 +4537,13 @@ fn mirrored_text_extrusion_keeps_its_footprint() {
     let a = t.align_pt.expect("right-justified text has an alignment point");
     assert!((a.x - 10.0).abs() < 1e-9 && (a.y - 5.0).abs() < 1e-9, "{a:?}");
     let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-    assert!((list.bounds.max.x - 10.0).abs() < 1e-6 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // ('B' ends a tenth short of its advance at this height.)
+    let right = list.bounds.max.x;
+    assert!(right <= 10.0 + 1e-9 && right > 9.9 - 1e-9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // The same footprint as the text written right-justified at (10,5) in the first place.
+    let plain = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n0\n20\n5\n40\n1\n1\nAB\n72\n2\n11\n10\n21\n5\n0\nENDSEC\n0\nEOF\n";
+    let plain = cadcraft_render::build(&read(plain.as_bytes(), "p.dxf").unwrap(), &Space::Model, &cadcraft_render::Options::default());
+    assert!(list.bounds.min.dist(plain.bounds.min) < 1e-9 && list.bounds.max.dist(plain.bounds.max) < 1e-9, "{:?} {:?}", list.bounds, plain.bounds);
 }
 
 #[test]
@@ -4566,6 +4880,97 @@ fn svg_path_lines_curves_and_arcs() {
 }
 
 #[test]
+fn svg_elliptical_arc_is_flattened_and_reaches_its_end() {
+    // Unequal radii must not collapse into a circular bulge: the end must still be reached.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A4 2 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "a.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.vertices.len() > 2 && p.vertices.iter().all(|v| v.bulge == 0.0), "{p:?}");
+    let top = p.vertices.iter().map(|v| v.p.y).fold(f64::MIN, f64::max);
+    assert!((top - 7.0).abs() < 0.1, "half ellipse rises by ry, got {top}");
+
+    // Radii too small for the chord are scaled up, so the flattened arc still ends at the endpoint.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A1 1 0 0 1 10 5\"/><path d=\"M2 5 A1 0.5 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "s.svg").unwrap();
+    let end = Vec2::new(10.0, 5.0);
+    let mut seen = 0;
+    for e in d.model.iter() {
+        if let EntityKind::LwPolyline(p) = &e.kind
+            && p.vertices.len() > 2
+        {
+            seen += 1;
+            let last = p.vertices[p.vertices.len() - 1].p;
+            assert!((last - end).len() < 1e-6, "arc ends at {last:?}");
+        }
+    }
+    assert_eq!(seen, 1, "only the elliptical arc is flattened");
+}
+
+#[test]
+fn svg_closed_path_with_elliptical_arcs_stays_one_polyline() {
+    for path in ["M0 0 L4 0 L4 3 A3 2 0 0 1 0 0 Z", "M0 0 A2 1 0 0 1 4 0 A2 1 0 0 1 0 0 Z"] {
+        let svg = format!("{SVG_PAGE}<path d=\"{path}\"/></svg>");
+        let d = read(svg.as_bytes(), "c.svg").unwrap();
+        assert_eq!(kinds(&d), ["Polyline"], "{path}");
+        let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+        assert!(p.closed, "{path}");
+        let last = p.vertices[p.vertices.len() - 1].p;
+        assert!((last - Vec2::new(0.0, 10.0)).len() < 1e-6, "{path} ends at {last:?}");
+    }
+}
+
+#[test]
+fn svg_long_closed_path_with_elliptical_arcs_reads_as_one_polyline() {
+    // 2,002 half ellipses flatten to more vertices than a spline may have control points.
+    let arcs = "A100 50 0 0 1 200 0 A100 50 0 0 1 0 0 ".repeat(1001);
+    let svg = format!("{SVG_PAGE}<path d=\"M0 0 {arcs}L0 5 Z\"/></svg>");
+    let d = read(svg.as_bytes(), "long.svg").unwrap();
+    assert_eq!(kinds(&d), ["Polyline"]);
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.closed && p.vertices.len() > 100_001, "{} vertices", p.vertices.len());
+    let start = Vec2::new(0.0, 10.0);
+    assert!((p.vertices[0].p - start).len() < 1e-6);
+    let back = p.vertices[p.vertices.len() - 2].p;
+    assert!((back - start).len() < 1e-6, "the arcs end at {back:?}");
+}
+
+#[test]
+fn svg_sheared_arc_chords_stay_within_tolerance() {
+    let svg = format!("{SVG_PAGE}<path transform=\"matrix(1 0 1 1 0 0)\" d=\"M100 0 A100 100 0 0 1 -100 0\"/></svg>");
+    let d = read(svg.as_bytes(), "h.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let chords = p.vertices.len() - 1;
+    for (k, pair) in p.vertices.windows(2).enumerate() {
+        let t = std::f64::consts::PI * (k as f64 + 0.5) / chords as f64;
+        let on_curve = Vec2::new(100.0 * (t.cos() + t.sin()), 10.0 - 100.0 * t.sin());
+        let chord_mid = Vec2::new((pair[0].p.x + pair[1].p.x) / 2.0, (pair[0].p.y + pair[1].p.y) / 2.0);
+        assert!((chord_mid - on_curve).len() <= 0.05 + 1e-9, "chord {k} strays from the arc");
+    }
+}
+
+#[test]
+fn svg_arc_chords_stay_within_tolerance_under_a_tiny_scale() {
+    // Radius 1e171 times 1e-170 is a radius of 10 (before the page's own scale).
+    let svg = format!("{SVG_PAGE}<path transform=\"scale(1e-170)\" d=\"M1e171 0 A1e171 1e171 0 0 1 -1e171 0\"/></svg>");
+    let d = read(svg.as_bytes(), "tiny.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let r = (p.vertices[0].p - p.vertices[p.vertices.len() - 1].p).len() / 2.0;
+    let chord_error = r * (1.0 - (std::f64::consts::PI / (p.vertices.len() - 1) as f64 / 2.0).cos());
+    assert!(chord_error <= 0.05 + 1e-9, "{} chords of a radius {r} arc", p.vertices.len() - 1);
+}
+
+#[test]
+fn svg_zero_radius_arc_is_a_line_to_its_end() {
+    // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
+    let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();
+    for radii in ["0 0", "5 0", "0 5"] {
+        let svg = format!("{SVG_PAGE}<path d=\"M0 0 A{radii} 0 0 1 10 0 L10 10 Z\"/></svg>");
+        let arc = read(svg.as_bytes(), "arc.svg").unwrap();
+        assert_eq!(geometry(&arc), geometry(&line), "radii {radii}");
+    }
+}
+
+#[test]
 fn svg_smooth_quadratic_has_two_coordinates() {
     let smooth = format!("{SVG_PAGE}<path d=\"M0 0 Q3 3 6 0 T12 0\"/></svg>");
     let explicit = format!("{SVG_PAGE}<path d=\"M0 0 Q3 3 6 0 Q9 -3 12 0\"/></svg>");
@@ -4846,6 +5251,33 @@ fn kept_xrecord_application_group_roundtrips_as_read() {
     assert!(!out.contains("291\n2"), "no handle may be written under a bool code");
 }
 
+/// A group of references under different codes (a layer's linetype in one viewport: 335 the
+/// viewport, 343 the linetype) keeps each code, and both places when one object is gone. A
+/// handle list still drops what is gone.
+#[test]
+fn kept_xrecord_group_of_references_keeps_each_code() {
+    let dxf = "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nTD_OVERRIDES\n350\n20\n\
+0\nXRECORD\n5\n20\n102\n{ACAD_REACTORS\n330\n99\n330\n21\n102\n}\n330\nC\n100\nAcDbXrecord\n280\n1\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n22\n102\n}\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n99\n102\n}\n\
+0\nXRECORD\n5\n21\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nViewport\n\
+0\nXRECORD\n5\n22\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nLinetype\n\
+0\nENDSEC\n0\nEOF\n";
+    let p = dxf_pairs(&write_dxf(&read_dxf(dxf.as_bytes()).expect("read")));
+    let records = dxf_records(&p, "XRECORD");
+    let handle = |name: &str| records.iter().find(|r| group(r, "1") == Some(name)).and_then(|r| group(r, "5")).expect("target kept");
+    let (viewport, linetype) = (handle("Viewport"), handle("Linetype"));
+    let kept = records.iter().find(|r| group(r, "335").is_some()).expect("override kept");
+    // What each `{NAME` group of the record holds.
+    let held = |name: &str| -> Vec<Vec<(&str, &str)>> {
+        let starts = kept.iter().enumerate().filter(|(_, (c, v))| c == "102" && v == name).map(|(i, _)| i + 1);
+        starts.map(|i| kept[i..].iter().take_while(|(c, _)| c != "102").map(|(c, v)| (c.as_str(), v.as_str())).collect()).collect()
+    };
+    assert_eq!(held("{ADSK_LYR_LINETYPE_OVERRIDE"), [[("335", viewport), ("343", linetype)], [("335", viewport), ("343", "0")]]);
+    assert_eq!(held("{ACAD_REACTORS"), [[("330", viewport)]]);
+}
+
 // ---------- plot transparency ----------
 
 /// A black line under a red solid at `percent` transparency (drawn after it, so on top).
@@ -4941,6 +5373,30 @@ fn view_exports_draw_transparency() {
     let svg = String::from_utf8(write(&d, "a.svg").unwrap()).unwrap();
     assert!(svg.contains(r#"opacity="0.50""#));
     assert_ne!(write(&d, "a.png").unwrap(), write(&transparent_over_line(0), "a.png").unwrap());
+}
+
+/// A line under a frameless wipeout at `percent` transparency (drawn after it, so on top).
+fn wipeout_over_line(percent: u8) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("WIPEOUTFRAME", 0);
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-10.0, 30.0, 0.0), b: Vec3::new(110.0, 30.0, 0.0) })).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 60.0), Vec2::new(0.0, 60.0)];
+    let faded = Common { transparency: Transparency::Percent(percent), ..Common::default() };
+    d.add(&Space::Model, faded, EntityKind::Wipeout(Wipeout { boundary })).unwrap();
+    d
+}
+
+#[test]
+fn exports_fade_what_is_under_a_transparent_wipeout() {
+    // SVG: the white mask carries the wipeout's opacity; an opaque wipeout's carries none.
+    let svg = |d: &Drawing| String::from_utf8(write(d, "a.svg").unwrap()).unwrap();
+    let half = svg(&wipeout_over_line(50));
+    assert!(half.contains(r##"fill="#ffffff" opacity="0.50""##), "{half}");
+    assert!(!svg(&wipeout_over_line(0)).contains("opacity"));
+    // PDF: one graphics state, the mask's fill at alpha 0.5; none for an opaque wipeout.
+    let pdf = |d: &Drawing| plot(d, &Space::Model, &serde_json::json!({"paper": "A4", "compress": false, "plotTransparency": true})).unwrap();
+    assert_eq!(pdf_read::read(&pdf(&wipeout_over_line(50))).pages[0].alphas, [(1.0, 0.5)]);
+    assert!(pdf_read::read(&pdf(&wipeout_over_line(0))).pages[0].alphas.is_empty());
 }
 
 #[test]
@@ -5171,6 +5627,23 @@ fn dxf_records<'a>(pairs: &'a [(String, String)], kind: &str) -> Vec<&'a [(Strin
 
 fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
+}
+
+#[test]
+fn raster_class_applications_in_dxf_and_dwg_bridge() {
+    let mut d = Drawing::new_imperial();
+    let image = Image { path: "logo.png".into(), ..Image::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+        let pairs = dxf_pairs(&text);
+        let classes = dxf_records(&pairs, "CLASS");
+        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
+            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        }
+    }
 }
 
 /// #1812: a file whose CLASSES start with VISUALSTYLE (500) and WIDGETX (501), with proxy objects
@@ -5916,4 +6389,184 @@ fn a_definition_past_the_index_budget_matches_its_last_tag() {
     let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
     assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("LAST"), "entget reads the matching definition");
     assert_eq!(written_attrib_layer(&d).as_deref(), Some("LAST"), "the written ATTRIB keeps the definition's layer");
+}
+
+/// When two records name the same handle, the entity of that handle keeps the first non-empty
+/// xdata among them, as one record after the other gave it: with the records read on several
+/// threads (thousands of them), a duplicate after an entity with xdata leaves it alone, and one
+/// after an entity without gives it its own.
+#[test]
+fn duplicate_handles_keep_the_first_non_empty_xdata() {
+    let count = 3000;
+    // Every seventh record repeats the handle of the one before it, with its own xdata. Of the
+    // records before a repeat, every other one has xdata of its own and every other one none.
+    let handle = |i: usize| if i.is_multiple_of(7) { i - 1 } else { i };
+    let xdata = |i: usize| match (i % 7, (i + 1) % 14) {
+        (0, _) => Some(format!("DUP{i}")),
+        (6, 7) => None,
+        _ => Some(format!("ORIG{i}")),
+    };
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 1..=count {
+        text += &format!("0\nLINE\n5\n{:X}\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n1\n", handle(i) + 0x100);
+        if let Some(v) = xdata(i) {
+            text += &format!("1001\nAPP\n1000\n{v}\n");
+        }
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let kept = |h: usize| -> Option<String> {
+        let e = d.model.get(cadcraft_doc::Handle(h as u64 + 0x100))?;
+        e.common.xdata.iter().find(|t| t.code == 1000).map(|t| t.value.clone())
+    };
+    let (mut own, mut given) = (0, 0);
+    for i in (1..=count).filter(|i| i % 7 != 0) {
+        let expected = xdata(i).or_else(|| xdata(i + 1));
+        assert_eq!(kept(i), expected, "handle of record {i}");
+        if i % 7 == 6 {
+            if xdata(i).is_some() { own += 1 } else { given += 1 }
+        }
+    }
+    // Both cases come up, many times over.
+    assert!(own > 100 && given > 100, "{own} {given}");
+}
+
+/// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
+/// application, strings, integers and reals, and a handle group, in the file's order.
+#[test]
+fn attribute_keeps_its_xdata_on_save() {
+    let xdata = "1001\nAPP\n1000\npin 3\n1070\n7\n1040\n2.5\n1005\n7FFF1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{xdata}0\nSEQEND\n5\n2B1\n330\n40\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    let app = record.iter().position(|p| *p == ("1001", "APP")).expect("the attribute's xdata");
+    let kept: Vec<&str> = record[app..].iter().map(|(c, _)| *c).collect();
+    let read: Vec<&str> = xdata.lines().step_by(2).collect();
+    assert_eq!(kept, read, "its groups: {:?}", &record[app..]);
+    assert!(record[app..].contains(&("1000", "pin 3")) && record[app..].contains(&("1070", "7")), "{record:?}");
+}
+
+/// An ATTRIB without an owner group (`330`) keeps its xdata on save too: it belongs to the
+/// INSERT before it, which is the owner the attribute is written with.
+#[test]
+fn attribute_without_an_owner_keeps_its_xdata_on_save() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    assert!(record.contains(&("1001", "APP")) && record.contains(&("1000", "pin 3")), "{record:?}");
+}
+
+/// An ATTRIB belongs to the INSERT it follows, whatever its own owner group (`330`) says, so its
+/// xdata stays with it rather than moving to the attribute of the reference the `330` names.
+#[test]
+fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n41\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nfirst\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n\
+0\nINSERT\n5\n41\n8\n0\n66\n1\n2\nB\n10\n5\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B2\n330\n41\n8\n0\n10\n5\n20\n0\n30\n0\n40\n1\n1\nsecond\n2\nT\n70\n0\n0\nSEQEND\n5\n2B3\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let attribs: Vec<Vec<(&str, &str)>> = pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == ("0", "ATTRIB"))
+        .map(|(at, _)| pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect())
+        .collect();
+    let with_value = |v: &str| attribs.iter().find(|r| r.contains(&("1", v))).unwrap_or_else(|| panic!("ATTRIB {v} written"));
+    assert!(with_value("first").contains(&("1001", "APP")), "first lost its xdata: {attribs:?}");
+    assert!(!with_value("second").contains(&("1001", "APP")), "second took first's xdata: {attribs:?}");
+}
+
+/// A loop flagged as not closed may come first and carry source objects: skipping it consumes
+/// its edges and its 97/330 groups, so the closed loop after it is read whole, with its own
+/// source. Only bit 32 drops a loop: 32 alone too; other flags (outermost 16, none) keep it.
+#[test]
+fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let square = |lo: f64, hi: f64| [line(lo, lo, hi, lo), line(hi, lo, hi, hi), line(hi, hi, lo, hi), line(lo, hi, lo, lo)].concat();
+    let open = [line(10.0, 0.0, 10.0, 50.0), line(40.0, 30.0, 40.0, 20.0), line(30.0, 40.0, 30.0, 10.0)].concat();
+    let hatch = |loops: &[(i32, String, &str)]| {
+        let body: String =
+            loops.iter().map(|(flags, edges, sources)| format!("92\n{flags}\n93\n{}\n{edges}{sources}", edges.matches("72\n").count())).collect();
+        format!(
+            "0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n1\n91\n{}\n{body}75\n0\n76\n1\n98\n0\n",
+            loops.len()
+        )
+    };
+    let read_hatches = |records: &[String]| {
+        let text = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+        let d = read(text.as_bytes(), "h.dxf").unwrap();
+        // Extents and a display list of whatever was read never panic.
+        let _ = d.extents(&Space::Model);
+        let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
+        hatches(&d)
+    };
+
+    // The open loop first, with two source objects; then the closed one with its own.
+    let h = read_hatches(&[hatch(&[(33, open.clone(), "97\n2\n330\n1A\n330\n1B\n"), (1, square(0.0, 1.0), "97\n1\n330\n2C\n")])]);
+    assert_eq!(h[0].loops.len(), 1);
+    let kept = &h[0].loops[0];
+    let xy: Vec<(f64, f64)> = kept.vertices.iter().map(|v| (v.p.x, v.p.y)).collect();
+    assert_eq!(xy, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], "the closed loop, read whole");
+    assert!(kept.outer);
+    assert_eq!(kept.sources, [Handle(0x2C)], "its own source, none of the skipped loop's");
+
+    // Nothing but open loops: no loops, and nothing panics.
+    let h = read_hatches(&[hatch(&[(33, open.clone(), "97\n0\n")]), hatch(&[(32, open.clone(), "97\n0\n"), (32, open.clone(), "97\n0\n")])]);
+    assert!(h.iter().all(|h| h.loops.is_empty()), "{h:?}");
+
+    // Bit 32 alone drops a loop; 16 (outermost) and 0 keep theirs.
+    let h = read_hatches(&[hatch(&[(32, square(0.0, 1.0), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
+    let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
+    assert_eq!(firsts, [2.0, 4.0]);
+}
+
+/// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record
+/// has its number: not one the encoder adds either, the dictionaries a drawing doesn't have (#4685).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
+    crate::dwg_worker::allow_in_process();
+    // Past every number the save gives a record, the encoder's too.
+    let values: String = (0x1000..0x1800).map(|h| format!("320\n{h:X}\n")).collect();
+    let src = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nDEMO\n350\n11\n\
+         0\nXRECORD\n5\n11\n330\n10\n100\nAcDbXrecord\n280\n1\n{values}0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(src.as_bytes(), "x.dxf").unwrap();
+    let stored = |text: &str| -> Vec<String> {
+        let pairs = dxf_pairs(text);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "320").is_some()).expect("the XRECORD");
+        record.iter().filter(|p| p.0 == "320").map(|p| p.1.clone()).collect()
+    };
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&write_dwg(&d, Version::R2018).unwrap().0).unwrap()).unwrap();
+    let (read_in, kept) = (stored(&src), stored(&saved));
+    assert_eq!(kept, stored(&bridge), "the encoder changes no value");
+    let pairs = dxf_pairs(&saved);
+    let records: std::collections::HashSet<&str> = pairs.iter().filter(|p| p.0 == "5" || p.0 == "105").map(|p| p.1.as_str()).collect();
+    // The save clears a number that one of its records has, and only such a number.
+    let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
+    assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }

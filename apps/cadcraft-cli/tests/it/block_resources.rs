@@ -222,8 +222,8 @@ fn a_name_stops_holding_after_erase_attsync_and_undo() {
     assert_eq!(value(&out, 3), "\"TAG1\"");
     assert_eq!(value(&out, 4), "(nil \"A1\")");
 
-    // A reinsert after an Undo takes the parent handle back: the old name must not name its
-    // attribute.
+    // A reinsert after an Undo gets a handle of its own, not the undone parent's (#4010): the old
+    // name must not name its attribute.
     let mut run = Run::new(&dir, Some(&file));
     let out = run
         .lisp(&format!(r#"(progn {INSERT} (setq i (entlast) a (entnext i)) (list (cdr (assoc 5 (entget i))) (cdr (assoc 2 (entget a)))))"#))
@@ -232,8 +232,9 @@ fn a_name_stops_holding_after_erase_attsync_and_undo() {
         .lisp("(list (cdr (assoc 2 (entget (entnext (entlast))))) (cdr (assoc 1 (entget (entnext (entlast))))))")
         .out();
     assert_eq!(text(&out, 0), format!("(\"{handle}\" \"TAG1\")"));
-    // The same handle, and the old name names nothing in the new reference.
-    assert_eq!(value(&out, 1), format!("(\"{handle}\" nil)"));
+    // Another handle, and the old name names nothing in the new reference.
+    let again = value(&out, 1);
+    assert!(again.ends_with(" nil)") && !again.starts_with(&format!("(\"{handle}\" ")), "{again}");
     assert_eq!(value(&out, 2), "(\"TAG1\" \"A1\")");
 }
 

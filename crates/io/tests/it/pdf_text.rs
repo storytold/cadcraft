@@ -35,7 +35,7 @@ fn font_of(fs_type: u16, metrics: usize, chars: &[char]) -> Vec<u8> {
     let glyphs: Vec<sfnt::Glyph> = std::iter::once(sfnt::notdef()).chain((0..chars.len()).map(|i| sfnt::glyph(&[shapes[i % 2].clone()]))).collect();
     // One segment per character: chars[i] → glyph i + 1.
     let cmap: Vec<(u16, u16, i16)> = chars.iter().zip(1u16..).map(|(c, g)| (*c as u16, *c as u16, g.wrapping_sub(*c as u16) as i16)).collect();
-    sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 600, lsb: 50, metrics, fs_type, ink_box: [0, 0, 600, 700] })
+    sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 600, lsb: 50, metrics, fs_type, ink_box: [0, 0, 600, 700], family: None })
 }
 
 /// The characters of the Thai test font: no, sara aa, sara am, mai tho and nikhahit.
@@ -186,6 +186,20 @@ fn rotation_width_factor_and_obliquing_go_into_the_text_matrix() {
     let em_pt = m[1][3];
     let em_mm = em_pt * 25.4 / 72.0;
     assert!(em_mm > 0.0);
+}
+
+/// #3401: a window plotted with the twist of the view it was picked in turns the text with the
+/// drawing: text running along the turned X axis plots level; without the twist it does not.
+#[test]
+fn a_turned_window_plot_turns_the_text_with_the_drawing() {
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (0.0, 0.0), "A", (-30f64.to_radians(), 1.0, 0.0));
+    let window = json!([[-50, -50], [50, 50]]);
+    let turned = matrices(&pdf(&d, &Space::Model, json!({"window": window, "twist": 30})));
+    let [a, b, ..] = turned[0];
+    assert!(a > 0.0 && b.abs() < 1e-3 * a, "the baseline is level: {turned:?}");
+    let plain = matrices(&pdf(&d, &Space::Model, json!({"window": window})));
+    assert!(plain[0][1] < -0.1 * plain[0][0], "the baseline slopes down unturned: {plain:?}");
 }
 
 #[test]

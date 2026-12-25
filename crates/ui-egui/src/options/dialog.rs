@@ -257,6 +257,12 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
     });
     ui.add_space(6.0);
+    let mut dock = app.options.dock_command_line;
+    if ui.checkbox(&mut dock, crate::tl!("Dock the command line below the drawing")).changed() {
+        changes.insert("dockCommandLine".into(), json!(dock));
+    }
+    hint(ui, crate::tl!("Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines."));
+    ui.add_space(6.0);
     let mut system_cursor = app.ui.system_cursor;
     if ui.checkbox(&mut system_cursor, crate::tl!("Keep the system cursor visible over the drawing area")).changed() {
         changes.insert("systemCursor".into(), json!(system_cursor));
@@ -294,6 +300,8 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
         savefile_row(ui, changes);
         ui.end_row();
+        proxy_row(ui, app, changes);
+        ui.end_row();
         // The web build cannot read a template path, so a bare NEW ignores the setting there: the
         // row is only offered where it has an effect. A value in an imported profile is left as is.
         if !cfg!(target_arch = "wasm32") {
@@ -310,6 +318,28 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     }
     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
     hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
+    hint(ui, crate::tl!("Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were."));
+}
+
+/// PROXYOBJECTSIMPORT: what the custom objects (proxies) of a drawing become as it opens.
+fn proxy_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
+    let caption = ui.label(crate::tl!("Proxy objects of opened drawings"));
+    let name = |v: u8| match v {
+        1 => crate::tl!("Become ordinary objects"),
+        2 => crate::tl!("Become blocks"),
+        _ => crate::tl!("Stay as they were read"),
+    };
+    let current = app.session.settings.proxy_objects_import.min(2);
+    let mut value = current;
+    let combo = egui::ComboBox::from_id_salt("options_proxy_objects_import").selected_text(name(value)).show_ui(ui, |ui| {
+        for v in 0..=2u8 {
+            ui.selectable_value(&mut value, v, name(v));
+        }
+    });
+    combo.response.labelled_by(caption.id);
+    if value != current {
+        changes.insert("PROXYOBJECTSIMPORT".into(), json!(value));
+    }
 }
 
 fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
@@ -485,6 +515,14 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         {
             changes.insert("PICKDRAG".into(), json!(if two_clicks { 0 } else { 2 }));
         }
+        let mut deselects = st.pickdeselect;
+        if left
+            .checkbox(&mut deselects, crate::tl!("Click empty space to clear the selection"))
+            .on_hover_text(crate::tl!("Turned off, the click starts a selection window and keeps what is selected."))
+            .changed()
+        {
+            changes.insert("PICKDESELECT".into(), json!(i32::from(deselects)));
+        }
         if left.checkbox(&mut grouping, crate::tl!("Object grouping")).changed() {
             changes.insert("PICKSTYLE".into(), json!((st.pickstyle & !1) | u8::from(grouping)));
         }
@@ -536,6 +574,10 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         let b = right.checkbox(&mut idle, crate::tl!("When no command is active")).changed();
         if a || b {
             changes.insert("SELECTIONPREVIEW".into(), json!(u8::from(idle) | (u8::from(asking) << 1)));
+        }
+        let mut details = app.options.hover_details;
+        if right.checkbox(&mut details, crate::tl!("Show object details when the cursor rests on an object")).changed() {
+            changes.insert("hoverDetails".into(), json!(details));
         }
         if right.button(crate::tl!("Visual Effect Settings...")).clicked() {
             effects = true;
