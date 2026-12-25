@@ -641,7 +641,7 @@ impl CellStyleM {
         let mut q = field;
         q["style"] = json!(self.style);
         q["name"] = json!(self.cell.clone().unwrap_or_else(|| CellStyle::DATA.into()));
-        define_cell_style(s.doc_mut()?, &q).map(|_| ())
+        run_cellstyle_def(s, &q).map(|_| ())
     }
 }
 

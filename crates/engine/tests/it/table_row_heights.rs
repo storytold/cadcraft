@@ -159,6 +159,22 @@ fn only_the_rows_an_edit_reaches_are_measured() {
     assert_eq!(grown(&s, &h), [false, true, false]);
 }
 
+#[test]
+fn a_typed_cell_style_edit_reaches_the_tables() {
+    let mut s = Session::new();
+    let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["2", ""]], "colWidth": 2.0 })).unwrap();
+    let h = r["handle"].as_str().unwrap().to_string();
+    s.execute("table.set", &json!({ "handle": h, "row": 0, "col": 1, "text": "=A1/4" })).unwrap();
+    let before = table_of(&s, &h);
+    for line in ["tablestyle.cellstyle", "Data", "fOrmat", "Percent", "Height", "1", "eXit"] {
+        s.cmdline(line).unwrap();
+    }
+    let after = table_of(&s, &h);
+    assert_ne!(after.cells[0][1].text, before.cells[0][1].text, "the formula shows the new format");
+    assert!(after.row_heights[0] > before.row_heights[0]);
+    assert_cell_inside_row(s.doc().unwrap(), &after, 0, 0);
+}
+
 /// A DXF can hold a merge of any size.
 #[test]
 fn unmerging_a_cell_that_spans_more_rows_than_the_table_has_stays_in_the_table() {
