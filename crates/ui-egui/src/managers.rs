@@ -2330,7 +2330,7 @@ mod plot_dialog_tests {
             for _ in 0..4 {
                 let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
-                    plot(&mut app, ui.ctx(), &mut true);
+                    plot(&mut app, ui.ctx(), &mut true, false);
                 });
                 out.textures_delta.clear();
             }

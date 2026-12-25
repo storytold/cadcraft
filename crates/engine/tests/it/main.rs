@@ -95,6 +95,7 @@ mod extend_keeps_z;
 mod extend_polyline_arc_end;
 mod extend_polyline_end_choice;
 mod extrim;
+mod feet_inch_input;
 mod fillet_chamfer;
 mod fillet_parallel_lines;
 mod fix_holds_grips;
