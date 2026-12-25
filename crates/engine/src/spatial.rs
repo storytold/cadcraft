@@ -101,7 +101,7 @@ struct Context {
     textsize: u64,
     text_styles: Vec<TextStyle>,
     /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension that moves its text off the
-    /// line measures as drawn ([`crate::select::pick_bounds`]).
+    /// line, and a tolerance frame, measure as drawn ([`crate::select::pick_bounds`]).
     fonts: [u64; 3],
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.

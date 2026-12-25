@@ -55,6 +55,7 @@ mod selecttools;
 mod settings;
 mod spline_opts;
 pub mod table;
+mod text_contents;
 mod text_justify;
 mod textstyle_cli;
 mod tolerance;
@@ -242,6 +243,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(tolerance::specs());
         v.extend(txt2mtxt::specs());
         v.extend(text_justify::specs());
+        v.extend(text_contents::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v
