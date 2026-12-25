@@ -239,12 +239,12 @@ fn short_zero(x: f64, font: TextFont, text_fill: u8) -> DimGeometry {
 
 #[test]
 fn placed_number_clears_a_stub_along_a_stroke_but_leaves_a_parallel_one_alone() {
-    // The bar of the 1 is two grid units above its centre.
-    let (mut d, mut st) = short_dimension("1", 0.7, 10.0 - 2.0 * 2.5 / 6.0);
+    // The bar of the 7, its second stroke, is half the height above its centre.
+    let (mut d, mut st) = short_dimension("7", 0.7, 10.0 - 2.5 / 2.0);
     st.text_fill = 1;
     let masked = dimension_geometry(&d, &st, 1.0);
     let stub = masked.lines_of(LineRole::Dim).next().unwrap();
-    let bar = cadcraft_geom::Line::new(masked.text[0][0], masked.text[0][1]);
+    let bar = cadcraft_geom::Line::new(masked.text[1][0], masked.text[1][1]);
     assert!(stub.iter().all(|p| bar.dist(*p) < 1e-9));
     st.text_fill = 0;
     assert!(dimension_geometry(&d, &st, 1.0).lines_of(LineRole::Dim).next().is_none());
