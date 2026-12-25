@@ -165,7 +165,18 @@ own model is refused the same way: `ACAD` on a dimension, and on a leader an `AC
 `DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
 the rest of a leader's `ACAD` data can be set and is kept. On a hatch, `entmod` answers nil
 to a `-3` group that would add, change or remove `CADCRAFT_HATCH_FROZEN` (the frozen layers it
-is traced without). `(regapp "APP")` returns the name
+is traced without). A hatch's list holds its pattern lines (group 78 and the 53, 43 to 46, 79
+and 49 groups after it) as they are drawn, at the scale and angle of the list. `entmod` of a
+list that still holds the hatch's own lines keeps the hatch's pattern, so a new scale (41) or
+angle (52) changes the drawn lines and another pattern name (2) takes that pattern's lines, as
+HATCHEDIT does (a name that no library, loaded file or other hatch of the drawing defines is a
+new name for the hatch's lines); a list with other lines, and any list given to `entmake`, is
+drawn with the lines it holds. After such a change the hatch is written with other lines than
+the list has, so call `entget` again before the next `entmod` of that hatch: given the old list
+once more, `entmod` draws the lines in it. A hatch's list doesn't hold the objects its loops
+were made from, so `entmod` keeps them while the list leaves the hatch associative (71), every
+loop with its outline and role (92) and the elevation it had; a list that changes any of those
+leaves the hatch not associative. A hatch made by `entmake` is not associative either. `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
