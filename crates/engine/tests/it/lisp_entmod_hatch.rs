@@ -307,7 +307,8 @@ fn entmod_of_the_unchanged_list_keeps_a_face_down_hatch_linked() {
     let sources = |e: &Entity| hatch_of(e).loops.iter().map(|l| l.sources.clone()).collect::<Vec<_>>();
     assert!(sources(&before).iter().any(|l| !l.is_empty()));
     s.cmdline(&format!(r#"(setq e (entget (handent "{hatch}")))"#)).unwrap();
-    s.cmdline("(entmod e)").unwrap();
+    s.cmdline("(setq r (entmod e))").unwrap();
+    assert!(answers(&mut s, "r"), "entmod takes the unchanged list");
     let after = entity(&s, &hatch);
     assert!((world_height(&after) - 2.0).abs() < 1e-9, "{after:?}");
     assert!(hatch_of(&after).associative, "{after:?}");
