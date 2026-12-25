@@ -374,6 +374,34 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
 }
 
+/// Bind renames the xref's linetypes, and the layers LAYERP brings back follow: a layer put back
+/// is on the linetype under its bound name, not on a name the drawing no longer has.
+#[test]
+fn layerp_follows_the_linetypes_bind_renames() {
+    hooks();
+    let dir = folder("bind-layerp");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound) in [(false, "site$0$Walls"), (true, "Walls")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        // LAYON keeps a copy of the layers as they were, with Walls off, for LAYERP.
+        s.execute("layer.set", &json!({ "name": "site|Walls", "on": false })).unwrap();
+        s.execute("layon", &json!({})).unwrap();
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layerp", &json!({})).unwrap();
+        let d = s.doc().unwrap();
+        let l = d.layer(bound).unwrap();
+        assert!(!l.on, "insert {insert}: LAYERP put {bound} back");
+        assert!(d.linetype(&l.linetype).is_some(), "insert {insert}: {bound} is on {}, which the drawing has", l.linetype);
+        assert!(!l.linetype.eq_ignore_ascii_case("Continuous"), "insert {insert}: {bound} keeps its dashes");
+    }
+}
+
 /// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
 #[test]
 fn a_layer_state_follows_the_layers_bind_renames() {

@@ -649,14 +649,22 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
 /// the saved layer states do: put back as they were, they gave a layer a linetype the drawing no
 /// longer has (#4776). A copy that names it nowhere, or does not read, stays as it is.
 pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
+    rename_linetypes_in_copies(d, |name| name.eq_ignore_ascii_case(from).then(|| to.to_string()));
+}
+
+/// [`rename_linetype_in_copies`] for any number of linetypes, with each copy read once:
+/// `renamed` gives the new name of a linetype, and nothing for one that keeps its name.
+pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed: impl Fn(&str) -> Option<String>) {
     for key in [LAYERP, LAYISO] {
         let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
-        let mut renamed = false;
-        for l in layers.iter_mut().filter(|l| l.linetype.eq_ignore_ascii_case(from)) {
-            l.linetype = to.to_string();
-            renamed = true;
+        let mut changed = false;
+        for l in &mut layers {
+            if let Some(to) = renamed(&l.linetype) {
+                l.linetype = to;
+                changed = true;
+            }
         }
-        if renamed && let Ok(text) = serde_json::to_string(&layers) {
+        if changed && let Ok(text) = serde_json::to_string(&layers) {
             d.header.set_str(key, &text);
         }
     }

@@ -178,6 +178,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
             l.linetype = n;
         }
     }
+    // The copies of the layers LAYERP and LAYUNISO keep name the linetypes too.
+    crate::cmd::layer::rename_linetypes_in_copies(d, |name| get(Sym::Linetype, name));
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;
