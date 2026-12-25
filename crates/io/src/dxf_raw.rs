@@ -24,6 +24,8 @@ use craft_dxf::{SectionRef, Tag, Version};
 
 use crate::dxf_read::mtext_dxf;
 
+pub(crate) mod attribute_lines;
+
 /// Named object dictionary entries CADCraft writes itself from its model (plus every key that
 /// starts with `CADCRAFT`): they are read into the model, not kept raw. A change that starts
 /// modelling another entry adds it here. (An entry the writer writes is also never written

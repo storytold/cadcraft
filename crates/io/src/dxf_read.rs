@@ -40,6 +40,11 @@ use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
 
+/// Multiline text from the MTEXT groups embedded in a written attribute.
+pub(crate) fn embedded_mtext(tags: &[Tag]) -> cadcraft_doc::MText {
+    text::mtext_from(tags, &Default::default())
+}
+
 /// A block record's properties (see [`Rx::block_props`]).
 #[derive(Clone, Copy, Default)]
 struct BlockProps {
@@ -300,6 +305,10 @@ fn read_budgeted(
         return Err(IoError::Cancelled);
     }
     let tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
+    // Read before any group moves: its spelling is found in the file by its place among them.
+    let image_frame = frame::image_frame(bytes, &tags);
+    // A multiline attribute of a file before 2018 is a line per attribute there: one from here on.
+    let tags = crate::dxf_raw::attribute_lines::join(tags);
     let secs = section_slices(&tags);
     if secs.is_empty() {
         return Err(IoError::Format("no sections found".into()));
@@ -447,7 +456,6 @@ fn read_budgeted(
     // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
     // tag another writer put in HEADER must not decide what the drawing does.
-    let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {

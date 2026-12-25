@@ -1,0 +1,656 @@
+//! Multiline attributes as a DXF before 2018 holds them (#4173).
+//!
+//! Only a 2018 file has a multiline attribute as one ATTRIB or ATTDEF with its MTEXT embedded
+//! (`101 Embedded Object`). An older one has an ordinary attribute for each line, tagged
+//! `<TAG>_001`, `<TAG>_002` and so on. The first line's extension dictionary holds an `ACAD_MLATT`
+//! XRECORD with the rest: the attribute's kind, its Lock position, the handles of the other lines
+//! (340), its alignment point, its tag, and after the text `Embedded Object` the MTEXT's groups.
+//! Groups: DXF Reference, ATTRIB and ATTDEF ("Xrecord"). An `ACAD_XREC_ROUNDTRIP` XRECORD beside
+//! it repeats the text height; another program may keep groups of its own there.
+//!
+//! Both passes work on a whole file's groups, so the reader and the writer know the 2018 form
+//! only: [`join`] makes the lines one attribute before a file is read, [`split_into_lines`] makes
+//! them again when a file of 2007 to 2013 is written.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use cadcraft_doc::{Drawing, MText, mtext_literal};
+use cadcraft_geom::Vec3;
+use craft_dxf::{Tag, Version};
+
+use super::{Fresh, Recs, entries, head, norm, seed, seed_index, split, up};
+use crate::dxf_read::{embedded_mtext, mtext_dxf};
+
+const RECORD: &str = "ACAD_MLATT";
+const SHARED: &str = "ACAD_XREC_ROUNDTRIP";
+const HEIGHT: &str = "ACAD_MATT_HEIGHT";
+const EMBEDDED: &str = "Embedded Object";
+const XDICT: &str = "{ACAD_XDICTIONARY";
+
+/// The most lines written for one attribute; the last one takes the text of any after it, and the
+/// record holds the text as it is. The record counts the lines in a 16-bit group.
+const MAX_LINES: usize = 1000;
+
+/// What replaces a record, by the index of its `0` group; nothing drops it.
+type Changes = HashMap<usize, Vec<Tag>>;
+
+fn is(t: &Tag, code: i32, text: &str) -> bool {
+    t.code == code && t.str_ref().is_some_and(|s| s.trim().eq_ignore_ascii_case(text))
+}
+
+/// Where a record's extended data starts.
+fn xdata_at(body: &[Tag]) -> usize {
+    body.iter().position(|t| t.code >= 1000).unwrap_or(body.len())
+}
+
+/// The groups of an XRECORD's data in its record.
+fn data_of(body: &[Tag]) -> Option<Range<usize>> {
+    let end = xdata_at(body);
+    let start = body.get(..end)?.iter().position(|t| is(t, 100, "AcDbXrecord"))? + 1;
+    Some(start..end)
+}
+
+fn rebuilt(tags: Vec<Tag>, mut changes: Changes) -> Vec<Tag> {
+    let mut out = Vec::with_capacity(tags.len());
+    let mut replaced = false;
+    for (i, t) in tags.into_iter().enumerate() {
+        if t.code == 0 {
+            let change = changes.remove(&i);
+            replaced = change.is_some();
+            out.extend(change.into_iter().flatten());
+        }
+        if !replaced {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// The records both passes look up, as indices into the file's records.
+#[derive(Default)]
+struct Found {
+    /// Each ATTRIB and ATTDEF, with what the lines of one attribute share: whether it is a
+    /// definition, and the reference (for an ATTRIB) or the block (for an ATTDEF) it is in.
+    attributes: Vec<(usize, (bool, usize))>,
+    /// The dictionaries and the XRECORDs, by handle.
+    dictionaries: HashMap<String, usize>,
+    xrecords: HashMap<String, usize>,
+    /// The end of the OBJECTS section.
+    objects_end: Option<usize>,
+}
+
+impl Found {
+    fn new(recs: &Recs) -> Self {
+        let mut found = Found::default();
+        let mut section = String::new();
+        let (mut reference, mut block) = (0, 0);
+        for (i, (kind, _, body)) in recs.iter().enumerate() {
+            if *kind != "ATTRIB" {
+                reference = i;
+            }
+            match *kind {
+                "SECTION" => {
+                    section = body.iter().find(|t| t.code == 2).map(|t| up(&t.str())).unwrap_or_default();
+                    block = i;
+                }
+                "BLOCK" => block = i,
+                "ENDSEC" if section == "OBJECTS" => found.objects_end = Some(i),
+                "ATTRIB" if matches!(section.as_str(), "ENTITIES" | "BLOCKS") => found.attributes.push((i, (false, reference))),
+                "ATTDEF" if matches!(section.as_str(), "ENTITIES" | "BLOCKS") => found.attributes.push((i, (true, block))),
+                "DICTIONARY" | "XRECORD" if section == "OBJECTS" => {
+                    if let Some(h) = head(body).handle {
+                        let map = if *kind == "XRECORD" { &mut found.xrecords } else { &mut found.dictionaries };
+                        map.entry(h).or_insert(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
+/// The lines of each multiline attribute as one attribute with its MTEXT embedded, as a 2018 file
+/// has it. A line whose record cannot be read stays the attribute it is.
+pub(crate) fn join(tags: Vec<Tag>) -> Vec<Tag> {
+    if !tags.iter().any(|t| is(t, 3, RECORD)) {
+        return tags;
+    }
+    let changes = joined(&tags);
+    rebuilt(tags, changes)
+}
+
+fn joined(tags: &[Tag]) -> Changes {
+    let recs = split(tags);
+    let found = Found::new(&recs);
+    let body = |i: usize| recs.get(i).map_or(&[][..], |r| r.2);
+    let mut lines: HashMap<String, (usize, (bool, usize))> = HashMap::new();
+    let mut heads = Vec::new();
+    // An extension dictionary has one owner: a second attribute naming it finds nothing there.
+    let mut dictionaries = HashSet::new();
+    for &(i, place) in &found.attributes {
+        let h = head(body(i));
+        let dictionary = h.xdict.and_then(|x| found.dictionaries.get(&x)).copied();
+        let keys = dictionary
+            .filter(|d| dictionaries.insert(*d))
+            .map(|d| (d, entries(body(d))))
+            .filter(|(_, keys)| keys.iter().any(|(k, _)| up(k) == RECORD));
+        match keys {
+            Some((d, keys)) => heads.push((i, place, d, keys)),
+            None => {
+                if let Some(handle) = h.handle {
+                    lines.entry(handle).or_insert((i, place));
+                }
+            }
+        }
+    }
+    let mut changes = Changes::new();
+    let mut records = HashSet::new();
+    for (i, place, dictionary, keys) in heads {
+        let own = body(i);
+        let Some(record) = keys.iter().find(|(k, _)| up(k) == RECORD).and_then(|(_, h)| found.xrecords.get(h)).copied() else { continue };
+        if own.iter().any(|t| t.code == 101) || !records.insert(record) {
+            continue;
+        }
+        let Some(stored) = Stored::read(body(record)) else { continue };
+        // The other lines, each a line of this attribute only.
+        let mut others = Vec::new();
+        for h in &stored.lines {
+            if lines.get(h).is_some_and(|(_, p)| *p == place)
+                && let Some((line, _)) = lines.remove(h)
+            {
+                others.push(line);
+            }
+        }
+        let texts: Vec<String> = std::iter::once(&i).chain(&others).map(|&l| line_text(body(l))).collect();
+        let kept = without_record(&recs, &found, dictionary, &keys, &mut changes);
+        changes.insert(record_start(&recs, record), Vec::new());
+        changes.insert(record_start(&recs, i), stored.attribute(own, place.0, &texts, others.len() == stored.lines.len(), kept));
+        for line in others {
+            changes.insert(record_start(&recs, line), Vec::new());
+            // Its extension dictionary goes with it, unless something else is in there.
+            if let Some(d) = head(body(line)).xdict.and_then(|x| found.dictionaries.get(&x)).copied()
+                && entries(body(d)).is_empty()
+            {
+                changes.insert(record_start(&recs, d), Vec::new());
+            }
+        }
+    }
+    changes
+}
+
+fn record_start(recs: &Recs, i: usize) -> usize {
+    recs.get(i).map_or(usize::MAX, |r| r.1)
+}
+
+/// Takes the attribute's records out of its extension dictionary (`keys`). Whether anything is
+/// left there; when nothing is, the dictionary goes too.
+fn without_record(recs: &Recs, found: &Found, dictionary: usize, keys: &[(String, String)], changes: &mut Changes) -> bool {
+    let body = |i: usize| recs.get(i).map_or(&[][..], |r| r.2);
+    let mut gone = vec![RECORD];
+    if let Some(&shared) = keys.iter().find(|(k, _)| up(k) == SHARED).and_then(|(_, h)| found.xrecords.get(h))
+        && let Some(rest) = without_height(body(shared))
+    {
+        // Only the cloning flag left: the record was for this alone.
+        let empty = data_of(&rest).is_none_or(|r| rest.get(r).unwrap_or_default().iter().all(|t| t.code == 280));
+        let mut record = Vec::new();
+        if empty {
+            gone.push(SHARED);
+        } else {
+            record.push(Tag::s(0, "XRECORD"));
+            record.extend(rest);
+        }
+        changes.insert(record_start(recs, shared), record);
+    }
+    let kept = keys.iter().any(|(k, _)| !gone.contains(&up(k).as_str()));
+    let mut record = Vec::new();
+    if kept {
+        record.push(Tag::s(0, "DICTIONARY"));
+        let mut skip = false;
+        for t in body(dictionary) {
+            match t.code {
+                3 => skip = gone.iter().any(|k| is(t, 3, k)),
+                350 | 360 => {}
+                _ => skip = false,
+            }
+            if !skip {
+                record.push(t.clone());
+            }
+        }
+    }
+    changes.insert(record_start(recs, dictionary), record);
+    kept
+}
+
+/// An `ACAD_XREC_ROUNDTRIP` record's groups without the text height; `None` when it has none.
+fn without_height(body: &[Tag]) -> Option<Vec<Tag>> {
+    let at = body.iter().position(|t| is(t, 102, HEIGHT))?;
+    let end = if body.get(at + 1).is_some_and(|t| t.code == 140) { at + 2 } else { at + 1 };
+    Some(body.iter().take(at).chain(body.iter().skip(end)).cloned().collect())
+}
+
+/// A line's text as an attribute shows it.
+fn line_text(body: &[Tag]) -> String {
+    body.iter().find(|t| t.code == 1).map(|t| mtext_dxf::decode_line(&t.str())).unwrap_or_default()
+}
+
+/// Whether `lines` are the text `plain`, however it is broken into lines: where a line was wrapped
+/// or a fraction drawn stacked, the two have different blanks and separators.
+fn same_text(lines: &[String], plain: &str) -> bool {
+    fn shown<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+        let drawn = |c: &char| !c.is_whitespace() && !c.is_control() && !matches!(c, '/' | '#' | '^' | '~');
+        lines.flat_map(cadcraft_fonts::decode_controls).map(|(c, _, _)| c).filter(drawn).collect()
+    }
+    shown(lines.iter().map(String::as_str)) == shown(plain.split('\n'))
+}
+
+/// An `ACAD_MLATT` record.
+struct Stored<'a> {
+    locked: Option<bool>,
+    lines: Vec<String>,
+    at: Vec<Tag>,
+    tag: String,
+    mtext: Vec<&'a Tag>,
+}
+
+impl<'a> Stored<'a> {
+    fn read(body: &'a [Tag]) -> Option<Self> {
+        let data = body.get(data_of(body)?)?;
+        let mark = data.iter().position(|t| is(t, 1, EMBEDDED) || is(t, 101, EMBEDDED))?;
+        let own = data.get(..mark)?;
+        let tag = own.iter().find(|t| t.code == 2).map(Tag::str).filter(|t| !t.trim().is_empty())?;
+        // The groups MTEXT has; no other may pass for one of the attribute's own.
+        let mtext: Vec<&Tag> =
+            data.iter().skip(mark + 1).filter(|t| matches!(t.code, 1 | 3 | 7 | 10..=59 | 63 | 71..=79 | 90..=99 | 210..=239 | 420..=449)).collect();
+        // Without its place or its height it cannot be drawn: the lines can.
+        if ![10, 20, 40].iter().all(|c| mtext.iter().any(|t| t.code == *c)) {
+            return None;
+        }
+        let point = |c: i32| own.iter().find(|t| t.code == c).map(|t| Tag::new(c + 1, t.value.clone()));
+        let at = if own.iter().any(|t| t.code == 10) { [10, 20, 30].into_iter().filter_map(point).collect() } else { Vec::new() };
+        Some(Stored {
+            locked: own.iter().filter(|t| t.code == 70).nth(1).map(|t| t.i64() != 0),
+            lines: own.iter().filter(|t| t.code == 340).map(|t| norm(&t.str())).collect(),
+            at,
+            tag,
+            mtext,
+        })
+    }
+
+    /// The MTEXT's groups with the lines' text, when it is not the record's: a program that knows
+    /// nothing of the record (CADCraft was one) leaves it as it was when a line is edited, so the
+    /// lines have the newer text. Not when a line is missing (`complete`: none is), unless the
+    /// record has no text at all.
+    fn text(&self, lines: &[String], complete: bool) -> Vec<Tag> {
+        let text = |t: &&&Tag| matches!(t.code, 1 | 3);
+        let contents: String = self.mtext.iter().filter(text).map(|t| t.str()).collect();
+        let plain = cadcraft_fonts::plain_mtext(&mtext_dxf::decode_contents(&contents));
+        let edited = (complete || plain.trim().is_empty()) && lines.iter().any(|l| !l.trim().is_empty()) && !same_text(lines, &plain);
+        let mut tags: Vec<Tag> = self.mtext.iter().filter(|t| !(edited && text(t))).map(|t| (*t).clone()).collect();
+        if edited {
+            tags.push(Tag::s(1, mtext_dxf::encode_contents(&mtext_literal(&lines.join("\n")))));
+        }
+        tags
+    }
+
+    /// The first line's record `own` as the whole attribute.
+    fn attribute(&self, own: &[Tag], definition: bool, lines: &[String], complete: bool, keep_dictionary: bool) -> Vec<Tag> {
+        let (own, xdata) = own.split_at(xdata_at(own));
+        let mut mtext = self.text(lines, complete);
+        let moved = moved(own, &embedded_mtext(&mtext), lines.len());
+        if let Some((at, turn)) = moved {
+            mtext.retain(|t| !matches!(t.code, 10 | 11 | 20 | 21 | 30 | 31 | 50));
+            let along = [Tag::f(11, turn.cos()), Tag::f(21, turn.sin()), Tag::f(31, 0.0)];
+            mtext.extend([Tag::f(10, at.x), Tag::f(20, at.y), Tag::f(30, at.z)].into_iter().chain(along));
+        }
+        let dictionary = if keep_dictionary { None } else { dictionary_group(own) };
+        let class = own.iter().position(|t| t.code == 100 && up(&t.str()).starts_with("ACDBATTRIBUTE")).unwrap_or(0);
+        let mut out = vec![Tag::s(0, if definition { "ATTDEF" } else { "ATTRIB" })];
+        let mut tagged = false;
+        let mut locked = self.locked;
+        for (i, t) in own.iter().enumerate() {
+            if dictionary.as_ref().is_some_and(|d| d.contains(&i)) {
+                continue;
+            }
+            // The groups after the tag have the Lock position (280); before it, 280 is a version.
+            match t.code {
+                2 if i >= class && !tagged => {
+                    tagged = true;
+                    out.push(Tag::s(2, self.tag.clone()));
+                }
+                280 if tagged && locked.is_some() => out.push(Tag::i(280, i64::from(locked.take().unwrap_or_default()))),
+                _ => out.push(t.clone()),
+            }
+        }
+        if !tagged {
+            out.push(Tag::s(2, self.tag.clone()));
+        }
+        out.extend(locked.map(|l| Tag::i(280, i64::from(l))));
+        // A 2018 file has a 72 next, which the reader would take for the justification of a text
+        // that names none.
+        out.push(Tag::i(71, if definition { 4 } else { 2 }));
+        if self.at.is_empty() || moved.is_some() {
+            let from = if own.iter().any(|t| t.code == 11) { 11 } else { 10 };
+            out.extend([0, 10, 20].into_iter().filter_map(|c| own.iter().find(|t| t.code == from + c).map(|t| Tag::new(11 + c, t.value.clone()))));
+        } else {
+            out.extend(self.at.iter().cloned());
+        }
+        out.push(Tag::s(101, EMBEDDED));
+        out.extend(mtext);
+        out.extend(xdata.iter().cloned());
+        out
+    }
+}
+
+/// Where the text of the first line `own` puts the multiline text `m` of `lines` lines, and its
+/// rotation, when that is not where the record has it: a program that knows nothing of the record
+/// leaves it behind when it moves or turns the block reference. The line is somewhere in the text
+/// it is a line of, so only one farther away than the text reaches was moved.
+fn moved(own: &[Tag], m: &MText, lines: usize) -> Option<(Vec3, f64)> {
+    let value = |c: i32| own.iter().find(|t| t.code == c).map(Tag::f64);
+    let at = |c: i32| Some(Vec3::new(value(c)?, value(c + 10)?, value(c + 20).unwrap_or(0.0)));
+    // In another plane the line's point and the text's are in different coordinates.
+    if value(210).is_some_and(|x| x != 0.0) || value(220).is_some_and(|y| y != 0.0) || value(230).is_some_and(|z| z <= 0.0) {
+        return None;
+    }
+    let rise = value(74).unwrap_or(0.0);
+    let line = if rise != 0.0 || value(72).is_some_and(|h| h != 0.0) { at(11).or_else(|| at(10)) } else { at(10) }?;
+    let turn = value(50).unwrap_or(0.0).to_radians();
+    let height = value(40).unwrap_or(m.height);
+    let pitch = m.height * m.line_spacing * 5.0 / 3.0;
+    let all = m.height + pitch * lines.saturating_sub(1) as f64;
+    let width = cadcraft_geom::mtext_size(&m.contents, m.height, 1.0, m.line_spacing, m.line_spacing_exact, 1.0, 0.0).width;
+    let reach = width.max(m.width) + all + 2.0 * height;
+    let turned = (turn - m.rotation).sin().abs() > 0.01 || (turn - m.rotation).cos() < 0.0;
+    if !turned && line.xy().dist(m.insert.xy()) <= reach {
+        return None;
+    }
+    // From the line's point up to its top, then down to the row the text hangs from.
+    let top = if rise == 3.0 {
+        0.0
+    } else if rise == 2.0 {
+        height / 2.0
+    } else {
+        height
+    };
+    let hangs = match m.attach {
+        1..=3 => 0.0,
+        4..=6 => all / 2.0,
+        _ => all,
+    };
+    let up = top - hangs;
+    let to = Vec3::new(line.x - turn.sin() * up, line.y + turn.cos() * up, line.z);
+    (to.is_finite() && turn.is_finite()).then_some((to, turn))
+}
+
+/// The groups that name a record's extension dictionary, with the `102` ones around them.
+fn dictionary_group(body: &[Tag]) -> Option<Range<usize>> {
+    let start = body.iter().position(|t| is(t, 102, XDICT))?;
+    let inside = body.get(start + 1..)?.iter().position(|t| t.code != 360)?;
+    let end = start + 1 + inside;
+    body.get(end).is_some_and(|t| is(t, 102, "}")).then_some(start..end + 1)
+}
+
+/// Writes each multiline attribute of a finished file of 2007 to 2013 as its lines and their
+/// record. An older file has the whole text in one line (its writer embeds nothing).
+pub(crate) fn split_into_lines(tags: &mut Vec<Tag>, d: &Drawing, version: Version) {
+    if !(Version::R2007..Version::R2018).contains(&version) || !tags.iter().any(|t| t.code == 101) {
+        return;
+    }
+    let mut fresh = Fresh::new(tags);
+    let changes = lines_of(tags, d, &mut fresh);
+    if changes.is_empty() {
+        return;
+    }
+    *tags = rebuilt(std::mem::take(tags), changes);
+    if seed(tags) < fresh.next
+        && let Some(t) = seed_index(tags).and_then(|i| tags.get_mut(i))
+    {
+        *t = Tag::s(5, format!("{:X}", fresh.next));
+    }
+}
+
+fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
+    let recs = split(tags);
+    let found = Found::new(&recs);
+    let body = |i: usize| recs.get(i).map_or(&[][..], |r| r.2);
+    let mut changes = Changes::new();
+    let mut objects = Vec::new();
+    // Without an OBJECTS section the records have no place: the attributes stay as they are.
+    let Some(end) = found.objects_end else { return changes };
+    for &(i, (definition, _)) in &found.attributes {
+        let own = body(i);
+        let Some(whole) = Whole::read(own) else { continue };
+        // A kept extension dictionary takes the record in, unless it is missing or has one that
+        // CADCraft cannot read.
+        let named = head(own).xdict;
+        let kept = named.as_ref().and_then(|x| found.dictionaries.get(x)).copied().map(|at| (at, entries(body(at))));
+        let free = |(at, keys): &(usize, Vec<(String, String)>)| {
+            !changes.contains_key(&record_start(&recs, *at)) && !keys.iter().any(|(k, _)| up(k) == RECORD)
+        };
+        if named.is_some() && !kept.as_ref().is_some_and(free) {
+            continue;
+        }
+        let texts = whole.lines(d);
+        // [`joined`] takes lines away from their text for moved ones.
+        let placed = whole.at_its_text(texts.len());
+        let whole = placed.as_deref().and_then(Whole::read).unwrap_or(whole);
+        let kind = if definition { "ATTDEF" } else { "ATTRIB" };
+        let mut handles = Vec::new();
+        let mut records = Vec::new();
+        for (n, text) in texts.iter().enumerate().skip(1) {
+            let h = hex(fresh);
+            records.push(Tag::s(0, kind));
+            records.push(Tag::s(5, h.clone()));
+            records.extend(whole.line(n, text));
+            handles.push(h);
+        }
+        let (record, height) = (hex(fresh), [Tag::s(102, HEIGHT), Tag::f(140, whole.mtext.height)]);
+        let mut added = vec![(RECORD, record.clone())];
+        let shared = kept.as_ref().and_then(|(_, keys)| keys.iter().find(|(k, _)| up(k) == SHARED)).and_then(|(_, h)| found.xrecords.get(h)).copied();
+        let mut round_trip = None;
+        if let Some(at) = shared {
+            let own = body(at);
+            let (data, xdata) = own.split_at(xdata_at(own));
+            let mut joint = vec![Tag::s(0, "XRECORD")];
+            joint.extend(data.iter().chain(&height).chain(xdata).cloned());
+            changes.insert(record_start(&recs, at), joint);
+        } else {
+            let h = hex(fresh);
+            added.push((SHARED, h.clone()));
+            round_trip = Some(h);
+        }
+        let added = added.into_iter().flat_map(|(k, h)| [Tag::s(3, k), Tag::s(360, h)]);
+        let (dictionary, new) = match &kept {
+            Some((at, _)) => {
+                let own = body(*at);
+                let (keys, xdata) = own.split_at(xdata_at(own));
+                let mut joint = vec![Tag::s(0, "DICTIONARY")];
+                joint.extend(keys.iter().cloned().chain(added).chain(xdata.iter().cloned()));
+                changes.insert(record_start(&recs, *at), joint);
+                (head(own).handle.unwrap_or_default(), None)
+            }
+            None => {
+                let h = hex(fresh);
+                let owner = head(own).handle.unwrap_or_default();
+                objects.extend(object("DICTIONARY", &h, &owner, "AcDbDictionary"));
+                objects.push(Tag::i(281, 1));
+                objects.extend(added);
+                (h.clone(), Some(h))
+            }
+        };
+        objects.extend(object("XRECORD", &record, &dictionary, "AcDbXrecord"));
+        objects.extend(whole.record(definition, &handles));
+        if let Some(h) = round_trip {
+            objects.extend(object("XRECORD", &h, &dictionary, "AcDbXrecord"));
+            objects.extend(height);
+        }
+        let first = texts.first().map_or("", String::as_str);
+        let mut all = vec![Tag::s(0, kind)];
+        all.extend(whole.first_line(first, new.as_deref()));
+        all.extend(records);
+        changes.insert(record_start(&recs, i), all);
+    }
+    if !objects.is_empty() {
+        objects.push(Tag::s(0, "ENDSEC"));
+        changes.insert(record_start(&recs, end), objects);
+    }
+    changes
+}
+
+fn hex(fresh: &mut Fresh) -> String {
+    format!("{:X}", fresh.take())
+}
+
+/// The groups an object of type `kind` starts with: `owner` is its reactor too, and `280 1` keeps
+/// the one there when a copy meets it.
+fn object(kind: &str, handle: &str, owner: &str, class: &str) -> Vec<Tag> {
+    let reactors = [Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, owner), Tag::s(102, "}")];
+    let mut out = vec![Tag::s(0, kind), Tag::s(5, handle)];
+    out.extend(reactors);
+    out.extend([Tag::s(330, owner), Tag::s(100, class), Tag::i(280, 1)]);
+    out
+}
+
+/// A written attribute with its MTEXT embedded.
+struct Whole<'a> {
+    body: &'a [Tag],
+    /// The attribute's own groups, up to those of its multiline form.
+    own: &'a [Tag],
+    /// Its alignment point (11, 21, 31) among those.
+    at: &'a [Tag],
+    embedded: &'a [Tag],
+    xdata: &'a [Tag],
+    mtext: MText,
+    tag: String,
+    text_at: usize,
+    tag_at: usize,
+    lock_at: Option<usize>,
+}
+
+impl<'a> Whole<'a> {
+    fn read(body: &'a [Tag]) -> Option<Self> {
+        let (groups, xdata) = body.split_at(xdata_at(body));
+        let mark = groups.iter().position(|t| is(t, 101, EMBEDDED))?;
+        let embedded = groups.get(mark + 1..)?;
+        let form = groups.get(..mark)?.iter().rposition(|t| t.code == 71)?;
+        let (own, at) = (groups.get(..form)?, groups.get(form + 1..mark)?);
+        let text_at = own.iter().position(|t| is(t, 100, "AcDbText"))?;
+        let class = own.iter().position(|t| t.code == 100 && t.str().starts_with("AcDbAttribute"))?;
+        let after = |from: usize, code: i32| own.iter().enumerate().skip(from).find(|(_, t)| t.code == code).map(|(i, _)| i);
+        let tag_at = after(class, 2)?;
+        Some(Whole {
+            body,
+            own,
+            at,
+            embedded,
+            xdata,
+            mtext: embedded_mtext(embedded),
+            tag: own.get(tag_at)?.str(),
+            text_at: after(text_at, 1)?,
+            tag_at,
+            lock_at: after(tag_at, 280),
+        })
+    }
+
+    /// The attribute's groups with its own point and rotation those of its MTEXT, when that is
+    /// drawn away from them.
+    fn at_its_text(&self, lines: usize) -> Option<Vec<Tag>> {
+        moved(self.own, &self.mtext, lines)?;
+        let (at, turn) = (self.mtext.insert, self.mtext.rotation);
+        let mut out = Vec::with_capacity(self.body.len() + 1);
+        for (i, t) in self.body.iter().enumerate() {
+            match t.code {
+                _ if i >= self.own.len() => out.push(t.clone()),
+                10 | 11 => out.push(Tag::f(t.code, at.x)),
+                20 | 21 => out.push(Tag::f(t.code, at.y)),
+                30 | 31 => out.push(Tag::f(t.code, at.z)),
+                50 => {}
+                _ => out.push(t.clone()),
+            }
+            if i == self.text_at && turn != 0.0 {
+                out.push(Tag::f(50, turn.to_degrees()));
+            }
+        }
+        Some(out)
+    }
+
+    /// The plain text of each line, as the text is wrapped.
+    fn lines(&self, d: &Drawing) -> Vec<String> {
+        let plain = cadcraft_fonts::plain_mtext(&self.mtext.contents);
+        let mut lines = cadcraft_render::layout_mtext_entity(d, &self.mtext).lines;
+        // Not all of it was laid out: [`join`] would take that for an edit.
+        if lines.is_empty() || !same_text(&lines, &plain) {
+            lines = plain.split('\n').map(str::to_string).collect();
+        }
+        if lines.len() > MAX_LINES {
+            let rest = lines.split_off(MAX_LINES - 1);
+            lines.push(rest.join(" "));
+        }
+        lines
+    }
+
+    /// The group at `i` of line `n`'s record, when it differs from the attribute's own.
+    fn changed(&self, i: usize, n: usize, text: &str) -> Option<Tag> {
+        match i {
+            _ if i == self.text_at => Some(Tag::s(1, mtext_dxf::encode_line(text))),
+            _ if i == self.tag_at => Some(Tag::s(2, format!("{}_{:03}", self.tag, n + 1))),
+            _ if Some(i) == self.lock_at => Some(Tag::i(280, 1)),
+            _ => None,
+        }
+    }
+
+    /// The groups of the attribute as its first line; `dictionary` is its new extension dictionary.
+    fn first_line(&self, text: &str, dictionary: Option<&str>) -> Vec<Tag> {
+        // After the reactors, else after the handle.
+        let handle = self.own.iter().position(|t| t.code == 5);
+        let reactors = self.own.iter().position(|t| is(t, 102, "{ACAD_REACTORS"));
+        let reactors_end = reactors.and_then(|s| Some(s + self.own.get(s..)?.iter().position(|t| is(t, 102, "}"))?));
+        let mut out = Vec::new();
+        for (i, t) in self.own.iter().enumerate() {
+            out.push(self.changed(i, 0, text).unwrap_or_else(|| t.clone()));
+            if let Some(h) = dictionary
+                && Some(i) == reactors_end.or(handle)
+            {
+                out.extend([Tag::s(102, XDICT), Tag::s(360, h), Tag::s(102, "}")]);
+            }
+        }
+        out.extend(self.xdata.iter().cloned());
+        out
+    }
+
+    /// The groups after the handle of the attribute's line `n`, under the first one.
+    fn line(&self, n: usize, text: &str) -> Vec<Tag> {
+        let turn = self.own.iter().skip(self.text_at).find(|t| t.code == 50).map_or(0.0, Tag::f64).to_radians();
+        // MTEXT lines are 5/3 of the text height apart, times the spacing factor.
+        let down = self.mtext.height * self.mtext.line_spacing * 5.0 / 3.0 * n as f64;
+        let mut out = Vec::new();
+        let mut in_group = false;
+        for (i, t) in self.own.iter().enumerate() {
+            match t.code {
+                // Reactors, the extension dictionary and applications' groups are the first line's.
+                102 => in_group = t.str().trim().starts_with('{'),
+                5 => {}
+                _ if in_group => {}
+                10 | 11 => out.push(Tag::f(t.code, t.f64() + turn.sin() * down)),
+                20 | 21 => out.push(Tag::f(t.code, t.f64() - turn.cos() * down)),
+                _ => out.push(self.changed(i, n, text).unwrap_or_else(|| t.clone())),
+            }
+        }
+        out
+    }
+
+    /// The data of the attribute's record; `lines` are the handles of the lines after the first.
+    fn record(&self, definition: bool, lines: &[String]) -> Vec<Tag> {
+        let locked = self.lock_at.and_then(|i| self.own.get(i)).is_some_and(|t| t.i64() != 0);
+        let mut out = vec![Tag::i(70, if definition { 4 } else { 2 }), Tag::i(70, i64::from(locked))];
+        out.push(Tag::i(70, i64::try_from(lines.len()).unwrap_or_default()));
+        out.extend(lines.iter().map(|h| Tag::s(340, h.clone())));
+        out.extend(self.at.iter().filter(|t| matches!(t.code, 11 | 21 | 31)).map(|t| Tag::new(t.code - 1, t.value.clone())));
+        // The current annotation scale.
+        out.extend([Tag::f(40, 1.0), Tag::s(2, self.tag.clone()), Tag::s(1, EMBEDDED)]);
+        out.extend(self.embedded.iter().cloned());
+        out
+    }
+}
