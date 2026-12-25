@@ -169,57 +169,48 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
     d.blocks.iter().filter(|(_, b)| used.contains(&std::ptr::from_ref(*b))).map(|(key, _)| key.to_ascii_uppercase()).collect()
 }
 
+/// The arrowhead block names a dimension style sets.
+pub(in crate::cmd) fn style_arrows(st: &cadcraft_doc::DimStyle) -> impl Iterator<Item = String> + use<> {
+    let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
+    arrows.map(|n| n.trim().to_string()).into_iter().filter(|n| !n.is_empty())
+}
+
+/// The blocks object `e` names itself: the one it draws, and the arrowheads its overrides set.
+pub(in crate::cmd) fn object_blocks(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let mut out: Vec<String> = super::referenced_block(e).into_iter().collect();
+    match &e.kind {
+        EntityKind::Dimension(dm) => out.extend(override_arrows(dm)),
+        EntityKind::Leader(l) => out.extend(leader_override_arrows(l)),
+        // A dimension kept as read draws, and is saved with, the block it names (#3438).
+        EntityKind::Unknown(u) => out.extend(u.dimension_block().map(str::to_string)),
+        _ => {}
+    }
+    out
+}
+
+/// The source and replacement blocks the parameters of the associative array `b` name. No item
+/// needs to draw them: a replacement outside a shrunk array's item grid comes back when the array
+/// grows, and the source when a replacement is reset.
+pub(in crate::cmd) fn array_blocks(b: &Block) -> impl Iterator<Item = String> + '_ {
+    b.array.iter().flat_map(|a| std::iter::once(&a.source).chain(a.replaced.iter().map(|r| &r.block))).cloned()
+}
+
 /// The definitions of blocks reachable from model space, the layouts and dimensions, the
 /// arrowhead blocks dimension styles and dimension or leader overrides name, and the source and
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
-    let mut frontier: Vec<String> = Vec::new();
-    for st in &d.dim_styles {
-        frontier.extend(
-            [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block]
-                .into_iter()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty()),
-        );
-    }
+    let mut frontier: Vec<String> = d.dim_styles.iter().flat_map(style_arrows).collect();
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
-        match &e.kind {
-            EntityKind::Insert(i) => frontier.push(i.block.clone()),
-            EntityKind::Dimension(dm) => {
-                frontier.extend(dm.block.clone());
-                frontier.extend(override_arrows(dm));
-            }
-            EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
-            EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
-            // A dimension kept as read draws, and is saved with, the block it names (#3438).
-            EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
-            _ => {}
-        }
+        frontier.extend(object_blocks(e));
     }
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = frontier.pop() {
         if let Some(b) = d.block(&n)
             && used.insert(std::ptr::from_ref(b))
         {
-            for e in b.entities.iter() {
-                match &e.kind {
-                    EntityKind::Insert(i) => frontier.push(i.block.clone()),
-                    EntityKind::Dimension(dm) => {
-                        frontier.extend(dm.block.clone());
-                        frontier.extend(override_arrows(dm));
-                    }
-                    EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
-                    EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
-                    EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
-                    _ => {}
-                }
-            }
-            // A replacement outside a shrunk array's item grid comes back when the array grows.
-            if let Some(a) = &b.array {
-                frontier.push(a.source.clone());
-                frontier.extend(a.replaced.iter().map(|r| r.block.clone()));
-            }
+            frontier.extend(b.entities.iter().flat_map(|e| object_blocks(e)));
+            frontier.extend(array_blocks(b));
         }
     }
     used
