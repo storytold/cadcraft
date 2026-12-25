@@ -99,6 +99,7 @@ mod extrim;
 mod feet_inch_input;
 mod fillet_chamfer;
 mod fillet_parallel_lines;
+mod find_text_filters;
 mod fix_holds_grips;
 mod followups_626;
 mod greek_keyboard;
