@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Arc, Ellipse, EntityKind, Line, LwPolyline, RayLine};
-use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3, bulge_to_arc};
 use serde_json::json;
 
 type Seg = ((f64, f64), (f64, f64));
@@ -169,6 +169,89 @@ fn fillet_keeps_the_z_of_a_line_and_a_curve() {
     let ellipse = EntityKind::Ellipse(Ellipse { center: Vec3::new(0.0, 0.0, 5.0), major: Vec3::new(4.0, 0.0, 0.0), ratio: 0.5, start: 0.0, end: PI });
     let on_ellipse = [4.0 * 5f64.to_radians().cos(), 2.0 * 5f64.to_radians().sin()];
     check_stays_at_5("fillet", line_at_5((-6.0, 1.0), (6.0, 1.0)), ellipse, json!({ "p1": [5, 1], "p2": on_ellipse, "radius": 0.5 }));
+}
+
+fn only_polyline(s: &Session) -> LwPolyline {
+    s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::LwPolyline(p) = &e.kind { Some(p.clone()) } else { None }).unwrap()
+}
+
+/// The radius of each arc segment.
+fn radii(pl: &LwPolyline) -> Vec<f64> {
+    let next = |i: usize| pl.vertices[(i + 1) % pl.vertices.len()].p;
+    pl.vertices.iter().enumerate().filter_map(|(i, v)| bulge_to_arc(v.p, next(i), v.bulge)).map(|(a, _)| r(a.radius)).collect()
+}
+
+#[test]
+fn fillet_polyline_replaces_the_arcs_at_its_corners() {
+    // RECTANG's own Fillet closes with an arc or not depending on the corner it starts at, so
+    // turn the vertices round to have the closing segment both ways.
+    for turned in 0..2 {
+        let mut s = Session::new();
+        s.script("RECTANG F 2 0,0 20,10\n").unwrap();
+        let mut pl = only_polyline(&s);
+        pl.vertices.rotate_left(turned);
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::LwPolyline(pl.clone())).unwrap().hex();
+
+        // Too large for the short sides: every arc stays, and the polyline as it was.
+        let made = s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": 6})).unwrap();
+        assert_eq!(made["filleted"], 0);
+        assert_eq!(only_polyline(&s), pl);
+
+        let made = s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": 4})).unwrap();
+        assert_eq!(made["filleted"], 4);
+        assert_eq!(radii(&only_polyline(&s)), vec![4.0; 4]);
+
+        let made = s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": 0})).unwrap();
+        assert_eq!(made["filleted"], 4);
+        let mut corners: Vec<_> = only_polyline(&s).vertices.iter().map(|v| (r(v.p.x), r(v.p.y))).collect();
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(corners, vec![(0.0, 0.0), (0.0, 10.0), (20.0, 0.0), (20.0, 10.0)]);
+    }
+}
+
+/// A fillet too large to take an arc's place leaves the arc, and not the sharp corner beside it,
+/// nor the one after a corner that does not fit beside the arc, nor the arc before one that stays.
+#[test]
+fn fillet_polyline_fillets_the_corners_beside_an_arc_that_stays() {
+    for (script, radius, after) in [
+        ("PLINE 0,0 10,0 10,5 A 9,6 L 0,6 \n", 3.5, vec![3.5, 1.0]),
+        ("PLINE 0,0 10,0 10,9 A 9,10 L 7,10 \n", 6.0, vec![6.0, 1.0]),
+        ("PLINE 0,0 15,0 A 20,5 L 20,10 10,10 10,30 \n", 6.0, vec![5.0, 6.0]),
+        // The last segment, tested after the one between the arcs, leaves the second no room.
+        ("PLINE 0,0 19,0 A 20,1 L 20,9 A 19,10 L 17,10 \n", 6.0, vec![6.0, 1.0]),
+        // It is the closing segment, tested last, that leaves the arc no room.
+        ("PLINE 12,0 A 20,8 L 20,10 14,10 14,60 60,60 60,-40 30,-40 11.5,0 C\n", 4.0, vec![8.0, 4.0, 4.0, 4.0, 4.0, 4.0]),
+    ] {
+        let mut s = Session::new();
+        s.script(script).unwrap();
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        let made = s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": radius})).unwrap();
+        assert_eq!(made["filleted"], after.len() - 1, "{script}");
+        assert_eq!(radii(&only_polyline(&s)), after, "{script}");
+    }
+}
+
+#[test]
+fn fillet_polyline_keeps_an_arc_that_is_no_corner() {
+    // A slot's round end, one whose sides are parallel only to three decimals, a bump in a
+    // straight line, a loop of more than half a turn, and an arc at an open end.
+    for script in [
+        "PLINE 0,0 8.66,5 A 6.66,8.464 L -2,3.463 \n",
+        "PLINE 0,0 10,0 A 10,4 L 0,4 \n",
+        "PLINE 0,0 4,0 A S 5,1 6,0 L 10,0 \n",
+        "PLINE 0,0 10,0 A S 16,8 9,9 L 9,20 \n",
+        "PLINE 0,0 A 4,4 L 4,10 \n",
+    ] {
+        let mut s = Session::new();
+        s.script(script).unwrap();
+        let before = only_polyline(&s);
+        for radius in [0.0, 0.5] {
+            let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+            s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": radius})).unwrap();
+            assert_eq!(only_polyline(&s), before, "{script} radius {radius}");
+        }
+    }
 }
 
 #[test]

@@ -26,6 +26,7 @@ pub enum Panel {
     ToolSets,
     QuickCalc,
     PlotStyles,
+    TextStyles,
     Layers,
     Properties,
     #[serde(rename = "externalReferences")]
@@ -37,7 +38,7 @@ pub enum Panel {
 impl Panel {
     pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 9] = [
+    const EVERY: [Self; 10] = [
         Self::Canvas,
         Self::ToolSets,
         Self::QuickCalc,
@@ -47,6 +48,7 @@ impl Panel {
         Self::Blocks,
         Self::LayerManager,
         Self::PlotStyles,
+        Self::TextStyles,
     ];
     pub fn id(self) -> &'static str {
         match self {
@@ -54,6 +56,7 @@ impl Panel {
             Self::ToolSets => "toolSets",
             Self::QuickCalc => "quickCalc",
             Self::PlotStyles => "plotStyles",
+            Self::TextStyles => "textStyles",
             Self::Layers => "layers",
             Self::Properties => "properties",
             Self::ExternalRefs => "externalReferences",
@@ -67,6 +70,7 @@ impl Panel {
             Self::ToolSets => "Tool Sets",
             Self::QuickCalc => "QuickCalc",
             Self::PlotStyles => "Plot Style Manager",
+            Self::TextStyles => "Text Style Manager",
             Self::Layers => "Layers",
             Self::Properties => "Properties",
             Self::ExternalRefs => "External References",
@@ -81,7 +85,7 @@ impl Panel {
             Self::Canvas => None,
             Self::ToolSets => Some(Icon::Switcher),
             Self::QuickCalc => Some(Icon::Table),
-            Self::PlotStyles => Some(Icon::Table),
+            Self::PlotStyles | Self::TextStyles => Some(Icon::Table),
             Self::Layers | Self::LayerManager => Some(Icon::Layers),
             Self::Properties => Some(Icon::Properties),
             Self::ExternalRefs => Some(Icon::Attach),
@@ -89,7 +93,7 @@ impl Panel {
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::LayerManager, Self::PlotStyles];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::LayerManager, Self::PlotStyles, Self::TextStyles];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -104,9 +108,14 @@ fn tabs(panel: Panel) -> Node<Panel> {
 /// The saved panel arrangement: craft-ui's workspace over CADCraft's panels.
 pub type Workspace = craft_behavior::dock::Workspace<Panel>;
 
-/// The panel layout's shape version, saved beside it. Layouts saved without it, or with an
-/// older one, are the split frames from before the dock columns and give way to the default.
-pub const LAYOUT_VERSION: u32 = 2;
+/// The saved panel identities changed with the Text Style Manager. Version 2 uses the
+/// same dock columns and can still be read; older versions used split frames.
+pub const LAYOUT_VERSION: u32 = 3;
+
+/// Layouts of older compatible versions can be migrated into the new storage slot.
+pub fn supports_layout_version(version: u64) -> bool {
+    (2..=u64::from(LAYOUT_VERSION)).contains(&version)
+}
 
 /// Width of the left dock's Tool Sets column.
 pub const TOOL_SETS_WIDTH: f32 = 220.0;
@@ -180,7 +189,7 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::LayerManager => &[(Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
-        Panel::PlotStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        Panel::PlotStyles | Panel::TextStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
         return Some(found);
@@ -587,7 +596,7 @@ impl PanelGlyph {
         match panel {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
-            Panel::QuickCalc | Panel::PlotStyles => Some(&QUICK_CALC),
+            Panel::QuickCalc | Panel::PlotStyles | Panel::TextStyles => Some(&QUICK_CALC),
             Panel::Layers | Panel::LayerManager => Some(&LAYERS),
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
@@ -635,7 +644,7 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let config =
         DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::NONE).title_bar_docks(true).tab_close_buttons(true);
     let (output, focused_windows) = {
-        let mut panels = Panels { app: &mut *app, focused_windows: Vec::new() };
+        let mut panels = Panels { app: &mut *app, focused_windows: Vec::new(), raised: raise };
         let mut area = DockArea::new("Panels", Bind::given(shown), &specs, &mut panels, config);
         if let Some(panel) = raise {
             area = area.raise(panel);
@@ -706,6 +715,8 @@ pub fn native_input_blocked(app: &crate::CadApp, ctx: &egui::Context) -> bool {
 /// The dock's panels over the app in one pass.
 struct Panels<'a> {
     app: &'a mut crate::CadApp,
+    /// The panel explicitly opened or activated during this pass.
+    raised: Option<Panel>,
     /// The floating panels' own OS windows in which one of CADCraft's widgets had the keyboard after its body ran.
     focused_windows: Vec<egui::ViewportId>,
 }
@@ -720,6 +731,7 @@ impl DockPanels<Panel> for Panels<'_> {
             Panel::ToolSets => crate::palettes::toolsets(app, ui),
             Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
             Panel::PlotStyles => crate::plotstyles::panel(app, ui),
+            Panel::TextStyles => crate::managers::textstyle::panel(app, ui, self.raised == Some(Panel::TextStyles)),
             Panel::Layers => {
                 egui::ScrollArea::vertical()
                     .id_salt("dock-layers")
@@ -778,6 +790,7 @@ fn panel_limits(panel: &Panel, wide: bool) -> SizeLimits {
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
         Panel::LayerManager => (vec2(300.0, 240.0), SizeLimits::BOUND),
         Panel::PlotStyles => (vec2(300.0, 220.0), SizeLimits::BOUND),
+        Panel::TextStyles => (vec2(360.0, 260.0), SizeLimits::BOUND),
     };
     SizeLimits::new(min, vec2(if wide { SizeLimits::BOUND } else { max_width }, SizeLimits::BOUND))
 }
