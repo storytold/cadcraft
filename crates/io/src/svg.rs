@@ -64,7 +64,7 @@ pub fn export_window_noted(d: &Drawing, space: &Space, window: Option<Bounds2>) 
     export_noted(d, space, window, true)
 }
 
-/// [`export_window`], drawing transparency only when `transparency` is on (plots).
+/// [`export_window`], drawing transparency only when `transparency` is on.
 pub fn export_window_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool) -> String {
     export_noted(d, space, window, transparency).0
 }

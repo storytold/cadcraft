@@ -617,6 +617,19 @@ mod tests {
         assert!(svg_null.contains(RECT), "SVG + null background keeps the default white page");
     }
 
+    /// A layout's SVG plot leaves out what does not plot, as its PDF and PNG plots do.
+    #[test]
+    fn layout_svg_plot_leaves_out_dynamic_constraints() {
+        let mut d = drawing();
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let options = json!({"output": "svg"});
+        let without = plot(&d, &layout, &options).unwrap();
+        d.ensure_layer("*LayerNameForDynamicConstraint");
+        let on = Common { layer: "*LayerNameForDynamicConstraint".into(), ..Default::default() };
+        d.add(&layout, on, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        assert_eq!(plot(&d, &layout, &options).unwrap(), without);
+    }
+
     #[test]
     fn model_plot_placement_preserves_centering_and_applies_mm_offsets() {
         let model = Space::Model;
