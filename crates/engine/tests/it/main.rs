@@ -45,6 +45,7 @@ mod burst;
 mod change_command;
 mod chprop_command;
 mod classic_array;
+mod compare_detail;
 mod compare_export;
 mod constraint_geometry;
 mod constraint_infer;
