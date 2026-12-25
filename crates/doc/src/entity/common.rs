@@ -183,7 +183,7 @@ impl Common {
     /// drawn with it keeps the angles seen from below, so it runs clockwise seen from above.
     pub fn faces_straight_down(&self) -> bool {
         let n = self.extrusion;
-        n.is_finite() && n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.len()
+        n.is_finite() && n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.z.abs()
     }
 
     /// Whether "Match orientation to layout" is on for this annotative object (AutoCAD's
