@@ -127,10 +127,12 @@ pub(crate) fn block_renames_of(
     // not: renaming `B` onto a later source block's own `B1` would then shadow
     // that block (its INSERTs would draw `B`'s geometry instead of its own).
     let mut avoid: HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
-    // Nor may one be the name before the `|` of blocks or layers here: an xref under it would
-    // take them for its own.
-    let symbols = d.blocks.keys().chain(d.layers.iter().map(|l| &l.name));
-    avoid.extend(symbols.filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
+    // Nor may one be the name before the `|` of a block that comes along, or of anything here that
+    // detaching an xref takes away: an xref under it would take them for its own.
+    let symbols = src.blocks.keys().chain(d.blocks.keys()).chain(d.layers.iter().map(|l| &l.name)).chain(d.linetypes.iter().map(|t| &t.name));
+    let styles = d.text_styles.iter().map(|t| &t.name).chain(d.dim_styles.iter().map(|t| &t.name));
+    let styles = styles.chain(d.mleader_styles.iter().map(|t| &t.name)).chain(d.table_styles.iter().map(|t| &t.name));
+    avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
     // The next number to try per generated prefix: numbers below it are taken.
     let mut next: HashMap<String, usize> = HashMap::new();
     for (name, b) in &src.blocks {

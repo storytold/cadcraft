@@ -874,3 +874,36 @@ fn a_picked_block_can_hold_the_other_spelling() {
     assert_eq!(radius(d, "tag"), 7.0);
     assert_eq!(radius(d, &refs[1]), 1.0, "{refs:?}");
 }
+
+/// An xref's new name is not one before the `|` of a block that comes along, or of a style here:
+/// unloading or detaching the xref would take those for its own.
+#[test]
+fn an_xref_never_takes_what_is_not_its_own() {
+    crate::refedit_xref::hooks();
+    let mut src = Drawing::new_metric();
+    for (name, path) in [("SITE", None), ("site", Some("missing.dwg")), ("site_2|Door", None)] {
+        let mut b = Block { xref_path: path.map(Into::into), ..Block::new(name) };
+        if path.is_none() {
+            let mut e = disc(1.0);
+            e.handle = src.new_handle();
+            b.entities.push(e);
+        }
+        src.blocks.insert(name.into(), Arc::new(b));
+        let mut e = reference(name);
+        e.handle = src.new_handle();
+        src.model.push(e);
+    }
+    let mut host = Drawing::new_metric();
+    host.text_styles.push(cadcraft_engine::doc::TextStyle { name: "site_3|Notes".into(), ..Default::default() });
+    let mut s = Session::new();
+    s.open_drawing(src, "library", None);
+    let handles: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("copyclip", &json!({"handles":handles})).unwrap();
+    s.open_drawing(host, "host", None);
+    s.execute("pasteclip", &json!({"at":[0,0]})).unwrap();
+    let xref = s.doc().unwrap().blocks.values().find(|b| b.xref_path.is_some()).unwrap().name.clone();
+    s.execute("-xref", &json!({"option":"detach","names":xref})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(radius(d, "site_2|Door"), 1.0, "{xref}");
+    assert!(d.text_styles.iter().any(|t| t.name == "site_3|Notes"), "{xref}");
+}
