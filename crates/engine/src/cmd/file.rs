@@ -608,7 +608,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 /// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
 /// index building since it opened measured it without them; where they changed what it measures it
 /// is no longer used, and one is started with them (otherwise this starts nothing).
-fn load_referenced(s: &mut Session, i: usize) {
+pub(super) fn load_referenced(s: &mut Session, i: usize) {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
     #[cfg(not(target_arch = "wasm32"))]
