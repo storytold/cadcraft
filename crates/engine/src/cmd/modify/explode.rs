@@ -478,7 +478,7 @@ fn explode_in(
 /// `space` with new handles. Dimensions, hatches and room labels follow the pieces their own
 /// objects became. Returns the new handles.
 pub(crate) fn push_pieces(d: &mut cadcraft_doc::Drawing, space: &cadcraft_doc::Space, mut pieces: Vec<Entity>) -> Vec<Handle> {
-    let mut copies = Vec::new();
+    let mut items = Vec::new();
     let mut rest = pieces.as_mut_slice();
     while !rest.is_empty() {
         // An associative array gives its source objects once for each item: each item has its own
@@ -486,7 +486,7 @@ pub(crate) fn push_pieces(d: &mut cadcraft_doc::Drawing, space: &cadcraft_doc::S
         let mut seen = HashSet::new();
         let n = rest.iter().take_while(|p| p.handle == Handle(0) || seen.insert(p.handle)).count();
         let (item, others) = rest.split_at_mut(n);
-        copies.extend(crate::cmd::blocks::renumber(d, item));
+        items.push(crate::cmd::blocks::renumber(d, item));
         crate::assoc::resnap(d, item);
         rest = others;
     }
@@ -498,8 +498,11 @@ pub(crate) fn push_pieces(d: &mut cadcraft_doc::Drawing, space: &cadcraft_doc::S
             st.push(p);
         }
     }
-    // Room labels of a file inserted exploded: its block still has their links.
-    crate::cmd::blocks::roomtag::relink(d, &copies);
+    // Room labels of a file inserted exploded: its block still has their links. Each item of an
+    // array follows its own copies of the outlines.
+    for copies in &items {
+        crate::cmd::blocks::roomtag::relink(d, copies);
+    }
     out
 }
 
