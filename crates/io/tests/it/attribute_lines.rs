@@ -164,6 +164,8 @@ fn a_line_edited_without_its_record_is_kept() {
         let twice = file.replace("340\n42\n", "340\n42\n340\n42\n");
         assert_eq!(texts(&read(&twice)), [("LABEL", format!("{edited}\nWELL 7").as_str()), ("ROOM", "B2")]);
     }
+    let missing = lines_file().replace("\nNORTH\n7\n", "\nNORTH  WEST\n7\n").replace("C1;NORTH}", "C1;NORTH WEST}").replace("340\n42\n", "340\n4F\n");
+    assert_eq!(texts(&read(&missing))[0], ("LABEL_001", "NORTH  WEST"));
     // Both lines cleared: neither the lines nor the record's text is lost.
     let cleared = lines_file().replace("\nNORTH\n7\n", "\n\n7\n").replace("\nWELL 7\n7\n", "\n\n7\n");
     let d = read(&cleared);
@@ -207,6 +209,15 @@ fn lines_moved_without_their_record_are_kept_where_they_are() {
     assert_eq!(texts(&read(&one)), [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
     let m = attributes(&read(&raise(one, "NORTH")))[0].multiline.clone().expect("multiline").mtext;
     assert_eq!((m.contents.as_str(), m.insert.z), ("{\\C1;NORTH}\\PWELL 7\\PEAST", 9.0));
+    // Seen from below, a line's point and rotation are in a plane of their own.
+    let below = |file: String, y: &str, x: &str| {
+        let normal = "210\n0\n220\n0\n230\n-1\n";
+        file.replacen(&format!("10\n2\n20\n{y}\n30\n0\n40\n2\n1\n"), &format!("10\n{x}\n20\n{y}\n30\n0\n40\n2\n{normal}1\n"), 1)
+    };
+    let file = lines_file().replace("\nEmbedded Object\n10\n2\n20\n56\n", "\nEmbedded Object\n11\n-1\n21\n0\n31\n0\n10\n2\n20\n56\n");
+    let first = below(file, "56", "-2");
+    assert_eq!(texts(&read(&below(first.clone(), "52.6", "-2"))), [("LABEL", "NORTH\nWELL 7"), ("ROOM", "B2")]);
+    assert_eq!(texts(&read(&below(first, "52.6", "-900")))[1], ("LABEL_002", "WELL 7"));
     // A text drawn away from its attribute's own point is not a moved one when it is read again.
     let mut d = read(&lines_file());
     edit(&mut d, |a| {
@@ -347,6 +358,7 @@ fn a_damaged_record_loses_no_attribute() {
 fn what_is_not_of_the_lines_stays() {
     let xdict = |at: &str| format!("102\n{{ACAD_XDICTIONARY\n360\n{at}\n102\n}}\n");
     let xdata = "1001\nACAD\n1000\nacme text\n";
+    let group = "102\n{ACME\n1\nacme text\n102\n}\n";
     // Where the groups of the first and of the second line end.
     let (first_end, second_end) = ("280\n1\n0\nATTRIB\n5\n42\n", "280\n1\n0\nATTRIB\n5\n43\n");
     let with_xdata = |end: &str| end.replace("280\n1\n", &format!("280\n1\n{xdata}"));
@@ -388,6 +400,9 @@ fn what_is_not_of_the_lines_stays() {
             "acme text",
         ),
         ("another line's extended data", vec![(second_end, with_xdata(second_end))], &all, "acme text"),
+        ("the record's extended data", vec![("44\n1\n0\nXRECORD\n5\n702\n", format!("44\n1\n{xdata}0\nXRECORD\n5\n702\n"))], &all, "acme text"),
+        ("another program's group in the record", vec![("5\n701\n", format!("5\n701\n{group}"))], &all, "acme text"),
+        ("another program's group in the dictionary", vec![("5\n70\n330\n", format!("5\n70\n{group}330\n"))], &all, "acme text"),
         ("the height's extended data", vec![(&(height.to_string() + "0\nENDSEC\n"), format!("{height}{xdata}0\nENDSEC\n"))], &one, "acme text"),
     ] {
         let mut file = lines_file();
@@ -403,6 +418,10 @@ fn what_is_not_of_the_lines_stays() {
             assert_eq!(&texts(&read(&text)), expected, "{what} in {version:?}");
         }
     }
+    // A dictionary with a group alone is not saved, but the lines of the open drawing stay.
+    let other = format!("0\nDICTIONARY\n5\n80\n{group}330\n42\n100\nAcDbDictionary\n281\n1\n{own_dictionary}");
+    let file = lines_file().replacen(second, &(second.to_string() + &xdict("80")), 1).replacen(own_dictionary, &other, 1);
+    assert_eq!(texts(&read(&file)), all);
 }
 
 /// Text that differs from its lines in how it is written only, and is far from the first one

@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use cadcraft_doc::{Drawing, MText, mtext_literal};
-use cadcraft_geom::Vec3;
+use cadcraft_geom::{Mat4, Vec3};
 use craft_dxf::mtext::unescape_codes;
 use craft_dxf::{Tag, Version};
 
@@ -46,6 +46,18 @@ fn is(t: &Tag, code: i32, text: &str) -> bool {
 /// Where a record's extended data starts.
 fn xdata_at(body: &[Tag]) -> usize {
     body.iter().position(|t| t.code >= 1000).unwrap_or(body.len())
+}
+
+/// Whether another program keeps something with a record: extended data, or a group of its own
+/// (`102 {ACME`, or an extension dictionary, which an attribute has for more) before the record's.
+fn has_application_data(body: &[Tag]) -> bool {
+    has_groups_but(body, &["{ACAD_REACTORS"])
+}
+
+/// The same, with the groups `known` left out.
+fn has_groups_but(body: &[Tag], known: &[&str]) -> bool {
+    let other = |t: &Tag| t.code == 102 && t.str_ref().is_some_and(|s| s.trim().starts_with('{')) && !known.iter().any(|k| is(t, 102, k));
+    xdata_at(body) < body.len() || body.iter().take_while(|t| t.code != 100).any(other)
 }
 
 /// The groups of an XRECORD's data in its record.
@@ -142,24 +154,25 @@ impl Found {
     /// annotation scales, or what another program keeps with it).
     fn has_data(&self, recs: &Recs, body: &[Tag]) -> bool {
         let h = head(body);
-        if xdata_at(body) < body.len() || h.handle.is_some_and(|h| self.names.contains_key(&h)) {
+        if has_groups_but(body, &["{ACAD_REACTORS", XDICT]) || h.handle.is_some_and(|h| self.names.contains_key(&h)) {
             return true;
         }
         if h.xdict.is_none_or(|x| !self.dictionaries.contains_key(&x)) {
             return false;
         }
         let own = self.dictionary(recs, body).and_then(|d| recs.get(d));
-        own.is_none_or(|(_, _, groups)| groups.iter().any(|t| matches!(t.code, 350 | 360 | 1000..)))
+        own.is_none_or(|(_, _, groups)| has_application_data(groups) || groups.iter().any(|t| matches!(t.code, 350 | 360)))
     }
 
     /// The attribute at `at` as the first line of a multiline one, when it is.
     fn first<'a>(&self, recs: &Recs<'a>, at: usize, place: (bool, usize)) -> Option<First<'a>> {
         let own = recs.get(at)?.2;
         let dictionary = self.dictionary(recs, own).filter(|_| own.iter().all(|t| t.code != 101))?;
-        let keys = entries(recs.get(dictionary)?.2);
+        // Another program's data is no entry: a dictionary with that alone would not stay.
+        let keys = entries(recs.get(dictionary).map(|r| r.2).filter(|d| !has_application_data(d))?);
         let (_, record) = keys.iter().find(|(k, h)| up(k) == RECORD && self.named_once(h))?;
         let record = *self.xrecords.get(record)?;
-        let stored = Stored::read(recs.get(record)?.2)?;
+        let stored = Stored::read(recs.get(record).map(|r| r.2).filter(|r| !has_application_data(r))?)?;
         Some(First { at, place, dictionary, keys, record, stored, others: Vec::new() })
     }
 }
@@ -291,7 +304,8 @@ fn without_record(recs: &Recs, found: &Found, dictionary: usize, keys: &[(String
         && let Some(rest) = without_height(body(shared))
     {
         // Only the cloning flag left: the record was for this alone.
-        let empty = data_of(&rest).and_then(|r| rest.get(r.start..)).is_some_and(|data| data.iter().all(|t| t.code == 280));
+        let flag_only = data_of(&rest).and_then(|r| rest.get(r)).is_some_and(|data| data.iter().all(|t| t.code == 280));
+        let empty = flag_only && !has_application_data(&rest);
         let mut record = Vec::new();
         if empty {
             gone.push(SHARED);
@@ -302,7 +316,7 @@ fn without_record(recs: &Recs, found: &Found, dictionary: usize, keys: &[(String
         changes.insert(record_start(recs, shared), record);
     }
     let own = body(dictionary);
-    let kept = xdata_at(own) < own.len() || keys.iter().any(|(k, _)| !gone.contains(&up(k).as_str()));
+    let kept = keys.iter().any(|(k, _)| !gone.contains(&up(k).as_str()));
     let mut record = Vec::new();
     if kept {
         record.push(Tag::s(0, "DICTIONARY"));
@@ -380,25 +394,24 @@ fn alike(line: impl Iterator<Item = char>, text: impl Iterator<Item = char>) -> 
 /// paragraph has the paragraph's.
 fn edited(lines: &[impl AsRef<str>], contents: &str) -> bool {
     let text = paragraphs(contents);
-    if !alike(lines.iter().flat_map(|l| shown(l.as_ref())), text.iter().flat_map(|p| shown(p))) {
-        return true;
-    }
-    let lines: Vec<Option<&str>> = lines.iter().map(|l| Some(l.as_ref())).collect();
-    // How a line has a tab, or the blanks around a fraction, is not known.
-    let known = |p: &str| !p.contains(['\t', STACKED]);
-    let blanks = |l: &str| spaced(l).collect::<String>().trim_end().to_string();
-    let respaced = |(l, p): (&Option<&str>, &String)| l.is_some_and(|l| known(p) && blanks(l) != blanks(p));
-    lines_of_paragraphs(text, &lines).is_some_and(|text| lines.iter().zip(&text).any(respaced))
+    let lines: Vec<&str> = lines.iter().map(|l| l.as_ref()).collect();
+    !alike(lines.iter().flat_map(|l| shown(l)), text.iter().flat_map(|p| shown(p)))
+        || respaced(text, &lines.into_iter().map(Some).collect::<Vec<_>>()) == Some(true)
 }
 
-/// The paragraphs `text` that `lines` are, each in its place, when each one that is not missing is.
-/// Of a wrapped text it is not known which part a missing line had.
-fn lines_of_paragraphs(text: Vec<String>, lines: &[Option<&str>]) -> Option<Vec<String>> {
+/// Whether one of `lines` has other blanks than its paragraph of `text`. `None` when they are not
+/// the paragraphs, each in its place: of a wrapped text it is not known which part a missing line
+/// had.
+fn respaced(text: Vec<String>, lines: &[Option<&str>]) -> Option<bool> {
     // A blank line may have been left out.
     let filled: Vec<String> = text.iter().filter(|p| shown(p).next().is_some()).cloned().collect();
     let are_lines =
         |text: &Vec<String>| text.len() == lines.len() && lines.iter().zip(text).all(|(l, p)| l.is_none_or(|l| alike(shown(l), shown(p))));
-    [text, filled].into_iter().find(are_lines)
+    let text = [text, filled].into_iter().find(are_lines)?;
+    // How a line has a tab, or the blanks around a fraction, is not known.
+    let known = |p: &str| !p.contains(['\t', STACKED]);
+    let blanks = |l: &str| spaced(l).collect::<String>().trim_end().to_string();
+    Some(lines.iter().zip(&text).any(|(l, p)| l.is_some_and(|l| known(p) && blanks(l) != blanks(p))))
 }
 
 /// MTEXT contents with [`STACKED`] for the separators in stacked text (`\S1/2;`).
@@ -480,7 +493,7 @@ impl<'a> Stored<'a> {
         let complete = there.len() == lines.len();
         let empty = cadcraft_fonts::plain_mtext(&contents).trim().is_empty();
         let blank = written.iter().all(|l| l.trim().is_empty());
-        if !empty && (blank || (!complete && lines_of_paragraphs(paragraphs(&contents), &texts).is_none())) {
+        if !empty && (blank || (!complete && respaced(paragraphs(&contents), &texts) != Some(false))) {
             return None;
         }
         let edited = (complete || empty) && !blank && edited(&written, &contents);
@@ -499,7 +512,8 @@ impl<'a> Stored<'a> {
             (m.insert, m.rotation) = (at, turn);
         }
         // A blank line can be anywhere.
-        let strays = there.iter().zip(&written).skip(1).any(|(l, text)| !text.trim().is_empty() && moved(l, &m, &extent).is_some());
+        let away = |l: &[Tag]| normal(l).map_or_else(|| moved(l, &m, &extent).is_some(), |n| !in_plane(l, n, &tags, &m, &extent));
+        let strays = there.iter().zip(&written).enumerate().any(|(i, (l, text))| (i == 0 || !text.trim().is_empty()) && away(l));
         (!strays).then_some((tags, moved_to.is_some()))
     }
 
@@ -564,20 +578,51 @@ impl Extent {
     }
 }
 
+/// The normal of the plane a line is in, when that is not the drawing's own.
+fn normal(own: &[Tag]) -> Option<Vec3> {
+    let value = |c: i32, or: f64| own.iter().find(|t| t.code == c).map_or(or, Tag::f64);
+    let n = Vec3::new(value(210, 0.0), value(220, 0.0), value(230, 1.0));
+    (n.x != 0.0 || n.y != 0.0 || n.z <= 0.0).then_some(n)
+}
+
+/// A line's own point, and its rotation.
+fn place(own: &[Tag]) -> Option<(Vec3, f64)> {
+    let value = |c: i32| own.iter().find(|t| t.code == c).map(Tag::f64);
+    let at = |c: i32| Some(Vec3::new(value(c)?, value(c + 10)?, value(c + 20).unwrap_or(0.0)));
+    let justified = [72, 74].iter().any(|c| value(*c).is_some_and(|j| j != 0.0));
+    let point = if justified { at(11).or_else(|| at(10)) } else { at(10) }?;
+    Some((point, value(50).unwrap_or(0.0).to_radians()))
+}
+
+/// Whether the line `own`, in the plane of the normal `n`, is in the text `m` as the record has it
+/// (`mtext` are its groups). The line's point and rotation are in that plane, the text's are not.
+fn in_plane(own: &[Tag], n: Vec3, mtext: &[Tag], m: &MText, extent: &Extent) -> bool {
+    let Some((at, turn)) = place(own) else { return false };
+    let vector = |c: i32| {
+        let value = |c: i32| mtext.iter().find(|t| t.code == c).map(Tag::f64);
+        Some(Vec3::new(value(c)?, value(c + 10)?, value(c + 20).unwrap_or(0.0)))
+    };
+    let along = |n: Vec3, turn: f64| Mat4::ocs(n).apply(Vec3::new(turn.cos(), turn.sin(), 0.0));
+    let turned = mtext.iter().find(|t| t.code == 50).map_or(0.0, Tag::f64).to_radians();
+    let text = vector(11).filter(|v| *v != Vec3::ZERO).unwrap_or_else(|| along(vector(210).unwrap_or(Vec3::Z), turned)).normalized();
+    let from = Mat4::ocs(n).apply(at) - m.insert;
+    let height = own.iter().find(|t| t.code == 40).map_or(m.height, Tag::f64);
+    let level = from.dot(n.normalized()).abs() <= 1e-6 * at.len().max(1.0);
+    level && from.len() <= extent.reach + 2.0 * height && along(n, turn).dot(text) > 0.9999
+}
+
 /// Where the line `own` puts the multiline text `m`, and its rotation, when that is not where the
 /// record has it: a program that knows nothing of the record leaves it behind when it moves or
 /// turns the block reference. The line is somewhere in the text it is a line of, so only one
 /// farther away than the text reaches was moved.
 fn moved(own: &[Tag], m: &MText, extent: &Extent) -> Option<(Vec3, f64)> {
-    let value = |c: i32| own.iter().find(|t| t.code == c).map(Tag::f64);
-    let at = |c: i32| Some(Vec3::new(value(c)?, value(c + 10)?, value(c + 20).unwrap_or(0.0)));
     // In another plane the line's point and the text's are in different coordinates.
-    if value(210).is_some_and(|x| x != 0.0) || value(220).is_some_and(|y| y != 0.0) || value(230).is_some_and(|z| z <= 0.0) {
+    if normal(own).is_some() {
         return None;
     }
+    let (line, turn) = place(own)?;
+    let value = |c: i32| own.iter().find(|t| t.code == c).map(Tag::f64);
     let rise = value(74).unwrap_or(0.0);
-    let line = if rise != 0.0 || value(72).is_some_and(|h| h != 0.0) { at(11).or_else(|| at(10)) } else { at(10) }?;
-    let turn = value(50).unwrap_or(0.0).to_radians();
     let height = value(40).unwrap_or(m.height);
     let turned = (turn - m.rotation).sin().abs() > 0.01 || (turn - m.rotation).cos() < 0.0;
     if !turned && line.xy().dist(m.insert.xy()) <= extent.reach + 2.0 * height {
