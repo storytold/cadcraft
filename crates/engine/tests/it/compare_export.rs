@@ -1246,6 +1246,41 @@ fn the_order_of_references_to_a_deep_chain_makes_no_difference() {
     assert_eq!(r["counts"]["common"], 2, "{r}");
 }
 
+/// A large block reached at many depths is read once, so it leaves enough of the comparison's limit
+/// for the blocks after it.
+#[test]
+fn a_large_block_at_many_depths_leaves_the_next_block_to_be_compared() {
+    use cadcraft_engine::doc::MAX_BLOCK_DEPTH;
+    let drawing = |end: f64| {
+        let mut d = Drawing::new_metric();
+        deep_chain(&mut d, line(1.0));
+        let mut big = Block::new("W0");
+        for x in 0..70_000 {
+            big.entities.push(Entity::new(d.new_handle(), line(f64::from(x))));
+        }
+        big.entities.push(Entity::new(d.new_handle(), EntityKind::Insert(insert("B0"))));
+        d.blocks.insert("W0".into(), Arc::new(big));
+        for k in 0..MAX_BLOCK_DEPTH {
+            let mut w = Block::new(&format!("W{}", k + 1));
+            w.entities.push(Entity::new(d.new_handle(), EntityKind::Insert(insert(&format!("W{k}")))));
+            d.blocks.insert(w.name.clone(), Arc::new(w));
+        }
+        let mut z = Block::new("Z");
+        z.entities.push(Entity::new(d.new_handle(), line(end)));
+        d.blocks.insert("Z".into(), Arc::new(z));
+        for n in (0..=MAX_BLOCK_DEPTH).map(|k| format!("W{k}")).chain(["Z".into()]) {
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(&n))).unwrap();
+        }
+        d
+    };
+    let (cur, other) = (drawing(1.0), drawing(2.0));
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(r["counts"]["changed"], 1, "{r}");
+}
+
 /// Two dimensions of a block can share one generated block here and have one each in the other
 /// drawing: a link into either names the copy of the shared one.
 #[test]

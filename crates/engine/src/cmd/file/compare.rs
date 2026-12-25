@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityKind, Handle, MAX_BLOCK_DEPTH, Space, entity_bounds_cached, xdata_apps};
+use cadcraft_doc::{Block, BlockBoundsCache, Drawing, Entity, EntityKind, Handle, MAX_BLOCK_DEPTH, Space, entity_bounds_cached, xdata_apps};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -150,6 +150,9 @@ fn round(v: &mut Value, depth: usize) {
 /// block definition's contents.
 struct Signer<'a> {
     d: &'a Drawing,
+    /// What each block holds: a hash of it without the blocks it refers to, and their names. It is
+    /// read once, from whatever depths the block is reached.
+    contents: HashMap<String, Arc<(u64, Vec<String>)>>,
     /// Blocks read whole: the signature, and how many levels of blocks are nested below.
     blocks: HashMap<String, (u64, usize)>,
     /// Blocks read from some depth that hold others past [`MAX_BLOCK_DEPTH`], signed by name only:
@@ -170,42 +173,29 @@ struct Signer<'a> {
 
 impl<'a> Signer<'a> {
     fn new(d: &'a Drawing) -> Self {
-        Signer { d, blocks: HashMap::new(), cut: HashMap::new(), reached: 0, work: 0, frames: None }
+        Signer { d, contents: HashMap::new(), blocks: HashMap::new(), cut: HashMap::new(), reached: 0, work: 0, frames: None }
     }
     /// A signer whose block signatures also cover what changes how a reference draws the block.
     fn with_frames(d: &'a Drawing, folder: Option<&'a std::path::Path>) -> Self {
         Signer { frames: Some(folder), ..Signer::new(d) }
     }
-    fn geometry(&mut self, k: &EntityKind, depth: usize) -> u64 {
+    /// The signature of a top-level object's geometry, with the blocks it refers to.
+    fn geometry(&mut self, k: &EntityKind) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let mut v = serde_json::to_value(k).unwrap_or(Value::Null);
-        // What is derived from the geometry is not compared: a dimension's generated block, its
-        // cached measurement, and its text position unless the user placed the text.
-        if let (Some(o), EntityKind::Dimension(dm)) = (v.as_object_mut(), k) {
-            o.remove("block");
-            o.remove("measurement");
-            if !dm.user_text_pos {
-                o.remove("textMid");
-            }
-        }
-        round(&mut v, 0);
-        v.to_string().hash(&mut h);
-        if let EntityKind::Insert(i) = k {
-            self.block(&i.block, depth).hash(&mut h);
-        }
-        if self.frames.is_some()
-            && let EntityKind::MLeader(m) = k
-            && let Some(b) = &m.block
-        {
-            self.block(&b.block, depth).hash(&mut h);
-        }
-        if self.frames.is_some()
-            && let EntityKind::Dimension(dm) = k
-            && let Some(b) = &dm.block
-        {
-            self.block(b, depth).hash(&mut h);
+        own_geometry(k).hash(&mut h);
+        if let Some(n) = self.reference(k) {
+            self.block(n, 0).hash(&mut h);
         }
         h.finish()
+    }
+    /// The block an object's signature covers.
+    fn reference<'k>(&self, k: &'k EntityKind) -> Option<&'k str> {
+        match k {
+            EntityKind::Insert(i) => Some(&i.block),
+            EntityKind::MLeader(m) if self.frames.is_some() => m.block.as_ref().map(|b| b.block.as_str()),
+            EntityKind::Dimension(dm) if self.frames.is_some() => dm.block.as_deref(),
+            _ => None,
+        }
     }
     /// The signature of a block reached at `depth`. It does not depend on what was signed before:
     /// a cached one is used only where reading the block again would give the same.
@@ -235,32 +225,10 @@ impl<'a> Signer<'a> {
         if depth < MAX_BLOCK_DEPTH
             && let Some(b) = block
         {
-            if let Some(folder) = self.frames {
-                let mut xref = b.xref_path.clone();
-                if let Some(x) = xref.as_mut() {
-                    export::rebase_path(x, folder);
-                }
-                (format!("{:?}", b.base), b.units, b.annotative, b.xref_overlay, xref).hash(&mut h);
-            }
-            for e in b.entities.iter() {
-                if self.work >= MAX_BLOCK_WORK {
-                    break;
-                }
-                self.work += 1;
-                match self.frames {
-                    // An image's file and a table's data link, from the folder given.
-                    Some(folder) if matches!(e.kind, EntityKind::Image(_) | EntityKind::Table(_)) => {
-                        let mut k = e.kind.clone();
-                        export::rebase(&mut k, folder);
-                        self.geometry(&k, depth + 1).hash(&mut h);
-                    }
-                    _ => self.geometry(&e.kind, depth + 1).hash(&mut h),
-                }
-                properties(e).hash(&mut h);
-                if self.frames.is_some() {
-                    let c = &e.common;
-                    format!("{:?}|{}|{}|{:?}", c.transparency, c.visible, (c.thickness * 1e6).round(), c.extrusion).hash(&mut h);
-                }
+            let contents = self.contents(&key, b);
+            contents.0.hash(&mut h);
+            for n in &contents.1 {
+                self.block(n, depth + 1).hash(&mut h);
             }
         }
         let v = h.finish();
@@ -272,6 +240,66 @@ impl<'a> Signer<'a> {
         self.reached = self.reached.max(outer);
         v
     }
+    /// What block `b`, `key` in lower case, holds itself.
+    fn contents(&mut self, key: &str, b: &Block) -> Arc<(u64, Vec<String>)> {
+        if let Some(c) = self.contents.get(key) {
+            return c.clone();
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut refs = Vec::new();
+        if let Some(folder) = self.frames {
+            let mut xref = b.xref_path.clone();
+            if let Some(x) = xref.as_mut() {
+                export::rebase_path(x, folder);
+            }
+            (format!("{:?}", b.base), b.units, b.annotative, b.xref_overlay, xref).hash(&mut h);
+        }
+        for e in b.entities.iter() {
+            if self.work >= MAX_BLOCK_WORK {
+                break;
+            }
+            self.work += 1;
+            match self.frames {
+                // An image's file and a table's data link, from the folder given.
+                Some(folder) if matches!(e.kind, EntityKind::Image(_) | EntityKind::Table(_)) => {
+                    let mut k = e.kind.clone();
+                    export::rebase(&mut k, folder);
+                    own_geometry(&k).hash(&mut h);
+                }
+                _ => own_geometry(&e.kind).hash(&mut h),
+            }
+            // Whether there is a block is part of the hash, so the names line up with the objects.
+            let reference = self.reference(&e.kind);
+            reference.is_some().hash(&mut h);
+            refs.extend(reference.map(str::to_string));
+            properties(e).hash(&mut h);
+            if self.frames.is_some() {
+                let c = &e.common;
+                format!("{:?}|{}|{}|{:?}", c.transparency, c.visible, (c.thickness * 1e6).round(), c.extrusion).hash(&mut h);
+            }
+        }
+        let c = Arc::new((h.finish(), refs));
+        self.contents.insert(key.to_string(), c.clone());
+        c
+    }
+}
+
+/// A hash of an object's geometry, without the block it refers to.
+fn own_geometry(k: &EntityKind) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut v = serde_json::to_value(k).unwrap_or(Value::Null);
+    // What is derived from the geometry is not compared: a dimension's generated block, its
+    // cached measurement, and its text position unless the user placed the text.
+    if let (Some(o), EntityKind::Dimension(dm)) = (v.as_object_mut(), k) {
+        o.remove("block");
+        o.remove("measurement");
+        if !dm.user_text_pos {
+            o.remove("textMid");
+        }
+    }
+    round(&mut v, 0);
+    v.to_string().hash(&mut h);
+    h.finish()
 }
 
 fn properties(e: &Entity) -> u64 {
@@ -344,7 +372,7 @@ fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut bool)
         if xdata {
             xdata_groups(e, false).hash(&mut h);
         }
-        out.push(Obj { e, geom: sg.geometry(&e.kind, 0), props: properties(e), xdata: h.finish() });
+        out.push(Obj { e, geom: sg.geometry(&e.kind), props: properties(e), xdata: h.finish() });
     }
     out
 }
