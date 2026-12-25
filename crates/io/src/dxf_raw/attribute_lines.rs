@@ -137,12 +137,12 @@ impl Found {
         (owner.is_none() || owner == h.handle).then_some(at)
     }
 
-    /// Whether something else is about the line `body` itself: another object names it, or there is
-    /// something in its extension dictionary, or in one it shares (its annotation scales, or what
-    /// another program keeps with it).
+    /// Whether something else is about the line `body` itself: another object names it, or it has
+    /// extended data, or there is something in its extension dictionary, or in one it shares (its
+    /// annotation scales, or what another program keeps with it).
     fn has_data(&self, recs: &Recs, body: &[Tag]) -> bool {
         let h = head(body);
-        if h.handle.is_some_and(|h| self.names.contains_key(&h)) {
+        if xdata_at(body) < body.len() || h.handle.is_some_and(|h| self.names.contains_key(&h)) {
             return true;
         }
         if h.xdict.is_none_or(|x| !self.dictionaries.contains_key(&x)) {
@@ -197,8 +197,8 @@ struct First<'a> {
     keys: Vec<(String, String)>,
     record: usize,
     stored: Stored<'a>,
-    /// The other lines, without any that is missing.
-    others: Vec<usize>,
+    /// The other lines the record names, `None` for one that is missing.
+    others: Vec<Option<usize>>,
 }
 
 /// An attribute that can be a further line of another one.
@@ -214,37 +214,6 @@ impl Line {
         let number = self.tag.strip_prefix(&up(tag)).and_then(|rest| rest.strip_prefix('_'));
         self.place == place && number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     }
-}
-
-/// The extended data of a record, by application.
-fn applications(body: &[Tag]) -> Vec<(String, &[Tag])> {
-    let xdata = body.get(xdata_at(body)..).unwrap_or_default();
-    let starts: Vec<usize> = xdata.iter().enumerate().filter(|(_, t)| t.code == 1001).map(|(i, _)| i).collect();
-    let ends = starts.iter().skip(1).copied().chain([xdata.len()]);
-    starts
-        .iter()
-        .zip(ends)
-        .filter_map(|(&start, end)| xdata.get(start..end))
-        .map(|data| (up(&data.first().map(Tag::str).unwrap_or_default()), data))
-        .collect()
-}
-
-/// The extended data of the further lines `others` that the first line `own` has none of; `None`
-/// when two of them have different data of one application, of which an attribute has one only.
-fn further_xdata<'a>(own: &'a [Tag], others: impl Iterator<Item = &'a [Tag]>) -> Option<Vec<Tag>> {
-    let mut known: HashMap<String, &[Tag]> = applications(own).into_iter().collect();
-    let mut out = Vec::new();
-    for (name, data) in others.flat_map(applications) {
-        match known.get(&name) {
-            Some(same) if *same == data => {}
-            Some(_) => return None,
-            None => {
-                known.insert(name, data);
-                out.extend(data.iter().cloned());
-            }
-        }
-    }
-    Some(out)
 }
 
 /// The lines of each multiline attribute as one attribute with its MTEXT embedded, as a 2018 file
@@ -274,14 +243,12 @@ fn firsts<'a>(recs: &Recs<'a>, found: &Found) -> Vec<First<'a>> {
     }
     let mut claims: HashMap<usize, usize> = HashMap::new();
     for First { place, stored, others, .. } in &mut firsts {
-        let mut seen = HashSet::new();
-        let own = stored.lines.iter().filter_map(|h| lines.get(h)).filter(|l| l.is_of(&stored.tag, *place));
-        others.extend(own.map(|l| l.at).filter(|l| seen.insert(*l)));
-        for line in others {
+        others.extend(stored.lines.iter().map(|h| lines.get(h).filter(|l| l.is_of(&stored.tag, *place)).map(|l| l.at)));
+        for line in others.iter().flatten() {
             *claims.entry(*line).or_default() += 1;
         }
     }
-    firsts.retain(|f| f.others.iter().all(|l| claims.get(l) == Some(&1)));
+    firsts.retain(|f| f.others.iter().flatten().all(|l| claims.get(l) == Some(&1)));
     firsts
 }
 
@@ -292,18 +259,15 @@ fn joined(tags: &[Tag]) -> Changes {
     let mut changes = Changes::new();
     for First { at, place, dictionary, keys, record, stored, others } in firsts(&recs, &found) {
         // What one attribute has no place for stays with the lines.
-        if others.iter().any(|&l| found.has_data(&recs, body(l))) {
+        if others.iter().flatten().any(|&l| found.has_data(&recs, body(l))) {
             continue;
         }
-        let Some(further) = further_xdata(body(at), others.iter().map(|&l| body(l))) else { continue };
-        let lines: Vec<&[Tag]> = std::iter::once(at).chain(others.iter().copied()).map(body).collect();
-        let Some(text) = stored.text(&lines, others.len() == stored.lines.len()) else { continue };
+        let lines: Vec<Option<&[Tag]>> = std::iter::once(Some(at)).chain(others.iter().copied()).map(|l| l.map(body)).collect();
+        let Some(text) = stored.text(&lines) else { continue };
         let kept = without_record(&recs, &found, dictionary, &keys, &mut changes);
         changes.insert(record_start(&recs, record), Vec::new());
-        let mut whole = stored.attribute(body(at), place.0, text, kept);
-        whole.extend(further);
-        changes.insert(record_start(&recs, at), whole);
-        for line in others {
+        changes.insert(record_start(&recs, at), stored.attribute(body(at), place.0, text, kept));
+        for line in others.into_iter().flatten() {
             changes.insert(record_start(&recs, line), Vec::new());
             // Its extension dictionary goes with it.
             if let Some(d) = found.dictionary(&recs, body(line)) {
@@ -386,39 +350,39 @@ fn shown(line: &str) -> impl Iterator<Item = char> {
     cadcraft_fonts::decode_controls(line).into_iter().map(|(c, _, _)| c).filter(|c| !c.is_whitespace() && !c.is_control())
 }
 
-/// Those of the MTEXT `contents`, with [`STACKED`] for the separators in stacked text.
-fn shown_mtext(contents: &str) -> String {
-    cadcraft_fonts::plain_mtext(&with_marked_stacks(contents)).split('\n').flat_map(shown).collect()
+/// Those of each paragraph of the MTEXT `contents`, with [`STACKED`] for the separators in stacked
+/// text.
+fn shown_paragraphs(contents: &str) -> Vec<String> {
+    cadcraft_fonts::plain_mtext(&with_marked_stacks(contents)).split('\n').map(|p| shown(p).collect()).collect()
 }
 
-/// Whether `lines` are the text of the MTEXT `contents`, however it is broken into lines: where a
-/// line was wrapped the two have different blanks. A fraction drawn stacked can have any separator
-/// in a line, or none.
-fn same_text(lines: &[String], contents: &str) -> bool {
-    let mut lines = lines.iter().flat_map(|l| shown(l)).peekable();
-    for c in shown_mtext(contents).chars() {
+/// Whether the characters `line` are `text`, of [`shown_paragraphs`]. A fraction drawn stacked can
+/// have any separator in a line, or none.
+fn alike(line: impl Iterator<Item = char>, text: &str) -> bool {
+    let mut line = line.peekable();
+    for c in text.chars() {
         if c == STACKED {
-            lines.next_if(|s| matches!(*s, '/' | '#' | '^' | STACKED));
-        } else if lines.next() != Some(c) {
+            line.next_if(|s| matches!(*s, '/' | '#' | '^' | STACKED));
+        } else if line.next() != Some(c) {
             return false;
         }
     }
-    lines.next().is_none()
+    line.next().is_none()
 }
 
-/// Whether the text of the MTEXT `contents` has that of each of `lines` in it, one after another.
-fn has_text(contents: &str, lines: &[String]) -> bool {
-    let text = shown_mtext(contents);
-    let stacked = text.contains(STACKED);
-    let compared = |c: &char| !(stacked && matches!(c, '/' | '#' | '^' | &STACKED));
-    let text: String = text.chars().filter(compared).collect();
-    let mut rest = text.as_str();
-    lines.iter().all(|line| {
-        let line: String = shown(line).filter(compared).collect();
-        let after = rest.split_once(line.as_str()).map(|(_, after)| after);
-        rest = after.unwrap_or_default();
-        after.is_some()
-    })
+/// Whether `lines` are the text of the MTEXT `contents`, however it is broken into lines: where a
+/// line was wrapped the two have different blanks.
+fn same_text(lines: &[impl AsRef<str>], contents: &str) -> bool {
+    alike(lines.iter().flat_map(|l| shown(l.as_ref())), &shown_paragraphs(contents).concat())
+}
+
+/// Whether each of `lines` that is not missing is known to be as it was: a paragraph of the MTEXT
+/// `contents`, in its place. Of a wrapped text it is not known which part a missing line had.
+fn has_lines(contents: &str, lines: &[Option<String>]) -> bool {
+    let all = shown_paragraphs(contents);
+    // A blank line may have been left out.
+    let filled: Vec<String> = all.iter().filter(|p| !p.is_empty()).cloned().collect();
+    [all, filled].iter().any(|text| text.len() == lines.len() && lines.iter().zip(text).all(|(l, p)| l.as_ref().is_none_or(|l| alike(shown(l), p))))
 }
 
 /// MTEXT contents with [`STACKED`] for the separators in stacked text (`\S1/2;`).
@@ -464,9 +428,11 @@ impl<'a> Stored<'a> {
         }
         let point = |c: i32| own.iter().find(|t| t.code == c).map(|t| Tag::new(c + 1, t.value.clone()));
         let at = if own.iter().any(|t| t.code == 10) { [10, 20, 30].into_iter().filter_map(point).collect() } else { Vec::new() };
+        let mut seen = HashSet::new();
         Some(Stored {
             locked: own.iter().filter(|t| t.code == 70).nth(1).map(|t| t.i64() != 0),
-            lines: own.iter().filter(|t| t.code == 340).map(|t| norm(&t.str())).collect(),
+            // A line named twice is still one line.
+            lines: own.iter().filter(|t| t.code == 340).filter_map(|t| named(Some(norm(&t.str())))).filter(|h| seen.insert(h.clone())).collect(),
             at,
             tag,
             mtext,
@@ -476,26 +442,31 @@ impl<'a> Stored<'a> {
     /// The MTEXT's groups with the text and the place of the lines, the first one first, where
     /// these are not the record's: a program that knows nothing of the record (CADCraft was one)
     /// leaves it as it was when a line is edited, so the lines are the newer ones. Whether the
-    /// place is theirs comes with it. `None` when one attribute cannot be both: a line was moved
-    /// alone, or was edited while another one is missing (`complete`: none is).
-    fn text(&self, lines: &[&[Tag]], complete: bool) -> Option<(Vec<Tag>, bool)> {
+    /// place is theirs comes with it. `None` when one attribute cannot be both, or cannot be known
+    /// to be: a line was moved alone, all of them are blank, or one is missing (`None`) and the
+    /// others may have been edited.
+    fn text(&self, lines: &[Option<&[Tag]>]) -> Option<(Vec<Tag>, bool)> {
         let text = |t: &&&Tag| matches!(t.code, 1 | 3);
         let contents: String = self.mtext.iter().filter(text).map(|t| t.str()).collect();
         let contents = mtext_dxf::decode_contents(&contents);
-        let written: Vec<String> = lines.iter().map(|l| line_text(l)).collect();
-        let known = complete || cadcraft_fonts::plain_mtext(&contents).trim().is_empty();
-        if !known && !has_text(&contents, &written) {
+        let texts: Vec<Option<String>> = lines.iter().map(|l| l.map(line_text)).collect();
+        let written: Vec<&str> = texts.iter().flatten().map(String::as_str).collect();
+        let there: Vec<&[Tag]> = lines.iter().flatten().copied().collect();
+        let complete = there.len() == lines.len();
+        let empty = cadcraft_fonts::plain_mtext(&contents).trim().is_empty();
+        let blank = written.iter().all(|l| l.trim().is_empty());
+        if !empty && (blank || (!complete && !has_lines(&contents, &texts))) {
             return None;
         }
-        let edited = known && written.iter().any(|l| !l.trim().is_empty()) && !same_text(&written, &contents);
+        let edited = (complete || empty) && !blank && !same_text(&written, &contents);
         let mut tags: Vec<Tag> = self.mtext.iter().filter(|t| !(edited && text(t))).map(|t| (*t).clone()).collect();
         if edited {
             tags.push(Tag::s(1, mtext_dxf::encode_contents(&mtext_literal(&written.join("\n")))));
         }
         // How far the text reaches is not known without all of its lines.
-        let Some(first) = lines.first().filter(|_| complete) else { return Some((tags, false)) };
+        let Some(first) = there.first().filter(|_| complete) else { return Some((tags, false)) };
         let mut m = embedded_mtext(&tags);
-        let extent = Extent::new(first, &m, lines.len());
+        let extent = Extent::new(first, &m, there.len());
         let moved_to = moved(first, &m, &extent);
         if let Some((at, turn)) = moved_to {
             tags.retain(|t| !matches!(t.code, 10 | 11 | 20 | 21 | 30 | 31 | 50));
@@ -504,7 +475,7 @@ impl<'a> Stored<'a> {
             (m.insert, m.rotation) = (at, turn);
         }
         // A blank line can be anywhere.
-        let strays = lines.iter().zip(&written).skip(1).any(|(l, text)| !text.trim().is_empty() && moved(l, &m, &extent).is_some());
+        let strays = there.iter().zip(&written).skip(1).any(|(l, text)| !text.trim().is_empty() && moved(l, &m, &extent).is_some());
         (!strays).then_some((tags, moved_to.is_some()))
     }
 
@@ -621,7 +592,7 @@ pub(crate) fn split_into_lines(tags: &mut Vec<Tag>, d: &Drawing, version: Versio
     if !(Version::R2007..Version::R2018).contains(&version) || !tags.iter().any(|t| t.code == 101) {
         return;
     }
-    let mut fresh = Fresh::new(tags);
+    let mut fresh = Fresh::beside_arbitrary(tags);
     let changes = lines_of(tags, d, &mut fresh);
     if changes.is_empty() {
         return;

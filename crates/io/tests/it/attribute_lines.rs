@@ -153,8 +153,19 @@ fn a_line_edited_without_its_record_is_kept() {
     let d = read(&lines_file().replace("\nWELL 7\n7\n", "\nWELL #7\n7\n"));
     assert_eq!(texts(&d)[0], ("LABEL", "NORTH\nWELL #7"));
     // Without all lines the record has the text; with an edited one too, one attribute has not both.
-    let missing = lines_file().replace("340\n42\n", "340\n4F\n").replace("\nNORTH\n7\n", "\nSOUTH\n7\n");
-    assert_eq!(texts(&read(&missing)), [("LABEL_001", "SOUTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
+    for edited in ["SOUTH", "NORT", ""] {
+        let file = lines_file().replace("\nNORTH\n7\n", &format!("\n{edited}\n7\n"));
+        let missing = file.replace("340\n42\n", "340\n4F\n");
+        assert_eq!(texts(&read(&missing)), [("LABEL_001", edited), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
+        // Named twice, the other line is there.
+        let twice = file.replace("340\n42\n", "340\n42\n340\n42\n");
+        assert_eq!(texts(&read(&twice)), [("LABEL", format!("{edited}\nWELL 7").as_str()), ("ROOM", "B2")]);
+    }
+    // Both lines cleared: neither the lines nor the record's text is lost.
+    let cleared = lines_file().replace("\nNORTH\n7\n", "\n\n7\n").replace("\nWELL 7\n7\n", "\n\n7\n");
+    let d = read(&cleared);
+    assert_eq!(texts(&d), [("LABEL_001", ""), ("LABEL_002", ""), ("ROOM", "B2")]);
+    assert!(saved(&d, Version::R2013).lines().any(|l| l == "{\\C1;NORTH}\\PWELL 7"));
     // The same text wrapped at other places is no edit: the formatting stays.
     let d = read(&lines_file().replace("\nNORTH\n7\n", "\nNORTH WELL\n7\n").replace("\nWELL 7\n7\n", "\n7\n7\n"));
     assert_eq!(attributes(&d)[0].multiline.as_ref().unwrap().mtext.contents, "{\\C1;NORTH}\\PWELL 7");
@@ -272,6 +283,27 @@ fn the_extension_dictionary_keeps_its_other_entries() {
     }
 }
 
+/// A handle another program keeps that names nothing (group 320) still names nothing in the file
+/// written: no line and no record gets that number.
+#[test]
+fn a_kept_handle_of_nothing_names_no_line() {
+    let file = |handle: &str| {
+        let entry = "281\n1\n3\nACME\n350\n80\n0\nDICTIONARY\n5\n60\n";
+        let record = format!("0\nXRECORD\n5\n80\n330\nC\n100\nAcDbXrecord\n280\n1\n320\n{handle}\n0\nDICTIONARY\n5\n70\n");
+        lines_file().replace("281\n1\n0\nDICTIONARY\n5\n60\n", entry).replace("0\nDICTIONARY\n5\n70\n", &record)
+    };
+    let written = |handle: &str| records_of(&saved(&read(&file(handle)), Version::R2013), "ATTRIB");
+    let second = written("FFFF0")[1].clone();
+    assert_eq!(values(&second, "2"), ["LABEL_002"]);
+    let taken = values(&second, "5")[0];
+    let text = saved(&read(&file(taken)), Version::R2013);
+    let kept = records_of(&text, "XRECORD").into_iter().find(|r| !values(r, "320").is_empty()).expect("the kept record");
+    assert_eq!(values(&kept, "320"), [taken]);
+    for kind in ["ATTDEF", "ATTRIB", "DICTIONARY", "XRECORD"] {
+        assert!(records_of(&text, kind).iter().all(|r| values(r, "5") != [taken]), "{kind}");
+    }
+}
+
 /// A damaged record takes no attribute away that is not one of its lines.
 #[test]
 fn a_damaged_record_loses_no_attribute() {
@@ -328,12 +360,7 @@ fn what_is_not_of_the_lines_stays() {
             &all,
             "ACAD_MLATT",
         ),
-        (
-            "two data of an application",
-            vec![(first_end, with_xdata(first_end)), (second_end, with_xdata(second_end).replace("acme", "other"))],
-            &all,
-            "acme text",
-        ),
+        ("the first line's extended data", vec![(first_end, with_xdata(first_end))], &one, "acme text"),
         ("a record another object points to", vec![(root_end, root_with_entry.into()), (own_dictionary, pointing("701"))], &all, "ACAD_MLATT"),
         ("a line another object points to", vec![(root_end, root_with_entry.into()), (own_dictionary, pointing("42"))], &all, "ACAD_MLATT"),
         (
@@ -349,7 +376,7 @@ fn what_is_not_of_the_lines_stays() {
             &all,
             "acme text",
         ),
-        ("a line's extended data", vec![(second_end, with_xdata(second_end))], &one, "acme text"),
+        ("another line's extended data", vec![(second_end, with_xdata(second_end))], &all, "acme text"),
         ("the height's extended data", vec![(&(height.to_string() + "0\nENDSEC\n"), format!("{height}{xdata}0\nENDSEC\n"))], &one, "acme text"),
     ] {
         let mut file = lines_file();
