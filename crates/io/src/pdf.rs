@@ -663,6 +663,15 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
     }
 }
 
+/// Whether the file's opposite plot direction still describes the current paper. Saving the
+/// drawing uses the same rule as plotting it, so the direction a plot uses survives reopening.
+pub(crate) fn saved_half_turn_fits(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> bool {
+    matches!(rotation, 2 | 3)
+        && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+        && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+        && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
+}
+
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
@@ -672,12 +681,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     // opposite directions the file requested. Match the short and long sides independently of
     // dimension order, allowing small device-reported size differences but not a change of
     // paper or orientation.
-    let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
-        matches!(rotation, 2 | 3)
-            && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
-            && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
-            && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
-    });
+    let half_turn = page.file_paper.is_some_and(|kept| saved_half_turn_fits(&page, kept));
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });

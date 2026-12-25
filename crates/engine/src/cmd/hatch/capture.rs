@@ -59,6 +59,7 @@ fn captured_family(start: Vec2, end: Vec2, u: Vec2, v: Vec2, m: i32, n: i32) -> 
         angle: dir.y.atan2(dir.x).to_degrees(),
         delta: (neighbour.dot(dir), u.cross(v) / period),
         dashes: if len >= period { Vec::new() } else { vec![len, len - period] },
+        file: None,
     }
 }
 

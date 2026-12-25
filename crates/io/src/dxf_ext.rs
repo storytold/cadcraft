@@ -41,6 +41,9 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
+/// Named-object-dictionary key of the XRECORD an autosave has when its visual styles in the older
+/// layout came from a file before 2013 ([`cadcraft_doc::foreign::Foreign::older_styles`]).
+pub(crate) const OLDER_STYLES_KEY: &str = "CADCRAFT_OLDERSTYLES";
 /// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
 /// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
 /// meaning of its own, and a drawing that stores none is written without it.
