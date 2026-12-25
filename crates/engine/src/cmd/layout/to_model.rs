@@ -12,14 +12,14 @@
 mod place;
 mod region;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoDraw, AssocSnap, Block, Dimension, Drawing, Entity, EntityKind, EntityStore, HVal, Handle, Insert, Layer, Layout, Line, LwPolyline, MLeader,
-    Space, TagKey, Unknown, Viewport, ViewportBounds, XrefStatus, anno_draw,
+    AnnoDraw, Block, Dimension, Drawing, Entity, EntityKind, EntityStore, HVal, Handle, Insert, Layer, Layout, Line, LwPolyline, MLeader, Space,
+    TagKey, Unknown, Viewport, ViewportBounds, XrefStatus, anno_draw,
 };
 use cadcraft_geom::{Bounds2, PolyVertex, Vec2, Vec3};
 use serde_json::{Value, json};
@@ -630,8 +630,9 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
         block.array = None;
         let made: Vec<(Handle, Handle)> = b.entities.iter().map(|e| (e.handle, w.new_handle())).collect();
         let copies = made.iter().copied().filter(|(old, _)| *old != Handle(0)).collect();
-        for (mut e, (_, new)) in b.entities.into_iter().zip(made) {
-            follow_copies(&mut e.kind, &copies);
+        let mut ents = b.entities;
+        wblock::relink(&mut ents, &copies);
+        for (mut e, (_, new)) in ents.into_iter().zip(made) {
             e.handle = new;
             block.entities.push(e);
         }
@@ -640,13 +641,10 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
     report.objects = out.len();
     // What is on the sheet itself is there once. What a viewport shows is at another size: nothing
     // goes on following that.
-    let on_sheet: HashSet<Handle> = layout.entities.iter().map(|e| e.handle).filter(|h| !through.contains(h)).collect();
-    let before: Vec<Handle> = out.iter().map(|e| e.handle).collect();
+    let on_sheet: BTreeMap<Handle, Handle> = layout.entities.iter().map(|e| (e.handle, e.handle)).filter(|(h, _)| !through.contains(h)).collect();
+    let mut out = out;
+    wblock::relink(&mut out, &on_sheet);
     let mut new = wblock::with_objects(&w, out.into_iter());
-    let after = new.model.handles();
-    let copies: HashMap<Handle, Handle> = before.into_iter().zip(after).filter(|(old, _)| on_sheet.contains(old)).collect();
-    let attached = |e: &Entity| matches!(&e.kind, EntityKind::Dimension(_) | EntityKind::Hatch(_)).then_some(());
-    new.model.modify_each(attached, |e, ()| follow_copies(&mut e.kind, &copies));
     // The outlines, or the drawing's unit, are others now: the labels say what the sheet shows.
     roomtag::release(&mut new);
     new.plot_style_tables = src.plot_style_tables.clone();
@@ -654,25 +652,6 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
     report.attached.sort();
     settings(&mut new, page_mm);
     Ok((new, report))
-}
-
-/// Dimensions and hatches follow the `copies` (old handle to new) of the objects they were made on;
-/// one whose object has no copy is let go, and stays as it is drawn.
-fn follow_copies(k: &mut EntityKind, copies: &HashMap<Handle, Handle>) {
-    let follow = |h: &mut Handle| copies.get(h).map(|new| *h = *new).is_some();
-    match k {
-        EntityKind::Dimension(dm) => {
-            dm.assoc.retain_mut(|a| follow(&mut a.handle) && if let AssocSnap::Intersection { other } = &mut a.snap { follow(other) } else { true })
-        }
-        EntityKind::Hatch(h) => {
-            let whole = h.loops.iter().flat_map(|l| &l.sources).all(|s| copies.contains_key(s));
-            h.associative &= whole;
-            for l in &mut h.loops {
-                l.sources = l.sources.iter().filter(|_| whole).filter_map(|s| copies.get(s).copied()).collect();
-            }
-        }
-        _ => {}
-    }
 }
 
 /// The export of one layout as it goes.
