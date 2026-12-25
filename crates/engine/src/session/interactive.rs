@@ -344,25 +344,21 @@ impl Session {
         // How a typed point was typed travels with it to the command that gets it, and no further:
         // not to a routine resumed afterwards, nor to a point a modifier builds from it.
         self.feed_typed = typed;
-        let r = self.input_to_command(input);
+        let (r, taken) = if self.running.is_some() && !self.point_mods.is_empty() {
+            self.feed_typed = None;
+            self.modifier_input(input)
+        } else {
+            (self.input_to_command(input), Some(0))
+        };
         self.feed_typed = None;
         // `'CAL` worked out a value for the prompt it was typed at. Given as a typed input of its
         // own, it is also what a paused routine carries on after.
         if let Some(a) = self.cal_answer.take()
             && self.running.is_some()
         {
-            let inputs = self.inputs;
-            let r = self.typed(&a);
-            // A value a point modifier takes (`<90`, TK, FROM) is no input of its own. A point
-            // that completes the angle override has gone to the command, and the routine carries
-            // on; a modifier still pending took the value as part of the point it is working out,
-            // and the routine's pause still waits for that point.
-            if self.inputs == inputs && self.point_mods.is_empty() {
-                self.lisp_after_command_input();
-            }
-            return r;
+            return self.typed(&a);
         }
-        self.lisp_after_command_input();
+        self.lisp_after_command_input(taken);
         r
     }
 
@@ -386,10 +382,6 @@ impl Session {
                 return self.start(&last);
             }
             return Ok(());
-        }
-        if !self.point_mods.is_empty() {
-            self.feed_typed = None;
-            return self.modifier_input(input);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
         // point it was picked at.
@@ -795,6 +787,11 @@ impl Session {
     fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
         let st = self.state().ok()?;
         Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h), self.space_switches))
+    }
+
+    /// How many point modifiers are pending, with those of the command a transparent one runs inside.
+    pub(crate) fn pending_mods(&self) -> usize {
+        self.suspended_input.point_mods.len() + self.point_mods.len()
     }
 
     /// Take what is pending at the prompt, for a transparent command to run inside it.

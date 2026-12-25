@@ -209,6 +209,8 @@ struct Run {
     /// The drawing it runs in.
     uid: u64,
     waiting: Option<Need>,
+    /// How many point modifiers were pending when the `pause` it waits at began.
+    pause_mods: usize,
     /// A command-line expression: its value is printed at the end.
     print: bool,
     /// Undo label: the command (`c:` function) or "LISP".
@@ -364,6 +366,7 @@ impl Session {
             machine,
             uid,
             waiting: None,
+            pause_mods: 0,
             print,
             label,
             before,
@@ -552,6 +555,7 @@ impl Session {
                         continue;
                     }
                     run.waiting = Some(Need::Pause);
+                    run.pause_mods = self.pending_mods();
                     self.lisp.run = Some(run);
                     return;
                 }
@@ -836,14 +840,19 @@ impl Session {
         true
     }
 
-    /// After the running command took an input: a routine paused for it carries on.
-    pub(crate) fn lisp_after_command_input(&mut self) {
-        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause))) {
-            if let Some(r) = self.lisp.run.as_mut() {
-                r.waiting = None;
-                r.machine.resume(Value::Nil);
-            }
+    /// After an input at the running command: a routine paused for it carries on. `taken` is what took the input
+    /// ([`Self::modifier_input`]). A point modifier the routine gave itself (`"_from" pause`) is what the pause waits
+    /// for; one the user added at the pause only helps to make its point, so the pause goes on waiting.
+    pub(crate) fn lisp_after_command_input(&mut self, taken: Option<usize>) {
+        let pending = self.pending_mods();
+        let Some(r) = self.lisp.run.as_mut().filter(|r| matches!(r.waiting, Some(Need::Pause))) else { return };
+        if taken.is_some_and(|depth| depth <= r.pause_mods) {
+            r.waiting = None;
+            r.machine.resume(Value::Nil);
             self.lisp_drive();
+        } else {
+            // A modifier of the routine's own that is gone (a snap that found nothing) is no longer waited for.
+            r.pause_mods = r.pause_mods.min(pending);
         }
     }
 
