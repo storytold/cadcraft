@@ -1534,6 +1534,7 @@ menu	View	عرض
 	ATTEDIT: another command is still active.	تعذر تنفيذ ATTEDIT: لا يزال أمر آخر نشطاً.
 	Above	فوق
 	Above text	فوق النص
+	Add a boundary to enable OK: use {pick} or {select}.	لتفعيل زر «موافق»، أضف حدوداً باستخدام «{pick}» أو «{select}».
 	Add line family	إضافة مجموعة خطوط
 	Add vertex	إضافة رأس
 	Alias files (PGP)	ملفات الأسماء المختصرة (PGP)
@@ -1553,6 +1554,7 @@ menu	View	عرض
 	Alt suffix	لاحقة الوحدات البديلة
 	Alt zero suppression	إخفاء أصفار الوحدات البديلة
 	Alternate Units	وحدات بديلة
+	An export of the drawing as shown: the drawing keeps its own file.	تصدير للرسم كما يظهر: يبقى الرسم مرتبطاً بملفه الحالي.
 	Angle between	زاوية بين العناصر
 	Angle format	تنسيق الزاوية
 	Angle precision	دقة الزاوية
@@ -1590,6 +1592,7 @@ menu	View	عرض
 	Below	تحت
 	Best fit	أفضل ملاءمة
 	Big Font	خط إضافي
+	Binary DXF	ملف DXF ثنائي
 	Black	أسود
 	Block name:	اسم الكتلة:
 	Block:	كتلة:
@@ -1618,6 +1621,7 @@ menu	View	عرض
 	Choose mode for selected object conversion	اختر طريقة تحويل العناصر المحددة
 	Choose the area unit	اختر وحدة المساحة
 	Clear All	إلغاء تحديد الكل
+	Click empty space to clear the selection	إلغاء التحديد بالنقر في مكان فارغ
 	Clip Xref	اقتصاص المرجع الخارجي
 	Closed blank	مغلق مفرغ
 	Closed filled	مغلق ممتلئ
@@ -1693,6 +1697,7 @@ menu	View	عرض
 	Display text upside-down?	هل تريد عرض النص مقلوباً؟
 	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	المسافة من الركن الأيسر السفلي للمنطقة القابلة للطباعة؛ القيم من −100000 إلى 100000 مم
 	Do you want island detection?	هل تريد اكتشاف الجزر؟
+	Dock the command line below the drawing	تثبيت سطر الأوامر تحت الرسم
 	Dot	نقطة
 	Dot blank	نقطة مفرغة
 	Dot small	نقطة صغيرة
@@ -1973,6 +1978,7 @@ menu	View	عرض
 	Extended Trim	تشذيب موسع
 	Face	وجه
 	File name and path	اسم الملف ومساره
+	File type	نوع الملف
 	Fill angle	زاوية التوزيع
 	First point of mid	النقطة الأولى للمنتصف
 	First tracking point	نقطة التعقب الأولى
@@ -2234,6 +2240,7 @@ menu	View	عرض
 	Row spacing	تباعد الصفوف
 	Rows	صفوف
 	Run ALIASEDIT with the file's contents using its text parameter.	شغّل ALIASEDIT ومرر محتوى الملف عبر معامل النص.
+	Save As (file picker)	حفظ باسم (نافذة اختيار الملف)
 	Save As and Export will write DXF and DWG files as version {version}	ستُحفظ ملفات DXF وDWG بالإصدار {version} عند استخدام «حفظ باسم» أو «تصدير»
 	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	يحتفظ «حفظ باسم» بالنسختين: يُحفظ هذا الرسم في ملف جديد ويبقى الملف على القرص كما هو.
 	Save Changes	حفظ التغييرات
@@ -2246,6 +2253,7 @@ menu	View	عرض
 	Save these changes to the page setup?	هل تريد حفظ هذه التغييرات في إعداد الصفحة؟
 	Save these settings in the layout's page setup	حفظ هذه الإعدادات في إعداد صفحة التخطيط
 	Save to current style	حفظ في النمط الحالي
+	Save...	حفظ...
 	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	محفوظ في مجلد أنماط الطباعة. التخطيط الذي يختاره يأخذ نسخة منه إلى الرسم؛ ولا تتأثر تلك النسخة بأي تغييرات لاحقة في الملف.
 	Saving writes {file}	يتم الحفظ في {file}
 	Scale Text	تحجيم النص
@@ -2597,6 +2605,8 @@ menu	View	عرض
 	Turn on time-sensitive right-click	تشغيل النقر الأيمن الحساس للوقت
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	عند إيقافه، لا يعرض CADCraft أي تحديث تلقائياً؛ ويمكنك البحث من مساعدة ▸ التحقق من وجود تحديثات… في أي وقت.
 	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	عند إيقافه، يعمل النقر الأيمن أثناء تنفيذ أمر حسب ما يحدده تخصيص النقر الأيمن لوضع الأمر.
+	Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines.	عند إيقافه، يطفو سطر الأوامر فوق الرسم. اسحب حافته العلوية لعرض أسطر أكثر أو أقل.
+	Turned off, the click starts a selection window and keeps what is selected.	عند إيقافه، تبدأ النقرة نافذة تحديد ويبقى التحديد الحالي كما هو.
 	Turns	لفات
 	Type a paper size first	اكتب حجم الورقة أولاً
 	Type a size from {min} to {max} in	اكتب حجماً من {min} إلى {max} بوصة
