@@ -1003,16 +1003,20 @@ fn json_join_takes_the_join_type() {
 }
 
 /// A segment goes only where two objects are joined, not at a vertex of a polyline after an arc so
-/// flat that its end is rounded.
+/// flat that its end is rounded: the polyline's own vertices come out as they do from a Join to a
+/// line that starts right at its end.
 #[test]
 fn join_type_add_leaves_the_vertices_of_a_polyline() {
-    let mut s = Session::new();
-    let r = s.execute("pline", &json!({ "vertices": [{ "p": [0, 0], "bulge": 1e-9 }, [200, 110], [200, 130]] })).unwrap();
-    let h = r["handle"].as_str().unwrap().to_string();
-    lines(&mut s, &[[200.0, 130.3, 230.0, 135.0]]);
-    let other = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
-    s.execute("pedit", &json!({ "handle": h, "option": "join", "join": [other], "fuzz": 0.5, "joinType": "add" })).unwrap();
-    let v = &polys(&s)[0].vertices;
-    let want = [(0.0, 0.0), (200.0, 110.0), (200.0, 130.0), (200.0, 130.3), (230.0, 135.0)];
-    assert!(v.len() == 5 && v.iter().zip(want).all(|(v, (x, y))| v.p.near(Vec2::new(x, y), 1e-6)), "{v:?}");
+    let joined_to = |start: [f64; 2], fuzz: f64| {
+        let mut s = Session::new();
+        let r = s.execute("pline", &json!({ "vertices": [{ "p": [0, 0], "bulge": 1e-9 }, [200, 110], [200, 130]] })).unwrap();
+        lines(&mut s, &[[start[0], start[1], 230.0, 135.0]]);
+        let other = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+        s.execute("pedit", &json!({ "handle": r["handle"], "option": "join", "join": [other], "fuzz": fuzz, "joinType": "add" })).unwrap();
+        polys(&s)[0].vertices.iter().map(|v| (v.p, v.bulge)).collect::<Vec<_>>()
+    };
+    let mut want = joined_to([200.0, 130.0], 0.0);
+    assert_eq!(want.len(), 4);
+    want.insert(3, (Vec2::new(200.0, 130.3), 0.0));
+    assert_eq!(joined_to([200.0, 130.3], 0.5), want);
 }
