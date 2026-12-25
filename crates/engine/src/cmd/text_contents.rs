@@ -336,26 +336,30 @@ impl Slot<'_> {
 }
 
 /// The attributes of `ins` that are drawn and can be changed, each with its tag: not the constant
-/// ones nor those hidden with their definition by a visibility state, and the invisible ones only
-/// with `hidden`.
-fn attributes(ins: &mut Insert, hidden: bool) -> impl Iterator<Item = (&str, Slot<'_>)> {
-    ins.attribs.iter_mut().filter(move |a| !a.constant && drawn(a, hidden)).map(|a| (a.tag.as_str(), Slot::Single(&mut a.text, a.multiline.as_mut())))
+/// ones nor those hidden with their definition by a visibility state, and none at all when ATTMODE
+/// (`attmode`) shows none. The invisible ones count only when ATTMODE shows them.
+fn attributes(ins: &mut Insert, attmode: i64) -> impl Iterator<Item = (&str, Slot<'_>)> {
+    ins.attribs
+        .iter_mut()
+        .filter(move |a| !a.constant && drawn(a, attmode))
+        .map(|a| (a.tag.as_str(), Slot::Single(&mut a.text, a.multiline.as_mut())))
 }
 
 /// The attribute of `ins` with this tag, though it is not drawn; one that is drawn comes first.
-fn tagged<'a>(ins: &'a mut Insert, tag: &str, hidden: bool) -> Option<Slot<'a>> {
+fn tagged<'a>(ins: &'a mut Insert, tag: &str, attmode: i64) -> Option<Slot<'a>> {
     let with_tag = ins.attribs.iter_mut().filter(|a| !a.constant && a.tag.eq_ignore_ascii_case(tag));
-    with_tag.min_by_key(|a| !drawn(a, hidden)).map(|a| Slot::Single(&mut a.text, a.multiline.as_mut()))
+    with_tag.min_by_key(|a| !drawn(a, attmode)).map(|a| Slot::Single(&mut a.text, a.multiline.as_mut()))
 }
 
-/// Whether a reference's attribute is drawn; `hidden`: ATTMODE shows the invisible ones.
-fn drawn(a: &Attrib, hidden: bool) -> bool {
-    !a.modes.hidden && (hidden || !a.invisible)
+/// Whether a reference's attribute is drawn: as the renderer has it, ATTMODE 0 shows none and 1 the
+/// visible ones, 2 the invisible ones too, and one hidden by a visibility state is never drawn.
+fn drawn(a: &Attrib, attmode: i64) -> bool {
+    !a.modes.hidden && cadcraft_render::attribute_shown(a.invisible, attmode)
 }
 
-/// Whether ATTMODE shows the invisible attributes.
-fn shows_hidden(d: &Drawing) -> bool {
-    d.header.i64("ATTMODE", 1) == 2
+/// ATTMODE, which says what attributes are drawn.
+fn attmode_of(d: &Drawing) -> i64 {
+    d.header.i64("ATTMODE", 1)
 }
 
 /// Put the changed objects in the drawing, as one step of the session's undo.

@@ -3,7 +3,7 @@
 use cadcraft_doc::{EntityKind, Handle};
 use serde_json::Value;
 
-use super::{LeftOut, Markup, Piece, Scan, Shown, Slot, attributes, commit, report, result, shows_hidden};
+use super::{LeftOut, Markup, Piece, Scan, Shown, Slot, attmode_of, attributes, commit, report, result};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
@@ -105,16 +105,16 @@ fn any_changed(edits: impl Iterator<Item = bool>) -> bool {
 }
 
 /// Change the texts of an object; whether any changed.
-fn change_kind(kind: &mut EntityKind, hidden: bool, case: Case) -> bool {
+fn change_kind(kind: &mut EntityKind, attmode: i64, case: Case) -> bool {
     let edit = |slot: Slot<'_>| slot.edit(|t, m| Some(change(t, m, case)));
     match kind {
         EntityKind::Text(t) => edit(Slot::Single(t, None)),
         EntityKind::MText(m) => edit(Slot::Multi(m)),
         EntityKind::AttDef(a) => edit(Slot::Single(&mut a.text, a.multiline.as_mut())),
-        EntityKind::Insert(ins) => any_changed(attributes(ins, hidden).map(|(_, slot)| edit(slot))),
+        EntityKind::Insert(ins) => any_changed(attributes(ins, attmode).map(|(_, slot)| edit(slot))),
         EntityKind::MLeader(m) => {
             let text = m.text.as_mut().is_some_and(|t| edit(Slot::Multi(t)));
-            m.block.as_mut().is_some_and(|b| any_changed(attributes(b, hidden).map(|(_, slot)| edit(slot)))) || text
+            m.block.as_mut().is_some_and(|b| any_changed(attributes(b, attmode).map(|(_, slot)| edit(slot)))) || text
         }
         EntityKind::Dimension(dm) => {
             let changed = edit(Slot::Raw(&mut dm.text));
@@ -135,12 +135,12 @@ fn change_kind(kind: &mut EntityKind, hidden: bool, case: Case) -> bool {
 fn apply(s: &mut Session, hs: Vec<Handle>, case: Case) -> Result<Value> {
     let (free, left_out) = LeftOut::split(s, hs)?;
     let d = s.doc()?;
-    let hidden = shows_hidden(d);
+    let attmode = attmode_of(d);
     let mut edits = Vec::new();
     for h in &free {
         let Some(e) = d.entity(*h) else { continue };
         let mut kind = e.kind.clone();
-        if change_kind(&mut kind, hidden, case) {
+        if change_kind(&mut kind, attmode, case) {
             edits.push((*h, kind));
         }
     }

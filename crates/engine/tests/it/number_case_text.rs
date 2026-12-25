@@ -141,6 +141,27 @@ fn attributes_a_visibility_state_hides_are_left_alone() {
     assert_eq!(says(&s, &two), "a|1");
 }
 
+/// With ATTDISP Off no attribute is drawn: none is changed or numbered, and no tag is asked for,
+/// but a tag that is asked for still reaches one that is not constant.
+#[test]
+fn no_attribute_is_changed_while_attdisp_is_off() {
+    let mut s = Session::new();
+    let at = door(&mut s, "D", &[("NO", ""), ("MARK", "")], json!({"NO": "d1", "MARK": "k9"}));
+    let one = door(&mut s, "ONE", &[("NO", "")], json!({"NO": "d2"}));
+    s.execute("attdisp", &json!({"mode": "off"})).unwrap();
+    let r = s.execute("tcase", &json!({"handles": [at, one], "case": "upper"})).unwrap();
+    assert_eq!((says(&s, &at).as_str(), says(&s, &one).as_str(), r["changed"].as_u64()), ("d1|k9", "d2", Some(0)));
+    let r = s.execute("tcount", &json!({"handles": [at, one], "place": "overwrite"})).unwrap();
+    assert_eq!((says(&s, &at).as_str(), says(&s, &one).as_str(), r["changed"].as_u64()), ("d1|k9", "d2", Some(0)));
+    assert!(r["message"].is_null(), "no attribute is drawn, so none is ambiguous: {r}");
+    s.execute("tcount", &json!({"handles": [at, one], "place": "overwrite", "tag": "mark"})).unwrap();
+    assert_eq!((says(&s, &at).as_str(), says(&s, &one).as_str()), ("d1|1", "d2"));
+    // The command line asks for no tag either: nothing is drawn to number.
+    s.set_selection(vec![Handle::parse_hex(&at).unwrap()]);
+    s.cmdline("TCOUNT").unwrap();
+    assert!(s.current_prompt().is_some_and(|p| p.message.contains("sort")), "{:?}", s.current_prompt());
+}
+
 /// An attribute definition by itself, and a multileader's text.
 #[test]
 fn definitions_and_multileaders_are_numbered_and_recased() {

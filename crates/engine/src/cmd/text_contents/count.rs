@@ -4,7 +4,7 @@ use cadcraft_doc::{Drawing, EntityKind, Handle, mtext_literal};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{LeftOut, Markup, Piece, Scan, Slot, attributes, commit, report, result, shows_hidden, tagged};
+use super::{LeftOut, Markup, Piece, Scan, Slot, attmode_of, attributes, commit, report, result, tagged};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
@@ -91,7 +91,9 @@ enum Place {
     Find(String),
 }
 
-/// `s` with `number` in it; none when the text to find is not there.
+/// `s` with `number` in it; none when the text to find is not there, or when the number makes a
+/// code of what the text shows as typed (`%%` and `1`, `\U+D80` and `0`), which would change the
+/// characters the text shows.
 fn numbered(s: &str, markup: Markup, place: &Place, number: &str) -> Option<String> {
     let scan = Scan::new(s, markup);
     let (before, _) = s.split_at_checked(scan.lead)?;
@@ -99,9 +101,20 @@ fn numbered(s: &str, markup: Markup, place: &Place, number: &str) -> Option<Stri
     // The number alone, with the format the text starts with.
     let alone = || format!("{before}{}{number}{}", end(scan.lead), "}".repeat(scan.open));
     let literal = |t: &str| if markup == Markup::MText { mtext_literal(t) } else { t.to_string() };
-    Some(match place {
-        Place::Overwrite => alone(),
-        Place::Prefix(_) | Place::Suffix(_) if scan.blank() => alone(),
+    // What the new text must show: its own characters in order, none made a code with what is put
+    // next to it; the number alone when it takes the place of them all; for a string to find, the
+    // text with the number in its place.
+    let mut shows: Vec<char> = scan.shown.iter().map(|p| p.c).collect();
+    let mut exact = false;
+    let new = match place {
+        Place::Overwrite => {
+            shows = number.chars().collect();
+            alone()
+        }
+        Place::Prefix(_) | Place::Suffix(_) if scan.blank() => {
+            shows = number.chars().collect();
+            alone()
+        }
         Place::Prefix(sep) => format!("{before}{number}{}{}", literal(sep), s.get(scan.lead..)?),
         Place::Suffix(sep) => format!("{}{}{}{number}{}", s.get(..scan.tail)?, end(scan.tail), literal(sep), s.get(scan.tail..)?),
         Place::Find(find) => {
@@ -123,9 +136,22 @@ fn numbered(s: &str, markup: Markup, place: &Place, number: &str) -> Option<Stri
             if !found {
                 return None;
             }
+            shows = scan.shown.iter().zip(&new).flat_map(|(p, n)| n.as_deref().map_or_else(|| vec![p.c], |n| n.chars().collect())).collect();
+            exact = true;
             scan.rewrite(s, |i| new.get(i).cloned().flatten())
         }
-    })
+    };
+    let now = Scan::new(&new, markup).shown.into_iter().map(|p| p.c);
+    // Elsewhere the text may take in what is put next to a code left open (`\Sa\` reads on to the
+    // end), so only its own characters are looked for.
+    let keeps = if exact { now.eq(shows.iter().copied()) } else { is_subsequence(&shows, now) };
+    keeps.then_some(new)
+}
+
+/// Whether `rest` has all of `chars` in it, in order.
+fn is_subsequence(chars: &[char], rest: impl Iterator<Item = char>) -> bool {
+    let mut rest = rest;
+    chars.iter().all(|c| rest.any(|r| r == *c))
 }
 
 // ---------------- the objects ----------------
@@ -140,7 +166,7 @@ enum Sort {
 
 /// The text of an object the number goes in: of a block reference, its attribute `tag`, or its
 /// only one.
-fn numbered_slot<'a>(kind: &'a mut EntityKind, tag: Option<&str>, hidden: bool) -> Option<Slot<'a>> {
+fn numbered_slot<'a>(kind: &'a mut EntityKind, tag: Option<&str>, attmode: i64) -> Option<Slot<'a>> {
     let ins = match kind {
         EntityKind::Text(t) => return Some(Slot::Single(t, None)),
         EntityKind::MText(m) => return Some(Slot::Multi(m)),
@@ -154,15 +180,15 @@ fn numbered_slot<'a>(kind: &'a mut EntityKind, tag: Option<&str>, hidden: bool) 
         _ => return None,
     };
     if let Some(tag) = tag {
-        return tagged(ins, tag, hidden);
+        return tagged(ins, tag, attmode);
     }
-    let mut all = attributes(ins, hidden).map(|(_, slot)| slot);
+    let mut all = attributes(ins, attmode).map(|(_, slot)| slot);
     all.next().filter(|_| all.next().is_none())
 }
 
 /// The tag to offer when a block reference among `hs` has several attributes: its first.
 fn tag_to_ask(d: &Drawing, hs: &[Handle]) -> Option<String> {
-    let hidden = shows_hidden(d);
+    let attmode = attmode_of(d);
     hs.iter().find_map(|h| {
         let mut kind = d.entity(*h)?.kind.clone();
         let ins = match &mut kind {
@@ -170,7 +196,7 @@ fn tag_to_ask(d: &Drawing, hs: &[Handle]) -> Option<String> {
             EntityKind::MLeader(m) if m.text.is_none() => m.block.as_mut()?,
             _ => return None,
         };
-        let mut tags = attributes(ins, hidden).map(|(t, _)| t.to_string());
+        let mut tags = attributes(ins, attmode).map(|(t, _)| t.to_string());
         let first = tags.next()?;
         tags.next().map(|_| first)
     })
@@ -209,13 +235,13 @@ impl Count {
         let (free, left_out) = LeftOut::split(s, hs)?;
         let frame = s.input_ucs();
         let d = s.doc()?;
-        let hidden = shows_hidden(d);
+        let attmode = attmode_of(d);
         let tag = self.tag.as_deref();
         let mut items = Vec::new();
         for h in &free {
             let Some(e) = d.entity(*h) else { continue };
             let mut kind = e.kind.clone();
-            if let Some((at, height)) = numbered_slot(&mut kind, tag, hidden).and_then(|slot| slot.place()) {
+            if let Some((at, height)) = numbered_slot(&mut kind, tag, attmode).and_then(|slot| slot.place()) {
                 items.push(((*h, kind), frame.to_ucs(at), height));
             }
         }
@@ -226,7 +252,7 @@ impl Count {
         for ((h, mut kind), ..) in items {
             let number = self.series.number(given);
             let mut holds = false;
-            let changed = numbered_slot(&mut kind, tag, hidden).is_some_and(|slot| {
+            let changed = numbered_slot(&mut kind, tag, attmode).is_some_and(|slot| {
                 slot.edit(|t, markup| {
                     let new = numbered(t, markup, &self.place, &number);
                     holds = new.is_some();
@@ -479,7 +505,12 @@ mod tests {
         assert_eq!(numbered(r"\H2x;y", Markup::MText, &Place::Find("H".into()), "7"), None);
         assert_eq!(numbered(r"\S1#2;", Markup::MText, &Place::Find("#".into()), "7"), None);
         assert_eq!(numbered(r"\M+1889F", Markup::MText, &Place::Find("一".into()), "7"), None);
-        assert_eq!(numbered(r"\U+D800", Markup::Text, &Place::Find("D".into()), "7").as_deref(), Some(r"\U+7800"), "no character: shown as typed");
+        // A number that makes a code of what is shown as typed would change the text.
+        assert_eq!(numbered(r"\U+D800", Markup::Text, &Place::Find("D".into()), "7"), None, "no character: shown as typed");
+        assert_eq!(numbered(r"\U+D800", Markup::Text, &Place::Find("U".into()), "7").as_deref(), Some(r"\7+D800"));
+        assert_eq!(numbered(r"\U+002", Markup::Text, &Place::Suffix(String::new()), "3"), None);
+        assert_eq!(numbered("%%", Markup::Text, &Place::Suffix(String::new()), "1"), None);
+        assert_eq!(numbered("%%", Markup::Text, &Place::Suffix(" ".into()), "1").as_deref(), Some("%% 1"));
         assert_eq!(numbered(r"\S1\U+0023 2;", Markup::MText, &Place::Find("#".into()), "7"), None);
         assert_eq!(numbered(r"\S\%%uA/1;", Markup::MText, &Place::Find("u".into()), "7"), None, "it draws a line under the A");
         assert_eq!(numbered(r"a\Pb", Markup::MText, &Place::Find("ab".into()), "7"), None);
