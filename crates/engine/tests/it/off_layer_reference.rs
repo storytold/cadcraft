@@ -205,7 +205,7 @@ fn a_proxy_that_draws_nothing_does_not_show_its_reference() {
 fn a_crowded_reference_on_a_layer_that_is_off_takes_nothing_from_the_others() {
     let crowded = |layer: &str| {
         let (mut s, ..) = session();
-        let crowd = (0..20_000).map(|i| Entity { handle: Handle(0x10_0000 + i), ..part(0.0, layer) }).collect();
+        let crowd = (0..20_000).map(|i| Entity { handle: Handle(0x10_0000 + i), ..part(if i % 2 == 0 { 50.0 } else { -50.0 }, layer) }).collect();
         let h = reference(&mut s, "CROWD", crowd, 1000.0);
         let Some(EntityKind::Insert(ins)) = s.doc().unwrap().entity(h).map(|e| &e.kind) else { panic!("no reference") };
         assert_eq!(s.doc().unwrap().block(&ins.block).unwrap().entities.len(), 20_000);
@@ -216,14 +216,32 @@ fn a_crowded_reference_on_a_layer_that_is_off_takes_nothing_from_the_others() {
     assert!(end_at(&s, 110.0, 5.0));
 
     let mut s = crowded("OWN");
-    // Beside the crowd's end, at 1005,0, but out of the cursor's reach of it.
-    insert(&mut s, "PLAIN", 1005.4, "OWN");
-    assert!(snap::osnap(s.doc().unwrap(), &M, Vec2::new(1005.45, -0.04), 0.3, mode::END, None, false).is_some());
+    // Between the crowd's lines, so the box of the crowd covers the cursor.
+    insert(&mut s, "PLAIN", 992.0, "OWN");
+    assert!(end_at(&s, 1002.0, 0.0));
     insert(&mut s, "PLAIN", 200.0, "OWN");
     let cut = s.execute("line", &json!({ "points": [[204, -5], [204, 8]] })).unwrap()["handles"][0].clone();
     s.execute("trim", &json!({ "handle": cut, "pick": [204, -3] })).unwrap();
     let EntityKind::Line(l) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!("no line") };
     assert!(l.a.y.min(l.b.y).abs() < 1e-9, "cut at the line of the reference that is on: {l:?}");
+}
+
+/// Nor does furniture on a layer that is off inside a floor plan that is on.
+#[test]
+fn references_on_a_layer_that_is_off_inside_a_block_take_nothing_from_the_rest_of_it() {
+    let (mut s, ..) = session();
+    let numbered = |i: u64, e: Entity| Entity { handle: Handle(0x10_0000 + i), ..e };
+    let chair = reference(&mut s, "CHAIR", (0..100).map(|i| numbered(i, part(0.0, "0"))).collect(), 500.0);
+    let chair = Entity::clone(s.doc().unwrap().entity(chair).unwrap());
+    let mut plan: Vec<Entity> = (0..200).map(|i| numbered(1000 + i, chair.clone())).collect();
+    plan.push(numbered(2000, part(3.0, "OWN")));
+    let plan = reference(&mut s, "PLAN", plan, 100.0);
+    s.execute("properties.set", &json!({ "handles": [plan.hex()], "layer": "OWN" })).unwrap();
+    assert!(end_at(&s, 105.0, 3.0));
+    let cut = s.execute("line", &json!({ "points": [[102, -5], [102, 8]] })).unwrap()["handles"][0].clone();
+    s.execute("trim", &json!({ "handle": cut, "pick": [102, -3] })).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!("no line") };
+    assert!((l.a.y.min(l.b.y) - 3.0).abs() < 1e-9, "cut at the plan's own line: {l:?}");
 }
 
 /// References to one block that differ in their attributes: each is selected by what it draws

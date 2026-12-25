@@ -190,7 +190,7 @@ pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<RadialTarget> {
     let (EntityKind::Insert(ins), layer) = (&e.kind, &e.common.layer) else { return None };
     let ap = crate::cmd::curves::pick_aperture(s);
     let mut nearest: Option<(f64, Option<(Vec2, f64)>)> = None;
-    let mut budget = MAX_NESTED_PICK;
+    let mut budget = crate::snap::Budget::new(MAX_NESTED_PICK);
     // Inside a layout viewport, what its frozen layers hold isn't drawn there.
     let frozen = s.state().ok().and_then(|st| st.active_viewport().map(|(_, vp)| vp.frozen_layers)).unwrap_or_default();
     let inside = crate::snap::Inside::drawn(&frozen);

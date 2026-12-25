@@ -37,19 +37,17 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let mut out = Vec::new();
     // One bound for the objects visited inside all the references together: Quick mode looks at
     // every reference of the space on every preview, so a bound for each reference alone would
-    // leave the whole look unbounded. References past the bound give no edges inside them. Those on
-    // layers that are off have a bound of their own, so they take no edge from those that are on.
-    let (mut budget, mut budget_off) = (crate::snap::MAX_BLOCK_LEAVES, crate::snap::MAX_BLOCK_LEAVES);
+    // leave the whole look unbounded. References past the bound give no edges inside them.
+    let mut budget = crate::snap::Budget::new(crate::snap::MAX_BLOCK_LEAVES);
     // The layers the viewport worked through leaves out of what a reference draws.
     let frozen = s.state()?.viewport_frozen();
-    let mut add = |kind: &EntityKind, layer: &str, on: bool| {
+    let mut add = |kind: &EntityKind, layer: &str| {
         push_edge(&mut out, d, kind, frozen, edges.implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
-            let budget = if on { &mut budget } else { &mut budget_off };
-            crate::snap::reference_leaves(d, ins, layer, frozen, budget, &mut |part, place| {
+            crate::snap::reference_leaves(d, ins, layer, frozen, &mut budget, &mut |part, place| {
                 push_edge(&mut out, d, part, frozen, edges.implied, Some(place))
             });
         }
@@ -64,16 +62,15 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
         if !shown.shows(e) || (matches!(e.kind, EntityKind::Insert(_)) && crate::select::on_frozen_layer(frozen, e)) {
             return;
         }
-        let on = d.is_visible(e);
         match overlay.get(&e.handle) {
             Some(pieces) => {
                 for (h, k) in pieces {
                     if *h != exclude && is_edge(h) {
-                        add(k, &e.common.layer, on);
+                        add(k, &e.common.layer);
                     }
                 }
             }
-            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind, &e.common.layer, on),
+            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind, &e.common.layer),
             None => {}
         }
     };

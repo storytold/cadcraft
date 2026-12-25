@@ -635,9 +635,7 @@ pub(crate) fn gather_in(
     let mut near_prims: Vec<Prim> = Vec::new();
     let mut src = Sources::default();
     let mut count = 0usize;
-    // References on layers that are off have a bound of their own, so they take no snap from the
-    // others.
-    let (mut budget, mut budget_off) = (MAX_BLOCK_LEAVES, MAX_BLOCK_LEAVES);
+    let mut budget = Budget::new(MAX_BLOCK_LEAVES);
     let shown = crate::select::Shown::new(d, frozen);
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
         let on = d.is_visible(e);
@@ -700,8 +698,7 @@ pub(crate) fn gather_in(
         // remembers the object it came from, whose Z it takes.
         if let EntityKind::Insert(ins) = &e.kind {
             let z = plan_z(&e.common, ins, (0.0, 1.0));
-            let budget = if on { &mut budget } else { &mut budget_off };
-            leaves_with_sources(d, e, ins, z, budget, frozen, &mut sink, &mut src);
+            leaves_with_sources(d, e, ins, z, &mut budget, frozen, &mut sink, &mut src);
         }
         if let EntityKind::Dimension(dm) = &e.kind {
             sink.dimension(d, &e.common.layer, dm, &mut budget, frozen);
@@ -726,7 +723,7 @@ fn leaves_with_sources(
     e: &Entity,
     ins: &Insert,
     z: Option<(f64, f64)>,
-    budget: &mut usize,
+    budget: &mut Budget,
     frozen: &[String],
     sink: &mut Sink<'_>,
     src: &mut Sources,
@@ -1037,6 +1034,38 @@ fn distance_to_prim(p: &Prim, cursor: Vec2) -> f64 {
 /// edges, looks at (hostile files).
 pub(crate) const MAX_BLOCK_LEAVES: usize = 20_000;
 
+/// How many objects inside block references a walk may still go through. Those reached through a
+/// reference on a layer that is off have a count of their own, so a floor plan's furniture,
+/// turned off, takes none of the walk from what is on.
+pub(crate) struct Budget {
+    left: usize,
+    /// The count not in use: of the references on layers that are off, and inside one of them
+    /// (`off`) of the others.
+    aside: usize,
+    off: bool,
+}
+
+impl Budget {
+    pub(crate) fn new(objects: usize) -> Self {
+        Budget { left: objects, aside: objects, off: false }
+    }
+    /// Takes `n` objects from the count in use, or all it has left when they are fewer; whether
+    /// they were there.
+    fn take(&mut self, n: usize) -> bool {
+        let enough = n <= self.left;
+        self.left = self.left.saturating_sub(n);
+        enough
+    }
+    /// Does `walk` inside a reference on a layer that is off, on the count of those.
+    fn inside_off(&mut self, walk: impl FnOnce(&mut Self)) {
+        std::mem::swap(&mut self.left, &mut self.aside);
+        self.off = true;
+        walk(self);
+        self.off = false;
+        std::mem::swap(&mut self.left, &mut self.aside);
+    }
+}
+
 /// Collects snap candidates and the primitives near the cursor.
 struct Sink<'a> {
     osmode: u32,
@@ -1189,7 +1218,7 @@ impl Sink<'_> {
     /// A dimension snaps to what it draws, as in AutoCAD (into its block): the objects of its
     /// block when the drawing has one (read from a file), else the lines generated from it
     /// (Endpoint on their ends); Node on its definition points.
-    fn dimension(&mut self, d: &Drawing, layer: &str, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
+    fn dimension(&mut self, d: &Drawing, layer: &str, dm: &cadcraft_doc::Dimension, budget: &mut Budget, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
                 block_leaves(d, &dimension_reference(blk, dm), layer, &Mat3::IDENTITY, None, 0, budget, Inside::snapped(frozen), &mut |be, m, _| {
@@ -1263,12 +1292,19 @@ impl<'a> Inside<'a> {
 /// Calls `f` with each object inside the block reference `ins` that is drawn and the transform
 /// placing it in the reference's space, nested references expanded ([`block_leaves`]). `budget`
 /// is how many objects the caller's whole walk may still visit and goes down by those visited
-/// here: one count, started at [`MAX_BLOCK_LEAVES`], bounds a walk over every reference of a
+/// here: one [`Budget`], started at [`MAX_BLOCK_LEAVES`], bounds a walk over every reference of a
 /// drawing as it bounds a snap query. A dimension and a record kept as read come as they are, so
 /// what an object gives inside a reference is what the same object gives outside one. `layer` is
 /// the layer the reference is on. TRIM and EXTEND take their edges inside a reference from here.
 /// `frozen` are the layers frozen in the viewport, whose objects do not come.
-pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, layer: &str, frozen: &[String], budget: &mut usize, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+pub(crate) fn reference_leaves(
+    d: &Drawing,
+    ins: &Insert,
+    layer: &str,
+    frozen: &[String],
+    budget: &mut Budget,
+    f: &mut dyn FnMut(&EntityKind, &Mat3),
+) {
     block_leaves(d, ins, layer, &Mat3::IDENTITY, None, 0, budget, Inside { frozen, expand: false, visit_expanded_dim: false }, &mut |be, m, _| {
         f(&be.kind, m)
     });
@@ -1289,7 +1325,7 @@ pub(crate) fn block_leaves(
     m: &Mat3,
     z: Option<(f64, f64)>,
     depth: usize,
-    budget: &mut usize,
+    budget: &mut Budget,
     inside: Inside<'_>,
     f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
@@ -1300,19 +1336,20 @@ pub(crate) fn block_leaves(
     if blk.entities.is_empty() {
         return;
     }
+    if !budget.off && !layer_drawn(d, layer, inside.frozen) {
+        return budget.inside_off(|budget| block_leaves(d, ins, layer, m, z, depth, budget, inside, f));
+    }
     let z = z.map(|(z0, zs)| (z0 - zs * blk.base.z, zs));
     for copy in ins.copy_transforms(blk.base.xy()) {
         // Each array cell spends budget too, so a huge array of tiny blocks stays bounded.
-        if *budget == 0 {
+        if !budget.take(1) {
             return;
         }
-        *budget -= 1;
         let mm = m.then_before(copy);
         for be in blk.entities.iter() {
-            if *budget == 0 {
+            if !budget.take(1) {
                 return;
             }
-            *budget -= 1;
             if !drawn_inside(d, be, layer, inside.frozen) {
                 continue;
             }
@@ -1337,11 +1374,9 @@ pub(crate) fn block_leaves(
                 // it holds as well, drawn or not: whoever takes it goes through them all to
                 // find the drawn ones, in every reference.
                 EntityKind::Unknown(u) => {
-                    if u.graphics.len() > *budget {
-                        *budget = 0;
+                    if !budget.take(u.graphics.len()) {
                         return;
                     }
-                    *budget -= u.graphics.len();
                     f(be, &mm, z);
                 }
                 _ => f(be, &mm, z),
@@ -1471,7 +1506,7 @@ fn graphics_leaves(
     m: &Mat3,
     z: Option<(f64, f64)>,
     depth: usize,
-    budget: &mut usize,
+    budget: &mut Budget,
     inside: Inside<'_>,
     f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
