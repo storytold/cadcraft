@@ -1,4 +1,5 @@
 use crate::cmd::helpers::{arc_at, v3};
+use crate::cmd::own_undo::OwnUndo;
 
 use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, bad,
@@ -286,17 +287,17 @@ pub(super) struct FilletM {
     /// Multiple: keep asking for pairs until Enter.
     multiple: bool,
     /// Undo: the drawing before each fillet/chamfer made in this command.
-    undo: Vec<std::sync::Arc<cadcraft_doc::Drawing>>,
+    undo: OwnUndo<()>,
 }
 
 impl FilletM {
     pub(super) fn new(_s: &Session, chamfer: bool) -> Self {
-        FilletM { chamfer, first: None, asking: 0, polyline: false, ask: None, multiple: false, undo: Vec::new() }
+        FilletM { chamfer, first: None, asking: 0, polyline: false, ask: None, multiple: false, undo: OwnUndo::default() }
     }
 
     /// One fillet/chamfer done: carry on in Multiple mode, else finish.
     fn next(&mut self, s: &mut Session, before: std::sync::Arc<cadcraft_doc::Drawing>) -> Step {
-        self.undo.push(before);
+        self.undo.push(before, ());
         self.first = None;
         self.polyline = false;
         s.set_selection(Vec::new());
@@ -387,6 +388,12 @@ impl Interactive for FilletM {
             (Some(_), true) => Prompt::new("Select second line or shift-select to apply corner", Accept::POINT).kw(&["Distance", "Angle", "Method"]),
         }
     }
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.asking > 0 {
             // Enter keeps the default.
@@ -453,14 +460,10 @@ impl Interactive for FilletM {
             }
             Input::Keyword(k) if k == "Undo" => {
                 match self.undo.pop() {
-                    Some(doc) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, ())) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                     }
-                    None => s.echo("Nothing to undo."),
+                    Err(why) => s.echo(why),
                 }
                 self.first = None;
                 s.set_selection(Vec::new());

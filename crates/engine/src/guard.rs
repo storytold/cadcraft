@@ -75,7 +75,13 @@ impl Interactive for Guarded {
         if let Some(m) = self.broken.get() {
             return Err(EngineError::Internal(self.inner.name().to_ascii_lowercase(), m.into()));
         }
-        catch_unwind(AssertUnwindSafe(|| self.inner.input(s, i))).unwrap_or_else(|p| Err(self.internal(&*p)))
+        catch_unwind(AssertUnwindSafe(|| {
+            self.inner.before_input(s);
+            let step = self.inner.input(s, i);
+            self.inner.after_input(s);
+            step
+        }))
+        .unwrap_or_else(|p| Err(self.internal(&*p)))
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))

@@ -185,12 +185,12 @@ impl PeditM {
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
-                            s.state_mut()?.restore_drawing(std::sync::Arc::new(d));
+                            crate::cmd::own_undo::put_back(s, std::sync::Arc::new(d))?;
                             self.multi = multi;
                             self.morig = morig;
                             s.set_selection(self.multi.clone());
                         }
-                        None => s.echo("Nothing to undo."),
+                        None => s.echo(self.mwatch.nothing()),
                     },
                     _ => return Err(other("Invalid option keyword.")),
                 }

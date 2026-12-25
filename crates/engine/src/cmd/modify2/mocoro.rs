@@ -6,9 +6,10 @@
 //! or Scale turns about the same spot on the objects. The whole command is one undo step; Undo
 //! inside it steps back one option at a time (Base included), up to the last 1000.
 
+use crate::cmd::own_undo::OwnUndo;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle};
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -159,7 +160,7 @@ pub(super) struct MocoroM {
     base: Vec2,
     mode: Mode,
     /// The drawing and base point before each option that changed either, for Undo.
-    history: Vec<(Arc<Drawing>, Vec2)>,
+    history: OwnUndo<Vec2>,
     /// Scale: the extents of the objects the scale changes (those not on a locked layer), measured
     /// each time the option is chosen.
     extents: Option<cadcraft_geom::Bounds2>,
@@ -181,10 +182,8 @@ impl MocoroM {
         let base = self.base;
         apply(s, &self.objs, &mut self.base, op)?;
         if !Arc::ptr_eq(&before, &s.state()?.doc) || self.base != base {
-            if self.history.len() >= MAX_HISTORY {
-                self.history.remove(0);
-            }
-            self.history.push((before, base));
+            self.history.push(before, base);
+            self.history.keep_newest(MAX_HISTORY);
         }
         self.mode = Mode::Options;
         Ok(Step::Continue)
@@ -192,17 +191,11 @@ impl MocoroM {
 
     fn undo(&mut self, s: &mut Session) -> Result<Step> {
         match self.history.pop() {
-            Some((doc, base)) => {
-                // Settings changed meanwhile (a transparent command) stay. The drawing put
-                // back is an earlier one: names of INSERT records end with it.
-                let header = s.doc()?.header.clone();
-                s.state_mut()?.restore_drawing(doc);
-                if s.doc()?.header != header {
-                    s.doc_mut()?.header = header;
-                }
+            Ok((doc, base)) => {
+                crate::cmd::own_undo::put_back(s, doc)?;
                 self.base = base;
             }
-            None => s.echo("Nothing to undo."),
+            Err(why) => s.echo(why),
         }
         Ok(Step::Continue)
     }
@@ -252,6 +245,12 @@ impl Interactive for MocoroM {
                 .factor_unit(self.point_unit()),
             Mode::Base => Prompt::new("Specify base point", Accept::POINT).base(b),
         }
+    }
+    fn before_input(&mut self, s: &Session) {
+        self.history.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.history.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match (self.mode, i) {

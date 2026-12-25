@@ -1,0 +1,249 @@
+//! A command's own Undo option puts back an earlier drawing. An edit made through another path
+//! while the command waits is in no snapshot taken before it, so Undo refuses to go past it.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
+use cadcraft_engine::geom::PolyVertex;
+use serde_json::json;
+
+fn session(lines: &[&str]) -> Session {
+    let mut s = Session::new();
+    for l in lines {
+        s.cmdline(&format!("LINE {l}")).unwrap();
+        s.cmdline("").unwrap();
+    }
+    s
+}
+
+/// A horizontal line through a vertical one, and a second horizontal line 10 above.
+fn corners() -> Session {
+    session(&["0,0 12,0", "10,-2 10,12", "0,10 12,10"])
+}
+
+/// An edit that does not come from the running command.
+fn outside(s: &mut Session) -> Handle {
+    let r = s.execute("line", &json!({ "points": [[0, 100], [5, 100]] })).unwrap();
+    Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap()
+}
+
+fn drawing(s: &Session) -> Drawing {
+    s.doc().unwrap().clone()
+}
+
+fn typed(s: &mut Session, inputs: &[&str]) {
+    for t in inputs {
+        s.cmdline(t).unwrap();
+    }
+}
+
+/// Undo after an outside edit: nothing changes, the command keeps running and says why.
+fn assert_refused(s: &mut Session, line: Handle) {
+    let before = drawing(s);
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().entity(line).is_some(), "the outside edit stays");
+    assert!(drawing(s) == before, "a refused Undo changes nothing");
+    assert!(s.running.is_some(), "the command keeps running");
+    assert!(s.log.iter().any(|l| l.starts_with("Cannot undo")), "{:?}", s.log);
+}
+
+/// A step made after a refusal can still be undone.
+fn undoes_a_later_step(s: &mut Session, step: &[&str]) {
+    let before = drawing(s);
+    typed(s, step);
+    assert!(drawing(s).model != before.model, "the step is made: {:?}", s.log);
+    s.cmdline("U").unwrap();
+    assert!(drawing(s).model == before.model, "the step is undone: {:?}", s.log);
+}
+
+#[test]
+fn fillet_undo_does_not_take_back_an_outside_edit() {
+    let mut s = corners();
+    s.script("FILLET M 5,0 10,5\n").unwrap();
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+}
+
+#[test]
+fn chamfer_undo_does_not_take_back_an_outside_edit() {
+    let mut s = corners();
+    s.script("CHAMFER M 5,0 10,5\n").unwrap();
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+}
+
+#[test]
+fn fillet_polyline_undo_does_not_take_back_an_outside_edit() {
+    let mut s = session(&[]);
+    typed(&mut s, &["PLINE 0,0 10,0 10,10", ""]);
+    s.script("FILLET R 2 M P 5,0\n").unwrap();
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+}
+
+#[test]
+fn fillet_undoes_the_corners_made_after_an_outside_edit_and_stops_there() {
+    let mut s = corners();
+    s.script("FILLET M 5,0 10,5\n").unwrap();
+    let line = outside(&mut s);
+    let one_corner = drawing(&s);
+    s.script("5,10 10,5\n").unwrap();
+    assert!(drawing(&s) != one_corner, "the second corner is made");
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().model == one_corner.model, "the second corner is undone: {:?}", s.log);
+    assert_refused(&mut s, line);
+}
+
+#[test]
+fn fillet_settings_changed_between_corners_do_not_stop_undo() {
+    let mut s = corners();
+    let start = drawing(&s);
+    s.script("FILLET M 5,0 10,5 R 2 5,10 10,5 T N U U\n").unwrap();
+    assert!(s.doc().unwrap().model == start.model, "both corners are undone: {:?}", s.log);
+}
+
+#[test]
+fn offset_undo_does_not_take_back_an_outside_edit() {
+    let mut s = session(&["0,0 10,0"]);
+    s.script("OFFSET 2 5,0 M 5,1\n").unwrap();
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+}
+
+#[test]
+fn trim_undo_does_not_take_back_an_outside_edit() {
+    let mut s = session(&["0,-5 0,5", "10,-5 10,5", "-5,0 15,0"]);
+    s.script("TRIM 5,0\n").unwrap();
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+}
+
+#[test]
+fn mocoro_undo_does_not_take_back_an_outside_edit() {
+    let mut s = session(&["0,0 10,0"]);
+    s.script("MOCORO ALL  0,0 M 10,0\n").unwrap();
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+    undoes_a_later_step(&mut s, &["M", "20,0"]);
+}
+
+#[test]
+fn grip_edit_undo_does_not_take_back_an_outside_edit() {
+    let mut s = session(&["0,0 10,0"]);
+    let a = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.set_selection(vec![a]);
+    let end = s.grips_of(a).unwrap().iter().position(|g| g.x == 10.0 && g.y == 0.0).unwrap();
+    s.start_grip_edit(&[(a, end)]).unwrap();
+    typed(&mut s, &["B", "0,0", "C", "5,5"]);
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+    // Enter after copies still ends the edit.
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+}
+
+#[test]
+fn pedit_multiple_undo_does_not_take_back_an_outside_edit() {
+    let mut s = session(&[]);
+    typed(&mut s, &["PLINE 0,0 10,0 10,10", "", "PLINE 20,0 30,0 30,10", "", "PEDIT", "M", "ALL", "", "W", "0.5"]);
+    let line = outside(&mut s);
+    assert_refused(&mut s, line);
+    undoes_a_later_step(&mut s, &["W", "1"]);
+}
+
+fn set_ltscale(s: &mut Session) {
+    s.execute("setvar", &json!({ "name": "LTSCALE", "value": 5 })).unwrap();
+}
+
+fn ltscale(s: &Session) -> f64 {
+    s.doc().unwrap().header.f64("LTSCALE", 1.0)
+}
+
+#[test]
+fn fillet_undo_keeps_a_setting_changed_from_outside() {
+    let mut s = corners();
+    let start = drawing(&s);
+    s.script("FILLET M 5,0 10,5\n").unwrap();
+    set_ltscale(&mut s);
+    // Kept in the drawing's parametric settings, not in the header.
+    s.execute("setvar", &json!({ "name": "CONSTRAINTINFER", "value": 1 })).unwrap();
+    let revision = s.state().unwrap().revision;
+    s.cmdline("U").unwrap();
+    assert!(s.state().unwrap().revision != revision, "the change is announced");
+    assert!(s.doc().unwrap().model == start.model, "the corner is undone: {:?}", s.log);
+    assert!(ltscale(&s) == 5.0, "the setting stays");
+    assert!(s.doc().unwrap().parametric.settings.infer, "the setting stays");
+}
+
+#[test]
+fn pedit_multiple_undo_keeps_a_setting_changed_from_outside() {
+    let mut s = session(&[]);
+    typed(&mut s, &["PLINE 0,0 10,0 10,10", "", "PLINE 20,0 30,0 30,10", "", "PEDIT", "M", "ALL", ""]);
+    let start = drawing(&s);
+    s.cmdline("W").unwrap();
+    s.cmdline("0.5").unwrap();
+    set_ltscale(&mut s);
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().model == start.model, "the width is undone: {:?}", s.log);
+    assert!(ltscale(&s) == 5.0, "the setting stays");
+}
+
+#[test]
+fn undo_keeps_a_viewport_scale_set_from_outside() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    s.execute("mspace", &json!({ "handle": r["viewports"][0] })).unwrap();
+    for l in ["0,0 12,0", "10,-2 10,12"] {
+        typed(&mut s, &[&format!("LINE {l}"), ""]);
+    }
+    let start = drawing(&s);
+    s.script("FILLET M 5,0 10,5\n").unwrap();
+    assert!(drawing(&s).model != start.model, "the corner is made");
+    let viewport = Handle::parse_hex(r["viewports"][0].as_str().unwrap()).unwrap();
+    let before = s.doc().unwrap().entity(viewport).unwrap().kind.clone();
+    s.execute("viewport.set", &json!({ "handle": viewport.hex(), "scale": "1:50" })).unwrap();
+    let scaled = s.doc().unwrap().entity(viewport).unwrap().kind.clone();
+    assert!(scaled != before, "the scale is set");
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().model == start.model, "the corner is undone: {:?}", s.log);
+    assert!(s.doc().unwrap().entity(viewport).unwrap().kind == scaled, "the scale stays");
+}
+
+/// Two polylines in PEDIT Multiple, after Fit. Returns the first one's handle.
+fn fitted_polylines(s: &mut Session) -> Handle {
+    typed(s, &["PLINE 0,0 10,0 10,10", "", "PLINE 20,0 30,0 30,10", "", "PEDIT", "M", "ALL", "", "F"]);
+    s.doc().unwrap().model.iter().next().unwrap().handle
+}
+
+fn vertices(s: &Session, h: Handle) -> Vec<PolyVertex> {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::LwPolyline(p) => p.vertices.clone(),
+        _ => panic!("not a polyline"),
+    }
+}
+
+#[test]
+fn pedit_multiple_decurve_keeps_an_outside_move() {
+    // Also after the Fit was undone: no step is left, but the vertices for Decurve still are.
+    for undo_first in [false, true] {
+        let mut s = session(&[]);
+        let h = fitted_polylines(&mut s);
+        if undo_first {
+            s.cmdline("U").unwrap();
+        }
+        s.execute("move", &json!({ "handles": [h.hex()], "delta": [0, 100] })).unwrap();
+        s.cmdline("D").unwrap();
+        let v = vertices(&s, h);
+        assert!(v.iter().all(|v| v.p.y > 50.0), "the move stays, undo first {undo_first}: {v:?}");
+    }
+}
+
+#[test]
+fn pedit_multiple_decurve_still_restores_after_an_edit_elsewhere() {
+    let mut s = session(&[]);
+    let h = fitted_polylines(&mut s);
+    let fitted = vertices(&s, h).len();
+    outside(&mut s);
+    s.cmdline("D").unwrap();
+    assert!(vertices(&s, h).len() < fitted, "the vertices Fit added are gone");
+}
