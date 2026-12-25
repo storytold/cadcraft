@@ -796,8 +796,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
 
 /// The images of the edited block of `nd` that came from the xref's drawing `src` and still name the file they did in
 /// `before`, the drawing before the edit was committed: by handle, each with its name in `src`. So do those the edit made
-/// that name such a file, as a copy does, but not those that were `added` from the drawing or attached: there the name is
-/// from the drawing's folder.
+/// that name such a file, as a copy does (by the name that reaches the file by its own place, not one that finds it only
+/// beside the drawing: the copy keeps the file's full name then), but not those that were `added` from the drawing or
+/// attached: there the name is from the drawing's folder.
 fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
     let path = |st: &EntityStore, h: Handle| match &st.get(h)?.kind {
         EntityKind::Image(i) => Some(i.path.clone()),
@@ -815,7 +816,11 @@ fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<
         if path(&now.entities, *h).as_ref() == Some(&file) {
             names.insert(*h, name.clone());
         }
-        by_file.entry(file).or_insert(name);
+        // A name that finds the file only beside the drawing is not the name of a copy of it: a file at the place it says
+        // would be shown instead.
+        if crate::cmd::image::names_directly(&name, &file, &x.file) {
+            by_file.entry(file).or_insert(name);
+        }
     }
     let sources: HashSet<Handle> = x.sources.iter().map(|(h, _)| *h).collect();
     for e in now.entities.iter().filter(|e| !sources.contains(&e.handle) && !added.contains(&e.handle)) {

@@ -293,6 +293,43 @@ fn an_edit_in_place_keeps_each_spelling_of_a_picture() {
     }
 }
 
+/// A name the xref has for a picture only because its file is beside the xref, though the name says a folder, is not given
+/// to a copy of the picture, nor to an image of this drawing that names the file in full: a file that appears at the
+/// place the name says would be shown instead. A name that reaches the picture where it says is.
+#[test]
+fn an_edit_in_place_names_a_picture_by_a_name_that_reaches_it() {
+    for direct in [false, true] {
+        let dir = TempDir::new("xref-images-fallback");
+        let mut s = files(&dir);
+        let (file, seal) = (dir.path_str("parts/two.dxf"), dir.path_str("parts/seal.png"));
+        std::fs::create_dir_all(dir.path_str("parts/old")).unwrap();
+        std::fs::copy(&seal, dir.path_str("parts/old/seal.png")).unwrap();
+        let mut two = Session::new();
+        run(&mut two, "saveas", json!({ "path": file }));
+        run(&mut two, "imageattach", json!({ "path": "old/seal.png", "at": [0, 0], "width": 2 }));
+        if direct {
+            run(&mut two, "imageattach", json!({ "path": "seal.png", "at": [0, 0], "width": 2 }));
+        }
+        run(&mut two, "qsave", json!({}));
+        std::fs::remove_file(dir.path_str("parts/old/seal.png")).unwrap();
+        run(&mut s, "xattach", json!({ "path": "../parts/two.dxf" }));
+        let own = run(&mut s, "imageattach", json!({ "path": seal, "at": [20, 0], "width": 2 }))["handle"].clone();
+        let working = run(&mut s, "refedit", json!({ "name": "two" }))["working"].clone();
+        run(&mut s, "copy", json!({ "handles": [working[0]], "from": [0, 0], "to": [0, 9] }));
+        run(&mut s, "refset", json!({ "option": "add", "handles": [own] }));
+        run(&mut s, "refclose", json!({ "option": "save" }));
+        let names = saved(&file, "").0;
+        let (theirs, new) = names.split_at(1 + usize::from(direct));
+        assert_eq!(theirs[0], "old/seal.png", "{names:?}");
+        assert_eq!(new.len(), 2, "{names:?}");
+        for n in new {
+            // Named as the file names the picture where it says, or in full.
+            let want = if direct { "seal.png" } else { &seal };
+            assert_eq!(std::path::Path::new(n), std::path::Path::new(want), "direct: {direct}, {names:?}");
+        }
+    }
+}
+
 /// An image of a nested xref that is not beside its own drawing is not taken from beside the drawing between.
 #[test]
 fn a_nested_xrefs_image_is_not_taken_from_the_drawing_between() {

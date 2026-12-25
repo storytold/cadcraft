@@ -385,6 +385,12 @@ fn full_names(d: &Drawing, file: Option<&str>, searches: &mut usize) -> BTreeMap
     paths(d).into_iter().filter_map(|path| Some((path.clone(), find(&path)?))).collect()
 }
 
+/// Whether `name`, saved in the drawing in `source`, reaches `file` by the place it names (or is `file` itself, a picture
+/// that is gone), not only by the bare file name beside that drawing, which finds another file once one appears at the place.
+pub(crate) fn names_directly(name: &str, file: &str, source: &str) -> bool {
+    name == file || place(name, Some(source)).and_then(|p| Some(p.to_str()?.to_lowercase() == file.to_lowercase())) == Some(true)
+}
+
 /// The place `path`, saved in the drawing in `file`, names, whether or not there is a file.
 fn place(path: &str, file: Option<&str>) -> Option<std::path::PathBuf> {
     crate::doc_path::resolve(path, file.map(std::path::Path::new)).ok()
@@ -420,7 +426,8 @@ pub(crate) fn name_in_full(d: &mut Drawing, file: &str, images: &mut XrefImages)
 }
 
 /// The reverse, for `d` (a drawing at `host`) before the objects of its block `block` are written into `source`, an xref's
-/// drawing as read from `file`: images are named in full, or as the file names the same picture. Those of the block in
+/// drawing as read from `file`: images are named in full, or as the file names the same picture by the place that name
+/// says (a name that finds it only beside the drawing is not that picture's name). Those of the block in
 /// `own` came from the file and still show what they did, so they get the name given there, the file's own, whether or
 /// not the picture can be found now.
 pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str, block: &str, own: &BTreeMap<Handle, String>) {
@@ -440,7 +447,9 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
         }
         if let Some(f) = full(&in_source, &path, Some(file)) {
             spelled.insert(path.clone(), f.clone());
-            theirs.entry(f).or_insert(path);
+            if names_directly(&path, &f, file) {
+                theirs.entry(f).or_insert(path);
+            }
         }
     }
     let here = full_names(d, host, &mut { MAX_IMAGE_FILES });
