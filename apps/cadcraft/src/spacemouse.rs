@@ -65,7 +65,11 @@ impl SpaceMouse {
     }
 
     pub fn poll(&mut self, app: &mut CadApp, ctx: &egui::Context) {
-        let now = Instant::now();
+        self.poll_at(app, ctx, Instant::now());
+    }
+
+    /// [`Self::poll`] at the given moment, so tests do not depend on the wall clock.
+    fn poll_at(&mut self, app: &mut CadApp, ctx: &egui::Context, now: Instant) {
         let elapsed = now.saturating_duration_since(self.last_frame).as_secs_f64().min(0.05);
         self.last_frame = now;
         let Ok(mut shared) = self.shared.lock() else { return };
@@ -297,7 +301,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput { focused: true, ..Default::default() });
         let before = app.session.state().ok()?.view().center;
-        // The clock is read last: motion counts only for a moment after its report.
+        // Motion counts only for a moment after its report, so the poll gets this same instant.
         let now = Instant::now();
         let motion = motion::Motion { pan: [1.0, 0.0], zoom: 0.0 };
         let shared = Shared { status: Status::Connected, motion, pressed, last_report: Some(now), ..Shared::default() };
@@ -307,7 +311,7 @@ mod tests {
             last_frame: now.checked_sub(Duration::from_millis(50))?,
             moving: true,
         };
-        mouse.poll(&mut app, &ctx);
+        mouse.poll_at(&mut app, &ctx, now);
         let moved = app.session.state().ok()?.view().center != before;
         ctx.end_pass().textures_delta.clear(); // no renderer here
         Some((moved, app.shows_modal()))
