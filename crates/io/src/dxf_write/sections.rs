@@ -368,13 +368,24 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
     seed_pos
 }
 
-/// The application a CLASS record (group 3) names when no module of its own registers the type.
+/// The application a CLASS record (group 3) names when no application of its own registers the type.
 pub(crate) const GENERIC_APPLICATION: &str = "ObjectDBX Classes";
 
-/// The module that registers the raster class `name`: the Imaging Support Module, as in the pinned
-/// DWG class table. `None` for any other class, and in the DWG bridge's text, which doesn't name it.
-pub(crate) fn raster_module(name: &str, bridge: bool) -> Option<&'static str> {
-    (!bridge && matches!(name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES")).then_some("ISM")
+/// The application that registers the class `name`, as the pinned DWG class table lists it. `None`
+/// for a class that names [`GENERIC_APPLICATION`], and in the DWG bridge's text, where every new
+/// record does.
+pub(crate) fn class_application(name: &str, bridge: bool) -> Option<&'static str> {
+    if bridge {
+        return None;
+    }
+    match name {
+        // The Imaging Support Module.
+        "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES" => Some("ISM"),
+        "MULTILEADER" => Some("ACDB_MLEADER_CLASS"),
+        "MLEADERSTYLE" => Some("ACDB_MLEADERSTYLE_CLASS"),
+        "WIPEOUT" | "WIPEOUTVARIABLES" => Some("WipeOut|ACAD Express Tool|www.autodesk.com"),
+        _ => None,
+    }
 }
 
 fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
@@ -425,7 +436,7 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         w.s(0, "CLASS");
         w.s(1, dxf_name);
         w.s(2, cpp);
-        w.s(3, raster_module(dxf_name, cx.bridge).unwrap_or(GENERIC_APPLICATION));
+        w.s(3, class_application(dxf_name, cx.bridge).unwrap_or(GENERIC_APPLICATION));
         w.i(90, proxy);
         w.i(280, 0);
         w.i(281, i64::from(is_entity));

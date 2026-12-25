@@ -38,7 +38,7 @@ pub(crate) use blocks::table_block_entities;
 use ctx::Ctx;
 use entity::entity;
 pub(crate) use header::code_page;
-pub(crate) use sections::{GENERIC_APPLICATION, page_setups_foreign, raster_module};
+pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
 struct W {
     t: Vec<Tag>,
