@@ -224,3 +224,23 @@ fn each_item_of_an_exploded_array_has_its_own_links() {
         assert_attached(&s, dm, &["p13", "p14"], "item");
     }
 }
+
+#[test]
+fn hatches_past_the_check_limit_are_reported() {
+    let mut s = session();
+    let sides = square(&mut s);
+    let hatch = run(&mut s, "hatch", json!({ "points": [[5, 5]] }))["handle"].clone();
+    let objects: Vec<Value> = [hatch].into_iter().chain(sides).collect();
+    run(&mut s, "block", json!({ "name": "PART", "handles": objects, "base": [0, 0], "keep": "retain" }));
+    let array = run(&mut s, "arrayrect", json!({ "handles": objects, "rows": 1, "cols": 1001, "colSpacing": 20 }))["handle"].clone();
+    let d = s.doc_mut().unwrap();
+    let part = d.block("PART").unwrap().entities.clone();
+    let source = d.blocks.values().find_map(|b| b.array.as_ref()).unwrap().source.clone();
+    std::sync::Arc::make_mut(d.blocks.get_mut(&source).unwrap()).entities = part;
+    run(&mut s, "explode", json!({ "handles": [array] }));
+
+    assert_eq!(hatches(&s).len(), 1001);
+    assert_eq!(hatches(&s).iter().filter(|h| h.associative).count(), 1000, "the first 1000 keep their links");
+    let said = s.log.iter().filter(|m| m.contains("1 new associative hatches past the first 1000")).count();
+    assert_eq!(said, 1, "{:?}", s.log.iter().rev().take(3).collect::<Vec<_>>());
+}
