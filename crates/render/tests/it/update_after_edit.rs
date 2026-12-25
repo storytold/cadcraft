@@ -395,10 +395,13 @@ fn a_changed_layer_redraws_what_is_on_it() {
 /// What an object on a layer that isn't in the table draws changes when the layer is added.
 #[test]
 fn a_layer_added_or_removed_redraws_what_is_on_it() {
-    let before = layered();
+    let mut before = layered();
+    before.layer_mut("in").unwrap().color = Color::Index(5);
+    before.layer_mut("L3").unwrap().on = false;
     let mut after = before.clone();
     after.layers.retain(|l| l.name != "in" && l.name != "L3");
     let (old, new) = (build(&before, &Space::Model, &opts()), build(&after, &Space::Model, &opts()));
+    assert!(new.prims != old.prims, "the removal changes what is drawn");
     let mut list = old.clone();
     assert!(update(&mut list, &before, &after));
     same(&list, &new);
@@ -420,4 +423,16 @@ fn the_properties_of_new_objects_leave_the_list_as_it_is() {
     let updated = rebuild_changed(&mut list, &before, &after, &Space::Model, &opts(), VIEW);
     assert_eq!(updated, Updated::Same);
     same(&list, &old);
+}
+
+/// A layer turned off makes room in a list cut at a limit, so everything is built, with what was
+/// left out.
+#[test]
+fn a_changed_layer_builds_a_cut_list_again() {
+    let before = layered();
+    let mut after = before.clone();
+    after.layer_mut("L3").unwrap().on = false;
+    let mut list = build(&before, &Space::Model, &opts());
+    list.truncated = true;
+    assert!(!update(&mut list, &before, &after));
 }
