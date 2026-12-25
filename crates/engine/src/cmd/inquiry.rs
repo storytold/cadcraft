@@ -1,6 +1,6 @@
 //! Inquiry: DIST, ID, LIST, AREA, drawing inspection for agents.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadcraft_doc::{Entity, EntityKind, Handle};
 use cadcraft_geom::{Polyline, Vec2, Vec3};
@@ -592,29 +592,31 @@ fn run_status(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "message": msg }))
 }
 
+/// Each block's attribute definitions by tag, built once however many references a query reads.
+type AttDefs<'d> = HashMap<&'d str, BTreeMap<cadcraft_doc::TagKey<'d>, &'d Entity>>;
+
 /// The layer of each of an Insert's attributes (see `Attrib::effective_layer`), in order.
-fn attrib_layers(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, i: &cadcraft_doc::Insert) -> Vec<String> {
+fn attrib_layers<'d>(d: &'d cadcraft_doc::Drawing, e: &Entity, i: &'d cadcraft_doc::Insert, cache: &mut AttDefs<'d>) -> Vec<String> {
     if i.attribs.is_empty() {
         return Vec::new();
     }
-    let block = d.block(&i.block);
-    let defs = block.map(|b| b.attdefs_by_tag());
+    let defs = cache.entry(i.block.as_str()).or_insert_with(|| d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default());
     i.attribs
         .iter()
         .map(|a| {
-            let def = defs.as_ref().and_then(|m| m.get(&cadcraft_doc::TagKey(a.tag.as_str())));
+            let def = defs.get(&cadcraft_doc::TagKey(a.tag.as_str()));
             a.effective_layer(&e.common, def.map(|de| &de.common))
         })
         .collect()
 }
 
-fn entity_summary(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+fn entity_summary<'d>(d: &'d cadcraft_doc::Drawing, e: &'d Entity) -> Value {
     let mut v = json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind });
     // Each attribute also reports the layer it is on: its `props` only hold what it sets itself.
     if let EntityKind::Insert(i) = &e.kind
         && let Some(list) = v.pointer_mut("/geometry/attribs").and_then(Value::as_array_mut)
     {
-        for (a, layer) in list.iter_mut().zip(attrib_layers(d, e, i)) {
+        for (a, layer) in list.iter_mut().zip(attrib_layers(d, e, i, &mut AttDefs::new())) {
             if let Some(o) = a.as_object_mut() {
                 o.insert("effectiveLayer".into(), json!(layer));
             }
@@ -758,6 +760,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.state()?;
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
+    let mut defs = AttDefs::new();
     for e in store.iter() {
         // Only an attribute row can be on another layer than its entity: skip the rest before decoding their text.
         if !matches!(e.kind, EntityKind::Insert(_)) && layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
@@ -789,7 +792,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                let layers = attrib_layers(&st.doc, e, i);
+                let layers = attrib_layers(&st.doc, e, i, &mut defs);
                 for (a, layer) in i.attribs.iter().zip(&layers).filter(|(a, _)| a.shown()) {
                     // A multiline attribute is placed by its embedded MTEXT; a
                     // single-line one by its baseline (recomputed when spent).
