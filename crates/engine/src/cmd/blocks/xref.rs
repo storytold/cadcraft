@@ -355,9 +355,10 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
             }
+            // Not `message`: the app echoes that one itself, and the notes are echoed here.
             let mut result = json!({ "bound": names });
             if !notes.is_empty() {
-                result["message"] = json!(notes.join(" "));
+                result["notes"] = json!(notes);
             }
             notes.into_iter().for_each(|n| s.echo(n));
             Ok(result)

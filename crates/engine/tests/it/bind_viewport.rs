@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::foreign::ForeignExtra;
 use cadcraft_engine::doc::geom::Vec3;
 use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Insert, Layer, Line, Viewport};
 use serde_json::{Value, json};
@@ -50,10 +49,10 @@ fn attach(d: &mut Drawing, xref: &str, file: &str) {
     ));
 }
 
-/// A session on a host drawing with `site` attached, which has layers Hidden and Paint and attaches
-/// `deep`, with layer Deep. The host has `own` layers of its own, and layouts A and B with three
-/// viewports between them.
-fn host(dir: &TempDir, own: &[&str]) -> (Session, Vec<String>) {
+/// A session on a host drawing with `site` attached, which has layers Hidden and Paint, those of
+/// `extra`, and attaches `deep`, with layer Deep. The host has `own` layers of its own, and layouts A
+/// and B with three viewports between them.
+fn host(dir: &TempDir, own: &[&str], extra: &[&str]) -> (Session, Vec<String>) {
     hooks();
     let mut deep = Drawing::new_metric();
     layer_with_line(&mut deep, "Deep", 2.0);
@@ -61,6 +60,9 @@ fn host(dir: &TempDir, own: &[&str]) -> (Session, Vec<String>) {
     let mut site = Drawing::new_metric();
     layer_with_line(&mut site, "Hidden", 0.0);
     layer_with_line(&mut site, "Paint", 1.0);
+    for (i, name) in extra.iter().enumerate() {
+        layer_with_line(&mut site, name, 3.0 + i as f64);
+    }
     attach(&mut site, "deep", "deep.dxf");
     save(&site, &dir.join("site.dxf"));
     let mut d = Drawing::new_metric();
@@ -94,6 +96,9 @@ fn vplayer(s: &mut Session, view: &str, params: Value) {
     s.execute("vplayer", &p).unwrap();
 }
 
+/// How the note about layers that viewports show as before starts.
+const NOTE: &str = "Layers bound into an existing layer:";
+
 type Settings = (Vec<String>, Vec<(String, Color)>);
 
 /// What each of those viewports freezes and recolours, by upper-cased layer name, sorted. By
@@ -118,7 +123,7 @@ fn upper(names: &[&str]) -> Vec<String> {
 fn bind_moves_viewport_freezes_and_colors_to_the_bound_names() {
     for insert in [false, true] {
         let dir = TempDir::new("bind-viewport");
-        let (mut s, views) = host(&dir, &[]);
+        let (mut s, views) = host(&dir, &[], &[]);
         vplayer(&mut s, &views[0], json!({ "freeze": ["site|Hidden", "site|deep|Deep"] }));
         vplayer(&mut s, &views[1], json!({ "colors": { "site|Paint": "green" } }));
         vplayer(&mut s, &views[2], json!({ "freeze": ["site|Paint"], "colors": { "site|deep|Deep": 5 } }));
@@ -155,7 +160,7 @@ fn bind_moves_viewport_freezes_and_colors_to_the_bound_names() {
 #[test]
 fn insert_bind_leaves_the_viewports_of_the_drawings_own_layers_and_says_so() {
     let dir = TempDir::new("bind-viewport-own");
-    let (mut s, views) = host(&dir, &["Hidden", "Paint"]);
+    let (mut s, views) = host(&dir, &["Hidden", "Paint"], &[]);
     vplayer(&mut s, &views[0], json!({ "freeze": ["site|Hidden"], "colors": { "site|Paint": "green" } }));
     // Both already frozen: binding changes nothing this viewport shows.
     vplayer(&mut s, &views[1], json!({ "freeze": ["Hidden", "site|Hidden"] }));
@@ -166,7 +171,7 @@ fn insert_bind_leaves_the_viewports_of_the_drawings_own_layers_and_says_so() {
     // as they were.
     let expected = vec![(vec![], vec![]), (upper(&["Hidden"]), vec![]), (upper(&["Paint"]), vec![])];
     assert_eq!(settings(s.doc().unwrap()), expected);
-    let said: Vec<&String> = s.log.iter().filter(|l| l.starts_with("Already in the drawing:")).collect();
+    let said: Vec<&String> = s.log.iter().filter(|l| l.starts_with(NOTE)).collect();
     assert_eq!(said.len(), 1, "{:?}", s.log);
     assert!(said[0].contains("\"Hidden\"") && said[0].contains("\"Paint\""), "{said:?}");
 }
@@ -174,11 +179,11 @@ fn insert_bind_leaves_the_viewports_of_the_drawings_own_layers_and_says_so() {
 #[test]
 fn a_bind_that_changes_nothing_a_viewport_shows_says_nothing_about_it() {
     let dir = TempDir::new("bind-viewport-quiet");
-    let (mut s, views) = host(&dir, &["Hidden"]);
+    let (mut s, views) = host(&dir, &["Hidden"], &[]);
     vplayer(&mut s, &views[0], json!({ "freeze": ["Hidden", "site|Hidden"] }));
     let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
-    assert!(r.get("message").is_none(), "{r}");
-    assert!(!s.log.iter().any(|l| l.starts_with("Already in the drawing:")), "{:?}", s.log);
+    assert!(r.get("notes").is_none(), "{r}");
+    assert!(!s.log.iter().any(|l| l.starts_with(NOTE)), "{:?}", s.log);
     assert_eq!(settings(s.doc().unwrap())[0], (upper(&["Hidden"]), vec![]));
 }
 
@@ -187,23 +192,28 @@ fn a_setting_of_the_drawings_own_layer_alone_is_named_too() {
     // The xref's objects go into that layer, so the viewport now shows them differently.
     for change in [json!({ "freeze": ["Hidden"] }), json!({ "colors": { "Hidden": "green" } })] {
         let dir = TempDir::new("bind-viewport-one-side");
-        let (mut s, views) = host(&dir, &["Hidden"]);
+        let (mut s, views) = host(&dir, &["Hidden"], &[]);
         vplayer(&mut s, &views[0], change.clone());
         let before = settings(s.doc().unwrap());
         let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
-        assert!(r["message"].as_str().is_some_and(|m| m.contains("\"Hidden\"")), "{change}: {r}");
+        assert!(r["notes"][0].as_str().is_some_and(|m| m.contains("\"Hidden\"")), "{change}: {r}");
+        // The app echoes a `message` itself, so the note would show twice there.
+        assert!(r.get("message").is_none(), "{change}: {r}");
         assert_eq!(settings(s.doc().unwrap()), before, "{change}");
     }
 }
 
 #[test]
-fn bind_takes_what_is_kept_for_a_layer_to_its_bound_name() {
-    let dir = TempDir::new("bind-viewport-kept");
-    let (mut s, _) = host(&dir, &[]);
-    // As a file's extension dictionary would be kept: by the layer's name.
-    let kept = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
-    kept.records.insert(("LAYER".into(), "SITE|HIDDEN".into()), ForeignExtra::default());
-    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
-    let kept = &s.doc().unwrap().foreign;
-    assert!(kept.names(&["LAYER"], "site$0$Hidden") && !kept.names(&["LAYER"], "site|Hidden"));
+fn layers_of_the_xref_that_become_one_are_compared_with_each_other() {
+    // An XBIND in the xref's file left a layer `deep$0$Deep` there: Insert gives it and `deep`'s own
+    // Deep the same name.
+    let both = ["site|deep$0$Deep", "site|deep|Deep"];
+    for (freeze, differ) in [(&both[..1], true), (&both[1..], true), (&both[..], false)] {
+        let dir = TempDir::new("bind-viewport-two-to-one");
+        let (mut s, views) = host(&dir, &[], &["deep$0$Deep"]);
+        vplayer(&mut s, &views[0], json!({ "freeze": freeze }));
+        let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
+        let named = r["notes"].as_array().is_some_and(|n| n.iter().any(|m| m.as_str().is_some_and(|m| m.contains("\"deep$0$Deep\""))));
+        assert_eq!(named, differ, "{freeze:?}: {r}");
+    }
 }
