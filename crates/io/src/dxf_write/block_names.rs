@@ -6,6 +6,7 @@
 //! other would draw the wrong block. The DWG gets the second under a free name (`tag_2`), and the
 //! references to it follow. The open drawing keeps its names.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -53,6 +54,17 @@ pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
     // Nor may one take the layers and linetypes an xref had that is gone (`site_2|WALLS`).
     let symbols = d.layers.iter().map(|l| &l.name).chain(d.linetypes.iter().map(|t| &t.name));
     taken.extend(symbols.filter_map(|n| Some(folded(n.split_once('|')?.0))));
+    // Nor one that an object names and no block has: the object would draw this one.
+    let named = RefCell::new(HashSet::new());
+    let note = |name: &str| {
+        named.borrow_mut().insert(folded(name));
+        None
+    };
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
+    for e in stores.flat_map(|s| s.iter()) {
+        repointed(&e.kind, &note);
+    }
+    taken.extend(named.into_inner());
     // The next number to try per base: the ones below it are taken, so many names of one base
     // cost one search between them.
     let mut next: HashMap<String, usize> = HashMap::new();

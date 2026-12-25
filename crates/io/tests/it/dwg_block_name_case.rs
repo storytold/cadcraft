@@ -134,9 +134,21 @@ fn what_else_names_the_second_block_follows_it() -> TestResult {
     assert_eq!(named, Some("circle"), "the leader's own arrowhead");
     let content = back.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.block.as_ref() } else { None });
     assert_eq!(content.map(|b| drawn(&back, &b.block)), Some("circle"), "the multileader's block");
-    let array = back.blocks.values().find_map(|b| b.array.as_ref()).ok_or("no array came back")?;
+    let (items, array) = back.blocks.values().find_map(|b| Some((&b.entities, b.array.as_ref()?))).ok_or("no array came back")?;
+    assert_eq!(references(&back, items.iter()), ["circle", "line", "circle"]);
     assert_eq!(drawn(&back, &array.source), "circle");
     assert_eq!(array.replaced.iter().map(|r| drawn(&back, &r.block)).collect::<Vec<_>>(), ["line", "circle"]);
+    Ok(())
+}
+
+/// A reference to a block that is not there draws nothing, also after the save.
+#[test]
+fn the_new_name_is_not_one_a_reference_waits_for() -> TestResult {
+    let mut d = siblings();
+    d.add(&Space::Model, Common::default(), insert("TAG_2"))?;
+    let back = through_dwg(&d, Version::R2018)?;
+    assert!(back.block("tag_3").is_some(), "{:?}", back.blocks.keys());
+    assert!(!["line", "circle"].iter().any(|k| references(&back, back.model.iter()).contains(k)));
     Ok(())
 }
 
