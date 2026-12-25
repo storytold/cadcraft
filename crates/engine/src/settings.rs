@@ -23,7 +23,7 @@ pub struct Settings {
     pub gridunit: Vec2,
     /// Major grid line every N minor lines (GRIDMAJOR).
     pub gridmajor: u32,
-    /// ZOOMFACTOR: how far one mouse wheel step zooms (3..=100).
+    /// ZOOMFACTOR: by how many percent one mouse wheel notch zooms (3..=100).
     pub zoomfactor: u32,
     /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
     pub zoomwheel: bool,
@@ -88,9 +88,16 @@ pub struct Settings {
     pub pickadd: bool,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
+    /// PROXYOBJECTSIMPORT: what a drawing's proxies (custom objects, drawn from their proxy graphics)
+    /// become as it opens: 0 they stay as read, 1 ordinary objects, 2 one block each. CADCraft only,
+    /// and 0 by default: saving then writes the pictures in place of the custom objects.
+    pub proxy_objects_import: u8,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
+    /// PICKDESELECT: with no command running and objects selected, a click on empty space clears
+    /// the selection (true, 1) instead of starting a selection window (false, 0). CADCraft only.
+    pub pickdeselect: bool,
     /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
     /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
@@ -206,7 +213,9 @@ impl Default for Settings {
             filedia: true,
             pickadd: true,
             copymode: false,
+            proxy_objects_import: 0,
             pickdrag: true,
+            pickdeselect: false,
             pickstyle: 1,
             groupdisplaymode: 2,
             gripsize: 5.0,

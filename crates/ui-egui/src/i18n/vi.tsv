@@ -1215,6 +1215,7 @@
 	B	B
 	CADCraft	CADCraft
 	More toolbar commands	Thêm lệnh thanh công cụ
+justify	Center	Căn giữa
 menu	View	Xem
 menu	Draw	Vẽ
 menu	Dimension	Kích thước
@@ -1756,3 +1757,6 @@ menu	Modify	Hiệu chỉnh
 
 # ArtCraft feature naming
 	Additional Tools	Công cụ bổ sung
+	Drawing list	Danh sách bản vẽ
+	Scroll tabs left	Cuộn các tab sang trái
+	Scroll tabs right	Cuộn các tab sang phải

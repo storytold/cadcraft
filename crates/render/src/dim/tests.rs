@@ -745,6 +745,102 @@ fn text_that_does_not_fit_follows_dimtmove_1() {
 }
 
 #[test]
+fn dimtmove_1_leader_lands_along_the_text() {
+    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style, on every side of the points and
+    // measured from either end. The leader's corner is as far from the dimension line as DIMTMOVE 2
+    // puts the text and 0.3 of that along the way the text reads, whichever point is first; from
+    // there it runs along the text.
+    let gap = 0.0008 * 50.0;
+    let text_box = 1.2 * 0.0025 * 50.0;
+    let style = |text_move: u8, text_above: u8| {
+        st_with(|s| {
+            s.scale = 50.0;
+            s.text_height = 0.0025;
+            s.text_gap = 0.0008;
+            s.arrow_size = 0.0015;
+            s.arrow_block = "_ArchTick".into();
+            s.ext_extend = 0.0015;
+            s.text_above = text_above;
+            s.text_inside_horizontal = false;
+            s.text_outside_horizontal = false;
+            s.decimals = 2;
+            s.text_move = text_move;
+        })
+    };
+    let up = std::f64::consts::FRAC_PI_2;
+    let cases = [
+        ("line right", (0.0, 0.10), (0.30, 0.0), up, Vec2::new(0.30, 0.05)),
+        ("line left", (0.0, 0.10), (-0.30, 0.0), up, Vec2::new(-0.30, 0.05)),
+        ("line below", (0.10, 0.0), (0.0, -0.30), 0.0, Vec2::new(0.05, -0.30)),
+        ("line above", (0.10, 0.0), (0.0, 0.30), 0.0, Vec2::new(0.05, 0.30)),
+    ];
+    for (name, far, line, rotation, middle) in cases {
+        for (order, p1, p2) in [("in order", (0.0, 0.0), far), ("swapped", far, (0.0, 0.0))] {
+            for text_above in [0, 1] {
+                let case = format!("{name}, points {order}, DIMTAD {text_above}");
+                let d = lin(p1, p2, line, rotation);
+                let over = dimension_geometry(&d, &style(2, text_above), 50.0).text_pos - middle;
+                let g = dimension_geometry(&d, &style(1, text_above), 50.0);
+                let reading = Vec2::from_angle(rotation);
+                let top = reading.perp();
+                let corner = middle + over + reading * (0.3 * over.len());
+                let same =
+                    |got: Vec2, expected: Vec2, what: &str| assert!(got.dist(expected) < 1e-9, "{case}, {what}: {got:?}, expected {expected:?}");
+                // The pieces off the dimension line: the way out to the corner and the landing.
+                let on_line = |p: &Vec2| (*p - middle).dot(over).abs() < 1e-9;
+                let leader: Vec<_> = g.lines_of(LineRole::Dim).filter(|l| !l.iter().all(on_line)).collect();
+                let [out, landing] = leader[..] else { panic!("{case}: a leader and its landing, not {leader:?}") };
+                same(out[0], middle, "the leader's start");
+                same(out[1], corner, "the leader's corner");
+                same(landing[0], corner, "the landing's start");
+                let ink = bbox(&g.text);
+                let (starts, ends) = ((ink.min - landing[1]).dot(reading), (ink.max - landing[1]).dot(reading));
+                if text_above == 0 {
+                    same(landing[1], corner + reading * (2.0 * gap), "the landing's end");
+                    assert!((g.text_pos - corner).dot(top).abs() < 1e-9 && starts > 0.0, "{case}: the text follows the landing: {:?}", g.text_pos);
+                } else {
+                    same(g.text_pos, landing[0].mid(landing[1]) + top * (gap + text_box / 2.0), "the text over the landing's middle");
+                    assert!(ends < 0.0 && (ink.min - corner).dot(reading) > 0.0, "{case}: the landing runs under all of the text");
+                }
+                assert!(
+                    g.lines_of(LineRole::Dim).flatten().all(|p| !on_line(p) || p.dist(middle) < 0.05 + 1e-9),
+                    "{case}: nothing carries the line out"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dimtmove_1_leader_lands_only_where_it_was_measured() {
+    // #2513: with ticks on AutoCAD draws no such landing, and it was not measured for framed or
+    // turned text. Their leader stays one piece.
+    let plain = lin((0.0, 0.0), (0.5, 0.0), (0.0, 5.0), 0.0);
+    let turned = Dimension { text_rotation: 0.6, ..plain.clone() };
+    let mut inspected = plain.clone();
+    inspected.marks.inspect = Some(Default::default());
+    let style = |change: &dyn Fn(&mut DimStyle)| {
+        st_with(|s| {
+            s.text_move = 1;
+            s.text_above = 1;
+            change(s);
+        })
+    };
+    let in_one_piece = |d: &Dimension, st: DimStyle| {
+        let g = dimension_geometry(d, &st, 1.0);
+        let from_line = |l: &&Vec<Vec2>| l.iter().any(|p| (p.y - 5.0).abs() > 1e-9) && g.text_leader.is_some_and(|(a, _)| l[0].dist(a) < 1e-9);
+        let out: Vec<_> = g.lines_of(LineRole::Dim).filter(from_line).collect();
+        assert_eq!(out.len(), 1, "one leader: {out:?}");
+        g.text_leader.is_some_and(|(_, end)| out[0][1].dist(end) < 1e-9)
+    };
+    assert!(!in_one_piece(&plain, style(&|_| {})), "plain text has a landing after the leader's corner");
+    assert!(in_one_piece(&plain, style(&|s| s.tick_size = 0.1)), "DIMTSZ");
+    assert!(in_one_piece(&plain, style(&|s| s.text_gap = -s.text_gap)), "framed by DIMGAP");
+    assert!(in_one_piece(&inspected, style(&|_| {})), "framed by DIMINSPECT");
+    assert!(in_one_piece(&turned, style(&|_| {})), "turned text");
+}
+
+#[test]
 fn tolerance_and_limits() {
     let d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
     let sym = dimension_geometry(
@@ -972,6 +1068,74 @@ fn mtext_contents_write_the_diameter_sign_as_a_code() {
 }
 
 #[test]
+fn short_dimension_justification_stays_on_its_side_and_inside() {
+    let d12 = lin((0.0, 0.0), (1.2, 0.0), (0.6, 1.0), 0.0);
+    let left = dimension_geometry(
+        &d12,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 1;
+        }),
+        1.0,
+    );
+    let center = dimension_geometry(
+        &d12,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 0;
+        }),
+        1.0,
+    );
+    let right = dimension_geometry(
+        &d12,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 2;
+        }),
+        1.0,
+    );
+    let (lb, rb) = (bbox(&left.text), bbox(&right.text));
+    assert!(left.text_pos.x < 0.6 && lb.min.x >= -1e-9 && lb.max.x <= 1.2 + 1e-9, "left: {:?} {lb:?}", left.text_pos);
+    assert!(right.text_pos.x > 0.6 && rb.min.x >= -1e-9 && rb.max.x <= 1.2 + 1e-9, "right: {:?} {rb:?}", right.text_pos);
+    assert!(left.text_pos.x < center.text_pos.x && center.text_pos.x < right.text_pos.x);
+
+    let d10 = lin((0.0, 0.0), (1.0, 0.0), (0.5, 1.0), 0.0);
+    let l10 = dimension_geometry(
+        &d10,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 1;
+        }),
+        1.0,
+    );
+    let r10 = dimension_geometry(
+        &d10,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 2;
+        }),
+        1.0,
+    );
+    assert!(l10.text_pos.x >= 0.0 && l10.text_pos.x <= 0.5 + 1e-9, "{:?}", l10.text_pos);
+    assert!(r10.text_pos.x >= 0.5 - 1e-9 && r10.text_pos.x <= 1.0, "{:?}", r10.text_pos);
+    assert!(l10.text_pos.x <= r10.text_pos.x + 1e-9);
+
+    let d50 = lin((0.0, 0.0), (5.0, 0.0), (2.5, 1.0), 0.0);
+    for just in [1, 2] {
+        let g = dimension_geometry(
+            &d50,
+            &st_with(|s| {
+                s.text_inside = true;
+                s.text_height = 2.5;
+                s.text_just = just;
+            }),
+            1.0,
+        );
+        assert!((g.text_pos.x - 2.5).abs() < 1e-9, "just={just}: {:?}", g.text_pos);
+    }
+}
+
+#[test]
 fn dimtmove_2_turned_split_text_rows_stay_apart() {
     // #2513 review: `\X` text moved off the line by DIMTMOVE 2 and turned a quarter turn, so its
     // rows run across the dimension line. The row above keeps its distance; the row below must
@@ -996,4 +1160,54 @@ fn dimtmove_2_turned_split_text_rows_stay_apart() {
     assert!(apart, "the rows overlap: above {above:?}, below {below:?}");
     let distance = g.text_pos.y - 3.0;
     assert!((distance - 2.26).abs() < 1e-9, "the text above stays at its distance: {distance}");
+}
+
+#[test]
+fn a_tick_longer_than_the_dimension_line_leaves_the_part_below_by_the_line() {
+    // #2513 review: a 0.10 dimension in the #2004 1:50 style with DIMTSZ 0.006, so each tick is
+    // 2 x 0.006 x 50 = 0.60 long, six times the line. Text `<>\X2` that does not fit, moved off the
+    // line (DIMTMOVE 1 and 2) to the side away from the points. The part below goes to the points'
+    // side of the dimension line, over the foot of the text on it, DIMGAP (0.0008 x 50 = 0.04)
+    // plus half its own height clear of it. None of that depends on the end marks, so it is where
+    // the same dimension with arrowheads (DIMTSZ 0, whose longest piece is the line itself) puts
+    // it; the ticks only move the text above. Its half height is under one text height
+    // (0.0025 x 50 = 0.125): it is one line.
+    let (gap, th) = (0.0008 * 50.0, 0.0025 * 50.0);
+    let style = |text_move: u8, tick_size: f64| {
+        st_with(|s| {
+            s.scale = 50.0;
+            s.text_height = 0.0025;
+            s.text_gap = 0.0008;
+            s.arrow_size = 0.0015;
+            s.ext_extend = 0.0015;
+            s.text_above = 1;
+            s.text_inside_horizontal = false;
+            s.text_outside_horizontal = false;
+            s.decimals = 2;
+            s.text_move = text_move;
+            s.tick_size = tick_size;
+        })
+    };
+    // Horizontal, line at y = -0.30 below the points; aligned on points (0, 0) and (0.06, 0.08),
+    // line 0.30 to their right, so (0.24, -0.18) is on it and (-0.8, 0.6) points to the points.
+    let horizontal = lin((0.0, 0.0), (0.10, 0.0), (0.0, -0.30), 0.0);
+    let aligned = Dimension { kind: DimKind::Aligned, ..lin((0.0, 0.0), (0.06, 0.08), (0.24, -0.18), 0.0) };
+    for (name, d, on, toward_points) in
+        [("horizontal", horizontal, Vec2::new(0.0, -0.30), Vec2::new(0.0, 1.0)), ("aligned", aligned, Vec2::new(0.24, -0.18), Vec2::new(-0.8, 0.6))]
+    {
+        let along = toward_points.perp();
+        let d = Dimension { text: "<>\\X2".into(), ..d };
+        for text_move in [1, 2] {
+            let ticks = dimension_geometry(&d, &style(text_move, 0.006), 50.0);
+            let arrows = dimension_geometry(&d, &style(text_move, 0.0), 50.0);
+            let case = format!("{name}, DIMTMOVE {text_move}");
+            assert!((ticks.text_pos - on).dot(toward_points) < -gap, "{case}: the text above is on the far side: {:?}", ticks.text_pos);
+            let Some(below) = ticks.below.as_ref().map(|(_, at)| *at) else { panic!("{case}: no part below") };
+            let across = (below - on).dot(toward_points);
+            assert!(across > gap && across < gap + th, "{case}: the part below is {across} on the points' side of the line: {below:?}");
+            assert!((below - ticks.text_pos).dot(along).abs() < 1e-9, "{case}: the part below is under the text: {below:?}, {:?}", ticks.text_pos);
+            let with_arrows = arrows.below.as_ref().map(|(_, at)| *at);
+            assert!(with_arrows.is_some_and(|a| a.dist(below) < 1e-9), "{case}: {below:?}, with arrowheads {with_arrows:?}");
+        }
+    }
 }
