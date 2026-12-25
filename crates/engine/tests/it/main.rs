@@ -328,6 +328,7 @@ mod xclip;
 mod xclip_grips;
 mod xdata_api;
 mod xdata_follows_entity;
+mod xref_images;
 mod zoom_keywords;
 mod zoom_viewport;
 mod zoom_window_ortho;
