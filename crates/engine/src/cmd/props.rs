@@ -611,7 +611,8 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
         regen_dims_using_text_style(d, &name)?;
         super::table::fit_tables(d, |d, t| {
             let ts = cadcraft_render::table_style_of(d, t);
-            ts.cell_style_names().iter().any(|c| ts.cell_style(c).text_style.eq_ignore_ascii_case(&name))
+            let uses = |r: usize, c: usize| ts.cell_style(t.cell_style_name(r, c)).text_style.eq_ignore_ascii_case(&name);
+            t.cells.iter().enumerate().filter(|(r, row)| (0..row.len()).any(|c| uses(*r, c))).map(|(r, _)| r).collect()
         });
     }
     if bool_or(p, "current", true) {
@@ -1072,7 +1073,7 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
         }
         super::table::tablestyle_cell_style(d, name, p)?;
         if before.as_ref() != d.table_styles.get(idx) {
-            super::table::fit_tables(d, |_, t| t.style.eq_ignore_ascii_case(name));
+            super::table::fit_tables(d, |_, t| if t.style.eq_ignore_ascii_case(name) { (0..t.cells.len()).collect() } else { Vec::new() });
         }
         if bool_or(p, "current", true) {
             d.header.set_str("CTABLESTYLE", name);

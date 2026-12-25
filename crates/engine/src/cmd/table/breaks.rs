@@ -343,14 +343,12 @@ fn update(s: &mut Session, h: Handle, folder: Option<&std::path::Path>, chosen: 
     let data = parse_csv(&text, separator(&link.path, &text));
     let mut size = (0, 0);
     edit(s, &json!({ "handle": h.hex() }), id, |t| {
-        let old_cols = t.col_widths.len();
+        let (old_rows, old_cols) = (t.cells.len(), t.col_widths.len());
         fill(t, link.start_row, &data);
         size = (t.cells.len(), t.col_widths.len());
-        let mut rows: Vec<usize> = (link.start_row..t.cells.len()).collect();
-        if t.title && link.start_row > 0 && t.col_widths.len() < old_cols {
-            rows.push(0);
-        }
-        Ok(rows)
+        // Fewer columns also narrow the merged cells above the data.
+        let first = if t.col_widths.len() < old_cols { 0 } else { link.start_row.min(old_rows) };
+        Ok((first..t.cells.len()).collect())
     })?;
     Ok(size)
 }

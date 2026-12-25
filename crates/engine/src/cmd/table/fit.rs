@@ -63,18 +63,19 @@ pub(crate) fn fit_all_rows(d: &Drawing, t: &mut Table) {
     fit_rows(d, t, 0..t.row_heights.len());
 }
 
-/// [`fit_all_rows`] for every table of the drawing that `of` picks, after a style changed.
-pub(crate) fn fit_tables(d: &mut Drawing, of: impl Fn(&Drawing, &Table) -> bool) {
+/// [`fit_rows`] for the rows that `rows` picks of each table in model and paper space, after a style changed.
+pub(crate) fn fit_tables(d: &mut Drawing, rows: impl Fn(&Drawing, &Table) -> Vec<usize>) {
     let grown: Vec<(Handle, Vec<f64>)> = std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .flat_map(|st| st.iter())
         .filter_map(|e| {
             let EntityKind::Table(t) = &e.kind else { return None };
-            if !of(d, t) {
+            let rows = rows(d, t);
+            if rows.is_empty() {
                 return None;
             }
             let mut fitted = t.clone();
-            fit_all_rows(d, &mut fitted);
+            fit_rows(d, &mut fitted, rows);
             (fitted.row_heights != t.row_heights).then_some((e.handle, fitted.row_heights))
         })
         .collect();

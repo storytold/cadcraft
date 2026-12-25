@@ -110,6 +110,45 @@ fn wider_letters_grow_the_rows_that_use_the_text_style() {
     assert_cell_inside_row(s.doc().unwrap(), &wider, 0, 0);
 }
 
+/// Rows of a table from a file are too short for their text, so a row that is measured grows.
+#[test]
+fn only_the_rows_an_edit_reaches_are_measured() {
+    let short_rows = |styles: [&str; 2], merged: Option<(u32, u32)>| {
+        let text = "Alpha beta gamma delta epsilon zeta";
+        let cell = |merged| TableCell { text: text.into(), merged, ..Default::default() };
+        let mut s = Session::new();
+        s.execute("style", &json!({ "name": "Notes", "current": false })).unwrap();
+        s.execute("tablestyle.cellstyle", &json!({ "name": "Note", "textStyle": "Notes" })).unwrap();
+        let t = Table {
+            col_widths: vec![2.0, 2.0],
+            row_heights: vec![0.05; 3],
+            row_styles: styles.map(String::from).to_vec(),
+            cells: vec![vec![cell(merged), cell(None)], vec![cell(None), cell(None)], vec![cell(None), cell(None)]],
+            title: false,
+            header: true,
+            ..Default::default()
+        };
+        let h = s.add_entity(EntityKind::Table(t)).unwrap().hex();
+        (s, h)
+    };
+    let grown = |s: &Session, h: &str| table_of(s, h).row_heights.iter().map(|v| *v > 0.05).collect::<Vec<_>>();
+
+    // A text style: the rows with a cell that uses it.
+    let (mut s, h) = short_rows(["", "Note"], None);
+    s.execute("style", &json!({ "name": "Notes", "widthFactor": 2.0 })).unwrap();
+    assert_eq!(grown(&s, &h), [false, true, false]);
+
+    // Without its header row, the next row takes the header's style.
+    let (mut s, h) = short_rows(["", ""], None);
+    s.execute("table.deleterow", &json!({ "handle": h, "row": 0 })).unwrap();
+    assert_eq!(grown(&s, &h), [true, false]);
+
+    // A merge that absorbs another leaves the other's text in one cell, in its own row.
+    let (mut s, h) = short_rows(["", ""], Some((2, 1)));
+    s.execute("table.merge", &json!({ "handle": h, "row": 1, "col": 0, "rows": 1, "cols": 2 })).unwrap();
+    assert_eq!(grown(&s, &h), [true, true, false]);
+}
+
 #[test]
 fn text_with_a_height_of_its_own_stays_inside_the_row_at_every_alignment() {
     for align in [2, 5, 8] {

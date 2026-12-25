@@ -337,6 +337,17 @@ fn shift_formulas(t: &mut Table, shift: formula::Shift) {
     }
 }
 
+/// The style of each row, by name.
+fn row_style_names(t: &Table) -> Vec<String> {
+    (0..t.cells.len()).map(|r| t.row_style(r).to_string()).collect()
+}
+
+/// The rows whose style is another than `before`, both numbered as they are now: the title and
+/// header styles go by position, so a row put in or taken out can pass them on.
+fn restyled_rows(t: &Table, before: &[String]) -> Vec<usize> {
+    (0..t.cells.len()).filter(|&r| before.get(r).is_some_and(|b| b != t.row_style(r))).collect()
+}
+
 fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
     edit(s, p, "table.insertrow", |t| {
         if t.cells.len() >= MAX_ROWS {
@@ -357,6 +368,7 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })
             .collect();
+        let mut styles = row_style_names(t);
         t.row_heights.insert(r, h);
         t.cells.insert(r, vec![TableCell::default(); t.col_widths.len()]);
         if r < t.row_styles.len() {
@@ -364,7 +376,8 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::InsertRow(r));
-        Ok(Vec::new())
+        styles.insert(r, t.row_style(r).to_string());
+        Ok(restyled_rows(t, &styles))
     })
 }
 
@@ -396,6 +409,8 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
                 a.push((ar, ac, rs, cs));
             }
         }
+        let mut styles = row_style_names(t);
+        styles.remove(r);
         t.row_heights.remove(r);
         t.cells.remove(r);
         if r < t.row_styles.len() {
@@ -406,6 +421,7 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::DeleteRow(r));
+        fit.extend(restyled_rows(t, &styles));
         Ok(fit)
     })
 }
@@ -488,7 +504,9 @@ fn run_merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Existing merges overlapping the range are absorbed; texts are joined into the anchor.
         let overlaps = |&(ar, ac, ars, acs): &(usize, usize, usize, usize)| ar < r + rs && r < ar + ars && ac < c + cs && c < ac + acs;
-        let mut a: Vec<_> = anchors(t).into_iter().filter(|x| !overlaps(x)).collect();
+        let (absorbed, mut a): (Vec<_>, Vec<_>) = anchors(t).into_iter().partition(overlaps);
+        // The cells of an absorbed merge outside the range are single cells again.
+        let fit = absorbed.into_iter().flat_map(|(ar, _, ars, _)| ar..(ar + ars).min(t.cells.len())).chain([r]).collect();
         let mut texts = Vec::new();
         for rr in r..r + rs {
             for cc in c..c + cs {
@@ -504,7 +522,7 @@ fn run_merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         a.push((r, c, rs, cs));
         set_anchors(t, &a);
-        Ok(vec![r])
+        Ok(fit)
     })
 }
 
