@@ -236,6 +236,8 @@ struct Run {
     steps: u64,
     /// The command name this run repeats as when it ends (a `c:` command typed at the command line).
     repeat_as: Option<(String, u64)>,
+    /// The commands a person had started when this run began (`Session::person_starts`).
+    person_starts: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
     /// A file loaded by [`Session::lisp_load`] that was still waiting when the load call returned:
@@ -296,6 +298,11 @@ impl Session {
     /// A routine is running (possibly waiting for input).
     pub fn lisp_running(&self) -> bool {
         self.lisp.active
+    }
+
+    /// The person's command count when the run on its way began.
+    pub(crate) fn lisp_person_starts(&self) -> Option<u64> {
+        self.lisp.run.as_ref().map(|r| r.person_starts)
     }
 
     /// A prompt waits for input: a command's, or a LISP routine's `get…` function. Clicks and
@@ -382,6 +389,7 @@ impl Session {
             deferred: false,
             steps: 0,
             repeat_as: self.lisp.repeat_as.take().map(|name| (name, self.person_starts)),
+            person_starts: self.person_starts,
             handler: false,
             load: None,
             stopped: None,

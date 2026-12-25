@@ -281,3 +281,46 @@ fn repeat_is_declined_while_a_routine_runs_between_frames() {
     s.lisp_run_until_input();
     assert_eq!(s.repeat_command(), Some("e"));
 }
+
+#[test]
+fn a_routines_own_command_is_not_offered_while_it_runs_between_frames() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    // The routine draws a circle, then loops for more than a frame: `last_command` is CIRCLE.
+    let looping = "(command \"_.CIRCLE\" '(0 0) 5) (setq i 0) (while (< i 400000) (setq i (1+ i)))";
+    s.cmdline(&format!("(defun c:e () {looping} (princ))")).unwrap();
+    for (run, after) in [("e".to_string(), "e"), (format!("(progn {looping})"), "circle")] {
+        s.cmdline(&run).unwrap();
+        assert!(s.lisp_busy(), "the run gave the interface a frame");
+        assert_eq!(s.repeat_command(), None, "{run}");
+        s.input(cadcraft_engine::Input::Enter).unwrap();
+        assert!(s.running.is_none(), "Enter started nothing: {}", s.prompt_text());
+        s.lisp_run_until_input();
+        assert_eq!(s.repeat_command(), Some(after), "{run}");
+    }
+    // A command a person starts meanwhile is offered.
+    s.cmdline("e").unwrap();
+    assert!(s.lisp_busy());
+    // LINE is left at its prompt: Escape would stop the routine too.
+    s.start("line").unwrap();
+    assert!(s.lisp_busy(), "the routine still runs");
+    assert_eq!(s.repeat_command(), Some("line"));
+}
+
+#[test]
+fn a_prefix_on_a_greek_word_still_asks_for_the_command_not_the_routine() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "set": { "ΛΤ": "linetype" } })).unwrap();
+    s.cmdline(&defun_circle("ΛΤ")).unwrap();
+    for typed in [".λτ", "-λτ"] {
+        s.last_command = None;
+        let _ = s.start(typed);
+        assert_eq!(circles(&s), 0, "{typed} ran the routine");
+        assert_eq!(s.last_command.as_deref(), Some("linetype"), "{typed}");
+        s.cancel();
+    }
+    s.start("λτ").unwrap();
+    assert_eq!(circles(&s), 1, "the bare word still runs c:ΛΤ");
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+}

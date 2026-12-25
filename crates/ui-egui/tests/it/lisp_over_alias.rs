@@ -161,3 +161,41 @@ fn an_unknown_ui_name_does_not_run_a_routine_of_that_name() {
     app.cmdline("_ui.foo");
     assert_eq!(circles(&app), 1);
 }
+
+#[test]
+fn a_paste_accepted_while_a_routine_runs_is_still_the_paste_when_the_clipboard_answers() {
+    let _one = crate::alias_dialog::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    };
+    frame(&mut app, Vec::new());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handles = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(handles);
+    frame(&mut app, vec![egui::Event::Copy]);
+    frame(&mut app, Vec::new());
+    app.session.execute("aliasedit", &serde_json::json!({ "set": { "zzp": "pasteclip" } })).unwrap();
+    app.session.cmdline("(defun c:zzp () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.session.cmdline("(progn (setq i 0) (while (< i 400000) (setq i (1+ i))))").unwrap();
+    assert!(app.session.lisp_busy(), "the loop gave the interface a frame");
+    // Accepted as the alias: no `c:` name is looked up while the loop runs.
+    app.cmdline("zzp");
+    app.session.lisp_run_until_input();
+    frame(&mut app, Vec::new());
+    frame(&mut app, vec![egui::Event::Paste(String::new())]);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    assert_eq!(circles(&app), 0, "the routine did not take the paste");
+    app.session.execute("aliasedit", &serde_json::json!({ "clear": true })).unwrap();
+}

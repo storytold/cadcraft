@@ -171,13 +171,18 @@ impl Session {
     }
 
     /// The command Enter and the Repeat menu run again: `last_command`, unless it names a LISP
-    /// command of another drawing (whose same-named routine here is a different one), one this
-    /// drawing no longer defines, or any LISP command while a routine runs.
+    /// command of another drawing (whose same-named routine here is a different one) or one this
+    /// drawing no longer defines. While a routine runs, a person is offered only a command they
+    /// started since it began: its own commands overwrite `last_command`.
     pub fn repeat_command(&self) -> Option<&str> {
+        if self.lisp_running() && !self.program_input {
+            let newer = self.lisp_person_starts().is_some_and(|starts| starts != self.person_starts);
+            return self.person_last.as_deref().filter(|_| newer);
+        }
         let last = self.last_command.as_deref()?;
         match &self.repeat_lisp {
             // Another drawing's routine, one this drawing no longer defines (`(setq c:ls nil)`),
-            // or any while a routine gives the interface a frame, when no `c:` name is looked up:
+            // or any while a routine runs its own input, when no `c:` name is looked up:
             // the name would start a built-in alias, not what was repeated.
             Some((name, uid))
                 if name == last
@@ -239,7 +244,9 @@ impl Session {
         let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
         // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
         let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
+        // The prefix is read from what was typed: the Greek word's alias or command drops it.
         if !transparent
+            && !typed.trim_start_matches('_').starts_with(['.', '-'])
             && let Some(routine) = self.lisp_command_over_alias(name)
             && let Some(f) = self.lisp_command(&routine)
         {
