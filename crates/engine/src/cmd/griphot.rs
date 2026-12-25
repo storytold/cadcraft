@@ -562,7 +562,9 @@ impl Interactive for GripEdit {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        transform_reading_forward(&mut k, &m, mtext_span(d, &e.kind));
+                        // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
+                        let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                        transform_reading_forward(&mut k, &m, span);
                         k
                     })
                     .collect(),
