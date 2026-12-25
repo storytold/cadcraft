@@ -827,6 +827,8 @@ mod tests {
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
     }
 
+    /// U is refused before the waiting command is cancelled. UNDO opens its prompt instead and
+    /// refuses a count there (`start_undo_at_refclose_barrier_cancels_waiting_command_and_offers_options`).
     #[test]
     fn start_u_and_undo_refused_by_refclose_barrier_keep_waiting_command_alive() {
         let mut s = Session::new();
@@ -834,16 +836,49 @@ mod tests {
         push_refclose_save_barrier(&mut s);
         start_copy_at_base_point(&mut s);
 
-        for cmd in ["u", "undo"] {
-            let err = s.start(cmd).unwrap_err().to_string();
-            assert!(err.contains("saved to") && err.contains("site.dxf"), "{cmd}: {err}");
-            assert!(s.running.is_some(), "refused start({cmd:?}) must leave COPY waiting");
-        }
+        let err = s.start("u").unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused start(\"u\") must leave COPY waiting");
 
         // The waiting COPY command can still complete normally.
         s.cmdline("0,0 5,0 ").unwrap();
         assert!(s.running.is_none(), "COPY completed: {}", s.prompt_text());
         assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    /// UNDO over a waiting command at a REFCLOSE Save barrier cancels it and opens its option
+    /// prompt, so the options that undo nothing still work; a count is refused there.
+    #[test]
+    fn start_undo_at_refclose_barrier_cancels_waiting_command_and_offers_options() {
+        let ready = || {
+            let mut s = Session::new();
+            s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+            push_refclose_save_barrier(&mut s);
+            start_copy_at_base_point(&mut s);
+            s.start("undo").unwrap();
+            assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("undo"), "UNDO replaced COPY: {}", s.prompt_text());
+            s
+        };
+
+        let mut s = ready();
+        let marks = s.state().unwrap().undo_marks();
+        s.cmdline("m").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert!(s.state().unwrap().undo_marks() > marks, "UNDO Mark set a mark");
+
+        let mut s = ready();
+        s.cmdline("c").unwrap();
+        s.cmdline("o").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(s.state().unwrap().undo_ctl.control, crate::undoctl::Control::One, "UNDO Control One took effect");
+
+        let mut s = ready();
+        let doc = s.doc().unwrap().clone();
+        let steps = s.state().unwrap().undo.len();
+        s.cmdline("1").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(s.doc().unwrap(), &doc, "a count is refused at the barrier");
+        assert_eq!(s.state().unwrap().undo.len(), steps);
     }
 
     #[test]
@@ -860,6 +895,7 @@ mod tests {
         assert_eq!(s.doc().unwrap().model.len(), 1, "U keyword route takes back LINE's segment");
     }
 
+    /// U is refused before the paused routine is cancelled; UNDO opens its prompt instead.
     #[test]
     fn start_u_and_undo_refused_by_refclose_barrier_keep_paused_lisp_routine_alive() {
         let mut s = Session::new();
@@ -870,13 +906,11 @@ mod tests {
         s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
         assert!(s.running.is_some() && s.lisp_running());
 
-        for cmd in ["u", "undo"] {
-            let err = s.start(cmd).unwrap_err().to_string();
-            assert!(err.contains("saved to") && err.contains("site.dxf"), "{cmd}: {err}");
-            assert!(s.running.is_some(), "refused start({cmd:?}) must keep COPY waiting");
-            assert!(s.lisp_running(), "refused start({cmd:?}) must not abort the paused LISP routine");
-            assert_eq!(s.doc().unwrap().model.len(), entities_before, "refused start({cmd:?}) must not run *error*");
-        }
+        let err = s.start("u").unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused start(\"u\") must keep COPY waiting");
+        assert!(s.lisp_running(), "refused start(\"u\") must not abort the paused LISP routine");
+        assert_eq!(s.doc().unwrap().model.len(), entities_before, "refused start(\"u\") must not run *error*");
     }
 
     #[test]

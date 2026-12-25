@@ -209,10 +209,12 @@ impl Session {
         // barrier check, so a history start cannot act on another drawing if a LISP `*error*`
         // handler switches drawings during cancellation.
         let history_target = (!nested && matches!(spec.id, "u" | "undo" | "redo" | "mredo")).then(|| self.try_state().map(|st| st.uid)).flatten();
-        // Check REFCLOSE Save barriers before cancelling the waiting command, so a refused U or
-        // UNDO leaves it (and any paused LISP routine) intact rather than refusing after cancel.
+        // Check REFCLOSE Save barriers before cancelling the waiting command, so a refused U
+        // leaves it (and any paused LISP routine) intact rather than refusing after cancel. UNDO
+        // only opens its option prompt here: it cancels the waiting command as any command does,
+        // and a count or Back chosen there is refused by the check in `run_undo`.
         if !nested
-            && matches!(spec.id, "u" | "undo")
+            && spec.id == "u"
             && self.running.is_some()
             && self.try_state().is_some_and(|st| st.undo_ctl.control != crate::undoctl::Control::None)
         {
