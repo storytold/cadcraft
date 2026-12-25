@@ -607,6 +607,24 @@ fn radius_dimensions_stay_on_their_arcs_through_the_steps_of_one_pedit() {
     }
 }
 
+/// PEDIT Join in front of the arc gives its vertices other numbers. Undo gives back the old ones, and
+/// the joined polyline with the dimension of its own arc.
+#[test]
+fn radius_dimensions_stay_on_their_arcs_through_a_pedit_join_and_its_undo() {
+    for undo in [false, true] {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let pl = handle(&s.execute("pline", &json!({"vertices": [[0, 0], {"p": [10, 0], "bulge": 1}, [20, 0], [40, 0]]})).unwrap());
+        let front = handle(&s.execute("pline", &json!({"vertices": [[-60, 0], {"p": [-50, 0], "bulge": 1}, [-30, 0], [0, 0]]})).unwrap());
+        let own = radius_at(&mut s, pl, [15.0, -5.0]);
+        let joined = radius_at(&mut s, front, [-40.0, -10.0]);
+        s.script(if undo { "PEDIT 5,0 J -15,0  U \n" } else { "PEDIT 5,0 J -15,0  \n" }).unwrap();
+        assert_eq!(s.doc().unwrap().entity(front).is_some(), undo, "the front polyline is joined on, and comes back with Undo");
+        let dims = if undo { vec![own, joined] } else { vec![own] };
+        stay_on_their_arcs(&mut s, &dims, if undo { "Join, Undo" } else { "Join" });
+    }
+}
+
 /// FILLET that joins another polyline on and drops the end with the arc releases the dimension; it
 /// does not take an arc of the other polyline that gets the same number.
 #[test]

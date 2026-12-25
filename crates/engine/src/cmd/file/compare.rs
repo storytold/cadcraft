@@ -18,6 +18,7 @@ use super::super::{CommandSpec, bad, str_param};
 use super::{base64_decode, io};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
+mod detail;
 mod export;
 
 /// Objects compared per drawing; more are left out (and the result says so).
@@ -74,10 +75,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Tools", "Compare Drawings..."])
             .params(
                 "{path} | {data: base64, name} | {document: index or title}, xdata: false → {other, added: [{handle, type}], removed, \
-                 changed: [{handle, other, type, what, xdata}], counts: {added, removed, changed, common}, regions, truncated, message}. \
+                 changed: [{handle, other, type, what, detail, xdata}], counts: {added, removed, changed, common}, regions, truncated, message}. \
                  `xdata: true` also compares the objects' xdata (not that of objects inside blocks, nor extension dictionaries): \
                  an object that differs only there is changed, with `what` = xdata, and its `xdata` lists the applications that \
-                 differ. Handles in xdata are compared only between objects with the same handle",
+                 differ. Handles in xdata are compared only between objects with the same handle. \
+                 detail says what changed inside the object; \"old\" is the value in the other drawing (the one compared with), \"new\" the value in this drawing: \
+                 {text: {old, new}} for TEXT and MTEXT, {attribs: [{tag, old, new}]} for a block reference (null when only one has the tag; the nth attribute of a repeated tag is compared with the nth of the other), \
+                 {moved} for TEXT, MTEXT and a reference, {scaled, rotated, block: {old, new}} for a reference, an attribs entry {tag, moved} for an attribute moved by itself (with old and new only if its value changed too; one that follows its moved, rotated or scaled reference is not listed), {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry or xdata changed",
             )
             .noundo()
             .report_only()
@@ -126,6 +130,12 @@ fn read_path(_path: &str) -> Result<Vec<u8>> {
     Err(bad("compare", "paths are not available on the web: open the other drawing and compare with it by name (`document`)"))
 }
 
+/// A number rounded to 1e-6, the precision at which two drawings are compared.
+pub(super) fn rounded(f: f64) -> f64 {
+    let r = (f * 1e6).round() / 1e6;
+    if r == 0.0 { 0.0 } else { r }
+}
+
 /// Rounds coordinates (1e-6) so that a drawing written and read back still matches itself.
 fn round(v: &mut Value, depth: usize) {
     if depth > 64 {
@@ -134,8 +144,7 @@ fn round(v: &mut Value, depth: usize) {
     match v {
         Value::Number(n) if n.is_f64() => {
             if let Some(f) = n.as_f64() {
-                let r = (f * 1e6).round() / 1e6;
-                *v = json!(if r == 0.0 { 0.0 } else { r });
+                *v = json!(rounded(f));
             }
         }
         Value::Array(a) => a.iter_mut().for_each(|x| round(x, depth + 1)),
@@ -489,7 +498,8 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
                 (false, true) => "properties",
                 (false, false) => "xdata",
             };
-            let mut v = json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what });
+            let detail = other.entity(*b).map_or_else(|| json!({}), |y| detail::detail(x, y, *props));
+            let mut v = json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what, "detail": detail });
             if let Some(o) = v.as_object_mut().filter(|_| !apps.is_empty()) {
                 o.insert("xdata".into(), json!(apps));
             }

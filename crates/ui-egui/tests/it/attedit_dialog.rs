@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_ui_egui::{CadApp, Services, attedit, context_menu, framework::install_headless, menus};
+use cadcraft_ui_egui::{CadApp, Services, attedit, context_menu, framework::install_headless, i18n, menus};
 use serde_json::json;
 
 /// A block "Tag" with attributes NO (prompt "Number") and NOTE, and one reference to it.
@@ -131,6 +131,27 @@ fn edit_attributes_on_a_selected_reference_opens_the_dialog() {
     assert_eq!(app.attedit.rows[1].value, "a note", "rows reload after Apply");
     app.run("undo", json!({})).unwrap();
     assert_eq!(value(&app, h, "NOTE"), "n");
+}
+
+/// Prompts are shown in the interface language; the tag standing in for a missing prompt is not.
+#[test]
+fn the_dialog_translates_prompts_but_not_tags() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = i18n::Preference::German;
+    let hs = [json!({ "tag": "H", "prompt": "Height", "default": "1", "at": [0, 1] }), json!({ "tag": "PAPER", "default": "n", "at": [0, 2] })]
+        .map(|p| app.run("attdef", p).unwrap()["handle"].clone());
+    app.run("block", json!({ "name": "Tag", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+    let r = app.run("insert", json!({ "name": "Tag", "at": [100, 0] })).unwrap();
+    app.session.set_selection(vec![Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()]);
+    menus::activate(&mut app, "attedit");
+
+    let ctx = egui::Context::default();
+    install_headless(&ctx);
+    app.logic(&ctx);
+    painted(&mut app, &ctx);
+    let text = painted(&mut app, &ctx);
+    assert!(text.lines().any(|l| l == "Höhe") && !text.lines().any(|l| l == "Height"), "{text}");
+    assert!(text.lines().any(|l| l == "PAPER") && !text.lines().any(|l| l == "PAPIER"), "{text}");
 }
 
 #[test]

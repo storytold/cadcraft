@@ -67,6 +67,7 @@ pub mod icons;
 pub mod keys;
 pub mod layers;
 pub mod layout_mode;
+pub mod layout_template;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -331,6 +332,9 @@ struct LaunchLisp {
     /// the files were named with. Empty when nothing was being read, and the files load into the
     /// active drawing.
     drawings: Vec<std::path::PathBuf>,
+    /// The uid of the drawing the first file was tried in: files left queued load there too.
+    /// `None` until then.
+    target: Option<u64>,
 }
 
 pub struct CadApp {
@@ -436,6 +440,8 @@ pub struct CadApp {
     shown_animations: Option<bool>,
     pub frame_ms: f64,
     pub quit_requested: bool,
+    /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
+    pub(crate) close_dialog: dialogs::Close,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -447,6 +453,8 @@ pub struct CadApp {
     pub save_loss_accepted: Option<save_loss::Accepted>,
     /// A save waiting for an answer about a file another program changed ([`save_changed`]).
     pub save_changed: Option<save_changed::Pending>,
+    /// A template with several layouts, waiting for which to add ([`layout_template`]).
+    pub layout_template: Option<layout_template::State>,
     /// Autosave (desktop; `None` until [`Self::enable_autosave`]).
     pub autosave: Option<cadcraft_engine::autosave::Autosaver>,
     /// Drawing Recovery: autosave files a crashed app left behind.
@@ -577,11 +585,13 @@ impl CadApp {
             shown_animations: None,
             frame_ms: 0.0,
             quit_requested: false,
+            close_dialog: dialogs::Close::No,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
             save_loss_accepted: None,
             save_changed: None,
+            layout_template: None,
             autosave: None,
             recovery: autosave::Recovery::default(),
             gpu_faults: std::sync::Arc::default(),
@@ -1083,7 +1093,8 @@ impl CadApp {
     /// (in launch order) that opened, switching to it when another is active. When none opened (the
     /// reads failed or were cancelled) the files are not loaded, and the command line says so:
     /// the stand-in or another drawing is not the one they were named with. With no read running
-    /// they load at once into the active drawing.
+    /// they load at once into the active drawing. Files queued behind a waiting routine go into the
+    /// drawing the first one was loaded in, and are not loaded once it is closed.
     pub fn open_lisp_files_after_reads(&mut self, files: impl IntoIterator<Item = std::path::PathBuf>) {
         self.launch_lisp.files.extend(files);
         if self.opening.busy() {
@@ -1094,44 +1105,88 @@ impl CadApp {
 
     /// Load the files [`Self::open_lisp_files_after_reads`] kept, unless a read is still running.
     /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
-    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on.
+    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on. They also
+    /// stay queued while another drawing than their target is active with a command running, since
+    /// switching back would end it.
     fn load_pending_lisp(&mut self) {
         if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
             return;
         }
-        if !self.launch_lisp.drawings.is_empty() && !self.select_launch_drawing() {
-            let files = std::mem::take(&mut self.launch_lisp.files);
-            self.launch_lisp.drawings.clear();
-            for f in files {
-                self.session.echo(format!("{}: not loaded, the drawing it was named with did not open", f.display()));
+        let started = self.launch_lisp.target.is_some();
+        if started || !self.launch_lisp.drawings.is_empty() {
+            match self.select_launch_drawing() {
+                Some(true) => {}
+                // Another drawing is active and a command is running in it: the switch would end
+                // that command. The files stay queued, and the next pass after it ends goes on.
+                Some(false) => return,
+                None => {
+                    self.discard_launch_lisp(started);
+                    return;
+                }
             }
-            return;
         }
         // The drawing's startup files come first, as they do before a routine of the first frame.
         self.session.lisp_tick();
+        if !started {
+            self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
+        }
+        let mut first = !started;
         while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
+            // The startup files above, or a file as it loaded, may have switched or closed drawings:
+            // every file but the launch's very first (whose target was just taken) goes into the
+            // target again, waits while a command runs elsewhere, or is not loaded once it is closed.
+            if !first {
+                match self.select_launch_drawing() {
+                    Some(true) => {}
+                    Some(false) => break,
+                    None => {
+                        self.discard_launch_lisp(true);
+                        return;
+                    }
+                }
+            }
+            first = false;
             let f = self.launch_lisp.files.remove(0);
             self.open_path(&f);
         }
         if self.launch_lisp.files.is_empty() {
-            self.launch_lisp.drawings.clear();
+            self.launch_lisp = LaunchLisp::default();
         }
     }
 
-    /// Make the first drawing the launch named that is open the active one. False when none is
-    /// open (it failed, was cancelled, or was closed since).
-    fn select_launch_drawing(&mut self) -> bool {
-        let docs = &self.session.docs;
-        let target = self
-            .launch_lisp
-            .drawings
-            .iter()
-            .find_map(|p| docs.iter().position(|d| d.path.as_deref().is_some_and(|dp| opening::same_path(Path::new(dp), p))));
-        let Some(index) = target else { return false };
-        if self.session.state().is_ok_and(|s| s.uid == docs[index].uid) {
-            return true;
+    /// Drop the queued launch files without loading them, and say so for each on the command line.
+    /// `started`: the drawing the first file was tried in was closed, rather than a drawing named
+    /// at launch not opening.
+    fn discard_launch_lisp(&mut self, started: bool) {
+        let why = if started { "the drawing the launch files started in was closed" } else { "the drawing it was named with did not open" };
+        for f in std::mem::take(&mut self.launch_lisp).files {
+            self.session.echo(format!("{}: not loaded, {why}", f.display()));
         }
-        self.run("document.switch", json!({"index": index})).is_ok()
+    }
+
+    /// Make the drawing the launch files go into the active one: the one the first of them was
+    /// tried in, and before that the first drawing the launch named that is open. False when it is
+    /// not open (it failed, was cancelled, or was closed since): `None`. `Some(false)` when another
+    /// drawing is active and a command is running there, since the switch would end that command:
+    /// the caller waits and tries again. A command left running in the target itself does not wait.
+    fn select_launch_drawing(&mut self) -> Option<bool> {
+        let docs = &self.session.docs;
+        let target = match self.launch_lisp.target {
+            Some(uid) => docs.iter().position(|d| d.uid == uid),
+            None => self
+                .launch_lisp
+                .drawings
+                .iter()
+                .find_map(|p| docs.iter().position(|d| d.path.as_deref().is_some_and(|dp| opening::same_path(Path::new(dp), p)))),
+        };
+        let index = target?;
+        if self.session.state().is_ok_and(|s| s.uid == docs[index].uid) {
+            return Some(true);
+        }
+        if self.session.running.is_some() {
+            return Some(false);
+        }
+        self.run("document.switch", json!({"index": index})).is_ok().then_some(true)
     }
 
     /// OPEN typed at the command line with the file to open (`OPEN C:\plans\big.dwg`, or the JSON
@@ -1379,11 +1434,15 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question, Layout from Template or Drawing Recovery. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
+        self.close_prompt().is_some()
+            || self.save_loss.is_some()
+            || self.save_changed.is_some()
+            || self.layout_template.is_some()
+            || !self.recovery.items.is_empty()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1552,6 +1611,9 @@ impl CadApp {
             chrome::file_tabs(self, ui);
         }
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        if self.session.docs.is_empty() {
+            self.canvas.drawings_closed();
+        }
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
@@ -1581,6 +1643,7 @@ impl CadApp {
         closing::prompt(self, ui.ctx());
         save_loss::prompt(self, ui.ctx());
         save_changed::prompt(self, ui.ctx());
+        layout_template::prompt(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());

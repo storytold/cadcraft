@@ -95,8 +95,8 @@ impl<'a> Projection<'a> {
     }
 }
 
-/// Bound layout work like the renderer. An off viewport layer hides its border, while a frozen
-/// viewport layer (or an invisible viewport entity) also hides its model contents.
+/// Bound layout work like the renderer. A viewport on an off or frozen layer still shows its model
+/// contents, without its border; an invisible viewport shows neither.
 pub(super) fn near<'a>(d: &'a Drawing, space: &Space, cursor: Vec2, aperture: f64) -> Vec<Projection<'a>> {
     if !matches!(space, Space::Paper(_)) {
         return Vec::new();
@@ -110,7 +110,7 @@ pub(super) fn near<'a>(d: &'a Drawing, space: &Space, cursor: Vec2, aperture: f6
             _ => None,
         })
         .take(256)
-        .filter(|(e, _)| e.common.visible && !d.layer(&e.common.layer).is_some_and(|l| l.frozen))
+        .filter(|(e, _)| e.common.visible)
         .filter_map(|(e, vp)| Projection::new(e.handle, vp))
         .filter(|p| p.paper_clip.intersects(&probe))
         .collect()
