@@ -1279,6 +1279,27 @@ fn written_scale(f: &Foreign, roles: &HashMap<ForeignKey, String>, o: &ForeignOb
     (k.0 == "SCALE" && roles.contains_key(k)).then(|| k.1.clone())
 }
 
+/// The kept extension dictionaries with a context that is written (`alive`): their objects are
+/// annotative.
+fn written_context_dictionaries(
+    f: &Foreign,
+    all: &[&ForeignObject],
+    owners: &HashMap<String, String>,
+    alive: &HashMap<String, String>,
+) -> HashSet<String> {
+    if !f.entities.values().chain(f.records.values()).any(|x| x.annotative) {
+        return HashSet::new();
+    }
+    let contexts = all.iter().filter(|o| nested::is_context(&o.kind)).map(|o| o.handle.hex()).filter(|h| alive.contains_key(h));
+    contexts.filter_map(|h| Some(top_owner(owners, &h)?.0)).collect()
+}
+
+/// The mark of an annotative object, for one whose extension dictionary is `with_contexts`.
+fn annotative_mark(x: Option<&ForeignExtra>, with_contexts: &HashSet<String>) -> Vec<Tag> {
+    let marked = x.is_some_and(|x| x.annotative && x.xdict.is_some_and(|h| with_contexts.contains(&h.hex())));
+    if marked { crate::dxf_anno::xdata() } else { Vec::new() }
+}
+
 /// Whether a kept context is its object's default one: its first 290 group (of
 /// AcDbObjectContextData) is 1. An attribute context has a later 290 group of its own.
 fn is_default(o: &ForeignObject) -> bool {
@@ -2408,15 +2429,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     for o in all.iter().filter(|o| alive_memo.get(&o.handle.hex()) == Some(&true)) {
         alive.insert(o.handle.hex(), format!("{:X}", fresh.take()));
     }
-    // The kept extension dictionaries with a context that is written: their objects are annotative.
-    let any = f.entities.values().chain(f.records.values()).any(|x| x.annotative);
-    let with_contexts: HashSet<String> = all
-        .iter()
-        .filter(|_| any)
-        .map(|o| (o, o.handle.hex()))
-        .filter(|(o, h)| nested::is_context(&o.kind) && alive.contains_key(h))
-        .filter_map(|(_, h)| Some(top_owner(&owners, &h)?.0))
-        .collect();
+    let with_contexts = written_context_dictionaries(f, &all, &owners, &alive);
     // A merged dictionary is not written: what pointed at it points at the written one.
     for (kept, own) in &merged {
         if let Some(h) = alive.get_mut(kept) {
@@ -2487,9 +2500,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             continue;
         }
         record(&map, r, b, x.as_deref(), None, Some(r.start) == root, &mut out);
-        if x.is_some_and(|x| x.annotative && x.xdict.is_some_and(|h| with_contexts.contains(&h.hex()))) {
-            out.extend(crate::dxf_anno::xdata());
-        }
+        out.extend(annotative_mark(x.as_deref(), &with_contexts));
         if let Some(kept) = joined {
             join_entries(&map, b, kept, &mut out);
         }

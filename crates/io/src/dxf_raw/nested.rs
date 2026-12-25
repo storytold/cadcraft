@@ -264,7 +264,7 @@ fn scaled(height: f64, other: Option<f64>, moved: bool) -> f64 {
 
 /// `now` by `then`, two lengths, when there was one.
 fn ratio(then: f64, now: f64) -> Option<f64> {
-    (then > 1e-9).then(|| now / then)
+    (then > 1e-9).then_some(now / then)
 }
 
 /// The groups of a text's context after the edit, from the text as it is now. Its offset from the
