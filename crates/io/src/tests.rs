@@ -6592,10 +6592,57 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
     let path = |y: f64| [line(0.0, 0.0, 1.0, y), line(1.0, y, 3.0, y), line(3.0, y, 4.0, 0.0)];
     let top_back = [line(4.0, 0.0, 3.0, 2.0), line(3.0, 2.0, 1.0, 2.0), line(1.0, 2.0, 0.0, 0.0)];
     let three_paths = [path(1.0), path(-1.0), path(2.0), top_back].concat();
+    // An outer square, a cut line out to a smaller square turned the other way and back along the
+    // same line: the edges run on, so they are published as listed.
+    let cut_to_inner = [
+        line(0.0, 0.0, 4.0, 0.0),
+        line(4.0, 0.0, 4.0, 4.0),
+        line(4.0, 4.0, 0.0, 4.0),
+        line(0.0, 4.0, 0.0, 0.0),
+        line(0.0, 0.0, 1.0, 1.0),
+        line(1.0, 1.0, 1.0, 2.0),
+        line(1.0, 2.0, 2.0, 2.0),
+        line(2.0, 2.0, 2.0, 1.0),
+        line(2.0, 1.0, 1.0, 1.0),
+        line(1.0, 1.0, 0.0, 0.0),
+    ];
+    let diagonal_there_and_back = [
+        line(0.0, 0.0, 2.0, 0.0),
+        line(2.0, 0.0, 2.0, 2.0),
+        line(2.0, 2.0, 0.0, 2.0),
+        line(0.0, 2.0, 0.0, 0.0),
+        line(0.0, 0.0, 1.0, 1.0),
+        line(1.0, 1.0, 0.0, 0.0),
+    ];
+    // Two straight sides and an arc between their ends, each listed twice: the arc twice is kept
+    // as two edges, so what is left of the loop is open and a straight segment would close it.
+    let side_arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
+    let sides_and_arc =
+        [line(-1.0, 0.0, 0.0, -1.0), line(-1.0, 0.0, 0.0, -1.0), line(0.0, -1.0, 1.0, 0.0), line(0.0, -1.0, 1.0, 0.0), side_arc.clone(), side_arc];
+    // The same spline listed from each end (degree 1, controls (0,0) (1,1) (2,0), then reversed).
+    let spline_from = |controls: [(u8, u8); 3]| {
+        let groups: String = controls.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+        format!("72\n4\n94\n1\n73\n0\n74\n0\n95\n5\n96\n3\n40\n0\n40\n0\n40\n1\n40\n2\n40\n2\n{groups}")
+    };
+    let spline_there_and_back = [spline_from([(0, 0), (1, 1), (2, 0)]), spline_from([(2, 0), (1, 1), (0, 0)])];
+    // Two runs that each go out and back along a line, one above the other.
+    let two_flat_runs = [
+        line(0.0, 0.0, 1.0, 0.0),
+        line(1.0, 0.0, 2.0, 0.0),
+        line(2.0, 0.0, 0.0, 0.0),
+        line(0.0, 1.0, 1.0, 1.0),
+        line(1.0, 1.0, 2.0, 1.0),
+        line(2.0, 1.0, 0.0, 1.0),
+    ];
     for (name, edges, kept, area) in [
         ("a loop that crosses itself", &bow_tie[..], true, 0.0),
         ("splines with other weights", &lens[..], true, 0.2246),
         ("three paths, one listed back", &three_paths[..], false, 0.0),
+        ("a cut line out to an inner square and back", &cut_to_inner[..], true, 15.0),
+        ("a diagonal out and back", &diagonal_there_and_back[..], true, 4.0),
+        ("sides and an arc, each twice", &sides_and_arc[..], false, 0.0),
+        ("a spline there and back", &spline_there_and_back[..], false, 0.0),
+        ("two runs that are each a line there and back", &two_flat_runs[..], false, 0.0),
         ("a bent line there and back", &bent, false, 0.0),
         ("an arc listed twice", &arc_twice, false, 0.0),
         ("a triangle with a line out and back", &spur, true, 2.0),

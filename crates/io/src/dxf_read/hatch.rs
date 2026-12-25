@@ -24,9 +24,10 @@ pub(super) struct CurvePoints {
     /// Hatches with an edge read coarsely because the allowance was spent.
     pub(super) cut: usize,
     /// Points sampled to check a loop flagged as not closed that the check then left out, and
-    /// given back to the allowance. At most [`MAX_READ_CURVE_POINTS`] are given back in a read,
-    /// so a file of such loops can't make the reader sample without end; past that, a loop left
-    /// out keeps what its check took.
+    /// given back to the allowance: the points the check sampled, all of them, not only what
+    /// the allowance had left for them. At most [`MAX_READ_CURVE_POINTS`] are given back in a
+    /// read, so a file of such loops can't make the reader sample without end; past that, a loop
+    /// left out keeps what its check took.
     pub(super) given_back: usize,
 }
 
@@ -42,6 +43,8 @@ struct EdgeBudget {
     left: usize,
     /// An edge was read coarsely.
     cut: bool,
+    /// Points sampled so far, also those past what was left.
+    sampled: usize,
 }
 
 impl EdgeBudget {
@@ -54,6 +57,7 @@ impl EdgeBudget {
     }
     fn spend(&mut self, n: usize) {
         self.left = self.left.saturating_sub(n);
+        self.sampled = self.sampled.saturating_add(n);
     }
 }
 
@@ -64,7 +68,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     let n_loops = t.i(91).unwrap_or(0).clamp(0, 100_000) as usize;
     // A Derived (4) loop bit is only writable with the hatch's pixel size (group 47).
     let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
-    let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false };
+    let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false, sampled: 0 };
     let start_left = budget.left;
     let mut loops = Vec::new();
     // Walk the boundary data after the 91 tag.
@@ -86,7 +90,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // and don't count as a coarse read. Files also set the bit on loops whose edges do meet,
         // and AutoCAD fills those (#4907): such a loop is read as any other.
         let mut not_closed = flags & 32 != 0;
-        let mut discarded = EdgeBudget { left: 0, cut: false };
+        let mut discarded = EdgeBudget { left: 0, cut: false, sampled: 0 };
         let (mut verts, sampled_curve) = if flags & 2 != 0 {
             (polyline_boundary(tags, &mut i)?, false)
         } else {
@@ -100,12 +104,14 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
                 // the check leaves out: its points go back to the allowance for the loops kept.
                 if !not_closed && path.sampled_curve {
                     i = from;
-                    let (left, cut) = (budget.left, budget.cut);
+                    let (left, cut, sampled) = (budget.left, budget.cut, budget.sampled);
                     budget.cut = false;
                     path = boundary_edges(tags, &mut i, &mut budget)?;
                     not_closed = budget.cut || !chain::closes(&path.points, &path.edges, &path.splines);
                     if not_closed {
-                        let spent = left.saturating_sub(budget.left);
+                        // What was sampled, not what the allowance dropped by: the last edge may
+                        // pass what was left, and the allowance stops at 0.
+                        let spent = budget.sampled.saturating_sub(sampled);
                         if curves.given_back.saturating_add(spent) <= MAX_READ_CURVE_POINTS {
                             curves.given_back += spent;
                             budget.left = left;
@@ -209,9 +215,9 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
 struct EdgePath {
     points: Vec<PolyVertex>,
     edges: Vec<Range<usize>>,
-    /// Each edge's number: for a spline edge a number made of all its groups (degree, knots,
-    /// control points, weights), 0 for the others. A spline read coarsely is its control points,
-    /// so two splines with the same ones can be different curves, which this tells apart.
+    /// Each edge's number: for a spline edge the [`spline_number`] of its definition, the same
+    /// whichever end it is listed from; 0 for the others. A spline read coarsely is its control
+    /// points, so two splines with the same ones can be different curves, which this tells apart.
     splines: Vec<u64>,
     sampled_curve: bool,
 }
@@ -228,12 +234,12 @@ fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> O
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
         *index += 1;
-        let groups = *index;
+        let mut number = 0;
         match kind {
             1 => line_edge(tags, index, &mut edge),
             2 => circular_edge(tags, index, &mut edge),
             3 => elliptic_edge(tags, index, &mut edge, budget),
-            4 => spline_edge(tags, index, &mut edge, budget),
+            4 => number = spline_edge(tags, index, &mut edge, budget),
             _ => {}
         }
         sampled_curve |= matches!(kind, 3 | 4) && !edge.is_empty();
@@ -241,14 +247,6 @@ fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> O
             let start = points.len();
             points.append(&mut edge);
             edges.push(start..points.len());
-            // FNV-1a over each group's code and value.
-            let number = tags.get(groups..*index).filter(|_| kind == 4).map_or(0, |own| {
-                own.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, tag| {
-                    [u64::from(tag.code.unsigned_abs()), tag.f64().to_bits()]
-                        .into_iter()
-                        .fold(hash, |hash, v| (hash ^ v).wrapping_mul(0x0100_0000_01b3))
-                })
-            });
             splines.push(number);
         }
     }
@@ -334,7 +332,8 @@ fn elliptic_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>
     vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
 }
 
-fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, budget: &mut EdgeBudget) {
+/// Reads a spline edge into `vertices`; its number is that of [`spline_number`].
+fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, budget: &mut EdgeBudget) -> u64 {
     let get = |i: usize| tags.get(i);
     let mut degree = 3;
     let (mut knot_count, mut control_count) = (0, 0);
@@ -379,6 +378,7 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
     if weights.len() != control.len() {
         weights.clear();
     }
+    let number = spline_number(degree, &knots, &control, &weights, &fit);
     let spline = Spline { degree, knots, control, weights, ..Spline::default() };
     // Past the allowance the edge is its control polygon (or fit points): no more points than
     // the file gives. Its ends are the curve's own, which an unclamped knot vector takes off the
@@ -396,7 +396,7 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
         }
         let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
         vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
-        return;
+        return number;
     }
     let spline = if spline.is_valid() {
         spline
@@ -409,6 +409,32 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
     budget.spend(points.len());
     let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
     vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
+    number
+}
+
+/// A number for a spline's definition (degree, knots, control points, weights, fit points) that
+/// is the same listed from either end: the definition of the same curve turned around (its
+/// points, weights and fit points in reverse order, its knots mirrored) has the same number.
+/// Two definitions with other weights or knots have different numbers. It is never 0, which is
+/// what an edge that is no spline has.
+fn spline_number(degree: usize, knots: &[f64], control: &[Vec2], weights: &[f64], fit: &[Vec2]) -> u64 {
+    // Adding 0 makes one zero of 0 and -0.
+    let bits = |v: f64| (v + 0.0).to_bits();
+    let (low, high) = (knots.first().copied().unwrap_or(0.0), knots.last().copied().unwrap_or(0.0));
+    let sequence = |turned: bool| {
+        let each = |len: usize| -> Vec<usize> { if turned { (0..len).rev().collect() } else { (0..len).collect() } };
+        let mut out = vec![degree as u64];
+        out.extend(each(knots.len()).into_iter().map(|k| bits(if turned { low + high - knots[k] } else { knots[k] })));
+        for points in [control, fit] {
+            out.push(points.len() as u64);
+            out.extend(each(points.len()).into_iter().flat_map(|p| [bits(points[p].x), bits(points[p].y)]));
+        }
+        out.push(weights.len() as u64);
+        out.extend(each(weights.len()).into_iter().map(|w| bits(weights[w])));
+        out
+    };
+    let number = sequence(false).min(sequence(true)).into_iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, v| (hash ^ v).wrapping_mul(0x0100_0000_01b3));
+    number.max(1)
 }
 
 fn boundary_sources(tags: &[Tag], index: &mut usize) -> Vec<Handle> {

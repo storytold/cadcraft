@@ -46,25 +46,7 @@ const MEET_SHARE: f64 = 1e-6;
 /// twice, so it fills each loop as a loop of its own.
 pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVertex> {
     let mut out = Vec::with_capacity(points.len().saturating_add(edges.len()));
-    let chained = Frame::of(points).and_then(|frame| {
-        if runs_on(points, edges, frame.tol) {
-            let is_closed = edges
-                .first()
-                .and_then(|e| ends(points, e))
-                .zip(edges.last().and_then(|e| ends(points, e)))
-                .is_some_and(|((start, _), (_, end))| end.near(start, frame.tol));
-            if is_closed {
-                return None;
-            }
-            let pruned = prune_spurs(&frame, points, edges, CHECKS_PER_END)?;
-            return runs(&frame, points, edges, CHECKS_PER_END, Some(pruned)).map(|r| (frame, r));
-        }
-        let unpruned = runs(&frame, points, edges, CHECKS_PER_END, None)?;
-        let result = prune_spurs(&frame, points, edges, CHECKS_PER_END)
-            .and_then(|pruned| runs(&frame, points, edges, CHECKS_PER_END, Some(pruned)))
-            .unwrap_or(unpruned);
-        Some((frame, result))
-    });
+    let chained = Frame::of(points).and_then(|frame| arranged(&frame, points, edges).map(|result| (frame, result)));
     let Some((frame, (order, run_ends))) = chained else {
         for edge in edges {
             append(&mut out, edge_points(points, edge), false);
@@ -132,9 +114,44 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
     out
 }
 
+/// The runs [`chain`] makes of a path's edges: the order they are chained in, each edge with
+/// whether it is turned around, and where each run ends in that list. `None` when `chain` leaves
+/// the edges in file order: they run on and close, or they run on, are open and need no pruning,
+/// or the lookups pass their budget ([`CHECKS_PER_END`]).
+fn arranged(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>]) -> Option<(Vec<(usize, bool)>, Vec<usize>)> {
+    if runs_on(points, edges, frame.tol) {
+        if runs_on_closed(frame, points, edges) {
+            return None;
+        }
+        let pruned = prune_spurs(frame, points, edges, CHECKS_PER_END)?;
+        return runs(frame, points, edges, CHECKS_PER_END, Some(pruned));
+    }
+    let unpruned = runs(frame, points, edges, CHECKS_PER_END, None)?;
+    Some(
+        prune_spurs(frame, points, edges, CHECKS_PER_END)
+            .and_then(|pruned| runs(frame, points, edges, CHECKS_PER_END, Some(pruned)))
+            .unwrap_or(unpruned),
+    )
+}
+
+/// Whether the last edge ends where the first starts.
+fn runs_on_closed(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
+    edges
+        .first()
+        .and_then(|e| ends(points, e))
+        .zip(edges.last().and_then(|e| ends(points, e)))
+        .is_some_and(|((start, _), (_, end))| end.near(start, frame.tol))
+}
+
 /// Whether the edges of a path meet end to end in closed runs, none left open, and go round
-/// something: with an edge listed more than once taken once, and dead ends left out
-/// ([`dead_ends`]), edges remain that also meet in closed runs, and don't lie along one line.
+/// something. Three things are checked:
+/// - The edges as listed chain ([`runs`]) into closed runs only.
+/// - The edges as `chain` makes the loop of them, the one published, run on and close in file
+///   order, or chain into closed runs only: a loop `chain` closes with a straight segment of its
+///   own was not closed by its edges.
+/// - With an edge listed more than once taken once, and dead ends left out ([`dead_ends`]), the
+///   edges that remain have a run that doesn't lie along one line (a bow-tie's does not).
+///
 /// `splines` is a number for each edge (0 when it has none): an edge is a repeat only when its
 /// points and its number are the same, so two splines read coarsely as one control polygon but
 /// with other weights or knots stay two. `false` when the lookups pass their budget
@@ -144,6 +161,12 @@ pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>], splines: &[u
     if !in_closed_runs(&frame, points, edges) {
         return false;
     }
+    if !(runs_on(points, edges, frame.tol) && runs_on_closed(&frame, points, edges)) {
+        let Some((order, run_ends)) = arranged(&frame, points, edges) else { return false };
+        if !closed_runs(&frame, points, edges, &order, &run_ends) {
+            return false;
+        }
+    }
     let mut seen = HashSet::new();
     let once: Vec<Range<usize>> = edges
         .iter()
@@ -152,23 +175,30 @@ pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>], splines: &[u
         .map(|(_, edge)| edge.clone())
         .collect();
     let Some(pruned) = dead_ends(&frame, points, &once, CHECKS_PER_END) else { return false };
-    // What the loop is made of once the repeats and dead ends are gone, as `chain` leaves it. A
-    // path listed out and back can close runs that stay open without it, and `chain` would then
-    // close them with a straight segment of its own.
     let left: Vec<Range<usize>> = once.iter().zip(&pruned).filter(|&(_, &pruned)| !pruned).map(|(edge, _)| edge.clone()).collect();
-    if !in_closed_runs(&frame, points, &left) {
-        return false;
-    }
-    let placed: Vec<(usize, bool)> = (0..left.len()).map(|edge| (edge, false)).collect();
-    run_has_area(points, &left, &placed, frame.tol)
+    // Each run on its own: runs that each go back and forth along a line, side by side, don't
+    // go round anything together.
+    let Some((order, run_ends)) = runs(&frame, points, &left, CHECKS_PER_END, None) else { return false };
+    let mut from = 0;
+    run_ends.into_iter().any(|to| {
+        let run = order.get(from..to).unwrap_or_default();
+        from = to;
+        run_has_area(points, &left, run, frame.tol)
+    })
 }
 
 /// Whether the edges chain ([`runs`]) into closed runs only. `false` when the lookups pass their
 /// budget ([`CHECKS_PER_END`]).
 fn in_closed_runs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
     let Some((order, run_ends)) = runs(frame, points, edges, CHECKS_PER_END, None) else { return false };
+    closed_runs(frame, points, edges, &order, &run_ends)
+}
+
+/// Whether each run, the edges `order[..run_ends[0]]`, then up to `run_ends[1]` and so on, ends
+/// where it starts.
+fn closed_runs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], order: &[(usize, bool)], run_ends: &[usize]) -> bool {
     let mut from = 0;
-    for to in run_ends {
+    for &to in run_ends {
         let run = order.get(from..to).unwrap_or_default();
         from = to;
         let at = |placed: Option<&(usize, bool)>| placed.and_then(|&(edge, turned)| placed_ends(points, edges, edge, turned));
