@@ -108,7 +108,7 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
             d
         }
         Source::Block(name, base) => {
-            let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
+            let b = src.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
             let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
             // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects

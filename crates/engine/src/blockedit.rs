@@ -40,6 +40,15 @@ pub(crate) fn blocks(d: &Drawing) -> impl Iterator<Item = &Arc<Block>> {
     d.blocks.values().filter(|b| b.name != OUTSIDE)
 }
 
+/// `d` without [`OUTSIDE`].
+pub(crate) fn shown(d: &Arc<Drawing>) -> Arc<Drawing> {
+    let mut d = d.clone();
+    if d.blocks.contains_key(OUTSIDE) {
+        Arc::make_mut(&mut d).blocks.remove(OUTSIDE);
+    }
+    d
+}
+
 /// The blocks the open Block Editor needs, whatever its objects refer to: [`OUTSIDE`] and the
 /// edited block.
 pub(crate) fn needed(d: &Drawing) -> Vec<String> {
@@ -117,7 +126,7 @@ fn moved(store: &EntityStore, m: &Mat3) -> EntityStore {
 /// which names their layers, styles and blocks as that step does.
 fn as_in_step(saved: &EntityStore, before: Option<&Arc<Block>>, step: Option<&Arc<Block>>) -> EntityStore {
     let (Some(before), Some(step)) = (before, step) else { return saved.clone() };
-    if Arc::ptr_eq(before, step) {
+    if Arc::ptr_eq(before, step) || before.entities.same_as(&step.entities) {
         return saved.clone();
     }
     let mut out = EntityStore::new();
@@ -276,11 +285,7 @@ impl DocState {
     }
     /// The drawing on screen, as a file of its own.
     pub fn shown_drawing(&self) -> Arc<Drawing> {
-        let mut d = self.doc.clone();
-        if d.blocks.contains_key(OUTSIDE) {
-            Arc::make_mut(&mut d).blocks.remove(OUTSIDE);
-        }
-        d
+        shown(&self.doc)
     }
     /// The block the Block Editor is editing, when it is open.
     pub fn block_editor(&self) -> Option<&str> {

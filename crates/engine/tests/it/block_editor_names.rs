@@ -233,7 +233,13 @@ fn the_editor_shows_and_writes_only_what_is_in_it() {
     s.cmdline("(list found names)").unwrap();
     assert_eq!(s.log.last().unwrap(), "(nil (\"WINDOW\" \"DOOR\"))");
     crate::refedit_xref::hooks();
+    cadcraft_engine::cmd::file::set_object_records(cadcraft_io::object_records);
+    s.cmdline("(list (tblobjname \"BLOCK\" \"WINDOW\") (tblobjname \"BLOCK\" (strcat \"*\" (chr 1) \"Drawing\")))").unwrap();
+    let found = s.log.last().unwrap();
+    assert!(found.contains("Entity name") && found.ends_with(" nil)"), "{found}");
     let dir = TempDir::new("block-editor-names");
+    let hidden = json!({ "path": dir.path_str("hidden.dxf"), "name": "*\u{1}Drawing" });
+    assert!(s.execute("wblock", &hidden).is_err());
     for (command, name) in [("export", "export.dxf"), ("wblock", "whole.dxf"), ("wblock", "objects.dxf")] {
         let path = dir.path_str(name);
         let mut p = json!({ "path": path });

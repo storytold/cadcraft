@@ -945,7 +945,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
     } else {
-        write_bytes(s.doc()?, cmd, path, opts)?
+        write_bytes(&s.state()?.shown_drawing(), cmd, path, opts)?
     };
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
@@ -1371,8 +1371,9 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     refresh_output(s, &name)?;
-    let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
-    let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
+    let state = s.state()?;
+    let d = if is_drawing_file(&name) { state.drawing().clone() } else { state.shown_drawing() };
+    let (bytes, notes) = write_bytes(&d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {

@@ -86,7 +86,7 @@ fn records(names: &mut Names, d: &Arc<Drawing>) -> Option<Arc<Records>> {
     {
         return Some(r.clone());
     }
-    let list = crate::cmd::file::object_records()?(d);
+    let list = crate::cmd::file::object_records()?(&crate::blockedit::shown(d));
     let mut by_handle = HashMap::new();
     let mut by_role = HashMap::new();
     for (i, (_, tags, role)) in list.iter().enumerate() {
