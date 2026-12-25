@@ -314,12 +314,21 @@ fn has_handles(e: &Entity) -> bool {
     e.common.xdata.iter().any(|t| t.code == 1005)
 }
 
+/// Whether a definition is an xref or came with one.
+fn from_xref(b: &Block) -> bool {
+    b.xref_path.is_some() || b.name.contains('|')
+}
+
+/// The objects the group 1005 handles in an object's xdata name.
+fn named(e: &Entity) -> impl Iterator<Item = Handle> + '_ {
+    e.common.xdata.iter().filter(|t| t.code == 1005).filter_map(|t| Handle::parse_hex(t.value.trim()))
+}
+
 /// Point the xdata handles of the snapshot's objects at the copies of the objects they named:
 /// `compared` and `current` are the two groups' members. Definitions kept from this drawing still
 /// have their handles, so references to their objects stay; objects an xref brought are left
 /// alone, their xdata names handles of the xref's own file.
 fn remap_xdata(d: &mut Drawing, compared: &[Handle], current: &[Handle], tinted: &Tinted) {
-    let from_xref = |b: &Block| b.xref_path.is_some() || b.name.contains('|');
     let kept: HashSet<Handle> = d
         .blocks
         .iter()
@@ -447,7 +456,8 @@ struct Tinted {
     theirs: HashMap<Handle, Arc<Entity>>,
     /// Handle in this drawing → handle of its copy (the last one made).
     cur_map: HashMap<Handle, Handle>,
-    /// Handle in the other drawing → handle of its copy (the last one made).
+    /// Handle in the other drawing → handle of its copy (the last one made), or of the object that
+    /// stands for it in a definition kept from this drawing.
     other_map: HashMap<Handle, Handle>,
 }
 
@@ -731,6 +741,33 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
 /// name there.
 type Renames = HashMap<String, String>;
 
+/// Note which object of `d` stands for which of `other` in the definitions both have alike, given
+/// by their names in `d` and in `other`, and in the blocks those refer to. The same signature means
+/// the same objects in the same order. `links` gets what the xdata there names.
+fn pair(
+    d: &Drawing,
+    other: &Drawing,
+    mut shared: Vec<(String, String)>,
+    paired: &mut HashSet<String>,
+    tinted: &mut Tinted,
+    links: &mut HashSet<Handle>,
+) {
+    while let Some((here, there)) = shared.pop() {
+        if !paired.insert(here.to_ascii_uppercase()) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (d.block(&here), other.block(&there)) else { continue };
+        for (e, t) in a.entities.iter().zip(b.entities.iter()) {
+            shared.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)));
+            links.extend(named(t));
+            if !from_xref(a) {
+                tinted.other_map.insert(t.handle, e.handle);
+            }
+            tinted.theirs.insert(e.handle, t.clone());
+        }
+    }
+}
+
 /// Copy into `d` the blocks of `other` that `objs` refer to, directly or through other blocks.
 /// A named block `d` already has keeps `d`'s definition when it draws the same thing there (the
 /// same objects, base point, units, flags and xref file, in it and in the blocks it refers to);
@@ -747,7 +784,13 @@ fn copy_blocks<'a>(
     folder: Option<&Path>,
     tinted: &mut Tinted,
 ) -> (Renames, bool) {
-    let mut frontier: Vec<String> = objs.flat_map(|e| block_refs(&e.kind)).collect();
+    let mut frontier: Vec<String> = Vec::new();
+    // What the copied objects' xdata names.
+    let mut links: HashSet<Handle> = HashSet::new();
+    for e in objs {
+        frontier.extend(block_refs(&e.kind));
+        links.extend(named(e));
+    }
     let mut seen = HashSet::new();
     let mut needed: Vec<Arc<Block>> = Vec::new();
     let mut left_out = false;
@@ -787,18 +830,15 @@ fn copy_blocks<'a>(
         frontier.extend(b.entities.iter().flat_map(|e| block_refs(&e.kind)));
         needed.push(b.clone());
     }
-    // The same signature means the same objects in the same order, in the blocks they refer to as well.
+    links.extend(needed.iter().flat_map(|b| b.entities.iter()).flat_map(|e| named(e)));
     let mut paired = HashSet::new();
-    while let Some((here, there)) = shared.pop() {
-        if !paired.insert(here.to_ascii_uppercase()) {
-            continue;
-        }
-        let (Some(a), Some(b)) = (d.block(&here), other.block(&there)) else { continue };
-        for (e, t) in a.entities.iter().zip(b.entities.iter()) {
-            shared.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)));
-            tinted.theirs.insert(e.handle, t.clone());
-        }
-    }
+    pair(d, other, shared, &mut paired, tinted, &mut links);
+    // A handle can also name an object of a definition that none of the copied objects refers to.
+    let linked = other.blocks.iter().filter(|(n, b)| {
+        !paired.contains(&n.to_ascii_uppercase()) && !from_xref(b) && b.entities.iter().any(|e| links.contains(&e.handle)) && same(n, b)
+    });
+    let linked = linked.map(|(n, _)| (n.clone(), n.clone())).collect();
+    pair(d, other, linked, &mut paired, tinted, &mut links);
     // Names `d` does not use stay; the others get free names, avoiding the kept ones.
     let mut renames = Renames::new();
     let mut taken: HashSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();

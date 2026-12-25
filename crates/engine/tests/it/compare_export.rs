@@ -1121,3 +1121,30 @@ fn links_through_a_block_both_drawings_share_stay_in_their_own_drawing() {
     assert_eq!(xdata_handles(&copy, "APP"), [of(&theirs, "Line").handle], "out of it");
     assert_eq!(xdata_handles(&of(&ours, "Circle"), "APP"), [inner], "into this drawing's own definition");
 }
+
+/// The other drawing's object can name one in a block both drawings have alike that nothing exported
+/// from there inserts: the export keeps this drawing's definition, and the handle names its object.
+#[test]
+fn a_link_into_a_shared_block_that_is_not_inserted_names_the_kept_definitions_object() {
+    let part = |inner: Handle| {
+        let mut part = Block::new("PART");
+        part.entities.push(Entity { handle: inner, common: Common::default(), kind: line(3.0) });
+        Arc::new(part)
+    };
+    let mut cur = Drawing::new_metric();
+    let mut other = cur.clone();
+    let here = cur.new_handle();
+    cur.blocks.insert("PART".into(), part(here));
+    let there = std::iter::repeat_with(|| other.new_handle()).find(|h| *h != here).unwrap();
+    other.blocks.insert("PART".into(), part(there));
+    let xdata = app_xdata("APP", "to-part", &[there]);
+    other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    assert_eq!(xdata_handles(&theirs[0], "APP"), [here]);
+    assert!(s.doc().unwrap().block("PART").unwrap().entities.contains(here));
+}
