@@ -36,6 +36,16 @@ impl SvgBackground {
     }
 }
 
+/// How an SVG export is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgOptions {
+    pub background: SvgBackground,
+    /// Millimetres per drawing unit, to write the picture at its true size for a cutter: `width`
+    /// and `height` in millimetres, no margin around the drawing, only the layers that plot.
+    /// `None` writes a picture for the screen, 1600 px wide with a margin.
+    pub true_size: Option<f64>,
+}
+
 /// Export with a white background (colour 7 prints black), fitted to the extents.
 pub fn export(d: &Drawing, space: &Space) -> String {
     export_window(d, space, None)
@@ -76,7 +86,7 @@ pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, 
 
 /// [`export_noted`] with `background`.
 pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
-    let output = render(d, space, window, transparency, background);
+    let output = render(d, space, window, transparency, SvgOptions { background, true_size: None });
     (output.svg, output.undashed)
 }
 
@@ -86,9 +96,26 @@ pub(super) struct Output {
     pub has_geometry: bool,
 }
 
-pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
-    let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    render_list(&list, window, None, background, None)
+pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, options: SvgOptions) -> Output {
+    let mut build = cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() };
+    let Some(mm) = options.true_size.filter(|mm| mm.is_finite() && *mm > 0.0) else {
+        return render_list(&cadcraft_render::build(d, space, &build), window, None, options.background, None, None);
+    };
+    // Curves within 0.01 mm of their true shape, whatever the drawing's unit.
+    build.tolerance = build.tolerance.min(0.01 / mm);
+    let list = cadcraft_render::build_plot(d, space, &build);
+    let window = window.filter(|w| !w.is_empty()).unwrap_or_else(|| at_least(list.bounds, 1.0 / mm));
+    render_list(&list, Some(window), None, options.background, None, Some(mm))
+}
+
+/// `b` widened about its centre so neither side is shorter than `side`: a viewer draws nothing of
+/// a picture without a height, such as that of one horizontal line.
+fn at_least(b: Bounds2, side: f64) -> Bounds2 {
+    if b.is_empty() {
+        return b;
+    }
+    let grow = Vec2::new((side - b.width()).max(0.0) / 2.0, (side - b.height()).max(0.0) / 2.0);
+    Bounds2 { min: b.min - grow, max: b.max + grow }
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -138,7 +165,7 @@ pub fn export_list_with(
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
 ) -> String {
-    render_list(list, window, polygon, background, None).svg
+    render_list(list, window, polygon, background, None, None).svg
 }
 
 /// Write a plot. Pass millimetres per display-list unit when plotting with lineweights,
@@ -150,15 +177,17 @@ pub(crate) fn export_plot_list(
     background: SvgBackground,
     mm_per_unit: Option<f64>,
 ) -> String {
-    render_list(list, window, polygon, background, mm_per_unit).svg
+    render_list(list, window, polygon, background, mm_per_unit, None).svg
 }
 
+/// `true_size` is millimetres per display-list unit when the picture states its size.
 fn render_list(
     list: &cadcraft_render::DisplayList,
     window: Option<Bounds2>,
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
     mm_per_unit: Option<f64>,
+    true_size: Option<f64>,
 ) -> Output {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
@@ -182,6 +211,8 @@ fn render_list(
     let vw = w + 2.0 * m;
     let vh = h + 2.0 * m;
     let stroke = vw.max(vh) / 1500.0;
+    // On a large part at its true size that would be a band, not a line.
+    let stroke = true_size.map_or(stroke, |mm| stroke.min(0.1 / mm));
     // Decimals: at least 6, more when the stroke would otherwise lose its leading digits.
     let dp = (3.0 - stroke.log10().floor()).clamp(6.0, 15.0) as usize;
     use craft_svg::write::{SvgWriter, num};
@@ -189,8 +220,8 @@ fn render_list(
     writer
         .root()
         .attr("viewBox", format!("0 0 {} {}", num(vw, dp), num(vh, dp)))
-        .attr("width", format!("{:.0}", 1600.0))
-        .attr("height", format!("{:.0}", 1600.0 * (vh / vw)))
+        .attr("width", true_size.map_or_else(|| "1600".to_owned(), |mm| format!("{}mm", num(vw * mm, 6))))
+        .attr("height", true_size.map_or_else(|| format!("{:.0}", 1600.0 * (vh / vw)), |mm| format!("{}mm", num(vh * mm, 6))))
         .open();
     if background == SvgBackground::White {
         writer.tag("rect").attr("width", "100%").attr("height", "100%").attr("fill", "white").empty();
@@ -333,6 +364,49 @@ mod tests {
         assert!(svg.contains("<polyline"), "the drawing is still written");
     }
 
+    fn true_size(d: &Drawing, mm: f64) -> String {
+        render(d, &Space::Model, None, true, SvgOptions { background: SvgBackground::Transparent, true_size: Some(mm) }).svg
+    }
+
+    /// The numbers of the root's `width`, `height` (millimetres) and `viewBox` size.
+    fn sizes(svg: &str) -> [f64; 4] {
+        let attr = |name: &str| svg.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap();
+        let view: Vec<f64> = attr("viewBox").split(' ').map(|v| v.parse().unwrap()).collect();
+        let mm = |name| attr(name).strip_suffix("mm").unwrap().parse().unwrap();
+        [mm("width"), mm("height"), view[2], view[3]]
+    }
+
+    #[test]
+    fn a_true_size_export_states_the_drawings_millimetres() {
+        let mut d = Drawing::new_metric();
+        let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::new(500.0, 500.0, 0.0), radius: 2.0 });
+        d.add(&Space::Model, Common::default(), circle).unwrap();
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02);
+        assert!(near(sizes(&true_size(&d, 1.0)), [4.0, 4.0, 4.0, 4.0]), "no margin");
+        let inches = true_size(&d, 25.4);
+        assert!(near(sizes(&inches), [101.6, 101.6, 4.0, 4.0]), "{:?}", sizes(&inches));
+        assert!(!inches.contains("rect"));
+    }
+
+    #[test]
+    fn a_true_size_export_of_a_flat_drawing_has_a_height() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
+        let [w, h, vw, vh] = sizes(&true_size(&d, 1.0));
+        assert!(w == vw && h == vh && h > 0.0 && (w - 100.0).abs() < 1e-6, "{w} {h} {vw} {vh}");
+    }
+
+    #[test]
+    fn a_true_size_export_leaves_out_layers_that_do_not_plot() {
+        let mut d = drawing();
+        let mut layer = d.layer("0").unwrap().clone();
+        (layer.name, layer.plot) = ("Notes".into(), false);
+        d.layers.push(layer);
+        let far = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(900.0, 5.0, 0.0) });
+        d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, far).unwrap();
+        assert!((sizes(&true_size(&d, 1.0))[0] - 10.0).abs() < 1e-6);
+    }
+
     #[test]
     fn a_transparent_window_export_of_an_empty_list_has_no_page_rectangle() {
         let empty = cadcraft_render::DisplayList::default();
@@ -362,14 +436,14 @@ mod tests {
 
     #[test]
     fn a_wipeout_mask_alone_is_not_visible_geometry() {
-        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgBackground::White);
+        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgOptions::default());
         assert!(output.svg.contains(r##"<path fill="#ffffff""##), "the mask is still painted: {}", output.svg);
         assert!(!output.has_geometry, "a white mask on a white page looks blank");
     }
 
     #[test]
     fn a_wipeout_frame_is_visible_geometry() {
-        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgBackground::White).has_geometry);
+        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgOptions::default()).has_geometry);
     }
 
     #[test]
@@ -377,6 +451,6 @@ mod tests {
         let mut d = wipeout_only(0);
         let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
         d.add(&Space::Model, Common::default(), line).unwrap();
-        assert!(render(&d, &Space::Model, None, true, SvgBackground::White).has_geometry);
+        assert!(render(&d, &Space::Model, None, true, SvgOptions::default()).has_geometry);
     }
 }

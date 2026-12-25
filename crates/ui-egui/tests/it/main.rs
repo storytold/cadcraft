@@ -88,6 +88,7 @@ mod space_at_options;
 mod spacemouse_questions;
 mod status_bar_toggles;
 mod style_dialogs;
+mod svg_export_dialog;
 mod system_cursor;
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
