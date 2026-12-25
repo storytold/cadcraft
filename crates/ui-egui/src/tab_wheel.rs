@@ -8,15 +8,16 @@ use egui::{Event, MouseWheelSource, MouseWheelUnit, Rect, TouchPhase};
 pub(crate) fn turned_to(ui: &egui::Ui, bar: Rect, current: usize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let id = ui.scope_id().with("tab_wheel");
-    let clicking = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
-    if clicking || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) || !ui.rect_contains_pointer(bar) {
-        ui.data_mut(|d| d.remove::<(f32, Option<usize>)>(id));
-        return None;
-    }
     // A finely stepped wheel sends parts of a notch: what doesn't make a whole one is kept, until
     // the wheel turns back or the pointer leaves. `held` is a tab reached but not turned to yet.
     let (mut kept, held) = ui.data(|d| d.get_temp::<(f32, Option<usize>)>(id)).unwrap_or_default();
     let mut to = held.unwrap_or(current).min(last);
+    let clicking = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
+    let blocked = clicking || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx());
+    if blocked || !ui.rect_contains_pointer(bar) {
+        ui.data_mut(|d| d.remove::<(f32, Option<usize>)>(id));
+        return (!blocked && to != current).then_some(to);
+    }
     for turn in ui.input(|i| i.raw.events.iter().map(notches).filter(|n| *n != 0.0).collect::<Vec<_>>()) {
         if kept * turn < 0.0 {
             kept = 0.0;

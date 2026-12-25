@@ -5,7 +5,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::Space;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
-use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, vec2};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -36,6 +36,12 @@ fn point_at(h: &mut Harness<'_, CadApp>, role: Role, label: &str) {
     h.run_steps(2);
 }
 
+/// The event of one notch of a plain wheel.
+fn wheel(y: f32) -> Event {
+    let (unit, source) = (MouseWheelUnit::Line, MouseWheelSource::Unknown);
+    Event::MouseWheel { unit, delta: vec2(0.0, y), phase: TouchPhase::Move, source, modifiers: Modifiers::NONE }
+}
+
 fn scroll(h: &mut Harness<'_, CadApp>, unit: MouseWheelUnit, source: MouseWheelSource, y: f32) {
     h.event(Event::MouseWheel { unit, delta: vec2(0.0, y), phase: TouchPhase::Move, source, modifiers: Modifiers::NONE });
     h.run_steps(3);
@@ -43,20 +49,13 @@ fn scroll(h: &mut Harness<'_, CadApp>, unit: MouseWheelUnit, source: MouseWheelS
 
 /// One notch of a plain wheel.
 fn notch(h: &mut Harness<'_, CadApp>, y: f32) {
-    scroll(h, MouseWheelUnit::Line, MouseWheelSource::Unknown, y);
+    h.event(wheel(y));
+    h.run_steps(3);
 }
 
 /// Notches that come in one frame. `Harness::event` would give each a frame of its own.
 fn notches_at_once(h: &mut Harness<'_, CadApp>, ys: &[f32]) {
-    for y in ys {
-        h.input_mut().events.push(Event::MouseWheel {
-            unit: MouseWheelUnit::Line,
-            delta: vec2(0.0, *y),
-            phase: TouchPhase::Move,
-            source: MouseWheelSource::Unknown,
-            modifiers: Modifiers::NONE,
-        });
-    }
+    h.input_mut().events.extend(ys.iter().map(|y| wheel(*y)));
     h.run_steps(3);
 }
 
@@ -120,22 +119,32 @@ fn it_walks_the_options_tabs() {
 #[test]
 fn a_path_typed_in_options_is_applied_before_the_tab_turns() {
     let mut h = harness();
-    h.state_mut().ui.dialog = Some("options:files".into());
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::TextInput, "Default template").focus();
-    h.run_steps(2);
-    h.event(Event::Text("plan.dwt".into()));
-    h.run_steps(2);
-    let at = h.get_all_by_label("Profiles").last().unwrap().rect().center();
-    h.event(Event::PointerMoved(at));
-    h.run_steps(2);
-    // To the first tab, no further, and back: the field is not left.
-    notches_at_once(&mut h, &[1.0, 1.0, -1.0]);
-    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:files"));
-    assert!(h.get_by_role_and_label(Role::TextInput, "Default template").is_focused());
-    notch(&mut h, 1.0);
-    assert_eq!(h.state().session.settings.qnewtemplate, "plan.dwt");
-    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"));
+    for (path, leaves) in [("plan.dwt", false), ("site.dwt", true)] {
+        h.state_mut().ui.dialog = Some("options:files".into());
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Default template").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(path.into()));
+        h.run_steps(2);
+        let at = h.get_all_by_label("Profiles").last().unwrap().rect().center();
+        h.event(Event::PointerMoved(at));
+        h.run_steps(2);
+        // To the first tab, no further, and back: the field is not left.
+        notches_at_once(&mut h, &[1.0, 1.0, -1.0]);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("options:files"));
+        assert!(h.get_by_role_and_label(Role::TextInput, "Default template").is_focused());
+        if leaves {
+            // The pointer is off the tabs in the frame after the notch.
+            h.event(wheel(1.0));
+            h.event(Event::PointerMoved(pos2(5.0, 5.0)));
+            h.run_steps(3);
+        } else {
+            notch(&mut h, 1.0);
+        }
+        assert_eq!(h.state().session.settings.qnewtemplate, path);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"), "the pointer leaves: {leaves}");
+    }
 }
 
 #[test]
