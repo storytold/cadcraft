@@ -550,6 +550,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
+    let before = s.state()?.doc.clone();
     let d = s.doc_mut()?;
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
@@ -598,6 +599,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
+    }
+    if changed == 0 {
+        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
+        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+        s.state_mut()?.doc = before;
     }
     let ignored: Vec<&str> = p
         .as_object()
