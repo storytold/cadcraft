@@ -28,6 +28,9 @@ pub struct DocState {
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
+    /// How many times REGEN and REGENALL ran: the canvas builds everything it shows again after
+    /// one, where after an edit it builds what changed.
+    pub regens: u64,
     /// How many times the names AutoLISP gave this drawing's INSERTs' ATTRIBs and SEQENDs ended all
     /// at once (#1660): another state of the drawing was shown (Undo, Redo, opening or closing the
     /// Block Editor, a change taken back, or a command putting an earlier drawing back through
@@ -122,6 +125,7 @@ impl DocState {
             path,
             title: title.into(),
             revision: 1,
+            regens: 0,
             names_epoch: 0,
             editor_epoch: 0,
             space: Space::Model,

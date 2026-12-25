@@ -411,7 +411,7 @@ fn clipped_deferred_curves_do_not_hide_a_visible_candidate() {
 }
 
 #[test]
-fn off_viewport_borders_keep_contents_but_frozen_or_hidden_viewports_do_not() {
+fn off_or_frozen_viewport_borders_keep_contents_but_hidden_viewports_do_not() {
     let (mut d, paper) = drawing();
     d.layer_mut("0").unwrap().on = false;
     // Put model geometry on a different, visible layer.
@@ -421,8 +421,11 @@ fn off_viewport_borders_keep_contents_but_frozen_or_hidden_viewports_do_not() {
         d.modify_entity(h, |e| e.common.layer = "Geometry".into()).unwrap();
     }
     assert!(osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).is_some());
-    d.layer_mut("0").unwrap().frozen = true;
-    assert!(osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).is_none());
+    // The viewport still shows its model with its layer frozen (#4924), so a pick there is a model point.
+    let layer = d.layer_mut("0").unwrap();
+    (layer.on, layer.frozen) = (true, true);
+    let hit = osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).unwrap();
+    assert!(hit.viewport.is_some());
     d.layer_mut("0").unwrap().frozen = false;
     let h = d.space(&paper).unwrap().iter().find(|e| matches!(e.kind, EntityKind::Viewport(_))).unwrap().handle;
     d.modify_entity(h, |e| e.common.visible = false).unwrap();

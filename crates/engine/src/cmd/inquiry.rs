@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
         CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer?, tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts whose insertion point is in the model area its viewports that are on show, through their twist and clip; layer visibility is not checked; model space only), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -810,11 +810,20 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // `query` is what agents tend to call the filter; without this alias it was silently ignored
     // and every text came back (#3011).
-    let contains = match text("contains")? {
-        Some(c) => Some(c),
-        None => text("query")?,
+    let contains = match (text("contains")?, text("query")?) {
+        (Some(c), Some(q)) if c != q => return Err(bad(CMD, "give `contains` or `query`, not both")),
+        (Some(c), _) => Some(c),
+        (None, q) => q,
     };
     let layer = text("layer")?;
+    // Tags, block names and the layout name are matched as given: lower-casing the whole string
+    // would break names like `Étage 1`, or `ΟΣ` (whose final sigma differs from a lone one).
+    let as_given = |k: &str| -> Result<Option<String>> {
+        given(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, format!("`{k}` must be a string")))).transpose()
+    };
+    let tag = as_given("tag")?;
+    let block = as_given("block")?;
+    let layout = as_given("layout")?;
     let window = given("window")
         .map(|w| {
             let corners: Option<Vec<Vec2>> = w.as_array().filter(|a| a.len() == 2).and_then(|a| a.iter().map(point_value).collect());
@@ -827,10 +836,18 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = count("limit", 200)?;
     let offset = count("offset", 0)?;
     let st = s.state()?;
+    let layout_viewports = match &layout {
+        None => None,
+        Some(_) if st.space.is_paper() => return Err(bad(CMD, "`layout` filters model space texts; switch to model space first")),
+        Some(l) => Some(crate::cmd::layout::areas::layout_viewports(&st.doc, l).ok_or_else(|| bad(CMD, format!("no layout named `{l}`")))?),
+    };
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
     for e in store.iter() {
         if layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
+            continue;
+        }
+        if (tag.is_some() || block.is_some()) && !matches!(e.kind, EntityKind::Insert(_)) {
             continue;
         }
         let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<&str>| {
@@ -838,6 +855,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             if value.is_empty()
                 || contains.as_ref().is_some_and(|c| !value.to_lowercase().contains(c.as_str()))
                 || window.as_ref().is_some_and(|w| !w.contains(Vec2::new(at.x, at.y)))
+                || layout_viewports.as_ref().is_some_and(|vs| !crate::cmd::layout::areas::shows(vs, Vec2::new(at.x, at.y)))
             {
                 return;
             }
@@ -857,7 +875,16 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter().filter(|a| a.shown()) {
+                // A dynamic block reference with values of its own shows an anonymous copy (`*U12`):
+                // it is still a reference to its dynamic block.
+                let refers_to = |b: &str| {
+                    let matches = |name: &str| crate::cmd::blocks::attedit::spec_matches(b, name);
+                    matches(&i.block) || crate::cmd::blocks::bedit::dynamic_definition(&st.doc, &i.block).is_some_and(|n| matches(&n))
+                };
+                if block.as_ref().is_some_and(|b| !refers_to(b)) {
+                    continue;
+                }
+                for a in i.attribs.iter().filter(|a| a.shown() && tag.as_ref().is_none_or(|t| crate::cmd::blocks::attedit::spec_matches(t, &a.tag))) {
                     // A multiline attribute is placed by its embedded MTEXT; a
                     // single-line one by its baseline (recomputed when spent).
                     let at = match a.multiline_text() {
