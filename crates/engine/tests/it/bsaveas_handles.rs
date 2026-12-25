@@ -261,6 +261,26 @@ fn an_edit_in_place_goes_on_in_the_copy() {
     assert_eq!((lines(d, "DOOR"), lines(d, "GATE")), (vec![10.0, 12.0], vec![10.0, 12.0]));
 }
 
+/// The copy is closed with the edit in place open, and opened again: discarding the edit shows the
+/// reference it hid.
+#[test]
+fn an_edit_in_place_goes_on_when_the_copy_is_opened_again() {
+    let mut s = editing_door();
+    let knob = line(&mut s, 5.0);
+    let knob = run(&mut s, "block", json!({ "name": "KNOB", "base": [0, 5], "handles": [knob] }))["insert"].clone();
+    run(&mut s, "bsave", json!({}));
+    run(&mut s, "refedit", json!({ "handle": knob }));
+    run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    run(&mut s, "bedit", json!({ "name": "GATE" }));
+    run(&mut s, "refclose", json!({ "save": false }));
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_own_handles(&s);
+    let gate = s.doc().unwrap().block("GATE").unwrap();
+    let shown: Vec<bool> = gate.entities.iter().filter(|e| matches!(e.kind, EntityKind::Insert(_))).map(|e| e.common.visible).collect();
+    assert_eq!(shown, [true]);
+}
+
 #[test]
 fn an_edit_of_an_arrays_source_goes_on_in_the_copy() {
     let mut s = editing_door();

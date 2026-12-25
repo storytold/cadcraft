@@ -60,13 +60,9 @@ fn renamed_store(store: &EntityStore, moved: &Moved) -> Option<EntityStore> {
     changed.then_some(out)
 }
 
-/// Give the objects of `doc`, a drawing of the editor, their handles in `moved`, wherever it has or
-/// names them. A drawing that has them already (one from after the BSAVEAS) stays as it is.
-fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
-    if moved.is_empty() {
-        return;
-    }
-    let mut d = Drawing::clone(doc);
+/// An edit in place or of an array's source in `d` goes on with the objects under their handles in
+/// `moved`. Returns whether it named any.
+fn rename_edits(d: &mut Drawing, moved: &Moved) -> bool {
     let mut changed = false;
     let mut rename = |h: &mut Handle| {
         if let Some(to) = moved.get(h) {
@@ -75,14 +71,6 @@ fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
         }
     };
     let mut older = false;
-    let mut hidden: Vec<Handle> = d.hidden_objects.iter().copied().collect();
-    hidden.iter_mut().for_each(&mut rename);
-    d.hidden_objects = hidden.into_iter().collect();
-    d.groups.iter_mut().flat_map(|g| &mut g.members).for_each(&mut rename);
-    d.constraints.iter_mut().flat_map(|c| &mut c.refs).for_each(|r| rename(&mut r.handle));
-    let shown = &mut d.parametric.settings;
-    shown.bar_exceptions.iter_mut().chain(&mut shown.dim_exceptions).for_each(&mut rename);
-    // An edit in place or of an array's source goes on.
     if let Some(r) = &mut d.refedit {
         rename(&mut r.insert);
         r.items.iter_mut().for_each(|i| rename(&mut i.copy));
@@ -99,11 +87,35 @@ fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
             older |= edit.older.len() != before;
         }
     }
+    changed || older
+}
+
+/// Give the objects of `doc`, a drawing of the editor, their handles in `moved`, wherever it has or
+/// names them. A drawing that has them already (one from after the BSAVEAS) stays as it is.
+fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
+    if moved.is_empty() {
+        return;
+    }
+    let mut d = Drawing::clone(doc);
+    let mut changed = rename_edits(&mut d, moved);
+    let mut rename = |h: &mut Handle| {
+        if let Some(to) = moved.get(h) {
+            *h = *to;
+            changed = true;
+        }
+    };
+    let mut hidden: Vec<Handle> = d.hidden_objects.iter().copied().collect();
+    hidden.iter_mut().for_each(&mut rename);
+    d.hidden_objects = hidden.into_iter().collect();
+    d.groups.iter_mut().flat_map(|g| &mut g.members).for_each(&mut rename);
+    d.constraints.iter_mut().flat_map(|c| &mut c.refs).for_each(|r| rename(&mut r.handle));
+    let shown = &mut d.parametric.settings;
+    shown.bar_exceptions.iter_mut().chain(&mut shown.dim_exceptions).for_each(&mut rename);
     if let Some(model) = renamed_store(&d.model, moved) {
         d.model = model;
         changed = true;
     }
-    if changed || older {
+    if changed {
         *doc = Arc::new(d);
     }
 }
@@ -137,6 +149,8 @@ impl NewBlock {
         {
             Arc::make_mut(b).entities = entities;
         }
+        // The new block has the objects of an edit that goes on, also when it is opened again.
+        rename_edits(d, &new.moved);
         Some(new)
     }
 
