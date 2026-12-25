@@ -501,10 +501,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // space and its absolute value in paper space (Autodesk's model/paper-space rule). A
         // dimension unchanged since it was read keeps the file's value (what its block shows); a
         // file that left it at 0 gets it computed.
-        let measurement = match dm.kind {
-            DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(in_paper),
-        };
+        let measurement = dm.with_factor(g.measurement, &style, in_paper);
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
             w.s(1, crate::dxf_read::mtext_dxf::encode_line(&dm.text));
@@ -728,7 +725,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
 
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
-fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, _cx: &Ctx) {
+fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Hatch(h) = &e.kind {
         w.s(0, "HATCH");
         common(w, e, owner, paper, "AcDbHatch");
@@ -819,7 +816,12 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         }
         w.i(98, 0);
         if let Some(g) = &h.gradient {
-            gradient(w, g);
+            // A DXF before 2004 has no gradient groups, and AutoCAD 2027 refuses one with them
+            // (#4756). The DWG bridge's text is R2000 but takes them for any DWG version.
+            if cx.bridge || cx.target >= Version::R2004 {
+                gradient_groups(w, g);
+            }
+            gradient_xdata(w, g);
         }
         hatch_xdata(w, h);
     }
@@ -996,10 +998,8 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
 
 /// A hatch's gradient fill (DXF Reference, HATCH group codes 450–470): two-colour gradient
 /// with its rotation (radians), shift (0 = centered, 1 = shifted) and per-colour 463 records
-/// carrying ACI (63) and, for true colours, the RGB value (421). Those groups belong to R2004+
-/// files, so the same gradient also travels as `CADCRAFT` xdata, which survives this R2000
-/// file's conversion to DWG (where the native fields don't exist).
-fn gradient(w: &mut W, g: &Gradient) {
+/// carrying ACI (63) and, for true colours, the RGB value (421).
+fn gradient_groups(w: &mut W, g: &Gradient) {
     w.i(450, 1);
     w.i(451, 0);
     w.f(460, g.angle);
@@ -1018,6 +1018,11 @@ fn gradient(w: &mut W, g: &Gradient) {
         }
     }
     w.s(470, &g.name);
+}
+
+/// The same gradient as `CADCRAFT` xdata, for the files without [`gradient_groups`]: DXF and DWG
+/// before 2004.
+fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.s(1001, dxf_ext::APP);
     w.s(1000, "GRADIENT");
     // A 1000 group holds at most 255 bytes; cut at a character boundary.

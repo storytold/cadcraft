@@ -12,7 +12,7 @@ use super::{
 };
 use super::{entity_handles, structural_start};
 use cadcraft_doc::foreign::{Foreign, ForeignObject};
-use cadcraft_doc::{NamedPageSetup, RawTag};
+use cadcraft_doc::{NamedPageSetup, RawTag, View3d};
 use cadcraft_render::dim_block_entities;
 
 struct TableWritePlan<'a> {
@@ -151,15 +151,25 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.i(70, i64::from(v.layout.is_some()));
         w.f(40, v.height);
         let twist = cadcraft_geom::norm_angle(v.twist);
-        w.p2(10, dxf_ext::model_center_to_dcs(v.center, twist));
+        // A plan view, unless the file gave a 3D one.
+        let view = v.view3d.unwrap_or_else(|| View3d {
+            direction: Vec3::Z,
+            target: Vec3::ZERO,
+            center: dxf_ext::model_center_to_dcs(v.center, twist),
+            lens_length: 50.0,
+            front_clip: 0.0,
+            back_clip: 0.0,
+            mode: 0,
+        });
+        w.p2(10, view.center);
         w.f(41, v.width);
-        w.p(11, Vec3::Z);
-        w.p(12, Vec3::ZERO);
-        w.f(42, 50.0);
-        w.f(43, 0.0);
-        w.f(44, 0.0);
+        w.p(11, view.direction);
+        w.p(12, view.target);
+        w.f(42, view.lens_length);
+        w.f(43, view.front_clip);
+        w.f(44, view.back_clip);
         w.f(50, twist.to_degrees());
-        w.i(71, 0);
+        w.i(71, view.mode);
         w.i(281, 0);
         w.i(72, 0);
         let xdata = [("LAYERSTATE", v.layer_state.as_deref()), ("LAYOUT", v.layout.as_deref().filter(|l| !l.is_empty()))];
@@ -305,6 +315,12 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
             if version >= dxf_ext::newer_since(*code) {
                 if matches!(*code, 69 | 70) && v.get(*field) == defaults.get(*field) {
                     continue;
+                }
+                // The jog angle also goes in radians in the xdata, which CADCraft versions that
+                // took group 50 as radians apply over the group, so they keep the angle (#4757).
+                if matches!(enc, DimVal::Angle(_)) && v.get(*field) != defaults.get(*field) {
+                    newer.i(1070, i64::from(*code));
+                    newer.dimval(*code, enc.clone(), true);
                 }
                 w.dimval(*code, enc, false);
             } else if v.get(*field) != defaults.get(*field) {
@@ -528,8 +544,8 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         (43, page.margins_mm[3]),
         (44, paper_w),
         (45, paper_h),
-        (46, 0.0),
-        (47, 0.0),
+        (46, page.plot_offset[0]),
+        (47, page.plot_offset[1]),
         (48, page.plot_window[0]),
         (49, page.plot_window[1]),
         (140, page.plot_window[2]),
@@ -581,6 +597,9 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
+                // The offset is read as a pair: a bad pair reads as 0,0, so a changed value that
+                // equals a zero it was read as would otherwise count as unchanged.
+                || (matches!(code, 46 | 47) && page.plot_offset != kept.page.plot_offset)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
                         || (page.paper_mm.is_none()
@@ -1768,12 +1787,14 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
+/// `old_visual_styles`: whether visual styles in the layout from before 2013 are written.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
     target: Version,
     frozen_341: bool,
     bridge: bool,
+    old_visual_styles: bool,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -1910,6 +1931,9 @@ pub(super) fn tags_kept_for(
     if let Some(name) = d.header.get("CMLEADERSTYLE").and_then(HVal::as_str) {
         xrecords.push((dxf_ext::MLEADER_STYLE_KEY.into(), w.h(), vec![name.to_string()]));
     }
+    // Only a file that holds the styles all the same says where they came from (an autosave).
+    let older_styles = old_visual_styles && version >= Version::R2013 && d.foreign.older_styles;
+    xrecords.extend(older_styles.then(|| (dxf_ext::OLDER_STYLES_KEY.into(), w.h(), vec!["1".into()])));
     let ucs_name = model_ucs(d).name;
     if !ucs_name.is_empty() {
         xrecords.push((dxf_ext::UCS_NAME_KEY.into(), w.h(), vec![ucs_name]));
@@ -2165,6 +2189,7 @@ pub(super) fn tags_kept_for(
             modern: version >= Version::R2013,
             target_modern: target >= Version::R2013,
             strings,
+            old_visual_styles,
             bridge,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },

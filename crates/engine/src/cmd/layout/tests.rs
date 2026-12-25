@@ -428,6 +428,20 @@ fn pagesetup_paper_table() {
 }
 
 #[test]
+fn pagesetup_sets_the_plot_offset_and_refuses_a_bad_one() {
+    // The plot offset (#3821) is a saved page setting: set, reported, and bounded.
+    let mut s = Session::new();
+    let r = s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": [12.5, -3]})).unwrap();
+    assert_eq!(r["page"]["plotOffset"], json!([12.5, -3.0]));
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0]);
+    for bad in [json!([1]), json!([1, 2, 3]), json!(["1", 2]), json!([1, null]), json!([1e12, 0]), json!(5)] {
+        assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0], "a refused offset changes nothing");
+    assert!(s.execute("pagesetup", &json!({"layout": "Model", "plotOffset": [1, 1]})).is_err(), "Model keeps only its plot style table");
+}
+
+#[test]
 fn pagesetup_paper_units_make_an_inch_sheet_metric() {
     // An ARCH D sheet in a drawing that measures in millimetres (#3249): the page setup's paper
     // units decide the paper-space unit, so the sheet can be 914.4 x 609.6 mm.
@@ -481,6 +495,36 @@ fn pagesetup_same_paper_keeps_explicit_paper_units() {
 fn fake_plot(d: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Vec<u8>, String> {
     let _ = d;
     Ok(format!("%PDF-1.4 fake {space:?} {opts}").into_bytes())
+}
+
+#[test]
+fn a_typed_plot_keeps_the_file_out_of_the_history_where_there_is_no_file_system() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    assert!(io().and_then(|h| h.plot).is_some(), "every test that installs hooks gives them a plotter");
+    // `publish` answers with one `data` per sheet, `pdfbook` with one per book.
+    let lines = [r#"plot {"paper":"A4"}"#, r#"print {}"#, r#"-plot {}"#, r#"exportpdf {}"#, r#"publish {}"#, r#"pdfbook {}"#];
+    for line in lines {
+        for no_file_system in [false, true] {
+            let mut s = session_with_model();
+            s.execute("rectang", &json!({"p1": [0, 0], "p2": [420, 297]})).unwrap(); // a sheet frame for PDFBOOK
+            s.no_file_system = no_file_system;
+            let mark = s.log_mark();
+            s.cmdline(line).unwrap();
+            let history = s.log_since(mark).join("\n");
+            assert!(history.contains("\"bytes\""), "{line}: the plot is reported: {history}");
+            // A script or the control channel reads `data` from the history of a desktop session.
+            assert_eq!(history.contains("\"data\""), !no_file_system, "{line}: {history}");
+            assert_eq!(history.contains("\"path\""), no_file_system, "{line}: how to get the file: {history}");
+        }
+    }
+    // The call itself still returns the file.
+    let mut s = session_with_model();
+    s.no_file_system = true;
+    assert!(s.execute("plot", &json!({})).unwrap()["data"].is_string());
 }
 
 #[test]

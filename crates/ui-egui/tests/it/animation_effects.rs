@@ -166,7 +166,8 @@ fn zooming_the_drawing_with_the_wheel_never_glides_with_animation_effects_off() 
         a.system_animations = system;
         let notch = a.session.wheel_zoom_factor(f64::from(o.line_scroll_speed));
         let zoom = wheel_zoom(&mut a, egui::Modifiers::NONE);
-        assert!(notch > 1.0 && zoom.iter().all(|z| (z - notch).abs() < 1e-9), "{system:?}: {zoom:?}");
+        // It is a notch to the engine too: ZOOMFACTOR percent, 60 by default.
+        assert!((notch - 1.6).abs() < 1e-9 && zoom.iter().all(|z| (z - notch).abs() < 1e-9), "{system:?}: {zoom:?}");
     }
     // ⌘/Ctrl+wheel (a touchpad pinch, on Windows) is egui's zoom gesture, which glides there…
     let whole = f64::from((o.scroll_zoom_speed * o.line_scroll_speed).exp());

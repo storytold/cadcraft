@@ -92,6 +92,17 @@ pub enum Frame {
     Track { last: Option<Vec2> },
 }
 
+impl Frame {
+    /// Whether it was given its first point, which `@` is measured from next.
+    pub(crate) fn has_point(self) -> bool {
+        match self {
+            Frame::From { base: p } | Frame::Mid { first: p, .. } | Frame::Filter { first: p, .. } | Frame::Track { last: p } => p.is_some(),
+            Frame::Angle { .. } => true,
+            Frame::Snap { .. } | Frame::TempTrack => false,
+        }
+    }
+}
+
 /// The object snap overrides and the words they are typed as: any start of a word of three
 /// letters or more (`END`, `ENDP`, `endpoint`).
 const SNAP_WORDS: [(u32, &[&str]); 15] = [
