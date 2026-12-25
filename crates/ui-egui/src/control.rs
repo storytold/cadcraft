@@ -433,8 +433,13 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let (Some(x), Some(y)) = (f("x"), f("y")) else { return err("missing x/y") };
             let world = s("space").unwrap_or("world") == "world";
             let action = s("action").unwrap_or("click");
-            let wp =
-                if world { Vec2::new(x, y) } else { app.canvas.xf.map(|xf| xf.to_world(egui::pos2(x as f32, y as f32))).unwrap_or(Vec2::new(x, y)) };
+            let (wp, screen) = if world {
+                (Vec2::new(x, y), false)
+            } else if let Some(xf) = app.canvas.xf {
+                (xf.to_world(egui::pos2(x as f32, y as f32)), true)
+            } else {
+                (Vec2::new(x, y), false)
+            };
             app.session.cursor = wp;
             app.session.cursor_deferred = None;
             app.canvas.cursor = Some(wp);
@@ -446,13 +451,22 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             }
             // The click comes after a value the frames are still working out for a prompt.
             app.session.lisp_settle_answer();
+            // A screen point acts on what the canvas draws there, like a press on the canvas. A
+            // blank area of the active viewport whose background rebuild is still in flight has no
+            // drawn geometry to pick; explicit world coordinates are not restricted.
+            let covered = !screen || crate::canvas::content_covers_model(app, wp);
+            let shift = p.get("shift").and_then(Value::as_bool).unwrap_or(false);
+            // Drop a selection window or typed footprint whose saved points are in an area the
+            // installed geometry no longer draws before this click can complete it, as a canvas
+            // press does.
+            crate::canvas::discard_uncovered_selection(app);
             let r = match s("button").unwrap_or("left") {
-                "right" => {
-                    crate::canvas::discard_uncovered_selection(app);
-                    app.session.input(Input::Enter)
-                }
+                "right" => app.session.input(Input::Enter),
+                _ if app.session.prompting() && !covered && app.session.picking_objects() => app.session.click_empty(wp, shift),
+                _ if app.session.prompting() && !covered => app.session.input_point_empty(wp),
                 _ if app.session.prompting() => app.session.input(Input::Point(wp)),
-                _ => app.session.idle_click(wp, p.get("shift").and_then(Value::as_bool).unwrap_or(false)),
+                _ if !covered => app.session.idle_click_empty(wp, shift),
+                _ => app.session.idle_click(wp, shift),
             };
             match r {
                 Ok(()) => ok(json!({"world": [wp.x, wp.y], "state": cmdline_state(app)})),

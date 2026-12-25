@@ -1107,6 +1107,41 @@ fn the_cycling_badge_recomputes_when_installed_coverage_changes() {
     assert!(badge(&mut app), "installing coverage did not refresh the cycling badge at the same pointer and projection");
 }
 
+/// The frame that installs a finished background viewport rebuild refreshes pointer feedback at
+/// a resting pointer even though the interaction projection did not change: hover and the
+/// cycling badge follow the newly drawable geometry in that same frame.
+#[test]
+fn installing_viewport_content_refreshes_pointer_feedback_at_a_resting_pointer() {
+    let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport();
+    app.session.settings.selection_cycling = true;
+    app.session.settings.selection_cycling_display = 1;
+    // Keep the interaction transform bit-for-bit on the installed projection, so the adoption
+    // frame's pointer refresh is due to the coverage generation alone and not projection rounding.
+    let (active, vp) = app.session.state().unwrap().active_viewport().expect("an active viewport");
+    app.canvas.embedded_vps = vec![(active, vp)];
+    let at = xf.to_screen(Vec2::new(-57.5, 0.0));
+    let pointer = || vec![egui::Event::PointerMoved(at)];
+    let builds_before = app.canvas.viewport_content().expect("the viewport content is built").1;
+    layout_frame(&mut app, &ctx, pointer());
+    if app.canvas.viewport_content().expect("the viewport content is built").1 == builds_before {
+        assert!(app.canvas.building(), "the far pan queued a background viewport rebuild");
+        assert_eq!(app.canvas.hover, None, "an uncovered pointer must not hover live geometry");
+        assert!(!app.canvas.cycle_badge, "an uncovered pointer must not show the cycling badge");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            layout_frame(&mut app, &ctx, pointer());
+            let now_builds = app.canvas.viewport_content().expect("the viewport content is built").1;
+            if now_builds > builds_before {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for the viewport rebuild to install");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    assert!(app.canvas.hover.is_some(), "the adoption frame did not refresh hover for the installed geometry");
+    assert!(app.canvas.cycle_badge, "the adoption frame did not refresh the cycling badge for the installed geometry");
+}
+
 /// A quiet pan starts a background rebuild of a clipped viewport while the old list is still
 /// drawn and picked. The frame that adopts the finished list then uses its new projection for the
 /// pointer-derived state too: cursor, hover and the next frame's pick must not stay on the view

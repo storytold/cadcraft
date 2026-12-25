@@ -26,7 +26,7 @@ pub(super) fn projection_xf(xf_paper: &Xf, vp: &cadcraft_doc::Viewport) -> Optio
 /// draws for it. When the active viewport's contents are drawn apart from the layout list, the
 /// installed list only has geometry inside the area it was built for; a newly exposed area is
 /// still blank until its rebuild lands, so a pick there must not reach live drawing geometry.
-pub(super) fn content_covers_model(app: &CadApp, raw: Vec2) -> bool {
+pub(crate) fn content_covers_model(app: &CadApp, raw: Vec2) -> bool {
     let Ok(st) = app.session.state() else { return true };
     let Some((_, vp)) = st.active_viewport() else { return true };
     if split_viewport(st, stencil_clip(app)).is_none() {
@@ -232,10 +232,11 @@ impl VpContent {
 
     /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
     pub(super) fn invalidate(&mut self) {
-        self.key = None;
+        if self.key.take().is_some() {
+            self.coverage_gen = self.coverage_gen.wrapping_add(1);
+        }
         self.job = None;
         self.geometry_stale = false;
-        self.coverage_gen = self.coverage_gen.wrapping_add(1);
     }
 
     /// Cancel any background rebuild while another view (a display-only preview) draws the frame.

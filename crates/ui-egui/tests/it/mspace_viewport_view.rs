@@ -8,10 +8,11 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Handle, Line, Space, Viewport};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::render::VIEWPORT_CONTENT;
+use cadcraft_ui_egui::control::{ControlRequest, Outcome, handle};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::gpu_origin_stability::{SETTLE_ATTEMPTS, font_stamp};
 
@@ -670,6 +671,78 @@ fn an_uncovered_click_answers_a_lisp_pick_as_a_miss() {
     assert!(s.pending_window.is_none(), "the click did not open an idle selection window");
     assert!(s.selection().is_empty(), "the click did not pick the unseen line");
     assert!(s.log.iter().any(|l| l.contains("Missed, try again.")), "{:?}", s.log);
+}
+
+/// Send one control-channel request to an app and return its result.
+fn control(app: &mut CadApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
+    let (req, _reply) = ControlRequest::new(method, params);
+    match handle(app, ctx, &req) {
+        Outcome::Done(v) => {
+            assert_eq!(v["ok"], true, "{v}");
+            v["result"].clone()
+        }
+        Outcome::Screenshot { .. } => panic!("{method} took a screenshot"),
+    }
+}
+
+/// A control pointer click in screen coordinates acts on the drawing the canvas presents: in a
+/// blank part of the active viewport still waiting for its background rebuild it picks nothing
+/// and a pending Lisp pick misses, like a press on the canvas. Explicit world coordinates stay
+/// explicit input.
+#[test]
+fn screen_control_clicks_in_an_unrendered_part_of_the_viewport_pick_nothing() {
+    let screen_far = |h: &mut Harness<'static, CadApp>| {
+        // A frame after the quiet pan updates the interaction transform while the installed
+        // viewport content is still the old one waiting for its background rebuild.
+        let rect = h.state().canvas.rect.expect("the canvas has a rect");
+        let view = h.state().session.state().unwrap().view();
+        let xf = cadcraft_ui_egui::canvas::Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height, twist: view.twist };
+        h.state_mut().canvas.xf = Some(xf);
+        xf.to_screen(Vec2::new(-57.5, 0.0))
+    };
+
+    let (mut h, _at) = unrendered_far_line();
+    let ctx = h.ctx.clone();
+    let at = screen_far(&mut h);
+    control(h.state_mut(), &ctx, "ui.pointer", json!({"x": at.x, "y": at.y, "space": "screen"}));
+    assert!(h.state().session.selection().is_empty(), "a screen control click picked unseen geometry: {:?}", h.state().session.selection());
+
+    let (mut h, _at) = unrendered_far_line();
+    let ctx = h.ctx.clone();
+    let at = screen_far(&mut h);
+    h.state_mut().session.cmdline("(setq picked (entsel))").unwrap();
+    assert!(h.state().session.prompting());
+    control(h.state_mut(), &ctx, "ui.pointer", json!({"x": at.x, "y": at.y, "space": "screen"}));
+    let s = &h.state().session;
+    assert!(s.prompting(), "the Lisp pick still waits for a drawn object");
+    assert!(s.selection().is_empty(), "the Lisp pick selected unseen geometry: {:?}", s.selection());
+    assert!(s.log.iter().any(|l| l.contains("Missed, try again.")), "{:?}", s.log);
+
+    let (mut h, _at, _raw) = unrendered_far_click(Vec2::new(-57.5, 0.0));
+    let ctx = h.ctx.clone();
+    let at = screen_far(&mut h);
+    let raw = h.state().canvas.xf.expect("the canvas interaction transform").to_world(at);
+    control(h.state_mut(), &ctx, "ui.pointer", json!({"x": raw.x, "y": raw.y}));
+    assert_eq!(h.state().session.selection().len(), 1, "explicit world coordinates still select");
+}
+
+/// A screen control click drops an open selection window whose corner is in an undrawn part of
+/// the active viewport before it could complete that window against live geometry.
+#[test]
+fn a_screen_control_click_drops_an_uncovered_window_before_completing_it() {
+    let (mut h, _at) = unrendered_far_line();
+    let ctx = h.ctx.clone();
+    let rect = h.state().canvas.rect.expect("the canvas has a rect");
+    let view = h.state().session.state().unwrap().view();
+    let xf = cadcraft_ui_egui::canvas::Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height, twist: view.twist };
+    h.state_mut().canvas.xf = Some(xf);
+    h.state_mut().session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-62.0, -10.0), during_command: false });
+    let click = Vec2::new(-40.0, 10.0);
+    let at = xf.to_screen(click);
+    control(h.state_mut(), &ctx, "ui.pointer", json!({"x": at.x, "y": at.y, "space": "screen"}));
+    assert!(h.state().session.selection().is_empty(), "the uncovered window selected live geometry: {:?}", h.state().session.selection());
+    let corner = h.state().session.pending_window.expect("the covered click opened a fresh window").corner;
+    assert!(corner.near(click, 1e-3), "the old uncovered corner was completed instead: {corner:?}");
 }
 
 /// A separately drawn active viewport holding a line far outside its initially built area, with

@@ -42,11 +42,10 @@ use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebui
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
+pub(crate) use viewport::content_covers_model;
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
-use viewport::{
-    HoverPart, VpContent, VpHighlight, content_covers_model, content_covers_visible_model, draw_vp_content, ensure_vp_content, projection_xf,
-};
+use viewport::{HoverPart, VpContent, VpFrame, VpHighlight, content_covers_visible_model, draw_vp_content, ensure_vp_content, projection_xf};
 use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label};
 
 /// World ↔ screen transform for the canvas rect.
@@ -542,15 +541,22 @@ fn draw_hover_part(p: &egui::Painter, xf: &Xf, part: &DisplayList, color: Color3
 }
 
 /// Draw the display-only preview, or the active viewport's contents apart from the layout's list,
-/// then the hover and selection highlights for the active space.
-fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle], preview_look: Look, selection_look: Option<Look>) {
+/// then the hover and selection highlights for the active space. `vp_frame` is the viewport
+/// content installed for this frame, if any.
+fn paint_content_highlights(
+    frame: &mut CanvasPaint<'_>,
+    bg: Rgb,
+    sel: &[Handle],
+    preview_look: Look,
+    selection_look: Option<Look>,
+    vp_frame: Option<VpFrame>,
+) {
     let app = &mut *frame.app;
     let painter = frame.painter;
     let xf_paper = frame.xf_paper;
     let rect = frame.rect;
     let xf = frame.xf;
     let t = frame.tokens;
-    let ui = &mut *frame.ui;
     let active_vp = &frame.active_vp;
     let active_clip = &frame.active_clip;
     let scale = frame.xf.scale;
@@ -561,10 +567,6 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     let mut masked = false;
     let weights = weights(&app.session, xf_paper.scale);
     if let Some(only) = app.session.display_only() {
-        // The preview replaces the viewport and layout lists for this frame, so a pending
-        // viewport rebuild is not needed while it runs; cancel it instead of leaving capture
-        // waiting on work the preview does not use.
-        app.canvas.vp.cancel_build();
         // A command that shows only some objects while it runs (DVIEW's preview set): those,
         // in the view being changed (inside the active viewport, clipped to it).
         let clip = active_vp.as_ref().map_or(rect, |vp| {
@@ -582,7 +584,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         }
         draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, weights);
     } else {
-        if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx(), bg) {
+        if let Some(f) = vp_frame {
             let gpu = app.canvas.gpu.is_some();
             let clipped = painter.with_clip_rect(f.on_screen.intersect(rect));
             draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, weights);
@@ -1131,11 +1133,11 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     }
 }
 
-/// Refresh the pointer-derived state after paint adopts a projection different from the one input
-/// was sampled with. Input is not replayed: clicks and keys already ran against the geometry that
-/// was on screen, while the resting pointer's cursor, snap, hover and cycling state belong to the
-/// installed geometry drawn now.
-fn refresh_pointer_for_projection(app: &mut CadApp, ctx: &egui::Context, inside: bool, hover_pos: Option<Pos2>, xf: &Xf) -> Option<Vec2> {
+/// Refresh the pointer-derived state after paint installs geometry or adopts a projection
+/// different from the one input was sampled with. Input is not replayed: clicks and keys already
+/// ran against the geometry that was on screen, while the resting pointer's cursor, snap, hover
+/// and cycling state belong to the installed geometry drawn now.
+fn refresh_pointer_for_installed(app: &mut CadApp, ctx: &egui::Context, inside: bool, hover_pos: Option<Pos2>, xf: &Xf) -> Option<Vec2> {
     let raw_world = hover_pos.filter(|_| inside).map(|p| xf.to_world(p));
     let dyn_frame = crate::cmdline::entry_frame(app);
     track_cursor(app, raw_world, xf, ctx, dyn_frame);
@@ -1782,8 +1784,8 @@ fn selection_band(session: &cadcraft_engine::Session, c: Vec2) -> Option<(Vec2, 
 }
 
 /// Paint the drawing area, its contents, previews, highlights and pointer overlays for one frame.
-/// Adopting a completed background layout build here refreshes pointer-derived state for the
-/// projection it installs before those overlays are drawn.
+/// Adopting a completed background build here (layout list or viewport content) refreshes
+/// pointer-derived state for the geometry it installs before those overlays are drawn.
 fn paint_canvas(frame: CanvasPaint<'_>) {
     let CanvasPaint {
         app,
@@ -1810,6 +1812,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         let xf = tile_xf(*r, tile);
         (xf.world_bounds(), 1.0 / xf.scale)
     }));
+    let coverage_before = app.canvas.vp.coverage_generation();
     ensure_list(app, &xf_paper, &views, ui.ctx());
     // Adopting a completed rebuild during this paint changes the projection the installed list
     // embeds; draw the frame's overlays with that same projection, not the one from before it.
@@ -1820,9 +1823,25 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     let scale = xf.scale;
     app.session.set_view_scale(scale);
     app.canvas.xf = Some(xf);
-    let raw_world = if projection_changed { refresh_pointer_for_projection(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
     let surround = crate::theme::SHEET_SURROUND;
+    let bg = match sheet {
+        Some(_) => Rgb(t.paper.r(), t.paper.g(), t.paper.b()),
+        None => Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()),
+    };
+    // Install the active viewport's content before refreshing pointer state so the frame's
+    // pointer feedback and overlays follow the coverage just installed. The preview replaces the
+    // viewport and layout lists for this frame, so a pending viewport rebuild is not needed while
+    // it runs; cancel it instead of leaving capture waiting on work the preview does not use.
+    let vp_frame = if app.session.display_only().is_some() {
+        app.canvas.vp.cancel_build();
+        None
+    } else {
+        ensure_vp_content(app, &xf_paper, ui.ctx(), bg)
+    };
+    let coverage_changed = app.canvas.vp.coverage_generation() != coverage_before;
+    let raw_world =
+        if projection_changed || coverage_changed { refresh_pointer_for_installed(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };
     let (bg, paper_rect) = match sheet {
         Some(sh) => {
             // Paper space: grey surround, the sheet with a shadow, the printable area dashed.
@@ -1837,12 +1856,12 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
                 xf_paper.to_screen(Vec2::new(sh.printable.max.x, sh.printable.min.y)),
             );
             painter.extend(dashed_rect(painter.clip_rect(), pa, Stroke::new(1.0, Color32::from_gray(150)), 4.0, 4.0));
-            (Rgb(t.paper.r(), t.paper.g(), t.paper.b()), Some(paper))
+            (bg, Some(paper))
         }
         None => {
             blockedit::wash(app, painter, rect);
             draw_grid(app, painter, &xf);
-            (Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), None)
+            (bg, None)
         }
     };
     let sel = app.session.selection();
@@ -1872,6 +1891,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         &sel,
         preview_look,
         selection_look,
+        vp_frame,
     );
     app.canvas.draw_ms = crate::now_ms() - t0;
     compare::paint(app, ui.ctx(), painter, &xf_paper, rect);
