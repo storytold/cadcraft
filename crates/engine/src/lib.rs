@@ -148,6 +148,9 @@ pub struct Session {
     /// The value CAL ended with, as typed text: the answer to the prompt of the command it ran
     /// inside.
     pub(crate) cal_answer: Option<String>,
+    /// [`Self::cal_answer`] is being typed at the prompt: a value of CAL's is no input of the user's, so a point
+    /// modifier that takes it as a distance leaves a paused routine waiting.
+    pub(crate) cal_value_typed: bool,
     /// How many times MSPACE, PSPACE or a layout switch changed the edit space, each of which
     /// drops the live selection window: a window kept for a suspended command is only as good as
     /// the count it was kept at.
@@ -307,6 +310,7 @@ impl Session {
             suspended: None,
             suspended_input: session::PendingInput::default(),
             cal_answer: None,
+            cal_value_typed: false,
             space_switches: 0,
             log: Vec::new(),
             echoed: 0,

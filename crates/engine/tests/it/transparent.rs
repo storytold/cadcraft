@@ -251,6 +251,54 @@ fn a_pause_waits_past_a_refused_input_and_a_transparent_command() {
     }
 }
 
+/// A distance typed at the "Next point" of a TK the routine gave makes the same tracking point as a typed point, and
+/// answers the pause the same way: the routine's Enter then ends TK, and the user's ends LINE.
+#[test]
+fn a_distance_typed_at_tracking_answers_the_pause_like_a_point() {
+    for second in ["3,3", "3"] {
+        let mut s = Session::new();
+        s.cmdline("(command \"_.LINE\" \"0,0\" \"_tk\" pause pause \"\")").unwrap();
+        s.cmdline("5,5").unwrap();
+        s.cmdline(second).unwrap();
+        assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("line"), "{second}: {}", s.prompt_text());
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none(), "{second}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 1, "{second}");
+    }
+}
+
+/// A pause for a selection goes on waiting while the prompt keeps what it was given: a typed selection mode and a
+/// window's first corner. The last corner gives the command its objects.
+#[test]
+fn a_pause_for_a_selection_waits_for_the_selection() {
+    for typed in [&["0,0", "5,5"][..], &["W", "0,0", "5,5"]] {
+        let mut s = Session::new();
+        s.script("LINE 1,1 2,2\n\n").unwrap();
+        s.cmdline("(command \"_.ERASE\" pause \"\")").unwrap();
+        for (i, t) in typed.iter().enumerate() {
+            assert!(s.running.is_some(), "{typed:?}: the routine waits before {t}");
+            s.cmdline(t).unwrap();
+            if i + 1 < typed.len() {
+                assert_eq!(lines(&s), 1, "{typed:?}: nothing is erased after {t}");
+            }
+        }
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 0, "{typed:?}");
+    }
+}
+
+/// A pause that began inside `'CAL` is for CAL: when CAL ends with a value for a tracking point, a transparent command
+/// the user starts next does not answer it.
+#[test]
+fn a_pause_begun_inside_cal_is_not_answered_by_a_later_transparent_command() {
+    let mut s = Session::new();
+    s.cmdline("(command \"_.LINE\" \"0,0\" \"_tk\" \"1,1\" \"'_cal\" pause \"\")").unwrap();
+    for t in ["5", "'-PAN", "<90", "10"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("-pan"), "{}", s.prompt_text());
+}
+
 /// Points pending at a prompt belong to the space they were given in: after a switch of tab while a
 /// transparent command runs, they do not come back.
 #[test]

@@ -349,7 +349,8 @@ impl Session {
             self.feed_typed = None;
             self.modifier_input(input)
         } else {
-            (self.input_to_command(input), Some(0))
+            let (r, fed) = self.input_to_command(input);
+            (r, fed.then_some(0))
         };
         self.feed_typed = None;
         // `'CAL` worked out a value for the prompt it was typed at. Given as a typed input of its
@@ -357,13 +358,20 @@ impl Session {
         if let Some(a) = self.cal_answer.take()
             && self.running.is_some()
         {
-            return self.typed(&a);
+            self.cal_value_typed = true;
+            let r = self.typed(&a);
+            self.cal_value_typed = false;
+            // CAL has ended, and a pause that began inside it is not for the next transparent command to answer.
+            self.lisp_after_command_input(to, None);
+            return r;
         }
         self.lisp_after_command_input(to, taken);
         r
     }
 
-    fn input_to_command(&mut self, input: Input) -> Result<()> {
+    /// Gives an input to the running command, and says whether the command got it (not when the selection handling
+    /// kept it, or failed before it).
+    fn input_to_command(&mut self, input: Input) -> (Result<()>, bool) {
         if self.running.is_none() {
             if input == Input::Enter
                 && let Some(last) = self.last_command.clone()
@@ -373,16 +381,16 @@ impl Session {
                 if last == "pastetable"
                     && let Some((tsv, th)) = self.last_paste_table.clone()
                 {
-                    return self.start_paste_table(&tsv, th);
+                    return (self.start_paste_table(&tsv, th), true);
                 }
                 if last == "pasteimage"
                     && let Some(png) = self.last_paste_image.clone()
                 {
-                    return self.start_paste_image(&png);
+                    return (self.start_paste_image(&png), true);
                 }
-                return self.start(&last);
+                return (self.start(&last), true);
             }
-            return Ok(());
+            return (Ok(()), true);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
         // point it was picked at.
@@ -391,21 +399,29 @@ impl Session {
             other => other,
         };
         // Generic selection handling during "Select objects:" prompts.
-        let input = self.preprocess_selection(input)?;
+        let input = match self.preprocess_selection(input) {
+            Ok(i) => i,
+            Err(e) => return (Err(e), false),
+        };
         match input {
             Some(i) => {
                 // SIngle: the first selection that finds objects also ends the prompt.
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
-                self.feed(Some(i))?;
+                if let Err(e) = self.feed(Some(i)) {
+                    return (Err(e), true);
+                }
                 if single {
                     self.select_single = false;
-                    if self.current_prompt().is_some_and(|p| p.accept.select) {
-                        self.feed(Some(Input::Enter))?;
+                    if self.current_prompt().is_some_and(|p| p.accept.select)
+                        && let Err(e) = self.feed(Some(Input::Enter))
+                    {
+                        return (Err(e), true);
                     }
                 }
-                Ok(())
+                (Ok(()), true)
             }
-            None => Ok(()),
+            // A selection mode or a window corner the prompt keeps for itself: the command got no selection yet.
+            None => (Ok(()), false),
         }
     }
 

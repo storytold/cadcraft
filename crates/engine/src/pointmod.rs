@@ -285,7 +285,14 @@ impl Session {
             // With the cursor on the tracking point itself: along the UCS X axis, which the point
             // tracking then keeps (world X would be cut short in a turned UCS).
             let dir = if dir == Vec2::ZERO || !dir.is_finite() { Vec2::from_angle(ucs) } else { dir };
-            return Some(self.modifier_point(l + dir * d));
+            let to = self.input_target();
+            let (r, taken) = self.give_modifier_point(l + dir * d);
+            // As for a typed point, which goes through `Session::input`, a routine paused for it carries on;
+            // not for a value of CAL's, which a tracking distance takes as a part of the point.
+            if !self.cal_value_typed {
+                self.lisp_after_command_input(to, taken);
+            }
+            return Some(r);
         }
         if let Some(Frame::Angle { base, dir }) = self.point_mods.last().copied() {
             // Typed coordinates are explicit: they win over the override.
@@ -347,12 +354,8 @@ impl Session {
     }
 
     /// A point given while modifiers are pending: complete the top frame, and when it has its
-    /// point, hand that to the frame (or command) below.
-    pub(crate) fn modifier_point(&mut self, p: Vec2) -> Result<()> {
-        self.give_modifier_point(p).0
-    }
-
-    /// [`Self::modifier_point`], and what took the point, as [`Self::modifier_input`] counts it.
+    /// point, hand that to the frame (or command) below. Also says what took the point, as
+    /// [`Self::modifier_input`] counts it.
     fn give_modifier_point(&mut self, p: Vec2) -> (Result<()>, Option<usize>) {
         // The frames below may give the point another Z (a snap's, a midpoint's); the next
         // point starts from the Z it comes with.
