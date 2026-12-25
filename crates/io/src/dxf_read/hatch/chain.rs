@@ -134,7 +134,7 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
 
 /// Whether the edges of a path meet end to end in closed runs, none left open, and go round
 /// something: with an edge listed more than once taken once, and dead ends left out
-/// ([`prune_spurs`]), edges remain that don't lie along one line. `false` when the lookups pass
+/// ([`dead_ends`]), edges remain that don't lie along one line. `false` when the lookups pass
 /// their budget ([`CHECKS_PER_END`]).
 pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
     let Some(frame) = Frame::of(points) else { return false };
@@ -150,7 +150,7 @@ pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
     }
     let mut seen = HashSet::new();
     let once: Vec<Range<usize>> = edges.iter().filter(|edge| seen.insert(either_way(edge_points(points, edge)))).cloned().collect();
-    let Some(pruned) = prune_spurs(&frame, points, &once, CHECKS_PER_END) else { return false };
+    let Some(pruned) = dead_ends(&frame, points, &once, CHECKS_PER_END) else { return false };
     let left: Vec<(usize, bool)> = (0..once.len()).filter(|&edge| pruned.get(edge) == Some(&false)).map(|edge| (edge, false)).collect();
     run_has_area(points, &once, &left, frame.tol)
 }
@@ -257,6 +257,12 @@ fn is_real_self_loop(pts: &[PolyVertex], tol: f64) -> bool {
 /// preserving standalone open outlines (`>= 3` edges disconnected from the 2-core) and
 /// falling back unchanged when no closed cycle exists.
 fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], checks_per_end: usize) -> Option<Vec<bool>> {
+    dead_ends(frame, points, edges, checks_per_end).filter(|pruned| pruned.contains(&true))
+}
+
+/// The edges [`prune_spurs`] leaves out, all `false` when there are none; `None` when no closed
+/// cycle exists or the lookups pass their budget.
+fn dead_ends(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], checks_per_end: usize) -> Option<Vec<bool>> {
     if edges.is_empty() {
         return None;
     }
@@ -434,7 +440,7 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
         }
     }
 
-    pruned.iter().any(|&p| p).then_some(pruned)
+    Some(pruned)
 }
 
 struct CollapsedBridgeContext<'a> {
