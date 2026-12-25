@@ -340,7 +340,7 @@ impl Interactive for MocoroM {
             .filter_map(|h| d.entity(*h))
             .map(|e| {
                 let mut k = e.kind.clone();
-                k.transform(&m);
+                d.transform(&mut k, &m);
                 k
             })
             .collect();

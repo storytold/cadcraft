@@ -564,6 +564,7 @@ impl Interactive for GripEdit {
                         let mut k = e.kind.clone();
                         // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
                         let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                        d.ready_to_scale(&mut k, &m);
                         transform_reading_forward(&mut k, &m, span);
                         k
                     })

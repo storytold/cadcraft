@@ -112,7 +112,7 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
             .flat_map(|be| {
                 let mut pieces = stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
                     let mut ne = (**be).clone();
-                    ne.kind.transform(&m);
+                    d.transform(&mut ne.kind, &m);
                     vec![ne]
                 });
                 for ne in &mut pieces {

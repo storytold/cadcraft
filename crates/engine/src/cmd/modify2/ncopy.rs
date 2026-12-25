@@ -45,7 +45,7 @@ fn nested_leaves(
             EntityKind::AttDef(_) => {}
             k => {
                 let mut copy = (**e).clone();
-                copy.kind.transform(&mm);
+                d.transform(&mut copy.kind, &mm);
                 if let Some(z) = z {
                     place_at(z, b.base.z, k, &mut copy);
                 }

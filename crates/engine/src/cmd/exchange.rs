@@ -370,7 +370,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         roomtag::check_transfer(&d, "import", [&e])?;
         placed.insert(old, e.handle);
         if moved {
-            e.kind.transform(&m);
+            d.transform(&mut e.kind, &m);
         }
         d.ensure_layer(&e.common.layer);
         handles.push(e.handle);
