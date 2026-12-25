@@ -26,7 +26,7 @@ fn printers() -> Vec<PlotterConfig> {
         default_paper: "Letter".into(),
         papers: vec![
             DevicePaper { name: "Letter".into(), width: 215.9, height: 279.4, margins: [5.0; 4] },
-            DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: [5.0; 4] },
+            DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: [1.0, 2.0, 3.0, 4.0] },
             DevicePaper { name: "A4 (borderless)".into(), width: 210.0, height: 297.0, margins: [0.0; 4] },
             DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] },
         ],
@@ -199,4 +199,25 @@ fn the_printer_paper_follows_the_sheet_plotted() {
     s.doc_mut().unwrap().layouts.by_name_mut("Layout1").unwrap().page.width_mm = 220.0;
     assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120" })).is_err());
     assert!(JOBS.lock().unwrap().is_empty());
+}
+
+#[test]
+fn system_printer_margins_follow_each_sheet_orientation() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    for (name, landscape) in [("Layout1", false), ("Layout2", true)] {
+        s.execute("pagesetup", &json!({"layout":name,"device":"Office_T120","paper":"Roll 24 in","landscape":landscape})).unwrap();
+    }
+    let r = s.execute("exportpdf", &json!({"layouts":["Layout1","Layout2"],"device":"Office_T120","paper":"Roll 24 in","margins":[0,0,0,0]})).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    let opts: Value = serde_json::from_slice(&data).unwrap();
+    let options = cadcraft_io::PdfOptions::from_json(&opts);
+    for (name, expected) in [("Layout1", [1.0, 2.0, 3.0, 4.0]), ("Layout2", [4.0, 1.0, 2.0, 3.0])] {
+        let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper(name.into()), &options).unwrap();
+        assert_eq!(page.margins_mm, expected);
+    }
+    s.execute("plot", &json!({"layout":"Layout1","device":"Office_T120","landscape":true,"margins":[0,0,0,0]})).unwrap();
+    let opts = JOBS.lock().unwrap().pop().unwrap().4;
+    let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+    assert_eq!(page.margins_mm, [4.0, 1.0, 2.0, 3.0]);
 }

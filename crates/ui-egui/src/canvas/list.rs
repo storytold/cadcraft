@@ -1,6 +1,7 @@
 use super::draw::{Look, draw_highlight};
 use super::viewport::{split_viewport, stencil_clip, viewport_highlight_tolerance};
-use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content};
+use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Weights, Xf, rebuild, same_content};
+use cadcraft_render::paper;
 
 /// Primitives of `list` sorted by entity handle, built on the first highlight after each list
 /// rebuild. Highlighting the hovered entity used to scan every primitive on every frame: ~2.5 ms
@@ -56,6 +57,24 @@ pub(super) fn preview_options(scale: f64) -> cadcraft_render::Options {
 /// transparency, see [`draw_drag_gpu`]).
 pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>, scale: f64) -> DisplayList {
     cadcraft_render::build_entities(doc, ents, &preview_options(scale))
+}
+
+/// How lineweights show where one drawing unit is `points_per_unit` screen points (LWDISPLAY). On
+/// a layout, also through its viewports, a line is as wide as it plots, so the sheet on screen
+/// looks like the plot at any zoom; in model space, which has no paper size, its width on screen
+/// is fixed. `points_per_unit` is then the layout's own, not that of a viewport in it.
+pub(super) fn weights(session: &cadcraft_engine::Session, points_per_unit: f64) -> Weights {
+    if !session.settings.lwdisplay {
+        return Weights::Off;
+    }
+    let Some((doc, page)) = session.state().ok().and_then(|st| Some((&st.doc, &st.doc.layout(st.space.layout()?)?.page))) else {
+        return Weights::Screen;
+    };
+    // The saved plot scale sizes the drawing on the paper but not its lineweights.
+    let sheet = paper::Sheet::from_page(page, paper::page_unit_mm(doc, page));
+    // Limited, or a scale close to zero would give an infinite width; a line is wider than any
+    // screen long before the limit.
+    Weights::Paper((points_per_unit / (sheet.unit_mm * paper::saved_plot(page).scale_on(&sheet))).min(1e6) as f32)
 }
 
 /// Rebuild the display list when needed. `xf`: the current view; `views`: every area on screen
@@ -140,6 +159,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let t0 = crate::now_ms();
     let opts = cadcraft_render::Options {
         tolerance: 2f64.powi(band(px)) * 0.5,
+        coarser_hatches: &[],
         // Two pixels at the band's finest zoom: the list serves every zoom in the band, so its
         // level of detail must hold at the finest one.
         min_dash: 2f64.powi(lod_band) * 2.0,
@@ -154,6 +174,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         on_screen: true,
         skip_viewport: split,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
     };
@@ -164,7 +185,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             view_height: f64::from(xf.rect.height()) / xf.scale.max(1e-300),
             model_bg: Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()),
             paper_bg: Rgb(t.paper.r(), t.paper.g(), t.paper.b()),
-            lwdisplay,
+            weights: weights(&app.session, xf.scale),
             device: app.canvas.gpu_device.clone(),
         });
         let window = opts.view;

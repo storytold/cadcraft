@@ -429,6 +429,7 @@ fn read_budgeted(
     // A file CADCraft wrote names its own next handle (#495): its table records and objects
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
+    let older_styles = objs.xrecord_text(crate::dxf_ext::OLDER_STYLES_KEY).is_some();
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
@@ -468,6 +469,9 @@ fn read_budgeted(
     }
     rx.check()?;
     crate::dxf_raw::read(&secs, &mut d);
+    if older_styles {
+        std::sync::Arc::make_mut(&mut d.foreign).older_styles = true;
+    }
     rx.check()?;
     crate::dxf_clip::read(&mut d);
     #[cfg(test)]
@@ -489,6 +493,10 @@ fn read_budgeted(
         d.read_notes.push(format!(
             "DXF: {n} {which} more boundary curve points than CADCraft reads from one file; past that, elliptic and spline edges were read coarsely."
         ));
+    }
+    // Defpoints never plots, in the layer table or in a saved layer state (a restore copies it).
+    for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut())) {
+        l.plot &= !Layer::never_plots(&l.name);
     }
     d.skipped_records = skipped;
     // Every record is placed now, and an object holding a reserved handle keeps it from new
@@ -567,8 +575,43 @@ fn remember_text_fits(d: &mut Drawing) {
 pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
+    place_list_common_groups(&mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
+}
+
+/// LISP can append or replace common properties in an entget list (#3964). Place the colour,
+/// linetype, lineweight and transparency groups back in AcDbEntity before using the file reader,
+/// replacing any earlier value of the same property. Keep their order, and leave codes reused by
+/// entity data (such as MTEXT's 48) where they are.
+fn place_list_common_groups(tags: &mut Vec<Tag>) {
+    let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
+    if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
+        return;
+    }
+    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
+    let late: Vec<_> = groups.filter(|(_, t)| matches!(t.code, 6 | 62 | 370 | 420 | 440)).map(|(i, _)| i).collect();
+    if late.is_empty() {
+        return;
+    }
+    let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
+    // Colour has an indexed (62) and a true (420) form; either replaces the other.
+    let replaces = |old: i32, new: i32| old == new || (matches!(old, 62 | 420) && matches!(new, 62 | 420));
+    let replaced: Vec<usize> =
+        common::outside_app(tags).filter(|(i, t)| *i < subclass && late_codes.iter().any(|&new| replaces(t.code, new))).map(|(i, _)| i).collect();
+    let mut late = late.into_iter().peekable();
+    let mut index = subclass;
+    let common: Vec<_> = tags
+        .extract_if(subclass.., |_| {
+            let take = late.next_if_eq(&index).is_some();
+            index += 1;
+            take
+        })
+        .collect();
+    tags.splice(subclass..subclass, common);
+    for i in replaced.into_iter().rev() {
+        tags.remove(i);
+    }
 }
 
 #[cfg(test)]

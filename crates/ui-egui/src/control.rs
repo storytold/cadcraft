@@ -353,7 +353,12 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
             let before = app.session.log_mark();
-            let error = app.cmdline(text);
+            // A value the frames are still working out answers its own prompt first: what that
+            // command says to it is not about this line.
+            app.session.lisp_settle_answer();
+            app.session.take_refusal();
+            // A running command that refused the input has echoed why, and keeps asking.
+            let error = app.cmdline(text).or_else(|| app.session.take_refusal());
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
@@ -379,14 +384,21 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 "escape" | "esc" => {
                     app.paste.cancel();
                     app.session.cancel();
+                    // Escape is never refused: this is about a script a LISP `*error*` ran.
+                    app.session.take_refusal();
                     None
                 }
                 // As pressing Enter in the command line: a refused Enter is echoed to the history.
-                _ => app.session.input(Input::Enter).err().map(|e| e.to_string()),
+                _ => {
+                    app.session.lisp_settle_answer();
+                    app.session.take_refusal();
+                    app.session.input(Input::Enter).err().map(|e| e.to_string())
+                }
             };
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
+            let error = error.or_else(|| app.session.take_refusal());
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {

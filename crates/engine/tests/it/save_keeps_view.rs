@@ -2,7 +2,6 @@
 //! screen as the view the drawing is saved at (`$VIEWCTR`/`$VIEWSIZE` and the first `*Active`
 //! VPORT record), which OPEN reads (#1602).
 
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::{Session, View};
 use cadcraft_geom::Vec2;
 use serde_json::json;
@@ -12,11 +11,7 @@ use crate::temp_dir::TempDir;
 fn hooks() {
     // These tests write and read only their own DWGs.
     cadcraft_io::dwg_worker::allow_in_process();
-    set_io(IoHooks {
-        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
 }
 
 /// Two lines far apart, so the extents are nowhere near a zoomed-in view.

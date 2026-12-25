@@ -113,7 +113,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 /// The preview of block `name` in `d`, built once per drawing revision.
 fn preview(app: &mut CadApp, name: &str) -> Option<Arc<DisplayList>> {
     let st = app.session.state().ok()?;
-    let key = (st.uid, st.revision, name.to_ascii_uppercase());
+    let key = (st.uid, st.revision, name.to_string());
     if let Some((k, list)) = &app.bedit.preview
         && *k == key
     {
@@ -146,7 +146,7 @@ fn draw_preview(ui: &mut egui::Ui, list: Option<&DisplayList>, note: &str) {
             let (w, h) = (b.width().max(1e-9), b.height().max(1e-9));
             let scale = (f64::from(inner.width()) / w).min(f64::from(inner.height()) / h);
             let xf = Xf { rect, center: Vec2::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0), scale, twist: 0.0 };
-            crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), false);
+            crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), crate::gpu::Weights::Off);
         }
         None => {
             p.text(rect.center(), egui::Align2::CENTER_CENTER, note, crate::theme::small(), t.canvas_ink);
@@ -163,7 +163,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let names = editable_blocks(&d);
     let typed = app.bedit.name.trim().to_string();
-    let existing = names.iter().find(|n| n.eq_ignore_ascii_case(&typed)).cloned();
+    let existing = names.iter().find(|n| **n == typed).or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(&typed))).cloned();
     let list = existing.as_deref().and_then(|n| preview(app, n));
     let description = existing.as_deref().and_then(|n| d.block(n)).map(|b| b.description.clone()).unwrap_or_default();
     let (mut ok, mut cancel) = (false, false);
@@ -287,7 +287,7 @@ pub fn confirm(app: &mut CadApp) -> bool {
     if name.is_empty() {
         return false;
     }
-    let ask = app.session.state().is_ok_and(|st| st.block_unsaved() && st.block_editor().is_some_and(|b| !b.eq_ignore_ascii_case(&name)));
+    let ask = app.session.state().is_ok_and(|st| st.block_unsaved() && !st.edits_block(&name));
     if ask {
         // A block it can't switch to is refused before the question, which would trap the user.
         if let Err(e) = app.run("bedit", json!({ "name": name, "create": true, "check": true })) {

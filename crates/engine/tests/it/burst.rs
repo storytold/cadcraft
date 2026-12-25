@@ -147,3 +147,57 @@ fn burst_at_the_command_line_selects_then_bursts() {
     assert_eq!(inserts(&s), ["N"]);
     assert_eq!(texts(&s).len(), 2);
 }
+
+/// Block LABEL: a line and the definition MARK (value "ABC", red, on layer TAGS, at (0, 5)),
+/// made constant, so that a reference carries no attribute for it and draws the definition's
+/// value. With `carried`, a reference inserted before that, which has its own attribute MARK.
+fn constant_label(invisible: bool, carried: bool) -> (Session, Handle) {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "TAGS", "current": true})).unwrap();
+    s.execute("attdef", &json!({"tag": "MARK", "default": "ABC", "at": [0, 5], "height": 4.0, "invisible": invisible})).unwrap();
+    s.execute("layer.current", &json!({"name": "0"})).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [30, 0]]})).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({"name": "LABEL", "base": [0, 0], "keep": "delete", "handles": hs})).unwrap();
+    let insert = |s: &mut Session| {
+        let r = s.execute("insert", &json!({"name": "LABEL", "at": [100, 100], "attribs": {"MARK": "own"}})).unwrap();
+        Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+    };
+    let before = carried.then(|| insert(&mut s));
+    let d = s.doc_mut().unwrap();
+    let b = std::sync::Arc::make_mut(d.blocks.get_mut("LABEL").unwrap());
+    let def = b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+    b.entities.modify(def, |e| {
+        e.common.color = Color::Index(1);
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            a.constant = true;
+        }
+    });
+    let r = before.unwrap_or_else(|| insert(&mut s));
+    (s, r)
+}
+
+/// #4396: the value of a visible constant definition is drawn on the reference from the
+/// definition, so BURST keeps it as text, once, where it was drawn.
+#[test]
+fn burst_keeps_the_value_of_a_visible_constant_definition() {
+    let (mut s, r) = constant_label(false, false);
+    let EntityKind::Insert(ins) = &s.doc().unwrap().entity(r).unwrap().kind else { panic!("not a block reference") };
+    assert!(ins.attribs.is_empty(), "the reference carries no attribute for a constant definition");
+    burst(&mut s, r);
+    assert_eq!(lines(&s), vec![[100.0, 100.0, 130.0, 100.0]]);
+    assert!(!model(&s).iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))));
+    assert_eq!(texts(&s), [("ABC".into(), "TAGS".into(), 100.0, 105.0, 4.0)]);
+    let text = model(&s).into_iter().find(|e| matches!(e.kind, EntityKind::Text(_))).unwrap();
+    assert_eq!(text.common.color, Color::Index(1), "the definition's colour");
+
+    // An invisible constant value is not drawn, so it leaves no text.
+    let (mut s, r) = constant_label(true, false);
+    burst(&mut s, r);
+    assert!(texts(&s).is_empty(), "{:?}", texts(&s));
+
+    // A reference with an attribute for the tag draws that attribute, not the definition too.
+    let (mut s, r) = constant_label(false, true);
+    burst(&mut s, r);
+    assert_eq!(texts(&s).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["own"]);
+}
