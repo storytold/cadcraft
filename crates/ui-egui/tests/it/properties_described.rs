@@ -155,6 +155,25 @@ fn a_multileader_text_style_is_picked_from_the_drawing_styles() {
     assert_eq!(style, Some("Notes"));
 }
 
+/// #3276: the multileader style of the selected multileaders is a row, for several of them too.
+#[test]
+fn a_multileader_style_is_picked_for_every_selected_multileader() {
+    let mut h = palettes(|app| {
+        app.run("mleader", json!({ "points": [[0, 0], [20, 20]], "text": "One" })).unwrap();
+        app.run("mleaderstyle", json!({ "name": "Sheet", "textHeight": 5, "current": true })).unwrap();
+        app.run("mleader", json!({ "points": [[0, 40], [20, 60]], "text": "Two" })).unwrap();
+    });
+    h.get_by_role_and_label(Role::Button, "Multileader style: *VARIES*").click();
+    h.run_steps(3);
+    h.get_by_label("Sheet").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Multileader style: Sheet");
+    let d = h.state().session.doc().unwrap();
+    let made: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::MLeader(m) = &e.kind { Some(m) } else { None }).collect();
+    assert_eq!(made.len(), 2);
+    assert!(made.iter().all(|m| m.style == "Sheet" && m.text.as_ref().is_some_and(|t| t.height == 5.0)));
+}
+
 #[test]
 fn mtext_columns_are_exposed_as_read_only_text() {
     let h = palettes(|app| {
