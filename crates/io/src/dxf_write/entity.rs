@@ -147,12 +147,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, a.center);
-            w.f(40, a.radius);
-            w.s(100, "AcDbArc");
-            w.f(50, a.start.to_degrees());
-            w.f(51, a.end.to_degrees());
+            write_arc(w, e, a);
         }
         EntityKind::Ellipse(el) => {
             w.s(0, "ELLIPSE");
@@ -1078,6 +1073,32 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.i(1070, i64::from(g.centered));
     w.s(1000, g.color1.name());
     w.s(1000, g.color2.name());
+}
+
+/// The groups of the arc `a` from its circle on. One facing down is written with normal 0,0,-1, the
+/// centre and the angles seen from below, as it was read (#4695): seen from above its angles run the
+/// other way, so without the normal its start and end would change places. The arc is held flat, so a
+/// tilted one is written flat too.
+fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
+    if e.common.extrusion.z < 0.0 {
+        if e.common.thickness != 0.0 {
+            w.f(39, e.common.thickness);
+        }
+        w.p(10, Vec3::new(-a.center.x, a.center.y, -a.center.z));
+        w.f(40, a.radius);
+        w.p(210, Vec3::new(0.0, 0.0, -1.0));
+        w.s(100, "AcDbArc");
+        let below = |angle: f64| cadcraft_geom::norm_angle(std::f64::consts::PI - angle).to_degrees();
+        w.f(50, below(a.end));
+        w.f(51, below(a.start));
+    } else {
+        thickness(w, e);
+        w.p(10, a.center);
+        w.f(40, a.radius);
+        w.s(100, "AcDbArc");
+        w.f(50, a.start.to_degrees());
+        w.f(51, a.end.to_degrees());
+    }
 }
 
 /// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They
