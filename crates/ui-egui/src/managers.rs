@@ -1180,7 +1180,7 @@ static PLOT_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// Set while PLOTWINDOW picks the Plot dialog's window ("Window <").
 const PICKING_WINDOW: &str = "plot_picking_window";
-/// Set by Print... in a preview opened from the Plot dialog: plot as soon as the dialog is back.
+/// Set by Plot... in a preview opened from the Plot dialog: plot as soon as the dialog is back.
 pub(crate) const PLOT_NOW: &str = "plot_now";
 
 /// "Window <": PLOTWINDOW picks the window, then the dialog comes back ([`plot_window_resume`]).
@@ -1445,7 +1445,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let generation = PLOT_GEN.load(Ordering::Relaxed);
     // A state whose target layout was deleted is kept: `sync_sheets` drops only that sheet.
     let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && s.uid == uid);
-    // Print... from a preview belongs to the dialog it was opened from: a dialog opened afresh
+    // Plot... from a preview belongs to the dialog it was opened from: a dialog opened afresh
     // drops one left over.
     if kept.is_none() {
         set_temp(ctx, PLOT_NOW, false);
@@ -1497,7 +1497,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         && !printer
         && !cadcraft_engine::cmd::plotters::is_builtin(&device)
         && cadcraft_engine::cmd::plotters::system_printers_pending();
-    // Print... in a preview opened from here plots with these settings (once the device is known).
+    // Plot... in a preview opened from here plots with these settings (once the device is known).
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
     set_temp(ctx, PLOT_NOW, ok && unresolved);
     ok &= !unresolved;
@@ -1614,7 +1614,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         // After the size rows, so text they dropped this pass no longer holds the buttons.
         let sized = !size_invalid(ctx, salt, unit_mm);
         if !sized {
-            // A Print... from the preview is dropped once a size is wrong, also while the
+            // A Plot... from the preview is dropped once a size is wrong, also while the
             // printers are still being listed: correcting it asks for another Print or OK.
             set_temp(ctx, PLOT_NOW, false);
             ok = false;
@@ -1668,7 +1668,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         *open = false;
     }
     if !*open {
-        // Closed or cancelled: a Print... waiting for the printers is dropped with it, also one
+        // Closed or cancelled: a Plot... waiting for the printers is dropped with it, also one
         // whose printer turned up in this very frame.
         set_temp(ctx, PLOT_NOW, false);
         ok = false;
@@ -2052,7 +2052,7 @@ mod plot_dialog_tests {
         out.textures_delta.clear();
     }
 
-    /// A Print... from the preview does not plot a size the dialog's own OK refuses.
+    /// A Plot... from the preview does not plot a size the dialog's own OK refuses.
     #[test]
     fn a_queued_print_waits_on_a_valid_size() {
         let ctx = egui::Context::default();
@@ -2120,7 +2120,7 @@ mod plot_dialog_tests {
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's
-    /// settings or its waiting Print....
+    /// settings or its waiting Plot....
     #[test]
     fn another_drawing_opens_the_plot_dialog_afresh() {
         let ctx = egui::Context::default();
