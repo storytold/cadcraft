@@ -430,17 +430,22 @@ fn a_space_switch_drops_a_cal_value_meant_for_a_point_modifier() {
     }
 }
 
-/// A value a point modifier takes as a part of the point it works out (a tracking distance) does not
-/// answer the pause of the routine that waits for that point.
+/// A value of `'CAL`'s that a tracking distance takes as a part of the point answers the routine's `pause` like the
+/// same distance typed: the routine goes on, and what waits is its second `pause` (not the first, as before).
 #[test]
 fn a_cal_value_taken_by_tracking_leaves_the_pause_waiting() {
-    let mut s = Session::new();
-    s.cmdline("(command \"_.LINE\" \"0,0\" \"TK\" \"10,10\" pause pause \"\")").unwrap();
-    for t in ["'CAL", "5", "", "2,5"] {
-        s.cmdline(t).unwrap();
+    for typed in [&["'CAL", "5"][..], &["5"]] {
+        let mut s = Session::new();
+        s.cmdline("(command \"_.LINE\" \"0,0\" \"TK\" \"10,10\" pause pause \"\")").unwrap();
+        for t in typed {
+            s.cmdline(t).unwrap();
+        }
+        // The first `pause` is answered; the second still waits, so Enter ends tracking with it and the routine ends.
+        assert!(s.running.is_some(), "{typed:?}: {}", s.prompt_text());
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 1, "{typed:?}");
     }
-    assert!(s.running.is_none(), "{}", s.prompt_text());
-    assert_eq!(lines(&s), 2);
 }
 
 /// Opening, closing or switching the Block Editor puts another drawing on show in the same space:

@@ -360,9 +360,7 @@ impl Session {
         if let Some(a) = self.cal_answer.take()
             && self.running.is_some()
         {
-            self.cal_value_typed = true;
             let r = self.typed(&a);
-            self.cal_value_typed = false;
             // CAL has ended, and a pause that began inside it is not for the next transparent command to answer.
             self.lisp_after_command_input(to, None);
             return r;

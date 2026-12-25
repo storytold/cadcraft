@@ -287,11 +287,9 @@ impl Session {
             let dir = if dir == Vec2::ZERO || !dir.is_finite() { Vec2::from_angle(ucs) } else { dir };
             let to = self.input_target();
             let (r, taken) = self.give_modifier_point(l + dir * d);
-            // As for a typed point, which goes through `Session::input`, a routine paused for it carries on;
-            // not for a value of CAL's, which a tracking distance takes as a part of the point.
-            if !self.cal_value_typed {
-                self.lisp_after_command_input(to, taken);
-            }
+            // As for a typed point, which goes through `Session::input`, a routine paused for it carries on, also
+            // when the distance is a value of CAL's.
+            self.lisp_after_command_input(to, taken);
             return Some(r);
         }
         if let Some(Frame::Angle { base, dir }) = self.point_mods.last().copied() {
