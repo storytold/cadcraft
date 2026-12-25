@@ -139,6 +139,22 @@ fn an_mtext_style_is_picked_from_the_drawing_styles() {
     assert_eq!(mtext(h.state()).attach, 5);
 }
 
+/// #2873: a multileader's text style is a row too, beside its contents and height.
+#[test]
+fn a_multileader_text_style_is_picked_from_the_drawing_styles() {
+    let mut h = palettes(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+        app.run("mleader", json!({ "points": [[0, 0], [20, 20]], "text": "One" })).unwrap();
+    });
+    h.get_by_role_and_label(Role::Button, "Text style: Standard").click();
+    h.run_steps(3);
+    h.get_by_label("Notes").click();
+    h.run_steps(3);
+    let d = h.state().session.doc().unwrap();
+    let style = d.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.text.as_ref().map(|t| t.style.as_str()) } else { None });
+    assert_eq!(style, Some("Notes"));
+}
+
 #[test]
 fn mtext_columns_are_exposed_as_read_only_text() {
     let h = palettes(|app| {
@@ -240,6 +256,39 @@ fn text_that_is_no_scale_is_reported_and_changes_nothing() {
     assert!(log.iter().any(|l| l.contains("1:0")), "{log:?}");
     field(&h, "1:50");
     assert!(h.state_mut().session.redo().unwrap().is_some());
+}
+
+#[test]
+fn an_angular_dimension_edits_the_angular_precision() {
+    let mut h = palettes(|app| {
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 3 })).unwrap();
+        app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
+    });
+    // Radians: the row shows DIMADEC, and the choice changes the precision the text is drawn with.
+    h.get_by_role_and_label(Role::Button, "Angle precision: 0r").click();
+    h.run_steps(3);
+    h.get_by_label("0.00r").click();
+    h.run_steps(3);
+    let d = &dims(h.state())[0];
+    assert_eq!(d.overrides.get("angularDecimals"), Some(&json!(2)));
+    assert_eq!(d.overrides.get("decimals"), None, "the linear precision is left alone");
+}
+
+#[test]
+fn a_precision_sample_is_taken_by_position_not_by_its_text() {
+    let mut h = palettes(|app| {
+        // Deg/Min/Sec draws whole seconds, so precisions 3 to 8 share one sample.
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1 })).unwrap();
+        app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
+    });
+    h.get_by_role_and_label(Role::Button, "Angle precision: 0°").click();
+    h.run_steps(3);
+    let samples: Vec<_> = h.get_all_by_label("0°0'0\"").collect();
+    assert_eq!(samples.len(), 6, "precisions 3 to 8 share one sample");
+    // The second of them is precision 4; matching the label's text would give 3.
+    samples[1].click();
+    h.run_steps(3);
+    assert_eq!(dims(h.state())[0].overrides.get("angularDecimals"), Some(&json!(4)));
 }
 
 /// With `CADCRAFT_PROPERTIES_SHOTS=<directory>`, pictures of the palette for a dimension with a

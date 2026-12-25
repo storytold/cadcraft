@@ -48,6 +48,13 @@ impl LispError {
     }
 }
 
+/// An object that a subsequent call to `entdel` can restore.
+pub struct DeletedEntity {
+    space: cadcraft_doc::Space,
+    entity: Arc<cadcraft_doc::Entity>,
+    label_definition: Option<Arc<cadcraft_doc::Block>>,
+}
+
 /// One drawing's LISP environment.
 pub struct Env {
     pub globals: HashMap<Sym, Value>,
@@ -59,7 +66,7 @@ pub struct Env {
     pub files: HashMap<u32, builtins::LispFile>,
     pub next_file: u32,
     /// Entities `entdel` deleted (it brings them back when called again), with their space.
-    pub deleted: HashMap<Handle, (cadcraft_doc::Space, Arc<cadcraft_doc::Entity>)>,
+    pub deleted: HashMap<Handle, DeletedEntity>,
     /// Every entity's handle in creation order (`entlast`, `entnext`), with clones of the spaces
     /// it was taken from (model space, then each layout): it is reused only while the drawing's
     /// spaces still share every chunk with them ([`cadcraft_doc::EntityStore::same_as`]).
@@ -140,6 +147,9 @@ pub struct LispState {
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
+    /// What `setenv` set under automation roots, by upper-case name: kept apart from the
+    /// program's own table, and all `getenv` answers there.
+    confined_env: HashMap<String, String>,
     /// Where startup files are read from (see `startup.rs`).
     support_dir: Option<std::path::PathBuf>,
     /// Drawings that had their startup files.
@@ -219,6 +229,9 @@ struct Run {
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
+    /// A file loaded by [`Session::lisp_load`] that was still waiting when the load call returned:
+    /// the name its "successfully loaded" line shows once the run ends without an error.
+    load: Option<String>,
     /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
     /// place: `*error*` runs in their scope, and they are given back when the run ends
     /// ([`Session::lisp_end`]). An error raised inside the machine has none left to give back:
@@ -334,10 +347,14 @@ impl Session {
         if self.lisp.active {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
         }
-        self.lisp.active = true;
-        let st = self.state()?;
+        // The drawing is asked for before the flag is set: a refusal must not leave a routine
+        // "running" (#4526).
+        let Ok(st) = self.state() else {
+            return Err(crate::EngineError::Other("no drawing is open: open or create one to run AutoLISP".into()));
+        };
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
+        self.lisp.active = true;
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
         self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
         // What an earlier routine left when it ended in a later frame or at a later input, where
@@ -356,6 +373,7 @@ impl Session {
             deferred: false,
             steps: 0,
             handler: false,
+            load: None,
             stopped: None,
             string_bytes: 0,
             cells_at_start: value::live_cells(),
@@ -606,6 +624,7 @@ impl Session {
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
         let (deferred, handler) = (run.deferred, run.handler);
+        let loaded = run.load.take();
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
@@ -623,7 +642,7 @@ impl Session {
                 self.echo(text);
             }
         }
-        let mut hatch_messages = Vec::new();
+        let mut messages = Vec::new();
         if let Some((doc, sel)) = steps.base.or(run.before)
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
@@ -631,8 +650,9 @@ impl Session {
             // Direct erasures do not run the command's association pass. Keep their hatch edits
             // together with the routine's other changes in the same Undo step.
             if !env.deleted.is_empty() {
-                hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+                messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
             }
+            messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
             // Restoring drawing settings can change the Arc without leaving an edit to undo.
             if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
                 // Keep the saved Arc if the routine saved this drawing after restoring its settings.
@@ -645,8 +665,13 @@ impl Session {
             }
         }
         self.lisp_env_put(run.uid, env);
-        for message in hatch_messages {
+        for message in messages {
             self.echo(message);
+        }
+        // A file whose load waited for input is loaded when its last form has run, not before: an
+        // error, Esc or a stop ends it without the line, and so does a run an `*error*` handler ended.
+        if let (Some(shown), Ok(_), false) = (loaded, &result, handler) {
+            self.echo(format!("{shown} successfully loaded."));
         }
         self.lisp_last = Some(result);
         // The call that started an answer the frames carried on has returned: nothing reads how
@@ -954,10 +979,27 @@ impl Session {
     /// and `(load name)` finds it later even where there is no file system. `blocking`: run to
     /// the end (programmatic calls).
     pub fn lisp_load(&mut self, name: &str, text: &str, blocking: bool) -> crate::Result<Option<std::result::Result<Value, String>>> {
-        self.lisp.files.insert(file_key(name), text.to_string());
-        let r = self.lisp_eval(text, false, blocking, Vec::new())?;
-        if !matches!(r, Some(Err(_))) {
-            let shown = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name).to_string();
+        let key = file_key(name);
+        let before = self.lisp.files.insert(key.clone(), text.to_string());
+        // A load the start refuses (a routine is running, the text does not read) leaves what was
+        // registered under the name as it was; the file's own forms still find their source by name.
+        let r = match self.lisp_eval(text, false, blocking, Vec::new()) {
+            Ok(r) => r,
+            Err(e) => {
+                match before {
+                    Some(old) => self.lisp.files.insert(key, old),
+                    None => self.lisp.files.remove(&key),
+                };
+                return Err(e);
+            }
+        };
+        let shown = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name).to_string();
+        // A file still waiting for input has not loaded: `lisp_end` says so when it has.
+        if r.is_none()
+            && let Some(run) = self.lisp.run.as_mut()
+        {
+            run.load = Some(shown);
+        } else if !matches!(r, Some(Err(_))) {
             self.echo(format!("{shown} successfully loaded."));
         }
         Ok(r)

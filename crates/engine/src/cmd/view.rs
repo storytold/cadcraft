@@ -404,6 +404,7 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     let (vw, vh) = s.viewport_px;
     let st = s.state_mut()?;
     st.space = space.clone();
@@ -455,11 +456,21 @@ impl Session {
     /// layout with no sheet view of its own fits its visible content, as its first switch does;
     /// anything else, or a layout with nothing to fit, fits its extents as ZOOM Extents does.
     pub fn fit_on_first_frame(&mut self) -> Result<Option<&'static str>> {
+        // The sheet is fitted, not the viewport MSPACE may have entered before the first paint: a
+        // view set there is written to the viewport's own view, which a first fit must not edit.
+        // As DocState::set_model_view_quiet does, take MSPACE out for the fit and put it back.
+        let mspace = self.state_mut()?.mspace.take();
         let px = self.viewport_px;
-        if fit_paper_view(self.state_mut()?, px) {
-            return Ok(None);
+        let fitted = self.state_mut().map(|st| fit_paper_view(st, px));
+        let said = match fitted {
+            Ok(true) => Ok(None),
+            Ok(false) => self.zoom_extents(),
+            Err(e) => Err(e),
+        };
+        if let Ok(st) = self.state_mut() {
+            st.mspace = mspace;
         }
-        self.zoom_extents()
+        said
     }
 }
 
@@ -752,18 +763,24 @@ impl Session {
         st.set_view_quiet(View { center: v.center - Vec2::new(dx / scale, -dy / scale).rotate(-v.twist), ..v });
         Ok(())
     }
-    /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
-    /// (60, the default, zooms about 18% per wheel step), and ZOOMWHEEL 1 reverses the direction.
+    /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR is the
+    /// percentage one notch ([`WHEEL_NOTCH`]) magnifies by, as in AutoCAD (60, the default, zooms
+    /// in 1.6 times), and the same notches back undo it. ZOOMWHEEL 1 reverses the direction.
     /// Only the mouse wheel goes through here; pinch and the 3D mouse zoom by other routes.
     pub fn wheel_zoom_factor(&self, delta: f64) -> f64 {
         if !delta.is_finite() {
             return 1.0;
         }
-        let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
+        let notch = (f64::from(self.settings.zoomfactor.clamp(3, 100)) / 100.0).ln_1p();
         let sign = if self.settings.zoomwheel { -1.0 } else { 1.0 };
-        (sign * delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+        (sign * delta / WHEEL_NOTCH * notch).clamp(-40.0, 40.0).exp()
     }
 }
+
+/// How many points one notch of a mouse wheel scrolls: egui's `line_scroll_speed` on the desktop,
+/// where a notch is a line, and the 100 pixels most browsers report for one. The canvas converts a
+/// notch a browser reports in lines or pages to the same.
+pub const WHEEL_NOTCH: f64 = if cfg!(target_arch = "wasm32") { 100.0 } else { 40.0 };
 
 /// The prompt of realtime PAN; [`Session::realtime_pan_active`] recognises the mode by it.
 const REALTIME_PAN_PROMPT: &str = "Drag to pan; press Esc or Enter to exit";

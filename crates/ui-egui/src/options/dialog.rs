@@ -257,6 +257,12 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
     });
     ui.add_space(6.0);
+    let mut dock = app.options.dock_command_line;
+    if ui.checkbox(&mut dock, crate::tl!("Dock the command line below the drawing")).changed() {
+        changes.insert("dockCommandLine".into(), json!(dock));
+    }
+    hint(ui, crate::tl!("Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines."));
+    ui.add_space(6.0);
     let mut system_cursor = app.ui.system_cursor;
     if ui.checkbox(&mut system_cursor, crate::tl!("Keep the system cursor visible over the drawing area")).changed() {
         changes.insert("systemCursor".into(), json!(system_cursor));
@@ -509,6 +515,14 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         {
             changes.insert("PICKDRAG".into(), json!(if two_clicks { 0 } else { 2 }));
         }
+        let mut deselects = st.pickdeselect;
+        if left
+            .checkbox(&mut deselects, crate::tl!("Click empty space to clear the selection"))
+            .on_hover_text(crate::tl!("Turned off, the click starts a selection window and keeps what is selected."))
+            .changed()
+        {
+            changes.insert("PICKDESELECT".into(), json!(i32::from(deselects)));
+        }
         if left.checkbox(&mut grouping, crate::tl!("Object grouping")).changed() {
             changes.insert("PICKSTYLE".into(), json!((st.pickstyle & !1) | u8::from(grouping)));
         }
@@ -560,6 +574,10 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         let b = right.checkbox(&mut idle, crate::tl!("When no command is active")).changed();
         if a || b {
             changes.insert("SELECTIONPREVIEW".into(), json!(u8::from(idle) | (u8::from(asking) << 1)));
+        }
+        let mut details = app.options.hover_details;
+        if right.checkbox(&mut details, crate::tl!("Show object details when the cursor rests on an object")).changed() {
+            changes.insert("hoverDetails".into(), json!(details));
         }
         if right.button(crate::tl!("Visual Effect Settings...")).clicked() {
             effects = true;

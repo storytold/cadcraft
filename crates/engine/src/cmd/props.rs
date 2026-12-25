@@ -19,11 +19,11 @@ use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
 
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
+        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo().report_only(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
@@ -32,6 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
+             multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
@@ -71,7 +72,15 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{thickness} (THICKNESS: the 3D thickness given to new lines, arcs, circles, points and polylines; may be negative) → {thickness}")
             .transparent()
             .interactive(|_| Ok(Box::new(ThicknessM))),
-        CommandSpec::new("limits", "Drawing Limits", run_limits).menu(&["Format", "Drawing Limits"]).params("{min: [x,y], max: [x,y]}"),
+        CommandSpec::new("limits", "Drawing Limits", run_limits)
+            .menu(&["Format", "Drawing Limits"])
+            .params("{min: [x,y], max: [x,y]} (the command line asks for the lower left, then the upper right corner; Enter keeps each)")
+            .interactive(|s| {
+                if s.space().is_paper() {
+                    return Err(EngineError::Other(LIMITS_PAPER_SPACE.into()));
+                }
+                Ok(Box::new(LimitsM::default()))
+            }),
         CommandSpec::new("style", "Text Style...", run_style)
             .menu(&["Format", "Text Style..."])
             .alias(&["st"])
@@ -106,7 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("rename", "Rename...", run_rename)
             .menu(&["Format", "Rename..."])
             .alias(&["ren", "-rename"])
-            .params("{table: layer|linetype|style|dimstyle|block|mleaderstyle|tablestyle|view|ucs|vport, from, to}")
+            .params("{table: layer|linetype|style|dimstyle|block|mleaderstyle|tablestyle|view|ucs|vport|material|plotstyle, from, to} (not renamed: materials Global, ByLayer and ByBlock, plot style Normal, and plot styles of a drawing of colour-dependent ones, PSTYLEMODE 1)")
             .interactive(|_| Ok(Box::new(rename::RenameM::default()))),
     ]
 }
@@ -142,7 +151,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         }
         match &e.kind {
             EntityKind::Line(l) => {
-                o.insert("length".into(), json!(l.a.xy().dist(l.b.xy())));
+                o.insert("length".into(), json!((l.b - l.a).len()));
                 o.insert("angle".into(), json!(l.a.xy().angle_to(l.b.xy()).to_degrees()));
             }
             EntityKind::Circle(c) => {
@@ -425,13 +434,110 @@ fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+const LIMITS_PAPER_SPACE: &str = "A layout's limits are its sheet; switch to Model space to set drawing limits.";
+
 fn run_limits(s: &mut Session, p: &Value) -> Result<Value> {
     let a = point_req("limits", p, "min")?;
     let b = point_req("limits", p, "max")?;
+    // Keeping both corners (Enter twice) changes nothing, so it records no undo step and keeps
+    // a pending Redo. A missing or non-finite stored corner never compares equal and is rewritten;
+    // only X and Y are compared because LIMMIN/LIMMAX are 2D points.
+    let h = &s.doc()?.header;
+    if h.point("LIMMIN").map(cadcraft_geom::Vec3::xy) == Some(a) && h.point("LIMMAX").map(cadcraft_geom::Vec3::xy) == Some(b) {
+        return ok();
+    }
     let d = s.doc_mut()?;
     d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)));
     d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)));
     ok()
+}
+
+/// LIMITS typed or picked: asks for the lower left corner, then the upper right one, each with
+/// the current corner as its default (Enter keeps it).
+#[derive(Default)]
+struct LimitsM {
+    lower: Option<cadcraft_geom::Vec2>,
+}
+
+impl LimitsM {
+    /// The current LIMMIN (before the lower corner is given) or LIMMAX (after). A corner a file
+    /// stored as a non-finite number reads as the default, so Enter never keeps it.
+    fn current(&self, s: &Session) -> cadcraft_geom::Vec2 {
+        let (name, fallback) = if self.lower.is_none() { ("LIMMIN", (0.0, 0.0)) } else { ("LIMMAX", (12.0, 9.0)) };
+        let stored = s.doc().ok().and_then(|d| d.header.point(name)).map(|p| cadcraft_geom::Vec2::new(p.x, p.y));
+        stored.filter(|p| p.is_finite()).unwrap_or(cadcraft_geom::Vec2::new(fallback.0, fallback.1))
+    }
+}
+
+impl Interactive for LimitsM {
+    fn name(&self) -> &'static str {
+        "LIMITS"
+    }
+    fn prompt(&self, s: &Session) -> Prompt {
+        // Shown in the UCS typed points are read in, so typing the default gives the corner to the
+        // precision shown (Enter keeps the stored corner exactly).
+        let cur = s.ucs_point(self.current(s));
+        let default = format!("{:.4},{:.4}", cur.x, cur.y);
+        match self.lower {
+            None => Prompt::new("Specify lower left corner", Accept::POINT).kw(&["ON", "OFF"]).default(default),
+            Some(lo) => Prompt::new("Specify upper right corner", Accept::POINT).default(default).corner(lo),
+        }
+    }
+    /// The limits rectangle from the lower left corner to the cursor, once that corner is given.
+    fn preview(&self, _s: &Session, cursor: cadcraft_geom::Vec2) -> Vec<EntityKind> {
+        match self.lower {
+            Some(lo) if cursor.is_finite() => {
+                vec![super::helpers::lwpoly(super::helpers::rect_vertices(lo, cursor), true)]
+            }
+            _ => Vec::new(),
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if s.space().is_paper() {
+            s.echo(LIMITS_PAPER_SPACE);
+            return Ok(Step::Done);
+        }
+        let (p, from_enter) = match i {
+            Input::Cancel => return Ok(Step::Cancel),
+            Input::Point(p) => (p, false),
+            Input::Enter => (self.current(s), true),
+            Input::Keyword(k) if self.lower.is_none() && (k.eq_ignore_ascii_case("ON") || k.eq_ignore_ascii_case("OFF")) => {
+                s.echo("Limits checking (ON/OFF) is not supported.");
+                return Ok(Step::Done);
+            }
+            Input::Text(_) | Input::Keyword(_) => {
+                s.echo("Requires a point.");
+                return Ok(Step::Continue);
+            }
+            _ => return Ok(Step::Continue),
+        };
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            s.echo("Requires a point.");
+            return Ok(Step::Continue);
+        }
+        match self.lower {
+            None => {
+                if from_enter {
+                    // Enter accepts the corner, so relative input next resolves from it (as a
+                    // typed `x,y` already does), with Z 0.
+                    s.set_last_point(p);
+                }
+                self.lower = Some(p);
+                Ok(Step::Continue)
+            }
+            Some(lo) => {
+                if !(p.x > lo.x && p.y > lo.y) {
+                    s.echo("Upper right corner must be above and to the right of lower left corner.");
+                    return Ok(Step::Continue);
+                }
+                if from_enter {
+                    s.set_last_point(p);
+                }
+                run_limits(s, &json!({ "min": [lo.x, lo.y], "max": [p.x, p.y] }))?;
+                Ok(Step::Done)
+            }
+        }
+    }
 }
 
 fn style_json(st: &cadcraft_doc::TextStyle, current: &str) -> Value {
@@ -502,9 +608,7 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // Dimensions whose text uses the style drop the geometry they were read with when it
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
-        let text_style_of: std::collections::HashMap<String, String> =
-            d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), st.text_style.clone())).collect();
-        regen_dims(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(&name))?;
+        regen_dims_using_text_style(d, &name)?;
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -746,6 +850,13 @@ pub(super) fn regen_dims(d: &mut cadcraft_doc::Drawing, uses: impl Fn(&cadcraft_
     Ok(())
 }
 
+/// [`regen_dims`] for the dimensions whose text is drawn with text style `name` (any case).
+pub(crate) fn regen_dims_using_text_style(d: &mut cadcraft_doc::Drawing, name: &str) -> Result<()> {
+    let text_style_of: std::collections::HashMap<String, String> =
+        d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), st.text_style.clone())).collect();
+    regen_dims(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(name))
+}
+
 /// The text style a dimension's text is drawn with: its DIMTXSTY override, else its style's
 /// (`text_style_of`: lower-case dimension style name → text style).
 fn dim_text_style(dm: &cadcraft_doc::Dimension, text_style_of: &std::collections::HashMap<String, String>) -> String {
@@ -916,6 +1027,9 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
                     for (k, v) in &good {
                         dm.overrides.insert(k.clone(), v.clone());
                     }
+                    if good.contains_key("textInside") {
+                        crate::cmd::annotate::forget_text_inside(dm);
+                    }
                     dm.block = None;
                     n += 1;
                 }
@@ -1005,11 +1119,18 @@ fn run_ptype(s: &mut Session, p: &Value) -> Result<Value> {
             v.as_i64().filter(|m| (0..=100).contains(m) && m & !96 <= 4).ok_or_else(|| bad("ddptype", "`pdmode` must be 0..4, plus 32 and/or 64"))?,
         ),
     };
+    // Taking write access alone records an Undo step, even if the values are unchanged.
+    let header = &s.doc()?.header;
+    let mode = mode.filter(|&m| m != header.i64("PDMODE", 0));
+    let size = p.get("pdsize").and_then(Value::as_f64).filter(|&z| z != header.f64("PDSIZE", 0.0));
+    if mode.is_none() && size.is_none() {
+        return ok();
+    }
     let d = s.doc_mut()?;
     if let Some(m) = mode {
         d.header.set_i64("PDMODE", m);
     }
-    if let Some(z) = p.get("pdsize").and_then(Value::as_f64) {
+    if let Some(z) = size {
         d.header.set_f64("PDSIZE", z);
     }
     ok()
@@ -1026,6 +1147,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             (set.run)(s, &json!({ "name": from, "newName": to }))?;
         }
         "block" => rename::block(s, &from, &to)?,
+        "material" | "materials" => rename::material(s, &from, &to)?,
+        "plotstyle" | "plotstyles" => rename::plotstyle(s, &from, &to)?,
         "mleaderstyle" | "multileaderstyle" => rename::simple(s, "mleaderstyle", &from, &to)?,
         "tablestyle" | "view" | "ucs" | "vport" => rename::simple(s, &table, &from, &to)?,
         "style" | "textstyle" => {
@@ -1057,6 +1180,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             };
             d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
+            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
+            super::layer::rename_linetype_in_copies(d, &from, &to);
             if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
                 d.header.set_str("CELTYPE", &to);
             }
@@ -1105,6 +1230,25 @@ mod tests {
         assert_eq!(col(&s), Color::ByLayer);
         s.execute("properties.set", &json!({ "handles": [h], "color": 0 })).unwrap();
         assert_eq!(col(&s), Color::ByBlock);
+    }
+
+    /// A saved layer state follows a renamed linetype: restoring it gave the layer the old name,
+    /// which the drawing no longer had.
+    #[test]
+    fn a_layer_state_follows_a_renamed_linetype() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("layer.new", &json!({ "name": "GUIDE", "linetype": "DASHED" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "S" })).unwrap();
+        s.execute("layer.set", &json!({ "name": "GUIDE", "linetype": "Continuous" })).unwrap();
+        s.execute("rename", &json!({ "table": "linetype", "from": "dashed", "to": "TIRETS" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "TIRETS");
+        for _ in 0..2 {
+            s.execute("undo", &json!({})).unwrap();
+        }
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "DASHED", "undo takes the state back too");
     }
 
     #[test]
