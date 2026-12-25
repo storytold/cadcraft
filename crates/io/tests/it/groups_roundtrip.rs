@@ -250,5 +250,9 @@ fn a_group_in_a_dwg_names_the_raw_members_the_dwg_holds() {
         // Nothing of a known type is missing from model space.
         let held = d.model.iter().filter(|e| named.contains(&e.handle.hex())).count();
         assert_eq!(held, DWG_FORMS.len() + 1, "{version:?}: {named:?}");
+        // On the second layout the 8 types read in ENTITIES only are left out: the other 28 and
+        // the line stay in the group.
+        let held_paper = d.layouts[1].entities.iter().filter(|e| named.contains(&e.handle.hex())).count();
+        assert_eq!(held_paper, 29, "{version:?}: {named:?}");
     }
 }
