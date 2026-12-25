@@ -103,7 +103,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         let mut e = adopt(&mut d, e, &renames);
         super::blocks::roomtag::check_transfer(&d, "pasteclip", [&e])?;
         e.kind.transform(m);
-        e.common.transform_moves(m);
+        e.common.transform(m);
         d.ensure_layer(&e.common.layer);
         out.push(e.handle);
         copies.push((old_h, e.handle));

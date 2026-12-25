@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityStore};
+use cadcraft_doc::{Drawing, Entity, EntityStore, transform_xdata};
 use cadcraft_geom::{Mat3, Vec2};
 
 use crate::{DocState, EngineError, Result, Snapshot};
@@ -80,9 +80,25 @@ fn moved(store: &EntityStore, m: &Mat3) -> EntityStore {
     for e in store.iter() {
         let mut e = (**e).clone();
         e.kind.transform(m);
+        transform_xdata(&mut e.common.xdata, m);
         out.push(e);
     }
     out
+}
+
+/// Take the xdata of `e` back to its block with `back`, after an edit where `to_shown` showed the
+/// block. Xdata still as `source`, the block's own object, shows it is put back as the block has
+/// it: the way there and back would round its numbers.
+pub(crate) fn xdata_back(e: &mut Entity, source: Option<&Entity>, to_shown: &Mat3, back: &Mat3) {
+    let unchanged = source.filter(|o| {
+        let mut shown = o.common.xdata.clone();
+        transform_xdata(&mut shown, to_shown);
+        shown == e.common.xdata
+    });
+    match unchanged {
+        Some(o) => e.common.xdata.clone_from(&o.common.xdata),
+        None => transform_xdata(&mut e.common.xdata, back),
+    }
 }
 
 impl BlockEdit {
@@ -111,9 +127,11 @@ impl BlockEdit {
         let (to_editor, back) = (Mat3::translate(-self.base), Mat3::translate(self.base));
         let mut out = EntityStore::new();
         for e in editor.model.iter() {
-            let unchanged = self.original.get(e.handle).filter(|o| {
+            let original = self.original.get(e.handle);
+            let unchanged = original.filter(|o| {
                 let mut shown = (***o).clone();
                 shown.kind.transform(&to_editor);
+                transform_xdata(&mut shown.common.xdata, &to_editor);
                 shown == **e
             });
             match unchanged {
@@ -121,6 +139,7 @@ impl BlockEdit {
                 None => {
                     let mut saved = (**e).clone();
                     saved.kind.transform(&back);
+                    xdata_back(&mut saved, original.map(|o| &**o), &to_editor, &back);
                     // Compare in editor coordinates, before the inverse translation loses low
                     // bits. Lock and appearance edits keep the original placement field for field. Use
                     // the last saved editor object too: another BSAVE must not accumulate drift.

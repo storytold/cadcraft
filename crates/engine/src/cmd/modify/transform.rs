@@ -24,7 +24,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, spans.get(&e.handle).copied());
-        e.common.transform_moves(m);
+        e.common.transform(m);
     })
 }
 
@@ -36,7 +36,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
-        e.common.transform_moves(m);
+        e.common.transform(m);
     })
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &M
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, &[], |e| {
         e.kind.transform(m);
-        e.common.transform_moves(m);
+        e.common.transform(m);
     })
 }
 
@@ -254,7 +254,10 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let spans = mirror_spans(s.doc()?, hs, m);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied()))
+    edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied());
+        e.common.transform(m);
+    })
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -268,11 +271,13 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
     edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(&m);
-        e.common.transform_moves(&m);
+        e.common.transform(&m);
         // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
         // height's negative, so the base point's height is negated too.
         let down = e.common.extrusion.z < 0.0 && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
         e.kind.scale_heights(if down { -base.z } else { base.z }, f);
+        // The xdata's heights are world ones, whichever way the object faces.
+        cadcraft_doc::scale_xdata_heights(&mut e.common.xdata, base.z, f);
         e.common.thickness *= f;
         if let Some(d) = &originals {
             crate::assoc::refresh_copy(e, d);

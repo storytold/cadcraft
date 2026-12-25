@@ -5,7 +5,7 @@
 //! list) before it goes onto an entity: input is hostile, so codes, values, brace nesting and
 //! sizes are all checked and nothing here panics.
 
-use super::RawTag;
+use super::{Mat3, RawTag, Vec2};
 
 /// Most xdata groups one object may carry (AutoCAD allows 16 KB of xdata per object).
 pub const MAX_XDATA_GROUPS: usize = 16_384;
@@ -229,6 +229,83 @@ pub fn set_xdata_app(xdata: &mut Vec<RawTag>, app: &str, groups: Option<&[RawTag
     *xdata = kept;
 }
 
+/// Carry xdata through `m` with its object. The group code says how a value follows, whatever the
+/// application: a position (`1011`) as a point of the object, a displacement (`1012`) without
+/// the translation, a direction (`1013`) turned and mirrored with its length kept, a distance
+/// (`1041`) and a scale factor (`1042`) by `m`'s scale (the mean one when `m` stretches
+/// unevenly). Every other group stays, the plain point `1010` and real `1040` included. A value
+/// that doesn't change keeps its text, and an incomplete point or unreadable number is left alone.
+pub fn transform_xdata(xdata: &mut [RawTag], m: &Mat3) {
+    let s = m.scale_factor();
+    for i in 0..xdata.len() {
+        let Some(code) = xdata.get(i).map(|t| t.code) else { continue };
+        match code {
+            1011..=1013 => {
+                let Some((v, _)) = point_at(xdata, i, code) else { continue };
+                let to = match code {
+                    1011 => m.apply(v),
+                    1012 => m.apply_vec(v),
+                    _ => turned(v, m),
+                };
+                if to.is_finite() {
+                    put_number(xdata, i, to.x);
+                    put_number(xdata, i + 1, to.y);
+                }
+            }
+            // A rotation's or a mirror's scale is 1 but for rounding.
+            1041 | 1042 if (s - 1.0).abs() > 1e-12 => {
+                if let Some(v) = number_at(xdata, i, code) {
+                    put_number(xdata, i, v * s);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The heights of xdata scaled by `f` about the height `base_z`, as SCALE does its object's: a
+/// position's Z (`1031`) about it, a displacement's (`1032`) by `f`. A direction keeps its own.
+pub fn scale_xdata_heights(xdata: &mut [RawTag], base_z: f64, f: f64) {
+    for i in 0..xdata.len() {
+        if let Some((_, z)) = point_at(xdata, i, 1011) {
+            put_number(xdata, i + 2, base_z + (z - base_z) * f);
+        } else if let Some((_, z)) = point_at(xdata, i, 1012) {
+            put_number(xdata, i + 2, z * f);
+        }
+    }
+}
+
+/// `v` turned and mirrored as `m` does, without its scales: an uneven scale turns no direction.
+fn turned(v: Vec2, m: &Mat3) -> Vec2 {
+    // The rotation, or the reflection, nearest to `m`'s linear part.
+    let mirror = m.is_mirroring();
+    let u = if mirror { Vec2::new(m.a - m.d, m.b + m.c) } else { Vec2::new(m.a + m.d, m.b - m.c) };
+    let (cos, sin) = (u.x / u.len(), u.y / u.len());
+    if mirror { Vec2::new(cos * v.x + sin * v.y, sin * v.x - cos * v.y) } else { Vec2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y) }
+}
+
+/// The complete point whose first group is at `i`, when that group's code is `code`: its x and y,
+/// and its z.
+fn point_at(xdata: &[RawTag], i: usize, code: i32) -> Option<(Vec2, f64)> {
+    let xy = Vec2::new(number_at(xdata, i, code)?, number_at(xdata, i + 1, code + 10)?);
+    Some((xy, number_at(xdata, i + 2, code + 20)?))
+}
+
+/// The finite number at `i`, when that group's code is `code`.
+fn number_at(xdata: &[RawTag], i: usize, code: i32) -> Option<f64> {
+    xdata.get(i).filter(|t| t.code == code).and_then(|t| real(t).ok())
+}
+
+/// Store `v` at `i`, unless it is not finite or already there.
+fn put_number(xdata: &mut [RawTag], i: usize, v: f64) {
+    if let Some(t) = xdata.get_mut(i)
+        && v.is_finite()
+        && real(t).ok() != Some(v)
+    {
+        t.value = craft_dxf::format_real(v);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -260,6 +337,27 @@ mod tests {
         assert!(!is_model_xdata("ACME", &list, &leader), "another application's list is its own");
         assert!(!is_model_xdata("ACAD", &list, &line));
         assert!(is_model_xdata("CADCRAFT", &[], &leader) && is_model_xdata("CADCRAFT", &[], &line));
+    }
+
+    #[test]
+    fn an_uneven_scale_does_not_turn_a_direction() {
+        let uneven = Mat3 { a: 2.0, b: 0.0, c: 0.0, d: 3.0, e: 5.0, f: 0.0 };
+        let mut x = vec![t(1013, "1"), t(1023, "1"), t(1033, "0")];
+        let before = x.clone();
+        transform_xdata(&mut x, &uneven);
+        assert_eq!(x, before);
+        // Mirrored in x as well, it is only mirrored.
+        transform_xdata(&mut x, &Mat3 { a: -2.0, ..uneven });
+        assert!((number_at(&x, 0, 1013).unwrap() + 1.0).abs() < 1e-12 && (number_at(&x, 1, 1023).unwrap() - 1.0).abs() < 1e-12, "{x:?}");
+    }
+
+    #[test]
+    fn an_incomplete_point_is_left_alone() {
+        let before = vec![t(1011, "1"), t(1021, "2"), t(1070, "1"), t(1031, "4"), t(1012, "1"), t(1022, "2"), t(1032, "far")];
+        let mut x = before.clone();
+        transform_xdata(&mut x, &Mat3::scale_about(Vec2::ZERO, 2.0));
+        scale_xdata_heights(&mut x, 0.0, 2.0);
+        assert_eq!(x, before);
     }
 
     #[test]

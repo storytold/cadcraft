@@ -200,7 +200,7 @@ fn check_hatches(before: &std::sync::Arc<Drawing>, handles: &[Handle], edits: &H
             if let Some(k) = edits.get(h) {
                 e.kind = k.clone();
             }
-            e.common.transform_moves(m);
+            e.common.transform(m);
         })?;
     }
     let mut after = std::sync::Arc::new(preview);
@@ -331,7 +331,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
         }
-        e.common.transform_moves(&m);
+        e.common.transform(&m);
     })?;
     if copy {
         let map: HashMap<_, _> = handles.iter().copied().zip(out.iter().copied()).collect();

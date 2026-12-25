@@ -4,6 +4,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle, RawTag};
+use cadcraft_engine::geom::Vec3;
 use serde_json::json;
 
 /// A LINE with a hyperlink (`PE_URL`) and another application's data, and an LWPOLYLINE with
@@ -117,4 +118,167 @@ fn exploded_pieces_do_not_keep_the_xdata() {
     for h in pieces {
         assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty());
     }
+}
+
+/// The numbers of the groups `code` starts in `h`'s xdata: a point's x and y, or one real.
+fn world(s: &Session, h: Handle, code: i32) -> Vec<f64> {
+    let codes = if code < 1020 { vec![code, code + 10] } else { vec![code] };
+    let x = xdata_of(s.doc().unwrap(), h);
+    codes.iter().map(|c| x.iter().find(|(k, _)| k == c).unwrap().1.parse().unwrap()).collect()
+}
+
+/// The world-space groups follow their object, each by its code; the plain point and real stay
+/// (#4377).
+#[test]
+fn world_space_xdata_follows_its_object() {
+    let point = |c: i32, x: i32, y: i32| format!("{c}\n{x}\n{}\n{y}\n{}\n0\n", c + 10, c + 20);
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n31\n8\n0\n10\n0\n20\n0\n30\n0\n11\n10\n21\n10\n31\n0\n1001\nDEMOAPP\n{}{}{}{}1040\n3\n1041\n3\n1042\n3\n0\nENDSEC\n0\nEOF\n",
+        point(1010, 1, 2),
+        point(1011, 1, 2),
+        point(1012, 1, 2),
+        point(1013, 1, 0)
+    );
+    // Command, parameters, then the position, displacement, direction, distance and scale factor.
+    let cases = [
+        ("move", json!({ "delta": [4, 5] }), [5.0, 7.0], [1.0, 2.0], [1.0, 0.0], 3.0),
+        ("rotate", json!({ "base": [0, 0], "angle": 90 }), [-2.0, 1.0], [-2.0, 1.0], [0.0, 1.0], 3.0),
+        ("scale", json!({ "base": [0, 0], "factor": 2 }), [2.0, 4.0], [2.0, 4.0], [1.0, 0.0], 6.0),
+        ("mirror", json!({ "p1": [0, 0], "p2": [0, 1], "erase": true }), [-1.0, 2.0], [-1.0, 2.0], [-1.0, 0.0], 3.0),
+    ];
+    for (cmd, mut params, position, displacement, direction, size) in cases {
+        let mut s = Session::empty();
+        s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "world", None);
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        params["handles"] = json!([h.hex()]);
+        s.execute(cmd, &params).unwrap();
+        let near = |code: i32, want: &[f64]| {
+            let got = world(&s, h, code);
+            assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{cmd} {code}: {got:?}, not {want:?}");
+        };
+        near(1010, &[1.0, 2.0]);
+        near(1011, &position);
+        near(1012, &displacement);
+        near(1013, &direction);
+        near(1040, &[3.0]);
+        near(1041, &[size]);
+        near(1042, &[size]);
+    }
+}
+
+/// Block B, a line with a world-space position at (`x`,0), base point (`base`,0), and the
+/// reference to it `insert` places.
+fn world_block(x: f64, base: f64, insert: serde_json::Value) -> (Session, String) {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({ "points": [[10, 0], [20, 0]] })).unwrap()["handles"][0].clone();
+    s.execute("properties.set", &json!({ "handles": [l], "xdata": { "DEMOAPP": [[1011, [x, 0, 0]]] } })).unwrap();
+    s.execute("block", &json!({ "name": "B", "base": [base, 0], "handles": [l], "keep": "delete" })).unwrap();
+    let r = s.execute("insert", &insert).unwrap()["handle"].as_str().unwrap().to_string();
+    (s, r)
+}
+
+/// The xdata of block B's line.
+fn block_xdata(s: &Session) -> Vec<(i32, String)> {
+    let b = s.doc().unwrap().block("B").unwrap();
+    tags(&b.entities.iter().next().unwrap().common.xdata)
+}
+
+fn assert_position(s: &Session, want: [f64; 2], what: &str) {
+    let x = block_xdata(s);
+    let at = |c: i32| x.iter().find(|(k, _)| *k == c).unwrap().1.parse::<f64>().unwrap();
+    assert!((at(1011) - want[0]).abs() < 1e-9 && (at(1021) - want[1]).abs() < 1e-9, "{what}: {x:?}, not {want:?}");
+}
+
+/// The Block Editor shows a block with its base point at the origin: its xdata goes there and back
+/// with it.
+#[test]
+fn block_editor_keeps_world_space_xdata_in_block_coordinates() {
+    let at_origin = json!({ "name": "B", "at": [0, 0] });
+    for (cmd, params, want) in [("rotate", json!({ "angle": 90 }), [10.0, 1.0]), ("scale", json!({ "factor": 2 }), [12.0, 0.0])] {
+        let (mut s, _) = world_block(11.0, 10.0, at_origin.clone());
+        s.execute("bedit", &json!({ "name": "B" })).unwrap();
+        let mut params = params;
+        params["base"] = json!([0, 0]);
+        params["handles"] = json!([model_handles(&s)[0].hex()]);
+        s.execute(cmd, &params).unwrap();
+        s.execute("bclose", &json!({})).unwrap();
+        assert_position(&s, want, cmd);
+    }
+    // Saved with another object added, or with only its colour changed, its numbers are not rounded.
+    let (mut s, _) = world_block(0.1, 0.3, at_origin);
+    let before = block_xdata(&s);
+    s.execute("bedit", &json!({ "name": "B" })).unwrap();
+    let l = model_handles(&s)[0].hex();
+    s.execute("line", &json!({ "points": [[0, 0], [0, 5]] })).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+    s.execute("properties.set", &json!({ "handles": [l], "color": "red" })).unwrap();
+    s.execute("bclose", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+}
+
+/// REFEDIT shows a block where its reference stands: its xdata goes there and back with it.
+#[test]
+fn refedit_keeps_world_space_xdata_in_block_coordinates() {
+    let (mut s, r) = world_block(1.0, 0.0, json!({ "name": "B", "at": [100, 0] }));
+    let w = s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone();
+    s.execute("rotate", &json!({ "handles": [w], "base": [100, 0], "angle": 90 })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    assert_position(&s, [0.0, 1.0], "rotate");
+    // Through a turned and scaled reference, saved without an edit, its numbers are not rounded.
+    let (mut s, r) = world_block(0.1, 0.0, json!({ "name": "B", "at": [0.3, 7], "scale": 3, "rotation": 30 }));
+    let before = block_xdata(&s);
+    s.execute("refedit", &json!({ "handle": r })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+}
+
+/// SCALE from a base point with a height: a polyline facing down has its elevation along -Z, while
+/// the Z of its world-space position is a world height as anyone's.
+#[test]
+fn scale_from_a_height_keeps_a_position_level_with_a_polyline_facing_down() {
+    let mut s = Session::new();
+    s.execute("pline", &json!({ "points": [[1, 2], [5, 2]] })).unwrap();
+    let h = model_handles(&s)[0];
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "xdata": { "DEMOAPP": [[1011, [1, 2, -5]]] } })).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            e.common.extrusion = Vec3::new(0.0, 0.0, -1.0);
+            if let EntityKind::LwPolyline(p) = &mut e.kind {
+                p.elevation = 5.0;
+            }
+        })
+        .unwrap();
+    s.execute("scale", &json!({ "handles": [h.hex()], "base": [0, 0, 1], "factor": 2 })).unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a polyline") };
+    assert_eq!(p.elevation, 11.0, "at Z -11");
+    let x = xdata_of(s.doc().unwrap(), h);
+    let z = x.iter().find(|(c, _)| *c == 1031).unwrap().1.parse::<f64>().unwrap();
+    assert_eq!((world(&s, h, 1011), z), (vec![2.0, 4.0], -11.0));
+}
+
+/// An object taken out of REFEDIT's working set and put back goes to the block and comes again: its
+/// xdata does too, and without an edit its numbers are not rounded.
+#[test]
+fn refset_remove_and_add_keep_world_space_xdata() {
+    let out_and_in = |s: &mut Session, w: &serde_json::Value| {
+        s.execute("refset", &json!({ "remove": [w] })).unwrap();
+        let faded = model_handles(s).last().unwrap().hex();
+        s.execute("refset", &json!({ "add": [faded] })).unwrap()["working"][0].clone()
+    };
+    let (mut s, r) = world_block(0.1, 0.0, json!({ "name": "B", "at": [0.3, 7], "scale": 3, "rotation": 30 }));
+    let before = block_xdata(&s);
+    let w = s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone();
+    assert!(out_and_in(&mut s, &w).is_string());
+    s.execute("refclose", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+
+    let (mut s, r) = world_block(1.0, 0.0, json!({ "name": "B", "at": [100, 0] }));
+    let w = s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone();
+    s.execute("rotate", &json!({ "handles": [w], "base": [100, 0], "angle": 90 })).unwrap();
+    let w = out_and_in(&mut s, &w);
+    s.execute("rotate", &json!({ "handles": [w], "base": [100, 0], "angle": 90 })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    assert_position(&s, [-1.0, 0.0], "turned before and after");
 }

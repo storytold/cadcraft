@@ -1,4 +1,4 @@
-use super::{Color, Deserialize, Serialize, Vec3};
+use super::{Color, Deserialize, Mat3, Serialize, Vec3};
 
 /// A database handle (DXF group 5), unique per drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -179,6 +179,13 @@ pub fn xdata_locks_position(xdata: &[RawTag]) -> bool {
 }
 
 impl Common {
+    /// Carry what these properties keep in drawing coordinates through `m`, as the object itself
+    /// goes through it: its positions at each annotation scale ([`Common::transform_moves`]) and
+    /// its xdata ([`transform_xdata`](super::transform_xdata)).
+    pub fn transform(&mut self, m: &Mat3) {
+        self.transform_moves(m);
+        super::transform_xdata(&mut self.xdata, m);
+    }
     /// Whether "Match orientation to layout" is on for this annotative object (AutoCAD's
     /// `AcadAnnoPO` xdata = 1). AutoCAD draws such text upright and ignores its stored rotation.
     /// The object's own `AcadAnnotative` xdata never reaches [`Common::xdata`] (the reader drops
