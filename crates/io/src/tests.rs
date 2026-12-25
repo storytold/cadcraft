@@ -6625,6 +6625,13 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
         format!("72\n4\n94\n1\n73\n0\n74\n0\n95\n5\n96\n3\n40\n0\n40\n0\n40\n1\n40\n2\n40\n2\n{groups}")
     };
     let spline_there_and_back = [spline_from([(0, 0), (1, 1), (2, 0)]), spline_from([(2, 0), (1, 1), (0, 0)])];
+    // A curve of degree 2 and the same curve listed from its other end: its knots, written as 1
+    // less each, are 0.7 where the curve has 0.3, and 1 - 0.7 is not exactly 0.3.
+    let quadratic = |knot: f64, controls: [(u8, u8); 4]| {
+        let groups: String = controls.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+        format!("72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n0\n40\n0\n40\n{knot}\n40\n1\n40\n1\n40\n1\n{groups}")
+    };
+    let rounded_there_and_back = [quadratic(0.3, [(0, 0), (0, 2), (2, 1), (2, 0)]), quadratic(1.0 - 0.3, [(2, 0), (2, 1), (0, 2), (0, 0)])];
     // Two runs that each go out and back along a line, one above the other.
     let two_flat_runs = [
         line(0.0, 0.0, 1.0, 0.0),
@@ -6642,6 +6649,7 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
         ("a diagonal out and back", &diagonal_there_and_back[..], true, 4.0),
         ("sides and an arc, each twice", &sides_and_arc[..], false, 0.0),
         ("a spline there and back", &spline_there_and_back[..], false, 0.0),
+        ("a spline there and back, knots rounded", &rounded_there_and_back[..], false, 0.0),
         ("two runs that are each a line there and back", &two_flat_runs[..], false, 0.0),
         ("a bent line there and back", &bent, false, 0.0),
         ("an arc listed twice", &arc_twice, false, 0.0),

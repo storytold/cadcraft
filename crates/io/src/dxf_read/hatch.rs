@@ -417,14 +417,30 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
 /// points, weights and fit points in reverse order, its knots mirrored) has the same number.
 /// Two definitions with other weights or knots have different numbers. It is never 0, which is
 /// what an edge that is no spline has.
+///
+/// A knot is taken as its place in the curve's own parameter range (from the knot as many in as
+/// the degree to the one as many from the end), to a billionth of it. A file that lists a curve
+/// from its other end rounds its mirrored knots, so they are not the same bits, and a knot far
+/// outside the range can't blur the others: they are compared where the curve is.
 fn spline_number(degree: usize, knots: &[f64], control: &[Vec2], weights: &[f64], fit: &[Vec2]) -> u64 {
     // Adding 0 makes one zero of 0 and -0.
     let bits = |v: f64| (v + 0.0).to_bits();
     let (low, high) = (knots.first().copied().unwrap_or(0.0), knots.last().copied().unwrap_or(0.0));
+    let (from, to) = match (knots.get(degree), knots.len().checked_sub(degree + 1).and_then(|last| knots.get(last))) {
+        (Some(&from), Some(&to)) if to > from => (from, to),
+        _ => (low, high),
+    };
+    let span = to - from;
+    let place = |knot: f64, turned: bool| {
+        let at = if span.is_finite() && span > 0.0 { (knot - from) / span } else { knot };
+        let at = if turned { 1.0 - at } else { at };
+        // Saturates for a knot far outside the range, and a NaN is 0.
+        (at * 1e9).round() as i64 as u64
+    };
     let sequence = |turned: bool| {
         let each = |len: usize| -> Vec<usize> { if turned { (0..len).rev().collect() } else { (0..len).collect() } };
         let mut out = vec![degree as u64];
-        out.extend(each(knots.len()).into_iter().map(|k| bits(if turned { low + high - knots[k] } else { knots[k] })));
+        out.extend(each(knots.len()).into_iter().map(|k| place(knots[k], turned)));
         for points in [control, fit] {
             out.push(points.len() as u64);
             out.extend(each(points.len()).into_iter().flat_map(|p| [bits(points[p].x), bits(points[p].y)]));
