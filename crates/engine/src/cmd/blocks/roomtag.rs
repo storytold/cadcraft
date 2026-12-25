@@ -326,6 +326,11 @@ impl Link {
     }
 }
 
+/// Whether extended data under the application `app` is a label's link, which [`relink`] moves along.
+pub(crate) fn is_link(app: &str) -> bool {
+    app.eq_ignore_ascii_case(APP)
+}
+
 pub(crate) fn is_label(e: &Entity) -> bool {
     Link::of(e).is_some()
 }
