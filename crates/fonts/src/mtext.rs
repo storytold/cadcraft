@@ -584,7 +584,7 @@ impl Breaker<'_> {
     }
 
     /// Add text `t` in format `f`, one slice per line, each measured as a whole. Each slice is
-    /// decoded on its own, so an untracked slice starting inside an underlined or overlined run
+    /// decoded on its own, so a slice starting inside an underlined or overlined run
     /// opens with that run's toggles.
     fn text(&mut self, t: &str, format: usize, f: &Fmt, breaks: &TextBreaks, joined_before: bool) {
         let TextBreaks { ends, joined_after, .. } = breaks;
@@ -606,12 +606,8 @@ impl Breaker<'_> {
                 (false, true) => "%%o",
                 (false, false) => "",
             };
-            // shortcut: tracked continuations skip reopening underline/overline because tracking
-            // draws the codes as letters. Reopen once tracked drawing decodes %% codes.
-            let open = |s| if tracked(f, s) { "" } else { reopen };
             let measure_slice = |s| {
-                let prefix = open(s);
-                if prefix.is_empty() { text_width_in(f, s) } else { text_width_in(f, &format!("{prefix}{s}")) }
+                if reopen.is_empty() { text_width_in(f, s) } else { text_width_in(f, &format!("{reopen}{s}")) }
             };
             let measure = |k: usize| {
                 let Some(s) = rest.get(k.saturating_sub(1)).and_then(|&(end, ..)| t.get(start..end)) else { return f64::INFINITY };
@@ -650,7 +646,7 @@ impl Breaker<'_> {
             let joins = joined_before || breaks.first.is_some_and(crate::bidi::is_mark);
             let can_carry = start == 0 && width == 0.0 && if joins { self.zero_tail.is_some() } else { done == ends.len() };
             let width = if done == ends.len() && joined_after.is_some() { measure_slice(slice) } else { width };
-            self.push(Seg::Text(format!("{}{slice}", open(slice))), format, width, f, can_carry);
+            self.push(Seg::Text(format!("{reopen}{slice}")), format, width, f, can_carry);
             (start, under, over) = (end, end_under, end_over);
             if done < ends.len() {
                 self.flush(0.0);
@@ -1904,8 +1900,8 @@ mod tests {
             ("\\T0.75;W{\\C1;\u{200B}}\u{200B}W", 1.0, 3),
             ("\\T1.5;W{\\C1;\u{200B}}\u{200B}W", 1.0, 3),
             ("\\pxqc;\\T1.5;W{\\C1;\u{200B}}\u{200B}W", 1.0, 2),
-            (r"\T2;%%uWWWW", 7.5, 1),
-            (r"\T2;W\\U+200B", 13.0, 1),
+            (r"\T2;%%uWWWW", 5.5, 1),
+            (r"\T2;WW\\U+200BWW", width, 1),
         ] {
             let layout = layout_mtext_with(contents, &MTextParams { width, attach, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
             let visible = |lines: &[String]| lines.concat().replace(' ', "").replace("%%u", "");
@@ -1922,7 +1918,8 @@ mod tests {
             };
             let separates_zero_width = contents.contains('\u{200B}')
                 && layout.lines.iter().any(|line| line.ends_with('\u{200B}') || !(line.contains('W') || line.contains("1/2")));
-            if separates_zero_width || layout.lines.len() <= 1 || min_x < left - 1e-6 || max_x > right + 1e-6 {
+            let splits_escape = contents.contains(r"\\U+") && !layout.lines.iter().any(|line| line.contains(r"\U+200B"));
+            if separates_zero_width || splits_escape || layout.lines.len() <= 1 || min_x < left - 1e-6 || max_x > right + 1e-6 {
                 overflow.push((contents, width, min_x, max_x, layout.lines));
             }
         }
@@ -2032,14 +2029,35 @@ mod tests {
     }
 
     #[test]
-    fn tracked_continuations_do_not_draw_reopened_toggles() {
-        for contents in [r"\T2;%%uWWWW", r"\T2;%%oWWWW"] {
-            let params = MTextParams { width: 7.5, attach: 1, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
-            let wrapped = layout_mtext_with(contents, &params);
-            let whole = layout_mtext_with(contents, &MTextParams { width: 0.0, ..params });
-            assert!(wrapped.lines.len() > 1, "{contents}");
-            assert_eq!(wrapped.lines.concat().matches('W').count(), contents.matches('W').count(), "{contents}");
-            assert_eq!(wrapped.strokes.len(), whole.strokes.len(), "{contents}: wrapped and unwrapped strokes");
+    fn tracked_continuations_reopen_toggles() {
+        let width = 5.5;
+        let params = MTextParams { width, attach: 1, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
+        for para in ["", r"\pxql;"] {
+            let plain = layout_mtext_with(&format!(r"{para}\T2;WWWW"), &params);
+            for (toggles, styles, rules_per_line) in [("%%u", r"\L", 1), ("%%o", r"\O", 1), ("%%u%%o", r"\L\O", 2)] {
+                let contents = format!(r"{para}\T2;{toggles}WWWW");
+                let wrapped = layout_mtext_with(&contents, &params);
+                assert!(wrapped.lines.len() > 1, "{contents}");
+                assert_eq!(wrapped.lines.concat().matches('W').count(), contents.matches('W').count(), "{contents}");
+                // A W has no horizontal stroke. The only extra strokes should be the rules.
+                let (rules, glyphs): (Vec<_>, Vec<_>) =
+                    wrapped.strokes.iter().partition(|stroke| matches!(stroke.as_slice(), [a, b] if (a.y - b.y).abs() < 1e-6));
+                assert_eq!(glyphs, plain.strokes.iter().collect::<Vec<_>>(), "{contents}");
+                assert_eq!(rules.len(), wrapped.lines.len() * rules_per_line, "{contents}: one stroke per active toggle on each line");
+                assert!(wrapped.strokes.iter().flatten().all(|p| p.x >= -1e-6 && p.x <= width + 1e-6), "{contents}");
+                // Each line's rules sit where `\L` / `\O` draw them for the same word on that line.
+                let mut styled = layout_mtext_with(&format!(r"{para}\T2;{styles}WWWW"), &params).strokes;
+                let mut coded = wrapped.strokes.clone();
+                assert_eq!(styled.len(), coded.len(), "{contents}");
+                let key = |s: &Vec<Vec2>| s.iter().map(|p| (p.x, p.y)).fold((f64::INFINITY, f64::INFINITY), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+                styled.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+                coded.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+                let near = |(a, b): (&Vec2, &Vec2)| (*a - *b).len() < 1e-6;
+                assert!(
+                    coded.iter().zip(&styled).all(|(c, s)| c.len() == s.len() && c.iter().zip(s).all(near)),
+                    "{contents}: rules as {styles} draws them"
+                );
+            }
         }
     }
 
@@ -2151,13 +2169,14 @@ mod tests {
 
     /// A broken word draws each character underlined and overlined as the whole word does: every
     /// line, decoded on its own, carries the styles of the toggles on earlier lines, in the plain
-    /// and the paragraph layout.
+    /// and the paragraph layout, with and without tracking.
     #[test]
     fn broken_words_keep_underline_and_overline() {
         let (two, three) = (crate::line_width("WW", 1.0, 1.0), crate::line_width("WWW", 1.0, 1.0));
         let words = ["%%uWWWW", "%%uWWW%%uW", "WW%%u%%o%%oWW", "%%oWWWW", "%%uW%%oWWW%%uWW%%oW", "%%UWWW%%uW", "WWWWW"];
         for word in words {
-            for contents in [word.to_string(), format!("\\pxql;{word}")] {
+            for prefix in ["", r"\pxql;", r"\T2;", r"\pxql;\T2;"] {
+                let contents = format!("{prefix}{word}");
                 let l = layout_mtext_with(
                     &contents,
                     &MTextParams { width: (two + three) / 2.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) },
