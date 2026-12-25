@@ -967,6 +967,15 @@ fn mtext_contents_keep_the_formatting_and_write_the_diameter_sign_as_a_code() {
         ("5%⌀6", "5%%%%%c6"),
         ("%%%%%%", "%%%%%%"),
         ("%%⌀6", "%%%%%%%%c6"),
+        // A `%` before a group that holds the sign: the group's braces go, so the `%` must not
+        // meet the sign's `%%c` (it read `%c6`).
+        ("%{⌀}6", "%%%{%%c}6"),
+        ("%%{⌀}6", "%%%%%%{%%c}6"),
+        ("5%{\\H0.7x;⌀}", "5%%%{\\H0.7x;%%c}"),
+        // An escaped brace is text, not a group; a `%` before it or before a group that holds no
+        // code or sign stays as it is.
+        ("%\\{⌀", "%\\{%%c"),
+        ("50%{\\H0.7x;6}", "50%{\\H0.7x;6}"),
         ("50%%", "50%%"),
         (r"10\S+0.1^-0.1;", r"10\S+0.1^-0.1;"),
         (r"2,81{\H0.7x;\S5^ ;}", r"2,81{\H0.7x;\S5^ ;}"),

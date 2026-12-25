@@ -88,36 +88,33 @@ impl DimGeometry {
     /// dimension (drawn from its block) showed `\S5^ ;` as `5/` at full height (#2854).
     ///
     /// A typed diameter sign is written `%%c`, not ⌀ (U+2300), which no SHX font has, so other
-    /// programs plot nothing for it, while every font draws `%%c` (#1645). A lone `%` right
-    /// before it is written `%%%`, so it doesn't run into that code. `%%` codes already in the
-    /// text (`%%c`, `%%d`, `%%%`) are copied whole, so they aren't escaped again; a `%%` right
-    /// before a typed sign is two literal signs and is written `%%%%%%`.
+    /// programs plot nothing for it, while every font draws `%%c` (#1645). `%%` codes already in
+    /// the text (`%%c`, `%%d`, `%%%`) are copied whole, so they aren't escaped again. A literal `%`
+    /// is written `%%%` where the text after it would make it start a code once the braces and
+    /// format codes around it are dropped, as they are when the contents are read back: before a
+    /// typed sign, before a `%%` code, or before another such `%`.
     pub fn mtext_contents(&self) -> String {
         Self::mtext_code(&self.mtext)
     }
     /// The contents of an MTEXT for formatted text (`mtext`, as [`Self::mtext_contents`] writes it):
-    /// the diameter sign as `%%c`, and a `%` before a code or a typed sign escaped.
+    /// the diameter sign as `%%c`, and a `%` escaped wherever the text after it, with its braces
+    /// and format codes dropped, would start a code.
     pub fn mtext_code(text: &str) -> String {
+        let (items, trailing) = split_items(text);
+        let units = units(&items);
+        let (kept, starts) = kept_text(&items, &units);
         let mut out = String::with_capacity(text.len() + 2);
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '⌀' => out.push_str("%%c"),
-                '%' if chars.peek() == Some(&'%') => {
-                    chars.next();
-                    if chars.peek() == Some(&'⌀') {
-                        // `%%` before a typed sign is no code: two literal signs, written
-                        // `%%%` each, so the sign's `%%c` doesn't run into them.
-                        out.push_str("%%%%%%");
-                    } else {
-                        out.push_str("%%");
-                        out.extend(chars.next());
+        for (unit, start) in units.iter().zip(starts) {
+            match *unit {
+                Unit::Code { from, to } => {
+                    for item in &items[from..to] {
+                        write_item(&mut out, item, false);
                     }
                 }
-                '%' if chars.peek() == Some(&'⌀') => out.push_str("%%%"),
-                c => out.push(c),
+                Unit::Char { item } => write_item(&mut out, &items[item], starts_code(&kept, start)),
             }
         }
+        out.push_str(&trailing);
         out
     }
     /// The contents of an MTEXT for plain text that is already decoded, as the part of a
@@ -626,6 +623,153 @@ fn split_below(text: &str) -> (&str, Option<&str>) {
     match text.split_once("\\X") {
         Some((above, below)) => (above, Some(below)),
         None => (text, None),
+    }
+}
+
+/// One character of formatted contents that `plain_mtext` keeps, written as `raw`, with the markup
+/// before it (the braces and format codes `plain_mtext` drops) written as it is.
+struct Item {
+    markup: String,
+    ch: char,
+    raw: String,
+}
+
+/// One unit of the kept text as `decode_controls` reads it: a `%%` code over the items `from..to`
+/// (with its digits, for a character code), or the single item `item`.
+enum Unit {
+    Code { from: usize, to: usize },
+    Char { item: usize },
+}
+
+/// Whether `c` after `%%` makes a code `decode_controls` reads: `d`, `p`, `c`, `%`, `u` or `o` in
+/// any case, or a digit (a character code).
+fn is_code_char(c: char) -> bool {
+    matches!(c.to_ascii_lowercase(), 'd' | 'p' | 'c' | '%' | 'u' | 'o') || c.is_ascii_digit()
+}
+
+/// The character of the `\U+XXXX` escape at `chars[i]`, as `plain_mtext` reads it.
+fn unicode_escape_at(chars: &[char], i: usize) -> Option<char> {
+    if !matches!(chars.get(i + 1), Some('U' | 'u')) || chars.get(i + 2) != Some(&'+') {
+        return None;
+    }
+    let hex: String = chars.get(i + 3..i + 7)?.iter().collect();
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'))
+}
+
+/// The items of formatted contents, and the markup after the last one.
+fn split_items(text: &str) -> (Vec<Item>, String) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut items: Vec<Item> = Vec::new();
+    let mut markup = String::new();
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        let (ch, len) = match c {
+            '{' | '}' => {
+                markup.push(c);
+                i += 1;
+                continue;
+            }
+            '\\' => {
+                if let Some(u) = unicode_escape_at(&chars, i) {
+                    (u, 7)
+                } else {
+                    match chars.get(i + 1).copied() {
+                        // A trailing lone backslash is dropped by `plain_mtext`.
+                        None => {
+                            markup.push(c);
+                            i += 1;
+                            continue;
+                        }
+                        Some(n @ ('\\' | '{' | '}')) => (n, 2),
+                        Some('~') => (' ', 2),
+                        Some('P' | 'N') => ('\n', 2),
+                        Some(n) if n.is_ascii_alphabetic() => {
+                            // A format code: its argument runs to the `;`, or to the end. The
+                            // underline and overline codes take none.
+                            let end = if "LlOoKk".contains(n) {
+                                i + 2
+                            } else {
+                                chars[i..].iter().position(|&x| x == ';').map_or(chars.len(), |p| i + p + 1)
+                            };
+                            markup.extend(&chars[i..end]);
+                            i = end;
+                            continue;
+                        }
+                        // A backslash before anything else is text, as it is shown.
+                        Some(_) => ('\\', 1),
+                    }
+                }
+            }
+            c => (c, 1),
+        };
+        let raw: String = chars[i..i + len].iter().collect();
+        items.push(Item { markup: std::mem::take(&mut markup), ch, raw });
+        i += len;
+    }
+    (items, markup)
+}
+
+/// The units of the kept text, as `decode_controls` splits it: each `%%` code and each other
+/// character. A `%` starts a code only when two `%`s and a code character follow it in the kept
+/// text, so braces and format codes between them don't stop a code.
+fn units(items: &[Item]) -> Vec<Unit> {
+    let ch = |at: usize| items.get(at).map(|item| item.ch);
+    let mut units = Vec::with_capacity(items.len());
+    let mut i = 0;
+    while i < items.len() {
+        if ch(i) == Some('%') && ch(i + 1) == Some('%') && ch(i + 2).is_some_and(is_code_char) {
+            // A character code takes up to three digits in all.
+            let mut to = i + 3;
+            if ch(i + 2).is_some_and(|c| c.is_ascii_digit()) {
+                while to < i + 5 && ch(to).is_some_and(|c| c.is_ascii_digit()) {
+                    to += 1;
+                }
+            }
+            units.push(Unit::Code { from: i, to });
+            i = to;
+        } else {
+            units.push(Unit::Char { item: i });
+            i += 1;
+        }
+    }
+    units
+}
+
+/// The kept text as `decode_controls` reads it once the markup is gone, and where each unit starts
+/// in it.
+fn kept_text(items: &[Item], units: &[Unit]) -> (Vec<char>, Vec<usize>) {
+    let mut kept = Vec::with_capacity(items.len());
+    let mut starts = Vec::with_capacity(units.len());
+    for unit in units {
+        starts.push(kept.len());
+        match *unit {
+            Unit::Code { from, to } => kept.extend(items[from..to].iter().map(|item| item.ch)),
+            Unit::Char { item } => match items[item].ch {
+                '⌀' => kept.extend(['%', '%', 'c']),
+                c => kept.push(c),
+            },
+        }
+    }
+    (kept, starts)
+}
+
+/// Whether the `%` at `start` in the kept text starts a code: a second `%` and a code character
+/// follow it.
+fn starts_code(kept: &[char], start: usize) -> bool {
+    kept.get(start + 1) == Some(&'%') && kept.get(start + 2).copied().is_some_and(is_code_char)
+}
+
+/// Writes `item` with its markup: a typed sign as `%%c`, a `%` as `%%%` when `escape` (it would
+/// start a code), and anything else as it is.
+fn write_item(out: &mut String, item: &Item, escape: bool) {
+    out.push_str(&item.markup);
+    match item.ch {
+        '%' if escape => out.push_str("%%%"),
+        '⌀' => out.push_str("%%c"),
+        _ => out.push_str(&item.raw),
     }
 }
 

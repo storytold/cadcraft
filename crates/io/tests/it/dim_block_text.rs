@@ -279,6 +279,17 @@ fn dxf_block_text_keeps_the_override_formatting() {
     assert_eq!(stored_block_texts(&stored), [FORMATTED]);
 }
 
+/// A `%` before a formatted group that holds a diameter sign stays a percent sign when the block
+/// is read back: the group's braces are dropped, and the `%` must not then meet the sign's `%%c`
+/// (it read as `%c6`). The reopened block shows `%⌀6`.
+#[test]
+fn dxf_block_text_keeps_a_percent_before_a_grouped_diameter_sign() {
+    let stored = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&override_drawing("%{⌀}6")).as_bytes()).unwrap();
+    let texts = stored_block_texts(&stored);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!(shown_text(&texts[0]), "%⌀6");
+}
+
 /// #2854 in a DWG, read with acadrust as other programs read it: the `*D` block's MTEXT has the
 /// override's formatting, in the default version (AC1018) and a recent one.
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
