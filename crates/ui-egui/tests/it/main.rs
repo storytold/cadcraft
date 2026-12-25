@@ -67,6 +67,7 @@ mod pdf_import_dialog;
 mod pickdrag;
 mod press_first_clicks;
 mod properties_described;
+mod properties_polyline3d;
 mod properties_units;
 mod qselect_dialog;
 mod quick_properties;
