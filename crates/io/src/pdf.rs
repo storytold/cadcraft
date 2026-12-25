@@ -307,7 +307,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 let mut po = PdfOptions::from_json(&serde_json::json!({
                     "paper": pg.get("paper"), "landscape": pg.get("landscape"), "scale": pg.get("scale"),
                     "plotStyleTable": opts.get("plotStyleTable"), "lineweights": opts.get("lineweights"),
-                    "margins": opts.get("margins"), "text": opts.get("text"),
+                    "margins": opts.get("margins"), "portraitMargins": opts.get("portraitMargins"), "text": opts.get("text"),
                 }));
                 po.window = Some(w);
                 po.fit = Some(true);
@@ -368,6 +368,7 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         // Model space has no stored page setup: ISO A4 in a metric drawing, ANSI A otherwise.
         None => paper::model_page(d),
     };
+    let original_sheet = (page.width_mm, page.height_mm, page.landscape);
     if let Some(name) = &o.paper {
         let ps = paper::paper_size(name).ok_or_else(|| IoError::Format(format!("unknown paper size `{name}`")))?;
         page.paper = ps.name.into();
@@ -411,6 +412,11 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
             return Err(IoError::Format("Plot margins must leave a printable area".into()));
         }
         page.margins_mm = m;
+    } else if space.layout().is_some()
+        && original_sheet != (page.width_mm, page.height_mm, page.landscape)
+        && !paper::valid_page_margins(page.margins_mm, page.width_mm, page.height_mm, page.landscape)
+    {
+        return Err(IoError::Format("Plot margins must leave a printable area".into()));
     }
     Ok(page)
 }

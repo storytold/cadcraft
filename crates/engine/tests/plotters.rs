@@ -608,3 +608,39 @@ fn a_custom_sheet_survives_a_change_of_device() {
     let page = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
     assert_eq!((page.width_mm, page.height_mm), (297.0, 420.0), "a named paper still replaces it");
 }
+
+#[test]
+fn plotting_smaller_paper_rejects_retained_margins() {
+    let mut s = session();
+    s.execute(
+        "pagesetup",
+        &json!({
+            "layout": "Layout1",
+            "device": "None",
+            "paper": "A3",
+            "landscape": false,
+            "margins": [150, 0, 100, 0]
+        }),
+    )
+    .unwrap();
+
+    let d = s.doc().unwrap();
+    let space = Space::Paper("Layout1".into());
+
+    let valid = cadcraft_io::PdfOptions::from_json(&json!({
+        "paper": "A3"
+    }));
+    assert!(cadcraft_io::pdf::page_for(d, &space, &valid).is_ok());
+
+    let invalid = cadcraft_io::PdfOptions::from_json(&json!({
+        "paper": "A4"
+    }));
+    let err = cadcraft_io::pdf::page_for(d, &space, &invalid).unwrap_err();
+    assert!(err.to_string().contains("printable area"));
+
+    let corrected = cadcraft_io::PdfOptions::from_json(&json!({
+        "paper": "A4",
+        "margins": [10, 10, 10, 10]
+    }));
+    assert!(cadcraft_io::pdf::page_for(d, &space, &corrected).is_ok());
+}

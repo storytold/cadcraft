@@ -13,7 +13,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
-use super::super::modify::explode_kind;
+use super::super::modify::{explode_kind, push_pieces};
 use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
 use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
@@ -192,11 +192,14 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
+        let mut ents = Vec::new();
         for e in b.entities.iter() {
             let c = adopt(&mut d, src, e, &renames);
             objects.insert(e.handle, c.handle);
-            nb.entities.push(c);
+            ents.push(c);
         }
+        super::wblock::relink(&mut ents, &objects);
+        ents.into_iter().for_each(|e| nb.entities.push(e));
         d.blocks.insert(to.clone(), Arc::new(nb));
         copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
@@ -210,6 +213,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         d.ensure_layer(&c.common.layer);
         ents.push(c);
     }
+    super::wblock::relink(&mut ents, &objects);
     // For an exploded insertion: in the block itself the links end.
     super::roomtag::relink_objects(&mut ents, &objects);
     if references_block(&d, &ents, &name) {
@@ -378,8 +382,8 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
     merge(&mut d.mline_styles, &src.mline_styles, |t| &t.name);
 }
 
-/// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
-/// links to other source objects (associative dimension points) dropped.
+/// A copy of a source entity for this drawing: a fresh handle and block references renamed. Its
+/// links to other source objects still name those ([`super::wblock::relink`] moves them along).
 fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     let old = e.handle;
@@ -402,7 +406,6 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
             }
         }
         EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
@@ -428,20 +431,7 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     let parts = explode_kind(s.doc()?, &e).unwrap_or_default();
     let d = s.doc_mut()?;
     d.remove_entity(h);
-    let mut out = Vec::new();
-    let mut copies = Vec::new();
-    for mut p in parts {
-        let old = p.handle;
-        p.handle = d.new_handle();
-        super::roomtag::cut(&mut p);
-        copies.push((old, p.handle));
-        out.push(p.handle);
-        if let Some(st) = d.space_mut(&space) {
-            st.push(p);
-        }
-    }
-    super::roomtag::relink(d, &copies);
-    Ok(out)
+    Ok(push_pieces(d, &space, parts))
 }
 
 /// The JSON INSERT parameters with `file` defined as a block and `*name` as `explode: true`, and,

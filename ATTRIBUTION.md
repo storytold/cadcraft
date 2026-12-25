@@ -162,3 +162,16 @@ shared dependency. Their source and hashes are retained below; notices are in `N
 | `hayro-interpret 0.7.0 / assets/CGATS001Compat-v2-micro.icc` | Clinton Ingram (saucecontrol/Compact-ICC-Profiles) | https://github.com/storytold/pdfcraft/blob/7437bde378f43856eada40af25b983812e615e8a/vendor/hayro-interpret/assets/CGATS001Compat-v2-micro.icc | CC0-1.0 | `73e1ba37d2bad5bab2a964f40a9eed96209666efc067c3322626214bbef234a0` | Default CMYK colour conversion (pinned hayro-interpret) |
 | `hayro-cmap 0.1.0 / assets/cmaps.brotli` | Adobe | https://github.com/storytold/pdfcraft/blob/a2ec27b4775f53c40cad3456936d9406611e3a8d/vendor/hayro-cmap/assets/cmaps.brotli | BSD-3-Clause | `ddf37af521d904d5646c2fc37b2b7e912dc1b56f0d210190b61f598154758e46` | Character-code mapping tables required to read CJK PDFs. Non-visual dependency data; existing embedding unchanged |
 | `hayro-interpret 0.7.0 / src/font/generated/metrics.rs` | Adobe (Core 14 AFM metrics, PDF specification encodings); tables by The Hayro Authors | https://github.com/storytold/pdfcraft/blob/7437bde378f43856eada40af25b983812e615e8a/vendor/hayro-interpret/src/font/generated/metrics.rs | MIT OR Apache-2.0 | `2ec9e608573eda459de1e1d9bda3bb494315e36bee885acc88912a11fe0caa41` | Glyph widths and encodings for non-embedded standard fonts. Non-visual dependency data; existing embedding unchanged |
+
+## Dependency licence alternatives
+
+These crates offer a choice of licences that includes one not on the shared allowlist
+([standards/licences.md](https://github.com/storytold/craft-contrib/blob/main/standards/licences.md)).
+CADCraft uses each one under the alternative named here. `cargo xtask licences` prints the licence
+elected for every dependency whose expression has an `OR`.
+
+| Crate | Declared expression | Used under |
+|---|---|---|
+| [fiat-crypto](https://crates.io/crates/fiat-crypto) | `MIT OR Apache-2.0 OR BSD-1-Clause` | MIT |
+| [r-efi](https://crates.io/crates/r-efi) | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | MIT |
+| [self_cell](https://crates.io/crates/self_cell) | `Apache-2.0 OR GPL-2.0-only` | Apache-2.0 |
