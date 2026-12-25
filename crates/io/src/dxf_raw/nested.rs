@@ -201,7 +201,7 @@ impl<'a> Edit<'a> {
         let new = match self {
             Edit::None => old.to_vec(),
             Edit::Text(then, now, same_start) => text_context(d, old, then, *now, *same_start, size)?,
-            Edit::MText(then, now) => mtext_context(old, then, now, size)?,
+            Edit::MText(then, now) => mtext_context(d, old, then, now, size)?,
         };
         let mut o = o.clone();
         o.tags.splice(start..end, new);
@@ -274,7 +274,8 @@ fn text_context(d: &Drawing, old: &[RawTag], then: &Text, (now, drawn): (&Text, 
     let anchor = |t: &Text| t.align_pt.filter(|_| by_alignment(t)).unwrap_or(t.insert).xy();
     let (from, to) = (anchor(then), anchor(now));
     let turn = turned(then.rotation, now.rotation);
-    let height = now.height / then.height;
+    // A text without a height of its own draws at its style's.
+    let height = d.text_height(now) / d.text_height(then);
     let offset = ratio((then.insert.xy() - from).len(), (now.insert.xy() - to).len());
     let grown = scaled(height, offset, !near(from.x, to.x) || !near(from.y, to.y));
     let was = point(old, if by_alignment(then) { 11 } else { 10 })?;
@@ -316,13 +317,13 @@ fn text_context(d: &Drawing, old: &[RawTag], then: &Text, (now, drawn): (&Text, 
 
 /// The groups of an MText's context after the edit ([`text_context`]). An MText that was only
 /// moved or turned keeps the rest of its context: its width at that scale can be its own.
-fn mtext_context(old: &[RawTag], then: &MText, now: &MText, size: f64) -> Option<Vec<RawTag>> {
+fn mtext_context(d: &Drawing, old: &[RawTag], then: &MText, now: &MText, size: f64) -> Option<Vec<RawTag>> {
     let turn = turned(then.rotation, now.rotation);
     let dir = point(old, 10)?;
-    let grown = scaled(now.height / then.height, ratio(then.width, now.width), !same_point(then.insert, now.insert));
+    let grown = scaled(d.mtext_height(now) / d.mtext_height(then), ratio(then.width, now.width), !same_point(then.insert, now.insert));
     let at = now.insert.xy() + (point(old, 11)? - then.insert.xy()).rotate(turn) * grown;
     let mut t = now.clone();
-    t.height *= size;
+    t.height = d.mtext_height(now) * size;
     t.width *= size;
     if let Some(c) = &mut t.columns {
         c.scale(size);

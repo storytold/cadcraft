@@ -267,9 +267,14 @@ fn a_justified_text_s_start_fits_what_it_draws_at_every_scale() {
     // A text without a height of its own has its style's.
     let unsized_text = fixture().replace("\n40\n2.5\n1\nRIGHT\n", "\n40\n0\n1\nRIGHT\n");
     assert_ne!(unsized_text, fixture());
-    let own = widths(&edited_in(read_dxf(unsized_text.as_bytes()).unwrap(), RIGHT, as_text(|t| t.value = "RIGHT RIGHT".into())));
+    let d = read_dxf(unsized_text.as_bytes()).unwrap();
+    let own = widths(&edited_in(d.clone(), RIGHT, as_text(|t| t.value = "RIGHT RIGHT".into())));
     assert!(own[0] > 1e-3);
     sized(own);
+    // Given one, its start moves by how much taller it draws.
+    let mut drawn = 0.0;
+    let taller = widths(&edited_in(d.clone(), RIGHT, as_text(|t| (drawn, t.height) = (d.text_height(t), 5.0))));
+    assert!(taller.iter().zip(&was).all(|(now, was)| (now - was * 5.0 / drawn).abs() < 1e-6), "{taller:?} vs {was:?} at {drawn}");
 
     // The style draws wider now, under the same name.
     let mut d = read();
