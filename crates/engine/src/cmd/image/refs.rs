@@ -139,6 +139,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             for n in &names {
                 s.echo(format!("Image \"{n}\" detached."));
             }
+            s.echo(format!("{erased} image(s) removed."));
             Ok(json!({ "detached": names, "erased": erased }))
         }
         _ => Err(bad(cmd, format!("unknown option \"{option}\""))),

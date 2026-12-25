@@ -196,6 +196,18 @@ fn detach_removes_the_definition_and_its_images_only() {
     assert_eq!(s.doc().unwrap().model.len() - image_count(&s), others, "what is not an image stays");
 }
 
+#[test]
+fn detach_at_the_command_line_says_how_many_images_it_removed() {
+    let dir = folder("count");
+    let mut s = session_in(&dir);
+    for _ in 0..3 {
+        put(&mut s, "a.png", "a");
+    }
+    let before = s.log.len();
+    s.cmdline("-image detach a").unwrap();
+    assert!(s.log[before..].iter().any(|l| l.contains('3')), "{:?}", &s.log[before..]);
+}
+
 /// -IMAGE ends outside undo: the images it detached still leave their groups, as after the JSON
 /// form, and a group they emptied is gone, its name free again.
 #[test]
