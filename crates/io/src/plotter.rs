@@ -136,8 +136,16 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        let (svg, undashed) = crate::svg::export_noted(d, space, Some(sheet.bounds()), transparency);
-        return Ok((svg.into_bytes(), undashed));
+        // Built as a plot, with the plot style table only when "Display plot styles" shows it.
+        let table = space
+            .layout()
+            .and_then(|n| d.layout(n))
+            .filter(|l| l.page.show_plot_styles)
+            .and_then(|l| cadcraft_doc::plot_style_table(d, &l.page.plot_style_table))
+            .map(Arc::new);
+        let ropts = cadcraft_render::Options { plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+        let list = cadcraft_render::build_plot(d, space, &ropts);
+        return Ok((crate::svg::export_list(&list, Some(sheet.bounds())).into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -192,6 +200,19 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    /// A layout's SVG plot leaves out what does not plot, as its PDF and PNG plots do.
+    #[test]
+    fn layout_svg_plot_leaves_out_dynamic_constraints() {
+        let mut d = drawing();
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let options = json!({"output": "svg"});
+        let without = plot(&d, &layout, &options).unwrap();
+        d.ensure_layer("*LayerNameForDynamicConstraint");
+        let on = Common { layer: "*LayerNameForDynamicConstraint".into(), ..Default::default() };
+        d.add(&layout, on, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        assert_eq!(plot(&d, &layout, &options).unwrap(), without);
     }
 
     #[test]
