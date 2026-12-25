@@ -368,6 +368,15 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
     seed_pos
 }
 
+/// The application a CLASS record (group 3) names when no module of its own registers the type.
+pub(crate) const GENERIC_APPLICATION: &str = "ObjectDBX Classes";
+
+/// The module that registers the raster class `name`: the Imaging Support Module, as in the pinned
+/// DWG class table. `None` for any other class, and in the DWG bridge's text, which doesn't name it.
+pub(crate) fn raster_module(name: &str, bridge: bool) -> Option<&'static str> {
+    (!bridge && matches!(name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES")).then_some("ISM")
+}
+
 fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
     w.s(0, "SECTION");
     w.s(2, "CLASSES");
@@ -416,10 +425,7 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         w.s(0, "CLASS");
         w.s(1, dxf_name);
         w.s(2, cpp);
-        // CLASS group 3 names the application that registers the type. Raster classes
-        // belong to the Imaging Support Module (ISM), as in the pinned DWG class table.
-        let raster = matches!(dxf_name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES");
-        w.s(3, if raster && !cx.bridge { "ISM" } else { "ObjectDBX Classes" });
+        w.s(3, raster_module(dxf_name, cx.bridge).unwrap_or(GENERIC_APPLICATION));
         w.i(90, proxy);
         w.i(280, 0);
         w.i(281, i64::from(is_entity));
