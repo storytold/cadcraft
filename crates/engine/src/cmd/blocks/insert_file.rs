@@ -13,7 +13,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
-use super::super::modify::explode_kind;
+use super::super::modify::{explode_kind, push_pieces};
 use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
 use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
@@ -184,22 +184,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let renames = Renames::new(renames);
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
-    let mut copied = Vec::new();
-    for (from, to) in &renames.exact {
-        let Some(b) = src.blocks.get(from) else { continue };
-        let mut nb = (**b).clone();
-        nb.name = to.clone();
-        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
-        nb.entities = Default::default();
-        let mut objects = BTreeMap::new();
-        for e in b.entities.iter() {
-            let c = adopt(&mut d, src, e, &renames);
-            objects.insert(e.handle, c.handle);
-            nb.entities.push(c);
-        }
-        d.blocks.insert(to.clone(), Arc::new(nb));
-        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
-    }
+    let mut copied = copy_blocks(&mut d, src, &renames);
     let mut b = Block::new(&name);
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
@@ -210,6 +195,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         d.ensure_layer(&c.common.layer);
         ents.push(c);
     }
+    super::wblock::relink(&mut ents, &objects);
     // For an exploded insertion: in the block itself the links end.
     super::roomtag::relink_objects(&mut ents, &objects);
     if references_block(&d, &ents, &name) {
@@ -245,6 +231,31 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     Ok((name, cleared))
 }
 
+/// Copy the blocks of `src` that `renames` names into `d` under their new names, each object under
+/// a fresh handle ([`adopt`]).
+pub(in crate::cmd) fn copy_blocks(d: &mut Drawing, src: &Drawing, renames: &Renames) -> Vec<crate::cmd::merge::CopiedBlock> {
+    let mut copied = Vec::new();
+    for (from, to) in &renames.exact {
+        let Some(b) = src.blocks.get(from) else { continue };
+        let mut nb = (**b).clone();
+        nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, renames);
+        nb.entities = Default::default();
+        let mut objects = BTreeMap::new();
+        let mut ents = Vec::new();
+        for e in b.entities.iter() {
+            let c = adopt(d, src, e, renames);
+            objects.insert(e.handle, c.handle);
+            ents.push(c);
+        }
+        super::wblock::relink(&mut ents, &objects);
+        ents.into_iter().for_each(|e| nb.entities.push(e));
+        d.blocks.insert(to.clone(), Arc::new(nb));
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
+    }
+    copied
+}
+
 /// The tables a drawing merge adds to, in an order where removing the unused entries of one
 /// frees the next (blocks free layers, layers free linetypes, dimension styles free text styles).
 const MERGED: [Kind; 8] =
@@ -278,24 +289,46 @@ impl TableNames {
 /// Upper-case names of the blocks `roots` and every block they need, through nested references,
 /// dimension blocks, multileader block content and dimension arrowheads.
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
+    reachable_by(d, roots, |_| true)
+}
+
+/// [`reachable`] that looks inside a block only when `follow` says so for its name; the names it
+/// does not follow are still in the result.
+fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut todo = roots;
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = todo.pop() {
-        if !seen.insert(n.to_ascii_uppercase()) {
+        if !seen.insert(n.to_ascii_uppercase()) || !follow(&n) {
             continue;
         }
         let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
-            todo.extend(referenced_block(e));
-            match &e.kind {
-                EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
-                EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
-                _ => {}
-            }
+            todo.extend(block_roots(e));
         }
     }
     seen
+}
+
+/// The blocks object `e` names: the one it draws and its arrowhead overrides.
+fn block_roots(e: &Entity) -> Vec<String> {
+    let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
+    match &e.kind {
+        EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
+        EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
+        _ => {}
+    }
+    roots
+}
+
+/// Upper-case names of the blocks the objects `ents` of `src` need, going into the blocks `follow`
+/// names only: those it does not follow are in the result but what they hold is not.
+pub(in crate::cmd) fn blocks_shown_by<'a>(
+    src: &Drawing,
+    ents: impl Iterator<Item = &'a Arc<Entity>>,
+    follow: impl Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    reachable_by(src, ents.flat_map(|e| block_roots(e)).collect(), follow)
 }
 
 /// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
@@ -303,12 +336,7 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
 fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
     let mut roots: Vec<String> = Vec::new();
     for e in src.model.iter() {
-        roots.extend(referenced_block(e));
-        match &e.kind {
-            EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
-            EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
-            _ => {}
-        }
+        roots.extend(block_roots(e));
     }
     for st in &src.dim_styles {
         let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
@@ -367,7 +395,7 @@ fn drop_unused_pass(d: &mut Drawing, before: &TableNames, keep: &str) -> bool {
 
 /// Add the source's layers, linetypes and styles that this drawing doesn't have (a name that
 /// exists keeps this drawing's definition).
-fn merge_tables(d: &mut Drawing, src: &Drawing) {
+pub(in crate::cmd) fn merge_tables(d: &mut Drawing, src: &Drawing) {
     use crate::cmd::merge::merge_named as merge;
     merge(&mut d.layers, &src.layers, |l| &l.name);
     merge(&mut d.linetypes, &src.linetypes, |l| &l.name);
@@ -378,9 +406,9 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
     merge(&mut d.mline_styles, &src.mline_styles, |t| &t.name);
 }
 
-/// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
-/// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
+/// A copy of a source entity for this drawing: a fresh handle and block references renamed. Its
+/// links to other source objects still name those ([`super::wblock::relink`] moves them along).
+pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     let old = e.handle;
     e.handle = d.new_handle();
@@ -402,7 +430,6 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
             }
         }
         EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
@@ -428,20 +455,7 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     let parts = explode_kind(s.doc()?, &e).unwrap_or_default();
     let d = s.doc_mut()?;
     d.remove_entity(h);
-    let mut out = Vec::new();
-    let mut copies = Vec::new();
-    for mut p in parts {
-        let old = p.handle;
-        p.handle = d.new_handle();
-        super::roomtag::cut(&mut p);
-        copies.push((old, p.handle));
-        out.push(p.handle);
-        if let Some(st) = d.space_mut(&space) {
-            st.push(p);
-        }
-    }
-    super::roomtag::relink(d, &copies);
-    Ok(out)
+    Ok(push_pieces(d, &space, parts))
 }
 
 /// The JSON INSERT parameters with `file` defined as a block and `*name` as `explode: true`, and,

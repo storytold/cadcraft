@@ -417,7 +417,7 @@
 	Insert Block	Chèn block
 	Insert Column	Chèn cột
 	Insert Row	Chèn hàng
-	Insert tab	Tab chèn
+	Insert tab	Chèn tab
 	Insert this block	Chèn block này
 	Insert Table Formula	Chèn công thức bảng
 	Insertion	Điểm chèn
@@ -1215,6 +1215,7 @@
 	B	B
 	CADCraft	CADCraft
 	More toolbar commands	Thêm lệnh thanh công cụ
+justify	Center	Căn giữa
 menu	View	Xem
 menu	Draw	Vẽ
 menu	Dimension	Kích thước
@@ -1750,7 +1751,7 @@ menu	Modify	Hiệu chỉnh
 	Raster Image Reference...	Tham chiếu ảnh raster...
 	Raster Images	Ảnh raster
 	Units	Đơn vị
-	Write Block Pick	Chọn đối tượng để ghi block
+	Write Block Pick	Chọn để ghi block
 	Xref	Xref
 	Xref Clip Frame	Khung xén xref
 

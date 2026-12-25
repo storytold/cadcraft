@@ -185,18 +185,19 @@ impl Weights {
     /// layout it is whole pixels and never under one, as the shader draws it.
     pub fn points(self, lw: f32, ppp: f32) -> f32 {
         match self {
-            Weights::Paper(per_mm) if lw > 0.0 => (lw * per_mm * ppp).round_ties_even().max(1.0) / ppp,
+            Weights::Paper(per_mm) => (lw * per_mm * ppp).round_ties_even().max(1.0) / ppp,
             _ => self.stored(lw).unwrap_or(1.0),
         }
     }
 
     /// The width vertex data stores for a line `lw` millimetres wide, or `None` for a hairline:
     /// screen points, or on a layout the millimetres themselves, negated. The shader scales those
-    /// to the view, so zooming uploads nothing.
+    /// to the view, so zooming uploads nothing. A layout's hairlines are lines of almost no width,
+    /// which the shader draws one pixel wide: with the others in one array, each covers those behind it.
     fn stored(self, lw: f32) -> Option<f32> {
         match self {
             Weights::Screen if lw > 0.0 => Some((lw * 3.78).min(12.0)).filter(|w| *w > 1.0),
-            Weights::Paper(_) if lw > 0.0 => Some(-lw),
+            Weights::Paper(_) => Some(-lw.max(1e-9)),
             _ => None,
         }
     }
@@ -1153,9 +1154,9 @@ mod tests {
         let near = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Paper(50.0));
         assert_eq!(far.line_vertices(), 0, "a thin line can be wide once zoomed in");
         assert_eq!(far.quads, near.quads);
-        assert_eq!(Weights::Paper(50.0).stored(0.0), None, "lineweight 0 stays a hairline");
         // Without a GPU the width is worked out as in the shader: whole pixels, also between points.
         assert_eq!(Weights::Paper(0.5).points(0.25, 2.0) * 2.0, 1.0, "one pixel when zoomed out");
+        assert_eq!(Weights::Paper(50.0).points(0.0, 2.0) * 2.0, 1.0, "and at any zoom with lineweight 0");
         let pixels = Weights::Paper(10.0).points(0.33, 2.0) * 2.0;
         assert!(pixels.fract() == 0.0 && (pixels - 6.6).abs() < 1.0, "{pixels}");
         assert_eq!(Weights::Paper(10.0).points(0.25, 1.0), 2.0, "a half goes to the even number, as in WGSL");
@@ -1173,7 +1174,8 @@ mod tests {
         l.prims = prims;
         for weights in [Weights::Off, Weights::Screen, Weights::Paper(4.0)] {
             let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), weights);
-            assert!(m.line_vertices() > 0 && m.tri_vertices() > 0 && m.quad_instances() >= 6, "{weights:?}");
+            assert!(m.tri_vertices() > 0 && m.quad_instances() >= 6, "{weights:?}");
+            assert_eq!(m.line_vertices() == 0, matches!(weights, Weights::Paper(_)), "{weights:?}: a layout has quads alone");
             assert_eq!([m.lines.capacity(), m.tris.capacity(), m.quads.capacity()], [m.lines.len(), m.tris.len(), m.quads.len()], "{weights:?}");
         }
     }

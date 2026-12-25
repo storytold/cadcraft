@@ -194,12 +194,27 @@ pub fn system_text(s: &Session) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+fn has_dxf_start(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim);
+    lines.next() == Some("0") && lines.next() == Some("SECTION")
+}
+
+fn has_dxf_eof(text: &str) -> bool {
+    let mut lines = text.trim_end().lines().rev().map(str::trim);
+    lines.next() == Some("EOF") && lines.next() == Some("0")
+}
+
+/// A DXF payload that begins like a drawing but has lost its final EOF record. The file reader
+/// deliberately recovers such files; a clipboard import must not replace a good copy with one.
+pub fn incomplete_system_text(text: &str) -> bool {
+    has_dxf_start(text) && !has_dxf_eof(text)
+}
+
 /// Make DXF text (from the system clipboard) the clipboard: its model space objects with what
 /// they reference, the base point from `$INSBASE`. `false` (clipboard unchanged) when the text
-/// isn't a DXF drawing with objects.
+/// isn't a complete DXF drawing with objects.
 pub fn load_system_text(s: &mut Session, text: &str) -> bool {
-    let mut lines = text.lines().map(str::trim);
-    if lines.next() != Some("0") || lines.next() != Some("SECTION") || text.len() > 256 << 20 {
+    if !has_dxf_start(text) || !has_dxf_eof(text) || text.len() > 256 << 20 {
         return false;
     }
     let Some(hooks) = super::file::io() else { return false };

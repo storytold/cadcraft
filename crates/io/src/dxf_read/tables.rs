@@ -286,7 +286,18 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                         fields.insert(field.to_string(), v);
                     }
                 }
-                fields.extend(crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes));
+                // The xdata overrides the group: the DWG bridge supplies a zero group for what a
+                // DWG has no field for (DIMFXL before 2007), and our xdata has the value. Not the
+                // jog angle, which our files can carry in both (for older CADCraft versions):
+                // another editor may have changed the group but left the xdata as it was, so there
+                // the xdata only stands in for a missing or unusable group.
+                for (field, v) in crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes) {
+                    if field == "jogAngle" {
+                        fields.entry(field).or_insert(v);
+                    } else {
+                        fields.insert(field, v);
+                    }
+                }
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
                 dim_style_names.put(&mut d.dim_styles, &name, st);

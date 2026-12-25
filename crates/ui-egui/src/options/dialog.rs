@@ -515,6 +515,14 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         {
             changes.insert("PICKDRAG".into(), json!(if two_clicks { 0 } else { 2 }));
         }
+        let mut deselects = st.pickdeselect;
+        if left
+            .checkbox(&mut deselects, crate::tl!("Click empty space to clear the selection"))
+            .on_hover_text(crate::tl!("Turned off, the click starts a selection window and keeps what is selected."))
+            .changed()
+        {
+            changes.insert("PICKDESELECT".into(), json!(i32::from(deselects)));
+        }
         if left.checkbox(&mut grouping, crate::tl!("Object grouping")).changed() {
             changes.insert("PICKSTYLE".into(), json!((st.pickstyle & !1) | u8::from(grouping)));
         }

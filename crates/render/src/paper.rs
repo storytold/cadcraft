@@ -433,6 +433,9 @@ pub struct SavedPlot {
     pub scale: Option<f64>,
     /// Centre the plot on the printable area.
     pub center: bool,
+    /// The plot area is "extents" (and not a window): a layout's extents are placed on the
+    /// printable area like model space, centred or at the plot offset (#3821).
+    pub extents: bool,
 }
 
 impl SavedPlot {
@@ -456,7 +459,8 @@ pub fn saved_plot(page: &PageSetup) -> SavedPlot {
         .filter(|w| w.width() > 0.0 && w.height() > 0.0);
     let fit = page.scale_to_fit && (window.is_some() || page.plot_area.eq_ignore_ascii_case("extents"));
     let scale = Some(page.scale).filter(|s| !page.scale_to_fit && s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > 1e-9);
-    SavedPlot { window, fit, scale, center: page.center }
+    let extents = window.is_none() && page.plot_area.eq_ignore_ascii_case("extents");
+    SavedPlot { window, fit, scale, center: page.center, extents }
 }
 
 /// The area a placed plot shows, in paper units: the printable area, cut to the plot window when
