@@ -22,6 +22,7 @@ pub(crate) mod groups;
 pub(crate) mod hatch;
 mod image;
 pub(crate) mod inquiry;
+pub use inquiry::hatch_area;
 pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
@@ -45,6 +46,7 @@ pub(crate) mod props;
 pub use blocks::library::{clear_library_cache, list_library, read_library_file};
 pub use dimstyle_cli::usable_dim_style_name;
 pub use draw2::breakline::BreaklineOptions;
+pub use layer::state_is_applied as layer_state_is_applied;
 pub(crate) use props::UNIT_RANGES;
 pub use props::{MatchProps, text_styles_in_use};
 pub(crate) use props::{current_color_value, set_current_color_value};
@@ -63,6 +65,7 @@ pub use txt2mtxt::Txt2MtxtOptions;
 mod ucs;
 mod utility;
 mod view;
+pub use view::WHEEL_NOTCH;
 
 pub mod curves;
 pub mod helpers;
@@ -94,6 +97,9 @@ pub struct CommandSpec {
     pub interactive: Option<Factory>,
     /// Can run inside another command with a leading apostrophe.
     pub transparent: bool,
+    /// The result only describes existing objects: a caller that chains commands by the handles
+    /// they return (`{last}` in `cadcraft-cli run`) passes over it.
+    pub report_only: bool,
 }
 
 impl CommandSpec {
@@ -110,6 +116,7 @@ impl CommandSpec {
             undoable: true,
             interactive: None,
             transparent: false,
+            report_only: false,
         }
     }
     pub const fn menu(mut self, m: &'static [&'static str]) -> Self {
@@ -142,6 +149,10 @@ impl CommandSpec {
     }
     pub const fn transparent(mut self) -> Self {
         self.transparent = true;
+        self
+    }
+    pub const fn report_only(mut self) -> Self {
+        self.report_only = true;
         self
     }
     pub fn info(&self, s: &Session) -> CommandInfo {

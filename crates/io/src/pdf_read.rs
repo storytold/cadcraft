@@ -50,6 +50,12 @@ const MAX_POLY_VERTS: usize = 100_001;
 const MAX_GLYPHS: usize = 2_000_000;
 /// Characters one glyph may stand for (a ToUnicode entry may map a code to a string of any length).
 const MAX_GLYPH_CHARS: usize = 32;
+/// Fills remembered as backgrounds for white ink; past this, white ink is the automatic colour.
+const MAX_BACKDROPS: usize = 1_000;
+/// The margin, in drawing units, for comparing the box of white ink with the box of a fill. Cut
+/// points are interpolated and land a rounding step off an edge, so a box that is this thin or
+/// less has no area, and ink on an edge counts as on the fill.
+const BOX_EPS: f64 = 1e-9;
 /// Characters of text read from one page.
 const MAX_TEXT_CHARS: usize = 4_000_000;
 /// A page is refused when its sides, in points, are not between these.
@@ -250,6 +256,11 @@ struct Collector {
     clips: Vec<Option<Rect>>,
     /// What was drawn only approximately, by description.
     approx: BTreeMap<&'static str, usize>,
+    /// The bounding boxes (drawing units) of the fills drawn so far, for pure white ink: white over
+    /// a fill is part of the picture, white over the bare page is the colour of the paper.
+    backdrops: Vec<(Vec2, Vec2)>,
+    /// Whether a fill was not remembered because `backdrops` was full.
+    backdrops_full: bool,
 }
 
 fn v3(p: Vec2) -> Vec3 {
@@ -261,7 +272,8 @@ fn pt(p: Point) -> Vec2 {
 }
 
 /// A PDF colour as a drawing colour; black and white (which a sheet of paper and a drawing screen
-/// swap) become the automatic colour 7.
+/// swap) become the automatic colour 7. White ink over a fill is made true white afterwards, by
+/// [`Collector::ink`].
 fn color_of(paint: &Paint<'_>) -> Option<Color> {
     let Paint::Color(c) = paint else { return None };
     let [r, g, b, a] = c.to_rgba().to_rgba8();
@@ -278,6 +290,18 @@ fn color_of(paint: &Paint<'_>) -> Option<Color> {
 /// shading such as 245, 245, 245 is barely visible on paper, but as a solid hatch on a dark screen
 /// it hides the text drawn over it (which turns white there).
 const NEAR_WHITE: u8 = 240;
+
+/// Whether the paint is exactly white, at any opacity.
+fn is_pure_white(paint: &Paint<'_>) -> bool {
+    matches!(paint, Paint::Color(c) if { let [r, g, b, _] = c.to_rgba().to_rgba8(); (r, g, b) == (255, 255, 255) })
+}
+
+/// The corners of the box around the points (infinite and inverted when there are none).
+fn bounds(points: impl Iterator<Item = Vec2>) -> (Vec2, Vec2) {
+    points.fold((Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)), |(lo, hi), p| {
+        (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
+    })
+}
 
 fn is_white(paint: &Paint<'_>) -> bool {
     matches!(paint, Paint::Color(c) if { let [r, g, b, a] = c.to_rgba().to_rgba8(); a > 0 && r.min(g).min(b) >= NEAR_WHITE })
@@ -307,7 +331,46 @@ impl Collector {
             failure: None,
             clips: Vec::new(),
             approx: BTreeMap::new(),
+            backdrops: Vec::new(),
+            backdrops_full: false,
         }
+    }
+
+    /// [`Collector::ink`] for the vertices of a stroke that is drawn. A stroke with an arc is judged
+    /// by its arc-aware box, since an arc can bow past its end points.
+    fn stroke_ink(&mut self, color: Color, white: bool, verts: &[PolyVertex], closed: bool) -> Color {
+        if !white {
+            return color;
+        }
+        let (lo, hi) = if verts.iter().any(|v| v.bulge != 0.0) {
+            let b = Polyline { vertices: verts.to_vec(), closed }.bounds();
+            (b.min, b.max)
+        } else {
+            bounds(verts.iter().map(|v| v.p))
+        };
+        self.ink(color, white, lo, hi)
+    }
+
+    /// The colour for ink that is `white` (pure white in the PDF) and was given `color` by
+    /// [`color_of`]: it stays true white when the box `lo`..`hi` lies inside the box of a fill
+    /// already drawn, and is the automatic colour otherwise. Any other ink keeps `color`.
+    fn ink(&mut self, color: Color, white: bool, lo: Vec2, hi: Vec2) -> Color {
+        // The ends of a line cut to a rectangle are interpolated and can land a rounding step beyond
+        // an edge they lie on, as `relation` allows for.
+        if !white {
+            return color;
+        }
+        let over = self
+            .backdrops
+            .iter()
+            .any(|(blo, bhi)| blo.x - BOX_EPS <= lo.x && blo.y - BOX_EPS <= lo.y && hi.x <= bhi.x + BOX_EPS && hi.y <= bhi.y + BOX_EPS);
+        if over {
+            return Color::True(Rgb(255, 255, 255));
+        }
+        if self.backdrops_full {
+            self.approximated("white lines or text that may lie on a fill past the 1000th, kept as the automatic colour");
+        }
+        color
     }
 
     fn approximated(&mut self, what: &'static str) {
@@ -462,21 +525,28 @@ impl Collector {
             self.approximated("translucent objects drawn opaque");
         }
         let clip = self.clip();
+        let white = is_pure_white(paint);
         for (verts, closed) in self.subpaths(path, to_page) {
             let Some((lo, hi)) = clip else {
+                let color = self.stroke_ink(color, white, &verts, closed);
                 self.add_poly(verts, closed, color, weight);
                 continue;
             };
             match relation(&verts, closed, lo, hi) {
-                Relation::Inside => self.add_poly(verts, closed, color, weight),
+                Relation::Inside => {
+                    let color = self.stroke_ink(color, white, &verts, closed);
+                    self.add_poly(verts, closed, color, weight);
+                }
                 Relation::Outside => {}
                 Relation::Crossing if verts.iter().all(|v| v.bulge == 0.0) => {
                     for run in clipped_runs(&verts, closed, lo, hi) {
+                        let color = self.stroke_ink(color, white, &run, false);
                         self.add_poly(run, false, color, weight);
                     }
                 }
                 Relation::Crossing => {
                     self.approximated("curved lines crossing a clip kept whole");
+                    let color = self.stroke_ink(color, white, &verts, closed);
                     self.add_poly(verts, closed, color, weight);
                 }
             }
@@ -542,6 +612,20 @@ impl Collector {
             self.approximated("curved fill boundaries sampled for winding-rule conversion");
         }
         let verts = loops.iter().map(|l| l.vertices.len()).sum();
+        if self.backdrops.len() >= MAX_BACKDROPS {
+            self.backdrops_full = true;
+        } else {
+            // A bulged edge can bow past its end points, so the box is the arc-aware one.
+            let boxes = loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.bounds());
+            // A box with no area paints nothing and is no backdrop: collinear points along a page
+            // axis, or a fill that only touches a clip edge and is cut to a sliver by rounding.
+            if let Some(b) = boxes.reduce(|a, b| a.union(&b))
+                && b.max.x - b.min.x > BOX_EPS
+                && b.max.y - b.min.y > BOX_EPS
+            {
+                self.backdrops.push((b.min, b.max));
+            }
+        }
         let hatch = Hatch {
             pattern: "SOLID".into(),
             solid: true,
@@ -623,6 +707,8 @@ impl Collector {
             }
             self.filled.clear();
         }
+        // Only a glyph that is drawn counts towards a read note.
+        let color = self.ink(color, is_pure_white(paint), middle, middle);
         // The characters this glyph adds, and a space before them, against the page's text budget.
         let Some(left) = self.text_left.checked_sub(ch.chars().count().saturating_add(1)) else {
             return self.fail(&format!("more than {MAX_TEXT_CHARS} characters of text on the page"));
@@ -791,7 +877,6 @@ enum Relation {
 }
 
 fn relation(verts: &[PolyVertex], closed: bool, lo: Vec2, hi: Vec2) -> Relation {
-    const EPS: f64 = 1e-9;
     if lo.x >= hi.x || lo.y >= hi.y {
         return Relation::Outside;
     }
@@ -806,7 +891,7 @@ fn relation(verts: &[PolyVertex], closed: bool, lo: Vec2, hi: Vec2) -> Relation 
         min = bounds.min;
         max = bounds.max;
     }
-    if min.x >= lo.x - EPS && min.y >= lo.y - EPS && max.x <= hi.x + EPS && max.y <= hi.y + EPS {
+    if min.x >= lo.x - BOX_EPS && min.y >= lo.y - BOX_EPS && max.x <= hi.x + BOX_EPS && max.y <= hi.y + BOX_EPS {
         Relation::Inside
     } else if max.x < lo.x || min.x > hi.x || max.y < lo.y || min.y > hi.y {
         Relation::Outside

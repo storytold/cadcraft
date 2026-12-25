@@ -41,8 +41,15 @@ mod outline;
 
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
+/// Chord tolerance on paper (mm), finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
+const TOLERANCE_MM: f64 = 0.005;
+/// How much flatter the arcs of a hatch with thousands of round loops may be, so that it is still
+/// filled: at most a dot of a 500 dpi plotter.
+const COARSER_HATCHES: &[f64] = &[3.0, 10.0];
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
 const MAX_SHEET_MM: f64 = 5080.0;
+/// Maximum per-side variation treated as the same paper for a saved PDF half-turn.
+const SAME_PAPER_TOLERANCE_MM: f64 = 0.5;
 /// Most sheets (pages) in one file.
 pub const MAX_PAGES: usize = 256;
 /// Most PDF layers in one file; objects on further layers print without one.
@@ -73,9 +80,10 @@ pub struct PdfOptions {
     pub fit: Option<bool>,
     /// Plot scale in paper units per drawing unit (when not fitting).
     pub scale: Option<f64>,
-    /// Model-space plot placement. `None` keeps the legacy centered behavior.
+    /// Plot placement, for model space and for a layout's saved window or extents. `None` keeps the
+    /// legacy centered behavior (a layout: its saved centring, or the offset when one is given).
     pub center: Option<bool>,
-    /// Model-space X/Y plot offset in millimetres from the printable area's lower-left corner.
+    /// X/Y plot offset in millimetres from the printable area's lower-left corner, used when not centred.
     pub offset: Option<[f64; 2]>,
     /// Plot object lineweights. Default: the layout's setting; on for model space.
     pub lineweights: Option<bool>,
@@ -85,6 +93,14 @@ pub struct PdfOptions {
     /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
     /// instead of the extents. Ignored for layouts.
     pub window: Option<Bounds2>,
+    /// Model space, with [`PdfOptions::window`]: the twist (radians, as VIEWTWIST) of the view the
+    /// window was picked in (#3401). The window is then square to that view (drawing coordinates
+    /// turned by it about the origin) and the plot turns by it instead of by the current view, so
+    /// `Some(0.0)` plots unturned. `None`: a window in drawing coordinates, turned with the view.
+    pub twist: Option<f64>,
+    /// The PLOT Display rectangle is already in the turned view's coordinates.
+    /// Other windows without a [`PdfOptions::twist`] are in world coordinates and turn with the drawing.
+    pub window_in_view: bool,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
     /// With `layers`: objects on layers that are off are plotted on PDF layers that start
@@ -110,6 +126,10 @@ pub struct PdfOptions {
     /// Plot objects with their transparency (PDF alpha). `None` = the page setup's "Plot
     /// transparency" (off for model space).
     pub plot_transparency: Option<bool>,
+    /// Layouts only: the layout's extents are placed on the printable area like model space, at
+    /// the centre or at `offset` (a saved "extents" plot area, #3821). Filled in from the page
+    /// setup, not read from JSON.
+    pub extents: bool,
     /// The live Model tab view `(twist in radians, centre)` overriding the drawing's saved
     /// `*Active` VPORT tile. The engine supplies it: on a tiled Model tab the current tile's view
     /// lives in the session, and the drawing's saved tiles stay at their first tile's view.
@@ -131,6 +151,8 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            twist: None,
+            window_in_view: false,
             layers: true,
             include_off_layers: false,
             links: Vec::new(),
@@ -139,6 +161,7 @@ impl Default for PdfOptions {
             hyperlinks: true,
             portrait_media: false,
             plot_transparency: None,
+            extents: false,
             model_view: None,
         }
     }
@@ -146,8 +169,10 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
-    /// hyperlinks?: bool, plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
+    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
+    /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
+    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -173,10 +198,13 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            twist: num("twist").map(f64::to_radians),
+            window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
+            extents: false,
             model_view: model_view(v.get("modelView")),
         }
     }
@@ -201,7 +229,7 @@ fn offset(v: Option<&Value>) -> Option<[f64; 2]> {
     valid_plot_offset([x, y]).then_some([x, y])
 }
 
-fn valid_plot_offset(offset: [f64; 2]) -> bool {
+pub(crate) fn valid_plot_offset(offset: [f64; 2]) -> bool {
     offset.iter().all(|v| v.is_finite() && v.abs() <= paper::MAX_PLOT_OFFSET_MM)
 }
 
@@ -556,6 +584,8 @@ impl Groups {
 struct SheetPage {
     /// Page size in points.
     media: Vec2,
+    /// The saved rotation is opposite the ordinary orientation for this sheet size.
+    half_turn: bool,
     /// What it draws, the mapping to points and the plot area (points).
     list: cadcraft_render::DisplayList,
     map: Map,
@@ -594,19 +624,35 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     if o.scale.is_none() {
         o.scale = saved.scale;
     }
-    if o.center.is_none() && saved.window.is_some() {
-        o.center = Some(saved.center);
+    o.extents = saved.extents;
+    if saved.window.is_some() || saved.extents {
+        // An explicit offset without a `center` is placed there: it wins over the saved centring.
+        if o.center.is_none() {
+            o.center = Some(saved.center && o.offset.is_none());
+        }
+        // The saved plot offset is in millimetres, as the options' offset is.
+        if o.offset.is_none() && o.center == Some(false) {
+            o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
+        }
     }
     o
 }
 
-/// The model-space plot twist and centre: the live Model tab view [`PdfOptions::model_view`]
-/// when the engine supplied one, else the drawing's saved `*Active` viewport tile.
+/// The one twist (and its centre) a model-space plot turns by: that of the view its window was
+/// picked in ([`PdfOptions::twist`]), else the live Model tab view [`PdfOptions::model_view`] when
+/// the engine supplied one, else the drawing's saved `*Active` viewport tile.
 pub(crate) fn plot_view_twist(d: &Drawing, o: &PdfOptions) -> Option<(f64, Vec2)> {
-    match o.model_view {
-        Some((twist, center)) => Drawing::model_plot_twist(twist, center),
-        None => d.active_model_view_twist(),
+    match (o.window.and(o.twist), o.model_view) {
+        (Some(twist), _) => Drawing::model_plot_twist(twist, Vec2::ZERO),
+        (None, Some((twist, center))) => Drawing::model_plot_twist(twist, center),
+        (None, None) => d.active_model_view_twist(),
     }
+}
+
+/// How a plot turned by `twist` turns its window on the sheet: with the drawing, except a window
+/// already square to the turned view ([`PdfOptions::window_in_view`], or its own [`PdfOptions::twist`]).
+pub(crate) fn window_turn(o: &PdfOptions, twist: Option<(f64, Vec2)>) -> Option<(f64, Vec2)> {
+    twist.filter(|_| !o.window_in_view && o.twist.is_none())
 }
 
 /// The bounds of `b` turned by a plot's view twist about its centre (`b` itself without one).
@@ -622,6 +668,16 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let saved = with_saved_setup(d, space, o);
     let o = &saved;
     let page = page_for(d, space, o)?;
+    // The landscape flag accounts for the quarter-turn parity, but loses which of the two
+    // opposite directions the file requested. Match the short and long sides independently of
+    // dimension order, allowing small device-reported size differences but not a change of
+    // paper or orientation.
+    let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
+        matches!(rotation, 2 | 3)
+            && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+            && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+            && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
+    });
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -629,6 +685,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
         tolerance: 0.001,
+        coarser_hatches: COARSER_HATCHES,
         min_dash: 0.0,
         text: true,
         linetypes: true,
@@ -640,6 +697,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         on_screen: false,
         skip_viewport: None,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
     };
@@ -651,27 +709,24 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     }
     let k = unit_mm * PT_PER_MM;
     let window = o.window.filter(|w| !w.is_empty());
+    let window_twist = window_turn(o, twist);
+    let window_bounds = window.map(|w| turned_bounds(w, window_twist));
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
-    // Chord tolerance: about 0.05 mm on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
-    let est = plot_scale(&turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, fit, o.scale);
-    let tol = 0.05 / unit_mm / est.max(1e-300);
+    let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
+    let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
+    let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
-    // With a view twist the fitted bounds are the rotated view's, not the window's —
-    // unless the caller gave an explicit window, which rotates with the view (as PNG).
-    let b = match (twist, window) {
-        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
-        (_, Some(w)) => w,
-        _ => list.bounds,
-    };
+    let b = window_bounds.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, o.scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
-    let placed = fit || window.is_some() || matches!(space, Space::Model);
+    // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
+    let placed = fit || window.is_some() || o.extents || matches!(space, Space::Model);
     let map = if placed {
-        let by = if window.is_some() { &Space::Model } else { space };
+        let by = if window.is_some() || o.extents { &Space::Model } else { space };
         let (from, to) = placement(by, &b, fit, &sheet, o);
         Map { from, s, to, k }
     } else {
@@ -681,20 +736,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut list = list;
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
-    let clip_pt = match window {
-        // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
-        // Under a twist the placed bounds are the rotated window's, so the bounding clip rect is
-        // taken from those and `clip_poly` below intersects it with the slanted window polygon.
+    let clip_pt = match window_bounds {
+        // Clip to the placed window (#3087). A turned world window also gets a polygon clip below.
         Some(w) => {
-            let rotated;
-            let placed_w = match twist {
-                Some((t, c)) => {
-                    rotated = Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t)));
-                    &rotated
-                }
-                None => &w,
-            };
-            let c = paper::plot_area(&sheet.printable, Some((placed_w, map.from, map.s, map.to)));
+            let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
@@ -710,10 +755,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
             }
         }
     }
-    // Under a twist the window on the sheet is a parallelogram: clip to it
+    // Under a twist a world window on the sheet is a parallelogram: clip to it
     // (intersected with the printable area), as PNG blanks to it. Computed
     // before links so annotations outside it are dropped too.
-    let clip_poly = match (twist, window) {
+    let clip_poly = match (window_twist, window) {
         (Some((t, c)), Some(w)) => {
             let poly: Vec<Vec2> = w.corners().iter().map(|p| (c + (*p - c).rotate(t) - map.from) * map.s + map.to).collect();
             let clipped = clip_polygon_rect(poly, &sheet.printable);
@@ -722,7 +767,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         _ => None,
     };
     let links = links(&list, &map, &clip_pt, clip_poly.as_deref(), links_to);
-    Ok(SheetPage { media, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
+    Ok(SheetPage { media, half_turn, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -985,14 +1030,26 @@ fn write_page(
     for (r, url) in p.links.iter().filter(|_| !turned) {
         let Some(uri) = uri(url) else { continue };
         // Annotation rectangles are given top-down, like the writer's page surface.
-        let Some(rect) = Rect::from_ltrb(r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32) else { continue };
+        let (left, top, right, bottom) = if p.half_turn {
+            (w - r.max.x as f32, r.min.y as f32, w - r.min.x as f32, r.max.y as f32)
+        } else {
+            (r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32)
+        };
+        let Some(rect) = Rect::from_ltrb(left, top, right, bottom) else { continue };
         let link = LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into()));
         page.add_annotation(Annotation::new_link(link, None));
     }
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up). Turned: the
     // sheet's (x, y) lands at (h - y, x) on the page, y up.
-    let to_page = if turned { Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w) } else { Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h) };
+    // The saved half-turn moves both the marks and their clip around the sheet's centre,
+    // without changing the media box. On portrait printer media combine it with the quarter turn.
+    let to_page = match (turned, p.half_turn) {
+        (false, false) => Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h),
+        (false, true) => Transform::from_row(-1.0, 0.0, 0.0, 1.0, w, 0.0),
+        (true, false) => Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w),
+        (true, true) => Transform::from_row(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+    };
     surface.push_transform(&to_page);
     // Clip to the plot area.
     let mut drawn = Ok(());
@@ -1552,6 +1609,58 @@ mod saved_setup_tests {
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
     }
 
+    /// #3401: a window with the twist of the view it was picked in turns the sheet by that twist
+    /// alone, not also by the live or the saved view's, and covers the same area in PNG and PDF.
+    #[test]
+    fn a_window_with_its_own_twist_turns_once_and_covers_the_same_area_as_png() {
+        let t = 30f64.to_radians();
+        let mut d = Drawing::new_metric();
+        // A cross along the turned axes, through the window's centre and past its sides.
+        for (a, b) in [((-100.0, 30.0), (200.0, 30.0)), ((50.0, -100.0), (50.0, 200.0))] {
+            let at = |(x, y): (f64, f64)| {
+                let p = Vec2::new(x, y).rotate(-t);
+                Vec3::new(p.x, p.y, 0.0)
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: at(a), b: at(b) })).unwrap();
+        }
+        let view = Vec2::new(60.0, -20.0);
+        d.vports.push(cadcraft_doc::VportConfig {
+            name: cadcraft_doc::VportConfig::ACTIVE.into(),
+            tiles: vec![cadcraft_doc::VportTile { twist: t, center: view, ..Default::default() }],
+        });
+        let o = json!({"output": "png", "resolution": 100, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "window": [[0, 0], [100, 60]], "twist": 30, "modelView": {"twist": 0.9, "center": [view.x, view.y]}});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        assert!((p.list.verts[0].y - p.list.verts[1].y).abs() < 1e-9, "the line is level: {:?}", p.list.verts);
+        assert!(p.clip_poly.is_none(), "the window is square to the sheet");
+        assert!((p.clip_pt.width() / p.clip_pt.height() - 100.0 / 60.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        // The cross reaches all four sides, so its ink spans the window.
+        let pm = tiny_skia::Pixmap::decode_png(&crate::plotter::plot(&d, &Space::Model, &o).unwrap()).unwrap();
+        let ink: Vec<Vec2> = (0..pm.height())
+            .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
+            .filter(|(x, y)| pm.pixel(*x, *y).is_some_and(|c| c.red() < 200))
+            .map(|(x, y)| Vec2::new(f64::from(x) + 0.5, f64::from(pm.height() - y) - 0.5) * (72.0 / 100.0))
+            .collect();
+        let ink = Bounds2::from_points(ink);
+        assert!((ink.min - p.clip_pt.min).len() < 2.0 && (ink.max - p.clip_pt.max).len() < 2.0, "PNG {ink:?}, PDF {:?}", p.clip_pt);
+    }
+
+    #[test]
+    fn display_in_a_twisted_view_fits_and_clips_to_the_pdf_rectangle() {
+        let d = Drawing::new_metric();
+        let opts = json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "modelView": {"twist": std::f64::consts::FRAC_PI_4, "center": [10, 20]},
+            "plotArea": "display", "window": [[-40, -5], [60, 45]],
+        });
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&opts), &[]).unwrap();
+        // 100 x 50 in view coordinates fits the 277 mm printable width without any extra turn.
+        assert!((p.map.s - 2.77).abs() < 1e-9, "scale {}", p.map.s);
+        assert!((p.clip_pt.width() / p.map.k - 277.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!((p.clip_pt.height() / p.map.k - 138.5).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!(p.clip_poly.is_none(), "the Display rectangle needs no slanted clip");
+    }
+
     /// A window clip polygon that cannot be built (a non-finite point, too few
     /// points or an out-of-range coordinate) fails the page instead of silently
     /// falling back to the rectangle clip alone.
@@ -1561,6 +1670,7 @@ mod saved_setup_tests {
         let mut writer = Writer::new(kr::SerializeSettings::default(), metadata);
         let page = SheetPage {
             media: Vec2::new(595.0, 842.0),
+            half_turn: false,
             list: cadcraft_render::DisplayList::default(),
             map: Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 },
             clip_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
@@ -1607,5 +1717,176 @@ mod saved_setup_tests {
         let m = map(&d, json!({"scale": 0.25}));
         assert!((m.s - 0.25).abs() < 1e-12, "{}", m.s);
         assert!(m.from.dist(Vec2::new(428.0, 297.0)) < 1e-9 && m.to.dist(Vec2::new(148.5, 105.0)) < 1e-9, "still placed: {:?} {:?}", m.from, m.to);
+    }
+}
+
+/// A layout's saved "extents" plot area honours "Center the plot" and the plot offset (#3821).
+#[cfg(test)]
+mod extents_placement_tests {
+    use super::*;
+    use cadcraft_doc::{Common, EntityKind, Layout, Line};
+    use cadcraft_geom::Vec3;
+    use serde_json::json;
+
+    /// Margins `[left, bottom, right, top]` that differ on every side, so a centre taken on the
+    /// whole sheet instead of the printable area shows.
+    const MARGINS: [f64; 4] = [5.0, 8.0, 11.0, 3.0];
+    /// The drawn rectangle, away from the origin.
+    const RECT: ((f64, f64), (f64, f64)) = ((30.0, 40.0), (230.0, 150.0));
+
+    /// An A4 landscape layout (297 x 210 mm) with a rectangle of four lines, set up as `edit` says.
+    fn drawing(edit: impl FnOnce(&mut PageSetup)) -> Drawing {
+        let mut d = Drawing::new_metric();
+        let mut l = Layout::new("L1", 3);
+        l.page = PageSetup {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            landscape: true,
+            margins_mm: MARGINS,
+            paper_mm: Some(true),
+            plot_area: "extents".into(),
+            ..PageSetup::default()
+        };
+        edit(&mut l.page);
+        d.layouts.push(l);
+        let ((x0, y0), (x1, y1)) = RECT;
+        for (a, b) in [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))] {
+            let line = EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+            d.add(&Space::Paper("L1".into()), Common::default(), line).unwrap();
+        }
+        d
+    }
+
+    fn map(d: &Drawing, opts: serde_json::Value) -> Map {
+        sheet(d, &Space::Paper("L1".into()), &PdfOptions::from_json(&opts), &[]).unwrap().map
+    }
+
+    /// Where the rectangle's lower-left corner lands on the sheet, in paper units.
+    fn rect_min_on_sheet(m: &Map) -> Vec2 {
+        let ((x0, y0), _) = RECT;
+        (Vec2::new(x0, y0) - m.from) * m.s + m.to
+    }
+
+    /// Printable area of the sheet above, from the margins: x 5 to 286, y 8 to 207.
+    fn printable_min() -> Vec2 {
+        Vec2::new(MARGINS[0], MARGINS[1])
+    }
+
+    fn printable_centre() -> Vec2 {
+        Vec2::new((MARGINS[0] + 297.0 - MARGINS[2]) / 2.0, (MARGINS[1] + 210.0 - MARGINS[3]) / 2.0)
+    }
+
+    #[test]
+    fn centred_extents_sit_on_the_printable_centre_at_1_to_1() {
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({}));
+        assert_eq!(m.s, 1.0);
+        // The rectangle is 200 x 110: its lower-left corner is half of that from the centre.
+        let want = printable_centre() - Vec2::new(100.0, 55.0);
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+    }
+
+    #[test]
+    fn extents_that_are_not_centred_sit_at_the_plot_offset() {
+        let d = drawing(|p| {
+            p.center = false;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({}));
+        let want = printable_min() + Vec2::new(12.0, 7.0);
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        // No offset saved: the printable corner.
+        let d = drawing(|p| p.center = false);
+        assert!(rect_min_on_sheet(&map(&d, json!({}))).dist(printable_min()) < 1e-9);
+    }
+
+    /// Scale to fit placed the extents on the printable centre whatever the flag said.
+    #[test]
+    fn fitted_extents_follow_the_centre_flag_too() {
+        let fit = (281.0_f64 / 200.0).min(199.0 / 110.0);
+        let d = drawing(|p| {
+            p.scale_to_fit = true;
+            p.center = true;
+        });
+        let m = map(&d, json!({}));
+        assert!((m.s - fit).abs() < 1e-9, "scale {}", m.s);
+        let want = printable_centre() - Vec2::new(100.0, 55.0) * fit;
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        let d = drawing(|p| {
+            p.scale_to_fit = true;
+            p.center = false;
+            p.plot_offset = [2.0, 1.0];
+        });
+        let want = printable_min() + Vec2::new(2.0, 1.0);
+        assert!(rect_min_on_sheet(&map(&d, json!({}))).dist(want) < 1e-9);
+    }
+
+    /// The saved offset is in millimetres (DXF groups 46 and 47), also when the paper units are inches.
+    #[test]
+    fn the_plot_offset_is_in_millimetres() {
+        let d = drawing(|p| {
+            p.paper_mm = Some(false);
+            p.margins_mm = [25.4, 25.4, 25.4, 25.4];
+            p.center = false;
+            p.plot_offset = [12.7, 6.35];
+        });
+        // Paper units are inches: the printable corner is one inch in, the offset 12.7 and 6.35 mm, 0.5 and 0.25 inch.
+        let m = map(&d, json!({}));
+        let want = Vec2::new(1.0 + 0.5, 1.0 + 0.25);
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+    }
+
+    /// Explicit options still win over the saved setup.
+    #[test]
+    fn explicit_options_override_the_saved_centring() {
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({"center": false, "offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(printable_min() + Vec2::new(10.0, 20.0)) < 1e-9);
+        let d = drawing(|p| p.center = false);
+        let m = map(&d, json!({"center": true}));
+        assert!(rect_min_on_sheet(&m).dist(printable_centre() - Vec2::new(100.0, 55.0)) < 1e-9);
+    }
+
+    /// An explicit offset with no `center` is placed at that offset whatever the saved centring is;
+    /// `center: true` keeps the sheet centred, and a saved offset gives way to the call's.
+    #[test]
+    fn an_offset_without_center_wins_over_the_saved_centring() {
+        let want = printable_min() + Vec2::new(10.0, 20.0);
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({"offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        let m = map(&d, json!({"center": true, "offset": [10.0, 20.0]}));
+        let centred = printable_centre() - Vec2::new(100.0, 55.0);
+        assert!(rect_min_on_sheet(&m).dist(centred) < 1e-9, "center: true stays centred, got {:?}", rect_min_on_sheet(&m));
+        let d = drawing(|p| {
+            p.center = false;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({"offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "the call's offset beats the saved one");
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({}));
+        assert!(rect_min_on_sheet(&m).dist(centred) < 1e-9, "no option keeps the saved centring");
+    }
+
+    /// The plain 1:1 plot of the sheet, and the plot areas that are not placed, keep the layout's
+    /// own origin whatever the centre flag and offset say.
+    #[test]
+    fn the_plain_plot_and_the_other_plot_areas_stay_unplaced() {
+        let d = drawing(|p| {
+            p.center = true;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({"fit": false}));
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "fit: false without a scale is the plain plot");
+        for area in ["layout", "display", "limits", "view"] {
+            let d = drawing(|p| {
+                p.plot_area = area.into();
+                p.center = true;
+                p.plot_offset = [12.0, 7.0];
+            });
+            let m = map(&d, json!({}));
+            assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "plot area {area}");
+        }
     }
 }
