@@ -6571,12 +6571,12 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
     let arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
     let arc_twice = [arc.clone(), arc];
     let spur = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 3.0, 0.0), line(3.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)];
-    // A curve within a unit of the origin from (0,0) to (1,0), with a control point of next to no
+    // A curve from (0,0) to (10,0) that rises about a unit, with a control point of next to no
     // weight a million units away, and a line that starts half a unit from its end.
     let far_control = [
-        "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n1\n20\n0\n42\n1\n"
+        "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n10\n20\n0\n42\n1\n"
             .to_string(),
-        line(1.0, 0.5, 0.0, 0.0),
+        line(10.0, 0.5, 0.0, 0.0),
     ];
     for (name, edges, kept, area) in [
         ("a loop that crosses itself", &bow_tie[..], true, 0.0),
