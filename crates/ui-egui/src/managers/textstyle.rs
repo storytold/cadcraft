@@ -338,7 +338,7 @@ fn in_use(ctx: &egui::Context, app: &CadApp) -> Arc<Used> {
 
 /// The installed fonts, listed again only when the font set changes (a font folder added or
 /// removed, a rescan).
-fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
+pub(crate) fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
     let id = egui::Id::unique("textstyle_fonts");
     let generation = cadcraft_fonts::ttf::generation();
     if let Some((g, v)) = ctx.data(|m| m.get_temp::<(u64, Arc<Vec<FontEntry>>)>(id))

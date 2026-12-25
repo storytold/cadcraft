@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_doc::{Drawing, Entity, Handle};
+use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -97,8 +97,8 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
 /// (#4422); an unknown code keeps the source's units.
 fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>, Version, Vec<String>)> {
     let src = s.doc()?;
-    // The base point becomes the written drawing's origin: by default 0,0 for objects and the
-    // block's base point for a block.
+    // The base point becomes the written drawing's origin in X and Y: by default 0,0 for objects
+    // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
             // The written drawing is a drawing of its own.
@@ -110,6 +110,10 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
             let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects
+            // keep their heights and $INSBASE the base point's, so INSERT puts them back at the
+            // same height (#4423). `base` is a 2D point and says nothing about Z.
+            d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::new(0.0, 0.0, b.base.z)));
             // The block's coordinates are in its own units; a unitless block, or one with a code
             // outside $INSUNITS' 1 to 24 (a malformed file's), keeps the source's.
             if (1..=24).contains(&b.units) {
@@ -119,9 +123,13 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);
+            // The written drawing has the dynamic blocks without the blocks they came from.
+            super::roomtag::check_copy(src, cmd, hs.iter().filter_map(|h| src.entity(*h)).map(AsRef::as_ref))?;
             with_objects(src, hs.iter().filter_map(|h| src.entity(*h)).map(|e| moved(e, &m)))
         }
     };
+    let mut d = std::sync::Arc::new(d);
+    super::roomtag::refresh(&mut d);
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -171,12 +179,57 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
+    let mut ents: Vec<Entity> = ents.collect();
+    let copies = renumber(&mut d, &mut ents);
     for mut e in ents {
-        e.handle = d.new_handle();
+        super::roomtag::cut(&mut e);
         d.model.push(e);
     }
+    super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
     d
+}
+
+/// Give `ents` new handles of `d`, their links to each other following ([`relink`]). Returns the
+/// old and the new handle of each.
+pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Handle)> {
+    let copies: Vec<(Handle, Handle)> = ents.iter_mut().map(|e| (std::mem::replace(&mut e.handle, d.new_handle()), e.handle)).collect();
+    // Once every object has its new handle: a link can name an object that comes later.
+    relink(ents, &copies.iter().copied().collect());
+    copies
+}
+
+/// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
+/// handle to new) of the objects they follow. A dimension point whose object has no copy is no
+/// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
+pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+    ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
+}
+
+fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
+    match kind {
+        EntityKind::Dimension(dm) => dm.assoc.retain_mut(|a| {
+            let Some(&to) = copies.get(&a.handle) else { return false };
+            a.handle = to;
+            if let AssocSnap::Intersection { other } = &mut a.snap {
+                let Some(&to) = copies.get(other) else { return false };
+                *other = to;
+            }
+            true
+        }),
+        EntityKind::Hatch(h) => {
+            if h.loops.iter().flat_map(|l| &l.sources).any(|src| !copies.contains_key(src)) {
+                h.associative = false;
+                h.loops.iter_mut().for_each(|l| l.sources.clear());
+            }
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                if let Some(&to) = copies.get(src) {
+                    *src = to;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn moved(e: &Entity, m: &Mat3) -> Entity {

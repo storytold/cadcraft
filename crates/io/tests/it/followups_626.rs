@@ -137,12 +137,17 @@ fn newer_dimstyle_variables_are_table_groups_from_2004() {
     for v in [Version::R2004, Version::R2018] {
         let text = dxf(&d, v);
         let rec = dimstyle_record(&text, "Detail");
-        assert!(!rec.contains(&"DIMVARS"), "{v:?}: no DIMVARS xdata");
+        // Only the jog angle is also xdata (in radians), for older CADCraft versions that read group 50 as radians.
+        let at = rec.iter().position(|s| *s == "DIMVARS").expect("DIMVARS xdata");
+        let xdata = &rec[at..];
+        assert_eq!(xdata.iter().filter(|s| **s == "1070").count(), 1, "{v:?}: one DIMVARS entry");
+        let pos = xdata.windows(3).position(|w| w == ["1070", "50", "1040"]).expect("jog angle in the xdata");
+        assert!((xdata[pos + 3].parse::<f64>().unwrap() - 30f64.to_radians()).abs() < 1e-9, "{v:?}: xdata in radians");
         for code in ["49", "50", "90", "290", "345", "346", "347"] {
             assert!(rec.chunks(2).any(|p| p[0] == code), "{v:?}: group {code}");
         }
         let jog = rec.chunks(2).find(|p| p[0] == "50").unwrap()[1].parse::<f64>().unwrap();
-        assert!((jog - 30f64.to_radians()).abs() < 1e-9, "DIMJOGANG in radians: {jog}");
+        assert!((jog - 30.0).abs() < 1e-9, "{v:?}: DIMJOGANG in degrees: {jog}");
         let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
         assert_eq!(back.dim_style("Detail").unwrap(), &st, "{v:?}");
     }

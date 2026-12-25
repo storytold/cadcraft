@@ -1,3 +1,5 @@
+use crate::cmd::curves;
+
 use super::{
     Accept, EntityKind, Input, Interactive, Outcome, PlineAsk, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, added, arc_to_bulge, bad,
     bool_or, bulge_to_arc, distinct_points, f64_or, json, line, lwpoly, number, point_value, points_param, size_param, snap,
@@ -83,9 +85,48 @@ pub(super) struct LineM {
     handles: Vec<cadcraft_doc::Handle>,
     /// A first point picked as a deferred tangent/perpendicular, resolved by the next point.
     first: Option<snap::Deferred>,
+    /// Enter at the first point after an arc: the direction the line leaves the arc in. Only its
+    /// length is asked.
+    tangent: Option<Vec2>,
+    /// What was [`shown`] when Enter at the first point found the last line or arc: the saved
+    /// start (and tangent) mean nothing anywhere else, so the command ends if that changes.
+    continued_in: Option<Shown>,
+}
+
+/// A drawing and a space in it: the document, its name epoch and the space.
+type Shown = (Option<(u64, u64)>, cadcraft_doc::Space);
+
+/// What the session shows now. The Block Editor puts another drawing in the same document's model
+/// space: the name epoch moves when it opens or closes, and when Undo or Redo brings back another
+/// state.
+fn shown(s: &Session) -> Shown {
+    (s.state().ok().map(|st| (st.uid, st.names_epoch)), s.space())
 }
 
 impl LineM {
+    /// The drawing or space the line was continued in is no longer the one shown.
+    fn left_behind(&self, s: &Session) -> bool {
+        self.continued_in.as_ref().is_some_and(|c| *c != shown(s))
+    }
+    /// Enter at the first point: start where the last line or arc ended, tangent to an arc.
+    fn continue_last(&mut self, s: &mut Session) -> Step {
+        let Some(end) = curves::last_drawn_end(s) else {
+            s.echo("No line or arc to continue.");
+            return Step::Done;
+        };
+        s.last_point = end.at.xy();
+        s.last_point_z = (s.last_point, end.at.z);
+        self.pts.push(end.at.xy());
+        self.zs.push(end.at.z);
+        self.tangent = end.arc.then_some(end.dir);
+        self.continued_in = Some(shown(s));
+        Step::Continue
+    }
+    /// The far end of a first line of length `len` tangent to the arc it continues.
+    fn tangent_end(&self, len: f64) -> Option<Vec2> {
+        let [a] = self.pts.as_slice() else { return None };
+        Some(*a + self.tangent? * len)
+    }
     /// Draw the first segment from the deferred first point to `end`.
     fn resolve_first(&mut self, s: &mut Session, first: snap::Deferred, end: snap::LineEnd) -> Result<Step> {
         let Some((a, b)) = snap::resolve_deferred(snap::LineEnd::Deferred(first), end) else {
@@ -109,6 +150,9 @@ impl Interactive for LineM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.pts.len() {
+            1 if self.tangent.is_some() => {
+                Prompt::new("Specify length of line", Accept::POINT_OR_NUMBER).kw(&["Undo"]).base_opt(self.pts.last().copied()).distance()
+            }
             0 if self.first.is_some() => Prompt::new("Specify next point", Accept::POINT).kw(&["Undo"]).deferred(),
             0 => Prompt::new("Specify first point", Accept::POINT).deferred(),
             1 | 2 => Prompt::new("Specify next point", Accept::POINT).kw(&["Undo"]).base_opt(self.pts.last().copied()),
@@ -116,6 +160,10 @@ impl Interactive for LineM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.left_behind(s) {
+            s.echo("The drawing or space changed since the line was continued; LINE ended.");
+            return Ok(Step::Done);
+        }
         if self.pts.is_empty()
             && let Some(first) = self.first
         {
@@ -140,7 +188,29 @@ impl Interactive for LineM {
                 _ => {}
             }
         }
+        if self.tangent.is_some() && self.pts.len() == 1 && !matches!(&i, Input::Keyword(k) if k == "Undo") {
+            let len = match &i {
+                Input::Text(t) => number(t).ok_or_else(|| crate::EngineError::Other("Requires numeric distance or point.".into()))?,
+                Input::Point(p) => self.pts.last().map_or(0.0, |a| a.dist(*p)),
+                Input::Enter => return Ok(Step::Done),
+                _ => return Err(crate::EngineError::Other("Requires numeric distance or point.".into())),
+            };
+            if !len.is_finite() || len <= 0.0 {
+                return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
+            }
+            if let (Some(a), Some(b), Some(z)) = (self.pts.last().copied(), self.tangent_end(len), self.zs.last().copied()) {
+                self.handles.push(s.add_entity(line3(a.to3(z), b.to3(z)))?);
+                self.pts.push(b);
+                self.zs.push(z);
+                s.last_point = b;
+                s.last_point_z = (b, z);
+                // A typed length is no point, and a picked one is not where the line ends.
+                s.last_segment = Some((a, b));
+            }
+            return Ok(Step::Continue);
+        }
         match i {
+            Input::Enter if self.pts.is_empty() && self.first.is_none() => Ok(self.continue_last(s)),
             Input::Deferred(d) if self.pts.is_empty() => {
                 self.first = Some(d);
                 Ok(Step::Continue)
@@ -174,6 +244,15 @@ impl Interactive for LineM {
                 }
                 self.pts.pop();
                 self.zs.pop();
+                if self.pts.is_empty() {
+                    self.tangent = None;
+                    self.continued_in = None;
+                } else if let (Some(_), [a], [z]) = (self.tangent, self.pts.as_slice(), self.zs.as_slice()) {
+                    // LASTPOINT tells which way a clockwise arc ran: Enter must find the same end
+                    // again after the next Undo.
+                    s.last_point = *a;
+                    s.last_point_z = (*a, *z);
+                }
                 Ok(Step::Continue)
             }
             Input::Keyword(k) if k == "Close" => {
@@ -189,11 +268,16 @@ impl Interactive for LineM {
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if self.left_behind(s) {
+            return Vec::new();
+        }
         if let Some(first) = self.first {
             // Over a second curve, show the tangent-to-tangent line the click would draw.
             let end = s.cursor_deferred.map_or(snap::LineEnd::Point(c), snap::LineEnd::Deferred);
             return snap::resolve_deferred(snap::LineEnd::Deferred(first), end).map(|(a, b)| vec![line(a, b)]).unwrap_or_default();
         }
+        // Only the length follows the cursor on a line tangent to an arc.
+        let c = self.pts.last().and_then(|a| self.tangent_end(a.dist(c))).unwrap_or(c);
         self.pts.last().map(|l| vec![line(*l, c)]).unwrap_or_default()
     }
 }

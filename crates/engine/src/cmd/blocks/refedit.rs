@@ -658,8 +658,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                     format!("{} is open in another drawing tab: close it there first; the edit stays open (REFCLOSE Discard ends it)", x.file),
                 ));
             }
+            // The block as the edit found it (the drawing open is not committed yet): what tells
+            // the objects taken out of the working set with edits from those taken out as they were.
+            let before = s.doc()?.blocks.get(&r.block).cloned();
             // The file first: when it can't be written the edit stays open (Discard ends it).
-            written = Some(write_back(&nd, &r, x)?);
+            written = Some(write_back(&nd, &r, x, before.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
@@ -766,6 +769,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     if references_block(nd, &ents, &r.block) {
         return Err(bad("refclose", format!("Block \"{}\" would reference itself; remove that reference or use REFCLOSE Discard.", r.block)));
     }
+    if let Some(why) = super::roomtag::invalid_redefinition(nd, &key, ents.iter()) {
+        return Err(bad("refclose", why));
+    }
     check_committed_images(&blk, r, nd, &ents)?;
     let n = ents.len();
     let mut store = EntityStore::new();
@@ -783,8 +789,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
 
 // ---------------- writing an xref back ----------------
 
-/// Write the edited block of `nd` (committed) into xref source `x`.
-fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
+/// Write the edited block of `nd` (committed) into xref source `x`. `before` is the block as the
+/// edit found it.
+fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -799,7 +806,16 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     let (mut src, read_as, _) = load::read_file(file).map_err(|e| bad("refclose", format!("{}: {e}", file.display())))?;
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
-    let dropped = put_edit(nd, r, x, &mut src)?;
+    // What the file's labels hold is told apart before the edit, which can change their samples.
+    // Only the labels of objects the edit worked on: the rest of the file stays as it was.
+    let mut worked = working_handles(r, x, before);
+    super::roomtag::receive_source(&mut src, x.block.as_deref(), &worked);
+    let (dropped, added) = put_edit(nd, r, x, &mut src)?;
+    worked.extend(added);
+    let mut src = Arc::new(src);
+    // A nested block edit changes only the labels drawn with that block, not others in a shared file.
+    super::roomtag::refresh_source(&mut src, x.block.as_deref(), &worked)
+        .map_err(|why| bad("refclose", format!("{}: {why}; it is not written (REFCLOSE Discard ends the edit)", file.display())))?;
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);
     if objects > load::MAX_XREF_OBJECTS {
@@ -845,15 +861,37 @@ fn unchanged(file: &std::path::Path, x: &XrefSource, now: Option<load::Stamp>) -
     Ok(())
 }
 
+/// The handles, in the xref's file, of the objects the edit worked on: those of its working set
+/// (also one erased during the edit), and those taken out of the set (REFSET Remove) with edits,
+/// which are written back with them. One taken out as it was (`before` holds the block as the edit
+/// found it) is carried through as it is.
+fn working_handles(r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> HashSet<Handle> {
+    let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
+    let inv = r.to_world.inverse();
+    // A released object went to the drawing and back: one left alone is the block's own object
+    // through the same two transforms.
+    let changed = |e: &Entity| match (before.and_then(|b| b.entities.get(e.handle)), &inv) {
+        (Some(orig), Some(inv)) => *e != to_block(inv, &to_host(&r.to_world, orig, e.handle), e.handle),
+        _ => true,
+    };
+    let released = r.released.iter().filter(|e| changed(e)).map(|e| e.handle);
+    r.items.iter().filter_map(|i| i.source).chain(released).filter_map(|h| map.get(&h).copied()).collect()
+}
+
 /// Put the edited block of `nd` (committed) into `src`, the xref's drawing as read: its objects
 /// with their source handles and names, and the host symbols they use. Returns how many of the
 /// dimensions written lose associations: those of the file's own dimensions (loading the xref
 /// dropped them; a dimension erased during the edit isn't written, so it doesn't count) and those
 /// of a dimension attached to objects of the host (drawn during the edit), whose handles mean
-/// nothing in the xref's file.
-fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Result<usize> {
+/// nothing in the xref's file; and the handles the objects new to the file got.
+fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Result<(usize, Vec<Handle>)> {
     let file = std::path::Path::new(&x.file);
     let blk = nd.block(&r.block).ok_or_else(|| bad("refclose", format!("block \"{}\" is gone", r.block)))?;
+    if let Some(name) = &x.block
+        && let Some(why) = super::roomtag::invalid_redefinition(src, name, blk.entities.iter().map(AsRef::as_ref))
+    {
+        return Err(bad("refclose", why));
+    }
     let prefix = format!("{}|", x.xref);
     let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
     let mut store = EntityStore::new();
@@ -867,10 +905,15 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect())
         .unwrap_or_default();
     let mut dropped = 0usize;
+    let mut added = Vec::new();
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
         e.handle = source.unwrap_or_else(|| src.new_handle());
+        if source.is_none() {
+            added.push(e.handle);
+            super::roomtag::cut(&mut e);
+        }
         rename_into_source(&mut e, &prefix, &mut wanted);
         let host_assoc = match &mut e.kind {
             EntityKind::Dimension(dm) if !dm.assoc.is_empty() => {
@@ -896,7 +939,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
             }
         }
     }
-    Ok(dropped)
+    Ok((dropped, added))
 }
 
 /// Refuse a save when `file` no longer leads to `real` (the file the edit began with), or `real`

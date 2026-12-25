@@ -1,4 +1,4 @@
-use super::common::{DimText, add_dim, assoc_enabled, circle_of, dim, linear_kind, pick_at};
+use super::common::{DimText, add_dim, add_measured, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
     home_text_inside, json, point_req, points_param, str_param, v3,
@@ -102,9 +102,7 @@ fn chain_run(s: &mut Session, p: &Value, baseline: bool) -> Result<Value> {
         if let (Some(ix), EntityKind::Dimension(dm)) = (&snaps, &mut k) {
             dm.assoc = ix.auto_assoc(&[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]);
         }
-        let h = s.add_dimension(k)?;
-        s.last_dim = Some(h);
-        out.push(h.hex());
+        out.push(add_measured(s, k)?.hex());
     }
     Ok(json!({ "handles": out }))
 }
@@ -248,8 +246,8 @@ impl Interactive for LinearM {
                 let k = self.text.apply(dim(s, kind, at, a, b, Vec2::ZERO, ""));
                 add_dim(s, k)?;
                 if let Some(EntityKind::Dimension(d)) = s.last_dim.and_then(|h| s.doc().ok()?.entity(h).map(|e| e.kind.clone())) {
-                    let st = s.doc()?.dim_style(&d.style).cloned().unwrap_or_default();
-                    let g = cadcraft_render::dimension_geometry(&d, &st, 1.0);
+                    // Measured in the space it was drawn in: a negative DIMLFAC applies in paper space.
+                    let g = cadcraft_render::dimension_in_space(s.doc()?, &d, s.space().is_paper());
                     s.echo(format!("Dimension text = {}", g.value));
                 }
                 Ok(Step::Done)
