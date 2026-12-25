@@ -203,6 +203,16 @@ impl std::fmt::Debug for LispState {
     }
 }
 
+/// Where an input goes, as a paused routine counts it: noted before the input is fed, as a transparent command may
+/// end with it.
+#[derive(Clone, Copy)]
+pub(crate) struct InputTarget {
+    /// It is for a transparent command.
+    nested: bool,
+    /// [`Session::refusals`] before it.
+    refusals: u64,
+}
+
 /// A routine on its way: the machine, what it waits for, and its undo step.
 struct Run {
     machine: Machine,
@@ -211,6 +221,8 @@ struct Run {
     waiting: Option<Need>,
     /// How many point modifiers were pending when the `pause` it waits at began.
     pause_mods: usize,
+    /// Whether the `pause` it waits at began inside a transparent command.
+    pause_nested: bool,
     /// A command-line expression: its value is printed at the end.
     print: bool,
     /// Undo label: the command (`c:` function) or "LISP".
@@ -367,6 +379,7 @@ impl Session {
             uid,
             waiting: None,
             pause_mods: 0,
+            pause_nested: false,
             print,
             label,
             before,
@@ -556,6 +569,7 @@ impl Session {
                     }
                     run.waiting = Some(Need::Pause);
                     run.pause_mods = self.pending_mods();
+                    run.pause_nested = self.suspended.is_some();
                     self.lisp.run = Some(run);
                     return;
                 }
@@ -840,19 +854,31 @@ impl Session {
         true
     }
 
-    /// After an input at the running command: a routine paused for it carries on. `taken` is what took the input
-    /// ([`Self::modifier_input`]). A point modifier the routine gave itself (`"_from" pause`) is what the pause waits
-    /// for; one the user added at the pause only helps to make its point, so the pause goes on waiting.
-    pub(crate) fn lisp_after_command_input(&mut self, taken: Option<usize>) {
+    /// Where an input is about to go, for [`Self::lisp_after_command_input`].
+    pub(crate) fn input_target(&self) -> InputTarget {
+        InputTarget { nested: self.suspended.is_some(), refusals: self.refusals }
+    }
+
+    /// After an input at the running command: a routine paused for it carries on. `to` is where the input went
+    /// ([`Self::input_target`], taken before it) and `taken` is what took it ([`Self::modifier_input`]). The pause
+    /// goes on waiting after an input the command refused, and after one for a transparent command started during the
+    /// pause. A point modifier the routine gave itself (`"_from" pause`) is what the pause waits for; one the user
+    /// added at the pause only helps to make its point, so it goes on waiting then too.
+    pub(crate) fn lisp_after_command_input(&mut self, to: InputTarget, taken: Option<usize>) {
         let pending = self.pending_mods();
+        let nested = self.suspended.is_some();
+        let refused = self.refusals != to.refusals;
         let Some(r) = self.lisp.run.as_mut().filter(|r| matches!(r.waiting, Some(Need::Pause))) else { return };
-        if taken.is_some_and(|depth| depth <= r.pause_mods) {
+        let awaited = !to.nested || r.pause_nested;
+        if !refused && awaited && taken.is_some_and(|depth| depth <= r.pause_mods) {
             r.waiting = None;
             r.machine.resume(Value::Nil);
             self.lisp_drive();
         } else {
-            // A modifier of the routine's own that is gone (a snap that found nothing) is no longer waited for.
+            // A modifier or a transparent command of the routine's own that is gone (a snap that found nothing,
+            // CAL ending with a value) is no longer waited for.
             r.pause_mods = r.pause_mods.min(pending);
+            r.pause_nested &= nested;
         }
     }
 

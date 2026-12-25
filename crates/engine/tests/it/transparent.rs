@@ -225,6 +225,32 @@ fn a_pause_for_a_modifiers_own_point_ends_when_it_has_it() {
     }
 }
 
+/// A pause goes on waiting through an input that does not give its command the point: one the command refuses, and
+/// one for a transparent command the user starts at the pause. A pause the routine makes inside such a command is for
+/// that command, and the one after it for the command it ran inside.
+#[test]
+fn a_pause_waits_past_a_refused_input_and_a_transparent_command() {
+    use cadcraft_engine::geom::Vec2;
+    for (given, typed) in [
+        ("pause", &["abc", "3,4"][..]),
+        ("pause", &["'_zoom", "W", "-5,-5", "15,15", "3,4"]),
+        ("pause", &["'_zoom", "<90", "10", "15,15", "3,4"]),
+        ("pause", &["'_cal", "", "3,4"]),
+        ("pause", &["'ORTHOMODE", "0", "3,4"]),
+        ("\"'_zoom\" \"W\" pause pause pause", &["-5,-5", "15,15", "3,4"]),
+    ] {
+        let mut s = Session::new();
+        s.cmdline(&format!("(command \"_.LINE\" \"0,0\" {given} \"\")")).unwrap();
+        for t in typed {
+            assert!(s.running.is_some(), "{given} {typed:?}: the routine waits before {t}");
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{given} {typed:?}: {}", s.prompt_text());
+        let ends = line_ends(&s);
+        assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(3.0, 4.0), 1e-9)), "{given} {typed:?}: {ends:?}");
+    }
+}
+
 /// Points pending at a prompt belong to the space they were given in: after a switch of tab while a
 /// transparent command runs, they do not come back.
 #[test]

@@ -295,9 +295,10 @@ impl Session {
             }
             if let Some(d) = crate::units::parse_distance(t) {
                 self.point_mods.pop();
+                let to = self.input_target();
                 let (r, taken) = self.give_modifier_point(base + dir * d);
                 // This is no `Session::input`, which lets a routine paused for the point carry on.
-                self.lisp_after_command_input(taken);
+                self.lisp_after_command_input(to, taken);
                 return Some(r);
             }
         }

@@ -344,6 +344,7 @@ impl Session {
         // How a typed point was typed travels with it to the command that gets it, and no further:
         // not to a routine resumed afterwards, nor to a point a modifier builds from it.
         self.feed_typed = typed;
+        let to = self.input_target();
         let (r, taken) = if self.running.is_some() && !self.point_mods.is_empty() {
             self.feed_typed = None;
             self.modifier_input(input)
@@ -358,7 +359,7 @@ impl Session {
         {
             return self.typed(&a);
         }
-        self.lisp_after_command_input(taken);
+        self.lisp_after_command_input(to, taken);
         r
     }
 
