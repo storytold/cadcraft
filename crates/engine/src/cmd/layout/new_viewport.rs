@@ -238,8 +238,12 @@ impl NewViewport {
 
     fn create(&self, s: &mut Session, area: Bounds2, scale: f64, at: Option<Vec2>) -> Result<Step> {
         let (a, b) = (area.min, area.max);
-        run(s, &json!({ "window": [[a.x, a.y], [b.x, b.y]], "scale": scale, "at": at.map(|p| [p.x, p.y]) }))?;
-        s.echo("Viewport created and locked.");
+        let made = run(s, &json!({ "window": [[a.x, a.y], [b.x, b.y]], "scale": scale, "at": at.map(|p| [p.x, p.y]) }))?;
+        s.echo(if made["onSheet"] == true {
+            "Viewport created and locked."
+        } else {
+            "Viewport created and locked. Part of it is outside the printable area."
+        });
         Ok(Step::Done)
     }
 

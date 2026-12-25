@@ -329,6 +329,7 @@ fn mview_new_tells_the_size_in_paper_units() {
     s.cmdline("1").unwrap();
     s.cmdline("").unwrap();
     assert!(s.running.is_none() && viewports(&s, "Layout1").pop().is_some_and(|(_, v)| v.width == 3000.0));
+    assert!(s.log.last().is_some_and(|l| l.contains("outside the printable area")), "{:?}", s.log.last());
 }
 
 /// Cancelling MVIEW New shows the layout again; a tab shown meanwhile ends it and stays.
