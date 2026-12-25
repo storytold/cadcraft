@@ -996,6 +996,9 @@ fn mtext_contents_keep_the_formatting_and_write_the_diameter_sign_as_a_code() {
 fn mtext_contents_reads_stacks_unknown_codes_and_hidden_arguments_as_the_tokenizer_does() {
     let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
     let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    // `\H⌀2x;` hides its argument, so the sign in it is not shown and is kept as typed; only the
+    // shown sign is written as `%%c`. The exact contents below pin that, so no sign-free check is
+    // needed for it.
     for (mtext, contents) in [
         (r"\S⌀^ ;", r"\S%%c^ ;"),
         (r"\S⌀/;", r"\S%%c/;"),
@@ -1007,7 +1010,27 @@ fn mtext_contents_reads_stacks_unknown_codes_and_hidden_arguments_as_the_tokeniz
     ] {
         let written = with(mtext).mtext_contents();
         assert_eq!(written, contents, "{mtext:?}");
-        assert!(!written.contains('⌀'));
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
+    }
+}
+
+/// A Unicode escape in a stack's argument is read as `plain_mtext` reads it (it decodes `\U+`
+/// before tokenizing), so a sign written that way is a typed sign: `%%c`, and a `%` before it is
+/// escaped as it is before a typed sign. Before, the escape's bytes were kept as text, so the sign
+/// was not written as a code at all.
+#[test]
+fn a_unicode_escaped_sign_in_a_stack_is_written_as_a_code() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    for (mtext, contents) in [
+        (r"\U+2300", "%%c"),
+        (r"%\U+2300", "%%%%%c"),
+        (r"\S\U+2300;", r"\S%%c;"),
+        (r"\S%\U+2300;", r"\S%%%%%c;"),
+        (r"\S\U+0025\U+2300;", r"\S%%%%%c;"),
+    ] {
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
         assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
     }
 }
