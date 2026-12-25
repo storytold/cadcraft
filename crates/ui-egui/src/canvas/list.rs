@@ -81,8 +81,9 @@ pub(super) fn weights(session: &cadcraft_engine::Session, points_per_unit: f64) 
 /// that shows the list (the current view, other model tiles) with its drawing units per pixel.
 ///
 /// A rebuild only the view asks for (a new zoom band, a pan out of the built area) runs in the
-/// background while the current list is drawn (see [`rebuild`]); a changed drawing, or no list
-/// yet, is built at once.
+/// background while the current list is drawn (see [`rebuild`]). After an edit only the changed
+/// objects are built, at once (see [`take_in_edit`]); when that can't be, or there is no list yet,
+/// everything is.
 /// The font set text is drawn with: TrueType fonts (font folders, rescans) and SHX fonts
 /// (drawing folders, font folders, the search path) can each change what text looks like. Every
 /// cache of drawn geometry keys on it.
@@ -197,10 +198,12 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         match job.poll() {
             rebuild::Poll::Pending => {}
             rebuild::Poll::Done(built) => {
-                let (job_key, window, embedded) = (job.key, job.window, job.embedded_vps.clone());
+                let (job_key, opts, embedded) = (job.key, job.opts.clone(), job.embedded_vps.clone());
+                let (window, of) = (opts.view, BuiltOf::of(st, opts));
                 app.canvas.job = None;
                 if !installed_current && app.canvas.list.is_some() && same_drawing(&job_key, &key) && job_key.7 == key.7 {
                     app.canvas.install(job_key, window, embedded, *built);
+                    app.canvas.built_of = of;
                 }
             }
             rebuild::Poll::Lost => {
@@ -210,6 +213,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             }
         }
     }
+    take_in_edit(&mut app.canvas, st, &key);
     // A completed job may just have replaced the window: the installed build covers the
     // current view only as far as its own window says.
     let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
@@ -226,10 +230,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // baked into the list: changing that view is also view-only for the worker.
     let view_only = app.canvas.list.is_some()
         && (same_content(&app.canvas.key, &key) || (split.is_none() && !app.canvas.key.7 && same_drawing(&app.canvas.key, &key)));
-    let job_covers =
-        app.canvas.job.as_ref().is_some_and(|j| {
-            same_drawing(&j.key, &key) && j.key.7 == key.7 && j.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible))
-        });
+    let job_covers = app.canvas.job.as_ref().is_some_and(|j| {
+        same_drawing(&j.key, &key) && j.key.7 == key.7 && j.opts.view.is_none_or(|w| visible.is_empty() || w.contains_box(&visible))
+    });
     if view_only && job_covers {
         return;
     }
@@ -269,9 +272,8 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             weights: weights(&app.session, xf.scale),
             device: app.canvas.gpu_device.clone(),
         });
-        let window = opts.view;
         let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), target: rebuild::BuildTarget::Space, opts: opts.clone(), mesh };
-        if let Some(mut job) = rebuild::spawn(req, key, window, ctx) {
+        if let Some(mut job) = rebuild::spawn(req, key, ctx) {
             job.embedded_vps = embedded_vps.clone();
             app.canvas.job = Some(job);
             return;
@@ -281,9 +283,52 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     app.canvas.list = Some(cadcraft_render::build(&st.doc, &space, &opts));
     app.canvas.key = key;
     app.canvas.window = opts.view;
+    app.canvas.built_of = BuiltOf::of(st, opts);
     app.canvas.embedded_vps = embedded_vps;
     app.canvas.list_gen = app.canvas.list_gen.wrapping_add(1);
     app.canvas.build_ms = crate::now_ms() - t0;
+}
+
+/// What the display list of model space was built of (a layout's is always built whole).
+pub(super) struct BuiltOf {
+    /// The drawing as it was. An edit has left a copy of it for the undo anyway, sharing all it did
+    /// not change. It goes with the next list built.
+    pub(super) doc: std::sync::Arc<cadcraft_doc::Drawing>,
+    /// [`cadcraft_engine::DocState::regens`] then: a REGEN since asks for everything to be built.
+    regens: u64,
+    pub(super) opts: cadcraft_render::Options,
+}
+
+impl BuiltOf {
+    /// `None` in a layout: panning inside its viewport changes the drawing in place, which holding
+    /// it here would make a copy each time.
+    fn of(st: &cadcraft_engine::DocState, opts: cadcraft_render::Options) -> Option<BuiltOf> {
+        (st.space == cadcraft_doc::Space::Model).then(|| BuiltOf { doc: st.doc.clone(), regens: st.regens, opts })
+    }
+}
+
+/// The drawing was edited since the list was built: build the objects that changed and put them in
+/// the list, which is then the list of the drawing as it is now for the view it was built for.
+/// Nothing happens when the edit needs everything built ([`cadcraft_render::rebuild_changed`]).
+fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key: &ListKey) {
+    // The list as it was, but of the drawing as it is.
+    let to: ListKey = (key.0, key.1, c.key.2, c.key.3, key.4, key.5, key.6, key.7);
+    let same_but_edited = (c.key.0, c.key.4, c.key.5, c.key.7) == (key.0, key.4, key.5, key.7) && c.key != to;
+    let (true, Some(list), Some(built)) = (same_but_edited, &mut c.list, &mut c.built_of) else { return };
+    if built.regens != st.regens {
+        return;
+    }
+    let t0 = crate::now_ms();
+    let view_height = st.paper_view().height;
+    if !cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height) {
+        return;
+    }
+    built.doc = st.doc.clone();
+    c.key = to;
+    // A build started before the edit is of the drawing as it was.
+    c.job = None;
+    c.list_gen = c.list_gen.wrapping_add(1);
+    c.build_ms = crate::now_ms() - t0;
 }
 
 /// The selected annotative objects at their other scales (SELECTIONANNODISPLAY), tessellated in

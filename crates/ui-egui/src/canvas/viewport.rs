@@ -35,6 +35,44 @@ pub(super) fn content_covers_model(app: &CadApp, raw: Vec2) -> bool {
     app.canvas.vp.covers(&vp, vp.model_to_paper(raw))
 }
 
+/// Whether the active viewport's installed content covers `raw`, treating a point off screen as
+/// covered: only a part of the viewport visible on the canvas with no installed geometry yet is
+/// uncovered. A typed coordinate or saved selection corner off screen is not a blank visible
+/// area and must not be rejected by coverage.
+pub(super) fn content_covers_visible_model(app: &CadApp, raw: Vec2) -> bool {
+    let Ok(st) = app.session.state() else { return true };
+    let Some((_, vp)) = st.active_viewport() else { return true };
+    if split_viewport(st, stencil_clip(app)).is_none() {
+        return true;
+    }
+    if !model_point_on_screen(app, st, &vp, raw) {
+        return true;
+    }
+    app.canvas.vp.covers(&vp, vp.model_to_paper(raw))
+}
+
+/// Whether `raw` maps inside the canvas rectangle and, for an unclipped viewport, inside its paper
+/// outline at the stored view. Uses the stored view rather than the last painted transform so
+/// controls and pointer passes agree between frames.
+fn model_point_on_screen(app: &CadApp, st: &cadcraft_engine::DocState, vp: &cadcraft_doc::Viewport, raw: Vec2) -> bool {
+    let Some(rect) = app.canvas.rect else { return false };
+    let view = st.view();
+    let scale = f64::from(rect.height()) / view.height.max(1e-12);
+    if !scale.is_finite() || scale <= 0.0 {
+        return false;
+    }
+    let xf = Xf { rect, center: view.center, scale, twist: view.twist };
+    let screen = xf.to_screen(raw);
+    if !screen.is_finite() || !rect.contains(screen) {
+        return false;
+    }
+    if vp.clip.is_some() {
+        return true;
+    }
+    let p = vp.model_to_paper(raw);
+    (p.x - vp.center.x).abs() <= vp.width / 2.0 && (p.y - vp.center.y).abs() <= vp.height / 2.0
+}
+
 /// Whether the canvas can clip a viewport to any outline (a GPU with a stencil buffer).
 pub(super) fn stencil_clip(app: &CadApp) -> bool {
     app.canvas.gpu.is_some_and(|g| g.stencil.is_some())
@@ -148,6 +186,9 @@ pub(super) struct VpContent {
     motion: Option<(f64, Vec2)>,
     /// Bumped on each rebuild.
     pub(super) builds: u64,
+    /// Bumped whenever the installed coverage may change (a build installed, invalidated or
+    /// dropped), so pointer-derived caches keyed on coverage see the change.
+    coverage_gen: u64,
     pub(super) mesh_key: Option<u64>,
     mesh_slot: crate::gpu::MeshSlot,
     pub(super) mesh_origin: Vec2,
@@ -184,11 +225,17 @@ impl VpContent {
         self.geometry_stale
     }
 
+    /// Counter bumped whenever the installed viewport coverage may change.
+    pub(super) fn coverage_generation(&self) -> u64 {
+        self.coverage_gen
+    }
+
     /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
     pub(super) fn invalidate(&mut self) {
         self.key = None;
         self.job = None;
         self.geometry_stale = false;
+        self.coverage_gen = self.coverage_gen.wrapping_add(1);
     }
 
     /// Cancel any background rebuild while another view (a display-only preview) draws the frame.
@@ -224,6 +271,7 @@ impl VpContent {
         self.area = area;
         self.geometry_stale = false;
         self.builds = self.builds.wrapping_add(1);
+        self.coverage_gen = self.coverage_gen.wrapping_add(1);
         if let Some(m) = built.mesh {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
@@ -370,6 +418,7 @@ fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_
     c.area = build.area;
     c.geometry_stale = false;
     c.builds = c.builds.wrapping_add(1);
+    c.coverage_gen = c.coverage_gen.wrapping_add(1);
     crate::now_ms() - t0
 }
 
@@ -397,7 +446,8 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         // Not working in a viewport drawn apart: let the geometry go.
         let c = &mut app.canvas.vp;
         if c.key.is_some() || c.job.is_some() || c.geometry_stale {
-            *c = VpContent::default();
+            let coverage_gen = c.coverage_gen.wrapping_add(1);
+            *c = VpContent { coverage_gen, ..VpContent::default() };
         }
         return None;
     };
@@ -432,7 +482,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
                 opts: opts.clone(),
                 mesh,
             };
-            if let Some(job) = rebuild::spawn(req, request, None, ctx) {
+            if let Some(job) = rebuild::spawn(req, request, ctx) {
                 c.job = Some(job);
                 true
             } else {
@@ -681,7 +731,7 @@ mod tests {
         let view = (Vec2::new(10.0, 20.0), 40.0);
         let area = Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0));
         let mut c = VpContent { key: Some(key), ..Default::default() };
-        let (job, cancel) = rebuild::Job::detached(job_key(key, view, 0.0, area), None);
+        let (job, cancel) = rebuild::Job::detached(job_key(key, view, 0.0, area), Default::default());
         c.job = Some(job);
         c.invalidate();
         assert!(c.key.is_none());
@@ -737,7 +787,7 @@ mod tests {
         let current_key = key(1);
         let built_view = (Vec2::new(10.0, 0.0), 40.0);
         let built_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
-        let (job, tx, _) = rebuild::Job::pending(job_key(built_key, built_view, 0.0, built_area), None);
+        let (job, tx, _) = rebuild::Job::pending(job_key(built_key, built_view, 0.0, built_area), Default::default());
         let mut c = VpContent { job: Some(job), ..Default::default() };
         tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
         let polled = c.poll_build(&viewport(Vec2::new(12.0, 0.0), 40.0), Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0)), current_key, 0.0);
@@ -754,7 +804,7 @@ mod tests {
         let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
         let built_view = (Vec2::new(11.0, 0.0), 40.0);
         let area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
-        let (job, _tx, cancel) = rebuild::Job::pending(job_key(key, built_view, 0.0, area), None);
+        let (job, _tx, cancel) = rebuild::Job::pending(job_key(key, built_view, 0.0, area), Default::default());
         let mut c = VpContent { job: Some(job), ..Default::default() };
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
         let near = viewport(Vec2::new(10.0, 0.0), 40.0);
@@ -775,7 +825,7 @@ mod tests {
         let job_view = (Vec2::new(12.0, 0.0), 40.0);
         let job_area = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(17.0, 13.0));
         let pending_key = job_key(key, job_view, 0.0, job_area);
-        let (job, _tx, cancel) = rebuild::Job::pending(pending_key, None);
+        let (job, _tx, cancel) = rebuild::Job::pending(pending_key, Default::default());
         let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
         let vp = viewport(Vec2::new(10.0, 0.0), 40.0);
@@ -793,7 +843,7 @@ mod tests {
         let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let far_view = (Vec2::new(-100.0, 0.0), 40.0);
         let far_area = Bounds2::new(Vec2::new(-113.0, -3.0), Vec2::new(-87.0, 11.0));
-        let (job, tx, _) = rebuild::Job::pending(job_key(key, far_view, 0.0, far_area), None);
+        let (job, tx, _) = rebuild::Job::pending(job_key(key, far_view, 0.0, far_area), Default::default());
         let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
         tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
@@ -813,7 +863,7 @@ mod tests {
         let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let job_view = (Vec2::new(12.0, 0.0), 40.0);
         let job_area = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(17.0, 13.0));
-        let (job, tx, _) = rebuild::Job::pending(job_key(key, job_view, 0.0, job_area), None);
+        let (job, tx, _) = rebuild::Job::pending(job_key(key, job_view, 0.0, job_area), Default::default());
         let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
         tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));

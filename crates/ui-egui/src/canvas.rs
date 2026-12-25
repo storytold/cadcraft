@@ -44,7 +44,9 @@ use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
-use viewport::{HoverPart, VpContent, VpHighlight, content_covers_model, draw_vp_content, ensure_vp_content, projection_xf};
+use viewport::{
+    HoverPart, VpContent, VpHighlight, content_covers_model, content_covers_visible_model, draw_vp_content, ensure_vp_content, projection_xf,
+};
 use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label};
 
 /// World ↔ screen transform for the canvas rect.
@@ -141,6 +143,8 @@ pub struct CanvasState {
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,
+    /// What `list` was built of, for bringing it up to date after an edit.
+    built_of: Option<list::BuiltOf>,
     /// A rebuild for a new view running on a worker thread (see [`rebuild`]); `list` is drawn
     /// meanwhile.
     job: Option<rebuild::Job>,
@@ -257,9 +261,12 @@ pub struct CanvasState {
     pub snap_cycle: Option<SnapCycle>,
     /// The selection cycling list a click over overlapping objects opened (SELECTIONCYCLING 2).
     cycle: Option<CycleList>,
-    /// Selection cycling's badge shows beside the cursor, and where it was last worked out.
+    /// Selection cycling's badge shows beside the cursor, and the pointer, world point and
+    /// installed geometry generation it was last worked out for.
     cycle_badge: bool,
     cycle_badge_at: Option<Pos2>,
+    cycle_badge_world: Option<Vec2>,
+    cycle_badge_installed: Option<(u64, u64)>,
     /// The details card for the object under the cursor (see `hover_details`).
     hover_details: Option<hover_details::HoverTip>,
     /// Shift+Space stepping the highlight through the objects under the cursor (selection
@@ -329,6 +336,11 @@ impl CanvasState {
             highlight_key: self.hl_key,
             highlight_origin: self.hl_origin,
         }
+    }
+
+    /// No drawing is open: let go of the last one.
+    pub(crate) fn drawings_closed(&mut self) {
+        self.built_of = None;
     }
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
@@ -1029,7 +1041,7 @@ fn hover_object(app: &CadApp, world: Vec2, scale: f64) -> Option<Handle> {
     let st = app.session.state().ok()?;
     let filter = app.session.settings.previewfilter;
     let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-    cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), world, ap)
+    cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), world, ap)
         .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)))
 }
 
@@ -1099,12 +1111,23 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         app.canvas.hover_world = None;
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
-    if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
+    let installed = (app.canvas.list_gen, app.canvas.vp.coverage_generation());
+    if inside
+        && (hover_pos != app.canvas.cycle_badge_at
+            || raw_world != app.canvas.cycle_badge_world
+            || app.canvas.cycle_badge_installed != Some(installed)
+            || refrozen
+            || switched)
+    {
         app.canvas.cycle_badge = covered && raw_world.is_some_and(|w| app.session.cycling_badge(w));
         app.canvas.cycle_badge_at = hover_pos;
+        app.canvas.cycle_badge_world = raw_world;
+        app.canvas.cycle_badge_installed = Some(installed);
     } else if !inside {
         app.canvas.cycle_badge = false;
         app.canvas.cycle_badge_at = None;
+        app.canvas.cycle_badge_world = None;
+        app.canvas.cycle_badge_installed = None;
     }
 }
 
@@ -1133,9 +1156,13 @@ fn refresh_pointer_for_projection(app: &mut CadApp, ctx: &egui::Context, inside:
     if inside {
         app.canvas.cycle_badge = covered && raw_world.is_some_and(|w| app.session.cycling_badge(w));
         app.canvas.cycle_badge_at = hover_pos;
+        app.canvas.cycle_badge_world = raw_world;
+        app.canvas.cycle_badge_installed = Some((app.canvas.list_gen, app.canvas.vp.coverage_generation()));
     } else {
         app.canvas.cycle_badge = false;
         app.canvas.cycle_badge_at = None;
+        app.canvas.cycle_badge_world = None;
+        app.canvas.cycle_badge_installed = None;
     }
     raw_world
 }
@@ -1147,7 +1174,7 @@ fn refresh_pointer_for_projection(app: &mut CadApp, ctx: &egui::Context, inside:
 fn select_mode_covered(app: &CadApp, extra: Option<Vec2>) -> bool {
     use cadcraft_engine::select::SelectKind;
     let Some(mode) = app.session.select_mode.as_ref() else { return true };
-    let covered = |p: Vec2| content_covers_model(app, p);
+    let covered = |p: Vec2| content_covers_visible_model(app, p);
     match mode.kind {
         SelectKind::Window | SelectKind::Crossing | SelectKind::Box => match (mode.pts.first().copied(), mode.pts.get(1).copied().or(extra)) {
             (Some(a), Some(b)) => Bounds2::new(a, b).corners().into_iter().all(covered),
@@ -1166,7 +1193,7 @@ fn select_mode_covered(app: &CadApp, extra: Option<Vec2>) -> bool {
 /// completion (fence/polygon vertices) before it can select live geometry outside the presented view.
 pub(crate) fn discard_uncovered_selection(app: &mut CadApp) {
     let corner = app.session.pending_window.as_ref().map(|w| w.corner);
-    if corner.is_some_and(|p| !content_covers_model(app, p)) {
+    if corner.is_some_and(|p| !content_covers_visible_model(app, p)) {
         app.session.cancel_window();
     }
     if app.session.select_mode.is_some() && !select_mode_covered(app, None) {
@@ -1404,7 +1431,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     };
     let xf = interaction_xf(app, xf, &xf_paper, active_vp.as_ref());
     let scale = xf.scale;
-    app.session.view_scale = Some(scale);
+    app.session.set_view_scale(scale);
     app.canvas.xf = Some(xf);
     discard_uncovered_selection(app);
     // A clipped active viewport's outline (picks and its heavy border follow it).
@@ -1791,7 +1818,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     let projection_changed = adopted.center != xf.center || adopted.scale != xf.scale || adopted.twist != xf.twist;
     let xf = adopted;
     let scale = xf.scale;
-    app.session.view_scale = Some(scale);
+    app.session.set_view_scale(scale);
     app.canvas.xf = Some(xf);
     let raw_world = if projection_changed { refresh_pointer_for_projection(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);

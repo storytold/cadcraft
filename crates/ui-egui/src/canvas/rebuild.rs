@@ -9,8 +9,9 @@
 //! builds the new one. A view that needs a different list cancels the build in flight (dropping
 //! its [`Job`] sets the build's cancel flag, see `cadcraft_render::Options::cancel`) and starts
 //! one for itself, so a long scroll through many zoom bands builds only for where it stops.
-//! Edits still rebuild at once, so a change is never drawn late. The web build has no threads and
-//! rebuilds synchronously.
+//! An edit is still drawn at once, never late: its objects are built on the UI thread and put in
+//! the current list (`cadcraft_render::rebuild_changed`), or everything is. The web build has no
+//! threads and rebuilds synchronously.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,11 +71,11 @@ pub(super) struct BuiltMesh {
     pub ms: f64,
 }
 
-/// A build in flight for key `K`: the key it was requested for, the area a space list covers,
-/// and where its result arrives. Dropping it cancels the build.
+/// A build in flight for key `K`: the key it was requested for, the options (with the area a
+/// space list covers) and where its result arrives. Dropping it cancels the build.
 pub(super) struct Job<K = super::ListKey> {
     pub key: K,
-    pub window: Option<Bounds2>,
+    pub opts: Options,
     /// The layout viewports the build draws with, keyed by handle: kept with the result so
     /// picking follows the projection the installed list actually shows.
     pub embedded_vps: Vec<(Handle, cadcraft_doc::Viewport)>,
@@ -110,7 +111,7 @@ impl<K> Job<K> {
 impl Job<super::ListKey> {
     /// Whether this build serves list `key` for the visible area `visible`.
     pub fn serves(&self, key: &super::ListKey, visible: &Bounds2) -> bool {
-        self.key == *key && self.window.is_none_or(|w| visible.is_empty() || w.contains_box(visible))
+        self.key == *key && self.opts.view.is_none_or(|w| visible.is_empty() || w.contains_box(visible))
     }
 }
 
@@ -118,17 +119,17 @@ impl Job<super::ListKey> {
 impl<K> Job<K> {
     /// A job whose worker has not finished yet, for tests that inspect cancellation on the cache
     /// hit path; keep the returned sender alive so polling sees it pending.
-    pub(super) fn pending(key: K, window: Option<Bounds2>) -> (Self, std::sync::mpsc::Sender<Built>, Arc<AtomicBool>) {
+    pub(super) fn pending(key: K, opts: Options) -> (Self, std::sync::mpsc::Sender<Built>, Arc<AtomicBool>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        (Job { key, window, embedded_vps: Vec::new(), rx, cancel: cancel.clone() }, tx, cancel)
+        (Job { key, opts, embedded_vps: Vec::new(), rx, cancel: cancel.clone() }, tx, cancel)
     }
 
     /// A job with no worker behind it, for tests that inspect cancellation and invalidation.
-    pub(super) fn detached(key: K, window: Option<Bounds2>) -> (Self, Arc<AtomicBool>) {
+    pub(super) fn detached(key: K, opts: Options) -> (Self, Arc<AtomicBool>) {
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        (Job { key, window, embedded_vps: Vec::new(), rx, cancel: cancel.clone() }, cancel)
+        (Job { key, opts, embedded_vps: Vec::new(), rx, cancel: cancel.clone() }, cancel)
     }
 }
 
@@ -172,13 +173,14 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
     Some(Built { list, build_ms, mesh })
 }
 
-/// Start building `req` on a worker thread for `key` / `window`; the worker asks `ctx` for a
+/// Start building `req` on a worker thread for `key`; the worker asks `ctx` for a
 /// frame when it is done. `None` when there are no threads (the web build) or none could be
 /// started: the caller builds synchronously.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn<K>(mut req: Request, key: K, window: Option<Bounds2>, ctx: &egui::Context) -> Option<Job<K>> {
+pub(super) fn spawn<K>(mut req: Request, key: K, ctx: &egui::Context) -> Option<Job<K>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
+    let opts = req.opts.clone();
     req.opts.cancel = Some(cancel.clone());
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new().name("cadcraft-regen".into()).spawn(move || {
@@ -197,7 +199,7 @@ pub(super) fn spawn<K>(mut req: Request, key: K, window: Option<Bounds2>, ctx: &
         }
     });
     match spawned {
-        Ok(_) => Some(Job { key, window, embedded_vps: Vec::new(), rx, cancel }),
+        Ok(_) => Some(Job { key, opts, embedded_vps: Vec::new(), rx, cancel }),
         Err(e) => {
             log::warn!("canvas: could not start a regen thread ({e}); rebuilding on the UI thread");
             None
@@ -207,7 +209,7 @@ pub(super) fn spawn<K>(mut req: Request, key: K, window: Option<Bounds2>, ctx: &
 
 /// The web build has no threads, so the caller builds synchronously.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn spawn<K>(_req: Request, _key: K, _window: Option<Bounds2>, _ctx: &egui::Context) -> Option<Job<K>> {
+pub(super) fn spawn<K>(_req: Request, _key: K, _ctx: &egui::Context) -> Option<Job<K>> {
     None
 }
 
@@ -239,7 +241,7 @@ mod tests {
             }),
         };
         let ctx = egui::Context::default();
-        let Some(job) = spawn(req, super::super::ListKey::default(), None, &ctx) else { panic!("no worker") };
+        let Some(job) = spawn(req, super::super::ListKey::default(), &ctx) else { panic!("no worker") };
         let built = loop {
             match job.poll() {
                 Poll::Done(b) => break b,
@@ -299,7 +301,7 @@ mod tests {
             }),
         };
         let ctx = egui::Context::default();
-        let Some(job) = spawn(req, 0u8, None, &ctx) else { panic!("no worker") };
+        let Some(job) = spawn(req, 0u8, &ctx) else { panic!("no worker") };
         let built = loop {
             match job.poll() {
                 Poll::Done(b) => break b,
@@ -377,7 +379,7 @@ mod tests {
     fn dropping_a_job_cancels_its_build() {
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let job: Job = Job { key: Default::default(), window: None, embedded_vps: Vec::new(), rx, cancel: cancel.clone() };
+        let job: Job = Job { key: Default::default(), opts: Options::default(), embedded_vps: Vec::new(), rx, cancel: cancel.clone() };
         drop(job);
         assert!(cancel.load(Ordering::Relaxed));
     }

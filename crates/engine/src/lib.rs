@@ -223,9 +223,13 @@ pub struct Session {
     pub viewport_px: (f64, f64),
     /// Pixels per drawing unit the canvas is actually showing the current space at, as reported
     /// by the UI when its interaction transform is installed. Picking and pixel-sized tolerances
-    /// use it when set, so they follow the geometry on screen while a background viewport rebuild
-    /// is pending; navigation still uses `viewport_px` and the stored view.
+    /// use it for canvas interaction while the stored view, space and drawing still match the
+    /// ones it was reported for, so they follow the geometry on screen while a background
+    /// viewport rebuild is pending; navigation and scripted picks use the stored view.
     pub view_scale: Option<f64>,
+    /// The drawing, space, active viewport and stored view [`Session::view_scale`] was reported
+    /// for; a scripted view change or switch makes picking fall back to the stored view.
+    view_scale_view: Option<(u64, Space, Option<Handle>, View)>,
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
     /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
@@ -343,6 +347,7 @@ impl Session {
             tracking: snap::tracking::Tracker::default(),
             viewport_px: (1200.0, 800.0),
             view_scale: None,
+            view_scale_view: None,
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
             paste_expects: None,
@@ -408,6 +413,10 @@ impl Session {
     /// The space commands act on (model space while working inside a layout viewport).
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
+    }
+    /// The drawing to pick and select in ([`DocState::pick_doc`]).
+    pub fn pick_doc(&self) -> Result<Arc<Drawing>> {
+        Ok(self.state()?.pick_doc())
     }
     /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
@@ -566,10 +575,33 @@ impl Session {
         self.state().ok().and_then(DocState::anno_view)
     }
 
+    /// Record the interaction scale the canvas shows the current stored view at. Picking uses it
+    /// for canvas interaction until the stored view, space or active drawing changes without a
+    /// canvas frame (a scripted ZOOM, for instance), then falls back to the stored view.
+    pub fn set_view_scale(&mut self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.view_scale = Some(scale);
+            self.view_scale_view = self.state().ok().map(|st| (st.uid, st.space.clone(), st.mspace, st.view()));
+        } else {
+            self.view_scale = None;
+            self.view_scale_view = None;
+        }
+    }
+
     /// World units per pixel at the current view, or at the canvas's installed interaction scale
-    /// when [`Session::view_scale`] is set.
+    /// when [`Session::view_scale`] is set for the same stored view. Scripted and program-driven
+    /// input uses the stored view, as do view changes made without a canvas frame.
     pub fn pixel_size(&self) -> f64 {
-        if let Some(scale) = self.view_scale.filter(|s| s.is_finite() && *s > 0.0) {
+        if !self.in_script
+            && !self.program_input
+            && let Some(scale) = self.view_scale.filter(|s| s.is_finite() && *s > 0.0)
+            && let Some((uid, space, mspace, view)) = self.view_scale_view.as_ref()
+            && let Ok(st) = self.state()
+            && st.uid == *uid
+            && st.space == *space
+            && st.mspace == *mspace
+            && st.view() == *view
+        {
             return 1.0 / scale;
         }
         let v = self.state().map(DocState::view).unwrap_or_default();

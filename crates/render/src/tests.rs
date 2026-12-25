@@ -2107,7 +2107,13 @@ fn dense_hatch_on_screen_is_one_solid_fill() {
 #[test]
 fn sparse_dots_keep_their_look_when_lines_are_close() {
     // Dot rows half a pixel apart but dots five pixels apart along them: not solid colour.
-    let fam = |dashes: &[f64]| cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 0.5), dashes: dashes.to_vec() };
+    let fam = |dashes: &[f64]| cadcraft_doc::library::PatternLine {
+        angle: 0.0,
+        origin: (0.0, 0.0),
+        delta: (0.0, 0.5),
+        dashes: dashes.to_vec(),
+        file: None,
+    };
     let sparse = Hatch { pattern_lines: vec![fam(&[0.0, -5.0])], ..pattern_hatch("MYDOTS", 1.0, (0.0, 0.0, 40.0, 40.0)) };
     assert!(!crate::hatch::reads_solid(&cadcraft_doc::Drawing::new_imperial(), &sparse, 1.0));
     // Dots closer than a pixel along rows closer than a pixel: solid.
@@ -4680,10 +4686,10 @@ fn a_build_near_a_point_keeps_the_letters_of_underlined_truetype_text() {
     assert!(near(&d, &e, far, &mut kept).prims.is_empty(), "and nothing far from the text");
 }
 
-/// [`DisplayList::fill_outlines_near`] is [`DisplayList::fill_outlines`] inside the window: the
+/// [`DisplayList::fill_boundary_near`] is [`DisplayList::fill_boundary`] inside the window: the
 /// outline of a wide polyline of many vertices measures the same from each point near it.
 #[test]
-fn fill_outlines_near_a_window_are_the_whole_outlines_there() {
+fn fill_boundary_near_a_window_is_the_whole_boundary_there() {
     let vertices = (0..400).map(|i| PolyVertex { p: Vec2::new(i as f64, if i % 2 == 0 { 0.0 } else { 3.0 }), ..Default::default() }).collect();
     let wide = EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.8, elevation: 0.0, plinegen: false });
     let (d, e) = block_drawing(vec![wide]);
@@ -4692,13 +4698,13 @@ fn fill_outlines_near_a_window_are_the_whole_outlines_there() {
     let dist = |outlines: &[Vec<Vec2>], p: Vec2| {
         outlines.iter().flat_map(|o| o.windows(2).map(move |w| cadcraft_geom::Line::new(w[0], w[1]).dist(p))).fold(f64::INFINITY, f64::min)
     };
-    let whole = list.fill_outlines(fill);
+    let whole = list.fill_boundary(fill);
     let reach = 0.75;
     for i in 0..60 {
         for j in 0..12 {
             let p = Vec2::new(150.0 + i as f64 * 0.37, -1.0 + j as f64 * 0.43);
             let win = Bounds2::new(p, p).expand(reach);
-            let (a, b) = (dist(&whole, p), dist(&list.fill_outlines_near(fill, &win), p));
+            let (a, b) = (dist(&whole, p), dist(&list.fill_boundary_near(fill, &win), p));
             if a <= reach {
                 assert!((a - b).abs() < 1e-9, "at {p:?}: {a} whole, {b} near");
             } else {

@@ -9,7 +9,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
 use cadcraft_ui_egui::control::ControlRequest;
-use cadcraft_ui_egui::{CadApp, Services, dialogs, menus};
+use cadcraft_ui_egui::{CadApp, Services, dialogs, i18n, menus};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
@@ -360,6 +360,20 @@ fn a_person_replacing_paused_lisp_keeps_their_minsert_dialog() {
     let h = harness(a);
     h.get_by_label("Edit Attributes");
     assert_eq!(h.state().session.command_origin(), cadcraft_engine::Origin::Person);
+}
+
+/// Prompts are shown in the interface language; the tag given as a missing prompt is not.
+#[test]
+fn the_dialog_translates_prompts_but_not_tags() {
+    let mut a = CadApp::new(Session::new(), Services::default());
+    let hs = [json!({ "tag": "H", "prompt": "Height", "at": [0, 2] }), json!({ "tag": "PAPER", "at": [0, 4] })]
+        .map(|p| a.run("attdef", p).unwrap()["handle"].clone());
+    a.run("block", json!({ "name": "T", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+    insert(&mut a);
+    let h = i18n::with_language("de", || harness(a));
+    let shown = |label: &str| h.query_all_by_label(label).count() > 0;
+    assert!(shown("Höhe") && !shown("Height"));
+    assert!(shown("PAPER") && !shown("PAPIER"));
 }
 
 #[test]
