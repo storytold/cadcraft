@@ -29,7 +29,7 @@ const SHOWN: usize = 10;
 /// Columns ATTOUT writes that are not attribute tags.
 const NOT_TAGS: &[&str] = &["Count", "Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"];
 
-const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
+const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{reference, tags}], locked?: [handle], constantTags?: [{reference, tags}]}";
 
 pub(super) fn attin_spec() -> CommandSpec {
     CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
@@ -283,11 +283,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+        // Not `handle`: that key marks what a command returns to act on next (`{last}` in `cadcraft-cli run`).
         if !lacks.is_empty() {
-            unknown.push(json!({"handle": h.hex(), "tags": lacks}));
+            unknown.push(json!({"reference": h.hex(), "tags": lacks}));
         }
         if !fixed.is_empty() {
-            constant.push(json!({"handle": h.hex(), "tags": fixed}));
+            constant.push(json!({"reference": h.hex(), "tags": fixed}));
         }
         if values.is_empty() {
             continue;
@@ -330,7 +331,7 @@ fn echo_report(s: &mut Session, r: &Value) {
     let n = |k: &str| r[k].as_u64().unwrap_or(0);
     s.echo(format!("{} attribute values changed in {} block references.", n("changed"), n("references")));
     // A handle, with the tags it is listed for: "1A (PART, QTY)".
-    let entry = |v: &Value| match (v["handle"].as_str(), v["tags"].as_array()) {
+    let entry = |v: &Value| match (v["reference"].as_str(), v["tags"].as_array()) {
         (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
         _ => v.as_str().unwrap_or("").to_string(),
     };

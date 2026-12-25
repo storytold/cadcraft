@@ -547,7 +547,7 @@ impl Interactive for GripEdit {
         };
         let Ok(d) = s.doc() else { return Vec::new() };
         let mut out: Vec<EntityKind> = if self.mode == GripMode::Stretch {
-            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base)
+            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base, self.copy)
                 .into_iter()
                 .take(500)
                 .map(|(_, e)| d.anno_shown_in(&e, s.anno_view()))
@@ -607,7 +607,8 @@ impl Session {
         let machine = crate::guard::Guarded::wrap(Box::new(g));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        let started = before.clone();
+        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

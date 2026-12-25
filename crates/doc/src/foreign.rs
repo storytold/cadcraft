@@ -344,14 +344,18 @@ pub fn is_proxy(kind: &str) -> bool {
 }
 
 /// Whether a proxy's groups (after its type) give it a separate string stream: a size above 0 in
-/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker. Before 2007 a proxy's
+/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker and outside the `102 {NAME` …
+/// `102 }` groups. Before 2007 a proxy's
 /// strings are part of its data, so a file of an earlier version has no form for one that keeps
 /// them apart (#3229).
 pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
     let mut own = false;
+    let mut in_group = false;
     for (code, value) in groups {
         let v = value.as_ref().trim();
         match code {
+            102 => in_group = v.starts_with('{'),
+            _ if in_group => {}
             100 => own = own || v.to_ascii_lowercase().starts_with("acdbproxy"),
             96 | 162 if own && v.parse::<i64>().is_ok_and(|n| n > 0) => return true,
             _ => {}
@@ -377,6 +381,36 @@ pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize
         count(&mut out, &o.kind);
     }
     out
+}
+
+/// Whether a kept object is a VISUALSTYLE in the older of its two layouts, where each property has
+/// a group code of its own (71 for the face lighting model, 72 for its quality…). In the newer one
+/// group 177 is 3 and the properties are a counted list of values with codes 90, 40, 62, 290 and 1.
+///
+/// The older groups are in Autodesk's DXF Reference (2010, pp. 208-210:
+/// <https://images.autodesk.com/adsk/files/acad_dxf1.pdf>), which lists the same ones in its later
+/// editions and has neither 176 nor 177. The newer layout is only known from files others published:
+/// `examples_dxf`, `exploration/acis` and `integration_tests/data` of
+/// <https://github.com/mozman/ezdxf> at 694b8d5a and `samples` of
+/// <https://github.com/DomCR/ACadSharp> at 7a10fa35 (both MIT). In those, 2007 and earlier files
+/// have the older layout without 177, 2010 files have it with 177 = 2, and 2013 and 2018 files have
+/// the newer one. As the reference allows the older layout in any version, this alone is no reason
+/// to leave a style out of a file.
+pub fn old_visual_style(o: &ForeignObject) -> bool {
+    if !o.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let own = o.tags.iter().skip_while(|t| t.code != 100 || t.value.trim() != "AcDbVisualStyle").skip(1);
+    let mut fixed = false;
+    for t in own.take_while(|t| t.code != 100 && t.code < 1000) {
+        match t.code {
+            177 if t.value.trim().parse::<i64>().is_ok_and(|n| n >= 3) => return false,
+            // Codes the counted list never uses.
+            41..=44 | 63..=67 | 71..=79 | 91..=93 | 170 | 171 | 173..=175 => fixed = true,
+            _ => {}
+        }
+    }
+    fixed
 }
 
 /// The entries of a kept dictionary's groups: the place of each key (group 3) that a handle
@@ -485,6 +519,7 @@ pub fn has_sat_text(tags: &[RawTag]) -> bool {
 /// The DXF Reference says 320-329 are taken as is, not translated when a drawing is inserted or
 /// attached. They are in the list on purpose: a value kept verbatim would name whatever has that
 /// number in the drawing it lands in, so a copy points it at the copied object or clears it.
+/// Saving a drawing is no such move: there a value that names nothing in it stays as read.
 pub fn is_handle_group(code: i32) -> bool {
     matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
 }
@@ -668,6 +703,12 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    #[test]
+    fn an_applications_group_gives_a_proxy_no_string_stream() {
+        assert!(proxy_has_string_stream([(100, "AcDbProxyEntity"), (162, "8")]));
+        assert!(!proxy_has_string_stream([(100, "AcDbProxyEntity"), (102, "{ACME"), (162, "8"), (102, "}")]));
     }
 
     #[test]

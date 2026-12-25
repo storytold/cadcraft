@@ -11,6 +11,33 @@ use std::sync::Arc;
 use cadcraft_doc::foreign::{Foreign, ForeignKey, is_handle_group};
 use cadcraft_doc::{Drawing, Handle};
 
+/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
+/// may spell a name differently from its definition.
+#[derive(Default)]
+pub(crate) struct Renames {
+    pub(crate) exact: BTreeMap<String, String>,
+    upper: BTreeMap<String, String>,
+}
+
+impl Renames {
+    pub(crate) fn new(exact: BTreeMap<String, String>) -> Self {
+        let mut upper = BTreeMap::new();
+        for (from, to) in &exact {
+            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
+        }
+        Renames { exact, upper }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&String> {
+        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
+    }
+
+    /// A case-insensitive destination match can belong to another source definition.
+    pub(crate) fn copied_definition(&self, source: &Drawing, name: &str) -> bool {
+        source.block(name).is_some_and(|block| self.exact.contains_key(&block.name))
+    }
+}
+
 /// Add the entries of `theirs` whose names `ours` lacks (compared without letter case; a name that
 /// exists keeps `ours`' definition). Returns how many were added.
 pub(crate) fn merge_named<T: Clone>(ours: &mut Vec<T>, theirs: &[T], name: fn(&T) -> &str) -> usize {
@@ -91,29 +118,6 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
         out.insert(name.clone(), to);
     }
     out
-}
-
-/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
-/// may spell a name differently from its definition. Shared by every import path (insert-file,
-/// exchange, paste) so their references remap identically.
-#[derive(Default)]
-pub(crate) struct Renames {
-    pub(crate) exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
-}
-
-impl Renames {
-    pub(crate) fn new(exact: BTreeMap<String, String>) -> Self {
-        let mut upper = BTreeMap::new();
-        for (from, to) in &exact {
-            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
-        }
-        Renames { exact, upper }
-    }
-
-    pub(crate) fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
-    }
 }
 
 /// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
