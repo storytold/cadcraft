@@ -2,6 +2,7 @@
 //! them. [`update`] runs after every command that changed the drawing (from
 //! `Session::execute` and when an interactive command finishes).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, LwPolyline, Space};
@@ -210,31 +211,112 @@ fn same_kind(a: &AssocSnap, b: &AssocSnap) -> bool {
 /// are released when nothing is.
 /// [`update`] moves the definition points after the command.
 pub fn follow_pieces(d: &mut Drawing, old: &EntityKind, pieces: &[Handle]) {
+    follow(d, old, pieces, false);
+}
+
+/// The part of [`follow_pieces`] for the arc segments of the polyline `old`; the other attachments
+/// stay as they are.
+pub(crate) fn follow_arcs(d: &mut Drawing, old: &LwPolyline, pieces: &[Handle]) {
+    follow(d, &EntityKind::LwPolyline(old.clone()), pieces, true);
+}
+
+fn follow(d: &mut Drawing, old: &EntityKind, pieces: &[Handle], arcs_only: bool) {
     let Some(&h) = pieces.first() else { return };
+    relink(d, |d, dm| {
+        if !dm.assoc.iter().any(|a| a.handle == h) {
+            return None;
+        }
+        let arrow = arrow_angle(&dm.assoc);
+        let moved = |a: &DimAssoc| {
+            let on_arc = a.handle == h && segment_of(&a.snap).is_some();
+            if arcs_only && !on_arc {
+                return Some(a.clone());
+            }
+            // A link to an arc segment that is gone is released here: the next cut of the same
+            // command would take its number for the segment that has it now.
+            on_piece(d, old, pieces, a, arrow).or_else(|| (!on_arc).then(|| a.clone()))
+        };
+        Some(dm.assoc.iter().filter_map(moved).collect())
+    });
+}
+
+/// Give each dimension the attachments `f` returns for it, if any.
+fn relink(d: &mut Drawing, f: impl Fn(&Drawing, &Dimension) -> Option<Vec<DimAssoc>>) {
     let mut changes: Vec<(Handle, Vec<DimAssoc>)> = Vec::new();
     for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
         for e in store.iter() {
-            let EntityKind::Dimension(dm) = &e.kind else { continue };
-            if !dm.assoc.iter().any(|a| a.handle == h) {
-                continue;
-            }
-            let arrow = arrow_angle(&dm.assoc);
-            // A link to an arc segment that is gone is released here: the next cut of the same
-            // command would take its number for the segment that has it now.
-            let gone = |a: &DimAssoc| a.handle == h && segment_of(&a.snap).is_some();
-            let assoc: Vec<DimAssoc> =
-                dm.assoc.iter().filter_map(|a| on_piece(d, old, pieces, a, arrow).or_else(|| (!gone(a)).then(|| a.clone()))).collect();
-            if assoc != dm.assoc {
+            if let EntityKind::Dimension(dm) = &e.kind
+                && let Some(assoc) = f(d, dm).filter(|assoc| *assoc != dm.assoc)
+            {
                 changes.push((e.handle, assoc));
             }
         }
     }
-    for (dh, assoc) in changes {
+    restore_links(d, changes);
+}
+
+/// The attachments of dimensions, by dimension.
+pub(crate) type Links = Vec<(Handle, Vec<DimAssoc>)>;
+
+/// The attachments of the dimensions on an arc segment of `h`, to put back with
+/// [`restore_links`] when a step of a command is undone.
+pub(crate) fn arc_links(d: &Drawing, h: Handle) -> Links {
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
+    let on_arc = |dm: &Dimension| dm.assoc.iter().any(|a| a.handle == h && segment_of(&a.snap).is_some());
+    stores
+        .flat_map(|store| store.iter())
+        .filter_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) if on_arc(dm) => Some((e.handle, dm.assoc.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn restore_links(d: &mut Drawing, links: Links) {
+    for (dh, assoc) in links {
         let _ = d.modify_entity(dh, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
                 dm.assoc = assoc;
             }
         });
+    }
+}
+
+/// One step of a command changed the polylines `was`, or turned them round (`reversed`): move the
+/// attachments on their arc segments along at once, as the next step may change the vertices again
+/// and [`update`] sees only the drawing before the whole command and the one after it. A step that
+/// leaves as many vertices keeps their numbers; when it adds or removes some, an attachment goes to
+/// what is left of its arc, and is released when nothing is.
+pub(crate) fn follow_step(s: &mut crate::Session, was: &HashMap<Handle, LwPolyline>, reversed: bool) -> crate::Result<()> {
+    let resized = |p: &LwPolyline, q: &LwPolyline| p.vertices.len() != q.vertices.len();
+    let d = s.doc()?;
+    if !was.iter().any(|(h, p)| polyline(d, *h).is_some_and(|q| if reversed { p != q } else { resized(p, q) })) {
+        return Ok(());
+    }
+    relink(s.doc_mut()?, |d, dm| {
+        let arrow = arrow_angle(&dm.assoc);
+        let moved = |a: &DimAssoc| {
+            let edited = segment_of(&a.snap).zip(was.get(&a.handle)).zip(polyline(d, a.handle));
+            let Some(((segment, p), q)) = edited.filter(|((_, p), q)| p != q) else { return Some(a.clone()) };
+            let n = p.vertices.len();
+            let to = if resized(p, q) {
+                find_segment(q, &segment_arc(p, segment)?, arrow)?.1
+            } else if reversed && segment < n {
+                (2 * n - 2 - segment) % n
+            } else {
+                segment
+            };
+            Some(DimAssoc { snap: on_segment(&a.snap, to), ..a.clone() })
+        };
+        dm.assoc.iter().any(|a| was.contains_key(&a.handle)).then(|| dm.assoc.iter().filter_map(moved).collect())
+    });
+    Ok(())
+}
+
+fn polyline(d: &Drawing, h: Handle) -> Option<&LwPolyline> {
+    match &d.entity(h)?.kind {
+        EntityKind::LwPolyline(p) => Some(p),
+        _ => None,
     }
 }
 
@@ -448,7 +530,7 @@ fn turned(dm: &Dimension, prev: Option<&Dimension>, after: &Drawing) -> Option<V
 }
 
 /// Whether an edit left the sides and arcs of a polyline where they were but numbers them from
-/// another one or backwards (REVERSE, or a symmetric outline turned onto itself).
+/// another one or backwards (a symmetric outline turned onto itself).
 fn reordered(before: &LwPolyline, after: &LwPolyline) -> bool {
     let (p, q) = (&before.vertices, &after.vertices);
     let n = p.len();
@@ -469,71 +551,27 @@ fn same_bulge(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
-/// Whether an edit moved, turned, mirrored or scaled a polyline as a whole.
-fn same_shape(before: &LwPolyline, after: &LwPolyline) -> bool {
-    let sides = |p: &LwPolyline| -> Vec<(f64, f64)> {
-        let next = p.vertices.iter().cycle().skip(1);
-        let all: Vec<_> = p.vertices.iter().zip(next).map(|(a, b)| (a.p.dist(b.p), a.bulge.abs())).collect();
-        let length: f64 = all.iter().map(|s| s.0).sum();
-        all.into_iter().map(|(side, bulge)| (side / length, bulge)).collect()
-    };
-    sides(before).iter().zip(sides(after)).all(|(a, b)| (a.0 - b.0).abs() < 1e-6 && same_bulge(a.1, b.1))
-}
-
-/// How far down FILLET or CHAMFER across a side of a closed polyline moved the vertex numbers: they
-/// number the vertices from the start of the first picked side and put the next two on the lines of
-/// the picked sides, which are straight.
-fn shifted(before: &LwPolyline, after: &LwPolyline) -> usize {
-    let (p, q) = (&before.vertices, &after.vertices);
-    let n = p.len();
-    let kept = |by: usize, i: usize| {
-        let (a, b) = (p[(i + by) % n], q[i]);
-        near(a.p, b.p) && same_bulge(a.bulge, b.bulge)
-    };
-    // Whether vertex `i` now lies on the old side `side`.
-    let slid = |i: usize, side: usize| {
-        let (a, b) = (p[side % n], p[(side + 1) % n]);
-        let along = (b.p - a.p).normalized();
-        same_bulge(a.bulge, 0.0) && near(q[i].p, a.p + along * (q[i].p - a.p).dot(along))
-    };
-    let replaced = |by: usize| kept(by, 0) && slid(1, by) && slid(2, by + 2) && (3..n).all(|i| kept(by, i));
-    (0..n).find(|&by| before.closed && n > 2 && replaced(by)).unwrap_or(0)
-}
-
 /// Attachments to the arc segments of a polyline whose vertices may have got other numbers: each
-/// goes to the same arc. When vertices were added or removed, it goes to what is left of its arc,
-/// and is dropped when nothing is. With as many vertices, it keeps its place in the outline, also
-/// where another arc comes to lie on the old place of its own, unless the numbers moved on or the
-/// outline came to lie on itself.
+/// goes to the same arc. With as many vertices as before it keeps its number, also where another arc
+/// comes to lie on the old place of its own, unless the outline came to lie on itself: a command that
+/// gives the vertices other numbers moves the attachments itself ([`follow_step`]). When vertices were
+/// added or removed, it goes to what is left of its arc, and is dropped when nothing is.
 fn follow_segments(assoc: &mut Vec<DimAssoc>, was: &Dimension, before: &Drawing, after: &Drawing) {
     let arrow = arrow_angle(assoc);
     assoc.retain_mut(|a| {
-        // A link the command itself moved (BREAK and TRIM) names the segment already.
+        // A link the command itself moved names the segment already.
         let Some(segment) = segment_of(&a.snap).filter(|_| was.assoc.contains(a)) else { return true };
-        let kinds = before.entity(a.handle).map(|e| &e.kind).zip(after.entity(a.handle).map(|e| &e.kind));
-        let Some((EntityKind::LwPolyline(p), EntityKind::LwPolyline(q))) = kinds else { return true };
-        if std::ptr::eq(p, q) {
-            return true;
-        }
+        let Some((p, q)) = polyline(before, a.handle).zip(polyline(after, a.handle)) else { return true };
         // A damaged link names no segment.
         if segment >= p.vertices.len() {
             return false;
         }
-        let resized = p.vertices.len() != q.vertices.len() || p.closed != q.closed;
-        if !resized && !reordered(p, q) {
-            if !same_shape(p, q) {
-                let n = q.vertices.len();
-                a.snap = on_segment(&a.snap, (segment + n - shifted(p, q)) % n);
-            }
+        if p.vertices.len() == q.vertices.len() && p.closed == q.closed && !reordered(p, q) {
             return true;
         }
-        match segment_arc(p, segment).and_then(|arc| find_segment(q, &arc, arrow)) {
-            Some(((same, ..), to)) if same || resized => {
-                a.snap = on_segment(&a.snap, to);
-                true
-            }
-            _ => !resized,
-        }
+        let Some((_, to)) = segment_arc(p, segment).and_then(|arc| find_segment(q, &arc, arrow)) else { return false };
+        a.snap = on_segment(&a.snap, to);
+        true
     });
 }
 

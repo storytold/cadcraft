@@ -517,3 +517,92 @@ fn a_radius_dimension_is_reattached_to_the_arc_under_its_arrow() {
     let links = dimension(&s, d).assoc;
     assert!(!links.is_empty() && links.iter().all(|a| a.handle == pl && a.handle != rest), "{links:?}");
 }
+
+/// Check that each dimension in `dims` still shows the arc it did, and follows it afterwards.
+fn stay_on_their_arcs(s: &mut Session, dims: &[(Handle, Dimension)], what: &str) {
+    for (d, before) in dims {
+        let after = dimension(s, *d);
+        let same = after.defpt.xy().dist(before.defpt.xy()) < 1e-6 && after.p15.xy().dist(before.p15.xy()) < 1e-6;
+        assert!(same, "{what}: moved to another arc: {after:?}");
+        let source = after.assoc.first().unwrap_or_else(|| panic!("{what}: the link was dropped")).handle;
+        s.execute("scale", &json!({"handles": [source.hex()], "base": [0, 0], "factor": 2})).unwrap();
+        assert!((dimension(s, *d).measurement - 2.0 * before.measurement).abs() < 1e-6, "{what}: no longer follows the arc");
+        s.undo().unwrap();
+    }
+}
+
+/// A radius dimension of the arc of `pl` at `on`, and how it is now.
+fn radius_at(s: &mut Session, pl: Handle, on: [f64; 2]) -> (Handle, Dimension) {
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": on, "at": on})).unwrap());
+    (d, dimension(s, d))
+}
+
+/// FILLET that uses up a whole side, rounds two corners in one command or replaces the arc that
+/// closes the polyline leaves the dimension of another arc on that arc.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_when_a_fillet_keeps_the_vertex_count() {
+    let b = (std::f64::consts::PI / 8.0).tan();
+    let cases = [
+        ("FILLET R 15 100,15 50,20\n", json!([{"p": [95, 0], "bulge": b}, [100, 5], [100, 20], [0, 20], [0, 0]]), [98.5355, 1.4645]),
+        (
+            "FILLET M R 20 100,50 50,100 50,100 0,50 \n",
+            json!([[0, 0], {"p": [90, 0], "bulge": b}, [100, 10], [100, 90], [90, 100], [10, 100], [0, 90]]),
+            [97.0711, 2.9289],
+        ),
+        (
+            "FILLET R 20 P 100,30\n",
+            json!([[100, 10], {"p": [100, 50], "bulge": b}, {"p": [60, 90], "bulge": b}, [-30, 0], {"p": [90, 0], "bulge": b}]),
+            [-3.6396, 63.6396],
+        ),
+    ];
+    for (script, vertices, on) in cases {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let pl = handle(&s.execute("pline", &json!({"vertices": vertices, "closed": true})).unwrap());
+        let dims = [radius_at(&mut s, pl, on)];
+        let old = s.doc().unwrap().entity(pl).unwrap().kind.clone();
+        s.script(script).unwrap();
+        assert!(s.doc().unwrap().entity(pl).unwrap().kind != old, "{script}: no fillet");
+        stay_on_their_arcs(&mut s, &dims, script);
+    }
+}
+
+/// PEDIT may give the vertices other numbers several times in one command, and take that back.
+#[test]
+fn radius_dimensions_stay_on_their_arcs_through_the_steps_of_one_pedit() {
+    let scripts = [
+        "PEDIT 5,0 R E M 80,10 X \n",
+        "PEDIT 5,0 R E I 70,3 X \n",
+        "PEDIT 5,0 R E I 70,3 X U E M 80,10 X \n",
+        "PEDIT 5,0 R U E M 0,10 X \n",
+        "PEDIT M 5,0  R \n",
+        "PEDIT M 5,0  R U \n",
+        // Break: the second arc goes to the piece split off, and comes back with Undo.
+        "PEDIT 5,0 E N N B N G X \n",
+        "PEDIT 5,0 E N N B N G X U R E M 80,10 X \n",
+    ];
+    for script in scripts {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let vertices = json!([[0, 0], {"p": [10, 0], "bulge": 1}, [20, 0], {"p": [40, 0], "bulge": 1}, [60, 0], [80, 0]]);
+        let pl = handle(&s.execute("pline", &json!({ "vertices": vertices })).unwrap());
+        let dims = [radius_at(&mut s, pl, [15.0, -5.0]), radius_at(&mut s, pl, [50.0, -10.0])];
+        s.script(script).unwrap();
+        stay_on_their_arcs(&mut s, &dims, script);
+    }
+}
+
+/// FILLET that joins another polyline on and drops the end with the arc releases the dimension; it
+/// does not take an arc of the other polyline that gets the same number.
+#[test]
+fn a_radius_dimension_is_released_when_a_fillet_drops_its_end_of_the_polyline() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let pl = handle(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0], [20, 0], [50, 0]]})).unwrap());
+    s.execute("pline", &json!({"vertices": [{"p": [30, 50], "bulge": 1}, [30, 40], [30, -20]]})).unwrap();
+    let (d, before) = radius_at(&mut s, pl, [5.0, -5.0]);
+    s.script("FILLET R 0 45,0 30,20\n").unwrap();
+    let after = dimension(&s, d);
+    assert!(after.assoc.is_empty(), "{after:?}");
+    assert_eq!((after.defpt, after.p15), (before.defpt, before.p15));
+}
