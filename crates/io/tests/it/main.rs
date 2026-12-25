@@ -149,6 +149,7 @@ mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;
+mod tilted_plane_save;
 mod tolerance_roundtrip;
 mod ucs_roundtrip;
 mod user_lin_pat_roundtrip;
