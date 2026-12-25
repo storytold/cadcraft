@@ -53,8 +53,8 @@ const CONTEXTS_KEY: &str = "ACDBCONTEXTDATAMANAGER";
 /// The annotative blocks (upper-case names) with a reference that would need contexts and has none
 /// in the file. CADCraft writes only those it read, and new ones made from them ([`reconcile`]):
 /// a reference inserted or made annotative in CADCraft has none, nor has one whose contexts as
-/// read name no scale written (`scales`), or that supports none. Only a DWG (`bridge`) has to
-/// know these blocks.
+/// read name no scale it supports and are no template for new ones either. `scales`: the names of
+/// the scales written. Only a DWG (`bridge`) has to know these blocks.
 pub(crate) fn blocks_missing_contexts<'a>(d: &Drawing, bridge: bool, scales: impl Iterator<Item = &'a str>) -> HashSet<String> {
     if !bridge || !d.blocks.values().any(|b| b.annotative) {
         return HashSet::new();
@@ -62,23 +62,53 @@ pub(crate) fn blocks_missing_contexts<'a>(d: &Drawing, bridge: bool, scales: imp
     let f = &d.foreign;
     let scales: HashSet<String> = scales.map(up).collect();
     let owners: HashMap<String, String> = own_owners(f).into_iter().filter_map(|(h, o)| Some((h, o?))).collect();
-    // The references with contexts as read, and whether one names a scale written.
-    let mut read: HashMap<String, bool> = HashMap::new();
+    let scale_of = |o: &ForeignObject| context_scale(f, o).filter(|k| scales.contains(&k.1)).map(|k| k.1.clone());
+    // The references' contexts as read.
+    let mut read: HashMap<String, Vec<&ForeignObject>> = HashMap::new();
     for o in f.objects.iter().filter(|o| is_blkref_context(&o.kind)) {
         if let Some((_, reference)) = top_owner(&owners, &o.handle.hex()) {
-            let scale = o.tags.iter().find(|t| t.code == 340).and_then(|t| f.targets.get(&handle(&norm(&t.value))?));
-            *read.entry(reference).or_default() |= scale.is_some_and(|k| k.0 == "SCALE" && scales.contains(&k.1));
+            read.entry(reference).or_default().push(o);
         }
     }
-    let supports = |e: &Entity| e.common.anno_scales.iter().any(|s| s.is_valid() && scales.contains(&up(&s.name)));
-    let lacks = |e: &&Entity| match (read.get(&e.handle.hex()), cadcraft_doc::is_annotative(e)) {
-        (Some(written), annotative) => !written || (annotative && !supports(e)),
-        (None, annotative) => annotative,
+    // Whether [`reconcile`] keeps a context of `list` for `e`, or makes one.
+    let has = |e: &Entity, list: &[&ForeignObject]| {
+        if !cadcraft_doc::is_annotative(e) {
+            return list.iter().any(|o| scale_of(o).is_some());
+        }
+        let wanted: HashSet<String> =
+            e.common.anno_scales.iter().filter(|s| s.is_valid()).map(|s| up(&s.name)).filter(|n| scales.contains(n)).collect();
+        let template = || default_context(list.iter().copied(), scale_of).is_some_and(|(s, _)| anno_factor(d, e, &s).is_some());
+        list.iter().any(|o| scale_of(o).is_some_and(|s| wanted.contains(&s))) || (!wanted.is_empty() && template())
     };
+    let lacks = |e: &&Entity| read.get(&e.handle.hex()).map_or(cadcraft_doc::is_annotative(e), |list| !has(e, list));
     all_entities(d)
         .filter(lacks)
         .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.to_ascii_uppercase()) } else { None })
         .collect()
+}
+
+/// The table record the scale of context `o` was read as.
+fn context_scale<'a>(f: &'a Foreign, o: &ForeignObject) -> Option<&'a ForeignKey> {
+    let v = o.tags.iter().find(|t| t.code == 340)?;
+    f.targets.get(&handle(&norm(&v.value))?).filter(|k| k.0 == "SCALE")
+}
+
+/// What a block reference's new contexts are made from: the (scale, insertion point) of its
+/// default context, else of its first, among those of `list` whose scale is written (`scale_of`).
+fn default_context<'a>(
+    list: impl Iterator<Item = &'a ForeignObject>,
+    scale_of: impl Fn(&ForeignObject) -> Option<String>,
+) -> Option<(String, cadcraft_doc::geom::Vec2)> {
+    let written: Vec<&ForeignObject> = list.filter(|o| scale_of(o).is_some()).collect();
+    let def = written.iter().find(|o| is_default(o)).or(written.first())?;
+    let num = |code: i32| def.tags.iter().find(|t| t.code == code).and_then(|t| t.value.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    Some((scale_of(def)?, cadcraft_doc::geom::Vec2::new(num(10)?, num(20)?)))
+}
+
+/// The factor of the scale `name` (upper case) of the drawing or of `e` alone.
+fn anno_factor(d: &Drawing, e: &Entity, name: &str) -> Option<f64> {
+    let scale = d.scales.iter().chain(&e.common.anno_scales).find(|s| up(&s.name) == name)?;
+    Some(scale.factor()).filter(|f| f.is_finite() && *f > 0.0)
 }
 
 /// Each kept object's own owner (group 330), read one record at a time.
@@ -1357,15 +1387,8 @@ fn reconcile(
 ) -> Reconciled {
     use cadcraft_doc::geom::Vec2;
     let mut out = Reconciled::default();
-    let num = |o: &ForeignObject, code: i32| {
-        o.tags.iter().find(|t| t.code == code).and_then(|t| t.value.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
-    };
     // The written scale a context names (upper case), if its SCALE is written.
-    let scale_of = |o: &ForeignObject| -> Option<String> {
-        let v = o.tags.iter().find(|t| t.code == 340)?;
-        let k = f.targets.get(&handle(&norm(&v.value))?)?;
-        (k.0 == "SCALE" && roles.contains_key(k)).then(|| k.1.clone())
-    };
+    let scale_of = |o: &ForeignObject| context_scale(f, o).filter(|k| roles.contains_key(k)).map(|k| k.1.clone());
     let set_default = |o: &mut ForeignObject, on: bool| {
         if let Some(t) = o.tags.iter_mut().find(|t| t.code == 290) {
             t.value = if on { "1" } else { "0" }.into();
@@ -1392,11 +1415,8 @@ fn reconcile(
     // context, else of its first, among those whose scale is still written.
     let mut ref_default: HashMap<Handle, (String, Vec2)> = HashMap::new();
     for (r, attribute, list) in groups.values() {
-        let written: Vec<&ForeignObject> = list.iter().filter(|o| scale_of(o).is_some()).collect();
-        if let (false, Some(def)) = (attribute, written.iter().find(|o| is_default(o)).or(written.first()))
-            && let (Some(s), Some(x), Some(y)) = (scale_of(def), num(def, 10), num(def, 20))
-        {
-            ref_default.insert(*r, (s, Vec2::new(x, y)));
+        if let (false, Some(def)) = (attribute, default_context(list.iter(), scale_of)) {
+            ref_default.insert(*r, def);
         }
     }
     let current = up(&d.current_anno_scale().name);
@@ -1425,16 +1445,8 @@ fn reconcile(
             && let Some((def_scale, at)) = ref_default.get(r)
             && let Some(template) = list.iter().find(|c| scale_of(c).as_ref() == Some(def_scale))
         {
-            let factor = |name: &str| {
-                d.scales
-                    .iter()
-                    .chain(&e.common.anno_scales)
-                    .find(|s| up(&s.name) == name)
-                    .map(cadcraft_doc::AnnoScale::factor)
-                    .filter(|f| f.is_finite() && *f > 0.0)
-            };
             for s in wanted.iter().filter(|s| !have.iter().any(|(x, _)| x == *s)) {
-                let (Some(to), Some(from)) = (factor(s), factor(def_scale)) else { continue };
+                let (Some(to), Some(from)) = (anno_factor(d, e, s), anno_factor(d, e, def_scale)) else { continue };
                 let k = to / from;
                 let (h, scale) = (fresh(), fresh());
                 let mut o = template.clone();

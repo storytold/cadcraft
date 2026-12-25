@@ -892,8 +892,14 @@ fn a_context_placing_the_object_elsewhere_reads_as_its_offset_there() {
 fn offsets_made_in_cadcraft_survive_a_save() {
     let mut d = made();
     let hs: Vec<Handle> = d.model.iter().map(|e| e.handle).collect();
+    // At survey coordinates, where 3,4 is small beside the object's own position.
+    let far = cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(5_000_000.0, 4_000_000.0));
     for h in &hs {
-        d.modify_entity(*h, |e| e.common.move_at("1:1", cadcraft_geom::Vec2::new(3.0, 4.0))).unwrap();
+        d.modify_entity(*h, |e| {
+            e.kind.transform(&far);
+            e.common.move_at("1:1", cadcraft_geom::Vec2::new(3.0, 4.0));
+        })
+        .unwrap();
     }
     let back = cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap();
     for h in &hs {
@@ -1196,7 +1202,15 @@ fn scales_that_differ_from_the_list_s_keep_their_ratio_through_dwg() {
     for h in all.iter().skip(1).step_by(2) {
         unlisted.modify_entity(*h, |e| e.common.anno_scales[0].drawing_units = 25.0).unwrap();
     }
-    for (d, version) in [&listed, &unlisted].into_iter().flat_map(|d| DWG_WITH_CONTEXTS.map(|v| (d, v))) {
+    // More than a SCALE holds of a name.
+    let mut long = of_every_kind();
+    let name = "é".repeat(128);
+    long.scales.iter_mut().filter(|s| s.name == "1:20").for_each(|s| s.name.clone_from(&name));
+    for h in &all {
+        long.modify_entity(*h, |e| e.common.anno_scales.iter_mut().filter(|s| s.name == "1:20").for_each(|s| s.name.clone_from(&name))).unwrap();
+    }
+    assert!(long.model.iter().any(|e| e.common.anno_scales.iter().any(|s| s.name == name)));
+    for (d, version) in [&listed, &unlisted, &long].into_iter().flat_map(|d| DWG_WITH_CONTEXTS.map(|v| (d, v))) {
         let back = cadcraft_io::read(&save_dwg(d, version), "x.dwg").unwrap();
         for a in d.model.iter().filter(|e| cadcraft_doc::is_annotative(e)) {
             let b = back.entity(a.handle).unwrap();

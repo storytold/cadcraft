@@ -485,7 +485,18 @@ fn a_dwg_flags_no_block_whose_references_lack_contexts() {
     let mut other = read();
     other.scales = vec![half.clone()];
     let mut supports_other = other.clone();
-    supports_other.modify_entity(Handle(0x40), |e| e.common.anno_scales = vec![half]).unwrap();
+    supports_other.modify_entity(Handle(0x40), |e| e.common.anno_scales = vec![half.clone()]).unwrap();
+    // Its contexts name a scale that is written, but not one it supports. A new one is made from
+    // them unless they have no insertion point.
+    let mut from_template = read();
+    from_template.scales.push(half.clone());
+    from_template.modify_entity(Handle(0x40), |e| e.common.anno_scales = vec![half]).unwrap();
+    let mut no_template = from_template.clone();
+    for o in &mut std::sync::Arc::make_mut(&mut no_template.foreign).objects {
+        if o.kind.contains("BLKREF") {
+            o.tags.retain(|t| !matches!(t.code, 10 | 20));
+        }
+    }
     let flagged = |d: &Drawing| {
         let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false };
         let dwg = cadcraft_io::write_with(d, "x.dwg", &opts).unwrap();
@@ -494,7 +505,9 @@ fn a_dwg_flags_no_block_whose_references_lack_contexts() {
         let flag = sign.1.iter().any(|(c, v)| *c == 1001 && v == "AcadAnnotative");
         (flag, !contexts(&text).is_empty(), cadcraft_io::read(&dwg, "x.dwg").unwrap())
     };
-    for d in [&other, &supports_other] {
+    let (flag, contexts, _) = flagged(&from_template);
+    assert!(flag && contexts);
+    for d in [&other, &supports_other, &no_template] {
         let (flag, contexts, back) = flagged(d);
         assert!(!flag && !contexts && back.block("SIGN").unwrap().annotative);
     }

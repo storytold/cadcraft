@@ -51,9 +51,12 @@ pub(crate) fn has_contexts(e: &Entity) -> bool {
 /// context without the flags that follow a leader count of 0, so nothing reads it back:
 /// CADCraft's own record keeps the scales of a multileader without leaders there. So it does
 /// those of an object with a scale whose name has another ratio in the list written (`listed`,
-/// [`listed_ratios`]): a context names its scale only, and the object would come back at that ratio.
+/// [`listed_ratios`]) or doesn't fit in a SCALE: a context names its scale only, and the object
+/// would come back at that ratio or under the name cut short.
 pub(crate) fn dwg_keeps_contexts(listed: &HashMap<String, f64>, d: &Drawing, e: &Entity) -> bool {
-    let same_ratio = |s: &AnnoScale| listed.get(&s.name.to_ascii_uppercase()).is_some_and(|f| (f / s.factor() - 1.0).abs() < 1e-9);
+    let same_ratio = |s: &AnnoScale| {
+        crate::dxf_ext::xdata_str(&s.name) == s.name && listed.get(&s.name.to_ascii_uppercase()).is_some_and(|f| (f / s.factor() - 1.0).abs() < 1e-9)
+    };
     !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty()) && scales(d, e).0.iter().all(same_ratio)
 }
 
@@ -545,7 +548,8 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             .iter()
             .filter_map(|(name, f, at)| {
                 let by = *at - anchor(d, &shared_at_scale(&e, *f))?;
-                let tol = 1e-6 * (1.0 + at.len());
+                // Rounding only, also far from the origin (survey coordinates).
+                let tol = 1e-5 + 1e-9 * at.len();
                 (by.is_finite() && by.len() > tol).then(|| (name.clone(), by))
             })
             .collect();
