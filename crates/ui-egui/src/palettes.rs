@@ -1268,6 +1268,26 @@ fn several_attribute_rows(
     }
 }
 
+/// The multileader style row, when only multileaders (one or several) are selected: their style,
+/// `*VARIES*` where they differ. Returns the `properties.set` call for a style picked (#3276).
+fn mleader_style_row(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, sel: &[cadcraft_engine::doc::Handle], memo: &SelectionMemo) -> Option<Value> {
+    let shown = memo.get("mleader.style", || {
+        let mut styles = sel.iter().filter_map(|h| d.entity(*h)).map(|e| if let EntityKind::MLeader(m) = &e.kind { Some(&m.style) } else { None });
+        let first = styles.next()??;
+        let mut same = true;
+        for st in styles {
+            same &= st? == first;
+        }
+        Some(if same { first.clone() } else { VARIES.to_string() })
+    })?;
+    let mut picked = None;
+    prop_row(ui, "Multileader style", |ui| {
+        let styles = d.mleader_styles.iter().map(|st| st.name.clone());
+        picked = pick_menu_named(ui, "Multileader style", &shown, styles);
+    });
+    picked.map(|n| json!({ "handles": &*memo.ids(), "mleaderStyle": n }))
+}
+
 fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
@@ -1586,6 +1606,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let desc = described::described(ui, app, &sel);
     let mut edit: Option<described::Edit> = None;
     let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));
+    set = mleader_style_row(ui, d, &sel, &memo).or(set);
     if !drawn && sel.len() == 1 {
         group(ui, "Geometry");
         match &e.kind {

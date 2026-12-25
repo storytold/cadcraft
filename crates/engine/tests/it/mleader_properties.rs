@@ -324,3 +324,98 @@ fn properties_set_dogleg_moves_attached_content() {
     s.execute("properties.set", &json!({"handles": [hb_none.hex()], "dogleg": 1.0})).unwrap();
     assert!(get(&s, hb_none).block.unwrap().insert.xy().near(bn0.xy(), 1e-12));
 }
+
+/// A multileader's drawn parts, apart from its style's name.
+fn layout_of(m: &MLeader) -> [f64; 6] {
+    let content = m.text.as_ref().map(|t| t.insert).or(m.block.as_ref().map(|b| b.insert)).unwrap();
+    let text = m.text.as_ref();
+    [m.arrow_size, m.dogleg, content.x, content.y, text.map_or(0.0, |t| t.height), text.map_or(0.0, |t| f64::from(t.attach))]
+}
+
+#[track_caller]
+fn assert_same_layout(a: &MLeader, b: &MLeader) {
+    assert_eq!(a.style, b.style);
+    assert_eq!(a.text.as_ref().map(|t| &t.style), b.text.as_ref().map(|t| &t.style));
+    let (x, y) = (layout_of(a), layout_of(b));
+    assert!(x.iter().zip(&y).all(|(p, q)| (p - q).abs() < 1e-9), "{x:?} / {y:?}");
+}
+
+/// #3276: a multileader made in one style can be given another, and then looks as a new one of
+/// that style does, on either side of its leader and with text or a block.
+#[test]
+fn a_multileader_given_a_style_looks_as_a_new_one_of_it() {
+    let mut s = with_tag_block();
+    s.execute("style", &json!({"name": "Notes", "current": false})).unwrap();
+    s.execute(
+        "mleaderstyle",
+        &json!({"name": "Sheet", "textHeight": 4, "arrowSize": 3, "landingGap": 1.5, "dogleg": 6, "textStyle": "Notes", "annotative": true, "current": false}),
+    )
+    .unwrap();
+    let made = [
+        json!({"points": [[0, 0], [10, 10]], "text": "RIGHT"}),
+        json!({"points": [[20, 0], [10, 10]], "text": "LEFT"}),
+        json!({"points": [[10, 10]], "leaderType": "none", "text": "ALONE"}),
+        json!({"points": [[0, 0], [10, 10]], "block": "TAG", "blockAttach": "center"}),
+        json!({"points": [[20, 0], [10, 10]], "block": "TAG", "blockAttach": "insertion"}),
+    ];
+    let make = |s: &mut Session| -> Vec<Handle> {
+        made.iter().map(|p| Handle::parse_hex(s.execute("mleader", p).unwrap()["handle"].as_str().unwrap()).unwrap()).collect()
+    };
+    let old = make(&mut s);
+    let before: Vec<MLeader> = old.iter().map(|h| get(&s, *h)).collect();
+    let ids: Vec<String> = old.iter().map(|h| h.hex()).collect();
+
+    let r = s.execute("properties.set", &json!({"handles": ids, "mleaderStyle": "sheet"})).unwrap();
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(made.len()), &json!([])), "{r}");
+    s.execute("mleaderstyle", &json!({"name": "Sheet", "current": true})).unwrap();
+    for (o, n) in old.iter().zip(make(&mut s)) {
+        assert_same_layout(&get(&s, *o), &get(&s, n));
+        let annotative = |h: Handle| cadcraft_engine::doc::is_annotative(s.doc().unwrap().entity(h).unwrap());
+        assert_eq!(annotative(*o), annotative(n));
+    }
+
+    // And back: as it was.
+    s.execute("properties.set", &json!({"handles": ids, "mleaderStyle": "Standard"})).unwrap();
+    for (h, was) in old.iter().zip(&before) {
+        assert_same_layout(&get(&s, *h), was);
+    }
+
+    // What else the call sets comes on top of the style; a style that isn't there changes nothing.
+    s.execute("properties.set", &json!({"handles": [ids[0]], "mleaderStyle": "Sheet", "height": 7, "dogleg": 1})).unwrap();
+    let m = get(&s, old[0]);
+    let t = m.text.as_ref().unwrap();
+    assert_eq!((t.height, m.dogleg, m.arrow_size), (7.0, 1.0, 3.0));
+    assert!((t.insert.x - (m.landing.x + 1.0 + 1.5)).abs() < 1e-9);
+    assert!(s.execute("properties.set", &json!({"handles": [ids[0]], "mleaderStyle": "Nowhere", "height": 9})).is_err());
+    assert_eq!(get(&s, old[0]), m);
+}
+
+/// Another program can place the text left of a leader by its left side: taller text then has to
+/// grow away from the landing, not across it.
+#[test]
+fn text_placed_by_its_far_side_keeps_off_the_landing_in_a_new_style() {
+    let mut s = Session::new();
+    s.execute("mleaderstyle", &json!({"name": "Large", "textHeight": 1, "landingGap": 0.5, "dogleg": 0.36, "current": false})).unwrap();
+    s.execute("mleader", &json!({"points": [[20, 0], [10, 10]], "text": "A LONG NOTE"})).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    let edge = |s: &Session| {
+        let b = cadcraft_engine::render::layout_mtext_entity(s.doc().unwrap(), get(s, h).text.as_ref().unwrap()).bounds;
+        (b.min.x, b.max.x)
+    };
+    let (left, right) = edge(&s);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            let t = m.text.as_mut().unwrap();
+            (t.attach, t.insert.x) = (4, left);
+        })
+        .unwrap();
+    // The gap it was made with counts for nothing, nor what its style says by now.
+    s.execute("mleaderstyle", &json!({"name": "Standard", "landingGap": 2})).unwrap();
+    s.execute("properties.set", &json!({"handles": [h.hex()], "mleaderStyle": "Large"})).unwrap();
+    let (l, r) = edge(&s);
+    assert!(l < left && r < right, "the text grows away from the landing: {l}..{r}, was {left}..{right}");
+    let end = get(&s, h).landing.x - get(&s, h).dogleg;
+    assert!((end - 0.5 - r).abs() < 0.1, "the style's gap: {end} {r}");
+}
