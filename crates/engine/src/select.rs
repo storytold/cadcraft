@@ -1511,16 +1511,22 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
 
-/// The box of a linear or aligned dimension that may move its text off the dimension line
-/// (DIMTMOVE 1 and 2, #2513), drawn from its definition: the document's box ([`entity_bounds`])
-/// has room only beside the definition points, and the moved text can stand past it. The text's
-/// part is its turned box, which a pick tests. `None` for any other object; a dimension drawn from
-/// its block is measured by the block.
+/// The box of a dimension drawn from its definition whose text can stand past the document's box
+/// ([`entity_bounds`]), which has room only beside the definition points: a linear or aligned one
+/// that may move its text off the dimension line (DIMTMOVE 1 and 2, #2513), and any whose text
+/// style fixes the height of its text, as those of Revit exports do: that box has room for the
+/// height, not for a long text beside a short dimension. The text's part is its turned box, which
+/// a pick tests. `None` for any other object; a dimension drawn from its block is measured by the
+/// block.
 fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
     let EntityKind::Dimension(dm) = &e.kind else { return None };
-    let from_block = || dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
-    let moves = || d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_move != 0;
-    if !matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned) || dm.user_text_pos || from_block() || !moves() {
+    if dm.block.as_ref().is_some_and(|n| d.block(n).is_some()) {
+        return None;
+    }
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    let straight = matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned);
+    let moves = straight && !dm.user_text_pos && style.text_move != 0;
+    if !moves && d.text_style(&style.text_style).is_none_or(|t| t.height <= 0.0) {
         return None;
     }
     let shown = d.anno_shown(e);
@@ -2483,6 +2489,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A short dimension as Revit exports have it, its text style fixing the height and DIMSCALE
+    /// 304.8, is picked along the text drawn beside it, and its box ends near it: with the height
+    /// scaled too, the box was 195 m wide and every pick in a plan tested every dimension.
+    #[test]
+    fn a_dimension_with_a_fixed_text_height_is_picked_on_its_text_and_boxed_near_it() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 125.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style =
+            cadcraft_doc::DimStyle { name: "Revit".into(), text_style, scale: 304.8, text_height: 127.9, arrow_size: 0.52, ..Default::default() };
+        d.dim_styles.push(style);
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(400.0, 700.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(400.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: "400 AS SHOWN ON PLAN".into(),
+            style: "Revit".into(),
+            measurement: 400.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        let text = Bounds2::from_points(geom.text.iter().chain(geom.text_glyphs.iter().flatten()).flatten().copied());
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        for part in [0.1, 0.5, 0.9] {
+            let p = text.min + Vec2::new(text.width() * part, text.height() / 2.0);
+            assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "{part} along the text");
+        }
+        let e = d.model.iter().next().unwrap();
+        let kept = bounds_of(&d, e, None);
+        assert!(kept.contains_box(&text), "{kept:?} holds {text:?}");
+        assert!(kept.width() < 10_000.0 && kept.height() < 10_000.0, "{kept:?}");
     }
 
     /// A block's closed polyline draws its sides straight: a fence along one runs along it,
