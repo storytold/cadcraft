@@ -781,7 +781,8 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
-                rx.table_style_fix.push((h, t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default()));
+                let style = t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default();
+                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags)));
                 if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
                     let b = b.to_ascii_uppercase();
                     *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
