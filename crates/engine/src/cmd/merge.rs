@@ -221,7 +221,7 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
     // Built once per drawing: the lookups stay linear in the number of kept objects and records
     // however many blocks are copied (CWE-407).
     let index = src.foreign.object_index();
-    let owners = record_owners(&index, copied, record);
+    let owners = record_owners(&index, src, copied, record);
     let owns = |b: &CopiedBlock| owners.get(&b.from.to_ascii_uppercase()).is_none_or(|from| *from == b.from);
     let xdict = |b: &CopiedBlock| record(b).filter(|_| owns(b));
     let renamed: HashMap<String, String> =
@@ -287,41 +287,34 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
     cleared
 }
 
-/// The kept data has one record for names that differ only in case. For each such name, the block
-/// of `copied` the record is taken for: the one whose objects its dictionary links to, else the first.
+/// The kept data has one record for names that differ only in case. For each name of a block of
+/// `copied` that `src` has in several spellings, the block of `src` the record is taken for: the one
+/// whose objects its dictionary links to, else the first in `copied`.
 fn record_owners<'a>(
     index: &BTreeMap<Handle, &cadcraft_doc::foreign::ForeignObject>,
+    src: &'a Drawing,
     copied: &'a [CopiedBlock],
     record: impl Fn(&CopiedBlock) -> Option<Handle>,
 ) -> HashMap<String, &'a str> {
-    let mut first: HashMap<String, &str> = HashMap::new();
-    let mut several: HashSet<String> = HashSet::new();
-    for b in copied {
-        let upper = b.from.to_ascii_uppercase();
-        if first.get(&upper).is_some_and(|from| *from != b.from) {
-            several.insert(upper);
-        } else {
-            first.insert(upper, &b.from);
+    let mut first: HashMap<String, &CopiedBlock> = HashMap::new();
+    for b in copied.iter().filter(|b| record(b).is_some()) {
+        first.entry(b.from.to_ascii_uppercase()).or_insert(b);
+    }
+    let mut spellings: HashMap<String, Vec<&'a str>> = HashMap::new();
+    for name in src.blocks.keys() {
+        let upper = name.to_ascii_uppercase();
+        if first.contains_key(&upper) {
+            spellings.entry(upper).or_default().push(name);
         }
     }
-    let shared: Vec<&CopiedBlock> = copied.iter().filter(|b| several.contains(&b.from.to_ascii_uppercase())).collect();
-    let holder: HashMap<Handle, &CopiedBlock> = shared.iter().flat_map(|b| b.objects.keys().map(|h| (*h, *b))).collect();
-    let mut owners: HashMap<String, &str> = HashMap::new();
-    let mut walked = HashSet::new();
-    for root in shared.iter().filter_map(|b| record(b)).filter(|r| index.contains_key(r)) {
-        if !walked.insert(root) {
-            continue;
-        }
-        let tree = Foreign::tree_in(index, root);
+    let mut owners = HashMap::new();
+    for (upper, names) in spellings.into_iter().filter(|(_, names)| names.len() > 1) {
+        let Some(b) = first.get(&upper) else { continue };
+        let tree = record(b).filter(|r| index.contains_key(r)).map(|r| Foreign::tree_in(index, r)).unwrap_or_default();
         let links = tree.iter().filter_map(|h| index.get(h)).flat_map(|o| o.tags.iter()).filter(|t| is_handle_group(t.code));
-        for b in links.filter_map(|t| holder.get(&Handle::parse_hex(t.value.trim())?)).filter(|b| record(b) == Some(root)) {
-            owners.entry(b.from.to_ascii_uppercase()).or_insert(&b.from);
-        }
-    }
-    for upper in several {
-        if let Some(from) = first.get(&upper) {
-            owners.entry(upper).or_insert(from);
-        }
+        let links: HashSet<Handle> = links.filter_map(|t| Handle::parse_hex(t.value.trim())).collect();
+        let linked = names.into_iter().find(|n| src.blocks.get(*n).is_some_and(|b| b.entities.iter().any(|e| links.contains(&e.handle))));
+        owners.insert(upper, linked.unwrap_or(&b.from));
     }
     owners
 }

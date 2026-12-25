@@ -798,6 +798,26 @@ fn a_spelling_that_comes_alone_keeps_its_name() {
     assert!(!d.blocks.contains_key("TAG"));
 }
 
+/// The sheet of a template shows `tag`; `TAG`, which its model space draws, stays behind.
+#[test]
+fn a_sheet_brings_only_the_spelling_it_shows() {
+    crate::refedit_xref::hooks();
+    let mut src = library();
+    let mut e = reference("Large");
+    e.handle = src.new_handle();
+    src.layouts[0].entities.push(e);
+    let sheet = src.layouts[0].name.clone();
+    let temp = crate::temp_dir::TempDir::new("block-name-case-sheet");
+    let path = temp.file("sheet.dxf", cadcraft_io::write(&src, "sheet.dxf").unwrap());
+    let mut s = Session::new();
+    let r = s.execute("layout.template", &json!({"path":path,"layouts":[sheet]})).unwrap();
+    assert_eq!(r["notes"], json!([]));
+    let d = s.doc().unwrap();
+    assert_eq!(references(d, "Large"), ["tag"]);
+    assert_eq!(radius(d, "tag"), 7.0);
+    assert!(!d.blocks.contains_key("TAG"));
+}
+
 /// The block picked from a library is one spelling, a block inside it the other.
 #[test]
 fn a_picked_block_can_hold_the_other_spelling() {
