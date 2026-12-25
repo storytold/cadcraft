@@ -420,12 +420,21 @@ fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec
         .map(|(a, base, offset, dashes)| {
             let local = (base - origin).rotate(-angle) * (1.0 / scale);
             let delta = offset.rotate(-a.to_radians()) * (1.0 / scale);
-            cadcraft_doc::library::PatternLine {
-                angle: a - angle.to_degrees(),
-                origin: (local.x, local.y),
-                delta: (delta.x, delta.y),
-                dashes: dashes.into_iter().map(|d| d / scale).collect(),
-            }
+            let derived_dashes: Vec<f64> = dashes.iter().map(|d| d / scale).collect();
+            let derived = (a - angle.to_degrees(), (local.x, local.y), (delta.x, delta.y), derived_dashes.clone());
+            // Remember the file's own numbers (#4586). A mirrored-OCS hatch edits the lines after
+            // this (`mirror_pattern_lines`) and clears them; its round trip still drifts.
+            let file = cadcraft_doc::library::FileLine {
+                angle_deg: a,
+                base: (base.x, base.y),
+                offset: (offset.x, offset.y),
+                dashes,
+                derived: derived.clone(),
+                hatch_angle: angle,
+                hatch_scale: scale,
+                hatch_origin: (origin.x, origin.y),
+            };
+            cadcraft_doc::library::PatternLine { angle: derived.0, origin: derived.1, delta: derived.2, dashes: derived_dashes, file: Some(file) }
         })
         .collect()
 }
@@ -451,6 +460,7 @@ pub(super) fn mirror_pattern_lines(lines: &mut [cadcraft_doc::library::PatternLi
         line.angle = (angle - world_angle).to_degrees();
         line.origin = (local.x, local.y);
         line.delta = (delta.x, delta.y);
+        line.file = None;
     }
 }
 
