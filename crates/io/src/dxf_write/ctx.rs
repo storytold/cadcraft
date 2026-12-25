@@ -85,6 +85,8 @@ pub(super) struct Ctx {
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// The MTEXTs that are a column of another.
+    pub(super) linked_texts: std::collections::HashSet<Handle>,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).

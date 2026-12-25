@@ -1602,6 +1602,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             menu.response.labelled_by(label.id);
             ui.end_row();
         });
+        // The sheet whose tick was just clicked, or reached with Tab: its summary line is shown.
+        let mut at = None;
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
         egui::CollapsingHeader::new(crate::tl!("Plot several sheets")).id_salt("plot_several").default_open(st.sheets.len() > 1).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1619,7 +1621,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             egui::ScrollArea::vertical().id_salt("plot_sheets").max_height(120.0).auto_shrink([true, true]).show(ui, |ui| {
                 for n in &targets {
                     let mut on = st.sheets.contains(n);
-                    if ui.checkbox(&mut on, shown(n)).changed() {
+                    let tick = ui.checkbox(&mut on, shown(n));
+                    if tick.changed() || tick.gained_focus() {
+                        at = Some(n);
+                    }
+                    if tick.gained_focus() {
+                        tick.scroll_to_me(None);
+                    }
+                    if tick.changed() {
                         toggle_sheet(&mut st.sheets, &targets, n, on);
                         // The target stays one of the ticked sheets: the dialog edits and previews it.
                         if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
@@ -1639,9 +1648,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                 ))
                 .color(t.text_dim),
             );
-            for n in &st.sheets {
-                ui.label(sheet_summary(d, n));
-            }
+            egui::ScrollArea::vertical().id_salt("plot_summary").max_height(120.0).show(ui, |ui| {
+                for n in &st.sheets {
+                    let line = ui.label(sheet_summary(d, n));
+                    if at == Some(n) {
+                        line.scroll_to_me(None);
+                    }
+                }
+            });
         }
         if !several {
             ui.horizontal_top(|ui| {
@@ -2289,6 +2303,42 @@ mod plot_dialog_tests {
         set_flag(&ctx, PLOT_NOW, true);
         plot_frame(&mut app, &ctx);
         assert_eq!(asked.borrow().as_str(), "");
+    }
+
+    /// However many sheets are ticked, the dialog and its buttons stay inside the window (#4904).
+    #[test]
+    fn many_ticked_sheets_leave_the_plot_dialog_inside_the_window() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        for n in 3..=40 {
+            app.run("layout.new", json!({ "name": format!("Layout{n}") })).unwrap();
+        }
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
+        // one afresh, with one sheet ticked.
+        let dialog = loop {
+            let opened = PLOT_GEN.load(Ordering::Relaxed);
+            let one = egui::Context::default();
+            crate::framework::install_headless(&one);
+            plot_frame(&mut app, &one);
+            let mut st = temp::<PlotState>(&one, "plot_state").unwrap();
+            st.sheets = (1..=40).map(|n| format!("Layout{n}")).collect();
+            st.target = "Layout1".into();
+            // Its first frame has them ticked, so it shows the list of sheets open.
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            set_temp(&ctx, "plot_state", st);
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    plot(&mut app, ui.ctx(), &mut true, false);
+                });
+                out.textures_delta.clear();
+            }
+            if PLOT_GEN.load(Ordering::Relaxed) == opened {
+                break ctx.memory(|m| m.area_rect(egui::Id::unique("Plot"))).unwrap();
+            }
+        };
+        assert!(dialog.top() >= window.top() && dialog.bottom() <= window.bottom(), "{dialog:?}");
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's

@@ -2107,7 +2107,13 @@ fn dense_hatch_on_screen_is_one_solid_fill() {
 #[test]
 fn sparse_dots_keep_their_look_when_lines_are_close() {
     // Dot rows half a pixel apart but dots five pixels apart along them: not solid colour.
-    let fam = |dashes: &[f64]| cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 0.5), dashes: dashes.to_vec() };
+    let fam = |dashes: &[f64]| cadcraft_doc::library::PatternLine {
+        angle: 0.0,
+        origin: (0.0, 0.0),
+        delta: (0.0, 0.5),
+        dashes: dashes.to_vec(),
+        file: None,
+    };
     let sparse = Hatch { pattern_lines: vec![fam(&[0.0, -5.0])], ..pattern_hatch("MYDOTS", 1.0, (0.0, 0.0, 40.0, 40.0)) };
     assert!(!crate::hatch::reads_solid(&cadcraft_doc::Drawing::new_imperial(), &sparse, 1.0));
     // Dots closer than a pixel along rows closer than a pixel: solid.

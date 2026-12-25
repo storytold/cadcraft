@@ -30,7 +30,7 @@ mod trim;
 
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
-pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with, place_at, place_in_z};
+pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with, place_at, place_in_z, push_pieces};
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
 use oops::run_oops;
@@ -45,8 +45,10 @@ pub(crate) use transform::{
     transform_reading_forward,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
+#[cfg(test)]
+pub(crate) use trim::GATHERED;
 pub(crate) use trim::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, inherit, json_pick_error, trim, trim_kind, trimmed,
+    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, inherit, json_pick_error, trim, trim_against, trim_kind, trimmed,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

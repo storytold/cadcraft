@@ -12,17 +12,17 @@ use serde_json::{Value, json};
 use super::curves::KW;
 use super::helpers::{line, lwpoly, rect_vertices};
 use super::modify::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, json_pick_error, trim, trim_kind, trimmed,
+    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, json_pick_error, trim_against, trim_kind, trimmed,
 };
 use super::{bad, point_param, points_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most fence points the JSON form takes.
 const MAX_FENCE: usize = 10_000;
-/// Most picks a Fence or Crossing preview works out ([`TrimM`]'s `highlight_all`). Each pick
-/// gathers the cutting edges over the whole drawing again, on every cursor move, so a fence across
-/// a crowded drawing shows no part highlight at all rather than slow the drawing area down; the
-/// fence itself still trims everything it crosses.
+/// Most picks a Fence or Crossing preview works out ([`TrimM`]'s `highlight_all`). It works them
+/// all out again on every cursor move, so a fence across a crowded drawing shows no part highlight
+/// at all rather than slow the drawing area down; the fence itself still trims everything it
+/// crosses.
 pub const PREVIEW_MAX_PICKS: usize = 64;
 
 /// TRIMEXTENDMODE: 1 (default) Quick, 0 Standard.
@@ -49,11 +49,17 @@ fn misses_edges(e: &EngineError) -> bool {
 /// Trim or extend `h` at `at`. A Quick-mode (`quick`) trim of an object no cutting edge crosses
 /// erases it. Returns what `h` became: its pieces, `h` itself first (none when it was erased).
 fn apply(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: Edges, quick: bool) -> Result<Vec<Handle>> {
+    let cut = edge_segments(s, edges, h)?;
+    apply_against(s, h, at, extending, edges, &cut, quick)
+}
+
+/// [`apply`] with `cut` the edges `h` can meet.
+fn apply_against(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: Edges, cut: &[Segment], quick: bool) -> Result<Vec<Handle>> {
     if extending {
-        extend(s, h, at, edges)?;
+        extend_against(s, h, at, cut)?;
         return Ok(vec![h]);
     }
-    match trim(s, h, at, edges) {
+    match trim_against(s, h, at, edges, cut) {
         Err(e) if quick && misses_edges(&e) => {
             s.doc_mut()?.remove_entity(h);
             Ok(Vec::new())
@@ -73,7 +79,7 @@ fn fence(s: &mut Session, pts: &[Vec2], extending: bool, edges: Edges, quick: bo
 /// fence order, and the tolerance they were found to.
 fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
     let space = s.space();
-    let d = s.doc()?;
+    let d = &*s.pick_doc()?;
     let fb = Bounds2::from_points(pts.iter().copied());
     let tol = crate::select::window_tol(&fb);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
@@ -120,7 +126,7 @@ fn crossing(s: &mut Session, a: Vec2, b: Vec2, extending: bool, edges: Edges, qu
 /// point, and the tolerance they were found to.
 fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
     let space = s.space();
-    let d = s.doc()?;
+    let d = &*s.pick_doc()?;
     let bx = Bounds2::new(a, b);
     let tol = crate::select::window_tol(&bx);
     let sides = [
@@ -164,7 +170,7 @@ fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2
 /// piece it removes (a whole object Quick mode erases), and for each extend the stretch it adds,
 /// with the handle of the object it belongs to. Each object is trimmed at its picks in turn, as
 /// `run_picks` does, against edges that include what the run has already made of other objects
-/// ([`Overlay`]), so the preview of a fence or a crossing window is what it will do. `px`: the
+/// ([`EdgeSet`]), so the preview of a fence or a crossing window is what it will do. `px`: the
 /// tolerance the changes are drawn to.
 fn picks_preview(
     s: &Session,
@@ -176,7 +182,8 @@ fn picks_preview(
     px: f64,
 ) -> Vec<(Handle, EntityKind)> {
     let Ok(d) = s.doc() else { return Vec::new() };
-    let mut overlay = Overlay::new();
+    // Gathered at the first pick that needs them: a window that crosses nothing asks on every move.
+    let mut edge_set: Option<EdgeSet> = None;
     let mut out = Vec::new();
     // Handles for the pieces a trim makes, apart from any in the drawing.
     let mut next = u64::MAX;
@@ -186,7 +193,7 @@ fn picks_preview(
     };
     for (h, picks) in work {
         let Some(orig) = d.entity(*h) else { continue };
-        if crate::cmd::curves::is_locked(s, *h) {
+        if crate::cmd::curves::is_locked(s, *h) || matches!(orig.kind, EntityKind::Insert(_)) {
             continue;
         }
         let entity = |handle: Handle, kind: &EntityKind| Entity { handle, common: orig.common.clone(), kind: kind.clone() };
@@ -201,46 +208,44 @@ fn picks_preview(
                 .map(|(i, _)| i);
             let Some(i) = target else { continue };
             let Some((ph, piece)) = live.get(i).cloned() else { continue };
-            overlay.insert(*h, live.clone());
-            let cut = match edge_segments_over(s, edges, ph, &overlay) {
-                Ok(cut) => cut,
-                Err(e) => {
-                    log::trace!("trim/extend: no edge segments for {ph:?}: {e}");
-                    continue;
-                }
+            let set = match &mut edge_set {
+                Some(set) => set,
+                none => match EdgeSet::gather(s, edges, None) {
+                    Ok(set) => none.insert(set),
+                    Err(e) => {
+                        log::trace!("trim/extend: no edges: {e}");
+                        return Vec::new();
+                    }
+                },
             };
             if extending {
-                match extend_kind(&piece, *x, &cut) {
+                match extend_kind(&piece, *x, &set.bounding(ph)) {
                     Ok(grown) => {
                         out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
-                        if let Some(slot) = live.get_mut(i) {
-                            slot.1 = grown;
-                        }
+                        set.replace(d, ph, [(ph, &grown)]);
                     }
                     Err(e) => log::trace!("trim/extend: cannot extend {ph:?}: {e}"),
                 }
                 break;
             }
             let itself = edges.only.is_none_or(|o| o.contains(&ph));
-            match trim_kind(&piece, *x, itself, &cut) {
+            match trim_kind(&piece, *x, itself, &set.cutting(ph, &piece)) {
                 Ok(Some(kept)) => {
                     out.extend(uncovered(d, &entity(ph, &piece), &kept, px).into_iter().map(|k| (*h, k)));
                     live.remove(i);
-                    let mut kept = kept.into_iter();
-                    if let Some(first) = kept.next() {
-                        live.insert(i, (ph, first));
-                    }
-                    live.extend(kept.map(|k| (fresh(), k)));
+                    let kept: Vec<_> = kept.into_iter().enumerate().map(|(n, k)| (if n == 0 { ph } else { fresh() }, k)).collect();
+                    set.replace(d, ph, kept.iter().map(|(h, k)| (*h, k)));
+                    live.extend(kept);
                 }
                 Err(err) if quick && misses_edges(&err) => {
                     out.push((*h, piece));
                     live.remove(i);
+                    set.replace(d, ph, []);
                 }
                 Ok(None) => {}
                 Err(e) => log::trace!("trim/extend: cannot trim {ph:?}: {e}"),
             }
         }
-        overlay.insert(*h, live);
     }
     out
 }
@@ -250,7 +255,17 @@ fn picks_preview(
 fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, edges: Edges, quick: bool, tol: f64) -> Result<usize> {
     let mut n = 0;
     let mut last_err = None;
+    // Gathered at the first pick that needs them, before anything has changed.
+    let mut edge_set: Option<EdgeSet> = None;
     for (h, picks) in work {
+        // A block reference is refused without looking whether each pick is on it: that draws
+        // everything in the block, at every place the fence crosses it.
+        if s.doc()?.entity(h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_))) {
+            if let Some(x) = picks.first() {
+                last_err = apply_against(s, h, *x, extending, edges, &[], quick).err().or(last_err);
+            }
+            continue;
+        }
         let mut live = vec![h];
         for x in picks {
             let target = {
@@ -262,8 +277,23 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
                     .map(|(l, _)| l)
             };
             let Some(t) = target else { continue };
-            match apply(s, t, x, extending, edges, quick) {
+            // Refused whatever the edges are, so without looking for them.
+            if crate::cmd::curves::is_locked(s, t) {
+                last_err = apply_against(s, t, x, extending, edges, &[], quick).err().or(last_err);
+                continue;
+            }
+            let set = match &mut edge_set {
+                Some(set) => set,
+                none => none.insert(EdgeSet::gather(s, edges, None)?),
+            };
+            let cut = match s.doc()?.entity(t) {
+                Some(e) if !extending => set.cutting(t, &e.kind),
+                _ => set.bounding(t),
+            };
+            match apply_against(s, t, x, extending, edges, &cut, quick) {
                 Ok(new) => {
+                    let d = s.doc()?;
+                    set.replace(d, t, new.iter().filter_map(|h| Some((*h, &d.entity(*h)?.kind))));
                     live.retain(|l| *l != t);
                     live.extend(new);
                     n += 1;
@@ -871,4 +901,125 @@ fn chains(pls: Vec<Vec<Vec2>>) -> Vec<Vec<Vec2>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::modify::GATHERED;
+
+    /// A fence takes as many looks over the whole drawing for its edges however many objects it
+    /// crosses: one at every crossing made a fence across a large plan take half a minute.
+    #[test]
+    fn a_fence_gathers_the_edges_once_for_all_its_crossings() {
+        for cmd in ["trim", "extend"] {
+            let gathered = |crossed: usize| {
+                let mut s = Session::new();
+                for x in [0.0, 10.0] {
+                    s.execute("line", &json!({ "points": [[x, -5.0], [x, 500.0]] })).unwrap();
+                }
+                for y in 0..crossed {
+                    s.execute("line", &json!({ "points": [[2, y], [if cmd == "trim" { 15 } else { 8 }, y]] })).unwrap();
+                }
+                GATHERED.set(0);
+                let r = s.execute(cmd, &json!({ "fence": [[5, -1], [5, 400]] })).unwrap();
+                assert_eq!(r[if cmd == "trim" { "trimmed" } else { "extended" }], json!(crossed), "{cmd}");
+                GATHERED.get()
+            };
+            assert_eq!(gathered(20), gathered(2), "{cmd}");
+        }
+    }
+
+    /// Every leg of a long zigzag is cut in turn, each time leaving new pieces that are edges too.
+    #[test]
+    fn a_fence_cuts_every_leg_of_a_long_zigzag() {
+        const LEGS: usize = 120;
+        let mut s = Session::new();
+        let points: Vec<_> = (0..=LEGS).map(|i| json!([i, if i % 2 == 0 { 0 } else { 10 }])).collect();
+        s.execute("pline", &json!({ "points": points })).unwrap();
+        for y in [4, 6] {
+            s.execute("line", &json!({ "points": [[-5, y], [LEGS + 5, y]] })).unwrap();
+        }
+        s.execute("trim", &json!({ "fence": [[-1, 5], [LEGS + 1, 5]] })).unwrap();
+        let pieces: Vec<_> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::LwPolyline(_))).cloned().collect();
+        assert_eq!(pieces.len(), LEGS + 1);
+        for e in &pieces {
+            let b = cadcraft_doc::entity_bounds(s.doc().unwrap(), e, 0);
+            assert!(b.max.y < 4.001 || b.min.y > 5.999, "{b:?}");
+        }
+    }
+
+    /// Flattening a spline of thousands of spans steps over the one narrow spike the edge crosses;
+    /// the fence must see that edge as a single pick does.
+    #[test]
+    fn a_fence_keeps_an_edge_that_only_a_spike_of_a_long_spline_meets() {
+        let kept = |how: &str| {
+            let mut s = Session::new();
+            let control: Vec<_> = (0..=8192).map(|i| json!([i, if i == 16 { 1000 } else { 0 }])).collect();
+            let h = s.execute("spline", &json!({ "control": control, "degree": 1 })).unwrap()["handle"].clone();
+            s.execute("line", &json!({ "points": [[0, 900], [40, 900]] })).unwrap();
+            let p = match how {
+                "fence" => json!({ "mode": "quick", "fence": [[5000, -1], [5000, 1]] }),
+                _ => json!({ "mode": "quick", "handle": h, "pick": [5000, 0] }),
+            };
+            s.execute("trim", &p).unwrap();
+            s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Spline(_))).count()
+        };
+        assert_eq!(kept("fence"), 1, "cut at the spike, not erased");
+        assert_eq!(kept("fence"), kept("pick"));
+    }
+
+    /// The flattened form of a short arc at the tip of a very thin ellipse ends before the tip.
+    #[test]
+    fn a_fence_keeps_an_edge_at_the_tip_of_a_thin_elliptical_arc() {
+        let mut s = Session::new();
+        s.execute("ellipse", &json!({ "center": [0, 0], "major": [1000, 0], "ratio": 0.001, "start": -7.162, "end": 7.162 })).unwrap();
+        s.execute("line", &json!({ "points": [[999.99, -0.5], [999.99, 0.5]] })).unwrap();
+        s.execute("trim", &json!({ "mode": "quick", "fence": [[998, 0.05], [998, 0.08]] })).unwrap();
+        assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Ellipse(_))), "cut at the edge, not erased");
+    }
+
+    /// With a negative weight a spline runs far outside its control points, past where it is
+    /// flattened to.
+    #[test]
+    fn a_fence_keeps_an_edge_that_only_a_spline_with_a_negative_weight_meets() {
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        let h = d.new_handle();
+        let spline = cadcraft_doc::geom::Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control: vec![Vec2::new(-0.01, 0.0), Vec2::new(0.0, 0.01), Vec2::new(0.01, 0.0)],
+            weights: vec![1.0, -0.91, 0.83],
+            ..Default::default()
+        };
+        d.model.push(Entity::new(h, EntityKind::Spline(spline)));
+        s.execute("line", &json!({ "points": [[-1, -7.6], [1, -7.6]] })).unwrap();
+        s.execute("trim", &json!({ "mode": "quick", "fence": [[-1, -0.2], [0, -0.2]] })).unwrap();
+        assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Spline(_))), "cut at the edge, not erased");
+    }
+
+    /// A window across the box of a text, but not on its letters, comes on every move of the
+    /// cursor: it must not walk the drawing for edges nothing will meet. Nor must a fence across a locked object.
+    #[test]
+    fn a_pick_that_can_change_nothing_does_not_gather_the_edges() {
+        let mut s = Session::new();
+        s.execute("text", &json!({ "at": [0, 0], "height": 1, "text": "LEVEL il." })).unwrap();
+        s.execute("line", &json!({ "points": [[200, 0], [210, 0]] })).unwrap();
+        let d = s.doc_mut().unwrap();
+        d.layers.push(cadcraft_doc::Layer { name: "Fixed".into(), locked: true, ..Default::default() });
+        let line = d.model.iter().last().unwrap().handle;
+        d.modify_entity(line, |e| e.common.layer = "Fixed".into()).unwrap();
+        for p in [
+            json!({ "fence": [[7, -3], [7, 3]] }),
+            json!({ "crossing": [[7, -3], [7, 3]] }),
+            json!({ "crossing": [[400, 0], [401, 1]] }),
+            json!({ "mode": "quick", "fence": [[205, -1], [205, 1]] }),
+        ] {
+            GATHERED.set(0);
+            assert!(s.execute("trim", &p).is_err());
+            assert_eq!(GATHERED.get(), 0, "{p}");
+        }
+        assert!(s.doc().unwrap().entity(line).is_some(), "a locked object stays");
+    }
 }

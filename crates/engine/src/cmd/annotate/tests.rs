@@ -768,6 +768,26 @@ fn table_col_width_takes_a_width_per_column() {
     }
 }
 
+/// Text the table has no room for is refused, never left out: too many rows for `rows`, or a list over the limits.
+#[test]
+fn table_refuses_cells_it_has_no_room_for() {
+    let mut s = Session::new();
+    let long = vec![json!(["Bolt"]); 2_500];
+    let wide = vec![json!("Bolt"); 250];
+    for p in [
+        json!({ "at": [0, 0], "rows": 1, "cells": [["1", "Bolt"], ["2", "Nut"]] }),
+        json!({ "at": [0, 0], "cells": long }),
+        json!({ "at": [0, 0], "rows": 5, "cells": long }),
+        json!({ "at": [0, 0], "cells": [wide] }),
+    ] {
+        let error = s.execute("table", &p).unwrap_err().to_string();
+        assert!(error.contains("rows") || error.contains("columns"), "{error}");
+    }
+    assert!(s.doc().unwrap().model.is_empty(), "no table was made");
+    // More rows than the text fills are still blank rows.
+    s.execute("table", &json!({ "at": [0, 0], "rows": 3, "cells": [["1", "Bolt"]] })).unwrap();
+}
+
 #[test]
 fn covered_text_survives_save_and_unmerge() {
     let text = "CoveredText".repeat(30);
