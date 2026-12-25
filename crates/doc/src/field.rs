@@ -1138,21 +1138,36 @@ impl TextField {
         self.text_on(tab)
     }
 
-    /// `contents` (an MTEXT's, with its formatting codes) with the cached text replaced by the
-    /// text on `tab`; `None` when nothing is to change, or when what the contents display is no
-    /// longer the cached text (they were edited).
+    /// Replace the cached text in MTEXT with its value on `tab`. Without a cache,
+    /// only the original, unedited contents provide a replacement anchor.
     pub fn in_contents(&self, contents: &str, tab: &str) -> Option<String> {
         // A layout name is literal text, even inside an MTEXT formatting group.
         let tab = tab.replace('\\', "\\\\").replace('{', "\\{").replace('}', "\\}");
         let shown = self.text_on(&tab)?;
-        // Contents without the cached text have no place to put another, and are told apart before
-        // the cached text (which many texts may share) is gone through.
-        if self.cached.is_empty() || *self.cached == *shown || !contents.contains(&*self.cached) || displayed(contents) != displayed(&self.cached) {
-            return None;
-        }
+        let visible;
+        let anchor = if self.cached.is_empty() {
+            if self.loaded.as_deref() != Some(contents) {
+                return None;
+            }
+            if contents.is_empty() {
+                return Some(shown);
+            }
+            // Preserve surrounding formatting. If controls split the visible text
+            // into several runs, there is no single safe range to replace.
+            visible = displayed(contents);
+            if visible.is_empty() {
+                return None;
+            }
+            visible.as_str()
+        } else {
+            if *self.cached == *shown || !contents.contains(&*self.cached) || displayed(contents) != displayed(&self.cached) {
+                return None;
+            }
+            &*self.cached
+        };
         let want = displayed(&shown);
         // The first place may be in a formatting code (a font's name): take the one that shows.
-        contents.match_indices(&*self.cached).take(MAX_PLACES).find_map(|(at, found)| {
+        contents.match_indices(anchor).take(MAX_PLACES).find_map(|(at, found)| {
             let out = [contents.get(..at)?, &shown, contents.get(at + found.len()..)?].concat();
             (displayed(&out) == want).then_some(out)
         })
@@ -1271,6 +1286,19 @@ mod tests {
         assert_eq!(f.in_contents(r"{\fArial|b1;MODEL}", "A{1}").as_deref(), Some(r"{\fArial|b1;A\{1\}}"));
         assert_eq!(f.in_contents("MODEL", r"A\P").as_deref(), Some(r"A\\P"));
         assert_eq!(f.text_on("A{1}").as_deref(), Some("A{1}"));
+    }
+
+    #[test]
+    fn uncached_mtext_needs_an_unchanged_baseline_and_a_safe_replacement() {
+        let mut f = field("\\AcVar ctab", "");
+        assert_eq!(f.in_contents("MODEL", "S1"), None);
+        let contents = r"{\fMODEL;MODEL}";
+        f.loaded = Some(contents.into());
+        assert_eq!(f.in_contents(contents, "A{1}").as_deref(), Some(r"{\fMODEL;A\{1\}}"));
+        assert_eq!(f.in_contents("MODEL-EDIT", "S1"), None);
+        let split = r"MO{\C1;DEL}";
+        f.loaded = Some(split.into());
+        assert_eq!(f.in_contents(split, "S1"), None);
     }
 
     #[test]

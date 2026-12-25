@@ -719,6 +719,7 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
         // A constant attribute definition is drawn as the text it holds, with its own field.
         let value = match &e.kind {
             EntityKind::Text(t) => &t.value,
+            EntityKind::MText(t) => &t.contents,
             EntityKind::AttDef(a) => &a.text.value,
             _ => continue,
         };
@@ -760,6 +761,13 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
     let edited: Vec<Handle> = all_entities(d)
         .filter_map(|e| match &e.kind {
             EntityKind::Text(t) if f.text_values.get(&e.handle).is_some_and(|v| *v != t.value) => Some(e.handle),
+            // Leave unfamiliar MTEXT fields alone. Only a CTAB expression we can
+            // evaluate would replace the edit when the drawing is opened again.
+            EntityKind::MText(t)
+                if f.text_values.get(&e.handle).is_some_and(|v| *v != t.contents) && f.text_field(e.handle)?.text_on("").is_some() =>
+            {
+                Some(e.handle)
+            }
             EntityKind::AttDef(a) if f.text_values.get(&e.handle).is_some_and(|v| *v != a.text.value) => Some(e.handle),
             _ => None,
         })

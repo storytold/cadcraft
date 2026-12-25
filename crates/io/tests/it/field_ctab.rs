@@ -212,6 +212,65 @@ fn an_edit_of_an_empty_uncached_field_text_stays() {
     assert!(matches!(&again.entity(ah).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO"));
 }
 
+fn mtext_sheet(contents: &str, code: Option<&str>) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let m = cadcraft_doc::MText {
+        insert: Vec3::new(10.0, 20.0, 0.0),
+        height: 2.5,
+        width: 50.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: contents.into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::MText(m)).unwrap();
+    if let Some(code) = code {
+        let dict = field_objects(&mut d, h, code, "");
+        Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    }
+    cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap()
+}
+
+#[test]
+fn uncached_mtext_shows_the_sheet_until_edited_and_keeps_the_edit_on_reopen() {
+    for (contents, expected) in [("", "S1"), ("MODEL", "S1"), (r"{\C1;MODEL}", r"{\C1;S1}")] {
+        let mut d = mtext_sheet(contents, Some(CODE));
+        assert_eq!(drawn(&d, "S1"), drawn(&mtext_sheet(expected, None), "S1"), "{contents}");
+        let h = d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::MText(_))).unwrap().handle;
+        d.modify_entity(h, |e| {
+            if let EntityKind::MText(m) = &mut e.kind {
+                m.contents = "MODEL-EDIT".into();
+            }
+        })
+        .unwrap();
+        let edited = drawn(&mtext_sheet("MODEL-EDIT", None), "S1");
+        assert_eq!(drawn(&d, "S1"), edited);
+        let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+        assert_eq!(drawn(&again, "S1"), edited);
+        assert_eq!(fields_left(&again), 0);
+    }
+}
+
+#[test]
+fn editing_mtext_does_not_remove_an_unrecognized_uncached_field() {
+    let mut d = mtext_sheet("FILE", Some(r"\AcVar filename"));
+    let h = d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::MText(_))).unwrap().handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::MText(m) = &mut e.kind {
+            m.contents = "TITLE".into();
+        }
+    })
+    .unwrap();
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(drawn(&again, "S1"), drawn(&mtext_sheet("TITLE", None), "S1"));
+    assert_eq!(fields_left(&again), fields_left(&d));
+}
+
 /// An unknown format with no cached text shows the tab, also after a file is read.
 #[test]
 fn an_unknown_format_without_cached_text_shows_the_tab_after_reading() {
