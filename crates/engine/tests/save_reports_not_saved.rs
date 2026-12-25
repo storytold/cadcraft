@@ -216,6 +216,25 @@ fn saving_sat_text_solids_as_dxf_2013_reports_them() {
     assert!(r.get("notSaved").is_none() && s.log.len() == n);
 }
 
+/// LAYOUT SAveas says what a DXF leaves out, as SAVEAS does, not only what a DWG does (#4933).
+#[test]
+fn a_layout_saved_as_a_dxf_reports_what_it_leaves_out() {
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
+    let path = std::env::temp_dir().join(format!("cadcraft-layout-note-{}.dxf", std::process::id()));
+    for (version, lost) in [("AC1032", Some(json!({ "REGION": 1 }))), ("AC1024", None)] {
+        let mut d = Drawing::new_imperial();
+        d.header.set_str("ACADVER", version);
+        let sat = Unknown { dxf_type: "REGION".into(), tags: vec![RawTag { code: 1, value: "400 1 1 0".into() }], graphics: Vec::new() };
+        d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Unknown(sat)).unwrap();
+        let mut s = Session::empty();
+        s.open_drawing(d, "region.dxf", None);
+        let r = s.execute("layout.saveas", &json!({ "name": "Layout1", "path": path.to_string_lossy() })).unwrap();
+        assert_eq!(r.get("notSaved"), lost.as_ref(), "{version}");
+        assert_eq!(s.log.iter().any(|l| l.contains("Not saved in the DXF file")), lost.is_some(), "{version}: {:?}", s.log);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The interactive save asks with the same list, and EXPORT reports it, so overwriting a 2013+
 /// DXF never drops solids on a command-line note alone (#2334).
 #[test]
