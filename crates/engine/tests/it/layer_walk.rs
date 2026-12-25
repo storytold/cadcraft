@@ -114,6 +114,70 @@ fn a_held_layer_stays_in_view_and_is_stepped_over() {
     assert_eq!(shown(&s), ["0"]);
 }
 
+/// The layer just held is where Next and Previous go on from.
+#[test]
+fn stepping_goes_on_from_a_layer_that_is_held() {
+    for (key, want) in [("N", "A-WALL"), ("R", "0")] {
+        let mut s = session();
+        for typed in ["LAYWALK", "A-DOOR", "H", key] {
+            s.cmdline(typed).unwrap();
+        }
+        let mut both = ["A-DOOR", want];
+        both.sort_unstable();
+        assert_eq!(shown(&s), both, "{key}");
+    }
+    // With one layer left to step to it stays there, and with none it says so.
+    let mut s = session();
+    for typed in ["LAYWALK", "A-*,B-*,Defpoints", "H", "N", "N"] {
+        s.cmdline(typed).unwrap();
+    }
+    assert_eq!(shown(&s), ["0", "A-DOOR", "A-WALL", "B-TEXT"]);
+    s.cmdline("H").unwrap();
+    s.cmdline("N").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Every layer is held")), "{:?}", s.log);
+}
+
+#[test]
+fn all_shows_every_layer() {
+    let mut s = session();
+    let before = doc(&s);
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("0").unwrap();
+    s.cmdline("A").unwrap();
+    assert!(s.shown_doc().unwrap().layers.iter().all(|l| l.on && !l.frozen), "also those off or frozen");
+    assert!(Arc::ptr_eq(&doc(&s), &before));
+}
+
+/// What Keep takes out of view is no longer selected, so the next command doesn't change it unseen.
+#[test]
+fn keep_leaves_nothing_hidden_selected() {
+    for typed in [false, true] {
+        let mut s = session();
+        let wall = doc(&s).model.iter().find(|e| e.common.layer == "A-WALL").unwrap().handle;
+        s.set_selection(vec![wall]);
+        if typed {
+            for t in ["LAYWALK", "0", "K"] {
+                s.cmdline(t).unwrap();
+            }
+        } else {
+            s.execute("laywalk", &json!({ "layers": ["0"] })).unwrap();
+        }
+        let _ = s.execute("erase", &json!({}));
+        assert!(doc(&s).entity(wall).is_some(), "typed: {typed}");
+    }
+}
+
+/// Objects drawn next should plot: a layer that doesn't only becomes current when no other is kept.
+#[test]
+fn keep_makes_a_layer_that_plots_current() {
+    let mut s = session();
+    s.execute("layer.new", &json!({ "name": "WALLS" })).unwrap();
+    s.execute("laywalk", &json!({ "layers": ["Defpoints", "WALLS"] })).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "WALLS");
+    s.execute("laywalk", &json!({ "layers": ["Defpoints"] })).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "Defpoints");
+}
+
 #[test]
 fn a_name_no_layer_has_is_refused_and_the_view_stays() {
     let mut s = session();

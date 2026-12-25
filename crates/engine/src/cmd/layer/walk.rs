@@ -149,7 +149,8 @@ fn set_shown(layers: &mut [Layer], keep: &HashSet<String>) -> bool {
 }
 
 /// Leave only `keep` on in the drawing. A current layer that goes off gives way to the first
-/// layer kept, as in LAYISO, so new objects can be seen; an xref's layer can't be current.
+/// layer kept, as in LAYISO, so new objects can be seen, and to one that plots if there is one; an
+/// xref's layer can't be current. Nothing stays selected, as in LAYOFF: it may be out of view.
 fn keep_shown(s: &mut Session, keep: &HashSet<String>) -> Result<Value> {
     let d = s.doc()?;
     let mut layers = d.layers.to_vec();
@@ -162,7 +163,7 @@ fn keep_shown(s: &mut Session, keep: &HashSet<String>) -> Result<Value> {
         None
     } else {
         let mut names: Vec<&Layer> = layers.iter().filter(|l| keep.contains(&key(&l.name)) && !merge::xref_layer(&l.name)).collect();
-        names.sort_by_cached_key(|l| key(&l.name));
+        names.sort_by_cached_key(|l| (!l.plot, key(&l.name)));
         Some(names.first().map(|l| l.name.clone()))
     };
     let d = s.doc_mut()?;
@@ -180,6 +181,7 @@ fn keep_shown(s: &mut Session, keep: &HashSet<String>) -> Result<Value> {
         }
         Some(None) => message += &format!(" The current layer {current} is off."),
     }
+    s.set_selection(Vec::new());
     Ok(json!({ "shown": shown, "changed": true, "message": message }))
 }
 
@@ -255,27 +257,22 @@ impl Walk {
         s.echo(text);
     }
 
-    /// Go to the next (or previous) layer by name, past the held ones and round the ends.
+    /// Go to the next (or previous) layer by name, past the held ones and round the ends. It goes
+    /// on from the layer on show, also when that one is held now.
     fn step(&mut self, s: &mut Session, back: bool) {
         let Some(layers) = self.layers(s) else { return };
-        let order: Vec<String> = layers.iter().map(|l| key(&l.name)).filter(|k| !self.held.contains(k)).collect();
-        let at = self.chosen.as_ref().filter(|c| c.len() == 1).and_then(|c| order.iter().position(|k| c.contains(k)));
-        let last = order.len().saturating_sub(1);
-        let to = match (at, back) {
-            (Some(i), false) => {
-                if i >= last {
-                    0
-                } else {
-                    i + 1
-                }
-            }
-            (Some(i), true) => i.checked_sub(1).unwrap_or(last),
-            (None, false) => 0,
-            (None, true) => last,
-        };
-        match order.into_iter().nth(to) {
+        let names: Vec<String> = layers.iter().map(|l| key(&l.name)).collect();
+        let (n, last) = (names.len(), names.len().saturating_sub(1));
+        let at = self.chosen.as_ref().filter(|c| c.len() == 1).and_then(|c| names.iter().position(|k| c.contains(k)));
+        // With none on show: before the first, or past the last.
+        let from = at.unwrap_or(if back { 0 } else { last });
+        let mut round = (1..=n).filter_map(|by| {
+            let to = if back { from + n - by } else { from + by };
+            names.get(to % n)
+        });
+        match round.find(|k| !self.held.contains(*k)) {
             Some(k) => {
-                self.choose(s, Some(HashSet::from([k])), self.held.clone());
+                self.choose(s, Some(HashSet::from([k.clone()])), self.held.clone());
                 self.report(s);
             }
             None => s.echo("Every layer is held."),

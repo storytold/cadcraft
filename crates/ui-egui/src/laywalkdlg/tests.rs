@@ -207,6 +207,23 @@ fn tab_reaches_a_row_out_of_view() {
 
 /// Without its window nothing would say that layers are out of view.
 #[test]
+fn every_layer_is_shown_by_key_and_by_button() {
+    let mut h = window();
+    let all = h.state().session.doc().unwrap().layers.len();
+    for by_key in [true, false] {
+        press(&mut h, Modifiers::NONE, Key::Home);
+        assert_eq!(shown(&h).len(), 1);
+        if by_key {
+            press(&mut h, Modifiers::COMMAND, Key::A);
+        } else {
+            h.get_by_label("Show All").click();
+            h.run_steps(3);
+        }
+        assert_eq!(shown(&h).len(), all, "by key: {by_key}");
+    }
+}
+
+#[test]
 fn the_walk_ends_with_its_window() {
     for (id, then) in [("ui.dialog.close", None), ("ui.dialog.layers", Some("layers"))] {
         let mut h = window();
