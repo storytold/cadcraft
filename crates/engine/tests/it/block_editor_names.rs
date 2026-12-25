@@ -155,6 +155,29 @@ fn a_layer_deleted_in_the_editor_takes_the_objects_of_the_drawing_along() {
     assert!(picture(d).iter().all(|lines| lines.iter().map(|(length, _)| *length).eq([9.0, 7.0])), "{:?}", picture(d));
 }
 
+/// The group and the constraint go with their objects when the editor closes, and stay when an Undo after BSAVE
+/// brings the objects back.
+#[test]
+fn a_layer_deleted_in_the_editor_leaves_no_group_or_constraint_without_its_objects() {
+    for undo in [true, false] {
+        let mut s = editing_door();
+        run(&mut s, "bclose", json!({ "save": false }));
+        let [a, b, c] = ["WALLS", "GLASS", "GLASS"].map(|layer| line(&mut s, 4.0, layer)[0].clone());
+        run(&mut s, "group", json!({ "name": "PAIR", "handles": [a, b, c] }));
+        run(&mut s, "gcequal", json!({ "h1": a, "h2": b }));
+        run(&mut s, "bedit", json!({ "name": "DOOR" }));
+        run(&mut s, "laydel", json!({ "name": "WALLS" }));
+        run(&mut s, "bsave", json!({}));
+        if undo {
+            run(&mut s, "undo", json!({}));
+        }
+        run(&mut s, "bclose", json!({ "save": true }));
+        let d = s.doc().unwrap();
+        assert!(d.groups[0].members.iter().all(|h| d.entity(*h).is_some()));
+        assert_eq!((d.groups[0].members.len(), d.constraints.len()), if undo { (3, 1) } else { (2, 0) });
+    }
+}
+
 /// BSAVEAS after a rename leaves the renamed block beside the copy, and an undo back to before the
 /// rename loses neither, also when the copy got the name the block had then, in capitals or not.
 #[test]
@@ -240,6 +263,7 @@ fn the_editor_shows_and_writes_only_what_is_in_it() {
     let dir = TempDir::new("block-editor-names");
     let hidden = json!({ "path": dir.path_str("hidden.dxf"), "name": "*\u{1}Drawing" });
     assert!(s.execute("wblock", &hidden).is_err());
+    assert!(s.execute("bedit", &json!({ "name": "*\u{1}Drawing", "create": true })).is_err());
     for command in ["insert", "minsert"] {
         // One `*` in front of a name asks for its objects instead of a reference.
         assert!(s.execute(command, &json!({ "name": "**\u{1}Drawing", "at": [0, 0] })).is_err(), "{command}");
@@ -267,7 +291,9 @@ fn bedit_switches_to_the_names_the_drawing_will_have() {
         rename(&mut s, "block", from, to);
         let before = s.state().unwrap().drawing().clone();
         for &(name, save) in refused {
-            assert!(s.execute("bedit", &json!({ "name": name, "save": save })).is_err(), "{name}");
+            for check in [true, false] {
+                assert!(s.execute("bedit", &json!({ "name": name, "save": save, "check": check })).is_err(), "{name}");
+            }
             // Refused, the editor is as it was.
             assert!(s.state().unwrap().block_unsaved(), "{name}");
             assert!(std::sync::Arc::ptr_eq(&before, s.state().unwrap().drawing()), "{name}");

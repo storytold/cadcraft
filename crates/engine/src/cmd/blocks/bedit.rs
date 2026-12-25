@@ -207,7 +207,8 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
     let create = bool_or(p, "create", false);
     let name = name.trim();
     let current = name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING);
-    if create && !current && s.doc()?.block(name).is_none() && !super::valid_block_name(name) {
+    let exists = s.doc()?.block(name).is_some_and(|b| b.name != crate::blockedit::OUTSIDE);
+    if create && !current && !exists && !super::valid_block_name(name) {
         return Err(bad("bedit", format!("\"{name}\" is not a valid block name")));
     }
     if p.get("save").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
@@ -215,7 +216,10 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Only whether the Block Editor, when open, can switch to the block: nothing opens or closes.
     if bool_or(p, "check", false) && s.state()?.block_editor().is_some() {
-        check_either(s, name, create)?;
+        match p.get("save").and_then(Value::as_bool) {
+            Some(save) => check_target(s, name, create, save)?,
+            None => check_either(s, name, create)?,
+        }
         return Ok(json!({ "block": name, "checked": true }));
     }
     open(s, name, create, p.get("save").and_then(Value::as_bool))
@@ -265,6 +269,9 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         s.echo(format!("Block \"{name}\" saved."));
     }
     notes.into_iter().for_each(|n| s.echo(n));
+    // LAYDEL in the editor erases the drawing's objects too. Not at BSAVE: an Undo after it brings them back.
+    crate::cmd::groups::after_command(s, None);
+    crate::cmd::constraints::purge(s)?;
     Ok(json!({ "block": name, "saved": saved }))
 }
 
