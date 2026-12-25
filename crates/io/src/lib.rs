@@ -41,7 +41,7 @@ pub use cadcraft_doc::Format;
 pub use craft_dxf::Version;
 pub use dxf_raw::{ObjectRecord, object_records};
 pub use dxf_read::entity_from_groups;
-pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, entity_groups, entity_sub_record, proxies_lost};
+pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, dxf_compat_lost, entity_groups, entity_sub_record, proxies_lost};
 pub use pdf::{PdfOptions, pdf, plot};
 
 /// How a drawing is saved as DXF or DWG.
@@ -163,6 +163,16 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
 /// ([`save_version`]), DXF as ASCII.
 pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
     write_framed(d, name, None)
+}
+
+/// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
+/// but with what a save of that version leaves out where the file can hold it all the same (#4870).
+pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
+    match dxf_write::recovery_tags(d, save_version(d)) {
+        // Only from 2013 on, so the text is UTF-8.
+        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        None => write(d, "recovery.dxf"),
+    }
 }
 
 /// Like [`write`], with the DXF/DWG version and binary DXF chosen by `opts`. Binary applies to

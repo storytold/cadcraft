@@ -9,7 +9,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_engine::doc::{
+    Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, TextStyle, XrefStatus,
+};
 use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
@@ -394,6 +396,199 @@ fn a_layer_state_follows_the_layers_bind_renames() {
         let l = s.doc().unwrap().layer(bound).unwrap();
         assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
     }
+}
+
+fn xbind_layer_fixture(tag: &str, layer_collision: bool, linetype_collision: bool) -> (TempDir, Session) {
+    hooks();
+    let dir = folder(tag);
+    let mut source = site();
+    source.layers.iter_mut().find(|l| l.name == "Walls").unwrap().linetype = "GuideDash".into();
+    source.layers.push(Layer { name: "Roof".into(), linetype: "GuideDash".into(), ..Layer::default() });
+    source.linetypes.push(Linetype::simple("GuideDash", "Source dash", &[2.0, -1.0]));
+    // Degrees in the file and radians in the drawing: a save and reopen changes its last digit.
+    source.text_styles.push(TextStyle { name: "Slant".into(), oblique: 12f64.to_radians(), ..TextStyle::default() });
+    source.dim_styles.push(DimStyle { name: "Slant".into(), text_style: "Slant".into(), ..DimStyle::default() });
+    save(&source, &dir.join("site.dxf"));
+    let host_path = dir.join("host.dxf");
+    let mut host = host_with(&[("site.dxf", false)]);
+    if layer_collision {
+        host.layers.push(Layer { name: "SITE$0$WALLS".into(), color: Color::Index(5), ..Layer::default() });
+    }
+    if linetype_collision {
+        host.linetypes.push(Linetype::simple("SITE$0$GUIDEDASH", "Host dash", &[7.0, -3.0]));
+    }
+    save(&host, &host_path);
+    let mut s = Session::new();
+    open(&mut s, &host_path);
+    assert_eq!(status(&s, "site"), Some(XrefStatus::Loaded));
+    assert_eq!(s.doc().unwrap().layer("site|Walls").unwrap().linetype, "site|GuideDash");
+    (dir, s)
+}
+
+#[test]
+fn xbind_layer_uses_the_zero_suffix_when_free() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-free", false, false);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    assert_eq!(result["bound"], json!(["site$0$Walls"]));
+    let d = s.doc().unwrap();
+    let copied = d.layer("site$0$Walls").unwrap();
+    assert_eq!(copied.color, Color::Index(1));
+    assert_eq!(copied.linetype, "site$0$GuideDash");
+    assert_eq!(d.linetype(&copied.linetype).unwrap().pattern_length(), 3.0);
+}
+
+#[test]
+fn xbind_layer_does_not_reuse_an_unrelated_local_layer() {
+    let (dir, mut s) = xbind_layer_fixture("xbind-layer-collision", true, false);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.layer("site$0$Walls").unwrap().color, Color::Index(5));
+    assert_eq!(result["bound"], json!(["site$1$Walls"]));
+    assert_eq!(d.layer("site$1$Walls").unwrap().color, Color::Index(1));
+    assert_eq!(d.layer("site|Walls").unwrap().color, Color::Index(1));
+
+    s.execute("qsave", &json!({})).unwrap();
+    std::fs::remove_file(dir.join("site.dxf")).unwrap();
+    let mut reopened = Session::new();
+    open(&mut reopened, &dir.join("host.dxf"));
+    let d = reopened.doc().unwrap();
+    assert_eq!(d.layer("site$0$Walls").unwrap().color, Color::Index(5));
+    assert_eq!(d.layer("site$1$Walls").unwrap().color, Color::Index(1));
+}
+
+#[test]
+fn xbind_layer_does_not_reuse_an_unrelated_local_linetype() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-linetype-collision", false, true);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    assert_eq!(result["bound"], json!(["site$0$Walls"]));
+    let d = s.doc().unwrap();
+    assert_eq!(d.linetype("site$0$GuideDash").unwrap().pattern_length(), 10.0);
+    let copied = d.layer("site$0$Walls").unwrap();
+    assert_eq!(copied.linetype, "site$1$GuideDash");
+    assert_eq!(d.linetype(&copied.linetype).unwrap().pattern_length(), 3.0);
+}
+
+#[test]
+fn xbind_layer_shares_a_copied_linetype_within_one_command() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-shared-linetype", false, true);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": ["site|Walls", "site|Roof"] })).unwrap();
+    assert_eq!(result["bound"].as_array().unwrap().len(), 2);
+    let d = s.doc().unwrap();
+    for name in ["site$0$Walls", "site$0$Roof"] {
+        assert_eq!(d.layer(name).unwrap().linetype, "site$1$GuideDash");
+    }
+    assert!(d.linetype("site$2$GuideDash").is_none());
+}
+
+#[test]
+fn xbind_layer_reuses_equal_local_definitions_across_commands() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-repeat", false, true);
+    let mut bound = Vec::new();
+    for name in ["site|Walls", "site|Roof", "site|Walls"] {
+        let result = s.execute("xbind", &json!({ "type": "layer", "names": name })).unwrap();
+        bound.push(result["bound"][0].as_str().unwrap().to_string());
+    }
+    assert_eq!(bound, ["site$0$Walls", "site$0$Roof", "site$0$Walls"]);
+    let d = s.doc().unwrap();
+    for name in ["site$0$Walls", "site$0$Roof"] {
+        assert_eq!(d.layer(name).unwrap().linetype, "site$1$GuideDash");
+    }
+    assert_eq!(d.linetype("site$0$GuideDash").unwrap().pattern_length(), 10.0);
+    assert_eq!(d.linetype("site$1$GuideDash").unwrap().pattern_length(), 3.0);
+    assert!(d.linetype("site$2$GuideDash").is_none());
+    assert!(d.layer("site$1$Walls").is_none());
+}
+
+#[test]
+fn xbind_styles_are_reused_after_reopening_and_a_changed_last_height() {
+    let (dir, _) = xbind_layer_fixture("xbind-style-repeat", false, false);
+    let bind = |s: &mut Session, ext: &str| {
+        let r = s.execute("xbind", &json!({ "type": "dimstyle", "names": "site|Slant" })).unwrap();
+        assert_eq!(r["bound"], json!(["site$0$Slant"]), "{ext}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.dim_style("site$0$Slant").unwrap().text_style, "site$0$Slant", "{ext}");
+        assert!(d.text_style("site$1$Slant").is_none() && d.dim_style("site$1$Slant").is_none(), "{ext}");
+    };
+    let path = dir.join("site.dxf");
+    let original = std::fs::read(&path).unwrap();
+    for ext in ["dxf", "dwg"] {
+        std::fs::write(&path, &original).unwrap();
+        let host = dir.join(format!("host.{ext}"));
+        save(&host_with(&[("site.dxf", false)]), &host);
+        let mut s = Session::new();
+        open(&mut s, &host);
+        bind(&mut s, ext);
+        // Twice: the saved copy is the one whose angle has been through the file again.
+        for _ in 0..2 {
+            s.execute("qsave", &json!({})).unwrap();
+            s = Session::new();
+            open(&mut s, &host);
+            bind(&mut s, ext);
+        }
+
+        // The referenced file has stored another last-used height since.
+        let mut source = cadcraft_io::read(&original, "site.dxf").unwrap();
+        source.text_styles.iter_mut().for_each(|t| t.last_height = 3.7);
+        save(&source, &path);
+        let mut s = Session::new();
+        open(&mut s, &host);
+        assert_eq!(s.doc().unwrap().text_style("site|Slant").unwrap().last_height, 3.7, "{ext}");
+        bind(&mut s, ext);
+    }
+}
+
+#[test]
+fn xbind_block_reuses_an_equal_copy_across_commands_and_reopening() {
+    hooks();
+    let dir = folder("xbind-block-repeat");
+    // Grove places Tree. A DWG save changes its hatch (the boundary object isn't in the block) and
+    // the last digit of its xline's direction.
+    let mut source = site();
+    let mut grove = Block::new("Grove");
+    let hatch = json!({ "type": "hatch", "pattern": "SOLID", "solid": true, "associative": true, "loops": [{
+        "vertices": [{ "p": { "x": 0, "y": 0 }, "bulge": 0 }, { "p": { "x": 1, "y": 0 }, "bulge": 0 }, { "p": { "x": 1, "y": 1 }, "bulge": 0 }],
+        "sources": [999],
+    }] });
+    let d = std::f64::consts::FRAC_1_SQRT_2;
+    let xline = json!({ "type": "xLine", "base": { "x": 0, "y": 0, "z": 0 }, "dir": { "x": d, "y": d, "z": 0 } });
+    for kind in [insert("Tree", 1.0), serde_json::from_value(hatch).unwrap(), serde_json::from_value(xline).unwrap()] {
+        grove.entities.push(Entity::new(source.new_handle(), kind));
+    }
+    source.blocks.insert("Grove".into(), Arc::new(grove));
+    save(&source, &dir.join("site.dxf"));
+
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        let mut host = host_with(&[("site.dxf", false)]);
+        // A different local block has the name Tree would take first.
+        host.blocks.insert("SITE$0$TREE".into(), Arc::new(Block::new("SITE$0$TREE")));
+        save(&host, &path);
+        let bind = |s: &mut Session| {
+            let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
+            (r["bound"][0].as_str().unwrap().to_string(), s.doc().unwrap().blocks.len())
+        };
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let first = bind(&mut s);
+        assert_eq!(first.0, "site$0$Grove", "{ext}");
+        assert!(s.doc().unwrap().block("site$1$Tree").is_some(), "{ext}");
+        assert_eq!(bind(&mut s), first, "{ext}: nothing added");
+        s.execute("qsave", &json!({})).unwrap();
+        let mut reopened = Session::new();
+        open(&mut reopened, &path);
+        assert_eq!(bind(&mut reopened), first, "{ext}: nothing added after reopening");
+    }
+
+    // A changed nested block gets a new number, and so does the block placing it.
+    let mut tree = Block::new("Tree");
+    tree.entities.push(Entity::new(Handle(0x50), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 2.0 })));
+    source.blocks.insert("Tree".into(), Arc::new(tree));
+    save(&source, &dir.join("site.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &dir.join("host.dxf"));
+    let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
+    assert_eq!(r["bound"], json!(["site$1$Grove"]));
+    assert!(s.doc().unwrap().block("site$2$Tree").is_some());
 }
 
 #[test]

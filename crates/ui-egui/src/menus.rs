@@ -175,6 +175,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::wblock::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::layout_template::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::attdefdlg::route(app, id, params) {
         return Some(r);
     }
@@ -569,21 +572,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             .unwrap_or(Ok(Value::Null))
         }
         "qsave" if no_path => return user_qsave(app),
-        // EXPORTPDF from the menu or typed: ask where to save the PDF (PLOT and PRINT open the Plot
-        // dialog, `managers::route`). JSON calls (scripts, control channel, MCP) always carry
-        // params, never get here and never open a dialog.
-        "exportpdf" if params.is_null() && app.session.state().is_ok() => {
-            let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
-            let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            return app.pick_then(Pick::Save(format!("{}.pdf", stem.unwrap_or_else(|| "Drawing".into()))), |app, path| {
-                let r = app.session.execute("exportpdf", &json!({ "path": path })).map_err(|e| e.to_string());
-                app.session.echo(match &r {
-                    Ok(_) => format!("Plotted to {path}"),
-                    Err(e) => e.clone(),
-                });
-                r
-            });
-        }
         "ui.sample" => {
             let d = cadcraft_engine::sample::default_sample();
             app.session.open_drawing(d, "Bracket", None);
@@ -1310,9 +1298,19 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     // (such as Copy followed by Paste) dispatch in arrival order instead of PasteTable running
     // ahead of earlier commands.
     enum QueuedShortcut {
-        Command { id: String, from_clipboard: bool },
+        Command { id: String, from_clipboard: bool, recovered_serial: Option<u64> },
         PasteTable(String),
         PasteImage(Vec<u8>),
+    }
+
+    /// Whether the command `id` is already in this frame's queue. A recovered paste only stands for
+    /// its own copy: it does not stop a later paste of the same command, which a complete clipboard
+    /// from another window brought in the same frame, from running when the recovery is refused.
+    fn queued(queue: &[QueuedShortcut], seen: &[String], id: &str, recovered: Option<u64>) -> bool {
+        seen.iter().any(|s| s == id)
+            || recovered.is_some_and(|serial| {
+                queue.iter().any(|q| matches!(q, QueuedShortcut::Command { id: i, recovered_serial: Some(s), .. } if i == id && *s == serial))
+            })
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1323,12 +1321,18 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     let command_line_paste =
         float_edits.iter().any(|e| matches!(e, egui::Event::Paste(_))) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
     for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
+        let recovered_serial = match &action {
+            crate::clipboard::ShortcutAction::RecoveredPaste { serial, .. } => Some(*serial),
+            _ => None,
+        };
         match action {
-            crate::clipboard::ShortcutAction::Command(id) => {
+            crate::clipboard::ShortcutAction::Command(id) | crate::clipboard::ShortcutAction::RecoveredPaste { id, .. } => {
                 let id = id.to_string();
-                if !seen_cmds.contains(&id) {
-                    seen_cmds.push(id.clone());
-                    queue.push(QueuedShortcut::Command { id, from_clipboard: true });
+                if !queued(&queue, &seen_cmds, &id, recovered_serial) {
+                    if recovered_serial.is_none() {
+                        seen_cmds.push(id.clone());
+                    }
+                    queue.push(QueuedShortcut::Command { id, from_clipboard: true, recovered_serial });
                 }
             }
             crate::clipboard::ShortcutAction::PasteTable(tsv) => {
@@ -1346,12 +1350,12 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 && !seen_cmds.contains(id)
             {
                 seen_cmds.push(id.clone());
-                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
+                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false, recovered_serial: None });
             }
         }
     });
     for item in queue {
-        let (id, from_clipboard) = match item {
+        let (id, from_clipboard, recovered_serial) = match item {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
@@ -1366,12 +1370,12 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 continue;
             }
-            QueuedShortcut::Command { id, from_clipboard } => (id, from_clipboard),
+            QueuedShortcut::Command { id, from_clipboard, recovered_serial } => (id, from_clipboard, recovered_serial),
         };
         let id = id.as_str();
         // A paste command bound to another key has read nothing yet: it is held like a menu paste.
         if let Some(id) = crate::clipboard::paste_id(id).filter(|_| from_clipboard) {
-            crate::clipboard::run_read(app, id);
+            crate::clipboard::run_read(app, id, recovered_serial);
             continue;
         }
         // ISOPLANE (F5, Ctrl+E) switches the plane without cancelling the active command.
@@ -1463,15 +1467,12 @@ mod tests {
     }
 
     #[test]
-    fn plot_and_print_open_the_plot_dialog_and_exportpdf_asks_for_a_file() {
+    fn plot_print_and_exportpdf_open_the_plot_dialog() {
         set_io(IoHooks { read: |_, _| Err("no reader in tests".into()), write: |_, _| Err("no writer in tests".into()), plot: Some(fake_plot) });
         if io().and_then(|h| h.plot).is_none() {
             return; // another test installed hooks without a plotter first
         }
-        let path = std::env::temp_dir().join(format!("cadcraft-print-test-{}.pdf", std::process::id()));
-        let ps = path.to_string_lossy().to_string();
-        let _ = std::fs::remove_file(&path);
-        let (mut app, asked) = app_with_picker(Some(ps.clone()));
+        let (mut app, asked) = app_with_picker(None);
 
         // Toolbar, menu, Cmd+P and typed PRINT open the Plot dialog; its OK asks for the file.
         app.start("plot");
@@ -1479,29 +1480,18 @@ mod tests {
         app.ui.dialog = None;
         app.cmdline("print");
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
-        assert!(asked.borrow().is_empty());
-
-        // EXPORTPDF asks where to save straight away.
+        // EXPORTPDF opens it for a PDF file (`tests/export_pdf_dialog.rs`).
         app.start("exportpdf");
-        assert_eq!(*asked.borrow(), vec!["Drawing1.pdf".to_string()]);
-        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
-        assert!(app.session.log.iter().any(|l| l.contains(&ps)));
-        let _ = std::fs::remove_file(&path);
+        assert_eq!(app.ui.dialog.as_deref(), Some("exportpdf"));
 
         // Programmatic calls never open a dialog.
         app.ui.dialog = None;
-        let r = app.run("plot", json!({})).unwrap();
-        assert!(r["data"].is_string());
-        assert_eq!(asked.borrow().len(), 1);
-        assert!(app.ui.dialog.is_none());
-    }
-
-    #[test]
-    fn cancelled_export_writes_nothing() {
-        let (mut app, asked) = app_with_picker(None);
-        app.start("exportpdf");
-        assert_eq!(asked.borrow().len(), 1);
-        assert!(app.session.running.is_none());
+        for cmd in ["plot", "exportpdf"] {
+            let r = app.run(cmd, json!({})).unwrap();
+            assert!(r["data"].is_string());
+            assert!(app.ui.dialog.is_none());
+        }
+        assert!(asked.borrow().is_empty());
     }
 }
 

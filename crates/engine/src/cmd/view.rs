@@ -82,6 +82,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // Table formulas are recalculated (as on UPDATEFIELD).
             super::table::recalc(s, None)?;
             s.touch();
+            s.state_mut()?.regens += 1;
             Ok(json!({"message": "Regenerating model."}))
         })
         .menu(&["View", "Regen"])
@@ -89,6 +90,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .noundo(),
         CommandSpec::new("regenall", "Regen All", |s, _| {
             s.touch();
+            s.state_mut()?.regens += 1;
             Ok(json!({"message": "Regenerating all viewports."}))
         })
         .menu(&["View", "Regen All"])
@@ -404,6 +406,7 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     let (vw, vh) = s.viewport_px;
     let st = s.state_mut()?;
     st.space = space.clone();

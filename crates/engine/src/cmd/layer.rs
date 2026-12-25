@@ -645,6 +645,23 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
     }
 }
 
+/// The copies of the layers LAYERP and LAYUNISO keep follow a renamed linetype, as the layers and
+/// the saved layer states do: put back as they were, they gave a layer a linetype the drawing no
+/// longer has (#4776). A copy that names it nowhere, or does not read, stays as it is.
+pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let mut renamed = false;
+        for l in layers.iter_mut().filter(|l| l.linetype.eq_ignore_ascii_case(from)) {
+            l.linetype = to.to_string();
+            renamed = true;
+        }
+        if renamed && let Ok(text) = serde_json::to_string(&layers) {
+            d.header.set_str(key, &text);
+        }
+    }
+}
+
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
 /// saved layers the drawing no longer has are skipped, and the current layer is never frozen. Both
 /// lists can come from a file, so the drawing's layers are looked up in an index rather than

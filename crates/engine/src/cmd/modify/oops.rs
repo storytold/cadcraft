@@ -21,11 +21,50 @@ struct Taken {
     above: Option<Handle>,
 }
 
-/// What the drawing's last erase removed, for OOPS.
+/// Objects taken out of the drawing that can come back: what its last erase removed, for OOPS, or
+/// what a PEDIT Join took in.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Erased(Vec<Taken>);
 
 impl Erased {
+    /// Remove the objects `hs` from `d`.
+    pub(crate) fn take(d: &mut Drawing, hs: &[Handle]) -> Erased {
+        // Every neighbour is read before anything goes: objects erased together may be neighbours.
+        let at: Vec<(Handle, Space, Option<Handle>, Option<Handle>)> = hs
+            .iter()
+            .filter_map(|&h| {
+                let space = d.space_of(h)?;
+                let (below, above) = d.space(&space)?.neighbours(h)?;
+                Some((h, space, below, above))
+            })
+            .collect();
+        let mut taken = Vec::with_capacity(at.len());
+        for (h, space, below, above) in at {
+            if let Some(entity) = d.space_mut(&space).and_then(|st| st.remove(h)) {
+                let label_definition = roomtag::saved_definition(d, &entity);
+                taken.push(Taken { space, entity, label_definition, below, above });
+            }
+        }
+        Erased(taken)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether every one of the objects can come back.
+    pub(crate) fn can_all_return(&self, s: &Session) -> Result<bool> {
+        let editing = s.state()?.block_edit.as_ref().map(|b| b.name.as_str());
+        let d = s.doc()?;
+        Ok(in_blocks(d, &self.0, editing).is_empty() && self.0.iter().all(|t| can_return(d, t)))
+    }
+
+    /// Put all the objects back with their handles, each where it was in the draw order, once
+    /// [`Erased::can_all_return`] says they can.
+    pub(crate) fn bring_back(&self, d: &mut Drawing) {
+        restore(d, &self.0, &vec![true; self.0.len()]);
+    }
+
     /// Never bring back the objects `drop` picks.
     pub(crate) fn forget(&mut self, drop: impl Fn(Handle) -> bool) {
         self.0.retain(|t| !drop(t.entity.handle));
@@ -36,22 +75,7 @@ impl Erased {
 /// Returns how many went; when none did, OOPS keeps what it had.
 pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     let d = s.doc_mut()?;
-    // Every neighbour is read before anything goes: objects erased together may be neighbours.
-    let at: Vec<(Handle, Space, Option<Handle>, Option<Handle>)> = hs
-        .iter()
-        .filter_map(|&h| {
-            let space = d.space_of(h)?;
-            let (below, above) = d.space(&space)?.neighbours(h)?;
-            Some((h, space, below, above))
-        })
-        .collect();
-    let mut taken = Vec::with_capacity(at.len());
-    for (h, space, below, above) in at {
-        if let Some(entity) = d.space_mut(&space).and_then(|st| st.remove(h)) {
-            let label_definition = roomtag::saved_definition(d, &entity);
-            taken.push(Taken { space, entity, label_definition, below, above });
-        }
-    }
+    let Erased(taken) = Erased::take(d, hs);
     let n = taken.len();
     // During REFEDIT, removing an object outside the working set gets the command undone
     // (`refedit::after_command`), so what OOPS had stays.

@@ -11,12 +11,12 @@ Menu-breadth parity: a reference menu item counts as covered when a CADCraft com
 | File | 22 | 13 | 59% |
 | Edit | 13 | 12 | 92% |
 | View | 75 | 38 | 51% |
-| Insert | 11 | 5 | 45% |
+| Insert | 11 | 6 | 55% |
 | Format | 27 | 26 | 96% |
 | Tools | 85 | 71 | 84% |
 | Draw | 87 | 56 | 64% |
 | Dimension | 28 | 28 | 100% |
-| Modify | 113 | 55 | 49% |
+| Modify | 113 | 54 | 48% |
 | Window | 22 | 3 | 14% |
 | Help | 8 | 0 | 0% |
 
@@ -76,7 +76,6 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Insert > PDF Underlay...: headless: no, reach: engine-gap (the underlay could be inserted by a command)
 - Insert > Raster Image Reference...: headless: no, reach: engine-gap (the reference could be inserted by a command)
 - Insert > Field...: headless: no, reach: engine-gap (fields could be inserted by a command)
-- Insert > Layout > Layout from Template...: headless: no, reach: engine-gap (layouts could be created by a command)
 - Insert > ACIS File...: headless: no, reach: engine-gap (the import could be a command)
 - Insert > Drawing Exchange Binary...: headless: no, reach: engine-gap (the import could be a command)
 - Format > Transparency: headless: no, reach: engine-gap (transparency could be set by a command)
@@ -126,6 +125,7 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Draw > 3D Modeling > Setup > Drawing: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Setup > Profile: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Modify > Object > External Reference > Frame: headless: no, reach: engine-gap (the frame setting could be a command)
+- Modify > Object > Image > Adjust...: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Quality: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Transparency: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Frame: headless: no, reach: engine-gap (image settings could be commands)

@@ -676,7 +676,7 @@ fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
 }
 
 /// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
-/// text: its contents (#1081) and height.
+/// text: its contents (#1081), style and height.
 fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
     // The attached text and block move with the landing's end. A length whose move would overflow
     // is not applied, so it is reported as ignored rather than leaving the content behind.
@@ -712,6 +712,10 @@ fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: 
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
         used.insert("text");
+    }
+    if let Some(st) = &c.text_style {
+        t.style.clone_from(st);
+        used.insert("style");
     }
     if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
         t.height = x;
