@@ -345,7 +345,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
 
 /// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
 /// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
-fn editable(s: &Session, h: Handle) -> Result<()> {
+pub(super) fn editable(s: &Session, h: Handle) -> Result<()> {
     let d = s.doc()?;
     let why = match (d.entity(h), barred(d, h)) {
         (None, _) => "the reference was erased",
