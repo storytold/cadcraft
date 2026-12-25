@@ -240,6 +240,10 @@ fn the_editor_shows_and_writes_only_what_is_in_it() {
     let dir = TempDir::new("block-editor-names");
     let hidden = json!({ "path": dir.path_str("hidden.dxf"), "name": "*\u{1}Drawing" });
     assert!(s.execute("wblock", &hidden).is_err());
+    for command in ["insert", "minsert"] {
+        // One `*` in front of a name asks for its objects instead of a reference.
+        assert!(s.execute(command, &json!({ "name": "**\u{1}Drawing", "at": [0, 0] })).is_err(), "{command}");
+    }
     for (command, name) in [("export", "export.dxf"), ("wblock", "whole.dxf"), ("wblock", "objects.dxf")] {
         let path = dir.path_str(name);
         let mut p = json!({ "path": path });
@@ -253,6 +257,26 @@ fn the_editor_shows_and_writes_only_what_is_in_it() {
         assert!(names(&back).iter().all(|n| !n.starts_with('*')), "{name}: {:?}", names(&back));
         assert_eq!(back.model.len(), 1, "{name}");
     }
+}
+
+/// A switch that saves goes by the names the save gives the blocks, one that discards by those the drawing has.
+#[test]
+fn bedit_switches_to_the_names_the_drawing_will_have() {
+    for (from, to, refused) in [("DOOR", "GATE", &[("DOOR", true)][..]), ("WINDOW", "GLAZING", &[("WINDOW", true), ("GLAZING", false)])] {
+        let mut s = editing_door();
+        rename(&mut s, "block", from, to);
+        let before = s.state().unwrap().drawing().clone();
+        for &(name, save) in refused {
+            assert!(s.execute("bedit", &json!({ "name": name, "save": save })).is_err(), "{name}");
+            // Refused, the editor is as it was.
+            assert!(s.state().unwrap().block_unsaved(), "{name}");
+            assert!(std::sync::Arc::ptr_eq(&before, s.state().unwrap().drawing()), "{name}");
+        }
+    }
+    let mut s = editing_door();
+    rename(&mut s, "block", "WINDOW", "GLAZING");
+    run(&mut s, "bedit", json!({ "name": "GLAZING", "save": true }));
+    assert_eq!(s.state().unwrap().block_editor(), Some("GLAZING"));
 }
 
 /// The comparison is a drawing without an editor to take the drawing's own objects out of it.
