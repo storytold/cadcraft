@@ -26,7 +26,7 @@ use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, Enti
 use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
-use super::{Comparison, MAX_OBJECTS};
+use super::{Comparison, MAX_OBJECTS, Signer};
 use crate::{Result, Session};
 
 /// Only in this drawing, or changed in it (the overlay's color).
@@ -67,7 +67,7 @@ struct Snapshot {
 
 fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.state()?;
-    let (uid, cur, title, cur_folder) = (st.uid, st.drawing().clone(), st.title.clone(), folder_of(st.path.as_deref()));
+    let (uid, cur, title, cur_folder) = (st.uid, st.doc.clone(), st.title.clone(), folder_of(st.path.as_deref()));
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
     let live = c.other_uid.and_then(|id| s.docs.iter().find(|d| d.uid == id));
     let closed = c.other_uid.is_some() && live.is_none();
@@ -741,22 +741,24 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
 /// name there.
 type Renames = HashMap<String, String>;
 
-/// Note which object of `d` stands for which of `other` in the definitions both have alike, given
-/// by their names in `d` and in `other`, and in the blocks those refer to. The same signature means
-/// the same objects in the same order. `links` gets what the xdata there names.
+/// Note which object of the drawing `mine` signed stands for which of the one `theirs` signed in the
+/// definitions both have alike, given by their names in each, and in the blocks those refer to. The
+/// same signature means the same objects in the same order, except in the blocks too deep for the
+/// signers to read, which are left out. `links` gets what the xdata there names.
 fn pair(
-    d: &Drawing,
-    other: &Drawing,
+    mine: &Signer,
+    theirs: &Signer,
     mut shared: Vec<(String, String)>,
     paired: &mut HashSet<String>,
     tinted: &mut Tinted,
     links: &mut HashSet<Handle>,
 ) {
     while let Some((here, there)) = shared.pop() {
-        if !paired.insert(here.to_ascii_uppercase()) {
+        let unread = mine.unread.contains(&here.to_ascii_lowercase()) || theirs.unread.contains(&there.to_ascii_lowercase());
+        if unread || !paired.insert(here.to_ascii_uppercase()) {
             continue;
         }
-        let (Some(a), Some(b)) = (d.block(&here), other.block(&there)) else { continue };
+        let (Some(a), Some(b)) = (mine.d.block(&here), theirs.d.block(&there)) else { continue };
         for (e, t) in a.entities.iter().zip(b.entities.iter()) {
             shared.extend(block_refs(&e.kind).into_iter().zip(block_refs(&t.kind)));
             links.extend(named(t));
@@ -797,10 +799,10 @@ fn copy_blocks<'a>(
     // Definitions both drawings have alike: the name in `d`, and in `other`.
     let mut shared: Vec<(String, String)> = Vec::new();
     // `d`'s relative paths were made absolute from its own folder before the copy.
-    let (mut mine, mut theirs) = (super::Signer::with_frames(d, None), super::Signer::with_frames(other, folder));
+    let (mut mine, mut theirs) = (Signer::with_frames(d, None), Signer::with_frames(other, folder));
     // Whether `d`'s block `n` draws what `other`'s block `b` draws. Past the signers' work limit
     // the signatures no longer cover every object, so the blocks count as different.
-    let mut same = |n: &str, b: &Block| {
+    let same = |mine: &mut Signer, theirs: &mut Signer, n: &str, b: &Block| {
         !b.anonymous
             && d.block(n).is_some()
             && mine.block(n, 0) == theirs.block(n, 0)
@@ -813,12 +815,12 @@ fn copy_blocks<'a>(
             continue;
         }
         if seen.len() >= MAX_BLOCKS {
-            left_out |= other.block(&n).is_some_and(|b| !same(&n, b));
+            left_out |= other.block(&n).is_some_and(|b| !same(&mut mine, &mut theirs, &n, b));
             continue;
         }
         seen.insert(key);
         let Some(b) = other.block(&n) else { continue };
-        if same(&n, b) {
+        if same(&mut mine, &mut theirs, &n, b) {
             shared.push((n.clone(), n));
             continue;
         }
@@ -832,13 +834,16 @@ fn copy_blocks<'a>(
     }
     links.extend(needed.iter().flat_map(|b| b.entities.iter()).flat_map(|e| named(e)));
     let mut paired = HashSet::new();
-    pair(d, other, shared, &mut paired, tinted, &mut links);
+    pair(&mine, &theirs, shared, &mut paired, tinted, &mut links);
     // A handle can also name an object of a definition that none of the copied objects refers to.
     let linked = other.blocks.iter().filter(|(n, b)| {
-        !paired.contains(&n.to_ascii_uppercase()) && !from_xref(b) && b.entities.iter().any(|e| links.contains(&e.handle)) && same(n, b)
+        !paired.contains(&n.to_ascii_uppercase())
+            && !from_xref(b)
+            && b.entities.iter().any(|e| links.contains(&e.handle))
+            && same(&mut mine, &mut theirs, n, b)
     });
     let linked = linked.map(|(n, _)| (n.clone(), n.clone())).collect();
-    pair(d, other, linked, &mut paired, tinted, &mut links);
+    pair(&mine, &theirs, linked, &mut paired, tinted, &mut links);
     // Names `d` does not use stay; the others get free names, avoiding the kept ones.
     let mut renames = Renames::new();
     let mut taken: HashSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();

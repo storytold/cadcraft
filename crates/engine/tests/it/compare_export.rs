@@ -1148,3 +1148,55 @@ fn a_link_into_a_shared_block_that_is_not_inserted_names_the_kept_definitions_ob
     assert_eq!(xdata_handles(&theirs[0], "APP"), [here]);
     assert!(s.doc().unwrap().block("PART").unwrap().entities.contains(here));
 }
+
+/// With this drawing's Block Editor open, COMPARE compares the block being edited, and the export
+/// shows what was compared.
+#[test]
+fn the_export_from_the_block_editor_shows_the_block_being_edited() {
+    let mut cur = Drawing::new_metric();
+    cur.add(&Space::Model, Common::default(), line(10.0)).unwrap();
+    let mut door = Block::new("DOOR");
+    door.entities.push(Entity::new(cur.new_handle(), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 })));
+    cur.blocks.insert("DOOR".into(), Arc::new(door));
+    let mut s = Session::empty();
+    s.open_drawing(Drawing::new_metric(), "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("bedit", &json!({ "name": "DOOR" })).unwrap();
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let kinds: Vec<_> = members(&s, r["current"].as_str().unwrap()).iter().map(|e| e.kind.type_name()).collect();
+    assert_eq!(kinds, ["Circle"]);
+}
+
+/// Blocks nested too deep to be compared can differ in the two drawings: a handle into one becomes
+/// 0, not the object at the same place in this drawing's definition.
+#[test]
+fn a_link_into_a_block_too_deep_to_compare_names_no_other_object() {
+    use cadcraft_engine::doc::MAX_BLOCK_DEPTH;
+    // The object of the innermost block.
+    let nest = |d: &mut Drawing, last: EntityKind| {
+        let mut h = Handle(0);
+        for k in 0..=MAX_BLOCK_DEPTH {
+            let kind = if k == MAX_BLOCK_DEPTH { last.clone() } else { EntityKind::Insert(insert(&format!("B{}", k + 1))) };
+            let mut b = Block::new(&format!("B{k}"));
+            h = d.new_handle();
+            b.entities.push(Entity::new(h, kind));
+            d.blocks.insert(b.name.clone(), Arc::new(b));
+        }
+        h
+    };
+    let (mut cur, mut other) = (Drawing::new_metric(), Drawing::new_metric());
+    nest(&mut cur, line(1.0));
+    let deep = nest(&mut other, EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 }));
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("B0"))).unwrap();
+    let xdata = app_xdata("APP", "deep", &[deep]);
+    other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    let l = theirs.iter().find(|e| e.kind.type_name() == "Line").unwrap();
+    assert_eq!(xdata_handles(l, "APP"), [Handle(0)]);
+}

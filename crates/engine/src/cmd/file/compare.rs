@@ -5,7 +5,7 @@
 //! their xdata are changes too. The comparison stays on the session for the
 //! canvas overlay, next/previous navigation and COMPAREEXPORT until COMPARECLOSE.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -151,6 +151,8 @@ fn round(v: &mut Value, depth: usize) {
 struct Signer<'a> {
     d: &'a Drawing,
     blocks: HashMap<String, u64>,
+    /// The blocks of `blocks` too deep to look into: their signature covers only their name.
+    unread: HashSet<String>,
     work: usize,
     /// When set, a block's signature also covers its base point, units, annotative and overlay
     /// flags and xref file, with relative xref, image and data link paths taken from the folder
@@ -164,7 +166,7 @@ struct Signer<'a> {
 
 impl<'a> Signer<'a> {
     fn new(d: &'a Drawing) -> Self {
-        Signer { d, blocks: HashMap::new(), work: 0, frames: None }
+        Signer { d, blocks: HashMap::new(), unread: HashSet::new(), work: 0, frames: None }
     }
     /// A signer whose block signatures also cover what changes how a reference draws the block.
     fn with_frames(d: &'a Drawing, folder: Option<&'a std::path::Path>) -> Self {
@@ -246,6 +248,9 @@ impl<'a> Signer<'a> {
             }
         }
         let v = h.finish();
+        if depth >= MAX_BLOCK_DEPTH {
+            self.unread.insert(key.clone());
+        }
         self.blocks.insert(key, v);
         v
     }
