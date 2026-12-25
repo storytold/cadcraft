@@ -94,6 +94,11 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
             here.dedup_by(|x, y| x.near(*y, tol));
             xs.extend(here);
         }
+        // Nothing cuts a block reference: one pick says so. A fence can cross the boundary of a
+        // very large fill in one thousands of times, and each pick measures the distance to it.
+        if matches!(e.kind, EntityKind::Insert(_)) {
+            xs.truncate(1);
+        }
         work.push((h, xs));
     }
     Ok((work, tol))
@@ -190,7 +195,7 @@ fn picks_preview(
             let target = live
                 .iter()
                 .enumerate()
-                .map(|(i, (ph, k))| (i, crate::select::entity_distance(d, &entity(*ph, k), *x, tol)))
+                .map(|(i, (ph, k))| (i, crate::select::entity_distance_within(d, &entity(*ph, k), *x, tol, 3.0 * tol)))
                 .filter(|(_, dist)| *dist <= 3.0 * tol)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i);
@@ -251,7 +256,7 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
             let target = {
                 let d = s.doc()?;
                 live.iter()
-                    .filter_map(|l| d.entity(*l).map(|e| (*l, crate::select::entity_distance(d, e, x, tol))))
+                    .filter_map(|l| d.entity(*l).map(|e| (*l, crate::select::entity_distance_within(d, e, x, tol, 3.0 * tol))))
                     .filter(|(_, dist)| *dist <= 3.0 * tol)
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(l, _)| l)
