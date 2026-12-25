@@ -77,12 +77,39 @@ fn scaled(mut lt: Linetype, k: f64) -> Linetype {
 }
 
 /// A hatch pattern line family: angle (degrees), origin, offset (shift along, spacing), dashes.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PatternLine {
     pub angle: f64,
     pub origin: (f64, f64),
     pub delta: (f64, f64),
     pub dashes: Vec<f64>,
+    /// The numbers a file gave this line, kept so an unedited line writes back exactly what was
+    /// read (#4586). Not part of the line's identity: ignored by `==` and not serialised.
+    #[serde(default, skip)]
+    pub file: Option<FileLine>,
+}
+
+impl PartialEq for PatternLine {
+    fn eq(&self, other: &Self) -> bool {
+        self.angle == other.angle && self.origin == other.origin && self.delta == other.delta && self.dashes == other.dashes
+    }
+}
+
+/// A pattern line as a file held it (angle in degrees, base point, offset, dash lengths as drawn),
+/// with the unit-scale form derived from it and the hatch it was derived for. The writer reuses
+/// the file values only while the line and the hatch still equal what is recorded here.
+#[derive(Clone, Debug)]
+pub struct FileLine {
+    pub angle_deg: f64,
+    pub base: (f64, f64),
+    pub offset: (f64, f64),
+    pub dashes: Vec<f64>,
+    /// The line's `angle`, `origin`, `delta` and `dashes` as derived from the values above.
+    pub derived: (f64, (f64, f64), (f64, f64), Vec<f64>),
+    /// The hatch's angle (radians), effective pattern scale and origin it was derived under.
+    pub hatch_angle: f64,
+    pub hatch_scale: f64,
+    pub hatch_origin: (f64, f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +120,7 @@ pub struct HatchPattern {
 }
 
 fn pl(angle: f64, origin: (f64, f64), delta: (f64, f64), dashes: &[f64]) -> PatternLine {
-    PatternLine { angle, origin, delta, dashes: dashes.to_vec() }
+    PatternLine { angle, origin, delta, dashes: dashes.to_vec(), file: None }
 }
 
 /// The standard hatch pattern library.
@@ -303,7 +330,7 @@ pub fn effective_hatch_pattern_scale(scale: f64) -> f64 {
 /// them. The hatch's angle turns the families and its scale spaces them, so a hatch of spacing
 /// `s` and lines at `a` stores angle `a`, scale `s` and these families.
 pub fn user_defined_lines(double: bool) -> Vec<PatternLine> {
-    let family = || PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: Vec::new() };
+    let family = || PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: Vec::new(), file: None };
     if double { vec![family(), PatternLine { angle: 90.0, ..family() }] } else { vec![family()] }
 }
 

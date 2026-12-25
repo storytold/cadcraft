@@ -260,7 +260,7 @@ pub fn attributes(d: &cadcraft_doc::Drawing, h: Handle) -> Vec<AttributeRow> {
 
 /// A block name, tag or value specification: comma-separated wildcard patterns, any case. For
 /// values, `\` matches an empty value.
-fn spec_matches(spec: &str, text: &str) -> bool {
+pub(crate) fn spec_matches(spec: &str, text: &str) -> bool {
     spec.split(',').any(|p| if p.trim() == "\\" { text.is_empty() } else { wildcard(p.trim(), text) })
 }
 
