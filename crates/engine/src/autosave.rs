@@ -405,15 +405,26 @@ mod native {
     /// Its first owner may only have looked stopped and have written `path` anew since: that newer
     /// file is never replaced (`AlreadyExists`), and the claimed one keeps its name.
     pub fn give_back(claimed: &str, path: &str) -> std::io::Result<()> {
-        use std::io::ErrorKind::AlreadyExists;
         // A rename would replace the file; a link can't.
         match std::fs::hard_link(claimed, path) {
-            Ok(()) => std::fs::remove_file(claimed),
-            Err(e) if e.kind() == AlreadyExists => Err(e),
-            // A disk without hard links.
-            Err(_) if Path::new(path).try_exists()? => Err(AlreadyExists.into()),
-            Err(_) => std::fs::rename(claimed, path),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => copy_to_free_name(claimed, path)?,
+            linked => linked?,
         }
+        std::fs::remove_file(claimed)
+    }
+
+    /// Copy `from` to `to` on a disk without hard links, only where no file has that name: taking a
+    /// free name is one step here too.
+    pub(super) fn copy_to_free_name(from: &str, to: &str) -> std::io::Result<()> {
+        let mut source = std::fs::File::open(from)?;
+        let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+        let copied = std::io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+        drop(copy);
+        if copied.is_err() {
+            // Half a drawing must not be offered; `from` still has all of it.
+            let _ = std::fs::remove_file(to);
+        }
+        copied
     }
 
     /// Delete a recovery file the user discarded (or that was recovered and then saved), and lock
@@ -765,15 +776,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cadcraft-give-back-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (claimed, old) = (dir.join("Plan.dxf_2-a_1.sv$"), dir.join("Plan.dxf_1-a_3.sv$"));
-        let back = || give_back(&claimed.to_string_lossy(), &old.to_string_lossy());
-        std::fs::write(&claimed, b"older").unwrap();
-        // The first owner was only asleep and saved again meanwhile.
-        std::fs::write(&old, b"newer").unwrap();
-        assert!(back().is_err());
-        assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&claimed).unwrap()), (b"newer".to_vec(), b"older".to_vec()));
-        std::fs::remove_file(&old).unwrap();
-        back().unwrap();
-        assert!(!claimed.exists() && std::fs::read(&old).unwrap() == b"older");
+        // The second is what a disk without hard links gets; only the first also drops the claimed name.
+        let ways: [(fn(&str, &str) -> std::io::Result<()>, bool); 2] = [(give_back, false), (copy_to_free_name, true)];
+        for (give, keeps_claimed) in ways {
+            let back = || give(&claimed.to_string_lossy(), &old.to_string_lossy());
+            std::fs::write(&claimed, b"older").unwrap();
+            // The first owner was only asleep and saved again meanwhile.
+            std::fs::write(&old, b"newer").unwrap();
+            assert_eq!(back().unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&claimed).unwrap()), (b"newer".to_vec(), b"older".to_vec()));
+            std::fs::remove_file(&old).unwrap();
+            back().unwrap();
+            assert_eq!(std::fs::read(&old).unwrap(), b"older");
+            assert_eq!(claimed.exists(), keeps_claimed);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
