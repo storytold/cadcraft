@@ -38,7 +38,7 @@ fn references(s: &Session, hs: &[Handle]) -> Vec<Handle> {
 
 /// Refuse unless every reference can be changed: one on a locked layer leaves them all as they are.
 fn changeable(s: &Session, hs: &[Handle]) -> Result<()> {
-    hs.iter().try_for_each(|h| super::attedit::editable(s, *h)).map_err(|e| bad("xclip", e.to_string()))
+    hs.iter().try_for_each(|h| super::attedit::editable(s, *h))
 }
 
 /// A rectangle's two corners as a closed outline.

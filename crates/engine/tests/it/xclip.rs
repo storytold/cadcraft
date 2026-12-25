@@ -266,9 +266,8 @@ fn a_reference_on_a_locked_layer_keeps_its_clip() {
     }
     s.execute("layer.set", &json!({ "name": "Fixed", "locked": true })).unwrap();
     let before = (clip(&s, &r1), clip(&s, &r2));
-    for change in
-        [json!({ "rectangle": [[0, 0], [1100, 50]] }), json!({ "option": "off" }), json!({ "option": "invert" }), json!({ "option": "delete" })]
-    {
+    let options = ["on", "off", "invert", "delete"].map(|o| json!({ "option": o }));
+    for change in options.into_iter().chain([json!({ "rectangle": [[0, 0], [1100, 50]] })]) {
         for hs in [vec![&r2], vec![&r1, &r2]] {
             let mut p = change.clone();
             p["handles"] = json!(hs);
@@ -285,7 +284,7 @@ fn a_reference_on_a_locked_layer_keeps_its_clip() {
         s.input(Input::Enter).unwrap();
         s.cmdline(option).unwrap();
         assert!(s.running.is_none(), "{option}: no boundary is asked for: {}", s.prompt_text());
-        assert!(s.log.iter().any(|l| l.contains("locked layer")), "{option}: {:?}", s.log);
+        assert!(s.log.iter().any(|l| l == "the reference is on a locked layer"), "{option}: {:?}", s.log);
         assert_eq!(clip(&s, &r2), before.1, "{option}");
     }
     assert_eq!(s.execute("xclip", &json!({ "handle": r2, "option": "query" })).unwrap()["clips"][0]["enabled"], true);
