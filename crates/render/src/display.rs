@@ -179,19 +179,28 @@ impl DisplayList {
         }
     }
     /// The boundary of a filled primitive ([`Kind::Tris`], [`Kind::Mask`]) as closed polylines,
-    /// for highlighting it; empty for other kinds.
+    /// for highlighting it (the bounding box of a very large one); empty for other kinds.
     pub fn fill_outlines(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
         match p.kind {
             Kind::Tris | Kind::Mask => outline::fill_outlines(self.points(p)),
             _ => Vec::new(),
         }
     }
-    /// [`DisplayList::fill_outlines`] inside `win`: what lies in `win` of the boundary of the
+    /// The boundary of a filled primitive as [`DisplayList::fill_outlines`] gives it, but the real one
+    /// of a very large fill too, for picking and selecting it. Only past 2 million triangle
+    /// vertices, as a very long wide polyline can have, is it still the bounding box.
+    pub fn fill_boundary(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => outline::fill_boundary(self.points(p)),
+            _ => Vec::new(),
+        }
+    }
+    /// [`DisplayList::fill_boundary`] inside `win`: what lies in `win` of the boundary of the
     /// region filled. Only the triangles whose box meets `win` are outlined: an edge in `win`
     /// belongs only to such triangles, so it is boundary here when it is in the whole outline,
     /// and the edges left by the others lie on them, outside `win`. A pick near a point outlines
     /// the part of a wide polyline of twenty thousand vertices around it, not all of it.
-    pub fn fill_outlines_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
+    pub fn fill_boundary_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
         match p.kind {
             Kind::Tris | Kind::Mask => {
                 let near: Vec<Vec2> = self
@@ -203,7 +212,7 @@ impl DisplayList {
                     .flatten()
                     .copied()
                     .collect();
-                outline::fill_outlines(&near)
+                outline::fill_boundary(&near)
             }
             _ => Vec::new(),
         }

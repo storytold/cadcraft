@@ -33,8 +33,12 @@ pub struct DocState {
     /// Block Editor, a change taken back, or a command putting an earlier drawing back through
     /// [`DocState::restore_drawing`]), or attribute sets were rebuilt in place (ATTSYNC,
     /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
-    /// record.
+    /// record. A LINE continued with Enter ends after one too: its saved start is of the state
+    /// before.
     pub(crate) names_epoch: u64,
+    /// How many times the Block Editor was opened or closed: each puts another drawing on show in
+    /// this document, so a point given before it was given in another drawing.
+    pub(crate) editor_epoch: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -93,6 +97,7 @@ impl DocState {
             title: title.into(),
             revision: 1,
             names_epoch: 0,
+            editor_epoch: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -334,10 +339,15 @@ impl DocState {
         if active.and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist) == twist {
             return;
         }
+        // The tile carries the previous tile's display aspect when there was
+        // one, else the writer's own fallback (1.6) — never a 1.0 placeholder:
+        // the writer fits the saved view through the aspect it writes
+        // (group 41), so a placeholder would fit twisted views wrong.
+        let aspect = active.and_then(|c| c.tiles.first()).filter(|t| t.aspect.is_finite() && t.aspect > 0.0).map(|t| t.aspect).unwrap_or(1.6);
         let d = Arc::make_mut(&mut self.doc);
         d.vports.retain(|c| !c.is_active());
         if twist != 0.0 {
-            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect: 1.0, twist };
+            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect, twist };
             d.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
         }
     }

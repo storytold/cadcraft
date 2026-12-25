@@ -235,3 +235,101 @@ fn the_customization_window_sets_every_mode() {
     assert!(h.query_by_label("Longer click duration:").is_none());
     assert_eq!(h.state().ui.dialog.as_deref(), Some("options:preferences"));
 }
+
+/// Right-click set to repeat, after `ran` (a finished command, or nothing), with `typed` on the
+/// command line; `keys` are pressed with Shift after typing.
+fn with_typed(ran: &str, typed: &str, keys: &[egui::Key]) -> (CadApp, egui::Context) {
+    let mut a = app();
+    a.run("options", json!({"timeSensitiveRightClick": false, "rightClickDefault": "repeat", "rightClickEdit": "repeat"})).unwrap();
+    if !ran.is_empty() {
+        a.cmdline(ran);
+    }
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    frame(&mut a, &ctx, Vec::new(), 0.0);
+    frame(&mut a, &ctx, vec![egui::Event::Text(typed.into())], 0.02);
+    for (i, key) in keys.iter().enumerate() {
+        let press = egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+        frame(&mut a, &ctx, vec![press], 0.03 + 0.001 * i as f64);
+    }
+    assert_eq!(a.cmd.buffer, typed, "typed, not yet entered");
+    (a, ctx)
+}
+
+fn running(app: &CadApp) -> Option<&str> {
+    app.session.running.as_ref().map(|r| r.id.as_str())
+}
+
+#[test]
+fn a_repeating_right_click_enters_what_was_typed() {
+    // A short name and a partly typed one, after LINE: CIRCLE starts, not LINE again (#3074).
+    for typed in ["C", "CIRC"] {
+        let (mut a, ctx) = with_typed("LINE 0,0 10,0 ", typed, &[]);
+        assert_eq!(running(&a), None);
+        right_click(&mut a, &ctx, 0.1, 0.05);
+        assert_eq!(running(&a), Some("circle"), "{typed}");
+        assert_eq!(a.cmd.buffer, "", "{typed}");
+    }
+    // With objects selected, Edit mode decides, whatever Default mode says.
+    let (mut a, ctx) = with_typed("LINE 0,0 10,0 ", "C", &[]);
+    a.run("options", json!({"rightClickDefault": "menu"})).unwrap();
+    a.run("selectall", json!({})).unwrap();
+    assert!(!a.session.selection().is_empty());
+    right_click(&mut a, &ctx, 0.1, 0.05);
+    assert_eq!(running(&a), Some("circle"));
+}
+
+#[test]
+fn a_repeating_right_click_enters_the_highlighted_suggestion() {
+    let (mut by_key, key_ctx) = with_typed("LINE 0,0 10,0 ", "C", &[egui::Key::ArrowDown]);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(&mut by_key, &key_ctx, vec![enter], 0.1);
+    let (mut by_click, click_ctx) = with_typed("LINE 0,0 10,0 ", "C", &[egui::Key::ArrowDown]);
+    right_click(&mut by_click, &click_ctx, 0.1, 0.05);
+    // Shift+Down moved off the first row: plain C would have started CIRCLE.
+    assert_ne!(by_key.session.last_command.as_deref(), Some("circle"));
+    assert_eq!(by_click.session.last_command, by_key.session.last_command);
+    assert_eq!(by_click.session.prompt_text(), by_key.session.prompt_text());
+    assert_eq!(running(&by_click), running(&by_key));
+}
+
+#[test]
+fn a_repeating_right_click_enters_the_first_command_of_a_drawing() {
+    let (mut a, ctx) = with_typed("", "L", &[]);
+    assert!(a.session.last_command.is_none());
+    right_click(&mut a, &ctx, 0.1, 0.05);
+    assert_eq!(running(&a), Some("line"));
+}
+
+#[test]
+fn a_right_click_set_to_the_menu_leaves_the_typed_text() {
+    let (mut a, ctx) = with_typed("LINE 0,0 10,0 ", "C", &[]);
+    a.run("options", json!({"rightClickDefault": "menu"})).unwrap();
+    let text = right_click(&mut a, &ctx, 0.1, 0.05);
+    assert!(text.contains("Repeat LINE"), "the shortcut menu opens:\n{text}");
+    assert_eq!(running(&a), None);
+    assert_eq!(a.cmd.buffer, "C");
+}
+
+/// The time-sensitive right-click, with the pointer already resting on the drawing while typing, as a
+/// user does: a quick click enters the text, on a new drawing and after another command; a longer
+/// one opens the menu and leaves the text.
+#[test]
+fn the_time_sensitive_quick_right_click_enters_what_was_typed() {
+    for (ran, typed, held, expected) in [("", "L", 0.05, Some("line")), ("LINE 0,0 10,0 ", "C", 0.2, Some("circle")), ("", "L", 0.4, None)] {
+        let mut a = app();
+        // Set, not assumed: this is about the time-sensitive right-click.
+        a.run("options", json!({"timeSensitiveRightClick": true})).unwrap();
+        if !ran.is_empty() {
+            a.cmdline(ran);
+        }
+        let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
+        frame(&mut a, &ctx, Vec::new(), 0.0);
+        frame(&mut a, &ctx, vec![egui::Event::PointerMoved(AT)], 0.01);
+        frame(&mut a, &ctx, vec![egui::Event::Text(typed.into())], 0.02);
+        right_click(&mut a, &ctx, 0.1, held);
+        assert_eq!(running(&a), expected, "{ran:?} {typed} held {held}");
+        assert_eq!(a.cmd.buffer, if expected.is_some() { "" } else { typed }, "{ran:?} held {held}");
+    }
+}
