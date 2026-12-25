@@ -582,6 +582,8 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
             if let Some(l) = lt.and_then(|at| d.linetypes.get(at)) {
                 layer.linetype.clone_from(&l.name);
             }
+            // This layer is left out of plots by its name, which the copy doesn't have.
+            layer.plot &= !name.eq_ignore_ascii_case(cadcraft_render::DYNAMIC_CONSTRAINT_LAYER);
             layer.name.clone_from(&to);
             d.layers.push(layer);
             layers.insert(name.to_ascii_lowercase(), to);

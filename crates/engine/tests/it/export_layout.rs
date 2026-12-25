@@ -237,6 +237,28 @@ fn each_viewport_keeps_its_own_layers() {
 }
 
 /// Objects whose size or look comes from the drawing's settings, a style or a file.
+/// A program keeps dynamic constraints on a layer that is never plotted: they stay unplotted when
+/// the viewport shows that layer in its own way, which gives it another name.
+#[test]
+fn dynamic_constraints_stay_out_of_a_plot() {
+    const LAYER: &str = "*LayerNameForDynamicConstraint";
+    let mut s = session();
+    run(&mut s, "line", json!({"points": [[0, 0], [4, 0]]}));
+    run(&mut s, "line", json!({"points": [[0, 1], [4, 1]]}));
+    let on = s.doc().unwrap().model.iter().last().unwrap().handle;
+    let d = s.doc_mut().unwrap();
+    d.ensure_layer(LAYER);
+    d.modify_entity(on, |e| e.common.layer = LAYER.into()).unwrap();
+    let v = viewport(&mut s, [0.0, 0.0], [8.0, 8.0], [2.0, 1.0], 1.0);
+    run(&mut s, "vplayer", json!({ "handle": v.hex(), "colors": { LAYER: 1 } }));
+    let dir = TempDir::new("export-constraint");
+    let (_, new) = export(&mut s, &dir, "new.dwg");
+    let options = cadcraft_render::Options::default();
+    let shown = cadcraft_render::build(&new, &Space::Model, &options).prims.len();
+    let plotted = cadcraft_render::build_plot(&new, &Space::Model, &options).prims.len();
+    assert!(plotted > 0 && plotted < shown, "{plotted} of {shown} plotted");
+}
+
 #[test]
 fn points_tables_masks_and_images_look_the_same() {
     let dir = TempDir::new("exportlayout");

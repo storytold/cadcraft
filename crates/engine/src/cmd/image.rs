@@ -83,7 +83,7 @@ fn images(d: &Drawing) -> impl Iterator<Item = &Image> {
 }
 
 /// The image files `d` names, each once, in the order they are first used.
-fn paths(d: &Drawing) -> Vec<String> {
+pub(crate) fn paths(d: &Drawing) -> Vec<String> {
     distinct_paths(images(d))
 }
 
@@ -349,6 +349,17 @@ pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<
     let mut rasters = d.rasters.clone();
     let already = rasters.bytes();
     let notes = load_missing(&files, &mut rasters, already, images.searches);
+    d.rasters = rasters;
+    notes
+}
+
+/// Load the image files `added` and the OLE pictures that came into `d`, a drawing at `host`, with
+/// objects of another drawing. Returns one message for each that could not be loaded.
+pub(crate) fn load_added(d: &mut Drawing, added: &[String], host: Option<&str>) -> Vec<String> {
+    let mut rasters = d.rasters.clone();
+    let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
+    let files: Vec<(&str, Option<&str>)> = added.iter().map(|p| (p.as_str(), host)).collect();
+    notes.extend(load_missing(&files, &mut rasters, bytes, MAX_IMAGE_FILES));
     d.rasters = rasters;
     notes
 }

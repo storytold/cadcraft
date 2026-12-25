@@ -361,7 +361,13 @@ fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
 
 /// Is the paper point `at` inside the viewport (its clip outline when clipped)?
 pub(super) fn contains(d: &Drawing, h: Handle, v: &Viewport, at: Vec2) -> bool {
-    match cadcraft_render::viewport_clip(d, h, v) {
+    inside(cadcraft_render::viewport_clip(d, h, v).as_ref(), v, at)
+}
+
+/// Is the paper point `at` inside `clip`, the viewport's clip outline, or inside its rectangle
+/// when it has none?
+pub(super) fn inside(clip: Option<&cadcraft_render::clip::PolyClip>, v: &Viewport, at: Vec2) -> bool {
+    match clip {
         Some(c) => c.contains(at),
         None => (at.x - v.center.x).abs() <= v.width / 2.0 && (at.y - v.center.y).abs() <= v.height / 2.0,
     }
