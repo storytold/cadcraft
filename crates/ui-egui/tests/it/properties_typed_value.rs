@@ -113,6 +113,24 @@ fn an_undo_while_typing_is_not_edited_over() {
     assert_eq!(start_x(&h, &first), 3.0);
 }
 
+/// A field that has the keyboard, with nothing typed in it, shows what an undo put back and leaves it so.
+#[test]
+fn a_field_nothing_is_typed_in_follows_an_undo() {
+    let (mut h, first, second) = two_lines();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Start X").focus();
+    h.run_steps(2);
+    h.state_mut().run("undo", json!({})).unwrap();
+    h.state_mut().run("select", json!({ "handles": [first] })).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("select", json!({ "handles": [second] })).unwrap();
+    h.run_steps(3);
+    assert_eq!(start_x(&h, &first), 0.0);
+    h.state_mut().run("redo", json!({})).unwrap();
+    assert_eq!(start_x(&h, &first), 3.0);
+}
+
 #[test]
 fn a_current_property_typed_with_nothing_selected_is_set_when_an_object_is_picked() {
     let mut h = window(|app| {
