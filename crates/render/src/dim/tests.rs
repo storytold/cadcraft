@@ -979,6 +979,18 @@ fn mtext_contents_keep_the_formatting_and_write_the_diameter_sign_as_a_code() {
     }
 }
 
+/// The part below the line is already decoded plain text: its MTEXT reads back as that text, with
+/// `%%` sequences kept literal (`%%c6` is `%%%%c6` in the block, not the diameter sign).
+#[test]
+fn plain_mtext_code_reads_back_as_the_same_plain_text() {
+    for plain in ["%%c6", "%%p", "%%%%%%p", "%%d", "⌀6", "%%⌀6", "5%⌀6", "50%%", "100%", ""] {
+        let written = DimGeometry::plain_mtext_code(plain);
+        assert!(!written.contains('⌀'), "{plain:?}: {written:?}");
+        assert_eq!(decode_value(&cadcraft_fonts::plain_mtext(&written)), plain, "{plain:?} written as {written:?}");
+    }
+    assert_eq!(DimGeometry::plain_mtext_code("%%c6"), "%%%%c6");
+}
+
 #[test]
 fn short_dimension_justification_stays_on_its_side_and_inside() {
     let d12 = lin((0.0, 0.0), (1.2, 0.0), (0.6, 1.0), 0.0);

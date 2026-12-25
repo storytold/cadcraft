@@ -303,3 +303,46 @@ fn dwg_block_text_keeps_the_override_formatting() {
         assert_eq!(texts, [FORMATTED], "version {version:?}");
     }
 }
+
+/// The text an MTEXT's contents show, with its codes read as they are drawn.
+fn shown_text(contents: &str) -> String {
+    cadcraft_fonts::decode_controls(&cadcraft_fonts::plain_mtext(contents)).into_iter().map(|(c, _, _)| c).collect()
+}
+
+/// The part after `\X` is plain text, so the block's MTEXT for it reads back as that text, `%%`
+/// sequences and all: `%%037` is a `%`, so `%%037%%037c6` is the text `%%c6`, which the block must
+/// not turn into a diameter sign, and `%%%%%%p` is the text `%%p`.
+#[test]
+fn dxf_block_below_text_reads_back_as_plain_text() {
+    for (text, plain) in [(r"<>\X%%037%%037c6", "%%c6"), (r"<>\X%%%%%%p", "%%p")] {
+        let stored = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&override_drawing(text)).as_bytes()).unwrap();
+        // The above text, then the part below the line.
+        let below = stored_block_texts(&stored).pop().expect("the part below the line");
+        assert_eq!(shown_text(&below), plain, "override {text:?}");
+    }
+}
+
+/// The same in a DWG, read with acadrust as other programs read it.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn dwg_block_below_text_reads_back_as_plain_text() {
+    use acadrust::entities::EntityType;
+    use cadcraft_io::{SaveOptions, Version};
+
+    cadcraft_io::dwg_worker::allow_in_process();
+    for (text, plain) in [(r"<>\X%%037%%037c6", "%%c6"), (r"<>\X%%%%%%p", "%%p")] {
+        let options = SaveOptions { version: Some(Version::R2018), binary: false };
+        let dwg = cadcraft_io::write_with(&override_drawing(text), "below.dwg", &options).unwrap();
+        let stored = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let shown: Vec<String> = stored
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::MText(t) if stored.block_records.iter().any(|b| b.handle == t.common.owner_handle && b.name.starts_with("*D")) => {
+                    Some(shown_text(&t.value))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(shown.iter().any(|s| s == plain), "override {text:?}: {shown:?}");
+    }
+}

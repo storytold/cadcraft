@@ -62,7 +62,7 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
     // writes it (#1055).
     // The text above keeps its formatting codes (#2854); the part below is plain text.
     let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
-    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (DimGeometry::mtext_code(t), *at));
+    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (DimGeometry::plain_mtext_code(t), *at));
     for (contents, at) in above.into_iter().chain(below) {
         out.push(Entity {
             handle: Handle(0),

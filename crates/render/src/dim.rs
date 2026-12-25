@@ -95,7 +95,8 @@ impl DimGeometry {
     pub fn mtext_contents(&self) -> String {
         Self::mtext_code(&self.mtext)
     }
-    /// [`Self::mtext_contents`] for any piece of a dimension's text (the part below the line too).
+    /// The contents of an MTEXT for formatted text (`mtext`, as [`Self::mtext_contents`] writes it):
+    /// the diameter sign as `%%c`, and a `%` before a code or a typed sign escaped.
     pub fn mtext_code(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         let mut chars = text.chars().peekable();
@@ -114,6 +115,22 @@ impl DimGeometry {
                     }
                 }
                 '%' if chars.peek() == Some(&'⌀') => out.push_str("%%%"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+    /// The contents of an MTEXT for plain text that is already decoded, as the part of a
+    /// dimension's text below the line is (`below`). Its `%%` sequences are literal text, not
+    /// codes: `%%c6` is written `%%%%c6`, which reads back as `%%c6`. The diameter sign is
+    /// written `%%c` (#1645).
+    pub fn plain_mtext_code(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 2);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '⌀' => out.push_str("%%c"),
+                '%' if matches!(chars.peek(), Some('%' | '⌀')) => out.push_str("%%%"),
                 c => out.push(c),
             }
         }
