@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignKey, is_handle_group};
-use cadcraft_doc::{Drawing, Handle};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle};
 
 /// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
 /// may spell a name differently from its definition.
@@ -281,10 +281,34 @@ pub(crate) fn remap_array_refs(b: &mut cadcraft_doc::Block, renames: &Renames) {
     }
 }
 
+/// Point the blocks object `e` names (`purge::object_blocks`) at their renamed blocks.
+pub(crate) fn rename_object_blocks(e: &mut Entity, renames: &Renames) {
+    let rename = |name: &mut String| {
+        if let Some(n) = renames.get(name) {
+            name.clone_from(n);
+        }
+    };
+    match &mut e.kind {
+        EntityKind::Insert(i) => rename(&mut i.block),
+        EntityKind::Dimension(dm) => {
+            dm.block.iter_mut().for_each(rename);
+            rename_override_arrows(&mut dm.overrides, renames);
+        }
+        EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, renames),
+        EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| rename(&mut b.block)),
+        EntityKind::Unknown(u) => {
+            if let Some(n) = u.dimension_block().and_then(|b| renames.get(b)) {
+                u.set_dimension_block(n);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
 /// blocks. Only a block that was renamed changes the value: a number naming a block that kept
 /// its name stays as it was given.
-pub(crate) fn rename_override_arrows(overrides: &mut serde_json::Map<String, serde_json::Value>, renames: &Renames) {
+fn rename_override_arrows(overrides: &mut serde_json::Map<String, serde_json::Value>, renames: &Renames) {
     for (key, value) in overrides.iter_mut() {
         if crate::cmd::blocks::purge::is_arrow_override(key)
             && let Some(b) = crate::cmd::blocks::purge::override_name(value)

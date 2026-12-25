@@ -13,6 +13,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
+use super::blocks::purge;
 use super::merge::Renames;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
@@ -257,11 +258,17 @@ fn up(n: &str) -> String {
 }
 
 impl Used {
-    /// Note what `e` uses; returns the blocks it references.
-    fn note(&mut self, e: &Entity) -> Vec<String> {
+    /// Note what object `e` of `src` uses; returns the blocks it needs.
+    fn note(&mut self, src: &Drawing, e: &Entity) -> Vec<String> {
         self.layers.insert(up(&e.common.layer));
         self.linetypes.insert(up(&e.common.linetype));
-        let mut blocks = Vec::new();
+        let mut blocks = purge::object_blocks(e);
+        let mut dim_style = |name: &str| {
+            if self.dim_styles.insert(up(name)) {
+                let style = src.dim_styles.iter().filter(|st| st.name.eq_ignore_ascii_case(name));
+                blocks.extend(style.flat_map(purge::style_arrows));
+            }
+        };
         match &e.kind {
             EntityKind::Text(t) => {
                 self.text_styles.insert(up(&t.style));
@@ -274,22 +281,13 @@ impl Used {
             }
             EntityKind::Insert(i) => {
                 self.text_styles.extend(i.attribs.iter().map(|a| up(&a.text.style)));
-                blocks.push(i.block.clone());
             }
-            EntityKind::Dimension(dm) => {
-                self.dim_styles.insert(up(&dm.style));
-                blocks.extend(dm.block.clone());
-            }
-            EntityKind::Leader(l) => {
-                self.dim_styles.insert(up(&l.style));
-            }
-            EntityKind::Tolerance(t) => {
-                self.dim_styles.insert(up(&t.style));
-            }
+            EntityKind::Dimension(dm) => dim_style(&dm.style),
+            EntityKind::Leader(l) => dim_style(&l.style),
+            EntityKind::Tolerance(t) => dim_style(&t.style),
             EntityKind::MLeader(m) => {
                 self.mleader_styles.insert(up(&m.style));
                 self.text_styles.extend(m.text.iter().map(|t| up(&t.style)));
-                blocks.extend(m.block.as_ref().map(|b| b.block.clone()));
             }
             EntityKind::Table(t) => {
                 self.table_styles.insert(up(&t.style));
@@ -305,10 +303,10 @@ impl Used {
 }
 
 /// The definitions `ents` need from `src`: the layers, linetypes, styles and blocks they (and the
-/// blocks they reference, nested ones too) use, and `src`'s header.
+/// blocks they need, nested ones too) use, and `src`'s header.
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let mut used = Used::default();
-    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(e)).collect();
+    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(src, e)).collect();
     let mut visited = HashSet::new();
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
@@ -323,8 +321,9 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
             if walked > MAX_WALK {
                 break;
             }
-            frontier.extend(used.note(e));
+            frontier.extend(used.note(src, e));
         }
+        frontier.extend(purge::array_blocks(b));
     }
     // Records referenced by other records.
     for l in src.layers.iter().filter(|l| used.layers.contains(&up(&l.name))) {
@@ -427,14 +426,27 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
     renames
 }
 
+/// `defs`, what the objects `ents` need, for a paste into `d`: without the dimension styles that `d`
+/// has already and keeps, and what only they need, such as their arrowheads.
+fn without_own_arrows(d: &Drawing, defs: &Arc<Drawing>, ents: &[Entity]) -> Arc<Drawing> {
+    let own = |name: &str| d.dim_styles.iter().any(|st| st.name.eq_ignore_ascii_case(name));
+    if !defs.dim_styles.iter().any(|st| own(&st.name) && purge::style_arrows(st).next().is_some()) {
+        return defs.clone();
+    }
+    let mut others = (**defs).clone();
+    others.dim_styles.retain(|st| !own(&st.name));
+    Arc::new(Drawing { foreign: others.foreign.clone(), ..defs_for(&others, ents) })
+}
+
 /// Prepare a paste without changing the destination. Its copied blocks can contain room labels
 /// that resolve to a definition already in the destination.
 fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames)> {
     use super::blocks::roomtag;
     let mut d = s.doc()?.clone();
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default())) };
-    let renames = merge(&mut d, &source.defs);
-    adopt_pictures(&mut d, &s.clipboard, Some(&source.defs));
+    let defs = without_own_arrows(&d, &source.defs, &s.clipboard);
+    let renames = merge(&mut d, &defs);
+    adopt_pictures(&mut d, &s.clipboard, Some(&defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;
     if from_active(s) {
@@ -460,28 +472,9 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
+    if let EntityKind::Dimension(dm) = &mut e.kind {
+        dm.assoc.clear();
     }
+    crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e
 }

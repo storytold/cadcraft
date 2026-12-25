@@ -446,29 +446,10 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
+    if let EntityKind::Dimension(dm) = &mut e.kind {
+        dm.assoc.clear();
     }
+    crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e
 }
 

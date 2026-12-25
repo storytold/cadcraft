@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 
 use super::super::file::io;
 use super::super::modify::{explode_kind, push_pieces};
-use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
-use super::{referenced_block, references_block, valid_block_name};
-use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
+use super::purge::{Kind, array_blocks, candidates, object_blocks, scan_reads_everything, style_arrows};
+use super::{references_block, valid_block_name};
+use crate::cmd::merge::{Renames, rename_object_blocks, rename_style_arrows};
 use crate::cmd::{bad, bool_or, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -287,7 +287,7 @@ impl TableNames {
 }
 
 /// Upper-case names of the blocks `roots` and every block they need, through nested references,
-/// dimension blocks, multileader block content and dimension arrowheads.
+/// dimension blocks, multileader block content, dimension arrowheads and what an array keeps.
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
     reachable_by(d, roots, |_| true)
 }
@@ -303,22 +303,10 @@ fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) 
             continue;
         }
         let Some(b) = d.block(&n) else { continue };
-        for e in b.entities.iter() {
-            todo.extend(block_roots(e));
-        }
+        todo.extend(b.entities.iter().flat_map(|e| object_blocks(e)));
+        todo.extend(array_blocks(b));
     }
     seen
-}
-
-/// The blocks object `e` names: the one it draws and its arrowhead overrides.
-fn block_roots(e: &Entity) -> Vec<String> {
-    let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
-    match &e.kind {
-        EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
-        EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
-        _ => {}
-    }
-    roots
 }
 
 /// Upper-case names of the blocks the objects `ents` of `src` need, going into the blocks `follow`
@@ -328,20 +316,14 @@ pub(in crate::cmd) fn blocks_shown_by<'a>(
     ents: impl Iterator<Item = &'a Arc<Entity>>,
     follow: impl Fn(&str) -> bool,
 ) -> BTreeSet<String> {
-    reachable_by(src, ents.flat_map(|e| block_roots(e)).collect(), follow)
+    reachable_by(src, ents.flat_map(|e| object_blocks(e)).collect(), follow)
 }
 
 /// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
 /// those need, and the arrowheads of its dimension styles.
 fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
-    let mut roots: Vec<String> = Vec::new();
-    for e in src.model.iter() {
-        roots.extend(block_roots(e));
-    }
-    for st in &src.dim_styles {
-        let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
-        roots.extend(arrows.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
-    }
+    let mut roots: Vec<String> = src.model.iter().flat_map(|e| object_blocks(e)).collect();
+    roots.extend(src.dim_styles.iter().flat_map(style_arrows));
     reachable(src, roots)
 }
 
@@ -423,28 +405,7 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
         foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
     }
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
-    }
+    rename_object_blocks(&mut e, renames);
     e
 }
 
@@ -482,6 +443,7 @@ pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<(Value, Option<u
 
 #[cfg(test)]
 mod tests {
+    use super::super::referenced_block;
     use super::*;
 
     #[test]
