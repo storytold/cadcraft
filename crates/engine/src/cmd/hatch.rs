@@ -4,8 +4,9 @@
 mod capture;
 mod patfile;
 pub(super) use edit::{set_pattern, takes_pattern};
+pub(super) use patfile::run_patterns;
 pub use patfile::{PatternChoice, pattern_choices, pattern_choices_in, register_drawing_patterns};
-pub(super) use patfile::{drawing_lines, run_patterns};
+pub(crate) use patfile::{drawing_lines, user_pattern};
 
 use cadcraft_color::Color;
 use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};

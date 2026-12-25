@@ -2,33 +2,33 @@ use crate::cmd::curves;
 
 use super::{
     Accept, EntityKind, Input, Interactive, Outcome, PlineAsk, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, added, arc_to_bulge, bad,
-    bool_or, bulge_to_arc, distinct_points, f64_or, json, line, lwpoly, number, point_value, points_param, size_param, snap,
+    bool_or, bulge_to_arc, f64_or, json, line, lwpoly, number, point_value, points3_param, size_param, snap,
 };
 
 // ---------------- JSON forms ----------------
 
 pub(super) fn run_line(s: &mut Session, p: &Value) -> Result<Value> {
-    let pts = points_param(p, "points").ok_or_else(|| bad("line", "`points` [[x,y],...] (2 or more) is required"))?;
+    let mut pts = points3_param("line", p, "points")?.ok_or_else(|| bad("line", "`points` [[x,y],...] (2 or more) is required"))?;
     if pts.len() < 2 {
         return Err(bad("line", "need at least 2 points"));
     }
-    // A repeated point would make a zero-length line.
-    let pts = distinct_points(&pts);
+    // A repeated point would make a zero-length line; points one above the other do not repeat.
+    pts.dedup_by(|b, a| (*b - *a).len() <= 1e-12);
     if pts.len() < 2 {
         return Err(bad("line", "need at least 2 different points"));
     }
     let mut hs = Vec::new();
     for w in pts.windows(2) {
         if let [a, b] = w {
-            hs.push(s.add_entity(line(*a, *b))?.hex());
+            hs.push(s.add_entity(line3(*a, *b))?.hex());
         }
     }
     if bool_or(p, "closed", false)
         && pts.len() > 2
         && let (Some(a), Some(b)) = (pts.last(), pts.first())
-        && !a.near(*b, 1e-12)
+        && (*a - *b).len() > 1e-12
     {
-        hs.push(s.add_entity(line(*a, *b))?.hex());
+        hs.push(s.add_entity(line3(*a, *b))?.hex());
     }
     Ok(json!({ "handles": hs }))
 }
@@ -451,6 +451,10 @@ impl Interactive for PlineM {
         match i {
             Input::Point(p) => {
                 if self.verts.is_empty() {
+                    // The first point's Z is the polyline's elevation, as in AutoCAD; without one
+                    // (or typed as 0) it is ELEVATION.
+                    let z = s.point_z();
+                    self.elevation = if z == 0.0 { current_elevation(s)? } else { z };
                     s.echo(format!("Current line-width is {:.4}", self.start_w));
                 }
                 self.begin_segment();

@@ -120,6 +120,9 @@ pub struct DisplayList {
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
     /// 50,000 periods) are not counted.
     pub undashed: usize,
+    /// Dash pattern elements a build for the screen of model space visited, of
+    /// [`crate::MAX_DASH_ELEMENTS`]; 0 for other lists.
+    pub dash_elements: usize,
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,

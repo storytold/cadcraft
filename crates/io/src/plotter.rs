@@ -148,7 +148,15 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-    let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    let mut ropts = cadcraft_render::Options {
+        tolerance,
+        lineweights,
+        plot_style_table: table,
+        // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1.
+        plot_scale: if fit && window.is_none() { 1.0 } else { est },
+        transparency,
+        ..cadcraft_render::Options::default()
+    };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
@@ -617,6 +625,19 @@ mod tests {
         assert!(svg_null.contains(RECT), "SVG + null background keeps the default white page");
     }
 
+    /// A layout's SVG plot leaves out what does not plot, as its PDF and PNG plots do.
+    #[test]
+    fn layout_svg_plot_leaves_out_dynamic_constraints() {
+        let mut d = drawing();
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let options = json!({"output": "svg"});
+        let without = plot(&d, &layout, &options).unwrap();
+        d.ensure_layer("*LayerNameForDynamicConstraint");
+        let on = Common { layer: "*LayerNameForDynamicConstraint".into(), ..Default::default() };
+        d.add(&layout, on, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        assert_eq!(plot(&d, &layout, &options).unwrap(), without);
+    }
+
     #[test]
     fn model_plot_placement_preserves_centering_and_applies_mm_offsets() {
         let model = Space::Model;
@@ -857,6 +878,47 @@ mod tests {
         assert!(!inked(&png, 20.0, 90.0, 105.0), "its part left of the window is clipped away");
         assert!(!inked(&png, 205.0, 280.0, 105.0), "its part right of the window is clipped away");
         assert!(!inked(&png, 120.0, 180.0, 135.0), "the line above the window is clipped away");
+    }
+
+    /// A plot style's pen keeps its width on paper whatever scale the layout's window is plotted
+    /// at, for a line drawn on the layout and one seen through a viewport: both square-ended 1 mm
+    /// lines are as thick at 2:1 as at 1:1, not twice as thick.
+    #[test]
+    fn a_layouts_pens_keep_their_paper_width_at_any_plot_scale() {
+        use cadcraft_doc::{EndStyle, PlotStyle, PlotStyleTable, Viewport};
+        let thickness_px = |scale: f64| {
+            let mut d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);
+            let pens = |i| (i == 1).then(|| PlotStyle { lineweight: Some(100), end: EndStyle::Square, ..PlotStyle::default() });
+            d.plot_style_tables.push(PlotStyleTable::color_dependent("pens.ctb", "", pens));
+            let page = &mut d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page;
+            page.plot_style_table = "pens.ctb".into();
+            page.lineweights = true;
+            let sp = Space::Paper("L1".into());
+            let red = || Common { color: cadcraft_color::Color::Index(1), ..Default::default() };
+            let line = |y| EntityKind::Line(Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(60.0, y, 0.0) });
+            d.add(&sp, red(), line(10.0)).unwrap();
+            // The model line shows 1:1 through a viewport over the top of the window.
+            d.add(&Space::Model, red(), line(50.0)).unwrap();
+            let vp = Viewport {
+                center: Vec3::new(40.0, 50.0, 0.0),
+                width: 60.0,
+                height: 10.0,
+                view_center: Vec2::new(40.0, 50.0),
+                view_height: 10.0,
+                id: 2,
+                ..Viewport::default()
+            };
+            d.add(&sp, Common::default(), EntityKind::Viewport(vp)).unwrap();
+            let png = plot(&d, &sp, &json!({"output": "png", "resolution": 300})).unwrap();
+            let pm = tiny_skia::Pixmap::decode_png(&png).unwrap();
+            let is_red = |c, r| pm.pixel(c, r).is_some_and(|p| p.red() > 200 && p.green() < 80);
+            // Rows with red ink above and below the middle of the sheet: the viewport's line and the layout's.
+            let rows = |from: u32, to: u32| (from..to).filter(|&r| (0..pm.width()).any(|c| is_red(c, r))).count();
+            (rows(0, pm.height() / 2), rows(pm.height() / 2, pm.height()))
+        };
+        let (one, two) = (thickness_px(1.0), thickness_px(2.0));
+        assert!(one.0 > 0 && one.1 > 0, "both lines are plotted: {one:?}");
+        assert!(one.0.abs_diff(two.0) <= 2 && one.1.abs_diff(two.1) <= 2, "{one:?} px at 1:1, {two:?} px at 2:1");
     }
 
     #[test]

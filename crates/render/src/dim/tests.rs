@@ -1045,26 +1045,102 @@ fn jogged_radius_with_nan_radius_draws_no_lines() {
     assert!(g.lines.is_empty() && g.fills.is_empty(), "{:?}", g.lines);
 }
 
-/// #1645: the MTEXT contents give back the dimension's text when decoded, with the diameter
-/// sign as `%%c` (no SHX font has U+2300) and a `%` that would start a code escaped.
+/// #1645, #2854: the block's and EXPLODE's MTEXT contents are the formatted text the dimension
+/// is drawn from, so stacks and height codes stay, with a typed diameter sign as `%%c` (no SHX
+/// font has U+2300) and a lone `%` before it escaped. `%%` codes already there are kept, and the
+/// contents read back as the text the dimension shows.
 #[test]
-fn mtext_contents_write_the_diameter_sign_as_a_code() {
-    let with = |v: &str| DimGeometry { value: v.into(), ..DimGeometry::default() };
-    for (value, contents) in [
+fn mtext_contents_keep_the_formatting_and_write_the_diameter_sign_as_a_code() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    for (mtext, contents) in [
         ("⌀60", "%%c60"),
+        ("%%c60", "%%c60"),
         ("2x ⌀8.5 THRU", "2x %%c8.5 THRU"),
         ("R3.0", "R3.0"),
-        ("36.9° ±0.1", "36.9° ±0.1"),
+        ("36.9%%d %%p0.1", "36.9%%d %%p0.1"),
         ("50%", "50%"),
         ("5%⌀6", "5%%%%%c6"),
-        ("%%", "%%%%"),
+        ("%%%%%%", "%%%%%%"),
+        ("%%⌀6", "%%%%%%%%c6"),
+        // A `%` before a group that holds the sign: the group's braces go, so the `%` must not
+        // meet the sign's `%%c` (it read `%c6`).
+        ("%{⌀}6", "%%%{%%c}6"),
+        ("%%{⌀}6", "%%%%%%{%%c}6"),
+        ("5%{\\H0.7x;⌀}", "5%%%{\\H0.7x;%%c}"),
+        // An escaped brace is text, not a group; a `%` before it or before a group that holds no
+        // code or sign stays as it is.
+        ("%\\{⌀", "%\\{%%c"),
+        ("50%{\\H0.7x;6}", "50%{\\H0.7x;6}"),
+        ("50%%", "50%%"),
+        (r"10\S+0.1^-0.1;", r"10\S+0.1^-0.1;"),
+        (r"2,81{\H0.7x;\S5^ ;}", r"2,81{\H0.7x;\S5^ ;}"),
         ("", ""),
     ] {
-        let g = with(value);
-        assert_eq!(g.mtext_contents(), contents, "{value:?}");
-        assert_eq!(decode_value(&g.mtext_contents()), value, "{value:?} reads back");
-        assert!(!g.mtext_contents().contains('⌀'));
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert!(!written.contains('⌀'));
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
     }
+}
+
+/// The codes read as `craft_dxf::mtext_tokens` reads them, as `plain_mtext` shows them: a stack's
+/// argument is text, so a typed sign in it is written as a code, and an unknown code is shown as
+/// typed, so a sign after it is still a sign; an argument code and the underline and overline codes
+/// hide what they take, and the sign in an argument is not shown and not written.
+#[test]
+fn mtext_contents_reads_stacks_unknown_codes_and_hidden_arguments_as_the_tokenizer_does() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    // `\H⌀2x;` hides its argument, so the sign in it is not shown and is kept as typed; only the
+    // shown sign is written as `%%c`. The exact contents below pin that, so no sign-free check is
+    // needed for it.
+    for (mtext, contents) in [
+        (r"\S⌀^ ;", r"\S%%c^ ;"),
+        (r"\S⌀/;", r"\S%%c/;"),
+        (r"\S%⌀;", r"\S%%%%%c;"),
+        (r"\Z⌀", r"\Z%%c"),
+        (r"\Z%⌀", r"\Z%%%%%c"),
+        (r"\L⌀", r"\L%%c"),
+        (r"\H⌀2x;⌀", r"\H⌀2x;%%c"),
+    ] {
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
+    }
+}
+
+/// A Unicode escape in a stack's argument is read as `plain_mtext` reads it (it decodes `\U+`
+/// before tokenizing), so a sign written that way is a typed sign: `%%c`, and a `%` before it is
+/// escaped as it is before a typed sign. Before, the escape's bytes were kept as text, so the sign
+/// was not written as a code at all.
+#[test]
+fn a_unicode_escaped_sign_in_a_stack_is_written_as_a_code() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    for (mtext, contents) in [
+        (r"\U+2300", "%%c"),
+        (r"%\U+2300", "%%%%%c"),
+        (r"\S\U+2300;", r"\S%%c;"),
+        (r"\S%\U+2300;", r"\S%%%%%c;"),
+        (r"\S\U+0025\U+2300;", r"\S%%%%%c;"),
+    ] {
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
+    }
+}
+
+/// The part below the line is already decoded plain text: its MTEXT reads back as that text, with
+/// `%%` sequences kept literal (`%%c6` is `%%%%c6` in the block, not the diameter sign).
+#[test]
+fn plain_mtext_code_reads_back_as_the_same_plain_text() {
+    for plain in ["%%c6", "%%p", "%%%%%%p", "%%d", "⌀6", "%%⌀6", "5%⌀6", "50%%", "100%", ""] {
+        let written = DimGeometry::plain_mtext_code(plain);
+        assert!(!written.contains('⌀'), "{plain:?}: {written:?}");
+        assert_eq!(decode_value(&cadcraft_fonts::plain_mtext(&written)), plain, "{plain:?} written as {written:?}");
+    }
+    assert_eq!(DimGeometry::plain_mtext_code("%%c6"), "%%%%c6");
 }
 
 #[test]

@@ -276,6 +276,21 @@ impl Foreign {
         }
     }
 
+    /// Forget what is kept under each of `kinds` for the records whose name (upper-case) `gone`
+    /// holds for, after they were deleted: a record that takes such a name later starts without it.
+    /// A kept reference to one names no record from then on, so saving clears it. The shared copy
+    /// is cloned only when it keeps something for one of them.
+    pub fn forget_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], gone: impl Fn(&str) -> bool) {
+        let hit = |k: &ForeignKey| kinds.contains(&k.0.as_str()) && gone(&k.1);
+        if this.records.keys().any(hit) || this.targets.values().any(hit) {
+            let f = std::sync::Arc::make_mut(this);
+            f.records.retain(|k, _| !hit(k));
+            // The role stays, with the empty name no written record has: without a role the handle
+            // would read as one that never named a record, and some of those are saved as they were.
+            f.targets.values_mut().filter(|k| hit(k)).for_each(|k| k.1.clear());
+        }
+    }
+
     /// The entities with a geometry record in the data store: an `ACDSRECORD` naming the entity
     /// (320) that holds its `ASM_Data`. A 320 without one doesn't keep an entity's geometry.
     pub fn data_store_entities(&self) -> std::collections::BTreeSet<Handle> {
