@@ -3,6 +3,7 @@ use super::{
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
+use crate::cmd::modify::Erased;
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
@@ -154,7 +155,9 @@ fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
 ///
 /// With a fuzz, two lines joined across a gap are extended or trimmed to where they cross
 /// ([`meet_lines_at_corners`]).
-pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, same_height: bool) -> Result<usize> {
+///
+/// Returns the objects that went into the polyline.
+pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, same_height: bool) -> Result<Erased> {
     let e = curves::entity(s, h)?;
     let mut base = as_lwpoly(&e.kind).ok_or_else(|| other("Select a polyline."))?;
     if base.closed {
@@ -235,7 +238,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         joined.push(oh);
     }
     if joined.is_empty() {
-        return Ok(0);
+        return Ok(Erased::default());
     }
     chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
     // The requested fuzz, not `tol`: below 1e-6 no end moves further than ten of it.
@@ -246,10 +249,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     base.closed = chain.closed;
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(base))?;
-    for o in &joined {
-        d.remove_entity(*o);
-    }
-    Ok(joined.len())
+    Ok(Erased::take(d, &joined))
 }
 
 /// How far, in fuzz distances, an end may move to the crossing in [`meet_lines_at_corners`]. Two
@@ -438,7 +438,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
                 .and_then(Value::as_array)
                 .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
                 .unwrap_or_default();
-            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?;
+            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?.len();
             return Ok(json!({ "handle": h.hex(), "joined": n }));
         }
         "vertex" | "e" => {
@@ -550,6 +550,8 @@ pub(super) struct PeditM {
     pub(super) tangents: Vec<(Vec2, Vec2)>,
     /// Pieces split off by Break, with the history length after it (erased again by Undo).
     pub(super) split_off: Vec<(usize, Vec<Handle>)>,
+    /// The objects each Join took in, with the history length after it (put back by Undo).
+    joined: Vec<(usize, Erased)>,
     /// The straight polyline a single spline was turned into, so Undo does not write the spline
     /// back over a later edit of that polyline.
     converted: Option<LwPolyline>,
@@ -616,9 +618,11 @@ impl PeditM {
     }
     pub(super) fn apply(&mut self, s: &mut Session, opt: &str, p: Value) -> Result<()> {
         let h = self.h.ok_or_else(|| other("No polyline."))?;
+        // The polyline may be gone, and then no step is added: a `pop` would take the one before.
+        let before = self.history.len();
         self.snapshot(s);
         if let Err(e) = pedit_apply(s, h, opt, &p) {
-            self.history.pop();
+            self.history.truncate(before);
             return Err(e);
         }
         Ok(())
@@ -788,6 +792,7 @@ impl Interactive for PeditM {
                         if self.converted.is_some() && curves::is_locked(s, h) {
                             return Err(other("The object is on a locked layer."));
                         }
+                        let before = self.history.len();
                         self.snapshot(s);
                         match (self.poly(s), self.original.clone()) {
                             (Some(mut pl), Some(orig)) => {
@@ -795,7 +800,7 @@ impl Interactive for PeditM {
                                 set_kind(s, h, EntityKind::LwPolyline(pl))?;
                             }
                             _ => {
-                                self.history.pop();
+                                self.history.truncate(before);
                                 self.apply(s, "decurve", json!({}))?;
                             }
                         }
@@ -809,6 +814,16 @@ impl Interactive for PeditM {
                         {
                             return Err(other("The object is on a locked layer."));
                         }
+                        // Refused before any step is taken off, so Undo still fits the polyline later.
+                        if let Some(h) = self.h {
+                            curves::entity(s, h)?;
+                        }
+                        let at = self.history.len();
+                        if let Some((_, joined)) = self.joined.last().filter(|j| j.0 == at)
+                            && !joined.can_all_return(s)?
+                        {
+                            return Err(other("An object that was joined cannot come back, so the Join is kept."));
+                        }
                         self.undo_split(s)?;
                         if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
@@ -818,6 +833,9 @@ impl Interactive for PeditM {
                                 s.echo("Nothing to undo.");
                             } else {
                                 set_kind(s, h, k)?;
+                                if let Some((_, joined)) = self.joined.pop_if(|j| j.0 == at) {
+                                    joined.bring_back(s.doc_mut()?);
+                                }
                                 // A restored spline is not a polyline; the convert question can run again.
                                 // A restored polyline stays on the option menu.
                                 if spline {
@@ -850,8 +868,22 @@ impl Interactive for PeditM {
                 }
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
+                    let before = self.history.len();
                     self.snapshot(s);
-                    let n = pedit_join(s, h, &hs, 0.0, true)?;
+                    let joined = match pedit_join(s, h, &hs, 0.0, true) {
+                        Ok(joined) => joined,
+                        Err(e) => {
+                            self.history.truncate(before);
+                            return Err(e);
+                        }
+                    };
+                    let n = joined.len();
+                    if n > 0 {
+                        self.joined.push((self.history.len(), joined));
+                    } else {
+                        // Nothing changed, so there is no step to undo.
+                        self.history.truncate(before);
+                    }
                     s.echo(format!("{n} segments added to polyline"));
                     s.set_selection(vec![h]);
                     self.phase = PPhase::Main;
