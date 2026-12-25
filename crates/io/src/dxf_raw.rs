@@ -50,20 +50,60 @@ const MODELLED_XDICT_KEYS: &[&str] = &["ACAD_DIMASSOC", "ACAD_LAYERSTATES", "ACA
 /// when written ([`block_contexts`]).
 const CONTEXTS_KEY: &str = "ACDBCONTEXTDATAMANAGER";
 
-/// The annotative blocks (upper-case names) with an annotative reference that has no contexts:
-/// those inserted or made annotative in CADCraft, which writes only the contexts it read. Only a
-/// DWG (`bridge`) has to know them.
-pub(crate) fn blocks_missing_contexts(d: &Drawing, bridge: bool) -> HashSet<String> {
-    if !bridge {
+/// The annotative blocks (upper-case names) with a reference that would need contexts and has none
+/// in the file. CADCraft writes only those it read, and new ones made from them ([`reconcile`]):
+/// a reference inserted or made annotative in CADCraft has none, nor has one whose contexts as
+/// read name no scale written (`scales`), or that supports none. Only a DWG (`bridge`) has to
+/// know these blocks.
+pub(crate) fn blocks_missing_contexts<'a>(d: &Drawing, bridge: bool, scales: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    if !bridge || !d.blocks.values().any(|b| b.annotative) {
         return HashSet::new();
     }
-    let lists_contexts = |o: &&ForeignObject| is_dictionary(&o.kind) && o.tags.iter().any(|t| t.code == 3 && up(&t.value) == CONTEXTS_KEY);
-    let with: HashSet<Handle> = d.foreign.objects.iter().filter(lists_contexts).map(|o| o.handle).collect();
-    let xdict = |e: &Entity| d.foreign.entities.get(&e.handle).and_then(|x| x.xdict);
+    let f = &d.foreign;
+    let scales: HashSet<String> = scales.map(up).collect();
+    let owners: HashMap<String, String> = own_owners(f).into_iter().filter_map(|(h, o)| Some((h, o?))).collect();
+    // The references with contexts as read, and whether one names a scale written.
+    let mut read: HashMap<String, bool> = HashMap::new();
+    for o in f.objects.iter().filter(|o| is_blkref_context(&o.kind)) {
+        if let Some((_, reference)) = top_owner(&owners, &o.handle.hex()) {
+            let scale = o.tags.iter().find(|t| t.code == 340).and_then(|t| f.targets.get(&handle(&norm(&t.value))?));
+            *read.entry(reference).or_default() |= scale.is_some_and(|k| k.0 == "SCALE" && scales.contains(&k.1));
+        }
+    }
+    let supports = |e: &Entity| e.common.anno_scales.iter().any(|s| s.is_valid() && scales.contains(&up(&s.name)));
+    let lacks = |e: &&Entity| match (read.get(&e.handle.hex()), cadcraft_doc::is_annotative(e)) {
+        (Some(written), annotative) => !written || (annotative && !supports(e)),
+        (None, annotative) => annotative,
+    };
     all_entities(d)
-        .filter(|e| cadcraft_doc::is_annotative(e) && !xdict(e).is_some_and(|x| with.contains(&x)))
+        .filter(lacks)
         .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.to_ascii_uppercase()) } else { None })
         .collect()
+}
+
+/// Each kept object's own owner (group 330), read one record at a time.
+fn own_owners(f: &Foreign) -> HashMap<String, Option<String>> {
+    f.objects
+        .iter()
+        .map(|o| {
+            let t: Vec<Tag> = o.tags.iter().take_while(|t| t.code < 1000).map(tag).collect();
+            (o.handle.hex(), head(&t).owner)
+        })
+        .collect()
+}
+
+/// The last kept object up the owner chain of the kept object `h` (an extension dictionary, say)
+/// and its owner, which isn't one.
+fn top_owner(owners: &HashMap<String, String>, h: &str) -> Option<(String, String)> {
+    let mut cur = h.to_string();
+    for _ in 0..MAX_DEPTH {
+        match owners.get(&cur) {
+            Some(o) if owners.contains_key(o) => cur = o.clone(),
+            Some(o) => return Some((cur, o.clone())),
+            None => return None,
+        }
+    }
+    None
 }
 
 /// The handles of the drawing's block references.
@@ -1331,25 +1371,13 @@ fn reconcile(
             t.value = if on { "1" } else { "0" }.into();
         }
     };
-    // The last kept object up the owner chain (an extension dictionary) and its owner.
-    let top = |h: &str| {
-        let mut cur = h.to_string();
-        for _ in 0..MAX_DEPTH {
-            match owners.get(&cur) {
-                Some(o) if owners.contains_key(o) => cur = o.clone(),
-                Some(o) => return Some((cur, o.clone())),
-                None => return None,
-            }
-        }
-        None
-    };
     let attribs = attribute_xdicts(f);
     // The contexts (as refreshed) by their dictionary, with the reference they belong to and
     // whether they are an attribute's.
     let mut groups: BTreeMap<String, (Handle, bool, Vec<ForeignObject>)> = BTreeMap::new();
     for o in f.objects.iter().filter(|o| is_blkref_context(&o.kind) || is_attribute_context(&o.kind)) {
         let h = o.handle.hex();
-        let (Some(parent), Some((xd, owner))) = (owners.get(&h), top(&h)) else { continue };
+        let (Some(parent), Some((xd, owner))) = (owners.get(&h), top_owner(owners, &h)) else { continue };
         let attribute = is_attribute_context(&o.kind);
         let reference = if attribute { attribs.get(&xd).map(|a| a.0) } else { Handle::parse_hex(&owner) };
         let Some(reference) = reference else { continue };
@@ -2352,15 +2380,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let hard = hard_owners(
         f.objects.iter().map(|o| (o.handle.hex(), o.tags.iter().take_while(|t| t.code < 1000).filter(|t| t.code == 360).map(|t| t.value.trim()))),
     );
-    // Each kept object's own owner (group 330), read one record at a time.
-    let mut own: HashMap<String, Option<String>> = f
-        .objects
-        .iter()
-        .map(|o| {
-            let t: Vec<Tag> = o.tags.iter().take_while(|t| t.code < 1000).map(tag).collect();
-            (o.handle.hex(), head(&t).owner)
-        })
-        .collect();
+    let mut own = own_owners(f);
     // Annotation scale contexts brought up to date follow owner chains by group 330, and give the
     // records they add an owner.
     let mut owners: HashMap<String, String> = own.iter().filter_map(|(h, o)| Some((h.clone(), o.clone()?))).collect();

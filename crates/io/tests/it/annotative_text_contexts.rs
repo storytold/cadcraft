@@ -1181,16 +1181,23 @@ fn multileaders_without_leaders_keep_their_scales_through_dwg() {
 }
 
 /// A scale whose name has another ratio in the drawing's list (that list was reset, or the object
-/// came from another drawing) comes back with its own ratio, and the object with its size.
+/// came from another drawing) or on another object, when the list lacks it, comes back with its
+/// own ratio, and the object with its size.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn scales_that_differ_from_the_list_s_keep_their_ratio_through_dwg() {
-    let mut d = of_every_kind();
-    for s in &mut d.scales {
+    let mut listed = of_every_kind();
+    for s in &mut listed.scales {
         s.drawing_units *= 5.0;
     }
-    for version in DWG_WITH_CONTEXTS {
-        let back = cadcraft_io::read(&save_dwg(&d, version), "x.dwg").unwrap();
+    let mut unlisted = of_every_kind();
+    unlisted.scales.retain(|s| s.name != "1:20");
+    let all: Vec<Handle> = unlisted.model.iter().filter(|e| cadcraft_doc::is_annotative(e)).map(|e| e.handle).collect();
+    for h in all.iter().skip(1).step_by(2) {
+        unlisted.modify_entity(*h, |e| e.common.anno_scales[0].drawing_units = 25.0).unwrap();
+    }
+    for (d, version) in [&listed, &unlisted].into_iter().flat_map(|d| DWG_WITH_CONTEXTS.map(|v| (d, v))) {
+        let back = cadcraft_io::read(&save_dwg(d, version), "x.dwg").unwrap();
         for a in d.model.iter().filter(|e| cadcraft_doc::is_annotative(e)) {
             let b = back.entity(a.handle).unwrap();
             assert_eq!(a.common.anno_scales, b.common.anno_scales, "{version:?} {:?}", a.kind);

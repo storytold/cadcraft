@@ -1866,6 +1866,7 @@ pub(super) fn tags_kept_for(
     // Annotation scale contexts (from AutoCAD 2008, the 2007 format). An older format keeps
     // CADCraft's own record of the scales instead.
     let contexts = target >= Version::R2007;
+    cx.list_anno_ratios(d, &all_spaces);
     // Generated dimension names also stay clear of renamed user-block output
     // names (a renamed `*D11` must not be reallocated to a dimension). The
     // arrow allocator keeps the layout-only set: its variant walk must still
@@ -2008,7 +2009,7 @@ pub(super) fn tags_kept_for(
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
-    let bare = crate::dxf_raw::blocks_missing_contexts(d, bridge);
+    let bare = crate::dxf_raw::blocks_missing_contexts(d, bridge, scales.iter().map(|(s, _)| s.name.as_str()));
     let max_dashes = bridge.then_some(super::DWG_MAX_LINETYPE_ELEMENTS);
     let (ltype_handles, linetypes_cut) = write_tables(&mut w, TableWritePlan { d, version, cx: &mut cx, ext: d.extents(&Space::Model), max_dashes });
 

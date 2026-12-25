@@ -50,14 +50,27 @@ pub(crate) fn has_contexts(e: &Entity) -> bool {
 /// Whether the DWG writer keeps the contexts of `e`. It (acadrust 0.6.9) writes a multileader's
 /// context without the flags that follow a leader count of 0, so nothing reads it back:
 /// CADCraft's own record keeps the scales of a multileader without leaders there. So it does
-/// those of an object with a scale whose name has another ratio in the drawing's list: a context
-/// names its scale only, and the object would come back at the list's ratio.
-pub(crate) fn dwg_keeps_contexts(d: &Drawing, e: &Entity) -> bool {
-    let other_ratio = |s: &AnnoScale| {
-        let listed = d.scales.iter().find(|x| x.is_valid() && x.name.eq_ignore_ascii_case(&s.name));
-        listed.is_some_and(|x| (x.factor() / s.factor() - 1.0).abs() > 1e-9)
-    };
-    !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty()) && !scales(d, e).0.iter().any(other_ratio)
+/// those of an object with a scale whose name has another ratio in the list written (`listed`,
+/// [`listed_ratios`]): a context names its scale only, and the object would come back at that ratio.
+pub(crate) fn dwg_keeps_contexts(listed: &HashMap<String, f64>, d: &Drawing, e: &Entity) -> bool {
+    let same_ratio = |s: &AnnoScale| listed.get(&s.name.to_ascii_uppercase()).is_some_and(|f| (f / s.factor() - 1.0).abs() < 1e-9);
+    !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty()) && scales(d, e).0.iter().all(same_ratio)
+}
+
+/// The ratio of each scale (by upper-case name) in the scale list of a file with contexts: the
+/// drawing's list, then the scales of `objects` it lacks, each as the first object with it has it.
+pub(crate) fn listed_ratios<'a>(d: &Drawing, objects: impl Iterator<Item = &'a Entity>) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for s in d.scales.iter().filter(|s| s.is_valid()) {
+        out.entry(s.name.to_ascii_uppercase()).or_insert(s.factor());
+    }
+    let most = out.len() + cadcraft_doc::MAX_SCALES;
+    for s in objects.filter(|e| has_contexts(e)).flat_map(|e| &e.common.anno_scales) {
+        if s.is_valid() && !s.name.trim().is_empty() && out.len() < most {
+            out.entry(s.name.to_ascii_uppercase()).or_insert(s.factor());
+        }
+    }
+    out
 }
 
 /// The scales `e` is written at (valid, each name once) and which of them is the default: the

@@ -87,6 +87,8 @@ pub(super) struct Ctx {
     pub(super) legacy_columns: bool,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
+    /// For the DWG bridge: the ratios of the scale list written ([`crate::dxf_anno::listed_ratios`]).
+    pub(super) anno_ratios: HashMap<String, f64>,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).
     pub(super) layer_states: crate::dxf_layer_states::Plan,
 }
@@ -137,10 +139,19 @@ impl Ctx {
     pub(super) fn native_mleader(&self) -> bool {
         self.target >= Version::R2007
     }
+    /// Set the ratios a DWG with annotation scale contexts is written with, for the drawing's
+    /// annotative objects in `spaces`.
+    pub(super) fn list_anno_ratios(&mut self, d: &Drawing, spaces: &[&cadcraft_doc::EntityStore]) {
+        if self.bridge && self.target >= Version::R2007 {
+            self.anno_ratios = crate::dxf_anno::listed_ratios(d, spaces.iter().flat_map(|s| s.iter()).map(|e| e.as_ref()));
+        }
+    }
     /// Whether `e` is written with annotation scale contexts: from the 2007 format, where the DWG
     /// writer keeps them too. CADCraft's own record holds the scales of the other objects.
     pub(super) fn writes_contexts(&self, d: &Drawing, e: &Entity) -> bool {
-        self.target >= Version::R2007 && crate::dxf_anno::has_contexts(e) && (!self.bridge || crate::dxf_anno::dwg_keeps_contexts(d, e))
+        self.target >= Version::R2007
+            && crate::dxf_anno::has_contexts(e)
+            && (!self.bridge || crate::dxf_anno::dwg_keeps_contexts(&self.anno_ratios, d, e))
     }
     /// Annotative object `e` as its groups are written: at its default annotation scale (`None`:
     /// not written with contexts, as it is).
