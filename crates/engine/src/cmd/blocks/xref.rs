@@ -102,6 +102,17 @@ pub(crate) fn find_file(path: &str, host: Option<&str>) -> Option<std::path::Pat
     load::find(path, host.map(std::path::Path::new), false).ok()
 }
 
+/// [`find_file`], searching folders for the name in other letter case only while `searches` lasts: a hostile drawing can
+/// name any number of files that are not there, each of them a whole folder to go through.
+pub(crate) fn find_file_within(path: &str, host: Option<&str>, searches: &mut usize) -> Option<std::path::PathBuf> {
+    let (files, _) = load::candidates(path, host.map(std::path::Path::new), false);
+    let spelled = files.into_iter().find(|p| crate::file_access::check_read(p).is_ok() && p.is_file());
+    spelled.or_else(|| {
+        *searches = searches.checked_sub(1)?;
+        find_file(path, host)
+    })
+}
+
 /// The open drawing's path (xref paths are relative to its folder).
 fn host(s: &Session) -> Option<String> {
     s.state().ok().and_then(|st| st.path.clone())
@@ -187,7 +198,6 @@ fn attach(s: &mut Session, name: &str, path: &str, overlay: bool) -> Result<Stri
         Some(o) => return Err(bad("xattach", format!("{path} can't be attached: {}", o.detail))),
         None => return Err(bad("xattach", format!("{path} can't be attached"))),
     }
-    crate::cmd::image::load_pictures_of(&mut d);
     *s.doc_mut()? = d;
     echo_all(s, &out);
     Ok(name.to_string())
@@ -317,7 +327,6 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
             let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false);
-            crate::cmd::image::load_pictures_of(s.doc_mut()?);
             echo_all(s, &out);
             Ok(
                 json!({ "xrefs": out.iter().filter(|o| !o.name.is_empty()).map(|o| json!({"name": o.name, "status": o.status.label(), "detail": o.detail})).collect::<Vec<_>>() }),
@@ -369,7 +378,6 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let out = load::load_each(d, &names, host.as_deref(), true);
-            crate::cmd::image::load_pictures_of(s.doc_mut()?);
             echo_all(s, &out);
             Ok(json!({ "xrefs": names, "path": path }))
         }
