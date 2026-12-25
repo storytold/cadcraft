@@ -21,10 +21,10 @@ fn hooks() {
 
 const WRITTEN: &[u8] = b"0\nSECTION\n0\nENDSEC\n0\nEOF\n";
 const MINE: &[u8] = b"what was opened";
-const THEIRS: &[u8] = b"what another program saved";
+pub(crate) const THEIRS: &[u8] = b"what another program saved";
 
 /// `name` opened from a file in `dir` and edited, with `services`.
-fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
+pub(crate) fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
     hooks();
     let path = dir.file(name, MINE);
     let mut app = CadApp::new(Session::empty(), services);
@@ -35,17 +35,17 @@ fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
 
 /// A folder of the test's own in the system temp directory, removed when the test ends. (The
 /// shared `support/temp_dir.rs` is already a module of this binary, in `typed_open`.)
-struct Folder(std::path::PathBuf);
+pub(crate) struct Folder(std::path::PathBuf);
 
 impl Folder {
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("cadcraft-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the test's folder");
         Folder(dir)
     }
 
-    fn path_str(&self, name: &str) -> String {
+    pub(crate) fn path_str(&self, name: &str) -> String {
         self.0.join(name).to_string_lossy().into_owned()
     }
 
