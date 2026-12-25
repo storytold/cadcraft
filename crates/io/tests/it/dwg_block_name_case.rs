@@ -1,0 +1,151 @@
+//! Two blocks whose names differ only in the case of their letters are both in a DWG, which finds a
+//! block by its name without case: the second is saved under a free name, with all that refers to
+//! it, and a note says so.
+
+use std::sync::Arc;
+
+use cadcraft_doc::{
+    ArrayKind, ArrayParams, Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Insert, Leader, Line, MLeader, RectArray, ReplacedItem,
+    Space,
+};
+use cadcraft_geom::Vec3;
+use cadcraft_io::{SaveOptions, Version, dwg_notes};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn line() -> EntityKind {
+    EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) })
+}
+
+fn circle() -> EntityKind {
+    EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 5.0 })
+}
+
+fn insert(block: &str) -> EntityKind {
+    EntityKind::Insert(Insert { block: block.into(), ..Insert::default() })
+}
+
+fn define(d: &mut Drawing, name: &str, contents: impl IntoIterator<Item = EntityKind>) {
+    let mut block = Block::new(name);
+    for kind in contents {
+        block.entities.push(Entity::new(d.new_handle(), kind));
+    }
+    d.blocks.insert(name.into(), Arc::new(block));
+}
+
+/// `TAG` holds a line, `tag` a circle.
+fn siblings() -> Drawing {
+    let mut d = Drawing::new_metric();
+    define(&mut d, "TAG", [line()]);
+    define(&mut d, "tag", [circle()]);
+    d
+}
+
+fn through_dwg(d: &Drawing, version: Version) -> TestResult<Drawing> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dwg = cadcraft_io::write_with(d, "case.dwg", &SaveOptions { version: Some(version), binary: false })?;
+    Ok(cadcraft_io::read(&dwg, "case.dwg")?)
+}
+
+/// What the block a reference to `name` draws holds first: a line, a circle, or neither.
+fn drawn(d: &Drawing, name: &str) -> &'static str {
+    match d.block(name).and_then(|b| b.entities.iter().next()).map(|e| &e.kind) {
+        Some(EntityKind::Line(_)) => "line",
+        Some(EntityKind::Circle(_)) => "circle",
+        _ => "neither",
+    }
+}
+
+/// What each block reference of `entities` draws, in order.
+fn references<'a>(d: &Drawing, entities: impl Iterator<Item = &'a Arc<Entity>>) -> Vec<&'static str> {
+    entities.filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(drawn(d, &i.block)) } else { None }).collect()
+}
+
+#[test]
+fn a_dwg_keeps_both_blocks_and_what_each_reference_draws() -> TestResult {
+    let mut d = siblings();
+    // A name neither block has draws the first, as it does in the open drawing.
+    let spelled = ["tag", "TAG", "Tag"];
+    for name in spelled {
+        d.add(&Space::Model, Common::default(), insert(name))?;
+    }
+    define(&mut d, "HOST", spelled.map(insert));
+    let before = references(&d, d.model.iter());
+    assert_eq!(before, ["circle", "line", "line"]);
+    for version in [Version::R2000, Version::R2004, Version::R2007, Version::R2010, Version::R2013, Version::R2018] {
+        let back = through_dwg(&d, version)?;
+        assert_eq!(references(&back, back.model.iter()), before, "{version:?}");
+        let host = back.block("HOST").ok_or("no HOST")?;
+        assert_eq!(references(&back, host.entities.iter()), before, "in a block, {version:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn what_else_names_the_second_block_follows_it() -> TestResult {
+    let mut d = siblings();
+    d.dim_styles.push(DimStyle { name: "ARROWS".into(), arrow_block1: "tag".into(), arrow_block2: "TAG".into(), ..DimStyle::default() });
+    let overrides = serde_json::json!({ "DIMLDRBLK": "tag" }).as_object().cloned().unwrap_or_default();
+    let vertices = vec![Vec3::ZERO, Vec3::new(40.0, 40.0, 0.0)];
+    let leader = Leader { vertices: vertices.clone(), arrow: true, spline: false, style: "ARROWS".into(), overrides };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader))?;
+    let block = Insert { block: "tag".into(), ..Insert::default() };
+    let multileader = MLeader {
+        leaders: vec![vertices],
+        landing: Vec3::new(50.0, 40.0, 0.0),
+        dogleg: 2.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 2.0,
+        spline: false,
+        block: Some(block),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::MLeader(multileader))?;
+    let array = ArrayParams {
+        source: "tag".into(),
+        kind: ArrayKind::Rect(RectArray { cols: 2, rows: 1, col_spacing: 20.0, row_spacing: 0.0, axis_angle: 0.0, row_elevation: 0.0 }),
+        levels: 1,
+        level_spacing: 0.0,
+        replaced: vec![ReplacedItem { i: 1, j: 0, level: 0, block: "TAG".into() }],
+        editing: None,
+    };
+    let items = array.item_entities(&mut d).ok_or("no items")?;
+    define(&mut d, "*U9", items.into_iter().map(|e| e.kind));
+    d.blocks.get_mut("*U9").map(Arc::make_mut).ok_or("no array")?.array = Some(array);
+    d.add(&Space::Model, Common::default(), insert("*U9"))?;
+
+    let back = through_dwg(&d, Version::R2018)?;
+    let style = back.dim_style("ARROWS").ok_or("no style")?;
+    assert_eq!([&style.arrow_block1, &style.arrow_block2].map(|n| drawn(&back, n)), ["circle", "line"]);
+    let named = back.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Leader(l) => l.overrides.values().find_map(|v| v.as_str()).map(|n| drawn(&back, n)),
+        _ => None,
+    });
+    assert_eq!(named, Some("circle"), "the leader's own arrowhead");
+    let content = back.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.block.as_ref() } else { None });
+    assert_eq!(content.map(|b| drawn(&back, &b.block)), Some("circle"), "the multileader's block");
+    let array = back.blocks.values().find_map(|b| b.array.as_ref()).ok_or("no array came back")?;
+    assert_eq!(drawn(&back, &array.source), "circle");
+    assert_eq!(array.replaced.iter().map(|r| drawn(&back, &r.block)).collect::<Vec<_>>(), ["line"]);
+    Ok(())
+}
+
+#[test]
+fn the_new_name_is_free_and_noted() -> TestResult {
+    let mut d = siblings();
+    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"tag\" as \"tag_2\"")), "{:?}", dwg_notes(&d));
+    define(&mut d, "Tag_2", []);
+    // Letters outside ASCII have case too, and a name can have no room for a number.
+    define(&mut d, "GRÖSSE", [line()]);
+    define(&mut d, "grösse", [circle()]);
+    let long = "ä".repeat(127);
+    define(&mut d, &long.to_uppercase(), [line()]);
+    define(&mut d, &long, [circle()]);
+    let count = d.blocks.len();
+    let back = through_dwg(&d, Version::R2018)?;
+    assert_eq!(back.blocks.len(), count, "{:?}", back.blocks.keys());
+    assert_eq!(back.block("Tag_2").map(|b| b.entities.len()), Some(0), "the block that had the name keeps it");
+    assert!(back.blocks.keys().all(|n| n.len() <= 255));
+    assert_eq!(dwg_notes(&back), Vec::<String>::new());
+    Ok(())
+}
