@@ -287,6 +287,30 @@ fn a_pause_for_a_selection_waits_for_the_selection() {
     }
 }
 
+/// A window or a polygon the routine begins itself takes one corner at each pause, also past a transparent command
+/// the user runs in between.
+#[test]
+fn a_pause_for_a_corner_ends_with_that_corner() {
+    for (given, typed) in [
+        ("\"_W\" pause pause", &["0,0", "5,5"][..]),
+        ("\"_W\" pause \"5,5\"", &["0,0"]),
+        ("\"_W\" \"0,0\" pause", &["5,5"]),
+        ("\"_WP\" pause pause pause \"\"", &["0,0", "9,0", "0,9"]),
+        ("\"_W\" pause pause", &["'_zoom", "W", "-5,-5", "15,15", "0,0", "5,5"]),
+    ] {
+        let mut s = Session::new();
+        s.script("LINE 1,1 2,2\n\nLINE 20,20 21,21\n\n").unwrap();
+        s.cmdline(&format!("(command \"_.ERASE\" {given} \"\")")).unwrap();
+        for t in typed {
+            assert!(s.running.is_some(), "{given} {typed:?}: the routine waits before {t}");
+            assert_eq!(lines(&s), 2, "{given} {typed:?}: nothing is erased before {t}");
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{given} {typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 1, "{given} {typed:?}");
+    }
+}
+
 /// A pause that began inside `'CAL` is for CAL: when CAL ends with a value for a tracking point, a transparent command
 /// the user starts next does not answer it.
 #[test]

@@ -344,12 +344,14 @@ impl Session {
         // How a typed point was typed travels with it to the command that gets it, and no further:
         // not to a routine resumed afterwards, nor to a point a modifier builds from it.
         self.feed_typed = typed;
-        let to = self.input_target();
+        let mut to = self.input_target();
         let (r, taken) = if self.running.is_some() && !self.point_mods.is_empty() {
             self.feed_typed = None;
             self.modifier_input(input)
         } else {
+            let point = matches!(input, Input::Point(_) | Input::Deferred(_));
             let (r, fed) = self.input_to_command(input);
+            to.corner = point && !fed && r.is_ok();
             (r, fed.then_some(0))
         };
         self.feed_typed = None;
@@ -367,6 +369,12 @@ impl Session {
         }
         self.lisp_after_command_input(to, taken);
         r
+    }
+
+    /// Whether the selection at the prompt has a window, a polygon or a fence begun, whose next point it keeps or
+    /// completes the selection with.
+    pub(crate) fn awaits_corner(&self) -> bool {
+        self.select_mode.is_some() || self.pending_window.is_some()
     }
 
     /// Gives an input to the running command, and says whether the command got it (not when the selection handling
