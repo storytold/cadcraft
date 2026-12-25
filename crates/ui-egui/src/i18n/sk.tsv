@@ -1,0 +1,2451 @@
+# Slovak (sk) interface translations. SPDX-License-Identifier: MIT OR Apache-2.0
+# Source: storytold/craft-i18n locales/sk (merged #715, @tiraria and shared contributors),
+# with additions from craft-i18n #767 and local English keys translated by @lachyboy with OpenAI Codex.
+# AI-assisted, no manual native-speaker review. Context, English key and translation are tab-separated.
+	  Cancel  	  Zrušiť  
+	  OK  	  OK  
+	 ({} times)	 ({}-krát)
+	 or [	 alebo [
+	% of all commits	% všetkých commitov
+	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128 alebo 256)
+	(select)	(vybrať)
+	* Wildcard Match	* Zhoda so zástupnými znakmi
+	*VARIES*	*RÔZNE*
+	+  |  Top  |  2D Wireframe	+  |  Zhora  |  2D drôtový model
+	+Bin	+Bin
+	+LOC	+LOC
+	1 Viewport	1 výrez
+	2 Points	2 body
+	2 Viewports	2 výrezy
+	2D Solid	2D výplň
+	2D Wireframe	2D drôtový model
+	3 Point	3 body
+	3 Points	3 body
+	3 Viewports	3 výrezy
+	3D Face	3D plocha
+	3D Mouse	3D myš
+	3D Mouse Navigation	Navigácia 3D myšou
+	3D Mouse...	3D myš...
+	3D Operations	3D operácie
+	3D Polyline	3D lomená čiara
+	3D Views	3D pohľady
+	3D mouse busy, possibly 3DxWare or missing device permissions	3D myš je obsadená. Možnou príčinou je 3DxWare alebo chýbajúce oprávnenia k zariadeniu
+	3D mouse connected	3D myš je pripojená
+	3D mouse disconnected	3D myš je odpojená
+	3D mouse input could not be started	Vstup z 3D myši sa nepodarilo spustiť
+	3D mouse input is unavailable on this platform	Táto platforma nepodporuje vstup z 3D myši
+	4 Viewports	4 výrezy
+	< Less than	< Menšie ako
+	<> Not Equal	<> Nerovná sa
+	<Offset>	<Odsadenie>
+	<style overrides>	<prepísania štýlu>
+	= Equals	= Rovná sa
+	> Greater than	> Väčšie ako
+	>> Expression	>> Výraz
+	A built-in table: editing it keeps an edited copy in the drawing.	Vstavaná tabuľka. Po úprave sa jej upravená kópia uloží vo výkrese.
+	A dimension style with this name already exists.	Kótovací štýl s týmto názvom už existuje.
+	A drawing opened from a file keeps that file's format.	Výkres otvorený zo súboru si zachová formát daného súboru.
+	A file path is required.	Zadajte cestu k súboru.
+	A recovery copy of the drawing with unsaved changes was autosaved.	Automaticky sa uložila kópia výkresu na obnovenie vrátane neuložených zmien.
+	A recovery copy of the open drawing with unsaved changes was autosaved.	Automaticky sa uložila kópia otvoreného výkresu na obnovenie vrátane neuložených zmien.
+	A segment is too small for the tile capture precision.	Úsek je príliš malý vzhľadom na presnosť snímania dlaždice.
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	Vaša skratka má prednosť pred skratkou aplikácie CADCraft. Zmeny sa použijú okamžite a zostanú uložené aj nabudúce.
+	A variable name starts with a letter and has only letters, digits and _	Názov premennej sa začína písmenom a môže obsahovať iba písmená, číslice a znak _
+	ACIS File...	Súbor ACIS...
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	Aplikácie AI získajú prístup k otvorenému oknu CADCraft, keď bude v tomto počítači dostupná možnosť ArtCraft Launcher › Nastavenia › Agenti AI. Dovtedy pracujú s aplikáciou CADCraft bez okna.
+	AI apps work with the desktop app; the web version has no connection for them.	Aplikácie AI spolupracujú s počítačovou aplikáciou. Webová verzia pre ne nemá pripojenie.
+	About	O aplikácii
+	About CADCraft	O aplikácii CADCraft
+	Above	Nad
+	Above text	Nad textom
+	Absolute	Absolútne
+	Accessibility	Prístupnosť
+	Add	Pridať
+	Add Current Scale	Pridať aktuálnu mierku
+	Add Leader	Pridať odkazovú čiaru
+	Add Vertex	Pridať vrchol
+	Add a drawing file as a block library	Pridať súbor výkresu ako knižnicu blokov
+	Add a folder of drawings or a drawing file to use its blocks.	Ak chcete používať bloky, pridajte priečinok s výkresmi alebo súbor výkresu.
+	Add line family	Pridať skupinu čiar
+	Add to Working Set	Pridať do pracovnej množiny
+	Add/Delete Scales...	Pridať alebo odstrániť mierky...
+	Add: Pick points	Pridať: označte body
+	Add: Select objects	Pridať: vyberte objekty
+	Additional Tools	Ďalšie nástroje
+	Additional angles	Ďalšie uhly
+	Add…	Pridať…
+	Adjust Distance	Upraviť vzdialenosť
+	Alias	Alias
+	Alias file: {file}	Súbor aliasov: {file}
+	Alias files (PGP)	Súbory aliasov (PGP)
+	Aliases are saved in your CADCraft profile and survive restarts.	Aliasy sa ukladajú do profilu CADCraft a zostanú dostupné aj po reštarte.
+	Align	Zarovnať
+	Align Multileaders	Zarovnať viacnásobné odkazy
+	Align Text	Zarovnať text
+	Align block with object?	Zarovnať blok s objektom?
+	Aligned	Zarovnané
+	All	Všetko
+	All Annotation Objects	Všetky objekty poznámok
+	All Layers	Všetky hladiny
+	All Scales	Všetky mierky
+	All Used Layers	Všetky použité hladiny
+	All files	Všetky súbory
+	All properties of {style}	Všetky vlastnosti štýlu {style}
+	All styles	Všetky štýly
+	Alt enabled	Alternatívne jednotky zapnuté
+	Alt format	Formát alternatívnych jednotiek
+	Alt precision	Presnosť alternatívnych jednotiek
+	Alt prefix	Predpona alternatívnych jednotiek
+	Alt prefix and suffix	Predpona a prípona alternatívnych jednotiek
+	Alt round	Zaokrúhlenie alternatívnych jednotiek
+	Alt scale factor	Mierkový faktor alternatívnych jednotiek
+	Alt suffix	Prípona alternatívnych jednotiek
+	Alt zero suppression	Potlačenie núl v alternatívnych jednotkách
+	Alternate Units	Alternatívne jednotky
+	An array that would create more objects than this is refused.	Pole, ktoré by vytvorilo viac objektov, sa nevytvorí.
+	Analyze Shapes	Analyzovať tvary
+	Analyze Usage	Analyzovať použitie
+	Angle	Uhol
+	Angle between	Uhol medzi
+	Angle format	Formát uhla
+	Angle precision	Presnosť uhla
+	Angstroms	Ångströmy
+	Angular	Uhlový
+	Angular zero suppression	Potlačenie núl pri uhloch
+	Animation Effects	Animačné efekty
+	Animation effects	Animačné efekty
+	Annotation	Anotácia
+	Annotation Visibility	Viditeľnosť poznámok
+	Annotation scale	Mierka poznámok
+	Annotative	Prispôsobiť mierke poznámok
+	Annotative Object Scale	Mierka objektov poznámok
+	Annotative Update	Aktualizácia poznámok
+	Apparent Intersection	Zdanlivý priesečník
+	Append to current selection set	Pridať k aktuálnemu výberu
+	Apply	Použiť
+	Apply changes to existing references	Použiť zmeny na existujúce odkazy
+	Apply to Layout	Použiť na rozloženie
+	Apply to:	Použiť na:
+	Apply true color	Použiť skutočnú farbu
+	Arc	Oblúk
+	Arc Length	Dĺžka oblúka
+	Arc length symbol	Symbol dĺžky oblúka
+	Architectural	Architektonické
+	Architectural stacked	Architektonické so zlomkom nad sebou
+	Architectural tick	Architektonická značka
+	Are you sure?	Naozaj?
+	Area	Plocha
+	Arrange Panel	Usporiadať panel
+	Array	Pole
+	Arrow 1	Šípka 1
+	Arrow 2	Šípka 2
+	Arrow size	Veľkosť šípky
+	Arrowheads	Hroty šípok
+	Arrows	Šípky
+	Associate	Priradiť
+	Associate the hatch with the new boundary?	Prepojiť šrafovanie s novou hranicou?
+	Associative	Asociatívne
+	Associative dimension priority	Priorita asociatívnej kóty
+	Astronomical Units	Astronomické jednotky
+	At Ext Line 1	Pri pomocnej čiare 1
+	At Ext Line 2	Pri pomocnej čiare 2
+	At least	Najmenej
+	Attach	Pripojiť
+	Attach DWG...	Pripojiť DWG...
+	Attach...	Pripojiť...
+	Attribute	Atribút
+	Attribute Definition	Definícia atribútu
+	Attribute Display	Zobrazenie atribútov
+	Attributes	Atribúty
+	Audit	Skontrolovať výkres
+	Auto (system language)	Automaticky (jazyk systému)
+	Auto Constrain	Automaticky vytvoriť väzby
+	AutoConstrain	Automatické väzby
+	AutoLISP (LSP)	AutoLISP (LSP)
+	Automatic save every	Automaticky ukladať každých
+	Automatic save file location	Umiestnenie súboru automatického ukladania
+	Autosave failed	Automatické ukladanie zlyhalo
+	Axis, End	Os, koniec
+	B	B
+	Back	Späť
+	Back to CADCraft's shortcut	Obnoviť skratku aplikácie CADCraft
+	Backup copies are off, so the current file will be replaced.	Záložné kópie sú vypnuté, preto sa aktuálny súbor nahradí.
+	Backup copy	Záložná kópia
+	Backwards	Dozadu
+	Base	Základňa
+	Base point	Základný bod
+	Baseline	Základná čiara
+	Baseline spacing	Rozstup kót od základne
+	Batch Publish	Dávkové publikovanie
+	Batch Publish...	Dávkové publikovanie...
+	Before text	Pred textom
+	Below	Pod
+	Best fit	Najlepšie prispôsobenie
+	Binary assets added	Pridané binárne súbory
+	Binary assets removed	Odstránené binárne súbory
+	Bind	Zviazať
+	Bind...	Zviazať...
+	Black	Čierna
+	Blend	Plynulo spojiť
+	Block	Blok
+	Block Attribute Manager...	Správca atribútov blokov...
+	Block Description...	Popis bloku...
+	Block Editor	Editor blokov
+	Block Libraries	Knižnice blokov
+	Block Library	Knižnica blokov
+	Block Name	Názov bloku
+	Block Reference	Odkaz na blok
+	Block name:	Názov bloku:
+	Block to create or edit	Blok na vytvorenie alebo úpravu
+	Block...	Blok...
+	Block:	Blok:
+	Blocks	Bloky
+	Blocks Palette	Paleta blokov
+	Blue	Modrá
+	Bold	Tučné
+	Boolean	Logické
+	Both	Obe
+	Bottom	Dole
+	Bottom center	Dole v strede
+	Bottom left	Vľavo dole
+	Bottom right	Vpravo dole
+	Boundaries	Hranice
+	Boundaries picked: {n}	Počet vybraných hraníc: {n}
+	Boundary	Hranica
+	Boundary...	Hranica...
+	Box	Kváder
+	Box blank	Prázdny štvorec
+	Box filled	Vyplnený štvorec
+	Break	Prerušiť
+	Break At Point	Prerušiť v bode
+	Break-line Symbol	Značka prerušenia čiary
+	Breakline extension distance	Dĺžka predĺženia čiary prerušenia
+	Breakline symbol size	Veľkosť symbolu prerušenia
+	Bring Above Objects	Presunúť nad objekty
+	Bring Annotations to Front	Preniesť poznámky dopredu
+	Bring every reference in line with these definitions	Zosúladiť všetky odkazy s týmito definíciami
+	Bring to Front	Preniesť úplne dopredu
+	Bring to front	Preniesť dopredu
+	Brown	Hnedá
+	Bulleted list	Zoznam s odrážkami
+	ByBlock	Podľa bloku
+	ByColor	Podľa farby
+	ByLayer	Podľa hladiny
+	CADCraft	CADCraft
+	CADCraft Help	Pomocník CADCraftu
+	CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now.	CADCraft nedokázal zapísať kópiu na obnovenie. Ak by sa teraz aplikácia zastavila, prišli by ste o posledné zmeny.
+	CADCraft did not close normally. These drawings were autosaved:	CADCraft sa neukončil správne. Automaticky sa uložili tieto výkresy:
+	CADCraft has to close	CADCraft sa musí ukončiť
+	CADCraft is up to date.	CADCraft je aktuálny.
+	CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	CADCraft uloží tieto predvoľby, režimy uchopenia objektov a prepínače kreslenia vo vašom používateľskom účte a pri spustení ich obnoví.
+	Calculate rectangle dimensions based on	Vypočítať rozmery obdĺžnika podľa
+	Calibrate	Kalibrovať
+	Calibrate 3D Mouse	Kalibrovať 3D myš
+	Camera	Kamera
+	Cancel	Zrušiť
+	Cancel operation	Zrušiť operáciu
+	Capture hatch tile	Nasnímať dlaždicu šrafovania
+	Capture square tile from drawing	Nasnímať štvorcovú dlaždicu z výkresu
+	Cartesian (x, y)	Karteziánske (x, y)
+	Center	Na stred
+	Center Line	Osová čiara
+	Center Mark	Značka stredu
+	Center X	Stred X
+	Center Y	Stred Y
+	Center Z	Stred Z
+	Center mark size	Veľkosť značky stredu
+	Center the plot	Vycentrovať výtlačok
+	Center, Diameter	Stred, priemer
+	Center, Radius	Stred, polomer
+	Center, Start, Angle	Stred, začiatok, uhol
+	Center, Start, End	Stred, začiatok, koniec
+	Center, Start, Length	Stred, začiatok, dĺžka
+	Centered	Na stred
+	Centimeters	Centimetre
+	Chamfer	Skosenie hrany
+	Change	Zmeniť
+	Change Properties	Zmeniť vlastnosti
+	Change Space	Zmeniť priestor
+	Change to Current Layer	Presunúť do aktuálnej hladiny
+	Changed: {n}	Počet zmien: {n}
+	Changes apply at once and are kept for next time.	Zmeny sa použijú ihneď a zachovajú sa aj nabudúce.
+	Check for Updates…	Vyhľadať aktualizácie…
+	Check for updates when CADCraft starts	Pri spustení aplikácie CADCraft vyhľadať aktualizácie
+	Check the pattern name, spacing and dash values.	Skontrolujte názov vzoru, rozstup a hodnoty čiarok.
+	Choose mode for selected object conversion	Vyberte režim prevodu vybraných objektov
+	Choose the command the alias starts.	Vyberte príkaz, ktorý má alias spustiť.
+	Circle	Kruh
+	Circumference	Obvod
+	Clear	Vymazať
+	Clear Command History	Vymazať históriu príkazov
+	Clear History	Vymazať históriu
+	Clear Menu	Vymazať ponuku
+	Clear Recent Files	Vymazať zoznam nedávnych súborov
+	Clear selection	Zrušiť výber
+	Click a block, then pick its insertion point.	Kliknite na blok a potom vyberte bod vloženia.
+	Click the ruler to add a tab stop, right-click to remove one	Kliknutím na pravítko pridáte zarážku tabulátora, pravým tlačidlom ju odstránite
+	Click to set new origin	Kliknutím nastavte nový počiatok
+	Clip	Orezať
+	Clip Viewport	Orezať výrez
+	Clip Xref	Orezať externý odkaz
+	Clipboard	Schránka
+	Close	Zavrieť
+	Close All	Zavrieť všetko
+	Close All Other Drawings	Zavrieť všetky ostatné výkresy
+	Close Array Editing	Ukončiť úpravy poľa
+	Close Block Editor	Zavrieť editor blokov
+	Close CADCraft	Zavrieť CADCraft
+	Close Comparison	Zavrieť porovnanie
+	Close panel	Zavrieť panel
+	Close {panel}	Zavrieť panel {panel}
+	Closed	Uzavreté
+	Closed blank	Uzavretá nevyplnená
+	Closed filled	Uzavretá vyplnená
+	Coincident	Totožné
+	Collapse Palettes	Zbaliť palety
+	Collapse Tool Sets	Zbaliť súpravy nástrojov
+	Collect	Zhromaždiť
+	Collect Multileaders	Zoskupiť viacnásobné odkazy
+	Collinear	Kolineárne
+	Color	Farba
+	Color 1	Farba 1
+	Color 2	Farba 2
+	Color 8	Farba 8
+	Color 9	Farba 9
+	Color Index	Index farby
+	Color Selector	Výber farby
+	Color-dependent	Podľa farby
+	Color...	Farba...
+	Column spacing	Rozstup stĺpcov
+	Columns	Stĺpce
+	Combine collinear objects that meet end to end	Spojiť kolineárne objekty so spoločným koncovým bodom
+	Combine collinear objects that partially overlap	Spojiť čiastočne sa prekrývajúce kolineárne objekty
+	Combine identical rows?	Zlúčiť rovnaké riadky?
+	Combine layer property changes into one undo step?	Zlúčiť zmeny vlastností hladín do jedného kroku späť?
+	Combine text into a single MTEXT?	Zlúčiť text do jedného objektu MTEXT?
+	Combine zooms and pans into one undo step?	Zlúčiť priblíženia a posuny do jedného kroku späť?
+	Comma	Čiarka
+	Command	Príkaz
+	Command Aliases	Aliasy príkazov
+	Command History	História príkazov
+	Command Line	Príkazový riadok
+	Command Line History Lines	Počet riadkov histórie príkazov
+	Command Mode	Režim príkazu
+	Command Reference	Prehľad príkazov
+	Command line history	História príkazového riadka
+	Commits	Commity
+	Company	Spoločnosť
+	Compare	Porovnať
+	Compare Dimension Styles	Porovnať kótovacie štýly
+	Compare Drawings...	Porovnať výkresy...
+	Compare...	Porovnať...
+	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	Počítačom podporované navrhovanie a kreslenie. Nezávisle vyvinutá aplikácia CAD s otvoreným zdrojovým kódom napísaná výlučne v jazyku Rust.
+	Concentric	Sústredné
+	Conceptual	Koncepčný
+	Cone	Kužeľ
+	Constant	Konštanta
+	Constant?	Konštantné?
+	Constrained Orbit	Obmedzené otáčanie pohľadu
+	Constraint Bars	Panely väzieb
+	Constraint Settings	Nastavenia väzieb
+	Construction Geometry	Pomocná geometria
+	Construction Line	Pomocná priamka
+	Contents	Obsah
+	Continue	Pokračovať
+	Continuous	Súvisle
+	Contributors	Prispievatelia
+	Control Vertices	Riadiace vrcholy
+	Convert	Previesť
+	Convert Lines and Arcs to polylines	Previesť úsečky a oblúky na lomené čiary
+	Convert Text to Mtext	Previesť text na viacriadkový text
+	Convert to Arc	Previesť na oblúk
+	Convert to Line	Previesť na úsečku
+	Coordinate	Súradnica
+	Coordinates	Súradnice
+	Copy	Kopírovať
+	Copy Full File Path	Kopírovať celú cestu k súboru
+	Copy History	Kopírovať históriu
+	Copy Layout	Kopírovať rozloženie
+	Copy Nested Objects	Kopírovať vnorené objekty
+	Copy Selection	Kopírovať výber
+	Copy as JSON	Kopírovať ako JSON
+	Copy with Base Point	Kopírovať so základným bodom
+	Could not check for updates.	Nepodarilo sa vyhľadať aktualizácie.
+	Count	Počet
+	Count List	Zoznam počtov
+	Count Table	Tabuľka počtov
+	Create	Vytvoriť
+	Create Block	Vytvoriť blok
+	Create New Dimension Style	Vytvoriť nový kótovací štýl
+	Create a custom hatch pattern	Vytvoriť vlastný vzor šrafovania
+	Create a plot style table and use it here	Vytvoriť tabuľku štýlov tlače a použiť ju tu
+	Create associative array	Vytvoriť asociatívne pole
+	Create backup copy with each save	Pri každom uložení vytvoriť záložnú kópiu
+	Create separate hatches	Vytvoriť samostatné šrafovania
+	Creates a user parameter	Vytvorí používateľský parameter
+	Crosshair size	Veľkosť nitkového kríža
+	Crossing selection color:	Farba výberu krížením:
+	Ctrl+Enter to apply	Zmeny použijete stlačením Ctrl+Enter
+	Ctrl+Enter to finish	Dokončite stlačením Ctrl+Enter
+	Current	Aktuálne
+	Current Drawing	Aktuálny výkres
+	Current Scale Only	Iba aktuálna mierka
+	Current UCS	Aktuálny UCS
+	Current dimension style: {style}	Aktuálny kótovací štýl: {style}
+	Current layer	Aktuálna hladina
+	Current selection	Aktuálny výber
+	Current:	Aktuálne:
+	Current: {color}	Aktuálna farba: {color}
+	Curved	Zakrivené
+	Custom	Vlastné
+	Customize	Prispôsobiť
+	Cut	Vystrihnúť
+	Cut with Base Point	Vystrihnúť so základným bodom
+	Cyan	Azúrová
+	Cylinder	Valec
+	DView	Dynamický pohľad
+	DWG	DWG
+	DWG Compare...	Porovnať výkresy DWG...
+	DWG Reference...	Odkaz DWG...
+	DXF	DXF
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	Formát DXF 2007 a novšie verzie ich zachovajú. Ak ich chcete vo výkrese ponechať, použite príkaz Uložiť ako.
+	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	DXF 2010 a staršie verzie ich zachovajú. Ak ich chcete ponechať vo výkrese, použite Uložiť ako.
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	Formát DXF 2013 a novšie verzie ich zachovajú. Ak ich chcete vo výkrese ponechať, použite príkaz Uložiť ako.
+	DXF keeps them. Use Save As to keep them in the drawing.	DXF ich zachová. Ak ich chcete ponechať vo výkrese, použite Uložiť ako.
+	Dark	Tmavé
+	Dash	Čiarka
+	Dashdot	Bodkočiarkovaná
+	Dashed	Prerušované
+	Dashes	Čiarky
+	Data Extraction...	Extrahovať údaje...
+	Data Link...	Prepojenie údajov...
+	Datum triangle	Trojuholník základne
+	Datum triangle filled	Vyplnený trojuholník základne
+	Decameters	Dekametre
+	Decimal	Desatinné
+	Decimal Degrees	Desatinné stupne
+	Decimal degrees	Desatinné stupne
+	Decimal separator	Oddeľovač desatinných miest
+	Decimeters	Decimetre
+	Default	Predvolené
+	Default Mode	Predvolený režim
+	Default Save Format	Predvolený formát ukladania
+	Default Save Version	Predvolená verzia na ukladanie
+	Default save version	Predvolená verzia na ukladanie
+	Default to boundary extents	Predvolene použiť rozsah hranice
+	Define Attributes	Definovať atribúty
+	Define Attributes...	Definovať atribúty...
+	Define each corner of the selection window with a separate click.	Každý roh výberového okna určite samostatným kliknutím.
+	Defined width	Určená šírka
+	Deg/Min/Sec	Stupne/minúty/sekundy
+	Degree	Stupeň
+	Degrees Minutes Seconds	Stupne, minúty, sekundy
+	Degrees of Freedom	Stupne voľnosti
+	Degrees of freedom: {n}	Počet stupňov voľnosti: {n}
+	Delete	Odstrániť
+	Delete Column	Odstrániť stĺpec
+	Delete Constraints	Odstrániť väzby
+	Delete Current Scale	Odstrániť aktuálnu mierku
+	Delete Dimension Style	Odstrániť kótovací štýl
+	Delete Duplicate Objects	Odstrániť duplicitné objekty
+	Delete Layer	Odstrániť hladinu
+	Delete Layer State	Odstrániť stav hladín
+	Delete Layout	Odstrániť rozloženie
+	Delete Row	Odstrániť riadok
+	Delete Text Style	Odstrániť štýl textu
+	Delete old boundary(s)?	Odstrániť pôvodné hranice?
+	Delete the saved configuration	Odstrániť uloženú konfiguráciu
+	Delta X	Rozdiel X
+	Delta Y	Rozdiel Y
+	Describe Properties	Opísať vlastnosti
+	Description	Popis
+	Deselect All	Zrušiť celý výber
+	Detach	Odpojiť
+	Details	Podrobnosti
+	Diagonal stacking	Šikmé usporiadanie zlomku
+	Diameter	Priemer
+	Dim line color	Farba kótovacej čiary
+	Dim line ext	Predĺženie kótovacej čiary
+	Dim line forced	Vynútiť kótovaciu čiaru
+	Dim line linetype	Typ kótovacej čiary
+	Dim line lineweight	Hrúbka kótovacej čiary
+	Dim prefix	Predpona kóty
+	Dim roundoff	Zaokrúhlenie kóty
+	Dim scale linear	Lineárna mierka kóty
+	Dim scale overall	Celková mierka kót
+	Dim style	Kótovací štýl
+	Dim suffix	Prípona kóty
+	Dim units	Jednotky kóty
+	Dimension	Kóta
+	Dimension Break	Prerušenie kóty
+	Dimension Edit	Úprava kóty
+	Dimension Objects Only	Iba kótovacie objekty
+	Dimension Space	Rozstup kót
+	Dimension Style	Kótovací štýl
+	Dimension Style Manager	Správca kótovacích štýlov
+	Dimension Style Override	Prepísanie kótovacieho štýlu
+	Dimension Style Overrides	Prepísania kótovacieho štýlu
+	Dimension Style...	Kótovací štýl...
+	Dimension Text Edit	Úprava textu kóty
+	Dimension style	Kótovací štýl
+	Dimensional Constraint	Rozmerová väzba
+	Dimensional Constraint Parameters	Parametre rozmerových väzieb
+	Dimensional Constraints	Rozmerové väzby
+	Dimensions	Rozmery
+	Disassociate Dimensions	Zrušiť asociáciu kót
+	Discard	Zahodiť
+	Discard Changes	Zahodiť zmeny
+	Display	Zobrazenie
+	Display name	Zobrazované meno
+	Display plot styles	Zobraziť štýly tlače
+	Displayed layers	Zobrazené hladiny
+	Distance	Vzdialenosť
+	Divide	Rozdeliť
+	Do not plot (click: plot)	Netlačiť (kliknutím povolíte tlač)
+	Don't Save	Neukladať
+	Donut	Medzikružie
+	Dot	Bodka
+	Dot blank	Prázdny krúžok
+	Dot small	Malá bodka
+	Dotted	Bodkované
+	Double-click to edit the description	Dvojitým kliknutím upravíte popis
+	Down	Nadol
+	Drafting	Kreslenie
+	Drafting Settings	Nastavenia kreslenia
+	Drafting Settings...	Nastavenia kreslenia...
+	Drafting mode?	Režim kreslenia?
+	Drag Dynamic Grip	Potiahnuť dynamický úchyt
+	Draw	Kresliť
+	Draw Order	Poradie vykresľovania
+	Drawing	Výkres
+	Drawing (DWG)	Výkres (DWG)
+	Drawing (DXF)	Výkres (DXF)
+	Drawing Exchange Binary...	Binárny výmenný súbor výkresu...
+	Drawing Limits	Hranice výkresu
+	Drawing Recovery Manager...	Správca obnovenia výkresov...
+	Drawing Recovery offers them at the next start.	Pri ďalšom spustení ich ponúkne funkcia obnovenia výkresov.
+	Drawing Template (DWT)	Šablóna výkresu (DWT)
+	Drawing Units	Jednotky výkresu
+	Drawing Utilities	Pomôcky pre výkres
+	Drawing as bytes	Výkres v bajtoch
+	Drawings (DWG, DXF)	Výkresy (DWG, DXF)
+	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Nové výkresy bez súboru sa ukladajú v predvolenej verzii. Hodnota 0 minút vypne automatické ukladanie.
+	Duplicate Layer	Duplikovať hladinu
+	Dynamic	Dynamické
+	Dynamic Block Data	Údaje dynamického bloku
+	Dynamic Block Grips	Úchyty dynamického bloku
+	Dynamic Block Reference	Odkaz na dynamický blok
+	Dynamic Dimensions	Dynamické kóty
+	Dynamic Input	Dynamické zadávanie
+	Dynamic Input (F12)	Dynamické zadávanie (F12)
+	E	E
+	ENTER	ENTER
+	Edit	Upraviť
+	Edit Array	Upraviť pole
+	Edit Attributes	Upraviť atribúty
+	Edit Attributes...	Upraviť atribúty...
+	Edit Block Definition	Upraviť definíciu bloku
+	Edit Command Aliases (PGP)...	Upraviť aliasy príkazov (PGP)...
+	Edit Mode	Režim úprav
+	Edit Multileader	Upraviť viacnásobný odkaz
+	Edit Reference	Upraviť odkaz
+	Edit Reference In-Place	Upraviť odkaz na mieste
+	Edit Table Cell	Upraviť bunku tabuľky
+	Edit Text	Upraviť text
+	Edit Text...	Upraviť text...
+	Edit Xref in Place	Upraviť externý odkaz na mieste
+	Edit attributes one at a time?	Upravovať atribúty po jednom?
+	Edit only attributes visible on screen?	Upravovať iba atribúty viditeľné na obrazovke?
+	Edit path for which xref(s)	Pre ktoré externé odkazy chcete upraviť cestu
+	Edit this plot style table in the Plot Style Manager	Upraviť túto tabuľku v správcovi štýlov tlače
+	Edit...	Upraviť...
+	Edit…	Upraviť…
+	Elevation	Výška
+	Ellipse	Elipsa
+	Elliptical Arc	Eliptický oblúk
+	Enable 3D mouse navigation	Povoliť navigáciu 3D myšou
+	Enable Dynamic Input (F12)	Povoliť dynamické zadávanie (F12)
+	End	Koniec
+	End Object Isolation	Ukončiť izoláciu objektov
+	End Width	Koncová šírka
+	End X	Koniec X
+	End Y	Koniec Y
+	End angle	Koncový uhol
+	Endpoint	Koncový bod
+	Engineering	Technické
+	Enter	Enter
+	Enter Full Screen	Prepnúť na celú obrazovku
+	Enter Top, Zero or Bottom.	Zadajte Top, Zero alebo Bottom.
+	Enter Trim mode option	Zadajte možnosť režimu orezania
+	Enter UNDO Auto mode	Zadajte automatický režim príkazu UNDO
+	Enter X scale factor, specify opposite corner	Zadajte mierkový faktor X alebo určte protiľahlý roh
+	Enter Y scale factor	Zadajte mierkový faktor Y
+	Enter a base point option for scaling	Zadajte možnosť základného bodu na zmenu mierky
+	Enter a boundary loop number to remove (starting at 1)	Zadajte číslo hraničnej slučky, ktorú chcete odstrániť (od 1)
+	Enter a configuration option	Zadajte možnosť konfigurácie
+	Enter a default viewport visibility option	Zadajte možnosť predvolenej viditeľnosti výrezu
+	Enter a fit data option	Zadajte možnosť pre údaje preloženia krivky
+	Enter a group description	Zadajte opis skupiny
+	Enter a group name	Zadajte názov skupiny
+	Enter a group option	Zadajte možnosť skupiny
+	Enter a hatch option	Zadajte možnosť šrafovania
+	Enter a justification option	Zadajte možnosť zarovnania
+	Enter a loaded linetype name	Zadajte názov načítaného typu čiary
+	Enter a name for the new plotter	Zadajte názov nového plotra
+	Enter a new name for the group	Zadajte nový názov skupiny
+	Enter a pattern name	Zadajte názov vzoru
+	Enter a plotter option	Zadajte možnosť plotra
+	Enter a plotting preference	Zadajte predvoľbu tlače
+	Enter a projection option	Zadajte možnosť premietania
+	Enter a property to turn on or off	Zadajte vlastnosť, ktorú chcete zapnúť alebo vypnúť
+	Enter a scale factor (nX or nXP)	Zadajte mierkový faktor (nX alebo nXP)
+	Enter a text edit mode option	Zadajte možnosť režimu úprav textu
+	Enter a vertex editing option	Zadajte možnosť úpravy vrcholov
+	Enter an UNDO control option	Zadajte možnosť ovládania príkazu UNDO
+	Enter an annotation option	Zadajte možnosť poznámky
+	Enter an implied edge extension mode	Zadajte režim predĺženia pomyselnej hrany
+	Enter an option	Zadajte možnosť
+	Enter an option [Add/Remove] <Add>	Zadajte možnosť [Add/Remove] <Add>
+	Enter an option to change	Zadajte možnosť, ktorú chcete zmeniť
+	Enter angle of xline	Zadajte uhol pomocnej priamky
+	Enter angle of xline (0)	Zadajte uhol pomocnej priamky (0)
+	Enter angle of xline (0) or	Zadajte uhol pomocnej priamky (0) alebo
+	Enter area of rectangle in current units	Zadajte plochu obdĺžnika v aktuálnych jednotkách
+	Enter array type	Zadajte typ poľa
+	Enter attribute prompt	Zadajte výzvu pre atribút
+	Enter attribute tag	Zadajte značku atribútu
+	Enter attribute tag name	Zadajte názov značky atribútu
+	Enter attribute tag specification	Zadajte špecifikáciu značky atribútu
+	Enter attribute value	Zadajte hodnotu atribútu
+	Enter attribute value specification	Zadajte špecifikáciu hodnoty atribútu
+	Enter attribute visibility setting	Zadajte nastavenie viditeľnosti atribútu
+	Enter block name	Zadajte názov bloku
+	Enter block name or select a block reference	Zadajte názov bloku alebo vyberte odkaz na blok
+	Enter block name or select a block reference [?]	Zadajte názov bloku alebo vyberte odkaz na blok [?]
+	Enter block name specification	Zadajte špecifikáciu názvu bloku
+	Enter block names to extract	Zadajte názvy blokov na extrakciu
+	Enter block(s) to list	Zadajte bloky na vypísanie
+	Enter choice, 1 to 5	Vyberte možnosť od 1 do 5
+	Enter clipping option	Zadajte možnosť orezania
+	Enter color name or number (1-255)	Zadajte názov alebo číslo farby (1 – 255)
+	Enter column type	Zadajte typ stĺpca
+	Enter constraint type	Zadajte typ väzby
+	Enter continuity	Zadajte spojitosť
+	Enter decimal places of accuracy (0 to 16)	Zadajte presnosť v počte desatinných miest (0 až 16)
+	Enter default attribute value	Zadajte predvolenú hodnotu atribútu
+	Enter degree of spline	Zadajte stupeň spline krivky
+	Enter delta angle	Zadajte zmenu uhla
+	Enter delta length	Zadajte zmenu dĺžky
+	Enter delta length or	Zadajte zmenu dĺžky alebo
+	Enter dimension text	Zadajte text kóty
+	Enter dimension text (<> = measurement)	Zadajte text kóty (<> = nameraná hodnota)
+	Enter dimension value or [name=expression]	Zadajte hodnotu kóty alebo [názov=výraz]
+	Enter dimension variable name to override	Zadajte názov kótovacej premennej na prepísanie
+	Enter distance between rows or specify unit cell (---)	Zadajte vzdialenosť medzi riadkami alebo určte jednotkovú bunku (---)
+	Enter file name	Zadajte názov súboru
+	Enter first angle constraint	Zadajte prvú uhlovú väzbu
+	Enter first line of annotation text or	Zadajte prvý riadok textu poznámky alebo
+	Enter first tolerance value	Zadajte prvú hodnotu tolerancie
+	Enter fit tolerance	Zadajte toleranciu prispôsobenia
+	Enter fuzz distance	Zadajte toleranciu vzdialenosti
+	Enter geometric characteristic	Zadajte geometrickú charakteristiku
+	Enter group description	Zadajte opis skupiny
+	Enter group name	Zadajte názov skupiny
+	Enter group name(s) to list	Zadajte názvy skupín na vypísanie
+	Enter inspection rate	Zadajte frekvenciu kontroly
+	Enter inspection shape	Zadajte tvar kontrolnej značky
+	Enter justification	Zadajte zarovnanie
+	Enter justification type	Zadajte typ zarovnania
+	Enter knot parameterization	Zadajte parametrizáciu uzlov
+	Enter label (press ENTER for none)	Zadajte popis (bez popisu stlačte ENTER)
+	Enter layer description	Zadajte opis hladiny
+	Enter layer name	Zadajte názov hladiny
+	Enter layer name to make current	Zadajte názov hladiny, ktorú chcete nastaviť ako aktuálnu
+	Enter layer name(s) to change default viewport visibility	Zadajte názvy hladín, ktorých predvolenú viditeľnosť vo výrezoch chcete zmeniť
+	Enter layer name(s) to list	Zadajte názvy hladín na vypísanie
+	Enter layer option for offset objects	Zadajte možnosť hladiny pre odsadené objekty
+	Enter layout name for copy	Zadajte názov kópie rozloženia
+	Enter layout name(s) to list	Zadajte názvy rozložení na vypísanie
+	Enter layout option	Zadajte možnosť rozloženia
+	Enter layout to make current	Zadajte rozloženie, ktoré chcete nastaviť ako aktuálne
+	Enter layout to rename	Zadajte rozloženie, ktoré chcete premenovať
+	Enter layout to save to template	Zadajte rozloženie, ktoré chcete uložiť do šablóny
+	Enter leader format option	Zadajte možnosť formátu odkazovej čiary
+	Enter leader text	Zadajte text odkazu
+	Enter line spacing factor or distance	Zadajte koeficient riadkovania alebo vzdialenosť medzi riadkami
+	Enter line spacing type	Zadajte typ riadkovania
+	Enter linetype(s) to load	Zadajte typy čiar na načítanie
+	Enter lineweight (0.0mm - 2.11mm)	Zadajte hrúbku čiary (0,0 mm – 2,11 mm)
+	Enter magnification or height	Zadajte zväčšenie alebo výšku
+	Enter maximum part height	Zadajte maximálnu výšku časti
+	Enter mline editing option	Zadajte možnosť úpravy viacnásobnej čiary
+	Enter mline scale	Zadajte mierku viacnásobnej čiary
+	Enter mline style name or [?]	Zadajte názov štýlu viacnásobnej čiary alebo [?]
+	Enter mode	Zadajte režim
+	Enter name for new layer (becomes the current layer)	Zadajte názov novej hladiny (nastaví sa ako aktuálna)
+	Enter name for new scale	Zadajte názov novej mierky
+	Enter name for new viewport configuration	Zadajte názov novej konfigurácie výrezov
+	Enter name list for new layer(s)	Zadajte zoznam názvov nových hladín
+	Enter name of LISP file to load	Zadajte názov súboru LISP na načítanie
+	Enter name of block to insert	Zadajte názov bloku na vloženie
+	Enter name of block to manage	Zadajte názov bloku, ktorý chcete spravovať
+	Enter name of block to sync	Zadajte názov bloku na synchronizáciu
+	Enter name of breakline symbol block (. for the built-in symbol)	Zadajte názov bloku symbolu prerušenia (bodka pre vstavaný symbol)
+	Enter name of drawing file to recover	Zadajte názov súboru výkresu na obnovenie
+	Enter name of existing block	Zadajte názov existujúceho bloku
+	Enter name of layout to copy	Zadajte názov rozloženia na kopírovanie
+	Enter name of layout to delete	Zadajte názov rozloženia na odstránenie
+	Enter name of linetype file	Zadajte názov súboru typov čiar
+	Enter name of new layout	Zadajte názov nového rozloženia
+	Enter name of output file	Zadajte názov výstupného súboru
+	Enter name of scale to delete	Zadajte názov mierky na odstránenie
+	Enter name of script file	Zadajte názov súboru skriptu
+	Enter name of viewport configuration to restore	Zadajte názov konfigurácie výrezov na obnovenie
+	Enter name(s) of new layers frozen in all viewports	Zadajte názvy nových hladín zmrazených vo všetkých výrezoch
+	Enter name(s) of viewport configurations to delete	Zadajte názvy konfigurácií výrezov na odstránenie
+	Enter name(s) of viewport configurations to list	Zadajte názvy konfigurácií výrezov na vypísanie
+	Enter name(s) to purge	Zadajte názvy položiek na vyčistenie
+	Enter named scale to add	Zadajte pomenovanú mierku na pridanie
+	Enter named scale to delete	Zadajte pomenovanú mierku na odstránenie
+	Enter new attribute value	Zadajte novú hodnotu atribútu
+	Enter new color	Zadajte novú farbu
+	Enter new default value	Zadajte novú predvolenú hodnotu
+	Enter new dimension text	Zadajte nový text kóty
+	Enter new group name	Zadajte nový názov skupiny
+	Enter new layer name	Zadajte nový názov hladiny
+	Enter new layout name	Zadajte nový názov rozloženia
+	Enter new linetype name	Zadajte nový názov typu čiary
+	Enter new linetype scale factor	Zadajte nový mierkový faktor typu čiary
+	Enter new lineweight	Zadajte novú hrúbku čiary
+	Enter new order	Zadajte nové poradie
+	Enter new prompt	Zadajte novú výzvu
+	Enter new string	Zadajte nový reťazec
+	Enter new tag	Zadajte novú značku
+	Enter new text	Zadajte nový text
+	Enter new text style	Zadajte nový štýl textu
+	Enter new value for CONSTRAINTINFER	Zadajte novú hodnotu CONSTRAINTINFER
+	Enter new value for PICKSTYLE	Zadajte novú hodnotu PICKSTYLE
+	Enter new value for THICKNESS	Zadajte novú hodnotu THICKNESS
+	Enter new value for XCLIPFRAME	Zadajte novú hodnotu XCLIPFRAME
+	Enter next line of annotation text	Zadajte ďalší riadok textu poznámky
+	Enter next line of text (empty line to finish)	Zadajte ďalší riadok textu (prázdnym riadkom zadávanie ukončíte)
+	Enter next point	Zadajte ďalší bod
+	Enter number of actions	Zadajte počet akcií
+	Enter number of columns	Zadajte počet stĺpcov
+	Enter number of columns (|||)	Zadajte počet stĺpcov (|||)
+	Enter number of data rows	Zadajte počet dátových riadkov
+	Enter number of digits to right of decimal point (0 to 8)	Zadajte počet číslic za desatinnou čiarkou (0 až 8)
+	Enter number of fractional places for display of angles (0 to 8)	Zadajte počet desatinných miest pri zobrazení uhlov (0 až 8)
+	Enter number of items	Zadajte počet položiek
+	Enter number of items along path	Zadajte počet položiek pozdĺž cesty
+	Enter number of items in array	Zadajte počet položiek v poli
+	Enter number of rows (---)	Zadajte počet riadkov (---)
+	Enter number of sides	Zadajte počet strán
+	Enter number of turns	Zadajte počet závitov
+	Enter object ordering option	Zadajte možnosť usporiadania objektov
+	Enter object type to rename	Zadajte typ objektu na premenovanie
+	Enter obliquing angle (press ENTER for none)	Zadajte uhol sklonu (bez sklonu stlačte ENTER)
+	Enter old group name	Zadajte pôvodný názov skupiny
+	Enter old layer name	Zadajte pôvodný názov hladiny
+	Enter option	Zadajte možnosť
+	Enter option [Save/Discard reference changes] <Save>	Zadajte možnosť [Save/Discard reference changes] <Save>
+	Enter percentage length	Zadajte dĺžku v percentách
+	Enter pick mode	Zadajte režim výberu
+	Enter properties to match (SELECTSIMILARMODE bit code)	Zadajte vlastnosti, ktoré sa majú zhodovať (bitový kód SELECTSIMILARMODE)
+	Enter property to change	Zadajte vlastnosť, ktorú chcete zmeniť
+	Enter rectangle length	Zadajte dĺžku obdĺžnika
+	Enter rectangle width	Zadajte šírku obdĺžnika
+	Enter scale factor	Zadajte faktor mierky
+	Enter scale ratio (paper units:drawing units)	Zadajte pomer mierky (jednotky papiera : jednotky výkresu)
+	Enter second angle constraint	Zadajte druhú uhlovú väzbu
+	Enter second tolerance value	Zadajte druhú hodnotu tolerancie
+	Enter spline creation method	Zadajte spôsob vytvorenia spline krivky
+	Enter string to change	Zadajte reťazec, ktorý chcete zmeniť
+	Enter style name	Zadajte názov štýlu
+	Enter symbol type to bind	Zadajte typ symbolu na zviazanie
+	Enter target layer name	Zadajte názov cieľovej hladiny
+	Enter template file name	Zadajte názov súboru šablóny
+	Enter text	Zadajte text
+	Enter text (use \P for new paragraphs)	Zadajte text (nový odsek začnite pomocou \P)
+	Enter the distance between rows or specify unit cell (---)	Zadajte vzdialenosť medzi riadkami alebo určte jednotkovú bunku (---)
+	Enter the drawing to compare with (an open drawing's name or a file path)	Zadajte výkres na porovnanie (názov otvoreného výkresu alebo cestu k súboru)
+	Enter the maximum points for leader line	Zadajte maximálny počet bodov odkazovej čiary
+	Enter the name of the block to replace	Zadajte názov bloku, ktorý chcete nahradiť
+	Enter the number of columns	Zadajte počet stĺpcov
+	Enter the number of columns (|||)	Zadajte počet stĺpcov (|||)
+	Enter the number of items in the array	Zadajte počet položiek v poli
+	Enter the number of levels	Zadajte počet úrovní
+	Enter the number of operations to undo	Zadajte počet operácií, ktoré chcete vrátiť späť
+	Enter the number of rows	Zadajte počet riadkov
+	Enter the number of rows (---)	Zadajte počet riadkov (---)
+	Enter the number of segments	Zadajte počet segmentov
+	Enter the output	Zadajte výstup
+	Enter the paper name	Zadajte názov papiera
+	Enter the paper width,height in mm	Zadajte šírku a výšku papiera v mm oddelené čiarkou
+	Enter the plotter to add a paper size to	Zadajte ploter, ku ktorému chcete pridať formát papiera
+	Enter the plotter to delete	Zadajte ploter, ktorý chcete odstrániť
+	Enter the type of array	Zadajte typ poľa
+	Enter tolerance location	Zadajte polohu tolerancie
+	Enter transparency value	Zadajte hodnotu priehľadnosti
+	Enter transparency value (0-90)	Zadajte hodnotu priehľadnosti (0 – 90)
+	Enter trim method	Zadajte spôsob orezania
+	Enter twist direction of helix	Zadajte smer vinutia skrutkovice
+	Enter type of dimension editing	Zadajte typ úpravy kóty
+	Enter type of unused objects to purge	Zadajte typ nepoužívaných objektov na vyčistenie
+	Enter type of value modification	Zadajte typ úpravy hodnoty
+	Enter value	Zadajte hodnotu
+	Enter variable name	Zadajte názov premennej
+	Enter view name to restore	Zadajte názov pohľadu na obnovenie
+	Enter view name to save	Zadajte názov pohľadu na uloženie
+	Enter view name(s) to delete	Zadajte názvy pohľadov na odstránenie
+	Enter view name(s) to list	Zadajte názvy pohľadov na vypísanie
+	Enter viewport arrangement	Zadajte usporiadanie výrezov
+	Enter viewport configuration name	Zadajte názov konfigurácie výrezov
+	Enter what to pick	Zadajte, čo chcete vybrať
+	Enter xref(s) to list	Zadajte externé odkazy na vypísanie
+	Entire drawing	Celý výkres
+	Equal	Rovnaké
+	Erase	Vymazať
+	Erase polyline?	Vymazať lomenú čiaru?
+	Erase source object after offsetting?	Po odsadení vymazať zdrojový objekt?
+	Erase source objects?	Vymazať zdrojové objekty?
+	Evaluate	Vyhodnotiť
+	Evaluate LISP	Vyhodnotiť LISP
+	Exactly	Presne
+	Exclude from new selection set	Vylúčiť z nového výberu
+	Exclude:	Vylúčiť:
+	Exit	Ukončiť
+	Explode	Rozložiť
+	Explode Attributes to Text	Rozložiť atribúty na text
+	Explode Block	Rozložiť blok
+	Export	Exportovať
+	Export Comparison	Exportovať porovnanie
+	Export Layout to Model...	Exportovať rozloženie do modelu...
+	Export Table	Exportovať tabuľku
+	Export to PDF...	Exportovať do PDF...
+	Export...	Exportovať...
+	Express Tools	Rýchle nástroje
+	Expression	Výraz
+	Ext line 1 linetype	Typ pomocnej čiary 1
+	Ext line 2 linetype	Typ pomocnej čiary 2
+	Ext line color	Farba pomocnej čiary
+	Ext line ext	Predĺženie pomocnej čiary
+	Ext line fixed	Pevná dĺžka pomocnej čiary
+	Ext line length	Dĺžka pomocnej čiary
+	Ext line lineweight	Hrúbka pomocnej čiary
+	Ext line offset	Odsadenie pomocnej čiary
+	Extend	Predĺžiť
+	Extended Trim	Rozšírené orezanie
+	Extension	Predĺženie
+	Extents	Rozsah
+	External Reference	Externý odkaz
+	External References	Externé odkazy
+	Extra Large Icons	Veľmi veľké ikony
+	Extrude	Vysunúť
+	Face	Plocha
+	Feet	Stopy
+	Field...	Pole...
+	File	Súbor
+	File Tab	Karta súboru
+	File name and path	Názov súboru a cesta
+	Fill angle	Uhol výplne
+	Fillet	Zaobliť
+	Filter	Filter
+	Filters	Filtre
+	Find All	Nájsť všetko
+	Find and Replace	Nájsť a nahradiť
+	Find what:	Hľadať:
+	Find...	Nájsť...
+	First	Prvý
+	First commit	Prvý commit
+	First corner	Prvý roh
+	First point of mid	Prvý bod na určenie stredu
+	First tracking point	Prvý bod sledovania
+	Fit	Prispôsobiť
+	Fit Points	Body preloženia krivky
+	Fit to paper	Prispôsobiť papieru
+	Fix	Zafixovať
+	Fix any errors detected?	Opraviť zistené chyby?
+	Flatten Objects	Premietnuť objekty do roviny
+	Folder or file	Priečinok alebo súbor
+	Font	Písmo
+	Format	Formátovať
+	Fraction format	Formát zlomku
+	Fractional	Zlomkové
+	Fractional stacked	Zlomky s čitateľom nad menovateľom
+	Free Orbit	Voľné otáčanie pohľadu
+	Freehand	Voľnou rukou
+	Freeze	Zmraziť
+	Freeze Layer	Zmraziť hladinu
+	Freeze in new viewports	Zmraziť v nových výrezoch
+	Freeze/Thaw	Zmraziť/rozmraziť
+	Freeze/Thaw in all viewports	Zmraziť/rozmraziť vo všetkých výrezoch
+	Freeze/Thaw in the current viewport	Zmraziť/rozmraziť v aktuálnom výreze
+	From	Od
+	From Template...	Zo šablóny...
+	Front	Predná strana
+	General	Všeobecné
+	Generate Boundary	Vytvoriť hranicu
+	Geometric Center	Geometrický stred
+	Geometric Constraint	Geometrická väzba
+	Geometric Constraints	Geometrické väzby
+	Geometry	Geometria
+	Get Variable	Získať premennú
+	Get View	Získať pohľad
+	Get from the Drawing	Prevziať z výkresu
+	Get from the drawing or [Point/Distance/Angle/Intersection]	Načítať z výkresu alebo [Point/Distance/Angle/Intersection]
+	Gigameters	Gigametre
+	Global	Globálne
+	Global width	Globálna šírka
+	Grab bag	Rôzne
+	Gradians	Grady
+	Gradient	Prechod
+	Gradient...	Prechod...
+	Grads	Grady
+	Graphics error	Chyba grafiky
+	Gray	Sivá
+	Grayscale	Odtiene sivej
+	Green	Zelená
+	Grey	Sivá
+	Grid	Mriežka
+	Grid (F7)	Mriežka (F7)
+	Grid Display	Zobrazenie mriežky
+	Grid On (F7)	Zapnúť mriežku (F7)
+	Grid snap	Prichytávanie k mriežke
+	Grid spacing	Rozstup mriežky
+	Grip Edit	Úprava úchytom
+	Grip Mirror	Zrkadlenie úchytom
+	Grip Option	Možnosť úchytu
+	Grip Rotate	Otáčanie úchytom
+	Grip Scale	Zmena mierky úchytom
+	Grip Stretch	Natiahnutie úchytom
+	Grip size	Veľkosť úchytu
+	Grips	Úchyty
+	Group	Zoskupiť
+	Group Edit	Úprava skupiny
+	Group Options	Možnosti skupiny
+	Group Selection	Výber skupiny
+	Groups	Skupiny
+	Guide crosshairs along cloud path	Veďte nitkový kríž pozdĺž obrysu revízneho oblaku
+	Hatch	Šrafovanie
+	Hatch Edit	Úprava šrafovania
+	Hatch Pattern	Vzor šrafovania
+	Hatch Patterns	Vzory šrafovania
+	Hatch Pick	Výber šrafovania
+	Hatch and Gradient	Šrafovanie a prechod
+	Hatch origin	Počiatok šrafovania
+	Hatch...	Šrafovanie...
+	Hatches	Šrafovania
+	Hectometers	Hektometre
+	Height	Výška
+	Height:	Výška:
+	Height: {height}	Výška: {height}
+	Helix	Skrutkovica
+	Help	Pomocník
+	Hemispherical	Pologuľové
+	Hidden	Skryté
+	Hide	Skryť
+	Hide All	Skryť všetko
+	Hide All Constraint Bars	Skryť všetky panely väzieb
+	Hide All Dynamic Dimensions	Skryť všetky dynamické kóty
+	Hide CADCraft	Skryť CADCraft
+	Hide Layer List	Skryť zoznam hladín
+	Hide Objects	Skryť objekty
+	Hide Others	Skryť ostatné
+	Hide Palette	Skryť paletu
+	Hide Palettes	Skryť palety
+	Hide dim line 1	Skryť kótovaciu čiaru 1
+	Hide dim line 2	Skryť kótovaciu čiaru 2
+	Hide ext line 1	Skryť pomocnú čiaru 1
+	Hide ext line 2	Skryť pomocnú čiaru 2
+	History	História
+	Hold Shift to add to the selection	Podržaním klávesu Shift pridáte položky do výberu
+	Home	Domov
+	Horizontal	Vodorovne
+	Horizontal stacking	Vodorovné usporiadanie zlomku
+	HorizontalDistance	Vodorovná vzdialenosť
+	How to apply:	Spôsob použitia:
+	ID Point	Zistiť súradnice bodu
+	Ignore	Ignorovať
+	Imperial (inches)	Imperiálne (palce)
+	Implied Loops	Odvodené slučky
+	Import	Importovať
+	Import GIS Data...	Importovať údaje GIS...
+	Import Library Block	Importovať blok z knižnice
+	Import PDF	Importovať PDF
+	Import PDF...	Importovať PDF...
+	Import Page	Importovať stranu
+	Import and replace	Importovať a nahradiť
+	Import failed: {error}	Import zlyhal: {error}
+	Import filled shapes as solid hatches	Importovať vyplnené tvary ako plné šrafovanie
+	Import text as TEXT	Importovať text ako TEXT
+	Import...	Importovať...
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	Import: dialógové okno na výber súboru tu nie je dostupné. Spustite príkaz ALIASEDIT a v parametri text zadajte obsah súboru.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	Importom súboru nahradíte všetky aliasy ({n}) aj všetky doteraz nepoužité zmeny.
+	Import…	Importovať…
+	In	Dovnútra
+	In-window Menu Bar	Panel ponuky v okne
+	Inches	Palce
+	Include in new selection set	Zahrnúť do nového výberu
+	Increment angle	Uhlový krok
+	Index Color	Indexovaná farba
+	Index color: {index}	Index farby: {index}
+	Indicate dimension point to add	Označte bod kóty, ktorý chcete pridať
+	Indicate dimension point to remove	Označte bod kóty, ktorý chcete odstrániť
+	Indicate selection area	Vyznačiť oblasť výberu
+	Infer Constraints	Odvodiť väzby
+	Inquiry	Zisťovanie údajov
+	Insert	Vložiť
+	Insert Block	Vložiť blok
+	Insert Column	Vložiť stĺpec
+	Insert Row	Vložiť riadok
+	Insert Table Formula	Vložiť vzorec tabuľky
+	Insert and Explode	Vložiť a rozložiť
+	Insert tab	Vložiť tabulátor
+	Insert this block	Vložiť tento blok
+	Insertion	Vloženie
+	Insertion X	Vloženie X
+	Insertion Y	Vloženie Y
+	Insertion Z	Vloženie Z
+	Insertion point	Bod vloženia
+	Insertion scale	Mierka vloženia
+	Inspect Constraints	Skontrolovať väzby
+	Inspect Drawing	Skontrolovať výkres
+	Inspection	Kontrola
+	Integral	Integrál
+	Interface Language	Jazyk rozhrania
+	Interface Theme	Motív rozhrania
+	Interface language	Jazyk rozhrania
+	Interface scale	Mierka rozhrania
+	Interface theme	Téma rozhrania
+	Internal error; press Enter to end the command	Vnútorná chyba. Príkaz ukončíte klávesom Enter
+	Intersect	Prienik
+	Intersection	Prienik
+	Invalid base X coordinate.	Neplatná základná súradnica X.
+	Invalid base Y coordinate.	Neplatná základná súradnica Y.
+	Invalid captured PAT definition	Neplatná nasnímaná definícia PAT
+	Inverted	Obrátené
+	Invisible	Neviditeľné
+	Invisible?	Neviditeľné?
+	Island	Ostrov
+	Island detection	Rozpoznávanie ostrovov
+	Island detection style	Spôsob zisťovania ostrovov
+	Isolate	Izolovať
+	Isolate Layer	Izolovať hladinu
+	Isolate Objects	Izolovať objekty
+	Isometric Drafting	Izometrické kreslenie
+	Isometric Plane	Izometrická rovina
+	Isometric plane?	Izometrická rovina?
+	Isometric snap	Izometrické prichytávanie
+	Italic	Kurzíva
+	Items	Položky
+	JIS	JIS
+	Jog angle	Uhol zalomenia
+	Jogged	Zalomená kóta
+	Jogged Linear	Zalomená lineárna kóta
+	Join	Spojiť
+	Join the ArtCraft Discord…	Pridajte sa na Discord ArtCraft…
+	Join us on Discord	Pridajte sa k nám na Discorde
+	Justification	Zarovnanie do bloku
+	Justify	Zarovnať do bloku
+	Justify Text	Zarovnať text
+	Keep an editable copy of this table in the drawing	Ponechať vo výkrese upraviteľnú kópiu tejto tabuľky
+	Keep associative objects	Ponechať asociatívne objekty
+	Keep dim line with text	Ponechať kótovaciu čiaru pri texte
+	Keep my aliases	Ponechať moje aliasy
+	Keep the files and ask again next time	Ponechať súbory a nabudúce sa opýtať znova
+	Keep the system cursor visible over the drawing area	Zobrazovať systémový kurzor nad kresliacou plochou
+	Keyboard Shortcuts	Klávesové skratky
+	Keyboard Shortcuts...	Klávesové skratky...
+	Kilometers	Kilometre
+	Landscape	Na šírku
+	Language	Jazyk
+	Large Icons	Veľké ikony
+	Largest array	Najväčšie pole
+	Last	Posledný
+	Last commit	Posledný commit
+	Layer	Hladina
+	Layer Delete	Odstrániť hladinu
+	Layer Match	Zjednotiť hladinu
+	Layer Merge	Zlúčiť hladiny
+	Layer Off	Vypnúť hladinu
+	Layer Properties	Vlastnosti hladiny
+	Layer Properties Manager	Správca vlastností hladín
+	Layer Properties Manager — current viewport	Správca vlastností hladín – aktuálny výrez
+	Layer State	Stav hladín
+	Layer States Manager...	Správca stavov hladín...
+	Layer Tools	Nástroje hladín
+	Layer contains objects (double-click to make current)	Hladina obsahuje objekty (dvojitým kliknutím ju nastavíte ako aktuálnu)
+	Layer filters	Filtre hladín
+	Layer is empty (double-click to make current)	Hladina je prázdna (dvojitým kliknutím ju nastavíte ako aktuálnu)
+	Layers	Hladiny
+	Layers Palette	Paleta hladín
+	Layers displayed: {shown} of {total}.   Current layer: {layer}	Zobrazené hladiny: {shown} z {total}.   Aktuálna hladina: {layer}
+	Layout	Rozloženie
+	Layout from Template...	Rozloženie zo šablóny...
+	Layout list	Zoznam rozložení
+	Layout paper	Papier rozloženia
+	Layout {name}: {table}	Rozloženie {name}: {table}
+	Layouts	Rozloženia
+	Leader	Odkazová čiara
+	Leader arrow	Šípka odkazu
+	Leaders Only	Iba odkazové čiary
+	Leading	Riadkovanie
+	Left	Vľavo
+	Left device button: zoom extents. Right device button: calibrate.	Ľavé tlačidlo zariadenia zobrazí celý výkres. Pravé spustí kalibráciu.
+	Length	Dĺžka
+	Length X	Dĺžka X
+	Length Y	Dĺžka Y
+	Lengthen	Zmeniť dĺžku
+	Level spacing	Rozstup úrovní
+	Levels	Úrovne
+	Libraries	Knižnice
+	Light	Svetlé
+	Light Glyphs	Symboly svetiel
+	Light Years	Svetelné roky
+	Lights	Svetlá
+	Limits	Hranice
+	Line	Úsečka
+	Line delta	Rozdiel riadkov
+	Line space distance	Vzdialenosť medzi riadkami
+	Line space factor	Koeficient riadkovania
+	Line space style	Štýl riadkovania
+	Line type	Typ čiary
+	Line weight	Hrúbka čiary
+	Linear	Lineárne
+	Lines	Úsečky
+	Lines & Arrows	Čiary a šípky
+	Lines +/−	Riadky +/−
+	Lines added	Pridané riadky
+	Lines deleted	Odstránené riadky
+	Lines of Command History	Počet riadkov histórie príkazov
+	Linetype	Typ čiary
+	Linetype Manager	Správca typov čiar
+	Linetype Scale	Mierka typu čiary
+	Linetype scale	Mierka typu čiary
+	Linetype...	Typ čiary...
+	Lineweight	Hrúbka čiary
+	Lineweight Display	Zobrazenie hrúbky čiar
+	Lineweight...	Hrúbka čiary...
+	List	Zoznam
+	List Blocks	Zoznam blokov
+	List Dimension Styles	Zoznam kótovacích štýlov
+	List Groups	Zoznam skupín
+	List Layer States	Zoznam stavov hladín
+	List Layouts	Zoznam rozložení
+	List System Variables	Zoznam systémových premenných
+	List Text Styles	Zoznam štýlov textu
+	Load Application...	Načítať aplikáciu...
+	Load all	Načítať všetko
+	Load...	Načítať...
+	Loaded	Načítané
+	Loaded linetypes	Načítané typy čiar
+	Lock	Uzamknúť
+	Lock Layer	Uzamknúť hladinu
+	Lock the view of viewports?	Uzamknúť pohľad vo výrezoch?
+	Lock viewport	Uzamknúť výrez
+	Lock/Unlock	Uzamknúť/odomknúť
+	Loft	Vytvoriť prechod medzi profilmi
+	Longer click duration:	Trvanie dlhšieho kliknutia:
+	Lower tolerance	Dolná tolerancia
+	Ltscale	Mierka typu čiary
+	LwPolyline	Ľahká lomená čiara
+	MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.	MIT ALEBO Apache-2.0. Bez prepojenia so spoločnosťou Autodesk, Inc.
+	MODEL	MODEL
+	MText	Viacriadkový text
+	Magenta	Purpurová
+	Major line every	Interval hlavných čiar
+	Make Current	Nastaviť ako aktuálne
+	Make Object's Layer Current	Nastaviť hladinu objektu ako aktuálnu
+	Make it a block of this drawing, keeping its layer names	Vytvoriť blok tohto výkresu so zachovaním názvov hladín
+	Make it a block of this drawing; its layers become NAME$0$LAYER	Vytvoriť blok tohto výkresu s názvami hladín v tvare NAME$0$LAYER
+	Make...	Vytvoriť...
+	Markup Import...	Importovať poznámky...
+	Match Layer	Zjednotiť hladinu
+	Match Properties	Preniesť vlastnosti
+	Match case	Rozlišovať veľké a malé písmená
+	Match object	Prispôsobiť podľa objektu
+	Materials Browser	Prehliadač materiálov
+	Measure	Merať
+	Measure Distance	Merať vzdialenosť
+	Measure Geometry	Merať geometriu
+	Measure angles clockwise?	Merať uhly v smere hodinových ručičiek?
+	Measurement	Meranie
+	Medium Icons	Stredné ikony
+	Menu Bar	Panel ponuky
+	Merge Cells	Zlúčiť bunky
+	Merge Layers	Zlúčiť hladiny
+	Merged PRs	Zlúčené PR
+	Meters	Metre
+	Metric (millimetres)	Metrické (milimetre)
+	Microinches	Mikropalce
+	Microns	Mikrometre
+	Mid Between 2 Points	Stred medzi 2 bodmi
+	Middle	Stred
+	Middle center	V strede
+	Middle left	V strede vľavo
+	Middle right	V strede vpravo
+	Midpoint	Stredový bod
+	Miles	Míle
+	Millimeters	Milimetre
+	Mils	Tisíciny palca
+	Mirror	Zrkadliť
+	Misc	Rôzne
+	Missing captured PAT definition	Chýba nasnímaná definícia PAT
+	Model	Model
+	Model Space	Modelový priestor
+	Model Space (in viewport)	Modelový priestor (vo výreze)
+	Model background	Pozadie modelu
+	Modeling	Modelovanie
+	Models	Modely
+	Modes	Režimy
+	Modify	Upraviť
+	Modify Dimension Style: {style}	Upraviť kótovací štýl: {style}
+	Modify...	Upraviť...
+	More than {n} aliases.	Počet aliasov presahuje {n}.
+	More toolbar commands	Ďalšie príkazy panela nástrojov
+	Move	Presunúť
+	Move sideways to pan; push/pull or twist to zoom.	Pohybom do strán posúvate pohľad. Zatlačením, potiahnutím alebo otočením meníte priblíženie.
+	Move text, add leader	Presunúť text a pridať odkazovú čiaru
+	Move text, no leader	Presunúť text bez odkazovej čiary
+	Move/Copy/Rotate	Presunúť/kopírovať/otočiť
+	Multileader	Viacnásobný odkaz
+	Multileader Style...	Štýl viacnásobného odkazu...
+	Multileader style	Štýl viacnásobného odkazu
+	Multiline	Viacnásobná čiara
+	Multiline Style...	Štýl viacnásobnej čiary...
+	Multiline Text	Viacriadkový text
+	Multiline Text...	Viacriadkový text...
+	Multiline text	Viacriadkový text
+	Multiline...	Viacnásobná čiara...
+	Multiline: edit it with Edit Attributes	Viacriadkový atribút upravíte príkazom Upraviť atribúty
+	Multiple	Viacero
+	Multiple Insert	Viacnásobné vloženie
+	Multiple Point	Viacero bodov
+	My	Moje
+	My properties: not available yet	Moje vlastnosti zatiaľ nie sú dostupné
+	N	N
+	NE Isometric	Severovýchodný izometrický pohľad
+	NW Isometric	Severozápadný izometrický pohľad
+	Name	Meno
+	Name (A–Z)	Meno (A – Z)
+	Named	Pomenované
+	Named UCS	Pomenovaný UCS
+	Named Viewports	Pomenované výrezy
+	Named Viewports...	Pomenované výrezy...
+	Named Views...	Pomenované pohľady...
+	Nanometers	Nanometre
+	Nearest	Najbližší
+	Needs Ctrl, Alt or a function key	Vyžaduje sa Ctrl, Alt alebo funkčný kláves
+	New	Nový
+	New (metric)	Nový (metrický)
+	New CTB	Nová CTB
+	New Dimension Style: {style}	Nový kótovací štýl: {style}
+	New Distant Light	Nové vzdialené svetlo
+	New Drawing	Nový výkres
+	New Drawing (⌘N)	Nový výkres (⌘N)
+	New Drawing...	Nový výkres...
+	New Layer	Nová hladina
+	New Layer…	Nová hladina…
+	New Layout	Nové rozloženie
+	New Layout from Area...	Nové rozloženie z oblasti...
+	New Point Light	Nové bodové svetlo
+	New STB	Nová STB
+	New Sheet Set...	Nová súprava hárkov...
+	New Spotlight	Nový reflektor
+	New UCS	Nový UCS
+	New VP Freeze	Zmraziť v nových výrezoch
+	New Viewports...	Nové výrezy...
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Ak nie je nastavená predvolená šablóna (QNEWTEMPLATE), tieto jednotky sa použijú pri príkaze Nový aj pre prvý výkres po spustení.
+	New block	Nový blok
+	New color	Nová farba
+	New from Template...	Nový zo šablóny...
+	New layout	Nové rozloženie
+	New state name	Názov nového stavu
+	New style	Nový štýl
+	New style name	Názov nového štýlu
+	New...	Nový...
+	Next Change	Ďalšia zmena
+	Next Drawing	Ďalší výkres
+	Next point (Press ENTER to end tracking)	Ďalší bod (sledovanie ukončíte klávesom ENTER)
+	No	Nie
+	No alias file loaded. REINIT replaces these aliases with a file's.	Nie je načítaný súbor aliasov. Príkaz REINIT nahradí tieto aliasy aliasmi zo súboru.
+	No block matches the filter.	Filtru nezodpovedá žiadny blok.
+	No blocks defined in this drawing.	V tomto výkrese nie sú definované bloky.
+	No complete line segments in the selected tile.	Vo vybranej dlaždici nie sú žiadne celé úsečky.
+	No contributor data was built into this copy.	Táto kópia neobsahuje údaje o prispievateľoch.
+	No drawing needed a new recovery copy.	Žiadny výkres nepotreboval novú kópiu na obnovenie.
+	No external references are attached.	Nie sú pripojené žiadne externé odkazy.
+	No mark: undo everything?	Chýba značka. Vrátiť späť všetko?
+	No model credits were built into this copy.	Táto kópia neobsahuje údaje o použitých modeloch.
+	No objects selected	Nie sú vybrané žiadne objekty
+	No objects selected and no command running:	Nie sú vybrané žiadne objekty a neprebieha žiadny príkaz:
+	No plot style tables.	Žiadne tabuľky štýlov tlače.
+	No saved layer states	Žiadne uložené stavy hladín
+	No selection	Žiadny výber
+	No supported 3D mouse found	Nenašla sa podporovaná 3D myš
+	Node	Uzol
+	None	Žiadne
+	Normal	Normálne
+	Not Found	Nenašlo sa
+	Not a number or distance: {text}	Neplatné číslo alebo vzdialenosť: {text}
+	Not available	Nedostupné
+	Not available yet	Zatiaľ nie je k dispozícii
+	Not loaded	Nenačítané
+	Not stacked	V jednom riadku
+	Nothing found	Nič sa nenašlo
+	Nothing needed autosaving.	Nebolo potrebné nič automaticky uložiť.
+	Number of objects to move	Počet objektov na presunutie
+	Numbered list	Číslovaný zoznam
+	OK	OK
+	Object	Objekt
+	Object Properties	Vlastnosti objektu
+	Object Snap	Uchopenie objektov
+	Object Snap (F3)	Uchopenie objektov (F3)
+	Object Snap On (F3)	Zapnúť uchopenie objektov (F3)
+	Object Snap Settings	Nastavenia uchopenia objektov
+	Object Snap Tracking	Trasovanie uchopenia objektov
+	Object Snap Tracking (F11)	Trasovanie uchopenia objektov (F11)
+	Object Snap Tracking Settings	Nastavenia trasovania uchopenia objektov
+	Object grouping	Zoskupovanie objektov
+	Object selected is not a polyline. Do you want to turn it into one?	Vybraný objekt nie je lomená čiara. Chcete ho na ňu previesť?
+	Object selection limit for display of grips	Najväčší počet vybraných objektov so zobrazenými úchytmi
+	Object snap aperture	Dosah uchopenia objektov
+	Object snap marker size	Veľkosť značky uchopenia objektov
+	Object type	Typ objektu
+	Object type:	Typ objektu:
+	Objects	Objekty
+	Objects on locked layers	Objekty v uzamknutých hladinách
+	Objects selected and no command running:	Sú vybrané objekty a neprebieha žiadny príkaz:
+	Oblique	Šikmé
+	Obliquing	Sklon
+	Off	Vypnuté
+	Offset	Posun
+	On	Zapnuté
+	On/Off	Zapnúť/vypnúť
+	One of the Crafting Apps by the ArtCraft team and community.	Jedna z aplikácií Craft od tímu a komunity ArtCraft.
+	Only in this drawing: {n}	Iba v tomto výkrese: {n}
+	Only in {name}: {n}	Iba v {name}: {n}
+	Only the first {n} are shown.	Zobrazujú sa iba prvé položky v počte {n}.
+	Oops	Ups
+	Open	Otvoriť
+	Open (⌘O)	Otvoriť (⌘O)
+	Open 30	Otvorená 30°
+	Open Library...	Otvoriť knižnicu...
+	Open Provider File	Otvoriť súbor poskytovateľa
+	Open Recent	Otvoriť nedávne
+	Open Sample Drawing	Otvoriť vzorový výkres
+	Open Sheet Set...	Otvoriť súpravu hárkov...
+	Open Xref	Otvoriť externý odkaz
+	Open a drawing first.	Najprv otvorte výkres.
+	Open and Save	Otváranie a ukladanie
+	Open arrow	Otvorená šípka
+	Open in Block Editor	Otvoriť v editore blokov
+	Open sample drawing	Otvoriť vzorový výkres
+	Open...	Otvoriť...
+	Opened drawings have no file name: save them to keep them.	Otvorené výkresy nemajú názov súboru. Ak ich chcete zachovať, uložte ich.
+	Operator:	Operátor:
+	Opposite corner	Protiľahlý roh
+	Optimize segments within polylines	Optimalizovať úseky v lomených čiarach
+	Options	Možnosti
+	Options...	Možnosti...
+	Orange	Oranžová
+	Orbit	Obiehať
+	Ordinate	Súradnicová kóta
+	Orientation	Orientácia
+	Origin	Počiatok
+	Origin indicator	Ukazovateľ počiatku
+	Origin indicator 2	Ukazovateľ počiatku 2
+	Origin: {x}, {y}	Počiatok: {x}, {y}
+	Ortho	Ortogonálny režim
+	Ortho (F8)	Orto (F8)
+	Ortho Mode	Ortogonálny režim
+	Ortho Mode (F8)	Ortogonálny režim (F8)
+	Osnap Settings...	Nastavenia uchopenia objektov...
+	Out	Von
+	Outer	Vonkajšie
+	Outside	Vonku
+	Over Ext Line 1	Nad pomocnou čiarou 1
+	Over Ext Line 2	Nad pomocnou čiarou 2
+	Over-constrained	Nadbytočné väzby
+	Overlay	Prekrytie
+	Overline	Nadčiarknutie
+	Override	Prepísať
+	Override Current Style: {style}	Prepísať aktuálny štýl: {style}
+	Override...	Prepísať...
+	Overrides the dimension style. Right-click to use the style's value.	Prepíše kótovací štýl. Kliknutím pravým tlačidlom použijete hodnotu zo štýlu.
+	PAPER	PAPIER
+	PDF Underlay...	Podklad PDF...
+	PRs	PR
+	Package Drawing...	Zbaliť výkres...
+	Page Setup Manager	Správca nastavenia strany
+	Page Setup Manager...	Správca nastavenia strany...
+	Page number	Číslo strany
+	Pan	Posúvať pohľad
+	Pan Down	Posunúť nadol
+	Pan Left	Posunúť doľava
+	Pan Right	Posunúť doprava
+	Pan Up	Posunúť nahor
+	Pan sensitivity	Citlivosť posúvania
+	Paper Space	Výkresový priestor
+	Paper size	Veľkosť papiera
+	Paper units	Jednotky papiera
+	Parallel	Rovnobežné
+	Parameters Manager	Správca parametrov
+	Parametric	Parametrické
+	Parsecs	Parseky
+	Part of CADCraft failed, and the app kept running.	Časť aplikácie CADCraft zlyhala, ale aplikácia zostala spustená.
+	Part of CADCraft keeps failing, so it can't continue.	Časť aplikácie CADCraft opakovane zlyháva, preto aplikácia nemôže pokračovať.
+	Paste	Prilepiť
+	Paste Table	Prilepiť tabuľku
+	Paste as Block	Prilepiť ako blok
+	Paste to Command Line	Prilepiť do príkazového riadka
+	Paste to Original Coordinates	Prilepiť na pôvodné súradnice
+	Path Array	Pole pozdĺž cesty
+	Pattern	Vzor
+	Pattern name	Názov vzoru
+	Percent	Percentá
+	Perimeter	Obvod
+	Period	Bodka
+	Perpendicular	Kolmé
+	Phantom	Čiara s dvoma krátkymi čiarkami
+	Pick a table cell	Vyberte bunku tabuľky
+	Pick an internal point for the new boundary	Vyberte vnútorný bod novej hranice
+	Pick center	Vyberte stred
+	Pick internal point	Vyberte vnútorný bod
+	Pick point	Vybrať bod
+	Pick two opposite corners for the tile	Vyberte dva protiľahlé rohy dlaždice
+	Pick two opposite corners to define the repeating tile	Vyberte dva protiľahlé rohy opakujúcej sa dlaždice
+	Pickbox size	Veľkosť výberového štvorčeka
+	Pink	Ružová
+	Place this configuration's viewports in the layout	Umiestniť výrezy tejto konfigurácie do rozloženia
+	Plan View	Pôdorys
+	Plot	Tlačiť
+	Plot (click: do not plot)	Tlačiť (kliknutím vypnete tlač)
+	Plot Preview	Ukážka tlače
+	Plot Settings	Nastavenia tlače
+	Plot Style Manager	Správca štýlov tlače
+	Plot Style Manager...	Správca štýlov tlače...
+	Plot Style...	Štýl tlače...
+	Plot Styles...	Štýly tlače...
+	Plot Window	Okno tlače
+	Plot area	Oblasť tlače
+	Plot object lineweights	Tlačiť hrúbky čiar objektov
+	Plot offset	Posun tlače
+	Plot style	Štýl tlače
+	Plot style attached to	Štýl tlače priradený k
+	Plot style table	Tabuľka štýlov tlače
+	Plot table type	Typ tabuľky tlače
+	Plot transparency	Tlačiť priehľadnosť
+	Plotter Manager	Správca plotrov
+	Plotter Manager...	Správca plotrov...
+	Plus/minus	Plus/mínus
+	Point	Bod
+	Point Filters	Filtre bodov
+	Point Style...	Štýl bodu...
+	Polar	Polárny režim
+	Polar (distance < angle)	Polárne (vzdialenosť < uhol)
+	Polar Array	Kruhové pole
+	Polar Tracking	Polárne trasovanie
+	Polar Tracking (F10)	Polárne trasovanie (F10)
+	Polar Tracking On (F10)	Zapnúť polárne trasovanie (F10)
+	Polar Tracking Settings	Nastavenia polárneho sledovania
+	Polar angle measurement	Meranie polárneho uhla
+	Polar distance	Polárna vzdialenosť
+	Polar: {distance} < {angle}°	Polárne: {distance} < {angle}°
+	PolarSnap	Polárne prichytávanie
+	Polygon	Mnohouholník
+	Polygonal	Mnohouholníkové
+	Polygonal Viewport	Mnohouholníkový výrez
+	Polyline	Lomená čiara
+	Polyline Edit	Úprava lomenej čiary
+	Portrait	Na výšku
+	Position	Pozícia
+	Position X	Poloha X
+	Position Y	Poloha Y
+	Position Z	Poloha Z
+	Precision	Presnosť
+	Preferences	Predvoľby
+	Prefix and suffix	Predpona a prípona
+	Press the keys	Stlačte klávesy
+	Preview	Ukážka
+	Preview of: {style}	Náhľad štýlu: {style}
+	Preview of: {style} (overrides)	Náhľad štýlu: {style} (s prepísanými hodnotami)
+	Previous	Predchádzajúci
+	Previous Change	Predchádzajúca zmena
+	Previous Drawing	Predchádzajúci výkres
+	Previous Layer	Predchádzajúca hladina
+	Primary Units	Hlavné jednotky
+	Primitives	Základné telesá
+	Print	Tlačiť
+	Print...	Tlačiť...
+	Printer/plotter	Tlačiareň/ploter
+	Profiles	Profily
+	Properties	Vlastnosti
+	Properties Inspector	Inšpektor vlastností
+	Properties Palette	Paleta vlastností
+	Properties:	Vlastnosti:
+	Proxy	Zástupný objekt
+	Purge	Vyčistiť
+	Purple	Fialová
+	Pyramid	Pyramída
+	Quadrant	Kvadrant
+	Query Entities	Dopyt na entity
+	Query Texts	Dopyt na texty
+	Quick	Rýchle
+	Quick Dimension	Rýchle kótovanie
+	Quick Leader	Rýchly odkaz
+	Quick Properties	Rýchle vlastnosti
+	Quick Select	Rýchly výber
+	Quick Select Properties	Vlastnosti rýchleho výberu
+	Quick Select...	Rýchly výber...
+	QuickCalc	Rýchla kalkulačka
+	QuickCalc Pick	Výber pre rýchlu kalkulačku
+	Quit CADCraft	Ukončiť CADCraft
+	Radians	Radiány
+	Radius	Polomer
+	Raster Image	Rastrový obrázok
+	Raster Image Reference...	Odkaz na rastrový obrázok...
+	Raster Images	Rastrové obrázky
+	Ray	Polpriamka
+	Read the library again	Znova načítať knižnicu
+	Read-only	Iba na čítanie
+	Reading the library...	Načítava sa knižnica...
+	Real name	Skutočné meno
+	Realistic	Realistický
+	Realtime	V reálnom čase
+	Reassociate Dimensions	Znova priradiť kóty
+	Recalculate Table Formulas	Prepočítať vzorce tabuľky
+	Recent	Nedávne
+	Recent Commands	Nedávne príkazy
+	Recent Input	Nedávne vstupy
+	Recover...	Obnoviť...
+	Recovery copies of {k} drawings with unsaved changes were autosaved.	Automaticky sa uložili kópie výkresov s neuloženými zmenami na obnovenie. Počet výkresov: {k}.
+	Rectangle	Obdĺžnik
+	Rectangular	Obdĺžnikový
+	Rectangular Array	Obdĺžnikové pole
+	Rectangular snap	Pravouhlé prichytávanie
+	Red	Červená
+	Red, Green, Blue	Červená, zelená, modrá
+	Red,Green,Blue	Červená,zelená,modrá
+	Redo	Znova
+	Redo (⇧⌘Z)	Znova (⇧⌘Z)
+	Redraw	Prekresliť
+	Reference Manager	Správca odkazov
+	Reference Name	Názov odkazu
+	Reference Nesting Levels	Úrovne vnorenia odkazov
+	References: {n}	Počet odkazov: {n}
+	Refresh	Obnoviť
+	Regen	Regenerovať
+	Regen All	Regenerovať všetko
+	Region	Oblasť
+	Region/Mass Properties	Vlastnosti oblasti a hmotnostné charakteristiky
+	Reinitialize	Znova inicializovať
+	Relative	Relatívne
+	Relative to last segment	Vzhľadom na posledný segment
+	Release the 3D mouse to calibrate its resting position	Uvoľnite 3D myš, aby sa skalibrovala jej pokojová poloha
+	Reload	Znova načítať
+	Reload All	Znova načítať všetko
+	Remove	Odstrániť
+	Remove Leader	Odstrániť odkazovú čiaru
+	Remove Style Overrides	Odstrániť prepísania štýlu
+	Remove Vertex	Odstrániť vrchol
+	Remove from Working Set	Odstrániť z pracovnej množiny
+	Remove from the list	Odstrániť zo zoznamu
+	Remove objects	Odstrániť objekty
+	Remove the viewport override	Odstrániť miestne nastavenie výrezu
+	Rename	Premenovať
+	Rename Dimension Style	Premenovať kótovací štýl
+	Rename Layer	Premenovať hladinu
+	Rename Layer State	Premenovať stav hladín
+	Rename Layout	Premenovať rozloženie
+	Rename Text Style	Premenovať štýl textu
+	Rename...	Premenovať...
+	Render	Vykresliť
+	Repeat Placement	Opakovať umiestnenie
+	Repeat last command	Zopakovať posledný príkaz
+	Repeat {command}	Zopakovať príkaz {command}
+	Replace	Nahradiť
+	Replace All	Nahradiť všetko
+	Replace Block...	Nahradiť blok...
+	Replace with:	Nahradiť čím:
+	Replacement text	Náhradný text
+	Replaces the shortcut of {commands}	Nahradí skratku pre {commands}
+	Report: {}	Správa: {}
+	Requires a point (x,y, @dx,dy or @d<a).	Zadajte bod (x,y, @dx,dy alebo @d<a).
+	Reset	Obnoviť
+	Reset Palettes	Obnoviť palety
+	Reset Panel Layout	Obnoviť rozloženie panelov
+	Reset keeps the interface language.	Pri obnovení nastavení sa zachová jazyk rozhrania.
+	Reset the scale list to the defaults?	Obnoviť predvolený zoznam mierok?
+	Reset to Defaults	Obnoviť predvolené nastavenia
+	Restore	Obnoviť
+	Restore Layer State	Obnoviť stav hladín
+	Results	Výsledky
+	Reverse	Obrátiť
+	Reverse the order	Obrátiť poradie
+	Reverse zoom direction	Obrátiť smer približovania
+	Revision Cloud	Revízny obláčik
+	Revolve	Vytvoriť rotáciou
+	Right	Vpravo
+	Right angle	Pravý uhol
+	Right-Click Customization	Prispôsobenie kliknutia pravým tlačidlom
+	Right-Click Customization...	Prispôsobenie kliknutia pravým tlačidlom...
+	Rotate	Otočiť
+	Rotate arrayed items?	Otočiť položky poľa?
+	Rotate arrayed objects?	Otočiť objekty poľa?
+	Rotate items	Otočiť položky
+	Rotation	Otočenie
+	Rotation angle	Uhol otočenia
+	Row elevation	Výškový posun riadka
+	Row spacing	Rozstup riadkov
+	Rows	Riadky
+	Run ALIASEDIT with the file's contents using its text parameter.	Spustite príkaz ALIASEDIT a v parametri text zadajte obsah súboru.
+	Run Script...	Spustiť skript...
+	S	S
+	SE Isometric	Juhovýchodný izometrický pohľad
+	SVG drawings (SVG, SVGZ)	Výkresy SVG (SVG, SVGZ)
+	SW Isometric	Juhozápadný izometrický pohľad
+	Sample output	Ukážka výstupu
+	Save	Uložiť
+	Save (⌘S)	Uložiť (⌘S)
+	Save Anyway	Napriek tomu uložiť
+	Save As	Uložiť ako
+	Save As...	Uložiť ako...
+	Save Block	Uložiť blok
+	Save Block As	Uložiť blok ako
+	Save Changes	Uložiť zmeny
+	Save Layer State	Uložiť stav hladín
+	Save Layout as Template	Uložiť rozloženie ako šablónu
+	Save Reference Edits	Uložiť úpravy odkazu
+	Save State	Uložiť stav
+	Save alias	Uložiť alias
+	Save as New Style...	Uložiť ako nový štýl...
+	Save cancelled: {path} was not changed.	Ukladanie bolo zrušené. Súbor {path} sa nezmenil.
+	Save changes to array?	Uložiť zmeny poľa?
+	Save changes to block "{name}"?	Uložiť zmeny bloku „{name}“?
+	Save changes to {name}?	Uložiť zmeny v súbore {name}?
+	Save layer settings with views?	Uložiť nastavenia hladín spolu s pohľadmi?
+	Save new drawings as	Ukladať nové výkresy ako
+	Save pattern	Uložiť vzor
+	Save to current style	Uložiť do aktuálneho štýlu
+	Save your work and restart CADCraft. Recovery copies are offered at the next start if needed.	Uložte svoju prácu a reštartujte CADCraft. Pri ďalšom spustení sa v prípade potreby ponúknu kópie na obnovenie.
+	Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.	Uložte svoju prácu. Automatické ukladanie sa zopakuje po uplynutí intervalu SAVETIME. Priečinok nájdete v možnostiach.
+	Saved Path	Uložená cesta
+	Saved model space configurations to place in this layout	Uložené konfigurácie modelového priestoru na umiestnenie do tohto rozloženia
+	Saving writes {file}	Pri ukladaní sa zapíše súbor {file}
+	Saving {name} will remove content	Uložením súboru {name} sa odstráni časť obsahu
+	Scale	Mierka
+	Scale List...	Zoznam mierok...
+	Scale Text	Zmeniť mierku textu
+	Scale factor	Mierkový faktor
+	Scale objects based on alignment points?	Zmeniť mierku objektov podľa bodov zarovnania?
+	Scientific	Vedecké
+	Screen magnifiers, screen readers and recorders follow the system cursor.	Lupy, čítačky a nástroje na záznam obrazovky sledujú systémový kurzor.
+	Screening	Intenzita tlače
+	Search for layer	Hľadať hladinu
+	Search for parameter	Hľadať parameter
+	Search for pattern	Hľadať vzor
+	Searches the current space.	Prehľadá aktuálny priestor.
+	Second and next points:	Druhý a ďalšie body:
+	Second point of mid	Druhý bod na určenie stredu
+	Select	Vybrať
+	Select 2D polyline	Vyberte 2D lomenú čiaru
+	Select All	Vybrať všetko
+	Select Color	Vybrať farbu
+	Select Objects	Vybrať objekty
+	Select Similar	Vyberte podobné objekty
+	Select a 2D polyline.	Vyberte 2D lomenú čiaru.
+	Select a block	Vyberte blok
+	Select a block reference	Vyberte odkaz na blok
+	Select a block reference.	Vyberte odkaz na blok.
+	Select a block.	Vyberte blok.
+	Select a circle or arc.	Vyberte kružnicu alebo oblúk.
+	Select a closed polyline	Vyberte uzavretú lomenú čiaru
+	Select a closed polyline, circle, ellipse or closed spline.	Vyberte uzavretú lomenú čiaru, kružnicu, elipsu alebo uzavretú spline krivku.
+	Select a closed polyline.	Vyberte uzavretú lomenú čiaru.
+	Select a content type	Vyberte typ obsahu
+	Select a curve as the path.	Vyberte krivku, ktorá bude cestou.
+	Select a dimension constraint type	Vyberte typ rozmerovej väzby
+	Select a leader type	Vyberte typ odkazovej čiary
+	Select a line object	Vyberte úsečku
+	Select a line object.	Vyberte úsečku.
+	Select a line or an arc.	Vyberte úsečku alebo oblúk.
+	Select a line or polyline segment	Vyberte úsečku alebo segment lomenej čiary
+	Select a line, arc or open polyline.	Vyberte úsečku, oblúk alebo otvorenú lomenú čiaru.
+	Select a line, arc, circle, polyline, ellipse or spline as the path.	Vyberte ako cestu úsečku, oblúk, kružnicu, lomenú čiaru, elipsu alebo spline krivku.
+	Select a line, circle, arc or polyline segment.	Vyberte úsečku, kružnicu, oblúk alebo segment lomenej čiary.
+	Select a line.	Vyberte úsečku.
+	Select a multileader	Vyberte viacnásobnú odkazovú čiaru
+	Select a polyline.	Vyberte lomenú čiaru.
+	Select a table	Vyberte tabuľku
+	Select a text object with the height to match	Vyberte textový objekt s požadovanou výškou
+	Select a text, mtext, attribute definition or dimension.	Vyberte text, viacriadkový text, definíciu atribútu alebo kótu.
+	Select a viewport	Vyberte výrez
+	Select an annotation object	Vyberte objekt poznámky
+	Select an annotation object or	Vyberte objekt poznámky alebo
+	Select an arc or circle	Vyberte oblúk alebo kružnicu
+	Select an arc.	Vyberte oblúk.
+	Select an item in array to replace	Vyberte položku poľa, ktorú chcete nahradiť
+	Select an object	Vyberte objekt
+	Select an object to change	Vyberte objekt na zmenu
+	Select an object to change or	Vyberte objekt na zmenu alebo
+	Select an object to copy	Vyberte objekt na kopírovanie
+	Select an object to measure	Vyberte objekt na meranie
+	Select an object to measure or	Vyberte objekt na meranie alebo
+	Select an object.	Vyberte objekt.
+	Select an open curve.	Vyberte otvorenú krivku.
+	Select an open line, arc, polyline, ellipse arc or spline.	Vyberte úsečku, oblúk, otvorenú lomenú čiaru, eliptický oblúk alebo otvorenú spline krivku.
+	Select annotative objects	Vyberte objekty s mierkou poznámok
+	Select arc or circle	Vyberte oblúk alebo kružnicu
+	Select arc or polyline arc segment	Vyberte oblúk alebo oblúkový segment lomenej čiary
+	Select arc style	Vyberte štýl oblúka
+	Select arc, circle, line	Vyberte oblúk, kružnicu alebo úsečku
+	Select array	Vyberte pole
+	Select at least two objects to join.	Vyberte aspoň dva objekty na spojenie.
+	Select attributes	Vyberte atribúty
+	Select base dimension	Vyberte základnú kótu
+	Select base point of replacement objects	Vyberte základný bod náhradných objektov
+	Select block reference	Vyberte odkaz na blok
+	Select boundaries to remove	Vyberte hranice na odstránenie
+	Select boundary objects (Enter finds them)	Vyberte hraničné objekty (klávesom Enter ich vyhľadáte)
+	Select circle or arc to add center mark	Vyberte kružnicu alebo oblúk na pridanie značky stredu
+	Select clipping object	Vyberte objekt orezania
+	Select closed boundary objects to add	Vyberte uzavreté hraničné objekty na pridanie
+	Select closed objects (regions, closed polylines, circles).	Vyberte uzavreté objekty (oblasti, uzavreté lomené čiary, kružnice).
+	Select destination object(s)	Vyberte cieľové objekty
+	Select dimension	Vyberte kótu
+	Select dimension to add jog	Vyberte kótu, do ktorej chcete pridať zalomenie
+	Select dimension to add/remove break	Vyberte kótu, v ktorej chcete pridať alebo odstrániť prerušenie
+	Select dimensions to space	Vyberte kóty na úpravu rozstupov
+	Select first line	Vyberte prvú úsečku
+	Select first line or arc	Vyberte prvú úsečku alebo oblúk
+	Select first mline	Vyberte prvú viacnásobnú čiaru
+	Select first object	Vyberte prvý objekt
+	Select first object or	Vyberte prvý objekt alebo
+	Select first point	Vyberte prvý bod
+	Select geometry to dimension	Vyberte geometriu na kótovanie
+	Select grip to edit array	Vyberte úchyt na úpravu poľa
+	Select group	Vyberte skupinu
+	Select hatch object	Vyberte objekt šrafovania
+	Select item in array	Vyberte položku poľa
+	Select jog to remove	Vyberte zalomenie na odstránenie
+	Select mline	Vyberte viacnásobnú čiaru
+	Select multileader to align to or [Options]	Vyberte viacnásobnú odkazovú čiaru na zarovnanie alebo [Options]
+	Select nested objects to copy	Vyberte vnorené objekty na kopírovanie
+	Select nested objects to copy or	Vyberte vnorené objekty na kopírovanie alebo
+	Select new datum point	Vyberte nový referenčný bod
+	Select object	Vyberte objekt
+	Select object on target layer	Vyberte objekt na cieľovej hladine
+	Select object to break dimension	Vyberte objekt na prerušenie kóty
+	Select object to clip viewport	Vyberte objekt na orezanie výrezu
+	Select object to count or [List/Spaces]	Vyberte objekt na spočítanie alebo [List/Spaces]
+	Select object to dimension	Vyberte objekt na kótovanie
+	Select object to divide	Vyberte objekt na rozdelenie
+	Select object to extend or shift-select to trim	Vyberte objekt na predĺženie alebo ho so stlačeným klávesom Shift vyberte na orezanie
+	Select object to measure	Vyberte objekt na meranie
+	Select object to offset	Vyberte objekt na odsadenie
+	Select object to trim or shift-select to extend	Vyberte objekt na orezanie alebo ho so stlačeným klávesom Shift vyberte na predĺženie
+	Select objects	Vyberte objekty
+	Select objects (crossing window first corner)	Vyberte objekty (prvý roh krížiaceho okna)
+	Select objects first	Najprv vyberte objekty
+	Select objects first, then choose a command	Vyberte najprv objekty a potom príkaz
+	Select objects or	Vyberte objekty alebo
+	Select objects to add to the group	Vyberte objekty, ktoré chcete pridať do skupiny
+	Select objects to array.	Vyberte objekty na vytvorenie poľa.
+	Select objects to erase or	Vyberte objekty na vymazanie alebo
+	Select objects to remove from the group	Vyberte objekty, ktoré chcete odstrániť zo skupiny
+	Select objects to stretch by crossing-window or crossing-polygon...	Vyberte objekty na natiahnutie krížiacim oknom alebo mnohouholníkom...
+	Select objects:	Vyberte objekty:
+	Select one polyline (Multiple is available through the JSON form).	Vyberte jednu lomenú čiaru (viacero možno vybrať vo formulári JSON).
+	Select path curve	Vyberte krivku cesty
+	Select point or object	Vyberte bod alebo objekt
+	Select polyline	Vyberte lomenú čiaru
+	Select polyline or	Vyberte lomenú čiaru alebo
+	Select reference objects	Vyberte referenčné objekty
+	Select replacement objects	Vyberte náhradné objekty
+	Select second line	Vyberte druhú úsečku
+	Select second line or shift-select to apply corner	Vyberte druhú úsečku alebo ju so stlačeným klávesom Shift vyberte na vytvorenie rohu
+	Select second mline	Vyberte druhú viacnásobnú čiaru
+	Select second object	Vyberte druhý objekt
+	Select second object or shift-select to apply corner	Vyberte druhý objekt alebo ho so stlačeným klávesom Shift vyberte na vytvorenie rohu
+	Select second point	Vyberte druhý bod
+	Select source object	Vyberte zdrojový objekt
+	Select spline	Vyberte spline krivku
+	Select symmetry line	Vyberte os súmernosti
+	Select two points	Vyberte dva body
+	Select using two clicks only	Vyberte iba dvoma kliknutiami
+	Select viewport to clip	Vyberte výrez na orezanie
+	Select viewports	Vyberte výrezy
+	Selected Objects Effect	Efekt vybraných objektov
+	Selection	Výber
+	Selection Area Effect	Efekt oblasti výberu
+	Selection Cycling	Prepínanie prekrývajúcich sa objektov
+	Selection Preview Effect	Efekt náhľadu výberu
+	Selection Preview Filter	Filter náhľadu výberu
+	Selection area opacity:	Krytie oblasti výberu:
+	Selection color	Farba výberu
+	Selection effect color	Farba efektu výberu
+	Selection modes	Režimy výberu
+	Selection preview	Náhľad výberu
+	Send Hatches to Back	Presunúť šrafovania dozadu
+	Send Under Objects	Presunúť pod objekty
+	Send to Back	Presunúť úplne dozadu
+	Services	Služby
+	Set Current	Nastaviť ako aktuálne
+	Set Current Dimension Style	Nastaviť aktuálny kótovací štýl
+	Set Current Text Style	Nastaviť aktuálny štýl textu
+	Set Current Viewport	Nastaviť aktuálny výrez
+	Set Dynamic Property	Nastaviť dynamickú vlastnosť
+	Set Layer Properties	Nastaviť vlastnosti hladiny
+	Set Properties	Nastaviť vlastnosti
+	Set Table Cell	Nastaviť bunku tabuľky
+	Set Table Cell Style	Nastaviť štýl bunky tabuľky
+	Set Variable	Nastaviť premennú
+	Set View	Nastaviť pohľad
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	Určuje štýl textu „{style}“ s pevnou výškou. Ak chcete použiť výšku textu kóty, nastavte výšku štýlu na 0.
+	Settings	Nastavenia
+	Settings...	Nastavenia...
+	Shaded	Tieňovaný
+	Shaded with Edges	Tieňovaný s hranami
+	Shades of Gray	Odtiene sivej
+	Shape	Tvar
+	Share	Zdieľať
+	Share...	Zdieľať...
+	Sheet Books to PDF...	Exportovať súpravy hárkov do PDF...
+	Shortcut Menu	Kontextová ponuka
+	Shortcut Menu: always enabled	Kontextová ponuka: vždy zapnutá
+	Shortcut Menu: enabled when command options are present	Kontextová ponuka: zapnutá, ak sú dostupné možnosti príkazu
+	Show	Zobraziť
+	Show All	Zobraziť všetko
+	Show All Constraint Bars	Zobraziť všetky panely väzieb
+	Show All Dynamic Dimensions	Zobraziť všetky dynamické kóty
+	Show Annotative Objects	Zobraziť objekty poznámok
+	Show Layer List	Zobraziť zoznam hladín
+	Show Quick Properties for selected objects	Zobraziť rýchle vlastnosti vybraných objektov
+	Show System Cursor	Zobraziť systémový kurzor
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Nad záhlavím aplikácie CADCraft zobraziť jednoduché záhlavie s tlačidlami okna. GNOME nevykresľuje záhlavia aplikácií, preto toto záhlavie nepoužíva jeho motív.
+	Show and hide the tools of this category	Zobraziť alebo skryť nástroje tejto kategórie
+	Show command prompting near the crosshairs	Zobrazovať výzvy príkazov pri nitkovom kríži
+	Show grips	Zobraziť úchyty
+	Show in Tool Sets	Zobraziť v súpravách nástrojov
+	Show this configuration's viewports	Zobraziť výrezy tejto konfigurácie
+	Show/Hide Lineweight	Zobraziť/skryť hrúbku čiar
+	Show/Hide Transparency	Zobraziť/skryť priehľadnosť
+	Single Line Text	Jednoriadkový text
+	Single Point	Jeden bod
+	Single...	Jednotlivo...
+	Sketchy	Skicovaný
+	Small	Malé
+	Small Icons	Malé ikony
+	Smooth	Vyhladiť
+	Snap	Prichytávanie
+	Snap Mode	Režim prichytávania
+	Snap Mode (F9)	Režim prichytávania (F9)
+	Snap On (F9)	Zapnúť prichytávanie (F9)
+	Snap Overrides	Dočasné nastavenia prichytávania
+	Snap X spacing	Krok prichytávania v osi X
+	Snap and Grid	Prichytávanie a mriežka
+	Snap type	Typ prichytávania
+	Snap, grid, polar tracking and Dynamic Input:	Prichytávanie, mriežka, polárne trasovanie a dynamické zadávanie:
+	Solid	Teleso
+	Solid Editing	Úprava telies
+	Some of these dimensions take their text height from a fixed-height text style.	Niektoré z týchto kót preberajú výšku textu zo štýlu textu s pevnou výškou.
+	Sort	Zoradiť
+	Sort text top-down?	Zoradiť text zhora nadol?
+	Space	Medzera
+	Spacing	Rozostupy
+	Specified origin	Určený počiatok
+	Specify X scale factor	Určte mierkový faktor X
+	Specify Z scale factor or	Určte mierkový faktor Z alebo
+	Specify a fit tolerance	Určte toleranciu prispôsobenia
+	Specify a point	Určte bod
+	Specify a point on the spline <exit>	Určte bod na spline krivke <exit>
+	Specify a precision	Určte presnosť
+	Specify a scale for the hatch pattern	Určte mierku vzoru šrafovania
+	Specify a second extension line origin	Určte začiatok druhej vynášacej čiary
+	Specify an angle for the hatch pattern	Určte uhol vzoru šrafovania
+	Specify angle end point	Určte koncový bod uhla
+	Specify angle for dimension text	Určte uhol textu kóty
+	Specify angle of dimension line	Určte uhol kótovacej čiary
+	Specify angle of dimension text	Určte uhol textu kóty
+	Specify angle start point	Určte počiatočný bod uhla
+	Specify angle vertex	Určte vrchol uhla
+	Specify angle vertex point	Určte bod vrcholu uhla
+	Specify arc length dimension location	Určte polohu kóty dĺžky oblúka
+	Specify axis endpoint of ellipse	Určte koncový bod osi elipsy
+	Specify base diameter	Určte priemer základne
+	Specify base point	Určte základný bod
+	Specify base point of objects	Určte základný bod objektov
+	Specify base point or	Určte základný bod alebo
+	Specify base point or displacement (drag with the middle mouse button for realtime pan)	Určte základný bod alebo posunutie (pohľad posúvajte ťahaním stredným tlačidlom myši)
+	Specify base radius	Určte polomer základne
+	Specify base radius or	Určte polomer základne alebo
+	Specify block attachment	Určte pripojenie bloku
+	Specify center location override	Určte náhradnú polohu stredu
+	Specify center of donut	Určte stred medzikružia
+	Specify center of ellipse	Určte stred elipsy
+	Specify center of isocircle	Určte stred izometrickej kružnice
+	Specify center of polygon	Určte stred mnohouholníka
+	Specify center of view box	Určte stred rámčeka pohľadu
+	Specify center point	Určte stredový bod
+	Specify center point for circle	Určte stred kružnice
+	Specify center point of arc	Určte stred oblúka
+	Specify center point of array	Určte stred poľa
+	Specify center point of base	Určte stred základne
+	Specify chamfer angle from the first line	Určte uhol skosenia od prvej čiary
+	Specify chamfer length on the first line	Určte dĺžku skosenia na prvej čiare
+	Specify change point	Určte bod zmeny
+	Specify clipping boundary or select invert option	Určte hranicu orezania alebo vyberte možnosť obrátenia
+	Specify collected multileader location or [Vertical/Horizontal/Wrap]	Určte umiestnenie zoskupených viacnásobných odkazových čiar alebo [Vertical/Horizontal/Wrap]
+	Specify column height	Určte výšku stĺpca
+	Specify column width	Určte šírku stĺpca
+	Specify control point	Určte riadiaci bod
+	Specify control point <exit>	Určte riadiaci bod <exit>
+	Specify corner of viewport	Určte roh výrezu
+	Specify corner of window, enter a scale factor (nX or nXP)	Určte roh okna alebo zadajte faktor mierky (nX alebo nXP)
+	Specify diameter	Určte priemer
+	Specify diameter of circle	Určte priemer kružnice
+	Specify diameter of isocircle	Určte priemer izometrickej kružnice
+	Specify dimension arc line location	Určte polohu kótovacieho oblúka
+	Specify dimension line location	Určte polohu kótovacej čiary
+	Specify dimension line position	Určte polohu kótovacej čiary
+	Specify direction	Určte smer
+	Specify direction (first point)	Určte smer (prvý bod)
+	Specify direction (second point)	Určte smer (druhý bod)
+	Specify direction of chord for arc	Určte smer tetivy oblúka
+	Specify direction of vertex tangent	Určte smer dotyčnice vo vrchole
+	Specify displacement	Určte posunutie
+	Specify displacement base point	Určte základný bod posunutia
+	Specify distance between columns (|||)	Určte vzdialenosť medzi stĺpcami (|||)
+	Specify distance between turns	Určte vzdialenosť medzi závitmi
+	Specify distance to other axis	Určte vzdialenosť k druhej osi
+	Specify end angle	Určte koncový uhol
+	Specify end point of arc	Určte koncový bod oblúka
+	Specify end point of arc (hold Ctrl to switch direction)	Určte koncový bod oblúka (smer zmeníte podržaním Ctrl)
+	Specify end tangent	Určte koncovú dotyčnicu
+	Specify ending width	Určte koncovú šírku
+	Specify ending width for next segment	Určte koncovú šírku ďalšieho segmentu
+	Specify endpoint of arc	Určte koncový bod oblúka
+	Specify endpoint of axis	Určte koncový bod osi
+	Specify endpoint of line	Určte koncový bod úsečky
+	Specify endpoint of the arc	Určte koncový bod oblúka
+	Specify existing fit point <exit>	Určte existujúci bod prispôsobenia <exit>
+	Specify feature location	Určte polohu prvku
+	Specify fillet radius	Určte polomer zaoblenia
+	Specify fillet radius for rectangles	Určte polomer zaoblenia obdĺžnikov
+	Specify first angle endpoint	Určte prvý koncový bod uhla
+	Specify first break point	Určte prvý bod prerušenia
+	Specify first chamfer distance	Určte prvú vzdialenosť skosenia
+	Specify first chamfer distance for rectangles	Určte prvú vzdialenosť skosenia obdĺžnikov
+	Specify first constraint point	Určte prvý bod väzby
+	Specify first corner	Určte prvý roh
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	Určte prvý roh oblasti modelu, ktorá sa má zobraziť v rozložení, alebo stlačte ENTER pre celý výkres
+	Specify first corner of the unit cell	Určte prvý roh jednotkovej bunky
+	Specify first corner point	Určte bod prvého rohu
+	Specify first destination point	Určte prvý cieľový bod
+	Specify first end point of circle's diameter	Určte prvý koncový bod priemeru kružnice
+	Specify first endpoint of edge	Určte prvý koncový bod hrany
+	Specify first extension line origin	Určte začiatok prvej vynášacej čiary
+	Specify first fence point	Určte prvý bod výberovej čiary
+	Specify first point	Určte prvý bod
+	Specify first point for arc length dimension	Určte prvý bod kóty dĺžky oblúka
+	Specify first point for breakline	Určte prvý bod čiary prerušenia
+	Specify first point of mirror line	Určte prvý bod osi zrkadlenia
+	Specify first point on circle	Určte prvý bod na kružnici
+	Specify first point on circle: _tan to	Určte prvý bod na kružnici: _tan k
+	Specify first point or [Options]	Určte prvý bod alebo [Options]
+	Specify first source point	Určte prvý zdrojový bod
+	Specify fit point	Určte bod prispôsobenia
+	Specify fourth point or	Určte štvrtý bod alebo
+	Specify gutter width	Určte šírku medzery
+	Specify height	Určte výšku
+	Specify helix height	Určte výšku skrutkovice
+	Specify helix height or	Určte výšku skrutkovice alebo
+	Specify included angle	Určte zovretý uhol
+	Specify included angle for arc	Určte stredový uhol oblúka
+	Specify insertion base point	Určte základný bod vloženia
+	Specify insertion point	Určte bod vloženia
+	Specify insertion point of the table	Určte bod vloženia tabuľky
+	Specify inside diameter of donut	Určte vnútorný priemer medzikružia
+	Specify jog location	Určte polohu zalomenia
+	Specify jog location (or press ENTER)	Určte polohu zalomenia (alebo stlačte ENTER)
+	Specify leader arrowhead location	Určte polohu hrotu šípky odkazovej čiary
+	Specify leader arrowhead location or [Remove leaders]	Určte polohu hrotu šípky odkazovej čiary alebo [Remove leaders]
+	Specify leader endpoint	Určte koncový bod odkazovej čiary
+	Specify leader landing location	Určte polohu vodorovnej časti odkazovej čiary
+	Specify leader start point	Určte začiatočný bod odkazovej čiary
+	Specify leaders to remove	Určte odkazové čiary na odstránenie
+	Specify leaders to remove or [Add leaders]	Určte odkazové čiary na odstránenie alebo [Add leaders]
+	Specify length for rectangles	Určte dĺžku obdĺžnikov
+	Specify length of chord	Určte dĺžku tetivy
+	Specify length of line	Určte dĺžku čiary
+	Specify length of segment	Určte dĺžku segmentu
+	Specify line width for rectangles	Určte šírku čiary obdĺžnikov
+	Specify linetype name	Určte názov typu čiary
+	Specify location for break symbol	Určte polohu symbolu prerušenia
+	Specify location for new vertex	Určte polohu nového vrcholu
+	Specify location of the text	Určte polohu textu
+	Specify minimum length of arc	Určte minimálnu dĺžku oblúka
+	Specify new angle	Určte nový uhol
+	Specify new block insertion point	Určte nový bod vloženia bloku
+	Specify new block rotation angle	Určte nový uhol otočenia bloku
+	Specify new circle radius	Určte nový polomer kružnice
+	Specify new elevation	Určte novú výškovú úroveň
+	Specify new end point	Určte nový koncový bod
+	Specify new fit point <exit>	Určte nový bod prispôsobenia <exit>
+	Specify new height	Zadajte novú výšku
+	Specify new length	Určte novú dĺžku
+	Specify new linetype scale	Určte novú mierku typu čiary
+	Specify new location	Určte novú polohu
+	Specify new location for dimension text	Určte novú polohu textu kóty
+	Specify new location for marked vertex	Určte novú polohu označeného vrcholu
+	Specify new point on spline <exit>	Určte nový bod na spline krivke <exit>
+	Specify new rotation angle	Určte nový uhol otočenia
+	Specify new text insertion point	Určte nový bod vloženia textu
+	Specify new thickness	Určte novú hrúbku
+	Specify new width for all segments	Určte novú šírku všetkých segmentov
+	Specify next fence point	Určte ďalší bod výberovej čiary
+	Specify next point	Určte ďalší bod
+	Specify number of columns	Určte počet stĺpcov
+	Specify offset distance	Určte vzdialenosť odsadenia
+	Specify offset distance or	Určte vzdialenosť odsadenia alebo
+	Specify opposite corner	Určte protiľahlý roh
+	Specify opposite corner point	Určte protiľahlý rohový bod
+	Specify other corner	Určte druhý roh
+	Specify other corner point	Určte bod druhého rohu
+	Specify other endpoint of axis	Určte druhý koncový bod osi
+	Specify outside diameter of donut	Určte vonkajší priemer medzikružia
+	Specify point	Určte bod
+	Specify point on object for first tangent of circle	Určte bod na objekte pre prvú dotyčnicu kružnice
+	Specify point on object for second tangent of circle	Určte bod na objekte pre druhú dotyčnicu kružnice
+	Specify point on side to offset	Určte bod na strane odsadenia
+	Specify quadrant	Určte kvadrant
+	Specify radius	Určte polomer
+	Specify radius of arc	Určte polomer oblúka
+	Specify radius of circle	Určte polomer kružnice
+	Specify radius of isocircle	Určte polomer izometrickej kružnice
+	Specify reference angle	Určte referenčný uhol
+	Specify reference length	Určte referenčnú dĺžku
+	Specify rotation angle	Určte uhol otočenia
+	Specify rotation angle of text	Určte uhol otočenia textu
+	Specify rotation angle or	Určte uhol otočenia alebo
+	Specify rotation around major axis	Určte otočenie okolo hlavnej osi
+	Specify scale factor	Určte faktor mierky
+	Specify scale factor for XYZ axes	Určte mierkový faktor pre osi X, Y a Z
+	Specify second angle endpoint	Určte druhý koncový bod uhla
+	Specify second break point	Určte druhý bod prerušenia
+	Specify second chamfer distance for rectangles	Určte druhú vzdialenosť skosenia obdĺžnikov
+	Specify second constraint point	Určte druhý bod väzby
+	Specify second destination point	Určte druhý cieľový bod
+	Specify second end point of circle's diameter	Určte druhý koncový bod priemeru kružnice
+	Specify second endpoint of edge	Určte druhý koncový bod hrany
+	Specify second extension line origin	Určte začiatok druhej vynášacej čiary
+	Specify second point	Určte druhý bod
+	Specify second point for arc length dimension	Určte druhý bod kóty dĺžky oblúka
+	Specify second point for breakline	Určte druhý bod čiary prerušenia
+	Specify second point of arc	Určte druhý bod oblúka
+	Specify second point of mirror line	Určte druhý bod osi zrkadlenia
+	Specify second point on arc	Určte druhý bod na oblúku
+	Specify second point on circle	Určte druhý bod na kružnici
+	Specify second point on circle: _tan to	Určte druhý bod na kružnici: _tan k
+	Specify second point or <use first point as displacement>	Určte druhý bod alebo <použiť prvý bod ako posunutie>
+	Specify second source point	Určte druhý zdrojový bod
+	Specify side to offset	Určte stranu odsadenia
+	Specify size of view box	Určte veľkosť rámčeka pohľadu
+	Specify spacing	Určte rozstup
+	Specify start angle	Určte počiatočný uhol
+	Specify start point	Určte počiatočný bod
+	Specify start point of arc	Určte počiatočný bod oblúka
+	Specify start point of polyline	Určte počiatočný bod lomenej čiary
+	Specify start point of text	Určte počiatočný bod textu
+	Specify start tangent	Určte začiatočnú dotyčnicu
+	Specify starting width	Určte počiatočnú šírku
+	Specify starting width for next segment	Určte počiatočnú šírku ďalšieho segmentu
+	Specify tangent direction for the start point of arc	Určte smer dotyčnice v počiatočnom bode oblúka
+	Specify temporary OTRACK point	Určte dočasný bod OTRACK
+	Specify text height	Určte výšku textu
+	Specify the angle between items	Určte uhol medzi položkami
+	Specify the angle to fill (+=ccw, -=cw)	Určte uhol vyplnenia (+ proti smeru, − v smere hodinových ručičiek)
+	Specify the distance between columns (|||)	Určte vzdialenosť medzi stĺpcami (|||)
+	Specify the elevation for rectangles	Určte výškovú polohu obdĺžnikov
+	Specify the incrementing elevation between rows	Určte prírastok výšky medzi riadkami
+	Specify the new angle	Určte nový uhol
+	Specify the pattern origin	Určte počiatok vzoru
+	Specify the reference angle	Určte referenčný uhol
+	Specify the tangent direction for the start point of arc	Určte smer dotyčnice v začiatočnom bode oblúka
+	Specify thickness for rectangles	Určte hrúbku obdĺžnikov
+	Specify third point	Určte tretí bod
+	Specify third point on circle	Určte tretí bod na kružnici
+	Specify third point on circle: _tan to	Určte tretí bod na kružnici: _tan k
+	Specify third source point or <continue>	Určte tretí zdrojový bod alebo <pokračovať>
+	Specify through point	Určte bod, ktorým má objekt prechádzať
+	Specify tolerance	Určte toleranciu
+	Specify top diameter	Určte horný priemer
+	Specify top radius	Určte horný polomer
+	Specify top radius or	Určte horný polomer alebo
+	Specify total angle	Určte celkový uhol
+	Specify total length	Určte celkovú dĺžku
+	Specify total length or	Určte celkovú dĺžku alebo
+	Specify total width	Určte celkovú šírku
+	Specify view twist angle	Určte uhol natočenia pohľadu
+	Specify width	Určte šírku
+	Specify width for rectangles	Určte šírku obdĺžnikov
+	Specify zoom scale factor	Určte mierkový faktor priblíženia
+	Spelling	Pravopis
+	Sphere	Guľa
+	Spherical	Guľové
+	Spline	Spline krivka
+	Spline Edit	Úprava spline krivky
+	Stack (type 1/2 then select)	Zlomok nad sebou (napíšte 1/2 a vyberte)
+	Standard	Štandardné
+	Start	Začiatok
+	Start Width	Počiatočná šírka
+	Start X	Začiatok X
+	Start Y	Začiatok Y
+	Start angle	Počiatočný uhol
+	Start with	Začať so štýlom
+	Start, Center, Angle	Začiatok, stred, uhol
+	Start, Center, End	Začiatok, stred, koniec
+	Start, Center, Length	Začiatok, stred, dĺžka
+	Start, End, Angle	Začiatok, koniec, uhol
+	Start, End, Direction	Začiatok, koniec, smer
+	Start, End, Radius	Začiatok, koniec, polomer
+	Status	Stav
+	Status Bar	Stavový riadok
+	Stretch	Roztiahnuť
+	Stretch Vertex	Posunúť vrchol natiahnutím
+	Style	Štýl
+	Style: Standard	Štýl: štandardný
+	Styles	Štýly
+	Styles in use	Používané štýly
+	Subtract	Odčítať
+	Suppress arrows	Potlačiť šípky
+	Surveyor's Units	Geodetické jednotky
+	Sweep	Vytiahnuť pozdĺž cesty
+	Switch Drawing	Prepnúť výkres
+	Switch Layout	Prepnúť rozloženie
+	Switch between model space in a viewport and paper space	Prepínať medzi modelovým priestorom vo výreze a výkresovým priestorom
+	Swivel	Natočiť pohľad
+	Symbols and Arrows	Symboly a šípky
+	Symmetric	Súmerné
+	Synchronize Attributes	Synchronizovať atribúty
+	Synchronize Multiple-scale Positions	Synchronizovať polohy vo viacerých mierkach
+	TOP	ZHORA
+	Table	Tabuľka
+	Table Breaks	Zlomy tabuľky
+	Table Cell Style	Štýl bunky tabuľky
+	Table Style...	Štýl tabuľky...
+	Table style	Štýl tabuľky
+	Table...	Tabuľka...
+	Tables	Tabuľky
+	Tag	Značka
+	Tag: {tag}	Značka: {tag}
+	Tan, Tan, Radius	Dotyčnica, dotyčnica, polomer
+	Tan, Tan, Tan	Tri dotyčnice
+	Tangent	Dotyčnica
+	Temporary track point	Dočasný trasovací bod
+	Text	Text
+	Text Editor	Textový editor
+	Text Height	Výška textu
+	Text Objects Only	Iba textové objekty
+	Text Style	Štýl textu
+	Text Style...	Štýl textu...
+	Text alignment X	Zarovnanie textu v osi X
+	Text alignment Y	Zarovnanie textu v osi Y
+	Text and arrows	Text a šípky
+	Text color	Farba textu
+	Text height	Výška textu
+	Text inside	Text vnútri
+	Text inside align	Zarovnanie vnútorného textu
+	Text movement	Presun textu
+	Text offset	Odsadenie textu
+	Text outside align	Zarovnanie vonkajšieho textu
+	Text override	Náhradný text
+	Text pos hor	Vodorovná poloha textu
+	Text pos vert	Zvislá poloha textu
+	Text position X	Poloha textu v osi X
+	Text position Y	Poloha textu v osi Y
+	Text rotation	Otočenie textu
+	Text style	Štýl textu
+	Text to find	Hľadaný text
+	Text vertical position	Zvislá poloha textu
+	Thaw All Layers	Rozmraziť všetky hladiny
+	Thaw Layer	Rozmraziť hladinu
+	The aperture is how near the cursor must come to a point for an object snap to find it.	Dosah určuje, ako blízko k bodu sa musí kurzor priblížiť, aby sa k nemu objekt uchopil.
+	The attributes changed: the value was not applied.	Atribúty sa zmenili. Hodnota sa nepoužila.
+	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	Aktuálny súbor zrejme nie je úplný. Súbor {name} preto zostane bez zmeny a aktuálny súbor sa nahradí.
+	The current file is kept as {name} until the next save.	Aktuálny súbor sa do ďalšieho uloženia zachová pod názvom {name}.
+	The drawing changed. Close the window and open it again.	Výkres sa zmenil. Zatvorte okno a znova ho otvorte.
+	The drawing this window was opened for is closed; nothing was imported.	Výkres, pre ktorý sa toto okno otvorilo, je zatvorený. Nič sa neimportovalo.
+	The graphics device stopped working (a driver reset or a GPU that stopped responding). CADCraft can't draw again until it restarts.	Grafické zariadenie prestalo fungovať. Ovládač sa reštartoval alebo grafický procesor prestal reagovať. CADCraft bude môcť znova vykresľovať až po reštarte aplikácie.
+	The graphics driver reported an error{times}. CADCraft kept running, but the drawing may not display correctly.	Ovládač grafiky nahlásil chybu{times}. CADCraft zostal spustený, výkres sa však nemusí zobraziť správne.
+	There is nothing here yet.	Zatiaľ tu nič nie je.
+	Thicken	Zhrubnúť
+	Thickness	Hrúbka
+	This block is already in the drawing, so its definition is used.	Tento blok už vo výkrese je, preto sa použije jeho definícia.
+	This drawing	Tento výkres
+	This drawing has no blocks with attributes.	Tento výkres neobsahuje bloky s atribútmi.
+	This drawing has no blocks.	Tento výkres neobsahuje bloky.
+	This drawing has no named viewport configurations.	Tento výkres nemá pomenované konfigurácie výrezov.
+	This format can't keep these objects yet: {objects}.	Tento formát zatiaľ nedokáže zachovať tieto objekty: {objects}.
+	This library has no drawings or blocks.	Táto knižnica neobsahuje výkresy ani bloky.
+	Tick size	Veľkosť značky
+	Time	Čas
+	Time-sensitive right-click: a quick click is Enter, holding opens the menu	Rozlišovať dĺžku kliknutia pravým tlačidlom. Krátke kliknutie nahradí Enter, podržanie otvorí ponuku
+	To	Do
+	To get started, create or open a drawing.	Začnite vytvorením alebo otvorením výkresu.
+	Toggle PICKADD (off: each pick replaces the selection)	Prepnúť PICKADD (vypnuté: každé označenie nahradí výber)
+	Toggle PICKADD (on: picks add to the selection)	Prepnúť PICKADD (zapnuté: označené objekty sa pridajú do výberu)
+	Tolerance height	Výška tolerancie
+	Tolerance pos vert	Zvislá poloha tolerancie
+	Tolerance precision	Presnosť tolerancie
+	Tolerance zero suppression	Potlačenie núl v tolerancii
+	Tolerance...	Tolerancia...
+	Tolerances	Tolerancie
+	Tool Bar	Panel nástrojov
+	Tool Sets	Súpravy nástrojov
+	Tools	Nástroje
+	Top	Hore
+	Top center	Hore v strede
+	Top left	Vľavo hore
+	Top right	Vpravo hore
+	Torus	Anuloid
+	Trace	Stopa
+	Track orthogonally only	Trasovať iba kolmo
+	Track using all polar angle settings	Trasovať podľa všetkých nastavených polárnych uhlov
+	Trailing	Koncové
+	Transparency	Priehľadnosť
+	Trim	Orezať
+	True Color	Skutočná farba
+	Turn All Layers On	Zapnúť všetky hladiny
+	Turn Off Layer	Vypnúť hladinu
+	Turn On Layer	Zapnúť hladinu
+	Turn Quick Properties off (QPMODE)	Vypnúť rýchle vlastnosti (QPMODE)
+	Turn on time-sensitive right-click	Rozlišovať dĺžku kliknutia pravým tlačidlom
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Po vypnutí CADCraft sám neponúkne aktualizáciu. Príkaz Pomocník ▸ Vyhľadať aktualizácie… ju naďalej vyhľadá.
+	Turned off, a right-click while a command runs always opens the shortcut menu.	Ak je táto možnosť vypnutá, kliknutie pravým tlačidlom počas vykonávania príkazu vždy otvorí kontextovú ponuku.
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	Po vypnutí sa kliknutie pravým tlačidlom počas vykonávania príkazu riadi nastavením režimu príkazu v prispôsobení kliknutia pravým tlačidlom.
+	Type	Typ
+	Type a command	Zadajte príkaz
+	Type an alias name.	Zadajte názov aliasu.
+	Type of boundary object	Typ hraničného objektu
+	Type something to find	Zadajte hľadaný text
+	Type text; Enter starts a new paragraph	Zadajte text. Klávesom Enter začnete nový odsek
+	UCS	UCS
+	UCS Icon	Ikona používateľského súradnicového systému
+	UCS Icon at Origin	Ikona UCS v počiatku
+	US Survey Feet	Americké geodetické stopy
+	US Survey Inch	Americký geodetický palec
+	US Survey Mile	Americká geodetická míľa
+	US Survey Yard	Americký geodetický yard
+	Underline	Podčiarknutie
+	Undo	Späť
+	Undo (⌘Z)	Späť (⌘Z)
+	Undo Group of commands	Vrátiť späť skupinu príkazov
+	Ungroup	Zrušiť zoskupenie
+	Union	Zjednotenie
+	Unisolate Layer	Zrušiť izoláciu hladiny
+	Unitless	Bez jednotiek
+	Units	Jednotky
+	Units Conversion	Prevod jednotiek
+	Units of new drawings	Jednotky nových výkresov
+	Units to scale inserted content	Jednotky na zmenu mierky vkladaného obsahu
+	Units...	Jednotky...
+	Unload	Uvoľniť
+	Unloaded	Uvoľnené
+	Unlock	Odomknúť
+	Unlock Layer	Odomknúť hladinu
+	Unlock viewport	Odomknúť výrez
+	Unmerge Cells	Rozdeliť zlúčené bunky
+	Unnamed	Bez názvu
+	Unreferenced	Bez odkazu
+	Unresolved	Nevyriešené
+	Unsaved Layer State	Neuložený stav hladín
+	Unsaved changes	Neuložené zmeny
+	Up	Hore
+	Update	Aktualizovať
+	Update Data Links	Aktualizovať prepojenia údajov
+	Update Fields	Aktualizovať polia
+	Upper tolerance	Horná tolerancia
+	Upside down	Hore nohami
+	Use System Setting	Použiť systémové nastavenie
+	Use current origin	Použiť aktuálny počiatok
+	Use for this layout	Použiť pre toto rozloženie
+	Use landing	Použiť vodorovné zakončenie
+	Use object linetype	Použiť typ čiary objektu
+	Use object lineweight	Použiť hrúbku čiary objektu
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Hodnoty čiarok oddeľte medzerami. Kladná hodnota kreslí čiaru, záporná vytvára medzeru a nula označuje bodku.
+	Use system title bar	Použiť systémové záhlavie
+	Use the PDF's line widths	Použiť hrúbky čiar z PDF
+	Use the style's value	Použiť hodnotu zo štýlu
+	User	Používateľ
+	User Parameters	Používateľské parametre
+	User Preferences	Používateľské predvoľby
+	Username	Používateľské meno
+	VP Color	Farba vo výreze
+	VP Freeze	Zmraziť vo výreze
+	Value	Hodnota
+	Value:	Hodnota:
+	Values typed at the command line work too	Hodnoty môžete zadať aj do príkazového riadka
+	Variable	Premenná
+	Variables	Premenné
+	Verify each name to be purged?	Overiť každý názov pred vyčistením?
+	Version	Verzia
+	Version 2000	Verzia 2000
+	Version 2004	Verzia 2004
+	Version 2007	Verzia 2007
+	Version 2010	Verzia 2010
+	Version 2013	Verzia 2013
+	Version 2018	Verzia 2018
+	Version {version}	Verzia {version}
+	Vertical	Zvisle
+	VerticalDistance	Zvislá vzdialenosť
+	View	Zobraziť
+	ViewCube	Kocka pohľadu
+	Viewpoint	Bod pohľadu
+	Viewport	Výrez
+	Viewport Layer Freeze	Zmraziť hladinu vo výreze
+	Viewport Properties	Vlastnosti výrezu
+	Viewport is locked	Výrez je uzamknutý
+	Viewport scale	Mierka výrezu
+	Viewport {id}	Výrez {id}
+	Viewports	Výrezy
+	Visual Effect Settings	Nastavenia vizuálnych efektov
+	Visual Effect Settings...	Nastavenia vizuálnych efektov...
+	Visual Styles	Vizuálne štýly
+	Volume	Objem
+	W	W
+	WCS	WCS
+	What one paper-space unit is on this layout	Čomu v tomto rozložení zodpovedá jedna jednotka výkresového priestoru
+	When a command is active	Keď je aktívny príkaz
+	When no command is active	Keď nie je aktívny žiadny príkaz
+	Where should the data go?	Kam sa majú údaje uložiť?
+	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	Počas vykonávania príkazu krátke kliknutie zodpovedá klávesu Enter a dlhšie kliknutie otvorí kontextovú ponuku.
+	While a command runs:	Počas vykonávania príkazu:
+	White	Biela
+	Who Has	Kto má súbor otvorený
+	Whole words	Celé slová
+	Width	Šírka
+	Width factor	Faktor šírky
+	Window	Okno
+	Window <	Okno <
+	Window selection color:	Farba výberu oknom:
+	Windows desktop	Pracovná plocha systému Windows
+	Wipeout	Prekrytie
+	Wireframe	Drôtový model
+	With	S
+	With no command running, a quick click repeats the last command or runs what was typed.	Ak neprebieha žiadny príkaz, krátkym kliknutím zopakujete posledný príkaz alebo spustíte zadaný príkaz.
+	Word-wrap text?	Zalamovať text po slovách?
+	Working Set	Pracovná množina
+	Workspace	Pracovný priestor
+	Workspace Switching	Prepínanie pracovných priestorov
+	World	Svetový
+	World UCS	Svetový UCS
+	Write Block	Zapísať blok
+	Write Block Pick	Výber na zápis bloku
+	Write Block was opened on another drawing; open it again.	Dialóg zápisu bloku bol otvorený pre iný výkres. Otvorte ho znova.
+	X	X
+	X coordinate	Súradnica X
+	X offset (mm)	Posun X (mm)
+	X-Ray	Röntgenový
+	Xline	Pomocná priamka
+	Xref	Externý odkaz
+	Xref Clip Frame	Rám orezania externého odkazu
+	Xref and Block In-place Editing	Úprava externého odkazu a bloku na mieste
+	Xrefs	Externé odkazy
+	Y	Y
+	Y coordinate	Súradnica Y
+	Y offset (mm)	Posun Y (mm)
+	Yards	Yardy
+	Yellow	Žltá
+	Yes	Áno
+	Your changes will be lost if you don't save them.	Ak zmeny neuložíte, stratia sa.
+	Z	Z
+	Z coordinate	Súradnica Z
+	Zero suppression	Potlačenie núl
+	Zoom	Priblíženie
+	Zoom All	Zobraziť všetko
+	Zoom Dynamic	Dynamické priblíženie
+	Zoom Extents	Zobraziť celý rozsah
+	Zoom In	Priblížiť
+	Zoom Object	Priblížiť objekt
+	Zoom Out	Oddialiť
+	Zoom Previous	Predchádzajúce priblíženie
+	Zoom Realtime	Približovať v reálnom čase
+	Zoom Window	Priblížiť okno
+	Zoom sensitivity	Citlivosť približovania
+	built-in	vstavané
+	contains authoring elements. Open in Block Editor?	obsahuje prvky na tvorbu blokov. Otvoriť v editore blokov?
+	error	chyba
+	milliseconds	milisekúnd
+	min	min
+	objects	objekty
+	overrides built-in	nahrádza vstavaný príkaz
+	{alias} is already defined; select it and use Edit.	Alias {alias} už existuje. Vyberte ho a použite príkaz Upraviť.
+	{command} is an unknown command.	Neznámy príkaz: {command}.
+	{contributors} · {commits}	{contributors} · {commits}
+	{count} differences	Počet rozdielov: {count}
+	{count} more types	Ďalšie typy: {count}
+	{kind} (constraint {id})	{kind} (väzba {id})
+	{kind} constraint {name} = {expression}  (double-click to edit)	Väzba typu {kind}: {name} = {expression}  (upravíte dvojitým kliknutím)
+	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°
+	{n} contributor	Počet prispievateľov: {n}
+	{n} in the working set	Počet položiek v pracovnej množine: {n}
+	{n} more warnings; see the command line.	Ďalšie upozornenia ({n}) nájdete v príkazovom riadku.
+	{objects} written to "{path}".	Do súboru „{path}“ sa zapísalo: {objects}.
+	{property}: that value can't be used here.	{property}: túto hodnotu tu nemožno použiť.
+	ƒx  New User Parameter	ƒx  Nový používateľský parameter
+	ΔLOC	ΔLOC
+	−Bin	−Bin
+	−LOC	−LOC
+	⌘↩ to finish	Dokončite stlačením ⌘↩
+@plural	{n} commit	{n} commit|{n} commity|{n} commitov
+@plural	{n} contributor	{n} prispievateľ|{n} prispievatelia|{n} prispievateľov
+menu	Dimension	Kóta
+menu	Draw	Kresliť
+menu	Edit	Úpravy
+menu	Modify	Upraviť
+menu	View	Pohľad
+	ATTEDIT: another command is still active.	ATTEDIT: stále je aktívny iný príkaz.
+	The attributes changed while this dialog was open. Review them and apply again.	Kým bolo toto dialógové okno otvorené, atribúty sa zmenili. Skontrolujte ich a znova ich použite.
+	Attribute Editor	Editor atribútov
+	Prompt	Výzva
+	invisible	neviditeľné
+	Password	Heslo
+	Reading the file	Načítava sa súbor
+	Converting the DWG	Konvertuje sa súbor DWG
+	Reading the DXF	Načítava sa súbor DXF
+	Reading objects	Načítavajú sa objekty
+	Putting the drawing together	Zostavuje sa výkres
+	New and the first drawing at startup use these units.	Tieto jednotky používa príkaz Nový aj prvý výkres po spustení.
+	Leave the default template empty to start from a blank drawing.	Ak chcete začať s prázdnym výkresom, nechajte pole predvolenej šablóny prázdne.
+	Default template	Predvolená šablóna
+	New plot style table	Nová tabuľka štýlov tlače
+	Color-dependent (.ctb): a style for each color	Podľa farby (.ctb): štýl pre každú farbu
+	Named (.stb): styles that layers and objects name	Pomenované (.stb): hladiny a objekty odkazujú na štýly podľa názvu
+	Start from	Začať od
+	No table: object properties	Bez tabuľky: vlastnosti objektu
+	Save in	Uložiť do
+	Plot styles folder: every drawing can use it	Priečinok štýlov tlače: tabuľku môžu používať všetky výkresy
+	This drawing only	Iba tento výkres
+	New name	Nový názov
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	Premenuje sa iba súbor. Vo výkresoch s vlastnou kópiou tabuľky zostane pôvodný názov.
+	This drawing's layouts that use the table follow the new name.	Rozloženia tohto výkresu, ktoré tabuľku používajú, prevezmú nový názov.
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	Súbor sa odstráni z priečinka štýlov tlače. Túto akciu nemožno vrátiť späť. Výkresy s vlastnou kópiou tabuľky ju budú pri tlači používať aj naďalej.
+	The table is removed from this drawing. Undo brings it back.	Tabuľka sa odstráni z tohto výkresu. Príkazom Späť ju môžete obnoviť.
+	drawing	výkres
+	folder	priečinok
+	Delete...	Odstrániť...
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	Uložené v priečinku štýlov tlače. Pri výbere tabuľky pre rozloženie sa do výkresu uloží kópia. Neskoršie zmeny súboru ju neovplyvnia.
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	Uložené v tomto výkrese, ktorý tabuľku používa pri tlači. Rovnomenný súbor v priečinku štýlov tlače je uvedený samostatne.
+	Kept in this drawing only.	Uložené iba v tomto výkrese.
+	Use for Model	Použiť pre model
+	Plot styles folder:	Priečinok štýlov tlače:
+	Open folder	Otvoriť priečinok
+	There is no plot styles folder here: tables are kept in the drawing.	Priečinok štýlov tlače tu nie je dostupný. Tabuľky sa ukladajú vo výkrese.
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	Po otvorení súbor uložil iný program alebo používateľ. Prepísaním nahradíte tieto zmeny aktuálnym výkresom.
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	Príkazom Uložiť ako zachováte obe verzie. Výkres sa uloží do nového súboru a súbor na disku sa nezmení.
+	Overwrite	Prepísať
+	Source	Zdroj
+	Destination	Cieľ

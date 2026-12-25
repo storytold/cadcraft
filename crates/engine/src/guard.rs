@@ -44,6 +44,20 @@ impl Guarded {
 }
 
 impl Interactive for Guarded {
+    fn vertex_markers(&self, s: &Session) -> Vec<(Vec2, bool)> {
+        if self.broken.get().is_some() {
+            return Vec::new();
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.vertex_markers(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in vertex markers"));
+            Vec::new()
+        })
+    }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.picks_raw_vertex())).unwrap_or(false)
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
@@ -65,6 +79,9 @@ impl Interactive for Guarded {
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))
+    }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.adopt_clipboard(s))).unwrap_or(false)
     }
     fn cancelled(&mut self, s: &mut Session) {
         if self.broken.get().is_none()
@@ -318,7 +335,8 @@ pub(crate) mod tests {
         let machine = Guarded::create("panictest", factory, s)?;
         let st = s.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        s.running = Some(Running { id: "panictest".into(), machine, before, selection_before });
+        let started = before.clone();
+        s.running = Some(Running { id: "panictest".into(), machine, before, started, selection_before, doc_uid: st.uid });
         s.feed(None)
     }
 

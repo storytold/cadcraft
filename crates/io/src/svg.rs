@@ -5,9 +5,45 @@ use cadcraft_doc::{Drawing, Space};
 use cadcraft_geom::Bounds2;
 use cadcraft_render::Kind;
 
+/// The background of an SVG export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SvgBackground {
+    /// A white page rectangle behind the drawing, as before.
+    #[default]
+    White,
+    /// No page background: the SVG is transparent wherever nothing is drawn.
+    Transparent,
+}
+
+impl SvgBackground {
+    /// Parse `white` or `transparent` (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("white") {
+            Some(Self::White)
+        } else if s.eq_ignore_ascii_case("transparent") {
+            Some(Self::Transparent)
+        } else {
+            None
+        }
+    }
+
+    /// The option name (`white` or `transparent`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::White => "white",
+            Self::Transparent => "transparent",
+        }
+    }
+}
+
 /// Export with a white background (colour 7 prints black), fitted to the extents.
 pub fn export(d: &Drawing, space: &Space) -> String {
     export_window(d, space, None)
+}
+
+/// [`export`] with `background`.
+pub fn export_with_background(d: &Drawing, space: &Space, background: SvgBackground) -> String {
+    export_window_with_background(d, space, None, background)
 }
 
 /// Export showing exactly `window` (the `viewBox`; geometry outside it is clipped by the viewer),
@@ -15,6 +51,11 @@ pub fn export(d: &Drawing, space: &Space) -> String {
 /// transparency, as on screen.
 pub fn export_window(d: &Drawing, space: &Space, window: Option<Bounds2>) -> String {
     export_window_with(d, space, window, true)
+}
+
+/// [`export_window`] with `background`.
+pub fn export_window_with_background(d: &Drawing, space: &Space, window: Option<Bounds2>, background: SvgBackground) -> String {
+    export_noted_with(d, space, window, true, background).0
 }
 
 /// [`export_window`], also returning the dashed runs it drew continuous because of a dash limit
@@ -30,8 +71,24 @@ pub fn export_window_with(d: &Drawing, space: &Space, window: Option<Bounds2>, t
 
 /// [`export_window_with`] and the list's [`cadcraft_render::DisplayList::undashed`].
 pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool) -> (String, usize) {
+    export_noted_with(d, space, window, transparency, SvgBackground::White)
+}
+
+/// [`export_noted`] with `background`.
+pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
+    let output = render(d, space, window, transparency, background);
+    (output.svg, output.undashed)
+}
+
+pub(super) struct Output {
+    pub svg: String,
+    pub undashed: usize,
+    pub has_geometry: bool,
+}
+
+pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    (export_list(&list, window), list.undashed)
+    render_list(&list, window, None, background, None)
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -40,8 +97,47 @@ fn opacity(p: &cadcraft_render::DPrim) -> Option<String> {
     (p.transparency != 0).then(|| format!("{:.2}", f64::from(p.alpha()) / 255.0))
 }
 
-/// Write a display list (as [`export_window`] does for a space's own).
+/// Write a display list (as [`export_window`] does for a space's own) on a white background.
 pub fn export_list(list: &cadcraft_render::DisplayList, window: Option<Bounds2>) -> String {
+    export_list_with(list, window, None, SvgBackground::White)
+}
+
+/// [`export_list`] with `background`; without a page background (transparent), no full-page white
+/// rectangle is written, so empty areas stay transparent and the drawing shows through.
+pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: Option<Bounds2>, background: SvgBackground) -> String {
+    export_list_with(list, window, None, background)
+}
+
+/// [`export_list_with_background`] clipping further to `polygon` (a twisted plot window), if
+/// given: geometry past its slanted edges stays out of the output.
+pub fn export_list_with(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+) -> String {
+    render_list(list, window, polygon, background, None).svg
+}
+
+/// Write a plot. Pass millimetres per display-list unit when plotting with lineweights,
+/// or `None` to use the legacy SVG hairline for all strokes.
+pub(crate) fn export_plot_list(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+    mm_per_unit: Option<f64>,
+) -> String {
+    render_list(list, window, polygon, background, mm_per_unit).svg
+}
+
+fn render_list(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+    mm_per_unit: Option<f64>,
+) -> Output {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
     // A single point (or a zero-size window) has no extent: show a unit box centred on it.
@@ -74,14 +170,44 @@ pub fn export_list(list: &cadcraft_render::DisplayList, window: Option<Bounds2>)
         .attr("width", format!("{:.0}", 1600.0))
         .attr("height", format!("{:.0}", 1600.0 * vh / vw))
         .open();
-    writer.tag("rect").attr("width", "100%").attr("height", "100%").attr("fill", "white").empty();
+    if background == SvgBackground::White {
+        writer.tag("rect").attr("width", "100%").attr("height", "100%").attr("fill", "white").empty();
+    }
     let white = Rgb(255, 255, 255);
     let tx = |x: f64| x - x0;
     let ty = |y: f64| y1 - y;
+    // A twisted window clips to its rotated polygon, not the viewBox rectangle:
+    // geometry past the slanted edges stays out of the output.
+    let clipped = polygon.is_some();
+    if let Some(poly) = polygon {
+        let points = craft_svg::drawing_write::points(poly.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
+        writer.tag("clipPath").attr("id", "twist-window").open();
+        writer.tag("polygon").attr("points", points).empty();
+        writer.close();
+        writer.tag("g").attr("clip-path", "url(#twist-window)").open();
+    }
+    // Count only what the primitive loop writes. The page and clip are not drawing
+    // geometry, and some primitives (such as images) write no SVG element. A wipeout's
+    // white mask alone leaves the page looking blank, so masks don't count either.
+    let mut geometry_bytes = 0;
     for p in &list.prims {
+        let before = writer.len();
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
         let pts = list.points(p);
+        let stroke_width = || {
+            // SVG cannot draw a zero-width stroke. Use a thin paper width for 0.00 mm
+            // when lineweights are enabled, independent of the viewBox or paper size.
+            const ZERO_LINEWEIGHT_MM: f64 = 0.01;
+            let paper_width = if p.lw == 0.0 { ZERO_LINEWEIGHT_MM } else { f64::from(p.lw) };
+            let width = mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| *w > 0.0 && w.is_finite());
+            let Some(width) = width else { return num(stroke, dp).to_string() };
+            // Widths in plot units can be much smaller than the legacy hairline.
+            // Give them enough digits of their own, using SVG's exponent notation
+            // when fixed decimals would need more than the writer's precision cap.
+            let places = 6.0 - width.log10().floor();
+            if places > 15.0 { format!("{width:.6e}") } else { num(width, dp.max(places as usize)).to_string() }
+        };
         match p.kind {
             Kind::Polyline => {
                 let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
@@ -89,7 +215,7 @@ pub fn export_list(list: &cadcraft_render::DisplayList, window: Option<Bounds2>)
                 if let Some(op) = &op {
                     tag = tag.attr("opacity", op);
                 }
-                tag.attr("stroke-width", num(stroke, dp))
+                tag.attr("stroke-width", stroke_width())
                     .attr("stroke-linecap", "round")
                     .attr("stroke-linejoin", "round")
                     .attr("points", points)
@@ -133,11 +259,96 @@ pub fn export_list(list: &cadcraft_render::DisplayList, window: Option<Bounds2>)
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
                     }
-                    tag.attr("stroke-width", num(stroke, dp)).empty();
+                    tag.attr("stroke-width", stroke_width()).empty();
                 }
             }
         }
+        if p.kind != Kind::Mask {
+            geometry_bytes += writer.len() - before;
+        }
+    }
+    let has_geometry = geometry_bytes > 0;
+    if clipped {
+        writer.close();
     }
     writer.close();
-    writer.finish()
+    Output { svg: writer.finish(), undashed: list.undashed, has_geometry }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space};
+    use cadcraft_geom::{Vec2, Vec3};
+
+    const PAGE_RECT: &str = r#"width="100%" height="100%" fill="white""#;
+
+    fn drawing() -> Drawing {
+        let mut d = Drawing::new_metric();
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_default_svg_export_keeps_the_white_page_rectangle() {
+        let svg = export(&drawing(), &Space::Model);
+        assert!(svg.contains(PAGE_RECT), "{svg}");
+        assert!(svg.contains("<polyline"), "the drawing is written");
+    }
+
+    #[test]
+    fn a_transparent_svg_export_omits_the_white_page_rectangle() {
+        let svg = export_with_background(&drawing(), &Space::Model, SvgBackground::Transparent);
+        assert!(!svg.contains(PAGE_RECT), "{svg}");
+        assert!(!svg.contains(r#"fill="white""#), "no white page fill in the transparent export: {svg}");
+        assert!(svg.contains("<polyline"), "the drawing is still written");
+    }
+
+    #[test]
+    fn a_transparent_window_export_of_an_empty_list_has_no_page_rectangle() {
+        let empty = cadcraft_render::DisplayList::default();
+        let white = export_list(&empty, None);
+        assert!(white.contains(PAGE_RECT), "{white}");
+        let clear = export_list_with_background(&empty, None, SvgBackground::Transparent);
+        assert!(!clear.contains("rect"), "{clear}");
+    }
+
+    #[test]
+    fn a_transparent_export_keeps_a_wipeout_mask_fill() {
+        let mut d = drawing();
+        let boundary = vec![Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];
+        d.add(&Space::Model, Common::default(), EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary })).unwrap();
+        let svg = export_with_background(&d, &Space::Model, SvgBackground::Transparent);
+        assert!(!svg.contains(PAGE_RECT), "the page background is omitted: {svg}");
+        assert!(svg.contains(r##"<path fill="#ffffff""##), "the WIPEOUT mask still paints white: {svg}");
+    }
+
+    fn wipeout_only(frames: i64) -> Drawing {
+        let mut d = Drawing::new_metric();
+        let boundary = vec![Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];
+        d.add(&Space::Model, Common::default(), EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary })).unwrap();
+        d.header.set_i64("WIPEOUTFRAME", frames);
+        d
+    }
+
+    #[test]
+    fn a_wipeout_mask_alone_is_not_visible_geometry() {
+        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgBackground::White);
+        assert!(output.svg.contains(r##"<path fill="#ffffff""##), "the mask is still painted: {}", output.svg);
+        assert!(!output.has_geometry, "a white mask on a white page looks blank");
+    }
+
+    #[test]
+    fn a_wipeout_frame_is_visible_geometry() {
+        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgBackground::White).has_geometry);
+    }
+
+    #[test]
+    fn a_line_with_a_frameless_wipeout_is_visible_geometry() {
+        let mut d = wipeout_only(0);
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        assert!(render(&d, &Space::Model, None, true, SvgBackground::White).has_geometry);
+    }
 }

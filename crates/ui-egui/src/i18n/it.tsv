@@ -81,6 +81,13 @@ menu	Modify	Edita
 	Array	Serie
 	Attach	Associa
 	Attribute	Attributo
+	All layouts	Tutti i layout
+	Only this one	Solo questo
+	Plot several sheets	Stampa più fogli
+	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	{n} fogli in un solo PDF, ciascuno con la propria impostazione pagina (si modificano nel Gestore impostazioni pagina):
+	{n} sheets	{n} fogli
+	Select all	Seleziona tutti
+	{n} layouts selected: a change applies to all of them	{n} layout selezionati: una modifica vale per tutti
 	Attribute Definition	Definizione di attributo
 	Attribute Display	Visualizzazione attributi
 	Audit	Controlla
@@ -476,6 +483,13 @@ menu	Modify	Edita
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	Layer visualizzati: {shown} di {total}.   Layer corrente: {layer}
 	Layout	Layout
 	Layout list	Elenco layout
+	Layout Mode	Modo layout
+	Show, move, resize and add the model area of every layout	Mostra, sposta, ridimensiona e aggiunge l'area del modello di ogni layout
+	locked	bloccato
+	The viewport of layout {name} is locked: unlock it to change its area	Il viewport del layout {name} è bloccato: sbloccalo per cambiarne l'area
+	Layout Areas	Aree dei layout
+	Set Layout Area	Imposta area del layout
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	Modo layout: clicca un rettangolo per selezionarlo, clicca un grip e poi dove metterlo, clicca due volte su un punto vuoto per aggiungere un layout, doppio clic per aprire
 	Leader	Direttrice
 	Leaders Only	Solo direttrici
 	Left	Sinistra
@@ -1438,6 +1452,16 @@ menu	Modify	Edita
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Mostra una semplice barra del titolo con i pulsanti della finestra sopra quella di CADCraft. GNOME non disegna barre del titolo per le app, quindi questa non segue il suo tema.
 	Check for updates when CADCraft starts	Controlla gli aggiornamenti all'avvio di CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Se disattivato, CADCraft non propone mai un aggiornamento da solo; Aiuto ▸ Verifica aggiornamenti… continua a controllare.
+# Save As dialog: file type, version, binary DXF.
+	Save As (file picker)	Salva con nome (selezione file)
+	File type	Tipo di file
+	Save...	Salva...
+	Binary DXF	DXF binario
+	An export of the drawing as shown: the drawing keeps its own file.	Un'esportazione del disegno com'è mostrato: il disegno mantiene il proprio file.
+	Units of new drawings	Unità dei nuovi disegni
+	Imperial (inches)	Imperiali (pollici)
+	Metric (millimetres)	Metriche (millimetri)
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Nuovo e il primo disegno all'avvio usano queste unità, a meno che non sia impostato un modello predefinito (QNEWTEMPLATE).
 
 # ArtCraft feature naming
 	Additional Tools	Strumenti aggiuntivi
@@ -1445,3 +1469,6 @@ menu	Modify	Edita
 	Block name:	Nome blocco:
 	Tag: {tag}	Etichetta: {tag}
 	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati
+	Drawing list	Elenco disegni
+	Scroll tabs left	Scorri le schede a sinistra
+	Scroll tabs right	Scorri le schede a destra

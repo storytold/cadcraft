@@ -17,6 +17,9 @@ cadcraft-cli mcp
 cadcraft-cli mcp --headless
 ```
 
+The Linux AppImage bundles the CLI: `CADCraft.AppImage cli <args>` runs `cadcraft-cli <args>`, so
+`/path/to/CADCraft.AppImage cli mcp` works wherever `cadcraft-cli mcp` appears here.
+
 ### Agents in the open window
 
 While the launcher's switch names CADCraft (the suite's `AI-MCP` flag is on), the open app serves its
@@ -120,6 +123,8 @@ configuration works across the suite) keep the agent to the folders you give it:
 - A command runs under the roots only if it is classified (`crates/engine/src/file_access/commands.rs`):
   one nobody classified is refused, whatever it does. `drawingrecovery` is refused, and SAVEFILEPATH
   can't be changed, because both work on the server's autosave folder.
+- While the roots are in force, LISP `getenv` does not read the process's variables. It answers
+  only what `setenv` set under the roots in the same session, else nil.
 - SHX fonts beside an opened drawing are searched, and each file the search would open there is
   checked against the roots first, whatever its name: a font that is a link leading out of the
   roots is skipped, and the rest of the folder is still used.

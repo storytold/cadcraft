@@ -33,8 +33,12 @@ pub struct DocState {
     /// Block Editor, a change taken back, or a command putting an earlier drawing back through
     /// [`DocState::restore_drawing`]), or attribute sets were rebuilt in place (ATTSYNC,
     /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
-    /// record.
+    /// record. A LINE continued with Enter ends after one too: its saved start is of the state
+    /// before.
     pub(crate) names_epoch: u64,
+    /// How many times the Block Editor was opened or closed: each puts another drawing on show in
+    /// this document, so a point given before it was given in another drawing.
+    pub(crate) editor_epoch: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -63,11 +67,14 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
-    /// Opening the drawing could not fit it in a view (#3812), and the command line says so:
-    /// OPEN, for its own extents (the xref pass after it then does not say it again), or the xref
-    /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
-    /// The replies of OPEN and RECOVER report it.
+    /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
+    /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
+    /// The name of the saved layer state last restored in this drawing (`layerstate.restore`, by
+    /// any route), followed through a rename and dropped with a delete. When several saved states
+    /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
+    /// saved.
+    pub restored_layer_state: Option<String>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -90,6 +97,7 @@ impl DocState {
             title: title.into(),
             revision: 1,
             names_epoch: 0,
+            editor_epoch: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -104,6 +112,7 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            restored_layer_state: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -243,6 +252,11 @@ impl DocState {
     pub fn paper_view(&self) -> View {
         self.views.iter().find(|(s, _)| *s == self.space).map(|(_, v)| *v).unwrap_or_default()
     }
+    /// The Model tab's live view (centre, height and twist), if this session has shown it. On a
+    /// tiled Model tab the current tile's view lives here, not in the drawing's saved tiles.
+    pub fn live_model_view(&self) -> Option<View> {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v)
+    }
     /// The screen view. Inside an MSPACE viewport this is the model-space view that maps the
     /// screen consistently with the paper view, so picks, snaps and previews work in model units.
     pub fn view(&self) -> View {
@@ -325,10 +339,15 @@ impl DocState {
         if active.and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist) == twist {
             return;
         }
+        // The tile carries the previous tile's display aspect when there was
+        // one, else the writer's own fallback (1.6) — never a 1.0 placeholder:
+        // the writer fits the saved view through the aspect it writes
+        // (group 41), so a placeholder would fit twisted views wrong.
+        let aspect = active.and_then(|c| c.tiles.first()).filter(|t| t.aspect.is_finite() && t.aspect > 0.0).map(|t| t.aspect).unwrap_or(1.6);
         let d = Arc::make_mut(&mut self.doc);
         d.vports.retain(|c| !c.is_active());
         if twist != 0.0 {
-            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect: 1.0, twist };
+            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect, twist };
             d.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
         }
     }
@@ -388,6 +407,26 @@ impl DocState {
             None => f,
         };
         self.try_set_view(v)
+    }
+    /// Whether OPEN and RECOVER say the drawing is too large for a view, and their replies report
+    /// it: `open_fit_refused`, except on a layout with no sheet view of its own, which shows a fit
+    /// of its own (its first frame makes it at the canvas's size) and is not refused.
+    pub(crate) fn view_refused(&self) -> bool {
+        let sheetless = matches!(&self.space, Space::Paper(n) if self.doc.layout(n).is_some_and(|l| crate::view::sheet_view(l).is_none()));
+        self.open_fit_refused && !sheetless
+    }
+    /// The Model tab's own view, whichever tab is shown (the default view before one is set).
+    pub(crate) fn model_view(&self) -> View {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v).unwrap_or_default()
+    }
+    /// [`Self::set_view_quiet`] for the Model tab, whichever tab is shown: a drawing that opened
+    /// on a layout fits its model space (xrefs loaded after the open) without touching the sheet's view.
+    pub(crate) fn set_model_view_quiet(&mut self, v: View) {
+        let shown = std::mem::replace(&mut self.space, Space::Model);
+        let mspace = self.mspace.take();
+        self.set_view_quiet(v);
+        self.space = shown;
+        self.mspace = mspace;
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {
