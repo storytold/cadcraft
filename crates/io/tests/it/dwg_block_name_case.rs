@@ -239,7 +239,9 @@ fn an_xref_under_a_new_name_keeps_the_settings_of_its_layers() -> TestResult {
     let sheet = Space::Paper(d.layouts[0].name.clone());
     let sees = d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["SITE|WALLS".into()])))?;
     red_in(&mut d, "SITE|WALLS", sees);
+    let next = d.clone().new_handle();
     let back = through_dwg(&d, Version::R2018)?;
+    assert_eq!(d.new_handle().0, next.0 + 1, "the save gave out handles of the open drawing");
     let viewports = back.layouts[0].entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some((e.handle, v)) } else { None });
     let (sees, frozen) = viewports.map(|(h, v)| (h, v.frozen_layers.clone())).find(|(_, f)| !f.is_empty()).ok_or("no viewport")?;
     assert_eq!(frozen, ["SITE|WALLS", "site_2|WALLS"]);
@@ -266,11 +268,20 @@ fn an_xref_takes_the_layers_of_its_own_to_its_new_name() -> TestResult {
     attach(&mut d, "é", "b/e.dwg");
     let layers = [("É|WALLS", 3), ("é|WALLS", 2), ("é_2|WALLS", 5)];
     d.layers.extend(layers.map(|(name, color)| Layer { name: name.into(), color: Color::Index(color), ..Layer::default() }));
+    d.linetypes.push(Linetype { name: "é|DASHES".into(), ..Linetype::continuous() });
+    // The host uses them too.
+    d.layers.push(Layer { name: "HOST".into(), linetype: "é|DASHES".into(), ..Layer::default() });
+    d.header.set_str("CLAYER", "é|WALLS");
+    d.add(&Space::Model, Common { layer: "é|WALLS".into(), linetype: "é|DASHES".into(), ..Common::default() }, line())?;
     let sheet = Space::Paper(d.layouts[0].name.clone());
     let sees = d.add(&sheet, Common::default(), EntityKind::Viewport(viewport(vec!["é|WALLS".into()])))?;
     red_in(&mut d, "é|WALLS", sees);
     let back = through_dwg(&d, Version::R2018)?;
     assert_eq!(back.block("é_3").and_then(|b| b.xref_path.as_deref()), Some("b/e.dwg"));
+    let on = &back.model.iter().next().ok_or("no line")?.common;
+    assert_eq!((on.layer.as_str(), on.linetype.as_str()), ("é_3|WALLS", "é_3|DASHES"));
+    assert_eq!(back.layer("HOST").map(|l| l.linetype.as_str()), Some("é_3|DASHES"));
+    assert_eq!(back.header.str("CLAYER", "0"), "é_3|WALLS");
     let mut walls: Vec<_> = back.layers.iter().filter(|l| l.name.ends_with("|WALLS")).map(|l| (l.name.as_str(), l.color)).collect();
     walls.sort_by_key(|(name, _)| *name);
     assert_eq!(walls, [("É|WALLS", Color::Index(3)), ("é_2|WALLS", Color::Index(5)), ("é_3|WALLS", Color::Index(2))]);

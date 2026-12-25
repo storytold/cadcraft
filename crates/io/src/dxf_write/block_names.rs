@@ -88,6 +88,8 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
         names.get(key).cloned()
     };
     let mut out = d.clone();
+    // The handles given out here are the file's: the open drawing goes on where it was.
+    out.detach_floor();
     for (from, to) in &names {
         if let Some(mut block) = out.blocks.remove(from) {
             Arc::make_mut(&mut block).name.clone_from(to);
@@ -148,7 +150,7 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
 /// name `to`: the layers and their linetypes, what the viewports and the layer states set for
 /// them, and what is kept for them. Two xrefs whose names differ only in the case of ASCII letters
 /// have one set of layers between them in the open drawing (`shared`), so `to` gets a copy;
-/// otherwise the layers are the xref's own and take its new name.
+/// otherwise the layers are the xref's own and take its new name, also where the host names them.
 fn layers_of_xref(d: &mut Drawing, from: &str, to: &str, shared: bool) {
     let its = |name: &str| {
         let (xref, own) = name.split_once('|')?;
@@ -182,7 +184,48 @@ fn layers_of_xref(d: &mut Drawing, from: &str, to: &str, shared: bool) {
     };
     if shared {
         copy_kept(d, role);
-    } else if d.foreign.records.keys().chain(d.foreign.targets.values()).any(|k| role(k).is_some()) {
+        return;
+    }
+    // The host can draw on them, and give their linetypes to its own layers.
+    let follow = |name: &mut String| {
+        if let Some(renamed) = its(name) {
+            *name = renamed;
+        }
+    };
+    d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|s| &mut s.layers)).for_each(|l| follow(&mut l.linetype));
+    d.dim_styles.iter_mut().for_each(|s| [&mut s.dim_linetype, &mut s.ext_linetype1, &mut s.ext_linetype2].into_iter().for_each(follow));
+    for var in ["CLAYER", "CELTYPE"] {
+        if let Some(renamed) = d.header.get(var).and_then(|v| its(v.as_str()?)) {
+            d.header.set_str(var, &renamed);
+        }
+    }
+    let on_them = |e: &cadcraft_doc::Entity| {
+        let used = |name: &Option<String>| name.as_deref().is_some_and(|n| its(n).is_some());
+        let attribs = if let EntityKind::Insert(i) = &e.kind { &i.attribs[..] } else { &[] };
+        let definition = if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None };
+        let in_attribs = attribs.iter().chain(definition).any(|a| used(&a.props.layer) || used(&a.props.linetype));
+        (in_attribs || its(&e.common.layer).is_some() || its(&e.common.linetype).is_some()).then_some(())
+    };
+    let renamed = |e: &mut cadcraft_doc::Entity, (): ()| {
+        follow(&mut e.common.layer);
+        follow(&mut e.common.linetype);
+        let props = |a: &mut cadcraft_doc::Attrib| a.props.layer.iter_mut().chain(&mut a.props.linetype).for_each(follow);
+        match &mut e.kind {
+            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(props),
+            EntityKind::AttDef(a) => props(a),
+            _ => {}
+        }
+    };
+    d.model.modify_each(on_them, renamed);
+    for layout in &mut d.layouts {
+        layout.entities.modify_each(on_them, renamed);
+    }
+    for block in d.blocks.values_mut() {
+        if block.entities.iter().any(|e| on_them(e).is_some()) {
+            Arc::make_mut(block).entities.modify_each(on_them, renamed);
+        }
+    }
+    if d.foreign.records.keys().chain(d.foreign.targets.values()).any(|k| role(k).is_some()) {
         let kept = Arc::make_mut(&mut d.foreign);
         kept.records = std::mem::take(&mut kept.records).into_iter().map(|(k, extra)| (role(&k).unwrap_or(k), extra)).collect();
         for target in kept.targets.values_mut() {
