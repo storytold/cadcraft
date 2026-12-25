@@ -907,3 +907,28 @@ fn an_xref_never_takes_what_is_not_its_own() {
     assert_eq!(radius(d, "site_2|Door"), 1.0, "{xref}");
     assert!(d.text_styles.iter().any(|t| t.name == "site_3|Notes"), "{xref}");
 }
+
+/// The same for a layer that comes along with the sheet of a template.
+#[test]
+fn an_xref_of_a_template_never_takes_a_layer_that_comes_along() {
+    crate::refedit_xref::hooks();
+    let mut src = Drawing::new_metric();
+    for (name, path) in [("SITE", "a/missing.dwg"), ("site", "b/missing.dwg")] {
+        src.blocks.insert(name.into(), Arc::new(Block { xref_path: Some(path.into()), ..Block::new(name) }));
+    }
+    src.layers.push(cadcraft_engine::doc::Layer { name: "site_2|Walls".into(), ..Default::default() });
+    let mut wall = disc(2.0);
+    wall.common.layer = "site_2|Walls".into();
+    for mut e in [reference("SITE"), reference("site"), wall] {
+        e.handle = src.new_handle();
+        src.layouts[0].entities.push(e);
+    }
+    let sheet = src.layouts[0].name.clone();
+    let temp = crate::temp_dir::TempDir::new("block-name-case-prefix");
+    let path = temp.file("sheet.dxf", cadcraft_io::write(&src, "sheet.dxf").unwrap());
+    let mut s = Session::new();
+    s.execute("layout.template", &json!({"path":path,"layouts":[sheet]})).unwrap();
+    let xref = s.doc().unwrap().blocks.values().find(|b| b.xref_path.is_some() && b.name != "SITE").unwrap().name.clone();
+    s.execute("-xref", &json!({"option":"detach","names":xref})).unwrap();
+    assert!(s.doc().unwrap().layer("site_2|Walls").is_some(), "{xref}");
+}
