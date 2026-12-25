@@ -10,6 +10,7 @@
 use cadcraft_doc::{DimKind, DimStyle, Dimension};
 use cadcraft_fonts::{MTextParams, TextFont};
 use cadcraft_geom::Vec2;
+use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
 
 use crate::units::{NumFormat, format_decimal, format_linear};
 
@@ -647,67 +648,118 @@ fn is_code_char(c: char) -> bool {
     matches!(c.to_ascii_lowercase(), 'd' | 'p' | 'c' | '%' | 'u' | 'o') || c.is_ascii_digit()
 }
 
-/// The character of the `\U+XXXX` escape at `chars[i]`, as `plain_mtext` reads it.
-fn unicode_escape_at(chars: &[char], i: usize) -> Option<char> {
-    if !matches!(chars.get(i + 1), Some('U' | 'u')) || chars.get(i + 2) != Some(&'+') {
+/// The four hex digits at the start of `s`, as a number.
+fn hex4(s: &str) -> Option<u32> {
+    let digits = s.get(..4)?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let hex: String = chars.get(i + 3..i + 7)?.iter().collect();
-    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'))
+    u32::from_str_radix(digits, 16).ok()
 }
 
-/// The items of formatted contents, and the markup after the last one.
+/// The character of the `\U+XXXX` or `\M+nXXXX` escape at the start of `rest`, and its length in
+/// bytes, as `craft_dxf::mtext::unescape_codes` reads it before the tokenizer does: a surrogate
+/// pair is one character, a lone surrogate U+FFFD, and an `\M+` code page is `mif_escape_at`'s.
+fn unicode_escape(rest: &str) -> Option<(char, usize)> {
+    if let Some(unit) = rest.strip_prefix("\\U+").and_then(hex4) {
+        if !(0xD800..0xDC00).contains(&unit) {
+            return Some((char::from_u32(unit).unwrap_or('\u{fffd}'), 7));
+        }
+        let low = rest.get(7..).and_then(|s| s.strip_prefix("\\U+")).and_then(hex4).filter(|lo| (0xDC00..0xE000).contains(lo));
+        return Some(match low {
+            Some(lo) => (char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (lo - 0xDC00)).unwrap_or('\u{fffd}'), 14),
+            None => ('\u{fffd}', 7),
+        });
+    }
+    let m = rest.strip_prefix("\\M+")?;
+    if m.get(..1).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())) && m.get(1..).and_then(hex4).is_some() {
+        let chars: Vec<char> = rest.chars().take(8).collect();
+        return Some((craft_dxf::mif_escape_at(&chars, 0).unwrap_or('\u{fffd}'), 8));
+    }
+    None
+}
+
+/// The items of formatted contents, and the markup after the last one. What each escape shows
+/// and hides is the shared tokenizer's (`craft_dxf::mtext_tokens`, read as `plain_mtext` reads
+/// it): a stack's argument is text, an argument code hides its argument to the `;`, the
+/// underline and overline codes hide nothing, and a code the tokenizer does not know is shown as
+/// a backslash followed by the text after it, which is read on as text.
 fn split_items(text: &str) -> (Vec<Item>, String) {
-    let chars: Vec<char> = text.chars().collect();
     let mut items: Vec<Item> = Vec::new();
     let mut markup = String::new();
-    let mut i = 0;
-    while let Some(&c) = chars.get(i) {
-        let (ch, len) = match c {
-            '{' | '}' => {
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '{' || c == '}' {
+            markup.push(c);
+            rest = &rest[1..];
+            continue;
+        }
+        if c == '\r' {
+            // `plain_mtext` drops a carriage return.
+            markup.push(c);
+            rest = &rest[1..];
+            continue;
+        }
+        if c != '\\' {
+            items.push(Item { markup: std::mem::take(&mut markup), ch: c, raw: c.to_string() });
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        if let Some((ch, len)) = unicode_escape(rest) {
+            items.push(Item { markup: std::mem::take(&mut markup), ch, raw: rest[..len].to_string() });
+            rest = &rest[len..];
+            continue;
+        }
+        match Tokens::new(rest, StackMode::Plain).next() {
+            // A trailing lone backslash is dropped by `plain_mtext`. The tokenizer returns no
+            // other token for a backslash that is followed by text, so the rest is this case too.
+            None | Some(Token::Char(_) | Token::OpenGroup | Token::CloseGroup) => {
                 markup.push(c);
-                i += 1;
-                continue;
+                rest = &rest[1..];
             }
-            '\\' => {
-                if let Some(u) = unicode_escape_at(&chars, i) {
-                    (u, 7)
-                } else {
-                    match chars.get(i + 1).copied() {
-                        // A trailing lone backslash is dropped by `plain_mtext`.
-                        None => {
-                            markup.push(c);
-                            i += 1;
-                            continue;
-                        }
-                        Some(n @ ('\\' | '{' | '}')) => (n, 2),
-                        Some('~') => (' ', 2),
-                        Some('P' | 'N') => ('\n', 2),
-                        Some(n) if n.is_ascii_alphabetic() => {
-                            // A format code: its argument runs to the `;`, or to the end. The
-                            // underline and overline codes take none.
-                            let end = if "LlOoKk".contains(n) {
-                                i + 2
-                            } else {
-                                chars[i..].iter().position(|&x| x == ';').map_or(chars.len(), |p| i + p + 1)
-                            };
-                            markup.extend(&chars[i..end]);
-                            i = end;
-                            continue;
-                        }
-                        // A backslash before anything else is text, as it is shown.
-                        Some(_) => ('\\', 1),
-                    }
+            Some(Token::Stack(arg)) => {
+                // The argument runs to the `;`, or to the end: `end` is past it, `stop` past the `;`.
+                let end = "\\S".len() + arg.len();
+                let stop = end + usize::from(rest[end..].starts_with(';'));
+                // The stack shows its text with `^` and `#` as `/`, and `plain_mtext` drops the
+                // slashes at its end: those are markup, as are the bytes of the code itself.
+                let shown = arg.trim_end_matches(['^', '#', '/']).len();
+                markup.push_str("\\S");
+                for raw in arg[..shown].chars() {
+                    let ch = if matches!(raw, '^' | '#') { '/' } else { raw };
+                    items.push(Item { markup: std::mem::take(&mut markup), ch, raw: raw.to_string() });
                 }
+                markup.push_str(&arg[shown..]);
+                markup.push_str(&rest[end..stop]);
+                rest = &rest[stop..];
             }
-            c => (c, 1),
-        };
-        let raw: String = chars[i..i + len].iter().collect();
-        items.push(Item { markup: std::mem::take(&mut markup), ch, raw });
-        i += len;
+            Some(Token::Argument(code, arg)) => {
+                let end = 1 + code.len_utf8() + arg.len();
+                let stop = end + usize::from(rest[end..].starts_with(';'));
+                markup.push_str(&rest[..stop]);
+                rest = &rest[stop..];
+            }
+            Some(Token::Control(code)) => {
+                let (ch, shown) = match code {
+                    'P' | 'N' => ('\n', true),
+                    '~' => (' ', true),
+                    '\\' | '{' | '}' => (code, true),
+                    _ => (code, false),
+                };
+                if shown {
+                    items.push(Item { markup: std::mem::take(&mut markup), ch, raw: rest[..2].to_string() });
+                } else {
+                    markup.push_str(&rest[..2]);
+                }
+                rest = &rest[2..];
+            }
+            // The code is shown as typed: the backslash is an item of its own, and the code is
+            // read on from the next loop as text (a sign after it is still a sign).
+            Some(Token::Unknown(_)) => {
+                items.push(Item { markup: std::mem::take(&mut markup), ch: '\\', raw: "\\".to_string() });
+                rest = &rest[1..];
+            }
+        }
     }
     (items, markup)
 }

@@ -988,6 +988,30 @@ fn mtext_contents_keep_the_formatting_and_write_the_diameter_sign_as_a_code() {
     }
 }
 
+/// The codes read as `craft_dxf::mtext_tokens` reads them, as `plain_mtext` shows them: a stack's
+/// argument is text, so a typed sign in it is written as a code, and an unknown code is shown as
+/// typed, so a sign after it is still a sign; an argument code and the underline and overline codes
+/// hide what they take, and the sign in an argument is not shown and not written.
+#[test]
+fn mtext_contents_reads_stacks_unknown_codes_and_hidden_arguments_as_the_tokenizer_does() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    for (mtext, contents) in [
+        (r"\S⌀^ ;", r"\S%%c^ ;"),
+        (r"\S⌀/;", r"\S%%c/;"),
+        (r"\S%⌀;", r"\S%%%%%c;"),
+        (r"\Z⌀", r"\Z%%c"),
+        (r"\Z%⌀", r"\Z%%%%%c"),
+        (r"\L⌀", r"\L%%c"),
+        (r"\H⌀2x;⌀", r"\H⌀2x;%%c"),
+    ] {
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert!(!written.contains('⌀'));
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
+    }
+}
+
 /// The part below the line is already decoded plain text: its MTEXT reads back as that text, with
 /// `%%` sequences kept literal (`%%c6` is `%%%%c6` in the block, not the diameter sign).
 #[test]

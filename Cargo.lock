@@ -946,6 +946,7 @@ dependencies = [
  "cadcraft-doc",
  "cadcraft-fonts",
  "cadcraft-geom",
+ "craft-dxf",
  "craft-image-codecs",
  "craft-metafile",
  "kurbo",
