@@ -888,34 +888,49 @@ fn a_context_placing_the_object_elsewhere_reads_as_its_offset_there() {
     assert_eq!(starts, [30.0, 35.0]);
 }
 
+/// An object moved at one scale alone, the one the file is written at or another, or at each, is
+/// there again after a save, and where it was at its other scale: a dimension's text places itself
+/// there.
 #[test]
 fn offsets_made_in_cadcraft_survive_a_save() {
-    let mut d = made();
-    let hs: Vec<Handle> = d.model.iter().map(|e| e.handle).collect();
     // At survey coordinates, where 3,4 is small beside the object's own position.
     let far = cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(5_000_000.0, 4_000_000.0));
-    for h in &hs {
-        d.modify_entity(*h, |e| {
-            e.kind.transform(&far);
-            e.common.move_at("1:1", cadcraft_geom::Vec2::new(3.0, 4.0));
-        })
-        .unwrap();
-    }
-    let back = cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap();
-    for h in &hs {
-        let (a, b) = (d.entity(*h).unwrap(), back.entity(*h).unwrap());
-        for f in [1.0, 50.0] {
-            let shown = |d: &Drawing, e: &cadcraft_doc::Entity| match cadcraft_doc::anno_draw(e, f, true) {
-                cadcraft_doc::AnnoDraw::Scaled { factor, by } => match cadcraft_doc::anno_placed(e, factor, by).kind {
-                    EntityKind::Text(t) => t.insert.xy(),
-                    EntityKind::Dimension(dm) if dm.user_text_pos => dm.text_mid.xy(),
-                    EntityKind::Dimension(dm) => cadcraft_render::dimension_in(d, &dm).text_pos,
-                    k => panic!("{k:?}"),
-                },
-                m => panic!("{m:?}"),
-            };
-            let (p, q) = (shown(&d, a), shown(&back, b));
-            assert!(p.dist(q) < 1e-6, "{h:?} at {f}: {p:?} vs {q:?}");
+    for moved in [&["1:1"][..], &["1:50"], &["1:1", "1:50"]] {
+        let mut d = made();
+        // Text above its dimension line sits farther from it at the larger scale.
+        d.dim_styles.iter_mut().for_each(|s| s.text_above = 1);
+        let hs: Vec<Handle> = d.model.iter().map(|e| e.handle).collect();
+        for h in &hs {
+            d.modify_entity(*h, |e| {
+                e.kind.transform(&far);
+                moved.iter().for_each(|scale| e.common.move_at(scale, cadcraft_geom::Vec2::new(3.0, 4.0)));
+            })
+            .unwrap();
+        }
+        let dxf = save(&d);
+        // Before, a dimension wasn't marked as holding a placed text (128) when only its contexts did.
+        let older = dxf.replace(" 70\r\n161\r\n", " 70\r\n33\r\n");
+        assert_eq!(older != dxf, moved.contains(&"1:50"));
+        let dxf = [dxf, older].map(|text| cadcraft_io::read_dxf(text.as_bytes()).unwrap());
+        #[cfg(target_arch = "wasm32")]
+        let dwg: [Drawing; 0] = [];
+        #[cfg(not(target_arch = "wasm32"))]
+        let dwg = [cadcraft_io::read(&save_dwg(&d, cadcraft_io::Version::R2018), "x.dwg").unwrap()];
+        for (back, h) in dxf.iter().chain(&dwg).flat_map(|back| hs.iter().map(move |h| (back, h))) {
+            let (a, b) = (d.entity(*h).unwrap(), back.entity(*h).unwrap());
+            for f in [1.0, 50.0] {
+                let shown = |d: &Drawing, e: &cadcraft_doc::Entity| match cadcraft_doc::anno_draw(e, f, true) {
+                    cadcraft_doc::AnnoDraw::Scaled { factor, by } => match cadcraft_doc::anno_placed(e, factor, by).kind {
+                        EntityKind::Text(t) => (t.insert.xy(), false),
+                        EntityKind::Dimension(dm) if dm.user_text_pos => (dm.text_mid.xy(), true),
+                        EntityKind::Dimension(dm) => (cadcraft_render::dimension_in(d, &dm).text_pos, false),
+                        k => panic!("{k:?}"),
+                    },
+                    m => panic!("{m:?}"),
+                };
+                let ((p, placed), (q, kept)) = (shown(&d, a), shown(back, b));
+                assert!(p.dist(q) < 1e-6 && placed == kept, "{h:?} moved at {moved:?}, at {f}: {p:?} {placed} vs {q:?} {kept}");
+            }
         }
     }
 }

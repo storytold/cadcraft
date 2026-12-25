@@ -477,7 +477,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // read (its block written as read), where the file had it, which is where that block
         // draws the text; otherwise where the regenerated block puts it.
         let as_read = cx.dim_blocks_as_read.contains(&e.handle) && dm.text_mid.is_finite();
-        w.p(11, if dm.user_text_pos || as_read { dm.text_mid } else { g.text_pos.to3(0.0) });
+        w.p(11, if at.user_text_pos || as_read { at.text_mid } else { g.text_pos.to3(0.0) });
         // Group 12: a block read from a file keeps the dimension's moved-by offset (AutoCAD
         // draws the block translated by it); regenerated geometry already sits where the
         // definition points place it, so it writes no offset.
@@ -495,7 +495,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             // Written as aligned, marked by CADCraft xdata (see `dim_xdata`).
             DimKind::ArcLength => 1,
         };
-        w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
+        w.i(70, ty | 32 | if at.user_text_pos { 128 } else { 0 });
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
         // measurements carry DIMLFAC; angles are radians. A negative factor means 1.0 in model
         // space and its absolute value in paper space (Autodesk's model/paper-space rule). A

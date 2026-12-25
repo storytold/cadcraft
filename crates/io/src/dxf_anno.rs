@@ -117,15 +117,15 @@ fn shared_at_scale(e: &Entity, f: f64) -> Entity {
     out
 }
 
-/// The point that places `e` (as written at some scale): a text's start or alignment point, an
-/// MText's insertion point, a dimension's text position, a multileader's landing.
-fn anchor(d: &Drawing, e: &Entity) -> Option<cadcraft_geom::Vec2> {
+/// The point that places `e` (as written at some scale), which an offset there moves: a text's
+/// start or alignment point, an MText's insertion point, a dimension's text position, a
+/// multileader's landing.
+fn anchor(e: &Entity) -> Option<cadcraft_geom::Vec2> {
     let p = match &e.kind {
         EntityKind::Text(t) if by_alignment(t) => t.align_pt?.xy(),
         EntityKind::Text(t) => t.insert.xy(),
         EntityKind::MText(t) => t.insert.xy(),
-        EntityKind::Dimension(dm) if dm.user_text_pos => dm.text_mid.xy(),
-        EntityKind::Dimension(dm) => cadcraft_render::dimension_in(d, dm).text_pos,
+        EntityKind::Dimension(dm) => dm.text_mid.xy(),
         EntityKind::MLeader(m) => m.landing.xy(),
         _ => return None,
     };
@@ -157,6 +157,27 @@ fn context_anchor(e: &Entity, g: &[Tag]) -> Option<cadcraft_geom::Vec2> {
             p.is_finite().then_some(p)
         }
         _ => None,
+    }
+}
+
+/// Whether a dimension's context (`g`: its groups after its SCALE handle) places the text by
+/// itself (294 = 1), not where the user put it.
+fn places_text(g: &[Tag]) -> bool {
+    g.iter().find(|t| t.code == 294).is_some_and(|t| t.i64() != 0)
+}
+
+/// Give a dimension written at annotation scale `f` the text place its scales share: the one the
+/// text takes by itself when it does so at some of them (`automatic`), else where the user put it.
+fn share_text_place(d: &Drawing, e: &mut Entity, f: f64, automatic: bool) {
+    let EntityKind::Dimension(dm) = &mut e.kind else { return };
+    dm.user_text_pos = !automatic;
+    let EntityKind::Dimension(shown) = shared_at_scale(e, f).kind else { return };
+    let at = cadcraft_render::dimension_in(d, &shown).text_pos;
+    if automatic
+        && at.is_finite()
+        && let EntityKind::Dimension(dm) = &mut e.kind
+    {
+        dm.text_mid = at.to3(dm.text_mid.z);
     }
 }
 
@@ -517,6 +538,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         let Some((_, dict)) = dict else { continue };
         let mut list: Vec<(AnnoScale, bool)> = Vec::new();
         let mut placed: Vec<(String, f64, cadcraft_geom::Vec2)> = Vec::new();
+        let mut automatic = false;
         for c in all_entries(dict) {
             let Some((_, t)) = objs.get(&c).filter(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) else { continue };
             let g = own(t);
@@ -527,6 +549,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             {
                 list.push((s.clone(), default));
                 let after = g.iter().position(|t| t.code == 340).map_or(&[][..], |i| g.get(i + 1..).unwrap_or(&[]));
+                automatic |= places_text(after);
                 if let Some(at) = context_anchor(e, after) {
                     placed.push((s.name.clone(), s.factor(), at));
                 }
@@ -542,14 +565,18 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             e.common.anno_scales = list;
             to_paper(e, f);
         });
+        let Some(mut e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+        if !placed.is_empty() && matches!(e.kind, EntityKind::Dimension(_)) {
+            share_text_place(d, &mut e, f, automatic);
+            let _ = d.modify_entity(h, |x| x.kind = e.kind.clone());
+        }
         // A context placing the object elsewhere than its scale would: its offset there.
-        let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
         let moves: Vec<(String, cadcraft_geom::Vec2)> = placed
             .iter()
             .filter_map(|(name, f, at)| {
-                let by = *at - anchor(d, &shared_at_scale(&e, *f))?;
+                let by = *at - anchor(&shared_at_scale(&e, *f))?;
                 // Rounding only, also far from the origin (survey coordinates).
-                let tol = 1e-5 + 1e-9 * at.len();
+                let tol = 1e-6 + 1e-9 * at.len();
                 (by.is_finite() && by.len() > tol).then(|| (name.clone(), by))
             })
             .collect();
