@@ -66,6 +66,7 @@ mod pagesetup_multi;
 mod parameters_rename;
 mod pdf_import_dialog;
 mod pickdrag;
+mod plot_scale_list;
 mod press_first_clicks;
 mod properties_described;
 mod properties_units;
