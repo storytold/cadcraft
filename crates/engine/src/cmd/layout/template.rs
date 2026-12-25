@@ -137,6 +137,10 @@ impl Source {
         for var in CURRENT {
             src.header.vars.remove(var);
         }
+        // Room labels another program typed over keep that text. `template_of` ends their links too, but doesn't say so.
+        src.layouts.retain(|l| names.contains(&l.name));
+        src.model = Default::default();
+        let labels = roomtag::receive(&mut src).notes();
         // What the layouts need of the file, and nothing else.
         let mut src = template_of(&src, names)?;
         let host = s.state()?.path.clone();
@@ -187,6 +191,7 @@ impl Source {
         let cleared = adopt_record_xdicts(&mut d, &src, &copied, &placed) + copy_fields(&mut d, &fields, &links);
 
         let mut notes = src.read_notes.clone();
+        notes.extend(labels);
         // Of the files, those the layouts show: this drawing's block of the same name was kept over the file's, and the
         // blocks that only that one used came along without being shown.
         let mut came: BTreeSet<&str> = src.layouts.iter().flat_map(|l| l.entities.iter()).filter_map(|e| image_path(e)).collect();
