@@ -3,9 +3,12 @@
 //!
 //! egui turns Cmd/Ctrl+C, X and V into `Copy`, `Cut` and `Paste(text)` events instead of key
 //! presses, so the clipboard shortcuts are read from those. A `Paste` arrives only when the system
-//! clipboard holds text; every copy therefore puts its DXF text there.
+//! clipboard holds text; a drawing copy puts DXF text or a local-copy marker there.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use web_time::SystemTime;
 
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::{CommandSpec, Session};
@@ -20,10 +23,60 @@ fn text_id() -> egui::Id {
     egui::Id::unique("cc_clipboard_text")
 }
 
+const LOCAL_COPY_PREFIX: &str = "CADCraft clipboard (local drawing objects): ";
+
+#[derive(Clone)]
+struct LocalCopy {
+    serial: u64,
+    marker: String,
+}
+
+fn local_copy_id() -> egui::Id {
+    egui::Id::unique("cc_clipboard_local_copy")
+}
+
+impl LocalCopy {
+    fn new(serial: u64) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        Self { serial, marker: format!("{LOCAL_COPY_PREFIX}{time}-{sequence}") }
+    }
+
+    /// Identify our copy even if the clipboard transport truncates the DXF. A DXF group 999
+    /// comment after the first section name is ignored by other drawing readers.
+    fn mark_dxf(&self, text: &mut String) {
+        if let Some((at, _)) = text.match_indices('\n').nth(3) {
+            let newline = if text[..at].ends_with('\r') { "\r\n" } else { "\n" };
+            text.insert_str(at + 1, &format!("999{newline}{}{newline}", self.marker));
+        }
+    }
+
+    fn marked_dxf(&self, text: &str) -> bool {
+        let mut lines = text.lines().skip(4);
+        lines.next().is_some_and(|line| line.trim() == "999") && lines.next() == Some(self.marker.as_str())
+    }
+
+    fn matches_session(&self, session: &Session) -> bool {
+        matches_local_serial(session, self.serial)
+    }
+}
+
+fn matches_local_serial(session: &Session, serial: u64) -> bool {
+    !session.clipboard.is_empty() && session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_some() && src.serial == serial)
+}
+
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
 fn hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    text.replace("\r\n", "\n").hash(&mut h);
+    // Hash without allocating another clipboard-sized string.
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        c.hash(&mut h);
+    }
     h.finish()
 }
 
@@ -34,9 +87,23 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(serial_id(), src.serial));
-    if let Some(text) = clipboard::system_text(&app.session) {
-        ctx.data_mut(|d| d.insert_temp(text_id(), hash(&text)));
+    if let Some(mut text) = clipboard::system_text(&app.session) {
+        let copy = LocalCopy::new(src.serial);
+        copy.mark_dxf(&mut text);
+        ctx.data_mut(|d| {
+            d.insert_temp(local_copy_id(), copy);
+            d.insert_temp(text_id(), hash(&text));
+        });
         ctx.copy_text(text);
+    } else if !app.session.clipboard.is_empty() {
+        // If DXF encoding is unavailable, replace the old OS text with a marker for this copy.
+        // Unlike a sticky fallback flag, the marker cannot swallow text copied in another app.
+        let copy = LocalCopy::new(src.serial);
+        ctx.copy_text(copy.marker.clone());
+        ctx.data_mut(|d| {
+            d.remove::<u64>(text_id());
+            d.insert_temp(local_copy_id(), copy);
+        });
     }
 }
 
@@ -44,50 +111,94 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShortcutAction {
     Command(&'static str),
+    /// Recover only the local copy identified by the incomplete DXF, even if a queued Copy runs first.
+    RecoveredPaste {
+        id: &'static str,
+        serial: u64,
+    },
     PasteTable(String),
     /// A picture on the system clipboard (a screenshot), as PNG file contents.
     PasteImage(Vec<u8>),
 }
 
-/// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
-/// own last copy (another CADCraft's) becomes the clipboard first; non-DXF tab-separated table text
-/// starts `pastetable`.
+/// The actions the Cut/Copy/Paste events of this frame ask for. Complete pasted DXF text that
+/// isn't our own last copy (another CADCraft's) becomes the clipboard first, except from a stale
+/// answer while a paste prompt its request did not start is open (`protects_open_paste`); non-DXF
+/// tab-separated table text starts `pastetable`; other plain text stays in this window's events for
+/// the command line.
 ///
 /// `fired` holds the events a floating panel's window ran as framework commands ([`CadApp::queue_fired_edits`]); they
 /// come before this window's own.
 pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::Event>) -> Vec<ShortcutAction> {
     // Each event with its Shift: the fired chords have none, whatever is held by the time this window reads them.
-    let events: Vec<(egui::Event, bool)> = ctx.input(|i| {
-        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));
-        fired.into_iter().map(|e| (e, false)).chain(own.map(|e| (e.clone(), i.modifiers.shift))).collect()
-    });
+    // Taking this window's events without cloning avoids copying a clipboard-sized payload.
+    let shift = ctx.input(|i| i.modifiers.shift);
+    let own = ctx.input_mut(|i| std::mem::take(&mut i.events));
+    let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
+    let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
+    let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
-    for (e, shift) in events {
+    // Characters this window's earlier events of the frame will have put in the command buffer (still in `kept`).
+    let mut typed_len = 0usize;
+    let events = fired.into_iter().map(|e| (e, false, false)).chain(own.into_iter().map(|e| (e, shift, true)));
+    for (e, shift, own) in events {
         let paste_cmd = || if shift { "pasteblock" } else { "pasteclip" };
         match e {
-            egui::Event::Copy => out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" })),
-            egui::Event::Cut => out.push(ShortcutAction::Command("cutclip")),
+            egui::Event::Copy => {
+                if own {
+                    kept.push(egui::Event::Copy);
+                }
+                out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" }));
+            }
+            egui::Event::Cut => {
+                if own {
+                    kept.push(egui::Event::Cut);
+                }
+                out.push(ShortcutAction::Command("cutclip"));
+            }
             egui::Event::Paste(text) => {
                 // The oldest request sent in an earlier frame and still unanswered gets this
                 // `Paste`. It completes the held command only if the command asked for that
-                // request; otherwise it answers one whose command is gone and pastes nothing. With
-                // no such request it is an ordinary Ctrl+V.
+                // request; otherwise it is stale: its command no longer waits, and it starts no
+                // paste of its own. With no such request it is an ordinary Ctrl+V.
                 let (answered, held) = take_answer(app);
-                // The text is the system clipboard's either way, so a stale answer still counts.
-                let h = hash(&text);
-                let is_dxf = if ctx.data(|d| d.get_temp::<u64>(text_id())) == Some(h) {
-                    true
-                } else if clipboard::load_system_text(&mut app.session, &text) {
-                    ctx.data_mut(|d| d.insert_temp(text_id(), h));
-                    true
-                } else {
-                    false
-                };
-                if held.is_none() && answered.is_some() {
+                // Whether this text made another window's objects the clipboard.
+                let mut loaded = false;
+                if clipboard::incomplete_system_text(&text) {
+                    recover_incomplete_dxf(app, local_copy.as_ref(), &text, answered, held, paste_cmd(), &mut out);
                     continue;
                 }
-                if !is_dxf
+                let drawing_payload = if text.starts_with(LOCAL_COPY_PREFIX) {
+                    if held.is_none() && answered.is_some() {
+                        continue;
+                    }
+                    let matches_copy = local_copy.as_ref().is_some_and(|copy| copy.marker == text && copy.matches_session(&app.session));
+                    if !matches_copy && held.is_none() {
+                        app.session.echo("These clipboard objects are only available in the CADCraft window that copied them.");
+                        continue;
+                    }
+                    // An explicit paste command still runs below when the marker does not match;
+                    // its local-object fallback is its concern.
+                    true
+                } else {
+                    // A stale answer's text is the system clipboard's too, so it is loaded like
+                    // any other, unless a paste prompt is open that its request did not start.
+                    let keep = protects_open_paste(app, held.is_none(), answered);
+                    let drawing;
+                    (drawing, loaded) = system_drawing(app, &text, &mut last_hash, keep);
+                    drawing
+                };
+                if held.is_none() && answered.is_some() {
+                    adopt_late_answer(app, loaded, answered);
+                    continue;
+                }
+                // While the user is typing or a command asks for input, a TSV clipboard paste is
+                // command-line text rather than a new table.
+                // Text typed or pasted earlier in this frame is still in `kept`, not yet in the buffer.
+                let command_line_owns = own && held.is_none() && (typed_len > 0 || !app.cmd.buffer.is_empty() || app.session.prompting());
+                if !drawing_payload
                     && !shift
+                    && !command_line_owns
                     && cadcraft_engine::cmd::table::is_tsv_table(&text)
                     && (held.is_none() || held.as_ref().is_some_and(|p| p.id == "pasteclip"))
                 {
@@ -96,7 +207,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 }
                 // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
                 // to paste from the drawing: the picture on the clipboard, when it has one.
-                if !is_dxf
+                if !drawing_payload
+                    && !command_line_owns
                     && !shift
                     && app.session.clipboard.is_empty()
                     && held.as_ref().is_none_or(|p| p.id == "pasteclip")
@@ -109,10 +221,31 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
-                match held {
-                    Some(p) if p.line.is_some() => run_now(app, p),
-                    Some(p) => out.push(ShortcutAction::Command(p.id)),
-                    None => out.push(ShortcutAction::Command(paste_cmd())),
+                if let Some(p) = held {
+                    if p.line.is_some() {
+                        run_now(app, p);
+                    } else {
+                        out.push(ShortcutAction::Command(p.id));
+                    }
+                    continue;
+                }
+                if drawing_payload {
+                    out.push(ShortcutAction::Command(paste_cmd()));
+                    continue;
+                }
+                // Plain text from this window's clipboard chord belongs to the command line; a
+                // floating panel's paste (no event of its own here) keeps pasting what it asked for.
+                if own && !text.is_empty() {
+                    // The text did not answer a held paste; cancel any request still waiting so its
+                    // later fallback cannot replace the command-line text with a paste.
+                    app.paste.cancel();
+                    // The command line refuses a payload over its limit, so it types nothing.
+                    if text.len() <= crate::cmdline::MAX_PASTED_BUFFER_BYTES {
+                        typed_len = typed_len.saturating_add(text.chars().count());
+                    }
+                    kept.push(egui::Event::Paste(text));
+                } else {
+                    out.push(ShortcutAction::Command(paste_cmd()));
                 }
             }
             egui::Event::PasteImage(image) => {
@@ -142,10 +275,129 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
                 }
             }
-            _ => {}
+            other => {
+                if own {
+                    match &other {
+                        egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => typed_len = typed_len.saturating_add(t.chars().count()),
+                        // A plain Backspace takes one typed character back. A word-wise Backspace, Enter (submits)
+                        // and Escape (clears) leave nothing of the earlier typing in the line.
+                        egui::Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. }
+                            if !(modifiers.alt || modifiers.ctrl || modifiers.command) =>
+                        {
+                            typed_len = typed_len.saturating_sub(1);
+                        }
+                        egui::Event::Key { key: egui::Key::Backspace | egui::Key::Enter | egui::Key::Escape, pressed: true, .. } => typed_len = 0,
+                        _ => {}
+                    }
+                    kept.push(other);
+                }
+            }
         }
     }
+    ctx.input_mut(|i| i.events = kept);
+    if let Some(h) = last_hash {
+        ctx.data_mut(|d| d.insert_temp(text_id(), h));
+    }
     out
+}
+
+/// Whether a paste prompt is open, running or suspended under a transparent command.
+fn paste_prompt_open(app: &CadApp) -> bool {
+    [&app.session.running, &app.session.suspended].into_iter().flatten().any(|r| paste_id(&r.id).is_some_and(|id| id != "pasteorig"))
+}
+
+/// Whether the answer to request `answered` (no held command asked for it) must leave the clipboard
+/// as it is: a paste prompt is open that is not the one that request started, and it places the
+/// copy it started on.
+fn protects_open_paste(app: &CadApp, unheld: bool, answered: Option<u64>) -> bool {
+    let owner = answered.map(|request| (request, app.session.commands_started));
+    let open = paste_prompt_open(app);
+    unheld && owner.is_some() && app.paste.fallback != owner && open
+}
+
+/// The text of a `Paste` that is not a local copy's marker: whether it is drawing objects, and
+/// whether they are another window's, now the clipboard, as this text made them (loaded now, or
+/// by an earlier answer with the same text). `keep` leaves the clipboard unchanged.
+fn system_drawing(app: &mut CadApp, text: &str, last_hash: &mut Option<u64>, keep: bool) -> (bool, bool) {
+    let h = hash(text);
+    if *last_hash == Some(h) && !app.session.clipboard.is_empty() {
+        (true, app.session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_none()))
+    } else if !keep && clipboard::load_system_text(&mut app.session, text) {
+        *last_hash = Some(h);
+        (true, true)
+    } else {
+        (false, false)
+    }
+}
+
+/// A late answer that loaded another window's objects, to the request whose wait ran out and
+/// started the paste now open with this window's copy: that prompt holds the replaced copy and
+/// would cancel at the click, so it takes the newer objects (it shows and places them). Only the
+/// prompt that request started does: the answer to another request, or a command started since,
+/// changes nothing.
+fn adopt_late_answer(app: &mut CadApp, loaded: bool, answered: Option<u64>) {
+    if let Some((_, command)) = app.paste.fallback.filter(|(request, _)| loaded && answered == Some(*request)) {
+        app.session.adopt_clipboard(command);
+    }
+}
+
+/// An incomplete DXF can only recover the particular local copy it identifies. A stale reply
+/// must neither start a paste nor cancel a newer request.
+fn recover_incomplete_dxf(
+    app: &mut CadApp,
+    local_copy: Option<&LocalCopy>,
+    text: &str,
+    answered: Option<u64>,
+    held: Option<Pending>,
+    id: &'static str,
+    out: &mut Vec<ShortcutAction>,
+) {
+    if held.is_none() && answered.is_some() {
+        cancel_open_fallback(app, local_copy, text, answered);
+        return;
+    }
+    let Some(copy) = local_copy.filter(|copy| copy.marked_dxf(text) && copy.matches_session(&app.session)) else {
+        cancel_recovery(app);
+        return;
+    };
+    match held {
+        Some(p) if p.line.is_some() => {
+            if confirm_recovery(app, copy.serial) {
+                run_now_expecting(app, p, Some(copy.serial));
+            }
+        }
+        p => out.push(ShortcutAction::RecoveredPaste { id: p.map_or(id, |p| p.id), serial: copy.serial }),
+    }
+}
+
+/// A late incomplete DXF answers the request whose wait ran out and started the paste now open on
+/// this window's copy: unless it is that copy's own cut-short mirror, the system clipboard holds
+/// something this window cannot paste, so that paste ends with a message instead of placing the
+/// older copy. A paste or command started since is left alone.
+fn cancel_open_fallback(app: &mut CadApp, local_copy: Option<&LocalCopy>, text: &str, answered: Option<u64>) {
+    let owner = answered.map(|request| (request, app.session.commands_started));
+    let open = paste_prompt_open(app);
+    let own = local_copy.is_some_and(|copy| copy.marked_dxf(text) && copy.matches_session(&app.session));
+    if open && !own && owner.is_some() && app.paste.fallback == owner {
+        app.session.echo(crate::i18n::t("Incomplete system clipboard DXF. Paste cancelled."));
+        app.session.cancel();
+    }
+}
+
+fn cancel_recovery(app: &mut CadApp) {
+    app.paste.cancel();
+    app.session.echo(crate::i18n::t("Incomplete system clipboard DXF. Paste cancelled."));
+}
+
+/// Check again when dispatching: another event may have replaced the clipboard since we matched
+/// the marker. Only announce recovery when the identified copy is still the one being pasted.
+fn confirm_recovery(app: &mut CadApp, serial: u64) -> bool {
+    if !matches_local_serial(&app.session, serial) {
+        cancel_recovery(app);
+        return false;
+    }
+    app.session.echo(crate::i18n::t("Incomplete system clipboard DXF. Using the original drawing copy."));
+    true
 }
 
 /// The request a `Paste` or `PasteImage` event answers: the oldest one sent in an earlier frame and still unanswered, and
@@ -248,6 +500,9 @@ pub struct Paste {
     /// Whether the window may answer later than the next frame (native Wayland), see
     /// [`Self::set_late_answers`].
     late: bool,
+    /// The request whose wait ran out last, and the number of the command the session was on once
+    /// that paste had run with this window's copy ([`Session::commands_started`]).
+    fallback: Option<(u64, u64)>,
 }
 
 /// A `RequestPaste` that may still be answered.
@@ -261,7 +516,7 @@ struct Sent {
 
 impl Default for Paste {
     fn default() -> Self {
-        Paste { request: None, wait: None, running: false, sent: Vec::new(), next_id: 0, frame: 0, late: true }
+        Paste { request: None, wait: None, running: false, sent: Vec::new(), next_id: 0, frame: 0, late: true, fallback: None }
     }
 }
 
@@ -331,9 +586,20 @@ fn run_now(app: &mut CadApp, p: Pending) {
     app.paste.running = false;
 }
 
+/// [`run_now`] for a paste that may only use the copy `serial` (a recovered one): starting the command can
+/// cancel the one running, and that may copy something else before the paste reads the clipboard.
+fn run_now_expecting(app: &mut CadApp, p: Pending, serial: Option<u64>) {
+    app.session.paste_expects = serial;
+    run_now(app, p);
+    app.session.paste_expects = None;
+}
+
 /// Run `id`, a paste command whose `Paste` event has been read.
-pub fn run_read(app: &mut CadApp, id: &'static str) {
-    run_now(app, Pending { id, line: None, doc: active_doc(app), inputs: app.session.inputs });
+pub fn run_read(app: &mut CadApp, id: &'static str, recovered_serial: Option<u64>) {
+    if recovered_serial.is_some_and(|serial| !confirm_recovery(app, serial)) {
+        return;
+    }
+    run_now_expecting(app, Pending { id, line: None, doc: active_doc(app), inputs: app.session.inputs }, recovered_serial);
 }
 
 /// Once per frame: ask the window for the system clipboard for a newly held paste, and give up on
@@ -377,9 +643,10 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
     // in this frame completes the held command first ([`shortcut_actions`]).
     let gone = |app: &CadApp| app.paste.wait.as_ref().is_some_and(|(_, id, _)| !app.paste.sent.iter().any(|r| r.id == *id));
     if (gone(app) || (!pasted && app.paste.wait.as_ref().is_some_and(|(_, _, deadline)| now >= *deadline)))
-        && let Some((p, _, _)) = app.paste.wait.take()
+        && let Some((p, request, _)) = app.paste.wait.take()
     {
         run_now(app, p);
+        app.paste.fallback = Some((request, app.session.commands_started));
     } else if app.paste.wait.is_some() && !late {
         ctx.request_repaint();
     }
@@ -396,5 +663,85 @@ mod picture_size_tests {
         assert!(!fits([20_000, 20_000]));
         assert!(!fits([usize::MAX, 2]), "the size does not overflow");
         assert!(!fits([0, 5]));
+    }
+}
+
+#[cfg(test)]
+mod incomplete_dxf_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn local_copy_with_two_lines() -> (CadApp, LocalCopy) {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let a = app.session.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let b = app.session.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+        app.session.execute("copyclip", &json!({"handles": [a["handles"][0], b["handles"][0]]})).unwrap();
+        assert_eq!(app.session.clipboard.len(), 2);
+        let copy = LocalCopy::new(app.session.clipboard_source.as_ref().unwrap().serial);
+        (app, copy)
+    }
+
+    /// Original synthetic content, cut after its first entity.
+    fn truncated_dxf() -> String {
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n".into()
+    }
+
+    fn paste(app: &mut CadApp, copy: LocalCopy, text: String) -> Vec<ShortcutAction> {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(local_copy_id(), copy));
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::Paste(text)], ..Default::default() });
+        let actions = shortcut_actions(app, &ctx, Vec::new());
+        assert!(!ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        actions
+    }
+
+    #[test]
+    fn incomplete_own_copy_pastes_the_intact_local_objects() {
+        let (mut app, copy) = local_copy_with_two_lines();
+        let mut text = truncated_dxf();
+        copy.mark_dxf(&mut text);
+        let actions = paste(&mut app, copy, text.replace('\n', "\r\n"));
+        let [ShortcutAction::RecoveredPaste { id, serial }] = actions.as_slice() else { panic!("expected a recovered paste") };
+        run_read(&mut app, id, Some(*serial));
+        assert_eq!(app.session.clipboard.len(), 2);
+        assert!(app.session.log.iter().any(|s| s.contains("Using the original drawing copy")));
+        app.session.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(100.0, 100.0))).unwrap();
+        assert_eq!(app.session.doc().unwrap().model.len(), 4, "both copied objects are placed");
+    }
+
+    #[test]
+    fn earlier_copy_in_same_frame_cannot_substitute_recovered_objects() {
+        let (mut app, copy) = local_copy_with_two_lines();
+        let mut text = truncated_dxf();
+        copy.mark_dxf(&mut text);
+        let one = app.session.clipboard[0].handle;
+        app.session.set_selection(vec![one]);
+
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| {
+            d.insert_temp(serial_id(), copy.serial);
+            d.insert_temp(local_copy_id(), copy);
+        });
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::Copy, egui::Event::Paste(text)], ..Default::default() });
+        crate::menus::shortcuts(&mut app, &ctx);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+
+        assert_eq!(app.session.clipboard.len(), 1, "the newer copy succeeds");
+        assert!(app.session.running.is_none(), "must not start a paste of the newer copy");
+        assert!(app.session.log.iter().any(|s| s.contains("Paste cancelled")));
+    }
+
+    #[test]
+    fn incomplete_foreign_copy_cannot_replace_or_paste_unrelated_local_objects() {
+        let (mut app, copy) = local_copy_with_two_lines();
+        let mut text = truncated_dxf();
+        LocalCopy::new(copy.serial).mark_dxf(&mut text);
+        let actions = paste(&mut app, copy, text);
+        assert!(actions.is_empty());
+        assert_eq!(app.session.clipboard.len(), 2);
+        assert!(app.session.log.iter().any(|s| s.contains("Paste cancelled")));
     }
 }

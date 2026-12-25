@@ -132,6 +132,8 @@ fn bad_tool_calls_are_invalid_params() {
         json!({"name": "query_entities", "arguments": {"offset": -1}}),
         json!({"name": "query_entities", "arguments": {"selected": "true"}}),
         json!({"name": "query_entities", "arguments": {"selected": 1}}),
+        json!({"name": "query_entities", "arguments": {"brief": "true"}}),
+        json!({"name": "inspect_drawing", "arguments": {"layers": "yes"}}),
     ];
     for (i, params) in bad.into_iter().enumerate() {
         let r = call(&mut s, i as u64, "tools/call", params.clone());

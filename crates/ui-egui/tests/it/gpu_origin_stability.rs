@@ -6,9 +6,9 @@
 
 use cadcraft_color::Color;
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space, Viewport};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Point, Space, Viewport};
 use cadcraft_engine::geom::{Vec2, Vec3};
-use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_VIEWPORT};
+use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_HOVER, LAYER_VIEWPORT};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
@@ -193,7 +193,7 @@ fn step_and_render(h: &mut Harness<'static, CadApp>, rs: &egui_wgpu::RenderState
 
 /// Attempts at the reuse checks before the tests give up on a font set that keeps changing (see
 /// [`font_stamp`]).
-const SETTLE_ATTEMPTS: usize = 40;
+pub(crate) const SETTLE_ATTEMPTS: usize = 40;
 
 /// The process-wide font-set change counters. Any test in this binary that registers a font,
 /// sets FONTALT/FONTFALLBACK or changes the SHX folders bumps them, and the canvas then drops its
@@ -201,7 +201,7 @@ const SETTLE_ATTEMPTS: usize = 40;
 /// the drawing, viewport and highlight layers new mesh keys and uploads. The hysteresis checks
 /// below assert that a view-only change reuses the meshes, so they only mean something when the
 /// stamp is the same before and after the frames they cover; otherwise the attempt is repeated.
-fn font_stamp() -> (u64, u64) {
+pub(crate) fn font_stamp() -> (u64, u64) {
     (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
 }
 
@@ -463,4 +463,117 @@ fn layout_viewport_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn()
     assert!(gpu::layer_uploads(rs, LAYER_HIGHLIGHT) > hl_uploads0);
     assert_aligned(h.state(), &r2, TARGET2, "viewport recentered");
     true
+}
+
+/// The hover highlight goes through the GPU and is uploaded once per hovered object: moving the
+/// pointer along the object or panning keeps the uploaded vertex data (#4448: re-dashing a dense
+/// block's outlines on the CPU every frame cost ~57 ms).
+#[test]
+fn hover_highlight_is_uploaded_once_per_hovered_object() {
+    let rs = create_render_state();
+    // A font-set change made by another test rebuilds the list, and a new list uploads the hover
+    // highlight again (see `font_stamp`): repeat on a fresh app when that happened.
+    for attempt in 0..SETTLE_ATTEMPTS {
+        let stamp = font_stamp();
+        if hover_upload_pass(&rs, || font_stamp() != stamp) {
+            return;
+        }
+        eprintln!("gpu_origin_stability: the font set changed during attempt {attempt}; repeating");
+    }
+    panic!("the font set kept changing during every attempt");
+}
+
+/// One run of the hover upload checks on a fresh app. Returns `false` without asserting the upload
+/// counts when `font_set_changed()` says the font set changed since the pass began.
+fn hover_upload_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> bool) -> bool {
+    let mut d = Drawing::new_metric();
+    let line = |y: f64| EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+    let a = d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    let b = d.add(&Space::Model, Common::default(), line(5.0)).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "gpu-hover", None);
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(rs, None);
+    let mut h = harness(app);
+    // Nothing hovered yet: only the drawing's callback, so step without rendering.
+    let step = |h: &mut Harness<'static, CadApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().before_input(&ctx);
+        h.step();
+    };
+    step(&mut h);
+    h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    step(&mut h);
+    while h.state().canvas.building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        step(&mut h);
+    }
+    let hover = |h: &mut Harness<'static, CadApp>, at: Vec2| {
+        let p = h.state().canvas.xf.unwrap().to_screen(at);
+        h.event(egui::Event::PointerMoved(p));
+        step_and_render(h, rs, 0)
+    };
+    let uploads0 = gpu::layer_uploads(rs, LAYER_HOVER);
+    let r = hover(&mut h, Vec2::new(2.0, 0.0));
+    assert_eq!(h.state().canvas.hover, Some(a));
+    assert!(r.hl.lit > 0, "the hover highlight is drawn");
+    if font_set_changed() {
+        return false;
+    }
+    assert_eq!(gpu::layer_uploads(rs, LAYER_HOVER), uploads0 + 1);
+    for x in [3.0, 4.0, 6.0] {
+        let _ = hover(&mut h, Vec2::new(x, 0.0));
+        assert_eq!(h.state().canvas.hover, Some(a));
+    }
+    h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.5, 2.5), height: 21.0, twist: 0.0 });
+    let _ = hover(&mut h, Vec2::new(6.0, 0.0));
+    assert_eq!(h.state().canvas.hover, Some(a));
+    if font_set_changed() {
+        return false;
+    }
+    assert_eq!(gpu::layer_uploads(rs, LAYER_HOVER), uploads0 + 1, "same object, moved pointer and view: no re-upload");
+    let _ = hover(&mut h, Vec2::new(6.0, 5.0));
+    assert_eq!(h.state().canvas.hover, Some(b));
+    if font_set_changed() {
+        return false;
+    }
+    assert_eq!(gpu::layer_uploads(rs, LAYER_HOVER), uploads0 + 2, "another object is uploaded");
+    true
+}
+
+/// A hovered POINT (PDMODE 0, dashed hover by default) is a quad with both ends at the point: its
+/// highlight is drawn whole, centred on the point, not with the half before it dashed away.
+#[test]
+fn hovered_point_highlight_is_whole_and_centred() {
+    let rs = create_render_state();
+    let mut d = Drawing::new_metric();
+    let at = Vec2::new(5.0, 5.0);
+    let p = d.add(&Space::Model, Common::default(), EntityKind::Point(Point { p: Vec3::new(at.x, at.y, 0.0), angle: 0.0 })).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "gpu-hover-point", None);
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+    let step = |h: &mut Harness<'static, CadApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().before_input(&ctx);
+        h.step();
+    };
+    step(&mut h);
+    h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: at, height: 20.0, twist: 0.0 });
+    step(&mut h);
+    while h.state().canvas.building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        step(&mut h);
+    }
+    let screen = h.state().canvas.xf.unwrap().to_screen(at);
+    h.event(egui::Event::PointerMoved(screen));
+    let r = step_and_render(&mut h, &rs, 0);
+    assert_eq!(h.state().canvas.hover, Some(p));
+    println!("point highlight: {} px at {:?}; drawn point: {} px at {:?}; point at {screen:?}", r.hl.lit, r.hl.centroid, r.draw.lit, r.draw.centroid);
+    // With half of it dashed away the highlight was smaller than the point it outlines.
+    assert!(r.hl.lit >= r.draw.lit && r.draw.lit > 0, "highlight {} px, drawn point {} px", r.hl.lit, r.draw.lit);
+    assert!(r.hl.centroid.distance(screen) <= 0.75, "highlight centroid {:?} vs point {screen:?}", r.hl.centroid);
 }
