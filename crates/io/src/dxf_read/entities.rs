@@ -801,6 +801,12 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("MULTILEADER" | "MLEADER", EntityKind::MLeader(m)) => {
             let pending = crate::dxf_mleader::resolve(tags, m, &rx.styles, &rx.brs);
+            // Groups the model lacks are not kept beside it: the entity is written from the model.
+            if pending.cut
+                && let Some(records) = rx.records_of.as_mut()
+            {
+                records.remove(&h);
+            }
             if let Some(b) = &m.block {
                 rx.inserted.insert(b.block.to_ascii_uppercase());
             }

@@ -48,7 +48,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     // column width, not the line spacing factor).
     let columns = mtext_dxf::read_columns(tags);
     let tags = mtext_dxf::own(tags);
-    let t = T(tags);
+    let t = T(&tags);
     // Contents: code 3 chunks followed by code 1.
     let mut contents = String::new();
     for tg in tags.iter().filter(|x| x.code == 3) {
@@ -58,7 +58,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     let contents = mtext_dxf::decode_contents(&contents);
     // The direction comes from the MTEXT's own groups only: in an R2018+ embedded object
     // (group 101), 11 is the insertion point, not the X-axis direction (#667, as in #834).
-    let own = T(mtext_dxf::before_columns(tags));
+    let own = T(mtext_dxf::before_columns(&tags));
     let mut rotation = match (own.f(11), own.f(21)) {
         (Some(x), Some(y)) if x != 0.0 || y != 0.0 => Vec2::new(x, y).angle(),
         _ => own.fd(50, 0.0).to_radians(),

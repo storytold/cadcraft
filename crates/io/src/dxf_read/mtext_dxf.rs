@@ -6,6 +6,8 @@
 //! ATTRIB and DIMENSION strings use the same encoding ([`encode_line`]): AutoCAD reads a bare
 //! `^2` in `10^2` as a control character.
 
+use std::borrow::Cow;
+
 use cadcraft_doc::{MText, MTextColumnType, MTextColumns};
 use craft_dxf::Tag;
 
@@ -93,17 +95,46 @@ pub(crate) fn encode_contents(s: &str) -> String {
     out
 }
 
-/// The MTEXT's own tags: up to an embedded object (group 101), whose groups reuse MTEXT's codes.
-pub(crate) fn own(tags: &[Tag]) -> &[Tag] {
-    let end = tags.iter().position(|t| t.code == 101).unwrap_or(tags.len());
-    tags.get(..end).unwrap_or(tags)
+/// The index of the MTEXT's embedded object (group 101), whose groups reuse MTEXT's codes. A 101
+/// inside an application-defined (`102 {...`) group is the application's, not the object's.
+fn embedded_at(tags: &[Tag]) -> Option<usize> {
+    outside_apps(tags).find(|(_, t)| t.code == 101).map(|(i, _)| i)
 }
 
-/// The tags before the column groups (where group 50 is the rotation angle).
-pub(crate) fn before_columns(tags: &[Tag]) -> &[Tag] {
-    let tags = own(tags);
-    let end = tags.iter().position(|t| t.code == 75).unwrap_or(tags.len());
-    tags.get(..end).unwrap_or(tags)
+/// The tags outside application-defined groups, with their positions in `tags`: a group is
+/// skipped, whatever it holds, only when the next 102 after its `102 {` is a closing one, and
+/// any other `102 {` (never closed, or with another opening inside it) drops only itself.
+fn outside_apps(tags: &[Tag]) -> impl Iterator<Item = (usize, &Tag)> {
+    let mut in_app = false;
+    tags.iter().enumerate().filter(move |(i, t)| {
+        if t.code == 102 {
+            let next = || tags.get(i + 1..).and_then(|rest| rest.iter().find(|t| t.code == 102));
+            in_app = t.str().starts_with('{') && next().is_some_and(|t| !t.str().starts_with('{'));
+        }
+        !in_app && t.code != 102
+    })
+}
+
+/// The MTEXT's own tags: up to an embedded object (group 101), whose groups reuse MTEXT's codes,
+/// and without the application-defined (`102 {...`) groups, which may hold any code. Borrowed when
+/// the record has no group 102. Applied to its own output it gives the same tags.
+pub(crate) fn own(tags: &[Tag]) -> Cow<'_, [Tag]> {
+    if !tags.iter().any(|t| t.code == 102) {
+        return Cow::Borrowed(tags.split(|t| t.code == 101).next().unwrap_or_default());
+    }
+    Cow::Owned(outside_apps(tags).take_while(|(_, t)| t.code != 101).map(|(_, t)| t.clone()).collect())
+}
+
+/// The tags of `own` (the MTEXT's own tags, already cut) before the column groups, where group 50
+/// is the rotation angle.
+pub(crate) fn before_columns(own: &[Tag]) -> &[Tag] {
+    own.split(|t| t.code == 75).next().unwrap_or_default()
+}
+
+/// The MTEXT's own groups before its columns, without the ones inside application-defined
+/// (`102 {...`) groups: the same boundary as `read_columns` and `before_columns` find.
+pub(crate) fn own_values(tags: &[Tag]) -> Vec<&Tag> {
+    outside_apps(tags).map(|(_, t)| t).take_while(|t| t.code != 101 && t.code != 75).collect()
 }
 
 fn finite(v: f64) -> f64 {
@@ -112,8 +143,8 @@ fn finite(v: f64) -> f64 {
 
 /// The columns of an MTEXT, and the column width (group 48) when there are columns.
 pub(crate) fn read_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
-    // An application-defined group in the record may hold any code, 50 included.
-    let own_tags: Vec<&Tag> = super::common::outside_app(own(tags)).map(|(_, t)| t).collect();
+    let owned = own(tags);
+    let own_tags: Vec<&Tag> = owned.iter().collect();
     let Some(start) = own_tags.iter().position(|t| t.code == 75) else { return read_embedded_columns(tags) };
     let tags = own_tags;
     let kind = match tags.get(start).map(|t| t.i64()) {
@@ -149,8 +180,9 @@ pub(crate) fn read_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
 /// MTEXT's codes: 71 type, 72 count, 44 column width, 45 gutter, 73 auto height, 74 flow
 /// reversed, 46 heights. The column width is also the MTEXT's width.
 fn read_embedded_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
-    let obj = tags.get(tags.iter().position(|t| t.code == 101)? + 1..)?;
-    let first = |code: i32| obj.iter().find(|t| t.code == code);
+    // The object's own groups: an application-defined group in it may hold any code.
+    let obj: Vec<&Tag> = outside_apps(tags.get(embedded_at(tags)? + 1..)?).map(|(_, t)| t).collect();
+    let first = |code: i32| obj.iter().find(|t| t.code == code).copied();
     let kind = match first(71).map(Tag::i64) {
         Some(1) => MTextColumnType::Static,
         Some(2) => MTextColumnType::Dynamic,

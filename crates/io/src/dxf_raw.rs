@@ -110,7 +110,7 @@ fn raw(t: &Tag) -> RawTag {
 
 /// A kept group with the value type its code has (so binary output encodes it right); text that
 /// doesn't parse as that type stays text.
-fn tag(r: &RawTag) -> Tag {
+pub(crate) fn tag(r: &RawTag) -> Tag {
     use craft_dxf::{Kind, Value, kind_of};
     let v = r.value.trim();
     let value = match kind_of(r.code) {
@@ -486,7 +486,7 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
 }
 
 /// Keep what `secs` holds that the reader did not model in `d.foreign`.
-pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
+pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMap<Handle, usize>) {
     let get = |name: &str| secs.iter().find(|s| s.name == name).map(|s| split(s.tags)).unwrap_or_default();
     let (classes, tables, blocks, entities, objects) = (get("CLASSES"), get("TABLES"), get("BLOCKS"), get("ENTITIES"), get("OBJECTS"));
     // The drawing's entities by handle: whether each is of a type CADCraft doesn't model.
@@ -557,6 +557,9 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     keep_placements(&mut f, d);
+    // Every ENTITIES and BLOCKS section, as the entity reader takes them.
+    let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
+    keep_groups(&mut f, d, records_of, sections.iter().flatten(), secs);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -609,6 +612,12 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             note(&u.tags);
         }
     }
+    // A multileader's kept groups name the style, text style, linetype and block it used.
+    for k in f.kept.values() {
+        for (_, tags) in &k.parts {
+            note(tags);
+        }
+    }
     for r in &refs {
         if let (Some(h), Some(k), false) = (handle(r), ids.get(r), kept.contains(r)) {
             f.targets.insert(h, k.clone());
@@ -633,7 +642,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         .map(|(h, k)| (h, k.clone()))
         .take(MAX_OBJECTS)
         .collect();
-    if !f.is_empty() || !f.handles.is_empty() {
+    if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() {
         d.foreign = Arc::new(f);
     }
 }
@@ -683,6 +692,44 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
         if xdict.is_some() || !xdata.is_empty() {
             f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
+    }
+}
+
+/// Keep the groups the model does not hold of each HATCH, MTEXT and MULTILEADER, from the record
+/// the reader made the entity from (`records_of`, see the reader's `Rx`). An entity the reader
+/// noted no record for keeps none.
+fn keep_groups<'a>(
+    f: &mut Foreign,
+    d: &Drawing,
+    records_of: &HashMap<Handle, usize>,
+    records: impl Iterator<Item = &'a ReadRec<'a>>,
+    secs: &[SectionRef<'_>],
+) {
+    let at: HashMap<usize, (&str, &[Tag])> = records
+        .filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER"))
+        .map(|(kind, _, t)| (t.as_ptr().addr(), (*kind, *t)))
+        .collect();
+    let mut versioned = false;
+    for e in all_entities(d) {
+        let Some((kind, tags)) = records_of.get(&e.handle).and_then(|record| at.get(record)) else { continue };
+        // The model holds an annotative object at paper size, the record at a scale's size: the
+        // written values stand.
+        if cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::MText(_) | EntityKind::MLeader(_)) {
+            continue;
+        }
+        let kept = match (&e.kind, *kind) {
+            (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t, d.text_styles.by_name(&t.style)),
+            (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),
+            (EntityKind::MLeader(m), "MULTILEADER") => crate::dxf_kept::mleader_groups(tags, d, m),
+            _ => None,
+        };
+        if let Some(k) = kept {
+            versioned = true;
+            f.kept.entry(e.handle).or_insert(k);
+        }
+    }
+    if versioned {
+        f.kept_version = file_version(secs);
     }
 }
 

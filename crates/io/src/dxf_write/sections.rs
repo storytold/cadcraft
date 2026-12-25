@@ -1887,6 +1887,7 @@ pub(super) fn tags_kept_for(
     let image_frame = d.header.get("IMAGEFRAME").map(|value| value.as_i64().unwrap_or(1));
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
+    cx.edge_fit_counts = bridge || target >= Version::R2010;
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
     // The handles are allocated here, before the entities are written, so common_x can give

@@ -1,5 +1,6 @@
 use super::{DimVal, Drawing, Entity, Handle, HashMap, K, MLeader, Tag, Vec3, Version, W, dxf_ext};
 use crate::dxf_ext::ByName;
+use crate::dxf_mleader::Level;
 
 /// The `DIMASSOC` object of an associative dimension (stored in the dimension's extension
 /// dictionary under `ACAD_DIMASSOC`).
@@ -85,6 +86,8 @@ pub(super) struct Ctx {
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// A kept spline edge states its fit-point count: from 2010, and for the DWG bridge.
+    pub(super) edge_fit_counts: bool,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).
@@ -156,6 +159,66 @@ impl Ctx {
             }),
         };
         crate::dxf_mleader::entity_tags(d, m, &refs)
+    }
+    /// The groups the file gave multileader `e` after its `AcDbMLeader` marker, while it is as it
+    /// was read (#4182), each handle pointed at the record that now has the role it named (the
+    /// style, text style, linetype or block). None when the multileader was edited, is annotative,
+    /// was read from a newer version than this file's, or names something this file has no
+    /// record for: it is then written from the model.
+    pub(super) fn mleader_kept(&self, d: &Drawing, e: &Entity, m: &MLeader) -> Option<Vec<Tag>> {
+        if self.anno.objs.contains_key(&e.handle) || cadcraft_doc::is_annotative(e) {
+            return None;
+        }
+        let kept = d.foreign.kept.get(&e.handle)?;
+        if kept.fingerprint != crate::dxf_kept::mleader_fingerprint(d, m)
+            || !crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), self.target)
+        {
+            return None;
+        }
+        let (_, groups) = kept.parts.first()?;
+        let mut out = Vec::with_capacity(groups.len());
+        // A pointer code names another kind of record at each level of the sections.
+        let mut level = Level::Entity;
+        for g in groups {
+            level = level.after(&crate::dxf_raw::tag(g));
+            if !crate::dxf_raw::is_pointer(g.code) {
+                out.push(crate::dxf_raw::tag(g));
+                continue;
+            }
+            // A value that is no handle is no pointer to write: the model's groups stand.
+            let new = match Handle::parse_hex(g.value.trim())? {
+                Handle(0) => "0".to_string(),
+                h => {
+                    let (kind, name) = d.foreign.targets.get(&h)?;
+                    // The group names the kind of record it points at: a handle of another kind
+                    // (a source file's mistake) is not re-pointed by what it happens to name.
+                    let expected: &[&str] = match (level, g.code) {
+                        (Level::Entity, 340) => &["NOD/ACAD_MLEADERSTYLE"],
+                        (Level::Entity, 341) | (Level::Line, 340) => &["LTYPE"],
+                        (Level::Entity | Level::Context, 343) | (Level::Context, 340) => &["STYLE"],
+                        // Block content, and arrowheads, which are blocks.
+                        (Level::Entity, 342 | 344 | 345) | (Level::Context, 341) | (Level::Line, 341) => &["BLOCK_RECORD"],
+                        // A group no level is known to hold: the model's groups stand.
+                        _ => return None,
+                    };
+                    if !expected.contains(&kind.as_str()) {
+                        return None;
+                    }
+                    match kind.as_str() {
+                        "LTYPE" => self.ltypes.get(name)?.clone(),
+                        "STYLE" => self.styles.get(name)?.clone(),
+                        "BLOCK_RECORD" => self.block_records.get(name)?.clone(),
+                        "NOD/ACAD_MLEADERSTYLE" => {
+                            self.mleader_style_names.position(name)?;
+                            self.mleader_style(name)
+                        }
+                        _ => return None,
+                    }
+                }
+            };
+            out.push(Tag::s(g.code, new));
+        }
+        Some(out)
     }
     /// `AcadAnnotative` xdata of an object written with contexts.
     pub(super) fn anno_xdata(&self, w: &mut W, e: &Entity) {

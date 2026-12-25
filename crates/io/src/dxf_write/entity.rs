@@ -366,11 +366,25 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.p(10, t.insert);
             w.f(40, t.height);
             w.f(41, t.width);
+            // The defined height (46) and extents (42, 43) the file gave, while the text, style
+            // and size are as read (#4182).
+            let kept = d.foreign.kept.get(&e.handle);
+            let sized: &[(usize, Vec<cadcraft_doc::RawTag>)] = kept
+                .filter(|k| k.fingerprint == crate::dxf_kept::mtext_fingerprint(t, d.text_styles.by_name(&t.style)))
+                .map_or(&[], |k| k.parts.as_slice());
+            let sized_tags = sized.iter().flat_map(|(_, g)| g.iter());
+            // Not with columns: the embedded object's form (2018) writes the entity's 46 itself,
+            // and the older column groups have none. Nor to a version older than the file's.
+            let height_fits = t.columns.is_none() && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target);
+            w.t.extend(sized_tags.clone().filter(|g| g.code == 46 && height_fits).map(crate::dxf_raw::tag));
             w.i(71, i64::from(t.attach));
-            // Drawing direction: 5, by style.
-            w.i(72, 5);
+            // Drawing direction (1 left to right, 3 top to bottom), as the file gave it; else 5,
+            // by style.
+            let direction = kept.and_then(|k| k.always.iter().find(|g| g.code == 72)).and_then(|g| g.value.trim().parse::<i64>().ok());
+            w.i(72, direction.unwrap_or(5));
             contents_tags(w, &t.contents);
             w.s(7, &t.style);
+            w.t.extend(sized_tags.filter(|g| g.code != 46).map(crate::dxf_raw::tag));
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
             }
@@ -671,7 +685,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             };
             w.s(0, "MULTILEADER");
             common(w, e, owner, paper, "AcDbMLeader");
-            let mut tags = cx.mleader_tags(d, m);
+            let mut tags = cx.mleader_kept(d, e, m).unwrap_or_else(|| cx.mleader_tags(d, m));
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
                 crate::dxf_anno::mleader_annotative(&mut tags);
@@ -723,6 +737,28 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
     }
 }
 
+/// A loop's edge groups as kept. With `fit_counts`, a spline edge (72 = 4) read from a file older
+/// than 2010, which has no fit count (97), gets `97 0` after its control points.
+fn write_kept_edges(w: &mut W, groups: &[cadcraft_doc::RawTag], fit_counts: bool) {
+    let mut uncounted = false;
+    for tag in groups.iter().map(crate::dxf_raw::tag) {
+        // The count comes before the tangents (12/22, 13/23, either alone) and the next edge.
+        if uncounted && matches!(tag.code, 72 | 12 | 13) {
+            w.i(97, 0);
+            uncounted = false;
+        }
+        match tag.code {
+            72 => uncounted = fit_counts && tag.i64() == 4,
+            97 => uncounted = false,
+            _ => {}
+        }
+        w.t.push(tag);
+    }
+    if uncounted {
+        w.i(97, 0);
+    }
+}
+
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
 fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
@@ -743,18 +779,33 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         // (#3664). A size that was read is written back with the bit (#3972).
         let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
         let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
-        for l in &h.loops {
+        // The edges of the loops that had elliptic or spline ones, as the file gave them, while
+        // the boundary is as read (#4182): the loop is not turned into a polyline.
+        let edges = d.foreign.kept.get(&e.handle).filter(|k| {
+            k.fingerprint == crate::dxf_kept::hatch_fingerprint(h) && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target)
+        });
+        // The retained loops are in loop order: one pass over them, not a search for each loop.
+        let mut retained = edges.into_iter().flat_map(|k| k.parts.iter()).peekable();
+        for (index, l) in h.loops.iter().enumerate() {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
-            let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
-            w.i(72, i64::from(has_bulge));
-            w.i(73, 1);
-            w.i(93, l.vertices.len() as i64);
-            for v in &l.vertices {
-                w.p2(10, v.p);
-                if has_bulge {
-                    w.f(42, v.bulge);
+            let flags = 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
+            if let Some((_, groups)) = retained.next_if(|(i, _)| *i == index) {
+                w.i(92, flags & !2);
+                // From 2010 a spline edge counts its fit points, 0 when it has none, and the DWG
+                // bridge's reader takes the next 97 for that count in every version.
+                write_kept_edges(w, groups, cx.edge_fit_counts);
+            } else {
+                w.i(92, flags);
+                let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
+                w.i(72, i64::from(has_bulge));
+                w.i(73, 1);
+                w.i(93, l.vertices.len() as i64);
+                for v in &l.vertices {
+                    w.p2(10, v.p);
+                    if has_bulge {
+                        w.f(42, v.bulge);
+                    }
                 }
             }
             // Source boundary objects of an associative hatch (the ones still beside it, in

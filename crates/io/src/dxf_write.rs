@@ -379,7 +379,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
     };
-    let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
+    let cx = Ctx { target: Version::R2018, legacy_columns: true, edge_fit_counts: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
     entity(&mut w, d, e, "0", paper, &cx);
     let mut tags = w.t.into_iter();

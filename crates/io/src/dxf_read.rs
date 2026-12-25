@@ -39,6 +39,7 @@ use objects::Objects;
 use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
+pub(crate) use hatch::edge_loops as hatch_edge_loops;
 
 /// A block record's properties (see [`Rx::block_props`]).
 #[derive(Clone, Copy, Default)]
@@ -117,6 +118,10 @@ struct Rx {
     linetypes_cut: usize,
     /// IMAGE entity handle, as read (a repeated one reassigned) → its IMAGEDEF handle (upper case).
     image_defs: HashMap<Handle, String>,
+    /// For each HATCH, MTEXT and MULTILEADER entity read, under its final handle, where its
+    /// record's groups are (their address): what is kept beside the model is taken from that
+    /// record and no other. `None` outside a whole-file read.
+    records_of: Option<HashMap<Handle, usize>>,
     /// Tests: refuse room for more than this many entities in one list, to grow it or to move it
     /// into the drawing, as an allocator out of memory refuses, so the error paths run without
     /// exhausting memory. `None` when reading.
@@ -313,6 +318,7 @@ fn read_budgeted(
         curves: hatch::CurvePoints { left: curve_points, cut: 0 },
         entities_refused_past,
         from_dwg,
+        records_of: Some(HashMap::new()),
         control: control.clone(),
         records_total: secs.iter().filter(|s| RECORD_SECTIONS.contains(&s.name)).map(|s| s.tags.iter().filter(|t| t.code == 0).count()).sum(),
         ..Rx::default()
@@ -467,7 +473,7 @@ fn read_budgeted(
         d.layers.insert(0, Layer::default());
     }
     rx.check()?;
-    crate::dxf_raw::read(&secs, &mut d);
+    crate::dxf_raw::read(&secs, &mut d, &rx.records_of.take().unwrap_or_default());
     rx.check()?;
     crate::dxf_clip::read(&mut d);
     #[cfg(test)]
@@ -900,6 +906,50 @@ mod table_budget_tests {
 #[cfg(test)]
 mod hatch_budget_tests {
     use super::*;
+
+    /// The groups of the first HATCH record of a DXF text.
+    fn hatch_record(text: &str) -> Vec<(i32, String)> {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        lines
+            .chunks(2)
+            .filter_map(|p| Some((p.first()?.parse::<i32>().ok()?, p.get(1)?.to_string())))
+            .skip_while(|(c, v)| !(*c == 0 && v == "HATCH"))
+            .skip(1)
+            .take_while(|(c, _)| *c != 0)
+            .collect()
+    }
+
+    /// A hatch read coarsely because the curve allowance was spent still saves its spline edge as
+    /// the file gave it, until the boundary is edited: then the coarse form is what is written.
+    #[test]
+    fn a_coarsely_read_hatch_saves_its_spline_edge_until_edited() {
+        let source = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+            0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n2\nSOLID\n70\n1\n91\n1\n92\n1\n93\n2\n\
+            72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n\
+            10\n0\n20\n0\n10\n2\n20\n6\n10\n8\n20\n6\n10\n10\n20\n0\n72\n1\n10\n10\n20\n0\n11\n0\n21\n0\n97\n0\n\
+            75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+        let mut d = read_budgeted(source.as_bytes(), 4_000_000, 0, None, false, &ReadControl::default()).unwrap();
+        // The control polygon and the line, not the sampled curve.
+        assert!(hatch_points(&d) <= 5, "read coarsely");
+
+        let opts = crate::SaveOptions { version: Some(crate::Version::R2018), binary: false };
+        let save = |d: &Drawing| hatch_record(&String::from_utf8(crate::write_with(d, "x.dxf", &opts).unwrap()).unwrap());
+        let edges = |groups: &[(i32, String)]| groups.iter().filter(|(c, _)| *c == 40).count();
+        let kept = save(&d);
+        assert!(kept.iter().any(|(c, v)| *c == 72 && v == "4"), "the spline edge");
+        assert_eq!(edges(&kept), 8, "its knots");
+
+        let handle = d.model.iter().next().unwrap().handle;
+        d.modify_entity(handle, |e| {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.loops[0].vertices[0].p.y -= 1.0;
+            }
+        })
+        .unwrap();
+        let edited = save(&d);
+        assert_eq!(edges(&edited), 0, "no spline edge");
+        assert!(edited.iter().any(|(c, v)| *c == 93 && v != "2"), "written as the polyline it was read into");
+    }
 
     /// A HATCH of `edges` strongly curved degree-3 spline edges: a dozen groups each, sampled
     /// into thousands of points.
