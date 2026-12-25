@@ -65,6 +65,10 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
         return Updated::No;
     }
     let relayered = Relayered::between(before, after);
+    // Hiding layers makes room in a list cut at a limit for what was left out of it.
+    if list.truncated && !relayered.is_empty() {
+        return Updated::No;
+    }
     let Some(changes) = Changes::between(list, before, after, &relayered) else { return Updated::No };
     if changes.at.is_empty() {
         return Updated::Same;
