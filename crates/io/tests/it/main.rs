@@ -79,6 +79,7 @@ mod layout_plot_settings;
 mod layout_plot_window;
 mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
+mod line_end_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
