@@ -586,7 +586,7 @@ fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
-        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+        if let Some(k) = cx.kept_table(d, e, t) {
             // As read, but for the handles of the style and the block, which are this file's.
             for g in &k.groups {
                 match g.code {
