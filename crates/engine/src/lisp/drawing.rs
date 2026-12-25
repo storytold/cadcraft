@@ -1398,7 +1398,11 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
         && was.loops.iter().any(|l| !l.sources.is_empty())
     {
-        let same_elevation = (new.elevation - was.elevation).abs() <= 4.0 * f64::EPSILON * new.elevation.abs().max(was.elevation.abs());
+        // The elevation runs along the hatch's normal, and the list of a hatch facing down gives it
+        // along +Z, so the two are compared as heights in the world.
+        let height = |elevation: f64, normal_z: f64| if normal_z < 0.0 { -elevation } else { elevation };
+        let (now, before) = (height(new.elevation, common.extrusion.z), height(was.elevation, old.common.extrusion.z));
+        let same_elevation = (now - before).abs() <= 4.0 * f64::EPSILON * now.abs().max(before.abs());
         let same = new.associative
             && same_elevation
             && new.loops.len() == was.loops.len()
