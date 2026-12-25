@@ -146,6 +146,7 @@ mod layerp_renamed_linetype;
 mod layoff_repeat;
 mod layout_extents_sheet_viewport;
 mod layout_prompts;
+mod layout_template;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod leader_text_scale;
