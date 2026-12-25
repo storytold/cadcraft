@@ -113,9 +113,13 @@ fn a_part_frozen_in_the_viewport_does_not_cut() {
     proxy.kind = EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
     s.execute("layer.new", &json!({ "name": "SHOWN" })).unwrap();
     reference(&mut s, "PROXY", vec![proxy], 0.0);
+    // A reference on a layer that is on, but frozen in the first viewport.
+    s.execute("layer.new", &json!({ "name": "HOLDER" })).unwrap();
+    let held = reference(&mut s, "HELD", vec![part(3.0, "SHOWN")], 0.0);
+    s.execute("properties.set", &json!({ "handles": [held.hex()], "layer": "HOLDER" })).unwrap();
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
     let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
-    s.execute("vplayer", &json!({ "handles": [r["viewports"][0]], "freeze": ["OWN"] })).unwrap();
+    s.execute("vplayer", &json!({ "handles": [r["viewports"][0]], "freeze": ["OWN", "HOLDER"] })).unwrap();
     // The construction line at y 2 cuts in both viewports, the line on OWN at y 5 in the second.
     let mut above = |viewport: usize| {
         s.execute("mspace", &json!({ "handle": r["viewports"][viewport] })).unwrap();
@@ -212,9 +216,35 @@ fn a_crowded_reference_on_a_layer_that_is_off_takes_nothing_from_the_others() {
     assert!(end_at(&s, 110.0, 5.0));
 
     let mut s = crowded("OWN");
+    // Beside the crowd's end, at 1005,0, but out of the cursor's reach of it.
+    insert(&mut s, "PLAIN", 1005.4, "OWN");
+    assert!(snap::osnap(s.doc().unwrap(), &M, Vec2::new(1005.45, -0.04), 0.3, mode::END, None, false).is_some());
     insert(&mut s, "PLAIN", 200.0, "OWN");
     let cut = s.execute("line", &json!({ "points": [[204, -5], [204, 8]] })).unwrap()["handles"][0].clone();
     s.execute("trim", &json!({ "handle": cut, "pick": [204, -3] })).unwrap();
     let EntityKind::Line(l) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!("no line") };
     assert!(l.a.y.min(l.b.y).abs() < 1e-9, "cut at the line of the reference that is on: {l:?}");
+}
+
+/// Two references to one block, one of them without its attribute: only the one that draws it is
+/// selected, whichever is asked about first.
+#[test]
+fn an_attribute_shows_only_the_reference_that_has_it() {
+    let (mut s, mixed, plain) = session();
+    s.execute("erase", &json!({ "handles": [mixed.hex(), plain.hex()] })).unwrap();
+    s.execute("attdef", &json!({ "tag": "T", "default": "x", "at": [0, 0], "height": 1 })).unwrap();
+    let def = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    s.execute("properties.set", &json!({ "handles": [def], "layer": "OWN" })).unwrap();
+    s.execute("block", &json!({ "name": "TAG", "base": [0, 0], "handles": [def], "keep": "delete" })).unwrap();
+    let hs = [0.0, 20.0, 40.0].map(|x| insert(&mut s, "TAG", x, "INS"));
+    for bare in [hs[0], hs[2]] {
+        let without = |e: &mut Entity| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("no reference") };
+            assert_eq!(i.attribs.len(), 1);
+            i.attribs.clear();
+        };
+        s.doc_mut().unwrap().modify_entity(bare, without).unwrap();
+    }
+    s.script("SELECT ALL\n\n").unwrap();
+    assert_eq!(s.selection(), [hs[1]]);
 }

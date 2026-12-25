@@ -58,24 +58,13 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     // its first piece under the object's handle and the others under new ones, so only the first
     // stays one of the picked edges, as in a run of trims on the drawing itself.
     let is_edge = |h: &Handle| edges.only.is_none_or(|es| es.contains(h));
-    // Whether a reference on a layer that is off draws anything is asked once for each block and
-    // layer, within one bound of its own: a layer of furniture turned off can hold thousands of
-    // references, and they must not use up the edges of those that are on.
-    let mut looked = crate::snap::MAX_BLOCK_LEAVES;
-    let mut drawn = std::collections::HashMap::new();
+    let shown = crate::select::Shown::new(d, frozen);
     let mut visit = |e: &Entity| {
-        let on = d.is_visible(e);
-        let shown = on
-            || match &e.kind {
-                EntityKind::Insert(ins) if d.in_extents(e) && !crate::select::on_frozen_layer(frozen, e) => {
-                    let (block, layer) = (ins.block.to_ascii_lowercase(), e.common.layer.to_ascii_lowercase());
-                    *drawn.entry((block, layer)).or_insert_with(|| crate::snap::reference_draws_within(d, &e.common.layer, ins, frozen, &mut looked))
-                }
-                _ => false,
-            };
-        if !shown {
+        // The viewport draws nothing of a reference on a layer frozen in it.
+        if !shown.shows(e) || (matches!(e.kind, EntityKind::Insert(_)) && crate::select::on_frozen_layer(frozen, e)) {
             return;
         }
+        let on = d.is_visible(e);
         match overlay.get(&e.handle) {
             Some(pieces) => {
                 for (h, k) in pieces {

@@ -635,20 +635,24 @@ pub(crate) fn gather_in(
     let mut near_prims: Vec<Prim> = Vec::new();
     let mut src = Sources::default();
     let mut count = 0usize;
-    let mut budget = MAX_BLOCK_LEAVES;
-    // One bound for looking whether the references on layers that are off draw anything, apart from
-    // the snaps' own, so that many of them neither slow a snap down nor take its budget.
-    let mut looked = MAX_BLOCK_LEAVES;
+    // References on layers that are off have a bound of their own, so they take no snap from the
+    // others.
+    let (mut budget, mut budget_off) = (MAX_BLOCK_LEAVES, MAX_BLOCK_LEAVES);
+    let shown = crate::select::Shown::new(d, frozen);
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
-        if crate::select::is_sheet_viewport(space, e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
+        let on = d.is_visible(e);
+        if crate::select::is_sheet_viewport(space, e)
+            || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
+            || Some(e.handle) == skip
+            || !(on || matches!(e.kind, EntityKind::Insert(_)))
+        {
             continue;
         }
         let inf = crate::select::is_infinite(e);
         if !inf && !crate::select::bounds_of(d, e, known).expand(aperture).intersects(&probe) {
             continue;
         }
-        // Only for what is in reach, so that nothing far away uses the bound up.
-        if !crate::select::shown_within(d, e, frozen, &mut looked) {
+        if !on && !shown.shows(e) {
             continue;
         }
         // A blank MTEXT frame covering the cursor is for picking: it neither uses up the candidate
@@ -696,7 +700,8 @@ pub(crate) fn gather_in(
         // remembers the object it came from, whose Z it takes.
         if let EntityKind::Insert(ins) = &e.kind {
             let z = plan_z(&e.common, ins, (0.0, 1.0));
-            leaves_with_sources(d, e, ins, z, &mut budget, frozen, &mut sink, &mut src);
+            let budget = if on { &mut budget } else { &mut budget_off };
+            leaves_with_sources(d, e, ins, z, budget, frozen, &mut sink, &mut src);
         }
         if let EntityKind::Dimension(dm) = &e.kind {
             sink.dimension(d, &e.common.layer, dm, &mut budget, frozen);
@@ -1381,25 +1386,32 @@ pub(crate) fn drawn_inside(d: &Drawing, e: &Entity, layer: &str, frozen: &[Strin
     e.common.visible && !d.is_hidden_object(e.handle) && (layer_drawn(d, layer, frozen) || outlives())
 }
 
-/// Whether the block reference `ins`, on `layer`, draws anything: an attribute, or an object of its
-/// block or of one nested in it. Stops at the first one found, or after `budget` objects, which
-/// goes down by those gone through: one count for a walk over many references.
-pub(crate) fn reference_draws_within(d: &Drawing, layer: &str, ins: &Insert, frozen: &[String], budget: &mut usize) -> bool {
-    contents_drawn(d, ins, (layer, "0"), frozen, 0, budget)
+/// Whether the block reference `ins`, on `layer`, draws one of its attributes, its block's
+/// definitions being `definitions`. `outer` is what layer 0 means where it is.
+pub(crate) fn attributes_draw(
+    d: &Drawing,
+    ins: &Insert,
+    definitions: &crate::select::AttributeDefinitions<'_>,
+    layers: (&str, &str),
+    frozen: &[String],
+) -> bool {
+    let attmode = d.header.i64("ATTMODE", 1);
+    ins.attribs.iter().any(|a| crate::select::attribute_drawn(d, a, definitions, layers, attmode, frozen))
 }
 
-/// [`reference_draws_within`] for a reference `depth` blocks down. `outer` is what layer 0 means where it
-/// is; `budget` is how many objects may still be looked at.
-fn contents_drawn(d: &Drawing, ins: &Insert, (layer, outer): (&str, &str), frozen: &[String], depth: usize, budget: &mut usize) -> bool {
-    let block = d.block(&ins.block);
+/// Whether the block reference `ins`, `depth` blocks down, draws anything: an attribute, or an
+/// object of its block ([`block_draws`]).
+fn contents_drawn(d: &Drawing, ins: &Insert, layers: (&str, &str), frozen: &[String], depth: usize, budget: &mut usize) -> bool {
+    (!ins.attribs.is_empty() && attributes_draw(d, ins, &crate::select::attribute_definitions(d.block(&ins.block)), layers, frozen))
+        || block_draws(d, ins, layers.0, frozen, depth, budget)
+}
+
+/// Whether the block reference `ins`, `depth` blocks down on `layer`, draws an object of its block
+/// or of one nested in it. Stops at the first one found, or after `budget` objects, which goes
+/// down by those gone through.
+pub(crate) fn block_draws(d: &Drawing, ins: &Insert, layer: &str, frozen: &[String], depth: usize, budget: &mut usize) -> bool {
     let attmode = d.header.i64("ATTMODE", 1);
-    if !ins.attribs.is_empty() {
-        let definitions = crate::select::attribute_definitions(block);
-        if ins.attribs.iter().any(|a| crate::select::attribute_drawn(d, a, &definitions, (layer, outer), attmode, frozen)) {
-            return true;
-        }
-    }
-    for be in block.into_iter().flat_map(|b| b.entities.iter()) {
+    for be in d.block(&ins.block).into_iter().flat_map(|b| b.entities.iter()) {
         if *budget == 0 {
             return false;
         }
