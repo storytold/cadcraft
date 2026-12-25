@@ -1350,8 +1350,10 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // the hatch has, so the hatch keeps its definition and a new scale (41) or angle (52) in
     // the list changes how it is drawn; read from the list, the old lines would be taken for
     // lines of the new scale and drawn as before. Under another pattern name (2) the hatch
-    // takes that pattern's lines, as HATCHEDIT's pattern edit does. A list with other lines
-    // defines them itself.
+    // takes that pattern's lines, as HATCHEDIT's pattern edit does: the library's, else the
+    // ones another hatch of the drawing carries under that name, else a loaded pattern's. A
+    // name none of them knows is a new name for the lines the hatch draws. A list with other
+    // lines defines them itself.
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
         && !new.solid
         && !was.solid
@@ -1359,16 +1361,20 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         let groups = codec()?.groups;
         let (name, mut listed) = list_to_groups(list)?;
         convert_angles(&name, &mut listed, f64::to_degrees);
-        let own = ctx.s.doc().ok().map(|d| (groups)(d, &old).1).unwrap_or_default();
-        if same_pattern_lines(&listed, &own) {
-            new.pattern_lines.clone_from(&was.pattern_lines);
-            if !new.pattern.eq_ignore_ascii_case(&was.pattern) {
-                if cadcraft_doc::library::pattern(&new.pattern).is_some() {
-                    new.pattern_lines.clear();
-                } else if let Some(user) = crate::cmd::hatch::user_pattern(&new.pattern) {
-                    new.pattern_lines = user.lines;
-                }
-            }
+        let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+        if same_pattern_lines(&listed, &(groups)(d, &old).1) {
+            use crate::cmd::hatch::{drawing_lines, user_pattern};
+            new.pattern_lines = if new.pattern.eq_ignore_ascii_case(&was.pattern) {
+                was.pattern_lines.clone()
+            } else if cadcraft_doc::library::pattern(&new.pattern).is_some() {
+                Vec::new()
+            } else if let Some(lines) = drawing_lines(d, &new.pattern).or_else(|| user_pattern(&new.pattern).map(|p| p.lines)) {
+                lines
+            } else if was.pattern_lines.is_empty() {
+                cadcraft_doc::library::pattern_for(d, &was.pattern).map(|p| p.lines).unwrap_or_default()
+            } else {
+                was.pattern_lines.clone()
+            };
         }
     }
     // The objects a hatch's loops were made from are not in its list (which objects still

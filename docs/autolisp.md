@@ -169,8 +169,11 @@ is traced without). A hatch's list holds its pattern lines (group 78 and the 53,
 and 49 groups after it) as they are drawn, at the scale and angle of the list. `entmod` of a
 list that still holds the hatch's own lines keeps the hatch's pattern, so a new scale (41) or
 angle (52) changes the drawn lines and another pattern name (2) takes that pattern's lines, as
-HATCHEDIT does; a list with other lines, and any list given to `entmake`, is drawn with the
-lines it holds. `(regapp "APP")` returns the name
+HATCHEDIT does (a name that no library, loaded file or other hatch of the drawing defines is a
+new name for the hatch's lines); a list with other lines, and any list given to `entmake`, is
+drawn with the lines it holds. After such a change the hatch is written with other lines than
+the list has, so call `entget` again before the next `entmod` of that hatch: given the old list
+once more, `entmod` draws the lines in it. `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

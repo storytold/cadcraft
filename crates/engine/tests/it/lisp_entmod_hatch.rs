@@ -206,3 +206,35 @@ fn entmod_of_the_scale_angle_or_pattern_draws_as_hatchedit_does() {
     s.execute("hatchedit", &json!({ "handles": [hatch], "scale": 1 })).unwrap();
     assert_eq!(drawn_lines(&s, &hatch), first);
 }
+
+/// A pattern name that no library, file or other hatch defines keeps the lines the hatch had,
+/// under the new name, and a scale given with it applies to them. A name that another hatch in
+/// the drawing carries the lines of takes those lines, as HATCHEDIT's pattern edit does.
+#[test]
+fn entmod_of_a_pattern_name_takes_the_lines_the_drawing_has_for_it() {
+    // A name nothing defines.
+    let (mut s, hatch) = hatched(false);
+    let first = drawn_lines(&s, &hatch);
+    assert!(answers(&mut s, &format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst (cons 2 "FOO") (assoc 2 e) e))"#)));
+    assert_eq!(hatch_of(&entity(&s, &hatch)).pattern, "FOO");
+    assert!(!first.is_empty());
+    assert_eq!(drawn_lines(&s, &hatch), first, "the hatch's lines under the new name");
+    // The same with another scale in the list.
+    let (mut s, hatch) = hatched(false);
+    let edit = format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst (cons 2 "FOO") (assoc 2 e) (subst (cons 41 3.0) (assoc 41 e) e)))"#);
+    assert!(answers(&mut s, &edit));
+    let (mut scaled, other) = hatched(false);
+    scaled.execute("hatchedit", &json!({ "handles": [other], "scale": 3 })).unwrap();
+    assert_eq!(drawn_lines(&s, &hatch), drawn_lines(&scaled, &other), "the hatch's lines at the new scale");
+    // A name another hatch carries the lines of: an ANSI37 hatch renamed to BAR.
+    let (mut s, hatch) = hatched(false);
+    s.execute("rectang", &json!({ "p1": [20, 0], "p2": [30, 10] })).unwrap();
+    let r = s.execute("hatch", &json!({ "points": [[25, 5]], "pattern": "ANSI37" })).unwrap();
+    let named = r["handle"].as_str().unwrap().to_string();
+    for h in [&named, &hatch] {
+        assert!(answers(&mut s, &format!(r#"(setq e (entget (handent "{h}"))) (entmod (subst (cons 2 "BAR") (assoc 2 e) e))"#)), "{h}");
+    }
+    assert_eq!(hatch_of(&entity(&s, &hatch)).pattern, "BAR");
+    assert_ne!(drawn_lines(&s, &hatch), first);
+    assert_eq!(drawn_lines(&s, &hatch), drawn_lines(&s, &named), "the lines the other BAR hatch has");
+}
