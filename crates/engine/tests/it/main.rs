@@ -27,6 +27,7 @@ mod attribute_tools;
 mod attribute_value_baseline;
 mod audit_read_notes;
 mod base64_compat;
+mod bind_viewport;
 mod block_description;
 mod block_keep;
 mod block_links;

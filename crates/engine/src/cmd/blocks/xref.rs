@@ -364,8 +364,13 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
             }
+            // Not `message`: the app echoes that one itself, and the notes are echoed here.
+            let mut result = json!({ "bound": names });
+            if !notes.is_empty() {
+                result["notes"] = json!(notes);
+            }
             notes.into_iter().for_each(|n| s.echo(n));
-            Ok(json!({ "bound": names }))
+            Ok(result)
         }
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("-xref", "`path` is required"))?.to_string();
