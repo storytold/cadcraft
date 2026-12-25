@@ -204,14 +204,15 @@ pub(crate) struct ShownArea {
 }
 
 /// The viewports of the layout called `name` (any case) that show model space, or `None` when
-/// there is no such layout. A viewport that is off shows nothing.
+/// there is no such layout. A viewport that is off, invisible or hidden (HIDEOBJECTS) shows nothing, as when
+/// drawn; its layer is not checked.
 pub(crate) fn layout_viewports(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<ShownArea>> {
     let l = d.layout(name)?;
     Some(
         l.entities
             .iter()
             .filter_map(|e| match &e.kind {
-                EntityKind::Viewport(v) if v.on && window(v).is_some() => {
+                EntityKind::Viewport(v) if v.on && e.common.visible && !d.is_hidden_object(e.handle) && window(v).is_some() => {
                     Some(ShownArea { v: v.clone(), clip: cadcraft_render::viewport_clip(d, e.handle, v) })
                 }
                 _ => None,

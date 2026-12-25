@@ -163,6 +163,25 @@ fn a_viewport_that_is_off_shows_no_texts() {
 }
 
 #[test]
+fn a_hidden_or_invisible_viewport_shows_no_texts() {
+    let mut s = one_viewport(&[("inside", [10.0, 10.0])], |_| {});
+    let h = {
+        let d = s.doc().unwrap();
+        d.layout("T").unwrap().entities.iter().find(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Viewport(v) if v.id != 1)).unwrap().handle
+    };
+    assert_eq!(shown(&mut s), ["inside"]);
+    s.execute("layout.set", &json!({"name": "T"})).unwrap();
+    s.execute("hideobjects", &json!({"handles": [h.hex()]})).unwrap();
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let hidden = shown(&mut s);
+    s.execute("unisolateobjects", &json!({})).unwrap();
+    assert_eq!(shown(&mut s), ["inside"]);
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.visible = false).unwrap();
+    let invisible = shown(&mut s);
+    assert!(hidden.is_empty() && invisible.is_empty(), "hidden: {hidden:?}, invisible: {invisible:?}");
+}
+
+#[test]
 fn a_twisted_viewport_shows_the_turned_area() {
     // Twisted 90 degrees, the sheet's 200 x 100 rectangle shows a model area 100 wide and 200 tall.
     let pts = [("tall", [0.0, 90.0]), ("wide", [90.0, 0.0])];
