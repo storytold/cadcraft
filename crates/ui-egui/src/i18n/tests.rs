@@ -213,6 +213,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "managers/dimstyle",
         "parametric",
         "quick",
+        "vpgrips",
         "vpscale",
         "options/dialog",
         "finddlg",

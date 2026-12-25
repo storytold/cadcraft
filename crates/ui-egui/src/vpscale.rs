@@ -111,12 +111,40 @@ pub fn target(app: &CadApp) -> Option<(Handle, Viewport)> {
     }
 }
 
+/// Set the scale of viewport `h` around the same view centre.
+pub(crate) fn set(app: &mut CadApp, h: Handle, scale: f64) {
+    let r = app.run("viewport.set", json!({ "handle": h.hex(), "scale": scale }));
+    app.canvas.list = None;
+    if let Err(e) = r {
+        app.status = Some((e, crate::now_ms()));
+    }
+}
+
+/// The scales offered for the active drawing, that of `vp` checked; the one clicked, if any.
+pub(crate) fn choices(app: &CadApp, ui: &mut egui::Ui, vp: &Viewport) -> Option<f64> {
+    let mut pick = None;
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for (name, v) in scales(metric(app)) {
+            if ui.selectable_label(same(v, scale_of(vp)), name).clicked() {
+                pick = Some(v);
+            }
+        }
+    });
+    pick
+}
+
+fn metric(app: &CadApp) -> bool {
+    app.session.doc().is_ok_and(|d| cadcraft_render::paper::paper_unit_mm(d) == 1.0)
+}
+
+fn scale_of(vp: &Viewport) -> f64 {
+    if vp.view_height > 0.0 { vp.height / vp.view_height } else { 0.0 }
+}
+
 /// Draw the scale list and lock toggle ending at `right`; returns their left edge.
 pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let Some((h, vp)) = target(app) else { return right };
     let t = Tokens::get();
-    let metric = app.session.doc().is_ok_and(|d| cadcraft_render::paper::paper_unit_mm(d) == 1.0);
-    let scale = if vp.view_height > 0.0 { vp.height / vp.view_height } else { 0.0 };
     let p = ui.painter().clone();
     // Lock toggle.
     let lr = Rect::from_min_size(pos2(right - 20.0, cy - 9.0), vec2(18.0, 18.0));
@@ -134,7 +162,7 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
         }
     }
     // Scale list.
-    let text = label(scale, metric);
+    let text = label(scale_of(&vp), metric(app));
     let g = p.layout_no_wrap(text, crate::theme::small(), if vp.locked { t.text_dim } else { t.text });
     let w = g.size().x + 22.0;
     let sr = Rect::from_min_max(pos2(lr.left() - 4.0 - w, cy - 9.0), pos2(lr.left() - 4.0, cy + 9.0));
@@ -148,22 +176,14 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let mut pick = None;
     if !vp.locked {
         egui::Popup::from_toggle_button_response(&sresp).width(150.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for (name, v) in scales(metric) {
-                    if ui.selectable_label(same(v, scale), name).clicked() {
-                        pick = Some(v);
-                        ui.close();
-                    }
-                }
-            });
+            pick = choices(app, ui, &vp);
+            if pick.is_some() {
+                ui.close();
+            }
         });
     }
     if let Some(v) = pick {
-        let r = app.run("viewport.set", json!({ "handle": h.hex(), "scale": v }));
-        app.canvas.list = None;
-        if let Err(e) = r {
-            app.status = Some((e, crate::now_ms()));
-        }
+        set(app, h, v);
     }
     sr.left()
 }
