@@ -119,6 +119,10 @@ pub(super) fn render_true_size(
     let default = cadcraft_render::Options::default();
     let tolerance = default.tolerance.min(0.01 / mm);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency, tolerance, ..default });
+    // A cutter would make a part with pieces missing, or cut dashes as one line.
+    if list.truncated {
+        return Err(crate::IoError::Format("the drawing has too much detail to write all of it at its true size".into()));
+    }
     let area = window.unwrap_or(list.bounds);
     if area.is_empty() {
         return Err(crate::IoError::Format("nothing that plots has a size, so there is no true size to write".into()));
@@ -429,6 +433,20 @@ mod tests {
         };
         assert!(refused(&line(1e17, 100.0), 1.0), "no room for a height that far away");
         assert!(refused(&line(0.0, 1e308), 1.0), "overflow");
+    }
+
+    /// Dashes past the limit are drawn as one line, which a cutter would cut.
+    #[test]
+    fn a_true_size_export_with_detail_left_out_is_refused() {
+        let export = |x: f64| {
+            let mut d = Drawing::new_metric();
+            d.linetypes.push(cadcraft_doc::Linetype::simple("PERFORATED", "", &[2.0, -1.0]));
+            let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(x, 0.0, 0.0) });
+            d.add(&Space::Model, Common { linetype: "PERFORATED".into(), ..Common::default() }, line).unwrap();
+            render_true_size(&d, &Space::Model, None, true, SvgBackground::White, 1.0)
+        };
+        assert!(export(100.0).is_ok());
+        assert!(export(3e7).is_err());
     }
 
     #[test]
