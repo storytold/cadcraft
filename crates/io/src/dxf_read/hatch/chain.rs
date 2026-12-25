@@ -134,11 +134,39 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
 
 /// Whether the edges of a path meet end to end in closed runs, none left open, and go round
 /// something: with an edge listed more than once taken once, and dead ends left out
-/// ([`dead_ends`]), edges remain that don't lie along one line. `false` when the lookups pass
-/// their budget ([`CHECKS_PER_END`]).
-pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
+/// ([`dead_ends`]), edges remain that also meet in closed runs, and don't lie along one line.
+/// `splines` is a number for each edge (0 when it has none): an edge is a repeat only when its
+/// points and its number are the same, so two splines read coarsely as one control polygon but
+/// with other weights or knots stay two. `false` when the lookups pass their budget
+/// ([`CHECKS_PER_END`]).
+pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>], splines: &[u64]) -> bool {
     let Some(frame) = Frame::of(points) else { return false };
-    let Some((order, run_ends)) = runs(&frame, points, edges, CHECKS_PER_END, None) else { return false };
+    if !in_closed_runs(&frame, points, edges) {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    let once: Vec<Range<usize>> = edges
+        .iter()
+        .enumerate()
+        .filter(|&(i, edge)| seen.insert((either_way(edge_points(points, edge)), splines.get(i).copied())))
+        .map(|(_, edge)| edge.clone())
+        .collect();
+    let Some(pruned) = dead_ends(&frame, points, &once, CHECKS_PER_END) else { return false };
+    // What the loop is made of once the repeats and dead ends are gone, as `chain` leaves it. A
+    // path listed out and back can close runs that stay open without it, and `chain` would then
+    // close them with a straight segment of its own.
+    let left: Vec<Range<usize>> = once.iter().zip(&pruned).filter(|&(_, &pruned)| !pruned).map(|(edge, _)| edge.clone()).collect();
+    if !in_closed_runs(&frame, points, &left) {
+        return false;
+    }
+    let placed: Vec<(usize, bool)> = (0..left.len()).map(|edge| (edge, false)).collect();
+    run_has_area(points, &left, &placed, frame.tol)
+}
+
+/// Whether the edges chain ([`runs`]) into closed runs only. `false` when the lookups pass their
+/// budget ([`CHECKS_PER_END`]).
+fn in_closed_runs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
+    let Some((order, run_ends)) = runs(frame, points, edges, CHECKS_PER_END, None) else { return false };
     let mut from = 0;
     for to in run_ends {
         let run = order.get(from..to).unwrap_or_default();
@@ -148,11 +176,7 @@ pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
             return false;
         }
     }
-    let mut seen = HashSet::new();
-    let once: Vec<Range<usize>> = edges.iter().filter(|edge| seen.insert(either_way(edge_points(points, edge)))).cloned().collect();
-    let Some(pruned) = dead_ends(&frame, points, &once, CHECKS_PER_END) else { return false };
-    let left: Vec<(usize, bool)> = (0..once.len()).filter(|&edge| pruned.get(edge) == Some(&false)).map(|edge| (edge, false)).collect();
-    run_has_area(points, &once, &left, frame.tol)
+    true
 }
 
 /// An edge's points and bulges as bits, the same whichever end it is listed from.

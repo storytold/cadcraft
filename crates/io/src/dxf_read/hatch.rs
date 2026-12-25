@@ -23,11 +23,16 @@ pub(super) struct CurvePoints {
     pub(super) left: usize,
     /// Hatches with an edge read coarsely because the allowance was spent.
     pub(super) cut: usize,
+    /// Points sampled to check a loop flagged as not closed that the check then left out, and
+    /// given back to the allowance. At most [`MAX_READ_CURVE_POINTS`] are given back in a read,
+    /// so a file of such loops can't make the reader sample without end; past that, a loop left
+    /// out keeps what its check took.
+    pub(super) given_back: usize,
 }
 
 impl Default for CurvePoints {
     fn default() -> Self {
-        CurvePoints { left: MAX_READ_CURVE_POINTS, cut: 0 }
+        CurvePoints { left: MAX_READ_CURVE_POINTS, cut: 0, given_back: 0 }
     }
 }
 
@@ -88,17 +93,29 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             let from = i;
             let mut path = boundary_edges(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?;
             if not_closed {
-                not_closed = !chain::closes(&path.0, &path.1);
+                not_closed = !chain::closes(&path.points, &path.edges, &path.splines);
                 // Its curves read in full: their coarse outline can reach far past them, and then
-                // passes for closed over a gap that they leave open.
-                if !not_closed && path.2 {
+                // passes for closed over a gap that they leave open. A curve that the allowance
+                // is too spent to sample can't show that, so the loop stays out then, as does one
+                // the check leaves out: its points go back to the allowance for the loops kept.
+                if !not_closed && path.sampled_curve {
                     i = from;
+                    let (left, cut) = (budget.left, budget.cut);
+                    budget.cut = false;
                     path = boundary_edges(tags, &mut i, &mut budget)?;
-                    not_closed = !chain::closes(&path.0, &path.1);
+                    not_closed = budget.cut || !chain::closes(&path.points, &path.edges, &path.splines);
+                    if not_closed {
+                        let spent = left.saturating_sub(budget.left);
+                        if curves.given_back.saturating_add(spent) <= MAX_READ_CURVE_POINTS {
+                            curves.given_back += spent;
+                            budget.left = left;
+                        }
+                    }
+                    budget.cut = cut;
                 }
             }
-            let (points, edges, sampled_curve) = path;
-            (if not_closed { Vec::new() } else { chain::chain(&points, &edges) }, sampled_curve)
+            let sampled_curve = path.sampled_curve;
+            (if not_closed { Vec::new() } else { chain::chain(&path.points, &path.edges) }, sampled_curve)
         };
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
@@ -189,18 +206,29 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
 
 /// The edges of an edge path, each read on its own: their points back to back, where each edge's
 /// are, and whether an elliptic or spline edge is among them. [`chain::chain`] joins them.
-fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<Range<usize>>, bool)> {
+struct EdgePath {
+    points: Vec<PolyVertex>,
+    edges: Vec<Range<usize>>,
+    /// Each edge's number: for a spline edge a number made of all its groups (degree, knots,
+    /// control points, weights), 0 for the others. A spline read coarsely is its control points,
+    /// so two splines with the same ones can be different curves, which this tells apart.
+    splines: Vec<u64>,
+    sampled_curve: bool,
+}
+
+fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<EdgePath> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
-    let (mut points, mut edges) = (Vec::new(), Vec::new());
+    let (mut points, mut edges, mut splines) = (Vec::new(), Vec::new(), Vec::new());
     let mut edge = Vec::new();
     let mut sampled_curve = false;
     for _ in 0..count {
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
         *index += 1;
+        let groups = *index;
         match kind {
             1 => line_edge(tags, index, &mut edge),
             2 => circular_edge(tags, index, &mut edge),
@@ -213,9 +241,18 @@ fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> O
             let start = points.len();
             points.append(&mut edge);
             edges.push(start..points.len());
+            // FNV-1a over each group's code and value.
+            let number = tags.get(groups..*index).filter(|_| kind == 4).map_or(0, |own| {
+                own.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, tag| {
+                    [u64::from(tag.code.unsigned_abs()), tag.f64().to_bits()]
+                        .into_iter()
+                        .fold(hash, |hash, v| (hash ^ v).wrapping_mul(0x0100_0000_01b3))
+                })
+            });
+            splines.push(number);
         }
     }
-    Some((points, edges, sampled_curve))
+    Some(EdgePath { points, edges, splines, sampled_curve })
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {

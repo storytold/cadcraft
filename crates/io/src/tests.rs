@@ -6578,8 +6578,24 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
             .to_string(),
         line(10.0, 0.5, 0.0, 0.0),
     ];
+    // Two curves between (0,0) and (2,0) with the same control points and different weights: the
+    // lens between them. Read coarsely they are the same points.
+    let rational = |weight: u8| {
+        format!(
+            "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n1\n20\n1\n42\n{weight}\n10\n2\n20\n0\n42\n1\n"
+        )
+    };
+    let lens = [rational(1), rational(3)];
+    // Three paths of three edges between (0,0) and (4,0), the top one also listed back. Every
+    // end has an even number of edges, so the runs all close; without the repeat two paths close
+    // and the third stays open.
+    let path = |y: f64| [line(0.0, 0.0, 1.0, y), line(1.0, y, 3.0, y), line(3.0, y, 4.0, 0.0)];
+    let top_back = [line(4.0, 0.0, 3.0, 2.0), line(3.0, 2.0, 1.0, 2.0), line(1.0, 2.0, 0.0, 0.0)];
+    let three_paths = [path(1.0), path(-1.0), path(2.0), top_back].concat();
     for (name, edges, kept, area) in [
         ("a loop that crosses itself", &bow_tie[..], true, 0.0),
+        ("splines with other weights", &lens[..], true, 0.2246),
+        ("three paths, one listed back", &three_paths[..], false, 0.0),
         ("a bent line there and back", &bent, false, 0.0),
         ("an arc listed twice", &arc_twice, false, 0.0),
         ("a triangle with a line out and back", &spur, true, 2.0),
