@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::follow_handles;
+use cadcraft_doc::foreign::{Foreign, follow_handles};
 use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, EntityStore, Handle};
 
 /// Handles of the edited block's objects, and of what is kept for them, before a BSAVEAS, and what
@@ -117,6 +117,8 @@ pub(super) struct NewBlock {
     seeds: Drawing,
     /// The handles given out at first. A drawing that has them has the new objects.
     given: Range<u64>,
+    /// The last kept data as it was and with the new objects': undo steps mostly share one.
+    kept: Option<(Arc<Foreign>, Arc<Foreign>)>,
 }
 
 impl NewBlock {
@@ -127,7 +129,7 @@ impl NewBlock {
         let mut seeds = d.clone();
         let first = seeds.next_handle().0;
         let moved: Moved = left.into_iter().map(|h| (h, seeds.new_handle())).collect();
-        let mut new = NewBlock { moved, seeds, given: first..first };
+        let mut new = NewBlock { moved, seeds, given: first..first, kept: None };
         // First, because what is kept for the objects is in `moved` after it.
         new.keep(d);
         if let Some(b) = d.blocks.get_mut(name)
@@ -150,7 +152,14 @@ impl NewBlock {
     /// Keep in `doc`, a copy of the drawing, for the new block's objects what it keeps for the
     /// source block's.
     fn keep(&mut self, doc: &mut Drawing) {
-        Arc::make_mut(&mut doc.foreign).keep_for_copies(&mut self.moved, || self.seeds.new_handle());
+        let was = doc.foreign.clone();
+        match &self.kept {
+            Some((from, kept)) if Arc::ptr_eq(from, &was) => doc.foreign.clone_from(kept),
+            _ => {
+                Arc::make_mut(&mut doc.foreign).keep_for_copies(&mut self.moved, || self.seeds.new_handle());
+                self.kept = Some((was, doc.foreign.clone()));
+            }
+        }
         let end = self.seeds.handseed;
         if self.given.is_empty() {
             self.given.end = end;
