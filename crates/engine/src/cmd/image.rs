@@ -53,8 +53,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["im"])
             .params(
                 "{option?: \"?\"|path|reload|detach (none: list), names?: \"A,B*\" (image names, each matched exactly, else as a pattern: * any run, \
-                 ? one character, # one digit; required for path and detach; none for reload and ?: every image), path? (path: the file the images are read \
-                 from, and they take the name it already has in the drawing; a relative path is relative to this drawing's folder)} → {images: \
+                 ? one character, # one digit; required for path and detach; none for reload and ?: every image), path? (path: the file the images of the named \
+                 definitions are read from; they keep their names, as a definition is a file and a name; a relative path is relative to this drawing's folder)} → {images: \
                  [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h], reloaded? (reload: whether the file was read \
                  again; if not, the pixels loaded before stay)}], notes?: [what could not be loaded]} | {detached: [names], erased: number of images \
                  removed}; path and detach refuse images on locked layers, in an xref, and during REFEDIT",
@@ -105,6 +105,20 @@ fn paths(d: &Drawing) -> Vec<String> {
         }
     }
     paths
+}
+
+/// The image definitions of `d`, each once as (name, file), in the order they are first used. A
+/// definition is a file and a name, as the DXF writer keeps them: a drawing read from a file can
+/// show one file under two names, each its own definition.
+fn definitions(d: &Drawing) -> Vec<(String, String)> {
+    let mut seen = BTreeSet::new();
+    let mut defs = Vec::new();
+    for i in images(d) {
+        if !i.path.trim().is_empty() && seen.insert((i.name.as_str(), i.path.as_str())) {
+            defs.push((i.name.clone(), i.path.clone()));
+        }
+    }
+    defs
 }
 
 /// Whether `path` is a full path here, or on Windows where a drawing may have been written (a
@@ -680,15 +694,15 @@ fn run_image(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let host = s.state()?.path.clone();
     let d = s.doc()?;
-    // Per file: its definition name and how many images show it.
-    let mut uses: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+    // Per definition (name and file): how many images show it.
+    let mut uses: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for i in images(d) {
-        uses.entry(i.path.as_str()).or_insert((i.name.as_str(), 0)).1 += 1;
+        *uses.entry((i.name.as_str(), i.path.as_str())).or_default() += 1;
     }
-    let rows: Vec<Value> = paths(d)
+    let rows: Vec<Value> = definitions(d)
         .iter()
-        .map(|path| {
-            let (name, references) = uses.get(path.as_str()).copied().unwrap_or_default();
+        .map(|(name, path)| {
+            let references = uses.get(&(name.as_str(), path.as_str())).copied().unwrap_or_default();
             let mut row = describe(d, path, host.as_deref());
             row["name"] = json!(name);
             row["references"] = json!(references);

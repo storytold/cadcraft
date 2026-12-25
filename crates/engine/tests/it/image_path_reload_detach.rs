@@ -360,33 +360,81 @@ fn names_filter_the_listing_without_an_option() {
     assert!(s.execute("image", &json!({ "names": "nope" })).is_err(), "and a name nothing has is refused");
 }
 
+/// `path` onto a file another name already shows: the moved images keep their name, so the file
+/// has two definitions, and each name still reaches only its own images.
 #[test]
-fn path_onto_a_file_another_image_uses_reports_that_definition() {
+fn path_onto_a_file_another_name_uses_keeps_both_names() {
     let dir = folder("coalesce");
     std::fs::write(dir.join("b.png"), png(4)).unwrap();
     let mut s = session_in(&dir);
-    put(&mut s, "b.png", "b");
     put(&mut s, "a.png", "a");
+    put(&mut s, "b.png", "b");
     let r = s.execute("image", &json!({ "option": "path", "names": "a", "path": "b.png" })).unwrap();
     let rows = r["images"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "the one definition both now share: {r}");
-    assert_eq!((rows[0]["path"].clone(), rows[0]["status"].clone()), (json!("b.png"), json!("Loaded")));
-    assert!(rows[0]["references"].as_u64().is_some_and(|n| n > 1), "it counts both images: {r}");
+    assert_eq!(rows.len(), 1, "the row of the changed definition: {r}");
+    assert_eq!((rows[0]["name"].clone(), rows[0]["path"].clone(), rows[0]["status"].clone()), (json!("a"), json!("b.png"), json!("Loaded")));
+    assert_eq!(rows[0]["references"], 1, "{r}");
+    assert_eq!((row(&mut s, "b")["path"].clone(), row(&mut s, "b")["references"].clone()), (json!("b.png"), json!(1)));
+    let r = s.execute("image", &json!({ "option": "detach", "names": "b" })).unwrap();
+    assert_eq!((r["erased"].clone(), image_count(&s)), (json!(1), 1), "b's image only");
+    assert_eq!(row(&mut s, "a")["path"], "b.png");
+}
+
+/// One file shown under two names, as a drawing read from a file can show it (one IMAGEDEF each):
+/// two images of `shared.png` named A and one named B.
+fn shared_file(tag: &str) -> (PathBuf, Session) {
+    let dir = folder(tag);
+    std::fs::write(dir.join("shared.png"), png(4)).unwrap();
+    std::fs::write(dir.join("new.png"), png(6)).unwrap();
+    let mut s = session_in(&dir);
+    put(&mut s, "shared.png", "A");
+    put(&mut s, "shared.png", "A");
+    put(&mut s, "shared.png", "B");
+    (dir, s)
+}
+
+/// The images of the definition `name` (with that name) of `s`, as their paths.
+fn paths_of(s: &Session, name: &str) -> Vec<String> {
+    let d = s.doc().unwrap();
+    d.model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Image(i) if i.name == name => Some(i.path.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
-fn path_onto_another_definitions_file_takes_its_name() {
-    let dir = folder("rename");
-    std::fs::write(dir.join("b.png"), png(4)).unwrap();
-    let mut s = session_in(&dir);
-    // The moved image comes first in the drawing, so its name would name the file's row.
-    put(&mut s, "a.png", "a");
-    put(&mut s, "b.png", "b");
-    let r = s.execute("image", &json!({ "option": "path", "names": "a", "path": "b.png" })).unwrap();
-    assert_eq!((r["images"][0]["name"].clone(), r["images"][0]["references"].clone()), (json!("b"), json!(2)), "{r}");
-    assert!(s.execute("image", &json!({ "names": "a" })).is_err(), "no image answers to the old name");
-    let r = s.execute("image", &json!({ "option": "detach", "names": "b" })).unwrap();
-    assert_eq!((r["erased"].clone(), image_count(&s)), (json!(2), 0), "the file's name reaches every image of it");
+fn each_name_of_a_file_shown_under_two_is_listed_and_named() {
+    let (_dir, mut s) = shared_file("two-names-list");
+    let refs = |s: &mut Session, n: &str| row(s, n)["references"].clone();
+    assert_eq!((refs(&mut s, "A"), refs(&mut s, "B")), (json!(2), json!(1)), "a row for each name");
+    let r = s.execute("image", &json!({ "names": "B" })).unwrap();
+    let rows = r["images"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{r}");
+    assert_eq!((rows[0]["name"].clone(), rows[0]["path"].clone()), (json!("B"), json!("shared.png")));
+    let r = s.execute("image", &json!({ "option": "reload", "names": "B" })).unwrap();
+    assert_eq!(r["images"][0]["reloaded"], true, "{r}");
+}
+
+#[test]
+fn detach_of_one_name_of_a_shared_file_leaves_the_other_names_images() {
+    let (_dir, mut s) = shared_file("two-names-detach");
+    let r = s.execute("image", &json!({ "option": "detach", "names": "A" })).unwrap();
+    assert_eq!((r["erased"].clone(), r["detached"].clone()), (json!(2), json!(["A"])), "{r}");
+    assert_eq!(paths_of(&s, "B"), vec!["shared.png".to_string()], "B's image stays");
+    assert!(paths_of(&s, "A").is_empty());
+    assert!(s.execute("image", &json!({ "names": "B" })).is_ok());
+}
+
+#[test]
+fn path_of_one_name_of_a_shared_file_leaves_the_other_names_images() {
+    let (_dir, mut s) = shared_file("two-names-path");
+    let r = s.execute("image", &json!({ "option": "path", "names": "A", "path": "new.png" })).unwrap();
+    assert_eq!((r["images"][0]["name"].clone(), r["images"][0]["references"].clone()), (json!("A"), json!(2)), "{r}");
+    assert_eq!(paths_of(&s, "A"), vec!["new.png".to_string(); 2], "A's images moved and keep their name");
+    assert_eq!(paths_of(&s, "B"), vec!["shared.png".to_string()], "B's image keeps its file and name");
 }
 
 // The refusals below come from #4192 (`repath`), there for `path` only; here they hold for

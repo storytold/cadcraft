@@ -1,6 +1,8 @@
 //! IMAGE's options on the images a drawing already has: `path` points a definition at another
 //! file, `reload` reads its file again and `detach` removes it with the images that show it. An
-//! image is named by its definition (the name IMAGEATTACH gave it); a definition is one file path.
+//! image is named by its definition (the name IMAGEATTACH gave it). A definition is a file and a
+//! name, as the DXF writer keeps them: a drawing read from a file can show one file under two names,
+//! and each name reaches only its own images.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -8,7 +10,7 @@ use std::sync::Arc;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Image, Rasters};
 use serde_json::{Value, json};
 
-use super::{MAX_LOADED_BYTES, MAX_PATH, bytes_of, load_missing, over_limit, paths, run_image};
+use super::{MAX_LOADED_BYTES, MAX_PATH, bytes_of, definitions, load_missing, over_limit, run_image};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::{bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Snapshot, Step};
@@ -19,6 +21,25 @@ const MAX_PATTERN: usize = 1024;
 const MAX_NAME: usize = 4096;
 /// Most name patterns taken in one request.
 const MAX_PATTERNS: usize = 256;
+
+/// An image definition: its name and its file.
+type Def = (String, String);
+
+/// Whether image `i` shows one of the definitions `defs`.
+fn shows(defs: &[Def], i: &Image) -> bool {
+    defs.iter().any(|(n, f)| i.name == *n && i.path == *f)
+}
+
+/// The files of `defs`, each once, in order.
+fn files_of(defs: &[Def]) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for (_, f) in defs {
+        if !files.contains(f) {
+            files.push(f.clone());
+        }
+    }
+    files
+}
 
 /// `{option, names?, path?}` of IMAGE and -IMAGE; `cmd` names the command in errors. `path` and
 /// `detach` change the drawing and are one undo step each; the listing and `reload` only read, and
@@ -67,9 +88,8 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 Some(pats) => resolve(&definitions(s.doc()?), &pats, cmd)?,
                 None => definitions(s.doc()?),
             };
-            let files: Vec<String> = found.iter().map(|(_, f)| f.clone()).collect();
-            let (read, notes) = load(s, &files, true)?;
-            report(s, &files, Some(&read), notes)
+            let (read, notes) = load(s, &files_of(&found), true)?;
+            report(s, &found, Some(&read), notes)
         }
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "`path` is required"))?.to_string();
@@ -77,23 +97,16 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 return Err(bad(cmd, "`path` is too long"));
             }
             let found = changed(s, p, cmd)?;
-            let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
-            check_editable(s.doc()?, &old, cmd)?;
-            // A file is one definition: the images take the name the new file already has in the
-            // drawing (as IMAGEATTACH names a new image of a file it has), else the first matching
-            // definition's, so no name is left that only some of the file's images answer to.
-            let name = super::images(s.doc()?)
-                .find(|i| i.path == path && !i.name.is_empty())
-                .map(|i| i.name.clone())
-                .or_else(|| found.first().map(|(n, _)| n.clone()))
-                .unwrap_or_default();
+            check_editable(s.doc()?, &found, cmd)?;
+            // The images keep their names: a definition is a file and a name, so one that comes to
+            // share its new file with another name stays its own definition, as one read from a
+            // file can.
             let d = s.doc_mut()?;
-            for_images(d, &|i| old.contains(i.path.as_str()), &mut |store, hs| {
+            for_images(d, &|i| shows(&found, i), &mut |store, hs| {
                 for h in hs {
                     store.modify(*h, |e| {
                         if let EntityKind::Image(i) = &mut e.kind {
                             i.path.clone_from(&path);
-                            i.name.clone_from(&name);
                         }
                     });
                 }
@@ -101,16 +114,22 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             // The pixels of the old files stay: an erased image OOPS brings back, or an undo, still
             // shows them. They count against the memory limit the new file is loaded under.
             let (_, notes) = load(s, std::slice::from_ref(&path), false)?;
-            // The row of the new file: the definition that now has every image of it.
-            report(s, std::slice::from_ref(&path), None, notes)
+            // The rows of the changed definitions, now of the new file.
+            let mut moved: Vec<Def> = Vec::new();
+            for (n, _) in found {
+                let d = (n, path.clone());
+                if !moved.contains(&d) {
+                    moved.push(d);
+                }
+            }
+            report(s, &moved, None, notes)
         }
         "detach" | "d" => {
             let found = changed(s, p, cmd)?;
-            let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
-            check_editable(s.doc()?, &old, cmd)?;
+            check_editable(s.doc()?, &found, cmd)?;
             let d = s.doc_mut()?;
             // The pixels stay loaded, as for `path`.
-            let erased = for_images(d, &|i| old.contains(i.path.as_str()), &mut |store, hs| {
+            let erased = for_images(d, &|i| shows(&found, i), &mut |store, hs| {
                 for h in hs {
                     store.remove(*h);
                 }
@@ -128,7 +147,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 
 /// The definitions `path` or `detach` changes: those `names` names, which it must give, and at
 /// least one.
-fn changed(s: &Session, p: &Value, cmd: &str) -> Result<Vec<(String, String)>> {
+fn changed(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Def>> {
     let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
     let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
     if found.is_empty() {
@@ -136,12 +155,6 @@ fn changed(s: &Session, p: &Value, cmd: &str) -> Result<Vec<(String, String)>> {
         return Err(bad(cmd, "the drawing has no images"));
     }
     Ok(found)
-}
-
-/// The definitions of `d`: name and file, in the order the drawing first uses them.
-fn definitions(d: &Drawing) -> Vec<(String, String)> {
-    let name_of = |path: &str| super::images(d).find(|i| i.path == path).map(|i| i.name.clone()).unwrap_or_default();
-    paths(d).into_iter().map(|f| (name_of(&f), f)).collect()
 }
 
 /// The texts of `names` (`A,B*`, or a list of them): `None` when omitted.
@@ -166,7 +179,7 @@ fn patterns(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
 /// digit), so `plan#` reaches the image named so; case doesn't count. A part that names none is an
 /// error, except `*`: a drawing with no images has none to list or read again. A pattern longer than
 /// the matcher reads is refused, and a name longer than it reads matches no pattern.
-fn resolve(defs: &[(String, String)], names: &[String], cmd: &str) -> Result<Vec<(String, String)>> {
+fn resolve(defs: &[Def], names: &[String], cmd: &str) -> Result<Vec<Def>> {
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     let mut parts: Vec<&str> = Vec::new();
     for t in names.iter().map(|t| t.trim()) {
@@ -182,9 +195,9 @@ fn resolve(defs: &[(String, String)], names: &[String], cmd: &str) -> Result<Vec
     if parts.len() > MAX_PATTERNS {
         return Err(bad(cmd, format!("more than {MAX_PATTERNS} name patterns")));
     }
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out: Vec<Def> = Vec::new();
     for part in parts {
-        let mut hits: Vec<&(String, String)> = defs.iter().filter(|(n, _)| same(n, part)).collect();
+        let mut hits: Vec<&Def> = defs.iter().filter(|(n, _)| same(n, part)).collect();
         if hits.is_empty() {
             // The matcher reads only so many characters: a longer pattern is refused, not compared cut short.
             if part.chars().count() > MAX_PATTERN {
@@ -232,15 +245,15 @@ fn for_images(d: &mut Drawing, hit: &dyn Fn(&Image) -> bool, act: &mut dyn FnMut
     n
 }
 
-/// Refuse a change to the images of the files `old` that could not stand, before anything is
+/// Refuse a change to the images of the definitions `defs` that could not stand, before anything is
 /// changed: while a block reference is edited in place (REFEDIT), when such an image is on a locked
 /// layer (also inside a block definition), or when one belongs to an attached xref, whose images
 /// are its own drawing's (the change would be lost when the drawing is saved and opened again).
-fn check_editable(d: &Drawing, old: &BTreeSet<&str>, cmd: &str) -> Result<()> {
+fn check_editable(d: &Drawing, defs: &[Def], cmd: &str) -> Result<()> {
     if d.refedit.is_some() {
         return Err(bad(cmd, "not while a block reference is being edited (REFEDIT): close it first"));
     }
-    let hit = |e: &Entity| matches!(&e.kind, EntityKind::Image(i) if old.contains(i.path.as_str()));
+    let hit = |e: &Entity| matches!(&e.kind, EntityKind::Image(i) if shows(defs, i));
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     let locked = stores.flat_map(|st| st.iter()).filter(|e| hit(e) && d.layer(&e.common.layer).is_some_and(|l| l.locked)).count();
     if locked > 0 {
@@ -316,13 +329,12 @@ fn take_read(rasters: &mut Rasters, fresh: &Rasters, files: &[String], again: bo
     read
 }
 
-/// The listing rows (as IMAGE lists them) of the definitions of `files`, echoed, and the `notes` of
-/// loading them. A definition is one file, so its file picks its row whatever name the listing gives
-/// it. With `read` (reload), each row says whether its file was read again.
-fn report(s: &mut Session, files: &[String], read: Option<&BTreeSet<String>>, notes: Vec<String>) -> Result<Value> {
+/// The listing rows (as IMAGE lists them) of the definitions `defs`, echoed, and the `notes` of
+/// loading them. With `read` (reload), each row says whether its file was read again.
+fn report(s: &mut Session, defs: &[Def], read: Option<&BTreeSet<String>>, notes: Vec<String>) -> Result<Value> {
     let all = run_image(s, &json!({}))?;
-    let mut rows: Vec<Value> =
-        all["images"].as_array().map(|a| a.iter().filter(|r| files.iter().any(|f| r["path"] == json!(f))).cloned().collect()).unwrap_or_default();
+    let listed = |r: &Value| defs.iter().any(|(n, f)| r["name"] == json!(n) && r["path"] == json!(f));
+    let mut rows: Vec<Value> = all["images"].as_array().map(|a| a.iter().filter(|r| listed(r)).cloned().collect()).unwrap_or_default();
     for r in &mut rows {
         if let Some(read) = read {
             r["reloaded"] = json!(r["path"].as_str().is_some_and(|f| read.contains(f)));
