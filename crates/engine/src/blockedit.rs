@@ -26,6 +26,15 @@ pub(crate) mod copies;
 /// The undo step a save into the block records in the drawing.
 const UNDO_LABEL: &str = "Block Editor";
 
+/// The block of `d` that holds object `h` of an edit that goes on, when model space and the sheets do not: a block saved in
+/// the middle of an edit takes the objects along, and only there can the edit be saved.
+pub(crate) fn edited_in(d: &Drawing, h: Handle) -> Option<&str> {
+    if d.entity(h).is_some() {
+        return None;
+    }
+    d.blocks.values().find(|b| b.entities.contains(h)).map(|b| b.name.as_str())
+}
+
 /// The name the Block Editor gives the drawing itself (BEDIT `<Current Drawing>`).
 pub const CURRENT_DRAWING: &str = "<Current Drawing>";
 

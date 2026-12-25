@@ -281,6 +281,30 @@ fn an_edit_in_place_goes_on_when_the_copy_is_opened_again() {
     assert_eq!(shown, [true]);
 }
 
+/// The edit went on in GATE, so its objects are not DOOR's: saving it there would leave KNOB and the array empty.
+#[test]
+fn an_edit_in_place_is_not_saved_from_the_other_block() {
+    for (start, end) in [("refedit", "refclose"), ("arrayedit", "arrayclose")] {
+        let mut s = editing_door();
+        let knob = line(&mut s, 5.0);
+        let knob = run(&mut s, "block", json!({ "name": "KNOB", "base": [0, 5], "handles": [knob] }))["insert"].clone();
+        let spoke = line(&mut s, 6.0);
+        let array = run(&mut s, "arrayrect", json!({ "handles": [spoke], "cols": 2, "rows": 1, "colSpacing": 20 }))["handle"].clone();
+        let p = if start == "refedit" { json!({ "handle": knob }) } else { json!({ "handle": array, "source": { "item": [0, 0, 0] } }) };
+        run(&mut s, start, p);
+        run(&mut s, "bsave", json!({}));
+        run(&mut s, "bsaveas", json!({ "name": "GATE" }));
+        run(&mut s, "bclose", json!({ "save": true }));
+        run(&mut s, "bedit", json!({ "name": "DOOR" }));
+        assert!(s.execute(end, &json!({ "save": true })).is_err(), "{end}");
+        run(&mut s, "bclose", json!({ "save": true }));
+        run(&mut s, "bedit", json!({ "name": "GATE" }));
+        let r = run(&mut s, end, json!({ "save": true }));
+        assert_eq!(r["saved"], true, "{end}");
+        assert_eq!(lines(s.doc().unwrap(), "KNOB").len(), 1, "{end}");
+    }
+}
+
 #[test]
 fn an_edit_of_an_arrays_source_goes_on_in_the_copy() {
     let mut s = editing_door();
