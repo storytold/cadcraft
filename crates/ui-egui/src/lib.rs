@@ -1600,6 +1600,9 @@ impl CadApp {
             chrome::file_tabs(self, ui);
         }
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        if self.session.docs.is_empty() {
+            self.canvas.drawings_closed();
+        }
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
