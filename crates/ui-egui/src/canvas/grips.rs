@@ -17,6 +17,8 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     if !(!app.session.prompting() || grip_edit) || !app.session.shows_grips(sel.len()) {
         return;
     }
+    // Under the other grips, which take a click where they overlap (a viewport tiny on screen).
+    crate::vpgrips::draw(app, painter, xf, rect, hover_pos);
     let Ok(st) = app.session.state() else { return };
     let gs = app.session.settings.gripsize as f32;
     let gdm = app.session.settings.groupdisplaymode;
@@ -88,7 +90,6 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     }
     crate::dyngrips::draw(app, painter, xf, rect, hover_pos);
     crate::clipgrips::draw(app, painter, xf, rect, hover_pos);
-    crate::vpgrips::draw(app, painter, xf, rect, hover_pos);
 }
 
 /// Whether a grip of any kind is under the cursor: a click there is the grip's.

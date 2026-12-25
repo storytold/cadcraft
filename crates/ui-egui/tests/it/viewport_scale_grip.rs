@@ -90,13 +90,15 @@ fn a_locked_viewport_says_so() {
     assert!(said.iter().any(|l| l.contains("locked")), "{said:?}");
 }
 
-/// The open list goes when its viewport is locked, when a command starts and with another drawing,
+/// The open list goes when its viewport is locked, when a command starts, when the view
+/// moves off the grip and with another drawing,
 /// where the same handle can be another viewport.
 #[test]
 fn an_open_list_closes_when_its_grip_goes() {
-    let ways: [fn(&mut CadApp, Handle); 3] = [
+    let ways: [fn(&mut CadApp, Handle); 4] = [
         |app, h| drop(app.run("viewport.set", json!({ "handle": h.hex(), "locked": true })).unwrap()),
         |app, _| app.start("line"),
+        |app, _| assert!(app.session.state_mut().unwrap().set_view(View { center: Vec2::new(900.0, 50.0), height: 250.0, twist: 0.0 })),
         |app, h| {
             app.run("new", json!({})).unwrap();
             app.run("layout.set", json!({ "name": "Layout1" })).unwrap();

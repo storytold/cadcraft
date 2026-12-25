@@ -101,7 +101,7 @@ pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
     if app.session.state().ok().map(|st| st.uid) != Some(uid) || app.session.prompting() || app.shows_modal() {
         return;
     }
-    let Some((_, at)) = of_selection(app).into_iter().find(|(x, _)| *x == h) else { return };
+    let Some((_, at)) = of_selection(app).into_iter().find(|(x, at)| *x == h && xf.rect.contains(xf.to_screen(*at))) else { return };
     let Some(vp) = viewport(app, h).filter(|v| !v.locked) else { return };
     let gs = grip_size(app);
     let pos = xf.to_screen(at) + vec2(-gs, gs * 1.5);
