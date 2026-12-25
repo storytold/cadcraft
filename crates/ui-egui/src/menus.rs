@@ -969,8 +969,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key
 /// equivalents (⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z) before any window sees them: while a text field has
 /// the keyboard, in the main window or a floating panel's own window, the field gets the key
-/// and the drawing command does not run.
+/// and the drawing command does not run. File > Close (⌘W) closes the front window as it does in
+/// other Mac apps: an open dialog, and the drawing when there is none.
 pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
+    if id == "close" && app.ui.dialog.is_some() && !app.shows_modal() {
+        // A question in front of the dialog waits for its answer.
+        if !crate::docking::native_input_blocked(app, ctx) {
+            app.close_dialog = crate::dialogs::Close::Asked;
+        }
+        return;
+    }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
         activate(app, id);
         return;
