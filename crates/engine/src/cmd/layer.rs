@@ -229,8 +229,8 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     // Validate before borrowing the drawing mutably, so a refused call records no undo step
     // and keeps what can be redone.
     let d = s.doc()?;
-    if d.layer(&name).is_some() {
-        return Err(bad("layer.new", format!("layer `{name}` already exists")));
+    if let Some(l) = d.layers.colliding(&name) {
+        return Err(bad("layer.new", format!("layer `{}` already exists", l.name)));
     }
     let lt = loaded_linetype(d, "layer.new", p)?;
     let mut l = Layer::new(&name);
@@ -271,8 +271,8 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !valid_name(nn) {
             return Err(bad("layer.set", "invalid layer name"));
         }
-        if !nn.eq_ignore_ascii_case(&old) && d.layer(nn).is_some() {
-            return Err(bad("layer.set", format!("layer `{nn}` already exists")));
+        if let Some(l) = d.layers.colliding_on_rename(&old, nn) {
+            return Err(bad("layer.set", format!("layer `{}` already exists", l.name)));
         }
         // A layer that becomes Defpoints stops plotting.
         if Layer::never_plots(nn) {
@@ -394,6 +394,10 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
+    let d = s.doc()?;
+    if let Some(other) = d.layers.colliding(&layer).filter(|_| d.layer(&layer).is_none()) {
+        return Err(bad("laymch", format!("layer `{}` already exists", other.name)));
+    }
     move_to_layer(s, hs, &layer)
 }
 
@@ -1035,6 +1039,37 @@ mod tests {
         // A valid colour-only edit of the current layer still applies.
         s.execute("layer.set", &json!({ "name": "0", "color": 3 })).unwrap();
         assert_ne!(s.doc().unwrap().layer("0").unwrap(), &before);
+    }
+
+    /// Names that differ only in the case of a letter, accented ones included, are one layer to a
+    /// reader of the saved file: the second is refused wherever a layer is named (#4392).
+    #[test]
+    fn a_layer_name_that_differs_only_in_case_is_refused() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "Étage", "color": 1 })).unwrap();
+        s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+        let line = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap()["handles"][0].clone();
+        let before = s.doc().unwrap().layers.clone();
+        for (cmd, p) in [
+            ("layer.new", json!({ "name": "étage", "color": 5 })),
+            ("layer.set", json!({ "name": "Other", "newName": "étage" })),
+            ("copytolayer", json!({ "handles": [line], "layer": "étage", "create": true })),
+            ("properties.set", json!({ "handles": [line], "layer": "étage" })),
+            ("laymch", json!({ "handles": [line], "layer": "étage" })),
+        ] {
+            // Something to redo, which a refused call leaves there.
+            s.execute("line", &json!({ "points": [[5, 0], [6, 1]] })).unwrap();
+            s.undo().unwrap();
+            let e = s.execute(cmd, &p).unwrap_err().to_string();
+            assert!(e.contains("Étage"), "{cmd}: {e}");
+            assert_eq!(*s.doc().unwrap().layers, *before, "{cmd}");
+            assert_eq!(s.state().unwrap().redo.len(), 1, "{cmd} is no step of its own");
+        }
+        // The layer itself may change its case, unless the drawing has another of that name already.
+        s.execute("layer.set", &json!({ "name": "Étage", "newName": "étage" })).unwrap();
+        assert!(s.doc().unwrap().layer("étage").is_some_and(|l| l.color == cadcraft_color::Color::Index(1)));
+        s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("Étage"));
+        s.execute("layer.set", &json!({ "name": "étage", "newName": "ÉTAGE" })).unwrap_err();
     }
 
     #[test]
