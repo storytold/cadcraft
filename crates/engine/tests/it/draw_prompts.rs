@@ -221,3 +221,21 @@ fn line_continuation_ends_when_the_space_changes() {
     assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), before, "nothing drawn in paper space");
     assert_eq!(drawn_lines(&s).len(), 1);
 }
+
+/// The Block Editor shows another drawing as model space: a LINE continued before it opens or
+/// closes ends instead of drawing there.
+#[test]
+fn line_continuation_ends_when_the_block_editor_swaps_the_drawing() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\nLINE\n\n").unwrap();
+    s.execute("bedit", &serde_json::json!({ "name": "K", "create": true })).unwrap();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(drawn_lines(&s), [], "nothing drawn in the block");
+
+    s.script("LINE 0,0 0,10\n\nLINE\n\n").unwrap();
+    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(drawn_lines(&s).len(), 1, "only the line the drawing had");
+}

@@ -88,12 +88,26 @@ pub(super) struct LineM {
     /// Enter at the first point after an arc: the direction the line leaves the arc in. Only its
     /// length is asked.
     tangent: Option<Vec2>,
-    /// The space Enter at the first point found the last line or arc in: the saved start (and
-    /// tangent) mean nothing in another space, so the command ends if the space changes.
-    continued_in: Option<cadcraft_doc::Space>,
+    /// What was [`shown`] when Enter at the first point found the last line or arc: the saved
+    /// start (and tangent) mean nothing anywhere else, so the command ends if that changes.
+    continued_in: Option<Shown>,
+}
+
+/// A drawing and a space in it: the document, its name epoch and the space.
+type Shown = (Option<(u64, u64)>, cadcraft_doc::Space);
+
+/// What the session shows now. The Block Editor puts another drawing in the same document's model
+/// space: the name epoch moves when it opens or closes, and when Undo or Redo brings back another
+/// state.
+fn shown(s: &Session) -> Shown {
+    (s.state().ok().map(|st| (st.uid, st.names_epoch)), s.space())
 }
 
 impl LineM {
+    /// The drawing or space the line was continued in is no longer the one shown.
+    fn left_behind(&self, s: &Session) -> bool {
+        self.continued_in.as_ref().is_some_and(|c| *c != shown(s))
+    }
     /// Enter at the first point: start where the last line or arc ended, tangent to an arc.
     fn continue_last(&mut self, s: &mut Session) -> Step {
         let Some(end) = curves::last_drawn_end(s) else {
@@ -105,7 +119,7 @@ impl LineM {
         self.pts.push(end.at.xy());
         self.zs.push(end.at.z);
         self.tangent = end.arc.then_some(end.dir);
-        self.continued_in = Some(s.space());
+        self.continued_in = Some(shown(s));
         Step::Continue
     }
     /// The far end of a first line of length `len` tangent to the arc it continues.
@@ -146,10 +160,8 @@ impl Interactive for LineM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        if let Some(space) = &self.continued_in
-            && *space != s.space()
-        {
-            s.echo("The space changed since the line was continued; LINE ended.");
+        if self.left_behind(s) {
+            s.echo("The drawing or space changed since the line was continued; LINE ended.");
             return Ok(Step::Done);
         }
         if self.pts.is_empty()
@@ -256,6 +268,9 @@ impl Interactive for LineM {
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if self.left_behind(s) {
+            return Vec::new();
+        }
         if let Some(first) = self.first {
             // Over a second curve, show the tangent-to-tangent line the click would draw.
             let end = s.cursor_deferred.map_or(snap::LineEnd::Point(c), snap::LineEnd::Deferred);
