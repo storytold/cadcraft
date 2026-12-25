@@ -69,7 +69,11 @@ fn point_and_line_take_a_third_number() {
 #[test]
 fn a_bad_third_number_is_refused_and_draws_nothing() {
     let mut s = session();
-    let bad: [(&str, Value); 6] = [
+    let bad: [(&str, Value); 9] = [
+        // Text with a bad Z is refused too, not passed over for `points`.
+        ("point", json!({"at": "1,2,nan", "points": [[4, 5]]})),
+        ("point", json!({"points": [[0, 0], "1,0,2,3"]})),
+        ("line", json!({"points": ["0,0,0", "1,0,a"]})),
         ("point", json!({"at": [1, 2, "a"]})),
         ("point", json!({"at": [1, 2, null]})),
         ("point", json!({"at": [1, 2, 3, 4]})),

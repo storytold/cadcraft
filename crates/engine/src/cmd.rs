@@ -332,19 +332,34 @@ pub(crate) fn points_param(p: &Value, key: &str) -> Option<Vec<Vec2>> {
 }
 /// [`point_value`] keeping the height: the third number of `[x,y,z]` or of text `x,y,z`, or the
 /// `z` of `{x,y,z}`, and 0 without one. `None` when `v` is no point. A Z that is not a finite
-/// number, or an array of more than three, is refused rather than dropped.
+/// number, or more than three numbers in an array or text, is refused rather than dropped.
 pub(crate) fn point3_value(cmd: &str, key: &str, v: &Value) -> Result<Option<Vec3>> {
+    let too_long = || bad(cmd, format!("`{key}`: a point is [x, y] or [x, y, z]"));
+    let bad_z = |z: &dyn std::fmt::Display| bad(cmd, format!("`{key}`: the Z of a point must be a finite number, got {z}"));
+    if let Value::String(s) = v {
+        let read = |t: &str| crate::prompt::parse_point3_with(t, Vec3::ZERO, &Default::default());
+        if let Some(q) = read(s) {
+            return Ok(Some(q));
+        }
+        // Text whose x and y read, but not with what follows them, is a point with a bad Z.
+        let mut parts = s.splitn(3, ',');
+        return match (parts.next(), parts.next(), parts.next()) {
+            (Some(x), Some(y), Some(z)) if read(&format!("{x},{y}")).is_some() => {
+                Err(if z.contains(',') { too_long() } else { bad_z(&Value::from(z.trim())) })
+            }
+            _ => Ok(None),
+        };
+    }
     let Some(p) = point_value(v) else { return Ok(None) };
     let z = match v {
-        Value::Array(a) if a.len() > 3 => return Err(bad(cmd, format!("`{key}`: a point is [x, y] or [x, y, z]"))),
+        Value::Array(a) if a.len() > 3 => return Err(too_long()),
         Value::Array(a) => a.get(2),
-        Value::String(s) => return Ok(crate::prompt::parse_point3_with(s, Vec3::ZERO, &Default::default())),
         other => other.get("z"),
     };
     let Some(z) = z else { return Ok(Some(p.to3(0.0))) };
     match z.as_f64().filter(|z| z.is_finite()) {
         Some(z) => Ok(Some(p.to3(z))),
-        None => Err(bad(cmd, format!("`{key}`: the Z of a point must be a finite number, got {z}"))),
+        None => Err(bad_z(z)),
     }
 }
 /// [`points_param`] keeping each point's height ([`point3_value`]). `None` when `key` is no list
