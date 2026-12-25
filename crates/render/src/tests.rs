@@ -4888,3 +4888,35 @@ fn block_boxes_keep_every_block_one_pick_tests() {
     }
     assert_eq!(kept.bytes() / one, 1);
 }
+
+/// #4094: a selection along a fence builds a reference again only when that would move an edge.
+#[test]
+fn a_straight_build_is_repeated_only_for_turns_that_round() {
+    use std::f64::consts::FRAC_PI_2;
+    let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(100.0, 0.0, 0.0), b: Vec3::new(200.0, 0.0, 0.0) });
+    let reference = |block: &str, rotation: f64| {
+        EntityKind::Insert(cadcraft_doc::Insert { block: block.into(), rotation, cols: 2, col_spacing: 5.0, ..Default::default() })
+    };
+    let builds = |outer: f64, inner: f64| {
+        let mut d = Drawing::new_metric();
+        for (name, kind) in [("EDGE", line.clone()), ("NEST", reference("EDGE", inner))] {
+            let mut block = cadcraft_doc::Block::new(name);
+            block.entities.push(Entity::new(Handle(1000), kind));
+            d.blocks.insert(name.into(), std::sync::Arc::new(block));
+        }
+        let e = Entity::new(Handle(2000), reference("NEST", outer));
+        let mut lists = 0;
+        assert!(!any_straight_build(&d, &e, &Options::default(), &[], |_| {
+            lists += 1;
+            false
+        }));
+        lists
+    };
+    assert_eq!(builds(0.0, 0.0), 1, "not turned");
+    assert_eq!(builds(0.3, 0.4), 1, "turned, on no axis");
+    assert!(builds(FRAC_PI_2, 0.0) > 1, "a quarter turn");
+    // 3 rounding units more, so that the sum is off a quarter turn whatever the last bit of the
+    // platform's `sin` and `cos` is.
+    assert!(builds(60f64.to_radians() + 3.0 * f64::EPSILON, 30f64.to_radians()) > 1, "turns that add up to one");
+    assert!(builds(f64::from_bits(FRAC_PI_2.to_bits() + 1), 0.0) > 1, "a turn a unit off one");
+}

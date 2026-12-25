@@ -2088,7 +2088,8 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// dimension or multileader drawn from a block, a tolerance frame, a table, an image and an OLE
 /// object's frame draw through the renderer; there a selection-only build leaves curves and text
 /// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
-/// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
+/// sides included. The edges of a turned block reference are tried on the axes and as drawn, which
+/// a rounding can keep apart. A pattern hatch's drawn strokes count too, its boundary sides staying with
 /// prims. A ray counts only ahead of its base, and an xline counts on both sides. A SOLID or TRACE
 /// draws the sides of its outline.
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
@@ -2105,19 +2106,16 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
         || matches!(&e.kind, EntityKind::Unknown(u) if u.is_ole_frame());
     let hatch = matches!(&e.kind, EntityKind::Hatch(h) if draws_pattern_lines(h));
     if renderer || hatch {
-        let list = cadcraft_render::build_straight_entities_in_viewport(
-            d,
-            std::iter::once(e),
-            &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
-            frozen,
-        );
-        let drawn = list.prims.iter().any(|p| match p.kind {
-            cadcraft_render::Kind::Polyline => list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))),
-            cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
-                [base, dir] => infinite_straight_overlap(*base, *dir, ray, fence),
+        let opts = cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() };
+        let drawn = cadcraft_render::any_straight_build(d, e, &opts, frozen, |list| {
+            list.prims.iter().any(|p| match p.kind {
+                cadcraft_render::Kind::Polyline => list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))),
+                cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
+                    [base, dir] => infinite_straight_overlap(*base, *dir, ray, fence),
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
+            })
         });
         if renderer {
             // What these types draw comes from the renderer, so a miss there is a miss: prims()
@@ -2767,6 +2765,106 @@ mod tests {
         let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75].map(|p| (p.x, p.y));
         assert_eq!(fence_hits_in(&d, fence, &[]), 1, "along the drawn edge");
         assert_eq!(fence_hits_in(&d, fence.map(|(x, y)| (x + 1e-6, y)), &[]), 0, "beside the drawn edge");
+    }
+
+    /// A drawing with `blocks` and one reference `insert` in model space.
+    fn drawing_of(blocks: Vec<cadcraft_doc::Block>, insert: cadcraft_doc::Insert) -> Drawing {
+        let mut d = Drawing::new_metric();
+        for block in blocks {
+            d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        }
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        d
+    }
+
+    /// The first edge of `d`'s first object as the renderer draws it.
+    fn drawn_edge(d: &Drawing) -> (Vec2, Vec2) {
+        let e = d.model.iter().next().unwrap();
+        let list = cadcraft_render::build_entities(d, std::iter::once(&**e), &cadcraft_render::Options::default());
+        let points = list.prims.iter().find(|p| p.kind == cadcraft_render::Kind::Polyline).map(|p| list.points(p)).unwrap();
+        (points[0], points[points.len() - 1])
+    }
+
+    /// The middle half of the edge from `a` to `b`, moved by `dx`.
+    fn middle((a, b): (Vec2, Vec2), dx: f64) -> [(f64, f64); 2] {
+        [a + (b - a) * 0.25, a + (b - a) * 0.75].map(|p| (p.x + dx, p.y))
+    }
+
+    const NEXT_ABOVE_A_QUARTER_TURN: f64 = f64::from_bits(std::f64::consts::FRAC_PI_2.to_bits() + 1);
+
+    /// #4094: a turn one rounding unit off a quarter turn counts as one, and the edge as drawn
+    /// still counts too.
+    #[test]
+    fn a_fence_on_the_axis_of_a_reference_turned_a_unit_off_it_selects_it() {
+        let edge = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let d = drawing_of(vec![edge], insert_of("edge", (0.0, 0.0), 1.0, NEXT_ABOVE_A_QUARTER_TURN));
+        assert!(off_the_axis(drawn_edge(&d).1), "the drawing has the edge off the axis");
+        assert_eq!(fence_hits_in(&d, [(0.0, 2.0), (0.0, 8.0)], &[]), 1, "on the axis");
+        assert_eq!(fence_hits_in(&d, middle(drawn_edge(&d), 0.0), &[]), 1, "along the edge as drawn");
+        assert_eq!(fence_hits_in(&d, [(1e-8, 2.0), (1e-8, 8.0)], &[]), 0, "beside it");
+        // A turn that is off by more than rounding is drawn, and taken, off the axis only.
+        let edge = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let d = drawing_of(vec![edge], insert_of("edge", (0.0, 0.0), 1.0, std::f64::consts::FRAC_PI_2 + 1e-12));
+        assert_eq!(fence_hits_in(&d, [(0.0, 2.0), (0.0, 8.0)], &[]), 0, "the axis of a turn 1e-12 off");
+    }
+
+    /// Added to a turn so that nested turns miss a quarter turn by a rounding on every platform.
+    /// Whether 45 + 45 degrees alone does depends on the last bit of the platform's `sin` and
+    /// `cos`. This is more than an error of one unit in the last place in each of them can cancel,
+    /// and still within the rounding that [`cadcraft_geom::Mat3::then_before_stable`] takes off.
+    const A_ROUNDING: f64 = 3.0 * f64::EPSILON;
+
+    /// Whether `p`, on an edge near the y axis, is off that axis by more than half a rounding unit
+    /// of its distance from the origin.
+    fn off_the_axis(p: Vec2) -> bool {
+        p.x.abs() > 0.5 * f64::EPSILON * p.y.abs()
+    }
+
+    /// #4094: nested turns that add up to a quarter turn draw the edge a rounding off the axis. A
+    /// fence along the edge as drawn takes the reference, as one on the axis does, also where a
+    /// large coordinate or a scaled outer reference makes the two visibly different.
+    #[test]
+    fn a_fence_along_the_drawn_edge_of_nested_turns_selects_it() {
+        for (outer, inner, x, scale) in
+            [(60f64, 30f64, 100.0, 1.0), (45.0, 45.0, 100.0, 1.0), (45.0, 45.0, 1e12, 1.0), (45.0, 45.0, 100.0, 1_048_576.0)]
+        {
+            let edge = block_of("edge", vec![line((x, 0.0), (x + 100.0, 0.0))]);
+            let nest = block_of("nest", vec![EntityKind::Insert(insert_of("edge", (0.0, 0.0), 1.0, inner.to_radians()))]);
+            let d = drawing_of(vec![edge, nest], insert_of("nest", (0.0, 0.0), scale, outer.to_radians() + A_ROUNDING));
+            let drawn = drawn_edge(&d);
+            let case = format!("{outer} + {inner} degrees, x {x}, scale {scale}");
+            assert!(off_the_axis(drawn.0), "the drawing has the edge off the axis: {case}");
+            assert_eq!(fence_hits_in(&d, middle(drawn, 0.0), &[]), 1, "along the edge as drawn: {case}");
+            assert_eq!(fence_hits_in(&d, middle(drawn, 0.0).map(|(_, y)| (0.0, y)), &[]), 1, "on the axis: {case}");
+            assert_eq!(fence_hits_in(&d, middle(drawn, 1e-5), &[]), 0, "beside it: {case}");
+        }
+    }
+
+    /// #4094: the same for one turn of a block that holds a moved block, where the distance from
+    /// the base point is what the turn rounds.
+    #[test]
+    fn a_fence_along_the_drawn_edge_of_a_turned_block_holding_a_moved_one_selects_it() {
+        let edge = block_of("edge", vec![line((0.0, 0.0), (8.0, 8.0))]);
+        let nest = block_of("nest", vec![EntityKind::Insert(insert_of("edge", (1024.0, 1024.0), 1.0, 0.0))]);
+        let d = drawing_of(vec![edge, nest], insert_of("nest", (0.0, 0.0), 1.0, 45f64.to_radians() + A_ROUNDING));
+        let (a, b) = drawn_edge(&d);
+        assert!(off_the_axis(a), "the drawing has the edge off the axis");
+        assert_eq!(fence_hits_in(&d, [(a.x, a.y), (b.x, b.y)], &[]), 1, "along the edge as drawn");
+        assert_eq!(fence_hits_in(&d, middle((a, b), 1e-8), &[]), 0, "beside it");
+    }
+
+    /// An exact quarter turn of a reference turned a unit off one: the edge as drawn, the axis,
+    /// and the edge with only the exact turn on its axes each take the reference.
+    #[test]
+    fn a_fence_along_an_edge_of_mixed_exact_and_rounded_turns_selects_it() {
+        let edge = block_of("edge", vec![line((100.0, 0.0), (200.0, 0.0))]);
+        let nest = block_of("nest", vec![EntityKind::Insert(insert_of("edge", (0.0, 0.0), 1.0, NEXT_ABOVE_A_QUARTER_TURN))]);
+        let d = drawing_of(vec![edge, nest], insert_of("nest", (0.0, 0.0), 1.0, std::f64::consts::FRAC_PI_2));
+        let off = NEXT_ABOVE_A_QUARTER_TURN.cos();
+        assert_eq!(fence_hits_in(&d, [(-125.0, 125.0 * off), (-175.0, 175.0 * off)], &[]), 1, "only the outer turn exact");
+        assert_eq!(fence_hits_in(&d, middle(drawn_edge(&d), 0.0), &[]), 1, "along the edge as drawn");
+        assert_eq!(fence_hits_in(&d, [(-125.0, 0.0), (-175.0, 0.0)], &[]), 1, "on the axis");
+        assert_eq!(fence_hits_in(&d, [(-125.0, 1e-8), (-175.0, 1e-8)], &[]), 0, "beside it");
     }
 
     /// 16 levels of nested references, with a quarter turn or none, the deepest holding 64 lines,

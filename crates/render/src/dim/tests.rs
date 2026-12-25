@@ -523,13 +523,12 @@ fn fence_keeps_angular_inspection_edges_but_omits_rounded_chords() {
         let entity = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), cadcraft_doc::EntityKind::Dimension(dim));
         let opts = crate::Options { fill: false, text: false, ..Default::default() };
         let drawn = crate::build_entities_in_viewport(&drawing, [&entity], &opts, &[]);
-        let edges = crate::build_straight_entities_in_viewport(&drawing, [&entity], &opts, &[]);
         for end in [&geometry.lines[*left], &geometry.lines[*right]] {
             let has_end = |list: &crate::DisplayList| {
                 list.prims.iter().filter(|p| p.kind == crate::Kind::Polyline).any(|p| list.points(p).windows(2).any(|w| w == &end[..2]))
             };
             assert!(has_end(&drawn));
-            assert_eq!(has_end(&edges), straight);
+            assert_eq!(crate::any_straight_build(&drawing, &entity, &opts, &[], has_end), straight);
         }
     }
 }

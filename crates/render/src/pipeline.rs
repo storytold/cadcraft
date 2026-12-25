@@ -3,7 +3,7 @@ use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
 use super::{
     Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+    Mat3, Place, Space, Turns, Vec2, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -125,6 +125,7 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         block_transparency: 0,
         block: None,
         dim_block: false,
+        turns: None,
     }
 }
 
@@ -428,7 +429,7 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false, None)
+    build_entities_with(d, ents, opts, frozen, None, None)
 }
 
 /// [`build_entities_in_viewport`] of what can come inside `win` (drawing coordinates): the
@@ -447,23 +448,26 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
     kept.builds += 1;
-    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
+    build_entities_with(d, ents, opts, frozen, None, Some((win, kept)))
 }
 
-/// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
-/// along a fence: curves are left out rather than drawn as their chords, and lines are taken whole
-/// as picking sees them, so every polyline in the list is a run of drawn straight segments. Text is
-/// left out: its strokes are not an object's edges. The object's transform, block contents, frozen
-/// layers, clips and budgets are those of the selection build. Not for drawing or plotting: it
-/// leaves out what those show.
-pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(
-    d: &Drawing,
-    ents: I,
-    opts: &Options,
-    frozen: &[String],
-) -> DisplayList {
+/// Whether `found` accepts what `e` draws straight, for a selection along a fence. This is
+/// [`build_entities_in_viewport`] with curves left out rather than drawn as their chords and lines
+/// taken whole as picking sees them, so every polyline in a list is a run of drawn straight
+/// segments. Text is left out: its strokes are not an object's edges. The object's block contents,
+/// frozen layers, clips and budgets are those of the selection build. Not for drawing or plotting:
+/// it leaves out what those show.
+///
+/// `found` is asked again, about a list with a budget of its own, only where the first would place
+/// an edge of a turned block reference elsewhere: on the axis of a turn within rounding of a
+/// quarter turn, or as drawn.
+pub fn any_straight_build(d: &Drawing, e: &Entity, opts: &Options, frozen: &[String], mut found: impl FnMut(&DisplayList) -> bool) -> bool {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true, None)
+    let mut build = |turns: &Turns| found(&build_entities_with(d, std::iter::once(e), &opts, frozen, Some(turns), None));
+    let turns = Turns::default();
+    build(&turns)
+        || (turns.near_axes.get() && build(&Turns { place: Place::NearAxes, ..Turns::default() }))
+        || (turns.off_drawn.get() && build(&Turns { place: Place::Drawn, ..Turns::default() }))
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -471,7 +475,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     ents: I,
     opts: &Options,
     frozen: &[String],
-    straight: bool,
+    turns: Option<&Turns>,
     near: Option<(Bounds2, &mut crate::BlockBoxes)>,
 ) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
@@ -491,7 +495,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         list: DisplayList::default(),
         opts,
         plotting: false,
-        straight,
+        straight: turns.is_some(),
         styles: None,
         named: None,
         shared_budget: None,
@@ -512,7 +516,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         ..crate::Cull::with(d, win, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
     });
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, turns, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }
