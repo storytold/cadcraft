@@ -60,3 +60,14 @@ fn a_height_from_the_dimension_style_is_scaled() {
     assert!(kept.contains_box(&drawn), "{kept:?} holds {drawn:?}");
     assert!((kept.width() - (4000.0 + 2.0 * 2.5 * 125.0)).abs() < 1e-6, "{kept:?}");
 }
+
+/// Extension lines that reach far past the dimension line are in the box, so ZOOM Extents shows
+/// them.
+#[test]
+fn long_extension_lines_are_in_the_box_with_a_fixed_text_height() {
+    let mut d = drawing(125.0);
+    d.dim_styles.iter_mut().for_each(|s| s.ext_extend = 10.0);
+    let (kept, drawn) = boxes(&d);
+    assert!(drawn.max.y > 3700.0, "{drawn:?}");
+    assert!(kept.contains_box(&drawn), "{kept:?} holds {drawn:?}");
+}
