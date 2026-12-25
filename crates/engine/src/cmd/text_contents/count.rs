@@ -357,7 +357,8 @@ impl CountM {
         let Some(series) = self.series.clone() else { return Ok(Step::Done) };
         let r = Count { sort: self.sort, series, place, tag: self.tag.clone() }.apply(s, self.picked.clone())?;
         report(s, "TCOUNT", &r);
-        // Without the tag, without the text to find, or not a text at all.
+        // Without the tag, without the text to find, a number that would make a code of what the text
+        // shows as typed, or not a text at all.
         match r["ignored"].as_u64() {
             Some(1) => s.echo("1 object passed over: nothing to number in it."),
             Some(n) if n > 0 => s.echo(format!("{n} objects passed over: nothing to number in them.")),
