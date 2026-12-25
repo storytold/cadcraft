@@ -99,5 +99,6 @@ mod typed_open;
 mod typed_window_rubber_band;
 mod viewport_double_click_selection;
 mod viewport_frozen_grips;
+mod viewport_scale_grip;
 mod workspace_focus;
 mod zoomed_far_in;

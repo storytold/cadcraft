@@ -88,6 +88,15 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     }
     crate::dyngrips::draw(app, painter, xf, rect, hover_pos);
     crate::clipgrips::draw(app, painter, xf, rect, hover_pos);
+    crate::vpgrips::draw(app, painter, xf, rect, hover_pos);
+}
+
+/// Whether a grip of any kind is under the cursor: a click there is the grip's.
+pub(super) fn on_a_grip(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>) -> bool {
+    crate::dyngrips::at(app, xf, hover).is_some()
+        || crate::clipgrips::at(app, xf, hover).is_some()
+        || crate::vpgrips::at(app, xf, hover).is_some()
+        || grip_at(app, xf, hover).is_some()
 }
 
 /// A click on grip `g` (idle): Shift+click makes it hot or cold again; a plain click starts

@@ -1,4 +1,4 @@
-use super::grips::grip_at;
+use super::grips::on_a_grip;
 use super::{CadApp, Handle, Pos2, Rect, Stroke, Tokens, Vec2, Xf, pos2, vec2};
 
 /// The objects under a click that selection cycling lets the user choose between: where the click
@@ -45,7 +45,7 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
         return true;
     }
     let (Some(hp), Some(w)) = (hover, world) else { return false };
-    if crate::dyngrips::at(app, xf, hover).is_some() || crate::clipgrips::at(app, xf, hover).is_some() || grip_at(app, xf, hover).is_some() {
+    if on_a_grip(app, xf, hover) {
         return false;
     }
     let hs = app.session.cycling_candidates(w);
