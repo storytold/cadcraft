@@ -526,17 +526,17 @@ impl PlotM {
     }
 
     /// The area a plot of the layout covers, as its keyword: the plot window its page setup
-    /// stores when that is a real one and the device places it, its extents when that is what it
-    /// stores (#3821), else its sheet. Another stored area (display, limits) changes nothing in a plot.
+    /// stores when that is a real one, its extents when that is what it stores and the device
+    /// places them (#3821), else its sheet. Another stored area (display, limits) changes nothing
+    /// in a plot.
     fn plotted_area(&self, s: &Session) -> &'static str {
         let window = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).window.is_some());
         let extents = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).extents);
-        // An SVG plot of a layout shows its whole sheet.
-        if self.device(s).is_some_and(|d| d.output == PlotOutput::Svg) {
-            "Layout"
-        } else if window {
+        // An SVG plot of a layout places its saved window, but shows the whole sheet for saved extents.
+        let svg = self.device(s).is_some_and(|d| d.output == PlotOutput::Svg);
+        if window {
             "Window"
-        } else if extents {
+        } else if extents && !svg {
             "Extents"
         } else {
             "Layout"
