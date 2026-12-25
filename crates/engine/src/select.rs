@@ -1519,8 +1519,15 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
 /// a pick tests. `None` for any other object; a dimension drawn from its block is measured by the
 /// block.
 fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-    let EntityKind::Dimension(dm) = &e.kind else { return None };
-    if dm.block.as_ref().is_some_and(|n| d.block(n).is_some()) {
+    let from_block = |dm: &cadcraft_doc::Dimension| dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let EntityKind::Dimension(stored) = &e.kind else { return None };
+    if from_block(stored) && !cadcraft_doc::is_annotative(e) {
+        return None;
+    }
+    // An annotative one draws from its definition, whatever block it keeps.
+    let shown = d.anno_shown(e);
+    let EntityKind::Dimension(dm) = &shown else { return None };
+    if from_block(dm) {
         return None;
     }
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
@@ -1529,8 +1536,6 @@ fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
     if !moves && d.text_style(&style.text_style).is_none_or(|t| t.height <= 0.0) {
         return None;
     }
-    let shown = d.anno_shown(e);
-    let EntityKind::Dimension(dm) = &shown else { return None };
     let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
     let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
@@ -2532,6 +2537,49 @@ mod tests {
         let kept = bounds_of(&d, e, None);
         assert!(kept.contains_box(&text), "{kept:?} holds {text:?}");
         assert!(kept.width() < 10_000.0 && kept.height() < 10_000.0, "{kept:?}");
+    }
+
+    /// An annotative dimension keeps its block and draws from its definition at the annotation
+    /// scale: it is picked along what it draws, here extension lines that reach far past the
+    /// dimension line, not in the box of the block.
+    #[test]
+    fn an_annotative_dimension_that_keeps_its_block_is_picked_where_it_draws() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 1.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style = cadcraft_doc::DimStyle { name: "Far".into(), text_style, scale: 1.0, arrow_size: 0.18, ext_extend: 20.0, ..Default::default() };
+        d.dim_styles.push(style);
+        d.blocks.insert("*D1".into(), std::sync::Arc::new(cadcraft_doc::Block::new("*D1")));
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(10.0, 1.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(10.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Far".into(),
+            measurement: 10.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("*D1".into()),
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        let scale = d.current_anno_scale();
+        assert!(d.model.modify(h, |e| cadcraft_doc::set_annotative(e, true, &scale)));
+        let e = d.model.iter().next().unwrap().clone();
+        let EntityKind::Dimension(shown) = d.anno_shown(&e) else { panic!("a dimension") };
+        assert!(shown.block.is_none(), "drawn from its definition");
+        let geom = cadcraft_render::dimension_in(&d, &shown);
+        let drawn = Bounds2::from_points(geom.lines.iter().flatten().copied());
+        assert!(drawn.max.y > 20.0, "{drawn:?}");
+        assert!(bounds_of(&d, &e, None).contains_box(&drawn));
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(0.0, 15.0), 0.01), Some(h));
     }
 
     /// A block's closed polyline draws its sides straight: a fence along one runs along it,
