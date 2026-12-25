@@ -1222,6 +1222,10 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     if crate::cmd::blocks::references_block(d, &ents, &b.name) {
         return Value::Nil;
     }
+    if let Some(why) = crate::cmd::blocks::roomtag::invalid_redefinition(d, &b.name, ents.iter()) {
+        ctx.s.echo(why);
+        return Value::Nil;
+    }
     for mut e in ents {
         d.ensure_layer(&e.common.layer);
         e.handle = d.new_handle();
@@ -1332,33 +1336,36 @@ pub fn entupd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 /// `(entdel ename)`: delete an entity, or bring back one this routine's drawing deleted.
 pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    use crate::cmd::blocks::roomtag;
     arity(&a, 1, 1)?;
     // An INSERT's ATTRIB or SEQEND is the reference's: it is not deleted on its own (#1660).
     if matches!(a[0], Value::Record(_)) {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
+        let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
         if let Some(e) = d.remove_entity(h) {
+            let label_definition = roomtag::saved_definition(d, &e);
             // The names of its records went with it: `entdel` bringing it back brings none back.
             if let Some(names) = ctx.s.record_names() {
                 names.erased(&e);
             }
-            ctx.env.deleted.insert(h, (space, e));
+            ctx.env.deleted.insert(h, super::DeletedEntity { space, entity: e, label_definition });
             ctx.s.touch();
             return Ok(Flow::Value(Value::Ename(h)));
         }
         return Ok(Flow::Value(Value::Nil));
     }
-    match ctx.env.deleted.remove(&h) {
-        Some((space, e)) => {
-            let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
-            ctx.s.touch();
-            Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
-        }
-        None => Ok(Flow::Value(Value::Nil)),
+    if let Some(t) = ctx.env.deleted.get(&h) {
+        roomtag::check_restoration(d, "entdel", &t.entity, t.label_definition.as_deref()).map_err(|e| LispError::new(e.to_string()))?;
     }
+    let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
+    ctx.s.touch();
+    Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
 }
 
 /// `b` holds the same handles as `a`, in the same chunks and order. A chunk `b` still shares
