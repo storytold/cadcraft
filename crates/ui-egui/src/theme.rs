@@ -421,21 +421,6 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
             stack.insert(&proportional, 0, "system-ui", data.clone());
             stack.insert(&monospace, mono_at, "system-ui", data);
         }
-        // Chinese interfaces load the installed CJK face for their script ([`cjk_face_for`]:
-        // JhengHei / the TC face of a collection for Traditional, YaHei / the SC face for
-        // Simplified), so Han glyph shapes are the region's own instead of whichever face a
-        // generic Han loader picks first. Appended like the Arabic/Tamil faces below: the
-        // Latin interface faces and any embedded craft faces (already ordered by the UI
-        // language's Han preference) keep priority, and `from_blob` shares the cached bytes
-        // by `Arc` clone rather than copying the collection.
-        if matches!(language, "zh" | "zh-TW")
-            && let Some(face) = cjk_face_for(language)
-        {
-            let data = egui::FontData::from_blob(face.bytes.clone(), face.index);
-            for family in [&proportional, &monospace] {
-                stack.insert(family, usize::MAX, "system-cjk", data.clone());
-            }
-        }
         // Use the same Arabic face as the language picker, including faces SystemCandidates misses.
         if language == "ar"
             && let Some(data) = arabic_font().and_then(cached_font_data)
