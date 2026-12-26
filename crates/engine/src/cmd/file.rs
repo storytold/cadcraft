@@ -465,7 +465,7 @@ pub fn on_shown_tab(st: &crate::DocState) -> Option<Drawing> {
     // The frame keeps its shape, or takes the sheet's.
     let shape = old.filter(|(_, w, h)| usable(*w) && usable(*h)).map(|(_, w, h)| w / h).filter(|r| usable(*r)).or_else(|| {
         let s = cadcraft_render::paper::sheet(d, &l.name)?;
-        usable(s.size.x / s.size.y).then(|| s.size.x / s.size.y)
+        usable(s.size.x / s.size.y).then_some(s.size.x / s.size.y)
     });
     let width = view.height * shape.unwrap_or(1.0);
     if !usable(width) {
