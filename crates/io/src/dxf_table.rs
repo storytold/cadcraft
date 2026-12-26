@@ -60,12 +60,11 @@ fn payload(tags: &[Tag], marker: &str) -> Option<String> {
 #[derive(Serialize, Deserialize)]
 struct CellStylesPayload {
     v: u32,
-    /// The style's own text height and margin, which the cell styles not listed follow. The groups
-    /// can't tell them: they hold the Data style's height. Absent in older files.
+    /// The style's own text height, which the cell styles not listed follow. Only with the Data
+    /// style listed, whose height the group then holds; without it the group holds the style's own,
+    /// and another program may have changed it since. Absent in older files.
     #[serde(default, rename = "textHeight", skip_serializing_if = "Option::is_none")]
     text_height: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    margin: Option<f64>,
     styles: Vec<CellStyle>,
 }
 
@@ -74,7 +73,9 @@ pub(crate) fn cell_styles_xdata(s: &TableStyle) -> Vec<String> {
     if s.cell_styles.is_empty() {
         return Vec::new();
     }
-    let payload = CellStylesPayload { v: 1, text_height: Some(s.text_height), margin: Some(s.margin), styles: s.cell_styles.clone() };
+    let data = s.cell_styles.iter().any(|c| c.name.eq_ignore_ascii_case(CellStyle::DATA));
+    let text_height = data.then_some(s.text_height);
+    let payload = CellStylesPayload { v: 1, text_height, styles: s.cell_styles.clone() };
     let Ok(json) = serde_json::to_string(&payload) else { return Vec::new() };
     std::iter::once(CELLSTYLES.to_string()).chain(chunks(&json)).collect()
 }
@@ -154,7 +155,6 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
     if let Some(p) = payload(tags, CELLSTYLES).and_then(|j| serde_json::from_str::<CellStylesPayload>(&j).ok()).filter(|p| p.v == 1) {
         st.cell_styles.clear();
         st.text_height = p.text_height.filter(|h| h.is_finite() && *h > 0.0).unwrap_or(st.text_height);
-        st.margin = p.margin.filter(|m| m.is_finite() && *m >= 0.0).unwrap_or(st.margin);
         for cs in p.styles.into_iter().take(MAX_CELL_STYLES) {
             if !cs.name.trim().is_empty() {
                 st.set_cell_style(cs);
