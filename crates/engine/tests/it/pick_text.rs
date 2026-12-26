@@ -699,3 +699,50 @@ fn paper_space_dimension_text_is_picked_on_its_scaled_number() {
     let p = at(c, half, angle, (1.0 + unscaled.x / half.x) / 2.0, 0.0);
     assert_eq!(pick(d, &Space::Paper("Layout1".into()), p, half.y * 0.01), Some(h));
 }
+
+/// Every copy of a block array shows the attributes, so each is picked anywhere on its words (#4393).
+#[test]
+fn attributes_are_picked_at_every_copy_of_an_array() {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [0, -10]]})).unwrap()["handles"][0].clone();
+    let a = s.execute("attdef", &json!({"tag": "ID", "default": "IIIIIIIIIIII", "at": [-30, 0], "height": 2})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Tagged", "base": [0, 0], "handles": [l, a]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Tagged", "at": [100, 100], "rotation": 30})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { unreachable!() };
+            (i.rows, i.cols, i.row_spacing, i.col_spacing) = (2, 2, 50.0, 80.0);
+        })
+        .unwrap();
+    // The attributes are drawn also when the block is missing.
+    for block in ["Tagged", "Gone"] {
+        let named = |e: &mut cadcraft_doc::Entity| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.block = block.into()
+            }
+        };
+        s.doc_mut().unwrap().modify_entity(h, named).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+        let (inside, _) = turned_box(d, &ins.attribs[0].text);
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(row, col), 0.01), Some(h), "{block}: copy {row}, {col}");
+        }
+    }
+    // With the layer of the reference off, attributes on a layer that is on are still drawn.
+    s.execute("layer.new", &json!({"name": "Hidden"})).unwrap();
+    let hide = |e: &mut cadcraft_doc::Entity| {
+        e.common.layer = "Hidden".into();
+        let EntityKind::Insert(i) = &mut e.kind else { unreachable!() };
+        i.block = "Tagged".into();
+        i.attribs[0].props.layer = Some("0".into());
+    };
+    s.doc_mut().unwrap().modify_entity(h, hide).unwrap();
+    s.execute("layer.set", &json!({"name": "Hidden", "on": false})).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    let (inside, _) = turned_box(d, &ins.attribs[0].text);
+    assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(1, 1), 0.01), Some(h), "the layer of the reference is off");
+}

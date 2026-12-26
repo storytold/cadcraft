@@ -1021,6 +1021,7 @@ fn insert_bounds<'a>(
     // where it is selectable or drawn (see below).
     let mut b = Bounds2::EMPTY;
     let mut defs = None;
+    let mut clipped = false;
     // What the reference's layer hides of its block's layer "0".
     let inside = count.inside(d, e);
     if let Some(blk) = d.block(&ins.block) {
@@ -1044,35 +1045,41 @@ fn insert_bounds<'a>(
         // hidden (a nested one that takes a layer that is off), and it is not picked either.
         // Where the frame does not count, the box only replaces drawn contents.
         if let Some(c) = ins.clip.as_ref().filter(|c| c.active()) {
-            let cb = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
+            let outline: Vec<Vec2> = c.polygon().into_iter().map(|p| m.apply(p)).collect();
+            let cb = Bounds2::from_points(outline.iter().copied());
+            // One the reference's scale flattens cuts nothing.
+            let cuts = !c.inverted && cadcraft_geom::shoelace(&outline).abs() > 1e-18;
             let frame_counts = if count.off_counts { d.header.i64("XCLIPFRAME", 2) != 0 } else { !inside.zero_hidden };
             if frame_counts {
                 b = if c.inverted { b.union(&cb) } else { cb };
+                clipped = cuts;
             } else if !c.inverted && !b.is_empty() {
                 b = cb;
-            }
-        }
-        if ins.cols > 1 || ins.rows > 1 {
-            // The grid's four corner copies (as many as are drawn): turned, the far corner
-            // alone misses the side ones.
-            let (rows, cols) = ins.array_size();
-            let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
-            let one = b;
-            for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
-                let off = ins.copy_offset(r, c);
-                b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
+                clipped = cuts;
             }
         }
     }
+    // The attributes are cut by the clip too, so its boundary holds what they show.
     for a in &ins.attribs {
         // An attribute set on layer "0" itself is on layer 0 where its reference is, not on
         // the reference's layer (as the renderer draws it).
         let at = if a.props.layer.is_some() { count } else { inside };
-        if !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
+        if !clipped && !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
             b = b.union(&match a.multiline_text() {
                 Some(m) => mtext_box(d, &m),
                 None => text_box(d, &a.text, drawn_text(&a.text.value)),
             });
+        }
+    }
+    if (ins.cols > 1 || ins.rows > 1) && !b.is_empty() {
+        // The grid's four corner copies (as many as are drawn): turned, the far corner
+        // alone misses the side ones.
+        let (rows, cols) = ins.array_size();
+        let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+        let one = b;
+        for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+            let off = ins.copy_offset(r, c);
+            b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
         }
     }
     b
@@ -1871,6 +1878,32 @@ mod tests {
         // The renderer draws at most 10,000 columns.
         let b = entity_bounds(&d, &array(u32::MAX, 1, 0.0), 0);
         assert!((b.max.x - (10.0 * 9_999.0 + 1.0)).abs() < 1e-6, "{b:?}");
+        // Every copy shows the attributes too (#4393): the box holds those of the last copy.
+        // A clip cuts them as it cuts the block, so its boundary holds what is left.
+        let boxed = |cols: u32, sx: f64, clip: Option<&crate::ClipBoundary>| {
+            let mut e = array(cols, 1, 0.0);
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = clip.cloned();
+                i.scale.x = sx;
+                let text = Text { insert: Vec3::new(3.0, 5.0, 0.0), align_pt: None, ..text(HAlign::Left, VAlign::Baseline) };
+                i.attribs.push(crate::Attrib {
+                    tag: "T".into(),
+                    text,
+                    invisible: false,
+                    constant: false,
+                    prompt: String::new(),
+                    props: Default::default(),
+                    multiline: None,
+                    modes: Default::default(),
+                });
+            }
+            entity_bounds(&d, &e, 0)
+        };
+        assert!((boxed(3, 1.0, None).max.x - boxed(1, 1.0, None).max.x - 20.0).abs() < 1e-9);
+        let clip = crate::ClipBoundary::new(vec![Vec2::new(0.0, -1.0), Vec2::new(1.0, 1.0)]);
+        assert!(boxed(3, 1.0, None).max.y > 5.0 && boxed(3, 1.0, Some(&clip)).max.y < 1.0 + 1e-9);
+        // A clip that a zero scale flattens cuts nothing, so the attributes show whole.
+        assert!(boxed(3, 0.0, Some(&clip)).max.y > 5.0);
     }
 
     /// An OLE2FRAME at large coordinates, with its OLE data header holding the frame's corners

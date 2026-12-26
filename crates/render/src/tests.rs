@@ -4660,6 +4660,61 @@ fn mtext_background_mask_takes_the_text_transparency() {
     assert_eq!(mask(&Options::default()), 0);
 }
 
+#[test]
+fn an_array_draws_its_attributes_at_every_copy() {
+    // #4393: a 2 × 3 array of a turned block draws the visible attribute six times, each cut by its
+    // own copy's clip, and the invisible one nowhere.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+    let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+    (ins.insert, ins.rotation) = (Vec3::new(100.0, 120.0, 0.0), 0.5);
+    (ins.col_spacing, ins.row_spacing) = (20.0, 15.0);
+    let mut a = attrib("V");
+    a.text.insert = ins.insert;
+    ins.attribs = vec![a.clone()];
+    let hidden = cadcraft_doc::Attrib { invisible: true, ..a };
+    let half = cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-50.0, -50.0), Vec2::new(0.8, 50.0)]);
+    let mut widths = Vec::new();
+    for clip in [None, Some(half)] {
+        let points = |rows, cols| {
+            let mut d = d.clone();
+            let mut ins = cadcraft_doc::Insert { rows, cols, clip: clip.clone(), ..ins.clone() };
+            if rows > 1 {
+                ins.attribs.push(hidden.clone());
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+            let l = build(&d, &Space::Model, &Options::default());
+            l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect::<Vec<Vec2>>()
+        };
+        let (one, all) = (points(1, 1), points(2, 3));
+        assert!(!one.is_empty());
+        widths.push(cadcraft_geom::Bounds2::from_points(one.iter().map(|p| p.rotate(-ins.rotation))).width());
+        assert_eq!(all.len(), 6 * one.len());
+        for (i, copy) in all.chunks(one.len()).enumerate() {
+            let off = ins.copy_offset(i as u32 / 3, i as u32 % 3);
+            assert!(copy.iter().zip(&one).all(|(p, q)| p.near(*q + off, 1e-6)), "copy {i}");
+        }
+    }
+    assert!(widths[1] < widths[0], "the clip cuts the attribute: {widths:?}");
+}
+
+/// A build without text (a fence that asks for straight edges) spends nothing on the attributes of
+/// an array, so what comes after it in a block is still reached.
+#[test]
+fn an_arrays_attributes_cost_nothing_without_text() {
+    let expanded = |attribs: usize, text: bool| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+        let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+        (ins.rows, ins.cols, ins.attribs) = (4, 5, vec![attrib("V"); attribs]);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        build(&d, &Space::Model, &Options { text, ..Options::default() }).expanded
+    };
+    assert_eq!(expanded(3, false), expanded(0, false));
+    assert!(expanded(3, true) > expanded(0, true));
+}
+
 /// A block of `objects` placed by a reference at the origin, and that reference.
 fn block_drawing(objects: Vec<EntityKind>) -> (Drawing, Entity) {
     let mut d = Drawing::new_metric();
