@@ -32,7 +32,7 @@ type Upload = Result<File, String>;
 struct File {
     name: String,
     bytes: Vec<u8>,
-    /// The page embedding CADCraft sent it and stores it again on SAVE.
+    /// The page embedding CADCraft sent it under this name and stores it there again on SAVE.
     from_host: bool,
 }
 
@@ -134,11 +134,12 @@ impl Inbox {
     }
 
     /// A file read elsewhere (sent by the page embedding CADCraft): opened on the next frame like
-    /// a picked file, or refused when too large to open.
-    pub fn receive(&self, name: String, bytes: Vec<u8>) {
+    /// a picked file, or refused when too large to open. `from_host`: `name` is the host's own name
+    /// for the file, not one made up for a file it sent without.
+    pub fn receive(&self, name: String, bytes: Vec<u8>, from_host: bool) {
         match CadApp::open_size_error(&name, bytes.len() as u64) {
             Some(e) => self.push(Err(e)),
-            None => self.push(Ok(File { name, bytes, from_host: true })),
+            None => self.push(Ok(File { name, bytes, from_host })),
         }
     }
 

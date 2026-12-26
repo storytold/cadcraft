@@ -11,7 +11,8 @@
 //!   says `file: false` and a host sends `bytes`.
 //! - `cadcraft:open` (from the host): `{ name, bytes }`. It opens like a file picked with
 //!   File › Open or dropped on the window, and has the host's file as its own: SAVE writes it
-//!   again under `name`. An oversized drawing is refused before it is copied.
+//!   again under `name`. Without a `name` it has no file yet. An oversized
+//!   drawing is refused before it is copied.
 //! - `cadcraft:save` (to the host): `{ name, saveAs, bytes }` for every file CADCraft would
 //!   otherwise download (SAVE, SAVEAS, exports): it replaces the engine's delivery hook. The host
 //!   stores the file and reports failures itself. `saveAs` is `true` when the drawing keeps the
@@ -104,7 +105,10 @@ pub fn deliver(name: &str, _mime: &str, bytes: &[u8], delivery: Delivery) -> Res
 /// it to 255 characters); a blank one comes as `document` and becomes `Drawing.dxf`. An oversized
 /// drawing is refused before it is copied.
 fn receive_open(name: &str, data: &FileData, inbox: &crate::upload::Inbox) {
-    let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
+    // Sent without a name: `Drawing.dxf` is only what the tab says, and the first SAVE is a new
+    // file, so it can't replace another drawing the host keeps under that name.
+    let named = name != "document";
+    let name = if named { name } else { DEFAULT_NAME }.to_string();
     let FileData::Bytes(array) = data else {
         inbox.refuse(format!("Open: {name} came as a File; CADCraft reads bytes"));
         return;
@@ -114,5 +118,5 @@ fn receive_open(name: &str, data: &FileData, inbox: &crate::upload::Inbox) {
         inbox.refuse(e);
         return;
     }
-    inbox.receive(name, array.to_vec());
+    inbox.receive(name, array.to_vec(), named);
 }
