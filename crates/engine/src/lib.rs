@@ -28,6 +28,7 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod image_lock;
 pub mod keyboard;
 pub mod launch_defaults;
 pub mod lisp;
@@ -156,9 +157,19 @@ pub struct Session {
     /// not in a drawing, so undo can't roll it back and give an edit's number out again.
     pub(crate) refedit_instances: u64,
     pub settings: Settings,
+    room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
+    /// How many commands a person started ([`Origin::Person`], transparent ones left out): a
+    /// routine that waits for an answer while one starts does not take Repeat back at its end.
+    person_starts: u64,
+    /// The command the latest of those starts ran: Repeat goes back to it when a routine that
+    /// waited meanwhile ends.
+    person_last: Option<String>,
+    /// The LISP command `last_command` names and the drawing that defines it: another drawing's
+    /// routine of that name is not what Repeat runs ([`Session::repeat_command`]).
+    repeat_lisp: Option<(String, u64)>,
     /// How many inputs the session was given ([`Session::input`]): answers to a running command or
     /// to a LISP routine waiting for one, and the Enter that repeats the last command.
     pub inputs: u64,
@@ -179,11 +190,24 @@ pub struct Session {
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
+    /// What was pending at the prompt of the suspended command: it comes back with the command.
+    suspended_input: session::PendingInput,
+    /// The value CAL ended with, as typed text: the answer to the prompt of the command it ran
+    /// inside.
+    pub(crate) cal_answer: Option<String>,
+    /// How many times MSPACE, PSPACE or a layout switch changed the edit space, each of which
+    /// drops the live selection window: a window kept for a suspended command is only as good as
+    /// the count it was kept at.
+    pub(crate) space_switches: u64,
     /// The command history. It is trimmed from the front when it grows long, so to find the lines
     /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
     /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
     echoed: u64,
+    /// The message of the first input a running command refused ([`Session::take_refusal`]).
+    refusal: Option<String>,
+    /// How many inputs a running command has refused, whoever gave them ([`Session::refuse`]).
+    refusals: u64,
     pub last_command: Option<String>,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
@@ -248,7 +272,14 @@ pub struct Session {
     pub viewport_px: (f64, f64),
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
+    /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
+    /// paste): the paste cancels instead of starting on another copy that appeared while the
+    /// command started (a paused routine's `*error*` handler can copy). Taken by the paste.
+    pub paste_expects: Option<u64>,
     pub pending_window: Option<PendingWindow>,
+    /// The document and selection at the press that opened `pending_window` with no command
+    /// running and no Shift, until [`Session::idle_release`] takes them.
+    idle_press_state: Option<(u64, Vec<Handle>)>,
     /// A selection mode typed at "Select objects" (W, C, F, WP, CP) collecting its points.
     pub select_mode: Option<select::SelectMode>,
     /// SIngle typed at "Select objects": the next selection ends the prompt.
@@ -282,6 +313,9 @@ pub struct Session {
     pub bars_shown: cmd::interface::InterfaceBars,
     /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
+    /// The host has no file system (the web): a plotted or exported file a typed call gets back
+    /// as base64 is not printed in the command history.
+    pub no_file_system: bool,
     /// The object named with a point for the input a prompt picking one object is taking
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
@@ -313,16 +347,25 @@ impl Session {
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),
+            room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
+            person_starts: 0,
+            person_last: None,
+            repeat_lisp: None,
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,
             in_script: false,
             program_input: false,
             suspended: None,
+            suspended_input: session::PendingInput::default(),
+            cal_answer: None,
+            space_switches: 0,
             log: Vec::new(),
             echoed: 0,
+            refusal: None,
+            refusals: 0,
             last_command: None,
             last_paste_table: None,
             last_paste_image: None,
@@ -348,7 +391,9 @@ impl Session {
             viewport_px: (1200.0, 800.0),
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
+            paste_expects: None,
             pending_window: None,
+            idle_press_state: None,
             select_mode: None,
             select_single: false,
             untitled_counter: 0,
@@ -364,6 +409,7 @@ impl Session {
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
+            no_file_system: false,
             pick_hint: None,
             attdef_answers: None,
         }
@@ -409,6 +455,10 @@ impl Session {
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
     }
+    /// The drawing to pick and select in ([`DocState::pick_doc`]).
+    pub fn pick_doc(&self) -> Result<Arc<Drawing>> {
+        Ok(self.state()?.pick_doc())
+    }
     /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
     pub fn viewport_frozen(&self) -> &[String] {
@@ -446,6 +496,23 @@ impl Session {
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// Report an input the running command does not take; the command keeps asking.
+    pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
+        let m = msg.into();
+        self.refusals = self.refusals.wrapping_add(1);
+        // What a LISP routine feeds a command itself is not an input of the person or client.
+        if !self.program_input {
+            self.refusal.get_or_insert_with(|| m.clone());
+        }
+        self.echo(m);
+    }
+
+    /// The message of the first input a running command refused since this was last called. It is
+    /// already in the history: such a refusal is no `Err`, because the command keeps asking.
+    pub fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
     }
 
     /// A mark in the command history: the number of lines echoed so far. Unlike an index into

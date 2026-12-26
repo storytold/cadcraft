@@ -32,7 +32,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use cadcraft_doc::{Attrib, EntityKind, HAlign, Handle, Text};
+use cadcraft_doc::{Attrib, Entity, EntityKind, HAlign, Handle, Text};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -337,10 +337,17 @@ fn shared_z(zs: impl IntoIterator<Item = f64>) -> Option<f64> {
     zs.all(|z| (z - first).abs() <= 1e-9 * (1.0 + first.abs())).then_some(first)
 }
 
+/// The height in the world of a polyline's or hatch's elevation, and the other way round: the
+/// elevation runs along the object's normal, so for one facing down it is the height's negative.
+fn along_normal(e: &Entity, elevation: f64) -> f64 {
+    // Subtracted from zero, so that 0 does not turn into -0 and print as such.
+    if e.common.extrusion.z < 0.0 { 0.0 - elevation } else { elevation }
+}
+
 /// The elevation of an object Elev sets: `Some(None)` when its points differ in z (a line between
 /// two heights), `None` for the kinds Elev leaves alone.
-pub(super) fn elevation_of(kind: &EntityKind) -> Option<Option<f64>> {
-    match kind {
+pub(super) fn elevation_of(e: &Entity) -> Option<Option<f64>> {
+    match &e.kind {
         EntityKind::Line(l) => Some(shared_z([l.a.z, l.b.z])),
         EntityKind::Polyline3d(p) => Some(shared_z(p.points.iter().map(|q| q.z))),
         EntityKind::Solid(so) | EntityKind::Trace(so) => Some(shared_z(so.corners.iter().map(|c| c.z))),
@@ -348,8 +355,8 @@ pub(super) fn elevation_of(kind: &EntityKind) -> Option<Option<f64>> {
         EntityKind::Circle(c) => Some(Some(c.center.z)),
         EntityKind::Arc(a) => Some(Some(a.center.z)),
         EntityKind::Ellipse(e) => Some(Some(e.center.z)),
-        EntityKind::LwPolyline(p) => Some(Some(p.elevation)),
-        EntityKind::Hatch(h) => Some(Some(h.elevation)),
+        EntityKind::LwPolyline(p) => Some(Some(along_normal(e, p.elevation))),
+        EntityKind::Hatch(h) => Some(Some(along_normal(e, h.elevation))),
         EntityKind::MText(t) => Some(Some(t.insert.z)),
         EntityKind::Insert(i) => Some(Some(i.insert.z)),
         k => text_of(k).map(|t| Some(t.insert.z)),
@@ -363,9 +370,10 @@ fn raise_text(text: &mut Text, dz: f64) {
     }
 }
 
-fn set_elevation(kind: &mut EntityKind, z: f64) {
+fn set_elevation(e: &mut Entity, z: f64) {
     let set = |p: &mut Vec3| p.z = z;
-    match kind {
+    let stored = along_normal(e, z);
+    match &mut e.kind {
         EntityKind::Line(l) => {
             set(&mut l.a);
             set(&mut l.b);
@@ -376,9 +384,9 @@ fn set_elevation(kind: &mut EntityKind, z: f64) {
         EntityKind::Circle(c) => set(&mut c.center),
         EntityKind::Arc(a) => set(&mut a.center),
         EntityKind::Ellipse(e) => set(&mut e.center),
-        EntityKind::LwPolyline(p) => p.elevation = z,
+        EntityKind::LwPolyline(p) => p.elevation = stored,
         EntityKind::Hatch(h) => {
-            h.elevation = z;
+            h.elevation = stored;
             crate::cmd::hatch::detach(h);
         }
         EntityKind::MText(t) => set(&mut t.insert),
@@ -418,10 +426,10 @@ pub(super) fn elevate(s: &mut Session, hs: &[Handle], z: f64) -> Result<Elevated
     let mut r = Elevated { set: Vec::new(), differing: 0, detached: 0 };
     for &h in hs {
         let Some(e) = d.entity(h) else { continue };
-        match elevation_of(&e.kind) {
+        match elevation_of(e) {
             Some(Some(_)) => {
                 r.detached += usize::from(matches!(&e.kind, EntityKind::Hatch(hatch) if hatch.associative));
-                d.modify_entity(h, |e| set_elevation(&mut e.kind, z))?;
+                d.modify_entity(h, |e| set_elevation(e, z))?;
                 r.set.push(h);
             }
             Some(None) => r.differing += 1,

@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `theme` | `"system"`, `"light"` or `"dark"` |
 //! | `animations` | `"system"`, `"on"` or `"off"`: dialog and menu fades and smoothed scrolling |
-//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"` or `"bn"` |
+//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"`, `"bn"` or `"th"` |
 //! | `saveFormat` | `"dxf"` or `"dwg"`: the format Save As suggests for new drawings |
 //! | `saveVersion` | `"2000"` … `"2018"`: the version drawings with no file yet are saved in |
 //! | `SAVETIME` | minutes between automatic saves, 0–600 (0: off) |
@@ -19,8 +19,9 @@
 //! | `hoverDetails` | when the cursor rests on an object with no command running, a card beside it shows the object's main measurements and layer (default); `false`: no card |
 //! | `timeSensitiveRightClick` | a quick right-click is Enter (between commands it runs what was typed, or repeats the last command) and holding the button opens the shortcut menu (default); `false`: `rightClickCommand` decides while a command runs, `rightClickDefault` and `rightClickEdit` between commands |
 //! | `rightClickDuration` | how long the right button is held to open the menu while a command runs, 100–2000 ms (250) |
-//! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
+//! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (enters what was typed, or repeats the last command) |
 //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
+//! | `dockCommandLine` | the command line has a strip of its own below the drawing; `false`: it floats over the drawing (default) |
 //! | `systemCursor` | keep the system cursor visible over the drawing area |
 //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
 //! | `historyLines` | command-line history lines, 0–12 |
@@ -202,6 +203,8 @@ pub struct UiOptions {
     /// When the cursor rests on an object with no command running, show a card beside it with
     /// the object's main measurements and its layer.
     pub hover_details: bool,
+    /// The command line has a strip of its own below the drawing instead of floating over it.
+    pub dock_command_line: bool,
 }
 
 impl Default for UiOptions {
@@ -219,6 +222,7 @@ impl Default for UiOptions {
             interface_scale: 1.0,
             check_updates_at_start: true,
             hover_details: true,
+            dock_command_line: false,
         }
     }
 }
@@ -287,6 +291,7 @@ struct UiChanges {
     isavebak: Option<bool>,
     time_sensitive_right_click: Option<bool>,
     hover_details: Option<bool>,
+    dock_command_line: Option<bool>,
     right_click_hold_ms: Option<u32>,
     right_click_default: Option<IdleClick>,
     right_click_edit: Option<IdleClick>,
@@ -345,6 +350,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
         "dimStyle" => c.dim_style = Some(dim_map(key, v)?),
         "dimDefaults" => c.dim_defaults = Some(dim_map(key, v)?),
+        "dockCommandLine" => c.dock_command_line = Some(v.as_bool().ok_or("dockCommandLine must be true or false")?),
         "hoverDetails" => c.hover_details = Some(v.as_bool().ok_or("hoverDetails must be true or false")?),
         "rightClickDuration" => {
             let (lo, hi) = (f64::from(*RIGHT_CLICK_DURATIONS.start()), f64::from(*RIGHT_CLICK_DURATIONS.end()));
@@ -422,6 +428,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("FONTALT".into(), json!(cadcraft_fonts::ttf::font_alt()));
     m.insert("FONTFALLBACK".into(), json!(cadcraft_fonts::ttf::fallback_fonts()));
     m.insert("hoverDetails".into(), json!(o.hover_details));
+    m.insert("dockCommandLine".into(), json!(o.dock_command_line));
     m.insert("rightClickDuration".into(), json!(o.right_click_hold_ms));
     m.insert("rightClickDefault".into(), json!(o.right_click_default.as_str()));
     m.insert("rightClickEdit".into(), json!(o.right_click_edit.as_str()));
@@ -468,8 +475,19 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
         }
     }
     let reset = engine.get("reset").and_then(Value::as_bool) == Some(true);
-    // The engine checks its part (and refuses unknown names) before anything here changes.
-    app.session.execute("options", &Value::Object(engine)).map_err(|e| e.to_string())?;
+    // The drawing's style before everything else: the drawing can refuse it (a bad value, or a
+    // dimension outside REFEDIT's working set), and then nothing at all was applied. The engine
+    // checks its part (and refuses unknown names) next; if it refuses, the style is put back.
+    let styled = match &ui.dim_style {
+        Some(style) => set_current_dim_style(app, style)?,
+        None => false,
+    };
+    if let Err(e) = app.session.execute("options", &Value::Object(engine)) {
+        if styled {
+            app.session.undo().map_err(|u| format!("{e} (dimStyle was applied and could not be taken back: {u})"))?;
+        }
+        return Err(e.to_string());
+    }
     if reset {
         reset_ui(app);
     }
@@ -528,16 +546,14 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.hover_details {
         app.options.hover_details = b;
     }
+    if let Some(b) = ui.dock_command_line {
+        app.options.dock_command_line = b;
+    }
     apply_right_click(&mut app.options, &ui);
     if let Some(b) = ui.check_updates_at_start {
         app.options.check_updates_at_start = b;
     }
-    // The drawing's style first: a style it refuses is an error and the defaults for new
-    // drawings stay as they were, `dimDefaults` too. Then `dimDefaults` replaces them and
-    // `dimStyle` is merged in.
-    if let Some(style) = &ui.dim_style {
-        set_current_dim_style(app, style)?;
-    }
+    // `dimDefaults` replaces the defaults for new drawings, then `dimStyle` is merged in.
     if let Some(defaults) = ui.dim_defaults {
         app.session.set_dim_defaults(defaults);
     }
@@ -550,11 +566,13 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
 }
 
 /// Set `style` on the open drawing's current dimension style: a value the drawing refuses is an
-/// error.
-fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<(), String> {
+/// error. `true` when the drawing changed, as one undo step.
+fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<bool, String> {
     if style.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    let steps = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
+    let before = steps(app);
     if let Some(name) = current_dim_style_name(app) {
         let mut params = style.clone();
         params.insert("name".into(), json!(name));
@@ -565,7 +583,7 @@ fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result
             return Err(format!("dimStyle: invalid value for {}", names.join(", ")));
         }
     }
-    Ok(())
+    Ok(steps(app) != before)
 }
 
 /// Right-Click Customization's settings (the time-sensitive switch aside) from `c`.
@@ -635,6 +653,7 @@ impl CadApp {
             "snapMarkerSize": self.options.snap_marker_size,
             "timeSensitiveRightClick": self.options.time_sensitive_right_click,
             "hoverDetails": self.options.hover_details,
+            "dockCommandLine": self.options.dock_command_line,
             "rightClickDuration": self.options.right_click_hold_ms,
             "rightClickDefault": self.options.right_click_default.as_str(),
             "rightClickEdit": self.options.right_click_edit.as_str(),
@@ -677,6 +696,7 @@ impl CadApp {
             "snapMarkerSize",
             "timeSensitiveRightClick",
             "hoverDetails",
+            "dockCommandLine",
             "rightClickDuration",
             "rightClickDefault",
             "rightClickEdit",
@@ -712,6 +732,9 @@ impl CadApp {
         }
         if let Some(b) = c.hover_details {
             self.options.hover_details = b;
+        }
+        if let Some(b) = c.dock_command_line {
+            self.options.dock_command_line = b;
         }
         apply_right_click(&mut self.options, &c);
         if let Some(n) = c.interface_scale {

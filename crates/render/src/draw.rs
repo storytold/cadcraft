@@ -68,7 +68,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
 /// Whether `e`, `visible` as resolved, is drawn: `None` not at all, `Some(true)` in full,
 /// `Some(false)` only for a block reference on a layer that is off, which still shows what its
 /// block has on other layers.
-fn drawn(ctx: &Ctx, e: &Entity, visible: bool) -> Option<bool> {
+pub(crate) fn drawn(ctx: &Ctx, e: &Entity, visible: bool) -> Option<bool> {
     if visible {
         Some(true)
     } else if matches!(e.kind, EntityKind::Insert(_)) && contents_outlive_layer(ctx, e) {

@@ -1133,6 +1133,26 @@ fn cancel_keeps_partial_line_as_one_undo() {
 }
 
 #[test]
+fn an_edit_in_another_drawing_does_not_take_the_running_command() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    s.cmdline("line 0,0 10,0").unwrap();
+    assert!(s.running.is_some());
+    s.docs.push(DocState::new(cadcraft_doc::Drawing::new_metric(), "other", None));
+    s.active = 1;
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    assert_eq!(s.docs[1].undo.len(), 1, "only the line drawn in this drawing");
+    assert!(s.docs[1].undo[0].doc.model.is_empty(), "not the first drawing's circle");
+    assert!(s.running.as_ref().unwrap().before.model.iter().any(|e| e.kind.type_name() == "Circle"));
+    s.cancel();
+    assert!(s.running.is_none());
+    assert!(s.docs[1].undo.iter().all(|snap| snap.doc.model.iter().all(|e| e.kind.type_name() != "Circle")));
+    s.active = 0;
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert_eq!(kinds(&s), vec!["Circle"]);
+}
+
+#[test]
 fn every_interactive_command_starts_and_cancels() {
     for c in command_specs().iter().filter(|c| c.interactive.is_some()) {
         let mut s = Session::new();
@@ -2332,7 +2352,7 @@ fn explode_has_xp_and_xplode_aliases() {
 #[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
-    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext"] {
+    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext", "tcase", "tcount"] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
         assert!(!command.menu.contains(&"Express Tools"));

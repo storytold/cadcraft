@@ -25,6 +25,9 @@ impl Session {
         if self.docs[i].view_refused() {
             self.echo(crate::view::OPEN_TOO_LARGE);
         }
+        // Another program may have changed an outline without its room label.
+        let labels = cmd::blocks::roomtag::refresh_opened(&mut self.docs[i].doc).opening_notes();
+        labels.into_iter().for_each(|n| self.echo(n));
         i
     }
 

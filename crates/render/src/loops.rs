@@ -103,13 +103,13 @@ impl BlockLoops {
     }
 }
 
-fn address(b: &Block) -> usize {
+pub(crate) fn address(b: &Block) -> usize {
     std::ptr::from_ref(b) as usize
 }
 
 /// Push each block that `e` draws itself, as the renderer finds it by name, counting the objects
 /// looked at (`e` and its proxy graphics) against `objects`: false when they run out.
-fn drawn_blocks<'d>(d: &'d Drawing, e: &Entity, drawn: &mut Vec<&'d Block>, objects: &mut usize) -> bool {
+pub(crate) fn drawn_blocks<'d>(d: &'d Drawing, e: &Entity, drawn: &mut Vec<&'d Block>, objects: &mut usize) -> bool {
     // Proxy graphics wait here (no allocation for other objects).
     let mut pending: Vec<&Entity> = Vec::new();
     let mut next = Some(e);

@@ -95,9 +95,10 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
 pub(super) fn click_grip(app: &mut CadApp, g: (Handle, usize), shift: bool) {
     // A hot grip whose object was hidden since (a layer turned off, HIDEOBJECTS, a layer frozen
     // in the active viewport) is no longer painted, so it must not be stretched along with the
-    // visible ones.
+    // visible ones. Neither may one whose object left the selection.
     let Ok(st) = app.session.state() else { return };
-    app.canvas.hot_grips.retain(|(h, _)| st.doc.entity(*h).is_some_and(|e| st.shows(e)));
+    let sel = app.session.selection();
+    app.canvas.hot_grips.retain(|(h, _)| sel.contains(h) && st.doc.entity(*h).is_some_and(|e| st.shows(e)));
     let hot = &mut app.canvas.hot_grips;
     if shift {
         match hot.iter().position(|x| *x == g) {
