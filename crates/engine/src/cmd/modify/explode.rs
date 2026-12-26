@@ -113,6 +113,7 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 let mut pieces = stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
                     let mut ne = (**be).clone();
                     ne.kind.transform(&m);
+                    super::transform::reflect_arc_direction(&mut ne, &m);
                     vec![ne]
                 });
                 for ne in &mut pieces {
@@ -203,11 +204,15 @@ fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
 fn segment_entities(e: &Entity, segs: impl IntoIterator<Item = Segment>) -> Vec<Entity> {
     segs.into_iter()
         .map(|s| {
-            let k = match s {
+            let mut common = e.common.clone();
+            let kind = match s {
                 Segment::Line(l) => line(l.a, l.b),
-                Segment::Arc { arc: a, .. } => arc(&a),
+                Segment::Arc { arc: a, ccw } => {
+                    common.arc_continuation.clockwise = !ccw;
+                    arc(&a)
+                }
             };
-            Entity { handle: Handle(0), common: e.common.clone(), kind: k }
+            Entity { handle: Handle(0), common, kind }
         })
         .collect()
 }

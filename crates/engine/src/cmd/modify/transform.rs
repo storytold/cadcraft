@@ -262,7 +262,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 }
 
 /// Reflection swaps the stored ends to keep the geometry counterclockwise.
-fn reflect_arc_direction(e: &mut Entity, m: &Mat3) {
+pub(super) fn reflect_arc_direction(e: &mut Entity, m: &Mat3) {
     if matches!(e.kind, EntityKind::Arc(_)) && m.is_mirroring() {
         e.common.arc_continuation.clockwise ^= true;
     }

@@ -123,7 +123,7 @@ fn stretch_with_direction(kind: &EntityKind, index: usize, to: Vec2, clockwise: 
             c.radius = r;
         }
         EntityKind::Arc(a) => {
-            return stretch_arc(kind, a, index, to, delta, clockwise);
+            return if index >= 3 { Some(translated(kind, delta)) } else { stretch_arc(a, &[(index, to)], clockwise) };
         }
         EntityKind::Ellipse(e) => {
             if e.major.xy().len() <= EPS {
@@ -260,19 +260,22 @@ fn stretch_with_direction(kind: &EntityKind, index: usize, to: Vec2, clockwise: 
     Some(k)
 }
 
-fn stretch_arc(kind: &EntityKind, arc: &cadcraft_doc::Arc, index: usize, to: Vec2, delta: Vec2, clockwise: &mut bool) -> Option<EntityKind> {
+/// Fit all hot points at once. Fitting an intermediate arc can swap its stored
+/// endpoints, so a later index would move the wrong end.
+pub(crate) fn stretch_arc(arc: &cadcraft_doc::Arc, moves: &[(usize, Vec2)], clockwise: &mut bool) -> Option<EntityKind> {
     let geometry = Arc::new(arc.center.xy(), arc.radius, arc.start, arc.end);
-    let (mut start, mut mid, mut end) = (geometry.start_point(), geometry.mid_point(), geometry.end_point());
-    match index {
-        0 => start = to,
-        1 => mid = to,
-        2 => end = to,
-        _ => return Some(translated(kind, delta)),
+    let mut points = [geometry.start_point(), geometry.mid_point(), geometry.end_point()];
+    for &(index, to) in moves {
+        if !to.is_finite() {
+            return None;
+        }
+        *points.get_mut(index)? = to;
     }
+    let [start, mid, end] = points;
     let adjusted = Arc::from_3_points(start, mid, end)?;
     // Crossing the chord swaps the stored endpoints, just as a reflection does.
     *clockwise ^= crate::cmd::curves::clockwise_turn(start, mid - start, end);
-    Some(crate::cmd::helpers::arc(&adjusted))
+    Some(crate::cmd::helpers::arc_at(&adjusted, arc.center.z))
 }
 
 fn stretch_ellipse(ellipse: &mut cadcraft_doc::Ellipse, index: usize, to: Vec2) -> Option<()> {
