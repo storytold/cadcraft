@@ -309,11 +309,11 @@ fn render_list(
     // Without layer groups: everything as one run, in drawing order.
     let groups = layers.map_or_else(|| vec![("0", (0..list.prims.len()).collect())], |layers| by_layer(list, layers));
     let covers_moved = covers_moved(list, groups.iter().flat_map(|(_, prims)| prims.iter().copied()));
-    for (at, (name, prims)) in groups.iter().enumerate() {
-        if layers.is_some() {
-            let tag = writer.tag("g").attr("id", format!("layer-{}", at + 1));
-            tag.attr("inkscape:groupmode", "layer").attr("inkscape:label", *name).open();
-        }
+    let mut written = 0;
+    for (name, prims) in &groups {
+        // A layer's elements are written apart first: one with none, such as a construction line
+        // that misses the picture, gets no group.
+        let page = layers.is_some().then(|| std::mem::replace(&mut writer, SvgWriter::fragment()));
         for p in prims.iter().filter_map(|i| list.prims.get(*i)) {
             let before = writer.len();
             let c = p.display_rgb(white).hex();
@@ -410,8 +410,15 @@ fn render_list(
                 geometry_bytes += writer.len() - before;
             }
         }
-        if layers.is_some() {
-            writer.close();
+        if let Some(page) = page {
+            let elements = std::mem::replace(&mut writer, page);
+            if !elements.is_empty() {
+                written += 1;
+                let tag = writer.tag("g").attr("id", format!("layer-{written}"));
+                tag.attr("inkscape:groupmode", "layer").attr("inkscape:label", *name).open();
+                writer.raw(elements.as_str());
+                writer.close();
+            }
         }
     }
     let has_geometry = geometry_bytes > 0;
@@ -692,6 +699,9 @@ mod tests {
         d.blocks.insert("Part".into(), std::sync::Arc::new(part));
         let part = cadcraft_doc::Insert { block: "Part".into(), ..Default::default() };
         d.add(&Space::Model, on("Cut"), EntityKind::Insert(part)).unwrap();
+        // Outside the picture: a layer that draws nothing gets no group.
+        let guide = cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) };
+        d.add(&Space::Model, on("Guides"), EntityKind::XLine(guide)).unwrap();
         let export = |layer_groups| {
             let o = SvgOptions { background: SvgBackground::Transparent, layer_groups, ..SvgOptions::default() };
             render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().svg
