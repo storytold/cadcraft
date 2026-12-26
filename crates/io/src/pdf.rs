@@ -1244,7 +1244,7 @@ struct StrokeStyle {
 
 /// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
 /// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
-fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+pub(crate) fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
     let (w, h) = (r.width(), r.height());
     let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
@@ -1995,7 +1995,7 @@ fn glyph_placement(t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2) 
 /// em along each axis). A glyph whose matrix is out of range or collapses is left out.
 fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2, rgb: Rgb, transparency: u8) {
     let Some((a, b, c, d, e, f)) = glyph_placement(t, map, clip_pt) else { return };
-    let text = t.glyph.ch.to_string();
+    let text = format!("{}{}", t.glyph.ch, t.joined);
     let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(t.glyph.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
     // The writer sets glyphs upright on a y-down surface: flip the em's y axis back.
     s.push_transform(&Transform::from_row(a, b, -c, -d, e, f));
@@ -2692,6 +2692,7 @@ mod saved_setup_tests {
                 x: Vec2::new(1000.0, 0.0),
                 y: Vec2::new(0.0, 1000.0),
             },
+            joined: "".into(),
         };
         let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
         let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));

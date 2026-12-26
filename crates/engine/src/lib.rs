@@ -123,6 +123,15 @@ pub struct Session {
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
+    /// How many commands a person started ([`Origin::Person`], transparent ones left out): a
+    /// routine that waits for an answer while one starts does not take Repeat back at its end.
+    person_starts: u64,
+    /// The command the latest of those starts ran: Repeat goes back to it when a routine that
+    /// waited meanwhile ends.
+    person_last: Option<String>,
+    /// The LISP command `last_command` names and the drawing that defines it: another drawing's
+    /// routine of that name is not what Repeat runs ([`Session::repeat_command`]).
+    repeat_lisp: Option<(String, u64)>,
     /// How many inputs the session was given ([`Session::input`]): answers to a running command or
     /// to a LISP routine waiting for one, and the Enter that repeats the last command.
     pub inputs: u64,
@@ -299,6 +308,9 @@ impl Session {
             room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
+            person_starts: 0,
+            person_last: None,
+            repeat_lisp: None,
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,

@@ -239,14 +239,18 @@ fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key:
     }
     let t0 = crate::now_ms();
     let view_height = st.paper_view().height;
-    if !cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height) {
+    let updated = cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height);
+    if updated == cadcraft_render::Updated::No {
         return;
     }
     built.doc = st.doc.clone();
     c.key = to;
     // A build started before the edit is of the drawing as it was.
     c.job = None;
-    c.list_gen = c.list_gen.wrapping_add(1);
+    // With the list as it was (another layer made current, say), so is its vertex data.
+    if updated == cadcraft_render::Updated::Yes {
+        c.list_gen = c.list_gen.wrapping_add(1);
+    }
     c.build_ms = crate::now_ms() - t0;
 }
 
