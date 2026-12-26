@@ -28,6 +28,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+$TrustedSigningClientVersion = '1.0.95'
+$TrustedSigningClientUrl = (
+  'https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/{0}/microsoft.trusted.signing.client.{0}.nupkg' -f $TrustedSigningClientVersion
+)
+# SHA-256 of the NuGet package; its SHA-512 catalog hash matches the downloaded package.
+$TrustedSigningClientSha256 = '3BFCF1E0A3CB42AF1692F0A8ED45C15DE070C2DE86F28A59B2795D904D8A920F'
+
 function Write-Warn([string] $Message) {
   if ($env:GITHUB_ACTIONS) { Write-Output "::warning::$Message" } else { Write-Warning $Message }
 }
@@ -35,6 +42,13 @@ function Write-Warn([string] $Message) {
 function Assert-AuthenticodeSignature($Signature) {
   if (-not $Signature -or [string]$Signature.Status -cne 'Valid' -or -not $Signature.SignerCertificate) {
     throw 'Required signing must produce a valid Authenticode signature and signer certificate'
+  }
+}
+
+function Assert-Sha256([string] $Path, [string] $ExpectedSha256, [string] $Label) {
+  $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+  if ($actual -cne $ExpectedSha256) {
+    throw "$Label SHA-256 mismatch: expected $ExpectedSha256, got $actual"
   }
 }
 
@@ -85,8 +99,8 @@ if (-not $haveCert -and -not $haveAzure) {
 
 $script:SignTool = Find-SignTool
 $common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'CADCraft', '/du', 'https://github.com/storytold/cadcraft')
-$tmp = Join-Path ([IO.Path]::GetTempPath()) "cadcraft-sign-$PID"
-New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('cadcraft-sign-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp | Out-Null
 
 try {
   if ($haveCert) {
@@ -103,7 +117,8 @@ try {
     # The dlib authenticates with DefaultAzureCredential, which reads AZURE_TENANT_ID,
     # AZURE_CLIENT_ID and AZURE_CLIENT_SECRET from the environment.
     $pkg = Join-Path $tmp 'trusted-signing.zip'
-    Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Trusted.Signing.Client' -OutFile $pkg
+    Invoke-WebRequest -Uri $TrustedSigningClientUrl -OutFile $pkg
+    Assert-Sha256 $pkg $TrustedSigningClientSha256 "Microsoft.Trusted.Signing.Client $TrustedSigningClientVersion"
     Expand-Archive -Path $pkg -DestinationPath (Join-Path $tmp 'client') -Force
     $dlib = Get-ChildItem -Path (Join-Path $tmp 'client') -Recurse -Filter Azure.CodeSigning.Dlib.dll |
       Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1

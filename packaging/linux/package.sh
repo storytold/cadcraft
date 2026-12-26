@@ -329,9 +329,36 @@ APPRUN
   TOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
   if [[ -z "$TOOL" ]]; then
     TOOL="$CARGO_TARGET_DIR/appimagetool-$ARCH.AppImage"
-    if [[ ! -x "$TOOL" ]]; then
-      curl --proto '=https' -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
-      chmod +x "$TOOL"
+    APPIMAGETOOL_VERSION=1.9.1
+    # SHA-256 digests of the AppImage/appimagetool 1.9.1 release assets (GitHub API asset digest).
+    case "$ARCH" in
+      x86_64) APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 ;;
+      aarch64) APPIMAGETOOL_SHA256=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
+      *) echo "error: no pinned appimagetool $APPIMAGETOOL_VERSION asset for $ARCH; set APPIMAGETOOL" >&2; exit 2 ;;
+    esac
+    if [[ -x "$TOOL" ]]; then
+      actual_sha256="$(sha256 "$TOOL")"
+      if [[ "$actual_sha256" != "$APPIMAGETOOL_SHA256" ]]; then
+        echo "error: $TOOL does not match appimagetool $APPIMAGETOOL_VERSION SHA-256 (expected $APPIMAGETOOL_SHA256, got $actual_sha256)" >&2
+        exit 1
+      fi
+    else
+      mkdir -p "$CARGO_TARGET_DIR"
+      tmp_tool="$(mktemp "$CARGO_TARGET_DIR/.appimagetool-$ARCH.XXXXXX")"
+      url="https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage"
+      if ! curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp_tool" "$url"; then
+        rm -f "$tmp_tool"
+        echo "error: failed to download appimagetool $APPIMAGETOOL_VERSION for $ARCH" >&2
+        exit 1
+      fi
+      actual_sha256="$(sha256 "$tmp_tool")"
+      if [[ "$actual_sha256" != "$APPIMAGETOOL_SHA256" ]]; then
+        rm -f "$tmp_tool"
+        echo "error: downloaded appimagetool $APPIMAGETOOL_VERSION SHA-256 mismatch (expected $APPIMAGETOOL_SHA256, got $actual_sha256)" >&2
+        exit 1
+      fi
+      chmod 755 "$tmp_tool"
+      mv -f "$tmp_tool" "$TOOL"
     fi
   fi
   # Absolute, because appimagetool runs in $DIST below (CARGO_TARGET_DIR or APPIMAGETOOL may be
