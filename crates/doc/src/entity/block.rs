@@ -109,7 +109,14 @@ impl MultilineAttrib {
         let mut k = EntityKind::MText(self.mtext.clone());
         k.transform(m);
         let mtext = if let EntityKind::MText(t) = k { t } else { self.mtext.clone() };
-        MultilineAttrib { mtext, read_as: self.read_as.clone(), single_line: self.single_line.clone() }
+        // The point as read moves too: the text can be as it was read after a transform (a mirror
+        // about the line it stands on), and the point is then still written.
+        let mut single_line = self.single_line.clone();
+        if let Some(p) = single_line.as_mut().and_then(|s| s.align.as_mut()) {
+            let to = m.apply(Vec2::new(p.x, p.y));
+            (p.x, p.y) = (to.x, to.y);
+        }
+        MultilineAttrib { mtext, read_as: self.read_as.clone(), single_line }
     }
 }
 

@@ -385,12 +385,15 @@ fn entmod_leaves_the_embedded_text_alone() {
 fn stored_line_fixture() -> String {
     FIXTURE
         .replacen("40 2\n1\n7 Standard", "40 2\n1 FIRST\n7 Standard", 1)
-        .replacen("71 2\n72 1\n11 110\n21 53", "71 2\n72 1\n11 5\n21 6", 1)
+        .replacen("71 2\n72 1\n11 110\n21 53\n31 0", "71 2\n72 1\n11 5\n21 6\n31 7", 1)
         .replacen("1 NORTH\\PWELL 7", "1 {\\W0.9;FIRST} LINE\\PSECOND", 1)
 }
 
+/// The alignment point [`stored_line_fixture`] has.
+const AS_READ: (f64, f64, f64) = (5.0, 6.0, 7.0);
+
 /// The saved ATTRIB's group 1 and the alignment point after its `71 2`.
-fn saved_line_and_point(out: &str) -> (String, (f64, f64)) {
+fn saved_line_and_point(out: &str) -> (String, (f64, f64, f64)) {
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
     let start = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("an ATTRIB");
@@ -398,7 +401,7 @@ fn saved_line_and_point(out: &str) -> (String, (f64, f64)) {
     let line = rec.iter().find(|p| p.0 == "1").map(|p| p.1.to_string()).unwrap_or_default();
     let after: Vec<_> = rec.iter().skip_while(|p| ***p != ("71", "2")).collect();
     let num = |code: &str| after.iter().find(|p| p.0 == code).and_then(|p| p.1.parse::<f64>().ok()).unwrap_or(f64::NAN);
-    (line, (num("11"), num("21")))
+    (line, (num("11"), num("21"), num("31")))
 }
 
 #[test]
@@ -406,9 +409,9 @@ fn an_unedited_multiline_attribute_keeps_its_single_line_and_alignment_point() {
     let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
     assert_eq!(reference(&d).attribs[0].text.value, "FIRST LINE\nSECOND");
     let out = save(&d);
-    assert_eq!(saved_line_and_point(&out), ("FIRST".to_string(), (5.0, 6.0)));
+    assert_eq!(saved_line_and_point(&out), ("FIRST".to_string(), AS_READ));
     // Read again, it is still as AutoCAD saved it.
-    assert_eq!(saved_line_and_point(&save(&read_dxf(out.as_bytes()).unwrap())), ("FIRST".to_string(), (5.0, 6.0)));
+    assert_eq!(saved_line_and_point(&save(&read_dxf(out.as_bytes()).unwrap())), ("FIRST".to_string(), AS_READ));
 }
 
 #[test]
@@ -421,12 +424,25 @@ fn an_edited_or_moved_multiline_attribute_rebuilds_its_single_line_and_alignment
             i.attribs[0].text.value = "OTHER\nTEXT".into();
         }
     });
-    let (line, _) = saved_line_and_point(&save(&edited));
+    let (line, point) = saved_line_and_point(&save(&edited));
     assert!(line.starts_with("OTHER"), "an edited value is saved with its own line: {line}");
+    assert_ne!(point, AS_READ, "and its own point");
     let mut moved = d.clone();
     moved.model.modify(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(100.0, 0.0))));
-    let (_, (x, _)) = saved_line_and_point(&save(&moved));
+    let (line, (x, ..)) = saved_line_and_point(&save(&moved));
     assert!(x > 100.0, "a moved attribute's alignment point moves with it: {x}");
+    assert!(line.starts_with("FIRST LINE"), "and its line is made again from its value: {line}");
+}
+
+#[test]
+fn the_alignment_point_as_read_goes_through_a_transform_with_the_text() {
+    use cadcraft_geom::{Mat3, Vec2};
+    let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+    let m = reference(&d).attribs[0].multiline.clone().unwrap();
+    let point = |m: &cadcraft_doc::MultilineAttrib| m.single_line.as_ref().and_then(|s| s.align).map(|p| (p.x, p.y, p.z));
+    assert_eq!(point(&m), Some(AS_READ));
+    let mirrored = m.transformed(&Mat3::mirror(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0)));
+    assert_eq!(point(&mirrored), Some((AS_READ.0, -AS_READ.1, AS_READ.2)));
 }
 
 #[test]
@@ -435,7 +451,7 @@ fn an_application_point_is_not_taken_for_the_alignment_point() {
     // alignment point holds the application's own 11, not the attribute's.
     let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", "71 2\n102 {ACME_APP\n11 999\n21 999\n31 0\n102 }\n72 1\n11 5", 1);
     let d = read_dxf(dxf(&src).as_bytes()).unwrap();
-    assert_eq!(saved_line_and_point(&save(&d)).1, (5.0, 6.0));
+    assert_eq!(saved_line_and_point(&save(&d)).1, AS_READ);
 }
 
 #[test]
@@ -443,7 +459,7 @@ fn an_application_extrusion_does_not_tilt_the_attribute() {
     // An application's 210 says nothing of the attribute's plane: both fields are kept as read.
     let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", "71 2\n102 {ACME_APP\n210 1\n102 }\n72 1\n11 5", 1);
     let d = read_dxf(dxf(&src).as_bytes()).unwrap();
-    assert_eq!(saved_line_and_point(&save(&d)), ("FIRST".to_string(), (5.0, 6.0)));
+    assert_eq!(saved_line_and_point(&save(&d)), ("FIRST".to_string(), AS_READ));
 }
 
 /// The first group 1 of `tags`.
@@ -473,6 +489,7 @@ fn autolisp_sees_the_whole_value_as_group_1() {
     assert!(a.single_line_as_read().is_none());
 }
 
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn a_dwg_keeps_nothing_as_read_for_a_dxf_save() {
     cadcraft_io::dwg_worker::allow_in_process();
