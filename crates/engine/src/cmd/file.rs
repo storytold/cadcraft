@@ -115,14 +115,33 @@ pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
 }
 
+/// Drawing files refer to shape files even when no entity uses a loaded linetype. CADCraft
+/// embeds this shape in its executable, not in the drawing; other CAD programs need the file.
+/// Do not create or overwrite a separate file implicitly during save.
+fn drawing_support_note(d: &Drawing, name: &str) -> Option<String> {
+    let file = cadcraft_doc::library::SOFT_INSULATION_SHAPE_FILE;
+    let referenced = is_drawing_file(name)
+        && d.linetypes.iter().any(|lt| {
+            lt.pattern.iter().any(|el| {
+                el.shape.is_some()
+                    && el.style.as_deref().is_some_and(|style| {
+                        style.eq_ignore_ascii_case(file) || d.text_style(style).is_some_and(|ts| ts.font.eq_ignore_ascii_case(file))
+                    })
+            })
+        });
+    referenced.then(|| format!("This drawing references {file}. Drawing files do not embed it. When sharing with another CAD program, provide the exact SHX file from CADCraft's source tree (crates/fonts/src/shx/)."))
+}
+
 /// `d` written as `name` with the image's notes ([`NotedIo::write`]) and the `options` of an
 /// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
 pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str, options: ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
-    match NOTED_IO.get() {
+    let (bytes, mut notes) = match NOTED_IO.get() {
         Some(n) => (n.write)(d, name, options),
         None if options == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
         None => Err("the SVG options are not available in this build".into()),
-    }
+    }?;
+    notes.extend(drawing_support_note(d, name));
+    Ok((bytes, notes))
 }
 
 /// `d` plotted with the plot's notes ([`NotedIo::plot`]), or through `hook` with none when the
@@ -421,7 +440,7 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
         write_noted(hooks, d, path, ImageOptions::default())
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
-        w(d, path, opts).map(|bytes| (bytes, Vec::new()))
+        w(d, path, opts).map(|bytes| (bytes, drawing_support_note(d, path).into_iter().collect()))
     };
     r.map_err(|e| bad(cmd, e))
 }

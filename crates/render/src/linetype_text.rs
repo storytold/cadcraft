@@ -81,6 +81,9 @@ pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pa
         return out;
     }
     let mut walk = Walk { pts, i: 0, start: 0.0 };
+    // A second forward walk finds the beginnings of insulation cells. Ordinary complex
+    // linetypes use only their anchor at the end of the element.
+    let mut cell_starts = Walk { pts, i: 0, start: 0.0 };
     let mut points_left = MAX_TEXT_POINTS;
     // From the period before the run's start (a centred or anchored pattern starts before it).
     let mut base = start - total * stretch;
@@ -122,11 +125,13 @@ pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pa
             } else if !wanted(s, s) {
                 continue;
             }
-            points = points.saturating_add(point_count(&el.local));
+            // One extra point can connect a rigid insulation cell on a bent run.
+            let extra = usize::from(gap.is_some());
+            points = points.saturating_add(point_count(&el.local)).saturating_add(extra);
             if s > len + 1e-9 || out.len() >= MAX_TEXTS || points > MAX_POINTS {
                 break 'repeats;
             }
-            let Some(left) = points_left.checked_sub(el.points) else { break 'repeats };
+            let Some(left) = points_left.checked_sub(el.points.saturating_add(extra)) else { break 'repeats };
             points_left = left;
             let Some((p, dir)) = walk.at(s) else { break 'repeats };
             let origin = p + dir * gap.map_or(el.offset.x, |g| -g) + dir.perp() * el.offset.y;
@@ -136,6 +141,25 @@ pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pa
             // filled gap horizontally, without changing the insulation's specified height.
             let x_scale = if gap.is_some() { stretch } else { 1.0 };
             sh.map(|q| origin + Vec2::new(q.x * x_scale, q.y).rotate(rot));
+            // A rigid SHX cell ends on the run at s, but on a curve its beginning (one
+            // tangent-vector gap back) need not be on the run. Connect it to the actual
+            // beginning of the carrier gap, without distorting the rounded shape. The
+            // preceding cell (or open end tail) ends at that same point. The one gap across
+            // a closed seam has its own walk, so the ordinary walk remains increasing.
+            if let Some(gap) = gap {
+                let at = s - gap;
+                let join = if at < 0.0 && matches!(how, Layout::Closed { .. }) {
+                    Walk { pts, i: 0, start: 0.0 }.at((at + len).clamp(0.0, len))
+                } else {
+                    cell_starts.at(at.clamp(0.0, len))
+                };
+                if let Some((join, _)) = join
+                    && let Some(stroke) = sh.strokes.first_mut()
+                    && stroke.first().is_some_and(|p| p.dist(join) > (gap * 1e-9).max(1e-9))
+                {
+                    stroke.insert(0, join);
+                }
+            }
             out.push(sh);
         }
         base += total * stretch;
@@ -313,6 +337,45 @@ mod tests {
             t.iter().map(|s| s.strokes.iter().map(Vec::len).sum::<usize>() + s.glyphs.iter().flatten().map(Vec::len).sum::<usize>()).sum();
         assert!(!t.is_empty() && t.len() < MAX_TEXTS, "{}", t.len());
         assert!(points <= MAX_TEXT_POINTS, "{points}");
+    }
+
+    #[test]
+    fn soft_insulation_cells_join_on_open_and_closed_curves() {
+        let d = Drawing::new_metric();
+        let lt = cadcraft_doc::library::standard_linetypes_for(&d).into_iter().find(cadcraft_doc::library::is_soft_insulation).unwrap();
+        for (sweep, how) in [(std::f64::consts::FRAC_PI_2, Layout::Open), (std::f64::consts::TAU, Layout::Closed { anchor: 10.0 })] {
+            let mut pts: Vec<_> = (0..=128)
+                .map(|i| {
+                    let angle = sweep * f64::from(i) / 128.0;
+                    Vec2::new(angle.cos(), angle.sin()) * 100.0
+                })
+                .collect();
+            if matches!(how, Layout::Closed { .. }) {
+                pts[128] = pts[0];
+            }
+            let cells = texts(&d, &pts, &lt, 1.0, 0.0, how);
+            assert!(cells.len() > 1);
+            let ends: Vec<_> = cells
+                .iter()
+                .map(|cell| {
+                    assert_eq!(cell.strokes.len(), 1);
+                    let stroke = &cell.strokes[0];
+                    (stroke[0], *stroke.last().unwrap())
+                })
+                .collect();
+            for pair in ends.windows(2) {
+                assert!(pair[0].1.dist(pair[1].0) < 1e-6, "{pair:?}");
+            }
+            if matches!(how, Layout::Closed { .. }) {
+                assert!(ends.last().unwrap().1.dist(ends[0].0) < 1e-6);
+            } else {
+                let len = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+                let (margin, _) = crate::linetype::phase(len, &lt, 1.0, 0.0, how).unwrap();
+                let mut walk = Walk { pts: &pts, i: 0, start: 0.0 };
+                assert!(walk.at(margin).unwrap().0.dist(ends[0].0) < 1e-6);
+                assert!(walk.at(len - margin).unwrap().0.dist(ends.last().unwrap().1) < 1e-6);
+            }
+        }
     }
 
     /// A shape file written for this test: shape 130 a 2 x 2 box with its pen ending at x = 2.

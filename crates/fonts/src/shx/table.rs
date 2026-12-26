@@ -249,6 +249,13 @@ pub fn generation() -> u64 {
 /// Most times [`find`] looks again because the folders or guards changed while it read.
 const MAX_LOOKUPS: usize = 4;
 
+const INSULATION_FILE: &str = "cadcraft-soft-insulation-loop.shx";
+
+fn embedded_insulation() -> Option<Arc<ShxFont>> {
+    static INSULATION: OnceLock<Option<Arc<ShxFont>>> = OnceLock::new();
+    INSULATION.get_or_init(|| ShxFont::parse(include_bytes!("cadcraft-soft-insulation-loop.shx")).ok().map(Arc::new)).clone()
+}
+
 /// The SHX font file a style or linetype names, if CADCraft can find and read it.
 ///
 /// A font read while what the search may open changed is never given: the read could have used a
@@ -258,9 +265,8 @@ pub fn find(name: &str) -> Option<Arc<ShxFont>> {
     // This is a single CADCraft-authored drafting shape, not a text font. Use exactly the
     // compiled, portable shape shipped in the source tree, on native and web builds alike.
     // A drawing's font paths, registrations and font substitutions cannot replace its geometry.
-    if key(name).as_deref() == Some("cadcraft-soft-insulation-loop.shx") {
-        static INSULATION: OnceLock<Option<Arc<ShxFont>>> = OnceLock::new();
-        return INSULATION.get_or_init(|| ShxFont::parse(include_bytes!("cadcraft-soft-insulation-loop.shx")).ok().map(Arc::new)).clone();
+    if key(name).as_deref() == Some(INSULATION_FILE) {
+        return embedded_insulation();
     }
     (0..MAX_LOOKUPS).find_map(|_| lookup(name)).flatten()
 }
@@ -273,6 +279,9 @@ fn lookup(name: &str) -> Option<Option<Arc<ShxFont>>> {
         // The font map renames once (a map can't loop).
         if let Some(to) = t.map.iter().find(|(from, _)| *from == k).and_then(|(_, to)| key(to)) {
             k = to;
+        }
+        if k == INSULATION_FILE {
+            return Some(embedded_insulation());
         }
         if let Some(f) = t.registered.get(&k) {
             return Some(Some(f.clone()));

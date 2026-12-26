@@ -8,7 +8,7 @@ For 140 mm insulation in a millimetre drawing, use an effective scale of 1.4.
 
 ## Original geometry
 
-All dimensions are independent design choices, not measurements of any other program.
+The earlier prototype used the contributor’s own temporary hand-drawn CAD sketch as a design reference; that working draft was not retained. The current SHP is a new mathematical construction with independently chosen dimensions, not measurements of a vendor linetype.
 The shape is 400 vector units high (four units per millimetre at nominal scale).
 Its half-circle caps have radius 65 and centres at heights ±135, staggered by
 68 units. A 16-63-65 right triangle defines the entry and exit transitions; the
@@ -25,15 +25,24 @@ CADCraft centres whole cells with this clearance and draws the remaining end
 tails on the centreline; they never extend past a straight open run's endpoints.
 A short or sub-pixel run, a run beyond the placement budget, a coarse preview
 without complex shapes, and a filled wide band use the continuous centreline
-or band. Closed runs keep the insulation height while the horizontal periods
-fit the run. As with other SHX linetypes, a shape is positioned along the run,
-not warped around each corner or an offset outline of an insulation region.
+or band. Multilines and dimension strokes also use a continuous stroke.
+Closed runs keep the insulation height while the horizontal periods fit the run.
+As with other SHX linetypes, each shape is positioned rigidly along the run.
+On a bend, a short stroke connects the start of each shape to the centreline
+at the corresponding cell boundary, so neighboring shapes meet without
+warping the rounded profile. This is not an offset outline of an insulation
+region; tight bends may still distort the overall appearance.
 
 CADCraft embeds the actual compiled shape file, on native and web builds. The DXF
 linetype uses a normal SHX shape reference, not a private entity or a fictitious
 font. DXF does not embed that file. When sharing a drawing with another CAD program
 that supports SHX linetypes, provide this exact support file alongside the drawing
-or in that program's configured shape search path:
+or in that program's configured shape search path. Drawing saves and drawing
+bytes returned through automation report this requirement when the shape
+is referenced, including by a loaded but unused linetype. No support file
+is written implicitly. The sample drawings do not load this linetype.
+
+The exact support file and its editable source:
 
 - [cadcraft-soft-insulation-loop.shx](../crates/fonts/src/shx/cadcraft-soft-insulation-loop.shx)
 - [Editable original SHP source](../crates/fonts/src/shx/cadcraft-soft-insulation-loop.shp)

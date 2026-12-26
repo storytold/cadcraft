@@ -211,6 +211,10 @@ fn insulation_limit(lt: &Linetype, pattern: &[f64], len: f64) -> bool {
 fn insulation_margin(len: f64, period: f64) -> Option<f64> {
     let pad = period * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO;
     let count = ((len - 2.0 * pad) / period + 1e-9).floor();
+    let margin = (len - count * period) * 0.5;
+    // Do not accept a cell that texts_within would then reject for extending outside the run.
+    // Allow only a fraction of its absolute endpoint tolerance for roundoff.
+    let count = if margin < pad - 0.25e-9 { count - 1.0 } else { count };
     (count >= 1.0).then_some((len - count * period) * 0.5)
 }
 
@@ -300,6 +304,7 @@ pub(crate) fn apply_as(pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64
         };
         // The repeated SHX shape supplies all the ink between the two end tails.
         if !budget.take(elements.ceil() as usize) {
+            budget.refused();
             return None;
         }
         return Some(cut(pts, &ranges));
@@ -562,6 +567,19 @@ mod tests {
         fn refused(&mut self) {
             self.refused += 1;
         }
+    }
+
+    #[test]
+    fn soft_insulation_reports_a_refused_shared_dash_budget() {
+        let lt = cadcraft_doc::library::standard_linetypes().into_iter().find(cadcraft_doc::library::is_soft_insulation).unwrap();
+        let pts = [Vec2::ZERO, Vec2::new(100.0 * lt.pattern_length(), 0.0)];
+        let mut b = Left { left: 0, refused: 0 };
+        for how in [Layout::Open, Layout::Closed { anchor: 0.0 }] {
+            assert!(apply_as(&pts, &lt, 1.0, 0.0, how, &mut b).is_none());
+        }
+        assert_eq!(b.refused, 2);
+        assert_eq!(apply(&pts, &lt, 1.0, 0.0, &mut b), vec![pts.to_vec()]);
+        assert_eq!(b.refused, 3);
     }
 
     /// A run is charged to the build's budget before it is laid out, and drawn whole and refused
