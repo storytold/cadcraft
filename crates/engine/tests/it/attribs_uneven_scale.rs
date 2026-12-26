@@ -195,18 +195,41 @@ fn an_attribute_without_a_height_takes_its_references_scales() {
 #[test]
 fn scale_in_properties_evens_out_the_attributes() {
     let reference = |scale: Value| json!({"name": "B", "at": [5, 5], "scale": scale, "rotation": 25});
-    let build = |scale: Value| {
+    let build = |scale: Value, multiline: bool| {
         let mut s = Session::new();
         s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [4, 3], "height": 2, "rotation": 35})).unwrap();
+        if multiline {
+            let d = s.doc_mut().unwrap();
+            let h = d.model.iter().last().unwrap().handle;
+            d.modify_entity(h, |e| {
+                let EntityKind::AttDef(a) = &mut e.kind else { panic!("not a definition") };
+                let text = json!({"insert": [4, 3, 0], "height": 2.0, "contents": "HELP", "rotation": 0.6});
+                a.multiline = Some(serde_json::from_value(json!({"mtext": text, "readAs": "HELP"})).unwrap());
+            })
+            .unwrap();
+        }
         let h = last(&s);
         s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
         s.execute("insert", &reference(scale)).unwrap();
         s
     };
-    let mut s = build(json!([3, 1]));
-    let h = last(&s);
-    s.execute("properties.set", &json!({"handles": [h], "scale": 2})).unwrap();
-    for (a, b) in drawn(&s).iter().zip(&drawn(&build(json!([2, 2])))) {
-        assert!(a.near(*b, 1e-6), "{a:?} is not {b:?}");
+    for multiline in [false, true] {
+        let mut s = build(json!([3, 1]), multiline);
+        let angle = |s: &Session| match &s.doc().unwrap().model.iter().last().unwrap().kind {
+            EntityKind::Insert(i) => i.attribs[0].multiline.as_ref().map(|m| m.mtext.rotation),
+            _ => panic!("not a reference"),
+        };
+        let (h, turned) = (last(&s), angle(&s));
+        assert_eq!(turned.is_some(), multiline);
+        s.execute("properties.set", &json!({"handles": [h], "scale": 2})).unwrap();
+        // A multiline attribute has the mean size, but keeps its angle.
+        assert_eq!(angle(&s), turned);
+        if !multiline {
+            let (got, expected) = (drawn(&s), drawn(&build(json!([2, 2]), false)));
+            assert!(!expected.is_empty() && got.len() == expected.len());
+            for (a, b) in got.iter().zip(&expected) {
+                assert!(a.near(*b, 1e-6), "{a:?} is not {b:?}");
+            }
+        }
     }
 }

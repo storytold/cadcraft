@@ -1123,7 +1123,12 @@ fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
                 if let EntityKind::Text(t) = k {
                     a.text = t;
                 }
+                // An MTEXT can't be stretched: it takes the mean size, at the angle it has.
+                let turned = a.multiline.as_ref().map(|ml| ml.mtext.rotation);
                 a.transform_multiline(&m);
+                if let (Some(ml), Some(rotation)) = (&mut a.multiline, turned) {
+                    ml.mtext.rotation = rotation;
+                }
             }
         }
         i.scale = Vec3::new(x, x, x);
