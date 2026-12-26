@@ -1,16 +1,17 @@
 //! SVG → Drawing: the static W3C SVG subset that drawing tools emit.
 //!
-//! Reads shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), `path`
-//! outlines (`M L H V C S Q T A Z`, absolute and relative), `g` grouping, `transform` on groups
-//! and shapes, `viewBox` and unit-bearing `width`/`height`, and Inkscape layers
-//! (`inkscape:groupmode="layer"`). Geometry becomes centre-line entities in millimetres with
-//! the page's top-left corner at the origin and Y pointing up — where a laser or pen job
+//! Reads shapes (`rect`, rounded corners included, `circle`, `ellipse`, `line`, `polyline`,
+//! `polygon`), `path` outlines (`M L H V C S Q T A Z`, absolute and relative), `g` grouping,
+//! `transform` on groups and shapes, `viewBox` and unit-bearing `width`/`height`, and Inkscape
+//! layers (`inkscape:groupmode="layer"`). Geometry becomes centre-line entities in millimetres
+//! with the page's top-left corner at the origin and Y pointing up — where a laser or pen job
 //! wants it.
 //!
 //! Not read (each is a follow-up): CSS class rules (`<style>`), `use` references, fills,
-//! gradients and hatch patterns, text, embedded raster images, rounded rectangle corners
-//! (`rx`/`ry`). What the drawing shows of those (all but fills, gradients and patterns) is
-//! named in a read note, so it is never left out silently.
+//! gradients and hatch patterns, text, embedded raster images, and a percentage corner radius
+//! in a file with no viewport size to refer it to (those corners are drawn square). What the
+//! drawing shows of those (all but fills, gradients and patterns) is named in a read note, so
+//! it is never left out silently.
 //!
 //! Elliptical arcs, and any arc under a non-uniform transform, are flattened into line segments.
 
@@ -92,7 +93,10 @@ impl LeftOut {
             Self::Image => ("raster image", "raster images"),
             Self::Use => ("`<use>` copy", "`<use>` copies"),
             Self::Style => ("`<style>` sheet (its class rules aren't applied)", "`<style>` sheets (their class rules aren't applied)"),
-            Self::RoundedCorners => ("rectangle with rounded corners (drawn square)", "rectangles with rounded corners (drawn square)"),
+            Self::RoundedCorners => (
+                "rectangle with a percentage corner radius and no viewport size (drawn square)",
+                "rectangles with a percentage corner radius and no viewport size (drawn square)",
+            ),
         };
         format!("{n} {}", if n == 1 { one } else { many })
     }
@@ -176,7 +180,10 @@ impl Parser {
         }
         self.layer = shape.layer;
         match shape.primitive {
-            Primitive::Rect { x, y, width, height } => {
+            Primitive::Rect { x, y, width, height, rx, ry } if rx > 0.0 && ry > 0.0 => {
+                self.emit_subpath(&rounded_rect(x, y, width, height, rx, ry))?;
+            }
+            Primitive::Rect { x, y, width, height, .. } => {
                 let pts = [Vec2::new(x, y), Vec2::new(x + width, y), Vec2::new(x + width, y + height), Vec2::new(x, y + height)];
                 self.add_polyline(&pts.map(|p| self.map(p)), true)?;
             }
@@ -191,6 +198,7 @@ impl Parser {
                     let path = Subpath {
                         start: point(path.start),
                         closed: path.closed,
+                        ends_on_start: false,
                         segs: path
                             .segs
                             .into_iter()
@@ -305,9 +313,11 @@ impl Parser {
         let det = m.det();
         let ex = m.apply_vec(Vec2::new(1.0, 0.0));
         let ey = m.apply_vec(Vec2::new(0.0, 1.0));
-        let mag = (ex.x * ex.x + ex.y * ex.y + ey.x * ey.x + ey.y * ey.y).max(1.0);
-        let uniform =
-            (ex.x * ex.x + ex.y * ex.y - (ey.x * ey.x + ey.y * ey.y)).abs() <= 1e-9 * mag && (ex.x * ey.x + ex.y * ey.y).abs() <= 1e-9 * mag;
+        // Relative to the basis vectors' size, so a tiny but non-uniform scale isn't taken as uniform.
+        let mag = ex.x * ex.x + ex.y * ex.y + ey.x * ey.x + ey.y * ey.y;
+        let uniform = mag > 0.0
+            && (ex.x * ex.x + ex.y * ex.y - (ey.x * ey.x + ey.y * ey.y)).abs() <= 1e-9 * mag
+            && (ex.x * ey.x + ex.y * ey.y).abs() <= 1e-9 * mag;
         let scale = det.abs().sqrt();
 
         let mut run: Vec<PolyVertex> = Vec::new();
@@ -400,6 +410,10 @@ impl Parser {
                 }
                 run.push(PolyVertex::new(start));
             }
+        }
+        if sp.ends_on_start && run.len() > 2 {
+            // The last segment's end repeats the first vertex; its bulge is on the vertex before.
+            run.pop();
         }
         self.flush_run(&mut run, sp.closed && !has_spline)?;
         self.flush_ctrl(&mut ctrl)?;
@@ -500,11 +514,35 @@ fn bulges_finite(p: &LwPolyline) -> bool {
     })
 }
 
+/// A rounded rectangle as SVG defines it: from the top edge clockwise, each corner an arc of
+/// the `rx`×`ry` ellipse. A side whose radii take its whole length has no straight part.
+fn rounded_rect(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Subpath {
+    let start = Vec2::new(x + rx, y);
+    let corners = [
+        (Vec2::new(x + w - rx, y), Vec2::new(x + w, y + ry)),
+        (Vec2::new(x + w, y + h - ry), Vec2::new(x + w - rx, y + h)),
+        (Vec2::new(x + rx, y + h), Vec2::new(x, y + h - ry)),
+        (Vec2::new(x, y + ry), Vec2::new(x + rx, y)),
+    ];
+    // craft-svg caps each radius at exactly half its side, so equality means no straight part.
+    let straight = [rx < w / 2.0, ry < h / 2.0, rx < w / 2.0, ry < h / 2.0];
+    let mut segs = Vec::with_capacity(8);
+    for ((edge_end, arc_end), straight) in corners.into_iter().zip(straight) {
+        if straight {
+            segs.push(Seg::Line(edge_end));
+        }
+        segs.push(Seg::Arc { rx, ry, rot: 0.0, large: false, sweep: true, end: arc_end });
+    }
+    Subpath { start, segs, closed: true, ends_on_start: true }
+}
+
 /// One `M …` run of a `d` attribute.
 struct Subpath {
     start: Vec2,
     segs: Vec<Seg>,
     closed: bool,
+    /// The last segment ends on `start`, so its end isn't a vertex of its own.
+    ends_on_start: bool,
 }
 
 enum Seg {
@@ -591,6 +629,7 @@ fn parse_path(d: &str) -> Result<Vec<Subpath>> {
         .map(|sp| Subpath {
             start: point(sp.start),
             closed: sp.closed,
+            ends_on_start: false,
             segs: sp
                 .segs
                 .into_iter()
