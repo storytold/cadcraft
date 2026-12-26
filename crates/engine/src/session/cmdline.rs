@@ -300,7 +300,85 @@ impl Session {
             if line.trim_start().starts_with(';') {
                 continue;
             }
+            self.script_line_starts_new_command(line)?;
             self.input_line(line, true)?;
+        }
+        Ok(())
+    }
+
+    /// A script line whose first word names a command ends the LINE or PLINE the line before
+    /// it left waiting at its next-point prompt (#2711): the command would otherwise eat the
+    /// `circle …` line as more points. Only those prompts are answered this way — at them Enter
+    /// only finishes geometry already entered, never takes a default or a selection — and only
+    /// when the word cannot answer the prompt: a prompt keyword, a point and a number still go
+    /// to the running command. A LISP routine that owns the input finishes first, as
+    /// `input_line` would run it on before dispatching the line itself.
+    fn script_line_starts_new_command(&mut self, line: &str) -> Result<()> {
+        // A line starting with a blank already carries its own Enter in a script.
+        if line.starts_with([' ', '\t']) {
+            return Ok(());
+        }
+        self.lisp_run_until_input();
+        if self.running.is_none() || self.lisp_prompt().is_some() || self.lisp_waiting() {
+            return Ok(());
+        }
+        // A pending point modifier (TK tracking, FROM, a snap override, …) owns the next input:
+        // an injected Enter would go to it — committing a tracked point as geometry, say —
+        // instead of to LINE/PLINE, so leave the line to it exactly as at the prompt.
+        if !self.point_mods.is_empty() {
+            return Ok(());
+        }
+        let was = self.running.as_ref().map(|r| r.id.clone()).unwrap_or_default();
+        if !matches!(was.as_str(), "line" | "pline") {
+            return Ok(());
+        }
+        let Some(prompt) = self.current_prompt() else { return Ok(()) };
+        if !prompt.accept.point
+            || prompt.accept.select
+            || prompt.accept.text
+            || prompt.default.is_some()
+            || prompt.picker.is_some()
+            || prompt.takes_block
+        {
+            return Ok(());
+        }
+        let word = line.trim_start().split([' ', '\t']).next().unwrap_or("");
+        if word.is_empty() || word.starts_with('\'') || lisp_expression(word) {
+            return Ok(());
+        }
+        let name = word.trim_start_matches(['_', '.', '-']);
+        if prompt.match_keyword(word).is_some() || prompt.match_keyword(name).is_some() {
+            return Ok(());
+        }
+        // A snap override word answers the point prompt (`typed_modifier` takes it there), even
+        // where the word is also a command (INSERT, CEN, END…): dispatching it as a command
+        // would steal a point answer the running command is waiting for.
+        if crate::pointmod::parse_snap(word).is_some() {
+            return Ok(());
+        }
+        // Option words that are also commands (LINE's Close, prompts' Undo) stay answers to the
+        // running command even where it does not offer them yet; they must not close the drawing
+        // or undo in the middle of a script. `C` is Close's own letter at these prompts, and
+        // `U` is Undo's command id, not only the word `undo`.
+        let lower = name.to_ascii_lowercase();
+        if lower == "c" || matches!(cmd::resolve_alias(&lower).as_str(), "u" | "undo" | "close" | "exit" | "quit") {
+            return Ok(());
+        }
+        if self.parse_typed_point3(word, self.last_point3()).is_some() || word.parse::<f64>().is_ok() {
+            return Ok(());
+        }
+        // A LISP-defined command (`c:NAME`) and a bare system variable name start a command at
+        // the idle prompt too (`start_from` dispatches both), so they end LINE/PLINE here as well
+        // instead of being typed into the open line as invalid points.
+        let is_sysvar = !word.starts_with(['_', '.', '-']) && crate::sysvars::get(self, &name.to_ascii_uppercase()).is_some();
+        if cmd::find_command(&cmd::resolve_alias(name)).is_none() && self.lisp_command(&lower).is_none() && !is_sysvar {
+            return Ok(());
+        }
+        self.input(Input::Enter)?;
+        // Enter ends LINE/PLINE here; cancel only the command just examined, never a successor
+        // another command (a resumed routine) may have started in its place.
+        if self.running.as_ref().is_some_and(|r| r.id == was) {
+            self.cancel();
         }
         Ok(())
     }
