@@ -180,7 +180,9 @@ impl DocState {
         }
         // An edit in place that is not the open one comes back to life: REFCLOSE Discard must not
         // trust its list of what it made. An earlier snapshot of one that did has to say so too.
+        // One that says it already is left as it is: a copy would pass for a change.
         if let Some(r) = &doc.refedit
+            && !r.brought_back
             && self.doc.refedit.as_ref().filter(|open| open.instance == r.instance).is_none_or(|open| open.brought_back)
             && let Some(r) = Arc::make_mut(&mut doc).refedit.as_mut()
         {
