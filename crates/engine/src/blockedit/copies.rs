@@ -19,14 +19,10 @@ fn now(moved: &Moved, h: Handle) -> Handle {
     moved.get(&h).copied().unwrap_or(h)
 }
 
-/// `e` under its handle in `moved`, with what it links to: an associative dimension's or hatch's
-/// objects, a room label's outline, a viewport's clipping outline and the objects its extended data
-/// or, for an object kept as it was read, its groups name.
-pub(crate) fn renamed(e: &Entity, moved: &Moved) -> Entity {
-    let mut e = e.clone();
-    crate::cmd::blocks::roomtag::follow(&mut e, moved);
-    follow_handles(&mut e.common.xdata, moved);
-    match &mut e.kind {
+/// Point an associative dimension's or hatch's links at the objects' handles in `moved`; links to
+/// other objects stay as they are.
+pub(crate) fn follow_links(kind: &mut EntityKind, moved: &BTreeMap<Handle, Handle>) {
+    match kind {
         EntityKind::Dimension(d) => {
             for a in &mut d.assoc {
                 a.handle = now(moved, a.handle);
@@ -36,6 +32,19 @@ pub(crate) fn renamed(e: &Entity, moved: &Moved) -> Entity {
             }
         }
         EntityKind::Hatch(h) => h.loops.iter_mut().flat_map(|l| &mut l.sources).for_each(|s| *s = now(moved, *s)),
+        _ => {}
+    }
+}
+
+/// `e` under its handle in `moved`, with what it links to: an associative dimension's or hatch's
+/// objects, a room label's outline, a viewport's clipping outline and the objects its extended data
+/// or, for an object kept as it was read, its groups name.
+pub(crate) fn renamed(e: &Entity, moved: &Moved) -> Entity {
+    let mut e = e.clone();
+    crate::cmd::blocks::roomtag::follow(&mut e, moved);
+    follow_handles(&mut e.common.xdata, moved);
+    follow_links(&mut e.kind, moved);
+    match &mut e.kind {
         EntityKind::Viewport(v) => {
             v.clip = v.clip.map(|c| now(moved, c));
             follow_handles(&mut v.extra, moved);
