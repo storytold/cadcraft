@@ -1474,3 +1474,82 @@ fn discard_counts_a_segment_added_before_its_command_ended() {
     assert_eq!(out["kept"], 1, "{out}");
     assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
 }
+
+/// Draw a circle in an edit, offset it, leave the edit with OFFSET still waiting (so Discard keeps
+/// both), then take OFFSET's own Undo and discard again.
+fn discard_again_after_an_offsets_own_undo(reopen: bool) {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    s.start("offset").unwrap();
+    s.input(cadcraft_engine::Input::Text("2".into())).unwrap();
+    s.input(point(107.0, 5.0)).unwrap();
+    s.input(point(112.0, 5.0)).unwrap();
+    discard(&mut s);
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+    if reopen {
+        s.execute("refedit", &json!({ "handle": a })).unwrap();
+    }
+    s.input(cadcraft_engine::Input::Keyword("Undo".into())).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.doc().unwrap().refedit.is_some(), "OFFSET's Undo brings the edit back: {:?}", s.log);
+    discard(&mut s);
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+#[test]
+fn an_offsets_own_undo_after_a_reopened_edit_does_not_let_discard_remove_kept_objects() {
+    discard_again_after_an_offsets_own_undo(true);
+}
+
+#[test]
+fn an_offsets_own_undo_after_a_closed_edit_does_not_let_discard_remove_kept_objects() {
+    discard_again_after_an_offsets_own_undo(false);
+}
+
+#[test]
+fn a_second_own_undo_keeps_what_discard_kept_too() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    s.start("offset").unwrap();
+    s.input(cadcraft_engine::Input::Text("2".into())).unwrap();
+    for x in [112.0, 120.0] {
+        s.input(point(107.0, 5.0)).unwrap();
+        s.input(point(x, 5.0)).unwrap();
+    }
+    discard(&mut s);
+    s.input(cadcraft_engine::Input::Keyword("Undo".into())).unwrap();
+    s.input(cadcraft_engine::Input::Keyword("Undo".into())).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.doc().unwrap().refedit.is_some(), "{:?}", s.log);
+    discard(&mut s);
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+#[test]
+fn discard_removes_new_objects_after_a_refused_change() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    // Rolled back within the same edit: nothing closed comes back.
+    assert!(s.execute("move", &json!({ "handles": [host], "delta": [0, 7] })).is_err());
+    discard(&mut s);
+    assert_eq!(placed(&s), before, "{:?}", s.log);
+}
+
+#[test]
+fn save_leaves_what_was_drawn_between_two_edits_of_a_waiting_command() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    discard(&mut s);
+    let between = made(&mut s, "circle", json!({ "center": [300, 0], "radius": 2 }));
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.input(cadcraft_engine::Input::Cancel).unwrap();
+    let out = s.execute("refclose", &json!({})).unwrap();
+    assert_eq!(out["objects"], 2, "{out}");
+    assert!(between.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}

@@ -650,6 +650,8 @@ fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
         Some("block definitions the drawing had before the edit were changed or removed")
     } else if unfinished(s) {
         Some("another command or LISP routine has not finished")
+    } else if r.brought_back {
+        Some("a command brought the edit back after it had been closed")
     } else if r.begun_outside {
         Some("a command begun before the edit ended during it")
     } else if r.added_later {
@@ -1340,12 +1342,13 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): they join neither
     // the working set nor what Discard removes, so Save leaves them on the layout too.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
-    // One REFSET removed while the command waited is not the command's to add again.
-    let new: Vec<Handle> = new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !on_new_layout(*h)).collect();
-    // A command that was still running when REFCLOSE ended its edit goes on in this one with
+    // One REFSET removed while the command waited is not the command's to add again. A command
+    // that was still running when REFCLOSE ended its edit goes on in this one with
     // `begun_outside` set (above), so Discard removes none of these: they are recorded for it to
-    // count what it keeps. What the command drew before this edit is the drawing's, not the edit's.
-    let made: Vec<Handle> = new.iter().copied().filter(|h| !ra.originals.contains(*h)).collect();
+    // count what it keeps. What the drawing held when this edit began (what the command, or any
+    // other, drew before it) is the drawing's, not the edit's.
+    let new: Vec<Handle> =
+        new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !ra.originals.contains(*h) && !on_new_layout(*h)).collect();
     if new.is_empty() {
         return None;
     }
@@ -1359,10 +1362,10 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     let had = rb.items.iter().map(|i| (before, i)).chain(ra.items.iter().map(|i| (&st.doc, i)));
     let ours: HashSet<String> = had.filter(|(_, i)| i.imported || i.attached).filter_map(|(d, i)| image(d, i.copy)).collect();
     let attached = |h: Handle| image(&st.doc, h).is_some_and(|path| id == "imageattach" || ours.contains(&path));
-    let new: Vec<WorkItem> = new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false, attached: attached(copy) }).collect();
+    let items: Vec<WorkItem> = new.iter().map(|&copy| WorkItem { copy, source: None, imported: false, attached: attached(copy) }).collect();
     if let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
-        r.created.extend(made);
-        r.items.extend(new);
+        r.created.extend(new);
+        r.items.extend(items);
     }
     None
 }

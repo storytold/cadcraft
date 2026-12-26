@@ -98,6 +98,9 @@ pub struct RefEdit {
     /// REFSET added an object that was neither made by a command during the edit nor in the
     /// drawing when it began (LISP `entmake` made it, or `entdel` brought it back).
     pub added_later: bool,
+    /// A command put this edit back after it had been closed (its own `Undo`, or a rollback), so
+    /// what a Discard before that reported as kept may be in `created` again.
+    pub brought_back: bool,
     /// The rest of the block as faded copies: (copy, block object).
     pub ghosts: Vec<(Handle, Handle)>,
     /// Block objects taken out of the working set with their edits (block coordinates, the block
@@ -155,6 +158,7 @@ impl RefEdit {
             originals: Originals::of(d),
             begun_outside: false,
             added_later: false,
+            brought_back: false,
             ghosts: Vec::new(),
             released: Vec::new(),
             unlocked_images: Vec::new(),

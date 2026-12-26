@@ -174,9 +174,17 @@ impl DocState {
     /// ([`cadcraft_doc::Drawing::handle_floor`]), so no removed object's handle is given out
     /// again. Names of INSERT records end, as they do for Undo. The same drawing already on show
     /// is left as it is.
-    pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
+    pub(crate) fn restore_drawing(&mut self, mut doc: Arc<Drawing>) {
         if Arc::ptr_eq(&self.doc, &doc) {
             return;
+        }
+        // An edit in place that is not the open one comes back to life: REFCLOSE Discard must not
+        // trust its list of what it made. An earlier snapshot of one that did has to say so too.
+        if let Some(r) = &doc.refedit
+            && self.doc.refedit.as_ref().filter(|open| open.instance == r.instance).is_none_or(|open| open.brought_back)
+            && let Some(r) = Arc::make_mut(&mut doc).refedit.as_mut()
+        {
+            r.brought_back = true;
         }
         self.doc = doc;
         self.expire_names();
