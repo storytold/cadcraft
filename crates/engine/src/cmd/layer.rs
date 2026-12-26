@@ -222,7 +222,10 @@ pub(crate) fn valid_name(n: &str) -> bool {
 }
 
 fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").ok_or_else(|| bad("layer.new", "`name` is required"))?.to_string();
+    // A name the drawing has is kept as it is, so that it reads as taken; any other loses its
+    // edge spaces before it is checked.
+    let given = str_param(p, "name").ok_or_else(|| bad("layer.new", "`name` is required"))?;
+    let name = s.doc()?.new_layer_name(given).to_string();
     if !valid_name(&name) {
         return Err(bad("layer.new", "invalid layer name"));
     }
@@ -248,10 +251,12 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.set", "`name` is required"))?.to_string();
-    let new_name = str_param(p, "newName").map(str::to_string);
+    // The layer to change is named as the drawing has it; the new name loses its edge spaces.
+    let new_name = str_param(p, "newName").map(|n| n.trim().to_string());
     // Validate on a copy before borrowing the drawing mutably, so a rejected call
     // leaves the layer untouched and records no undo step.
     let d = s.doc()?;
+    let name = d.new_layer_name(&name).to_string();
     let cur = d.header.str("CLAYER", "0");
     let layer = d.layer(&name).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     let mut updated = layer.clone();
@@ -329,6 +334,8 @@ fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.current", "`name` is required"))?.to_string();
     let d = s.doc()?;
+    // The name as `layer.new` was given it finds the layer it made.
+    let name = d.new_layer_name(&name).to_string();
     let l = d.layer(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     // A frozen layer still has to be thawed, even if it is already current.
     if !l.frozen && d.header.str("CLAYER", "0") == l.name {
@@ -361,8 +368,20 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
+/// For a command that removes layers, which takes a name only as the drawing spells it: without
+/// its edge spaces `name` can be another layer's, and a request sent twice would remove both.
+/// `Some(why)` when `name` has edge spaces, no layer has it and one has it without them.
+pub(super) fn spaced_name_miss(d: &cadcraft_doc::Drawing, name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    (trimmed != name && d.layer(name).is_none() && d.layer(trimmed).is_some())
+        .then(|| format!("no layer `{name}`; the drawing has `{trimmed}`: name it without the spaces"))
+}
+
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    if let Some(why) = spaced_name_miss(s.doc()?, &name) {
+        return Err(bad("layer.delete", why));
+    }
     let d = s.doc_mut()?;
     if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
@@ -393,8 +412,15 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
+    let given = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?;
+    // Any check goes by the name the layer will have, and comes before the drawing is borrowed
+    // mutably: a refused call records no undo step.
     let d = s.doc()?;
+    let layer = d.new_layer_name(given).to_string();
+    // A blank name is only good for a layer a file already holds.
+    if layer.trim().is_empty() && d.layer(&layer).is_none() {
+        return Err(bad("laymch", "invalid layer name"));
+    }
     if let Some(other) = d.layers.colliding(&layer).filter(|_| d.layer(&layer).is_none()) {
         return Err(bad("laymch", format!("layer `{}` already exists", other.name)));
     }

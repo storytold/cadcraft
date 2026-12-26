@@ -65,6 +65,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let s: &Session = s;
     let st = s.state()?;
     let d = &st.doc;
+    let layer = layer.map(|l| d.new_layer_name(&l).to_string());
     let empty = || {
         json!({
             "schema": 1,

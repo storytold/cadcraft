@@ -146,6 +146,7 @@ mod layer_invert_others;
 mod layer_match_prompts;
 mod layer_merge_delete;
 mod layer_name_control_chars;
+mod layer_name_edge_spaces;
 mod layer_state_cmdline;
 mod layer_state_rename;
 mod layerp_renamed_layer;

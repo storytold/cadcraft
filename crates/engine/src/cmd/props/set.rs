@@ -242,6 +242,8 @@ struct Call<'a> {
     /// An attribute definition's new tag: a word, in capitals.
     tag: Option<String>,
     dim_vars: DimVars,
+    /// The layer the objects move to, as [`cadcraft_doc::Drawing::new_layer_name`] names it.
+    layer: Option<String>,
     prep: Prepared,
     anno_scale: AnnoScale,
     /// The scale the call's viewports take, when it is theirs to take.
@@ -383,6 +385,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Every check reads the drawing first: a refused call leaves no empty undo step.
     let d = s.doc()?;
+    // The name the layer will have: any check of it goes by this one, not by what was typed.
+    let layer = str_param(p, "layer").map(|l| d.new_layer_name(l).to_string());
+    // A blank name is only good for a layer a file already holds.
+    if layer.as_deref().is_some_and(|l| l.trim().is_empty() && d.layer(l).is_none()) {
+        return Err(bad("properties.set", "invalid layer name"));
+    }
     // `scale` is a viewport's only when the call names viewports alone, the selection
     // `properties.describe` gives the row: beside any other object, even one left out below,
     // it keeps the meaning it has for an insert or a hatch.
@@ -545,13 +553,14 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         text_style,
         tag,
         dim_vars,
+        layer,
         prep,
         anno_scale,
         viewport_scale,
     };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
-    if let Some(l) = str_param(p, "layer") {
+    if let Some(l) = &c.layer {
         let d = s.doc()?;
         if let Some(other) = d.layers.colliding(l).filter(|_| d.layer(l).is_none()) {
             return Err(bad("properties.set", format!("layer `{}` already exists", other.name)));
@@ -559,7 +568,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let before = s.state()?.doc.clone();
     let d = s.doc_mut()?;
-    if let Some(l) = str_param(p, "layer") {
+    if let Some(l) = &c.layer {
         d.ensure_layer(l);
     }
     let mut used = Used::new();
@@ -762,8 +771,8 @@ fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
         }
         used.insert("annotative");
     }
-    if let Some(l) = str_param(p, "layer") {
-        e.common.layer = l.to_string();
+    if let Some(l) = &c.layer {
+        e.common.layer = l.clone();
         used.insert("layer");
     }
     if let Some(color) = c.color {

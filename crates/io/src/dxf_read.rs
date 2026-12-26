@@ -505,6 +505,8 @@ fn read_budgeted(
             "DXF: {n} {which} more boundary curve points than CADCraft reads from one file; past that, elliptic and spline edges were read coarsely."
         ));
     }
+    // After the notes on content that was lost: only the first note shows in the status bar.
+    warn_spaced_layers(&mut d);
     // Defpoints never plots, in the layer table or in a saved layer state (a restore copies it).
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut())) {
         l.plot &= !Layer::never_plots(&l.name);
@@ -515,6 +517,18 @@ fn read_budgeted(
     d.reserved_handles.clear();
     remember_text_fits(&mut d);
     Ok(d)
+}
+
+/// Say which layer names have edge spaces. Such a name is kept as the file has it (trimming
+/// could merge two layers), so the reader is told before saving a DXF with it.
+pub(crate) fn warn_spaced_layers(d: &mut Drawing) {
+    let spaced = d.layers.iter().filter(|l| l.name.trim() != l.name).count();
+    if spaced > 0 {
+        let (which, them) = if spaced == 1 { ("layer name starts or ends", "it") } else { ("layer names start or end", "them") };
+        d.read_notes.push(format!(
+            "{spaced} {which} with a space, and AutoCAD can refuse to open a DXF with such a name. Rename {them} in the Layer Properties Manager or the Rename dialog."
+        ));
+    }
 }
 
 /// Viewport ids another program left unknown (ZWCAD writes 69 = -1, read as 0). A layout whose
