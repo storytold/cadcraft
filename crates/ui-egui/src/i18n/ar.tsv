@@ -1528,6 +1528,12 @@ menu	View	عرض
 	(SUBTRACT mode) Specify endpoint of arc	(وضع الطرح) حدد نقطة نهاية القوس
 	(SUBTRACT mode) Specify height	(وضع الطرح) حدد الارتفاع
 	(SUBTRACT mode) Specify next point	(وضع الطرح) حدد النقطة التالية
+	(need X)	(المطلوب X)
+	(need XY)	(المطلوب XY)
+	(need XZ)	(المطلوب XZ)
+	(need Y)	(المطلوب Y)
+	(need YZ)	(المطلوب YZ)
+	(need Z)	(المطلوب Z)
 	(select)	(اختر)
 	** ADD VERTEX ** Specify new vertex point	** إضافة نقطة ** حدد النقطة الجديدة
 	** CONVERT TO ARC ** Specify a point on the arc	** تحويل إلى قوس ** حدد نقطة على القوس
@@ -1538,6 +1544,12 @@ menu	View	عرض
 	** ROTATE ** Specify rotation angle	** تدوير ** حدد زاوية التدوير
 	** SCALE ** Specify scale factor	** تحجيم ** حدد معامل المقياس
 	** STRETCH ** Specify stretch point	** تمطيط ** حدد نقطة التمطيط
+	.X of	خذ X من
+	.XY of	خذ XY من
+	.XZ of	خذ XZ من
+	.Y of	خذ Y من
+	.YZ of	خذ YZ من
+	.Z of	خذ Z من
 	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0 يعني طلب الارتفاع عند وضع كل نص. الارتفاع الثابت يُستخدم لكل نصوص النمط.
 	3 Point	3 نقاط
 	<Offset>	<إزاحة>
@@ -1585,6 +1597,7 @@ menu	View	عرض
 	Annotative	توضيحي
 	Another command started while the file dialog was open; choose Layout from Template again.	بدأ أمر آخر أثناء فتح نافذة اختيار الملف؛ اختر «تخطيط من قالب» مرة أخرى.
 	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	حفظ برنامج أو شخص آخر هذا الملف بعد أن فتحته. الكتابة فوق الملف تضع هذا الرسم مكان تغييراته.
+	Apparent Intersection of	حدد نقطة التقاطع الظاهري بين عنصرين
 	Arc length	طول القوس
 	Arc length symbol	رمز طول القوس
 	Architectural stacked	معماري مكدس
@@ -1634,6 +1647,7 @@ menu	View	عرض
 	Capture hatch tile	التقاط وحدة تكرار التهشير
 	Capture square tile from drawing	التقاط وحدة تكرار مربعة من الرسم
 	Center mark size	حجم علامة المركز
+	Center of	اختر عنصراً لالتقاط مركزه
 	Center the plotted model bounds on the printable area	توسيط حدود النموذج المطبوع في المنطقة القابلة للطباعة
 	Change ByBlock to ByLayer?	هل تريد تغيير ByBlock إلى ByLayer؟
 	Change Text Case	تغيير حالة أحرف النص
@@ -1745,6 +1759,7 @@ menu	View	عرض
 	Editing plot styles in the dialog.	يتم تحرير أنماط الطباعة في النافذة.
 	Editing text styles in the dialog.	يتم تحرير أنماط النص في النافذة.
 	Effects	تأثيرات
+	Endpoint of	اختر عنصراً لالتقاط نقطة نهايته
 	Enter Trim mode option	أدخل خيار وضع التشذيب
 	Enter UCS name(s) to delete	أدخل أسماء UCS لحذفها
 	Enter UCS name(s) to list	أدخل أسماء UCS لسردها
@@ -2061,6 +2076,7 @@ menu	View	عرض
 	Ext line lineweight	سُمك خط الامتداد
 	Ext line offset	إزاحة خط الامتداد
 	Extended Trim	تشذيب موسع
+	Extension of	اختر عنصراً لالتقاط نقطة على امتداده
 	Face	وجه
 	File name and path	اسم الملف ومساره
 	File type	نوع الملف
@@ -2076,6 +2092,7 @@ menu	View	عرض
 	Fractional stacked	كسري مكدس
 	Front	للأمام
 	Generate Boundary	إنشاء الحدود
+	Geometric Center of	اختر عنصراً لالتقاط مركزه الهندسي
 	Get from the drawing or [Point/Distance/Angle/Intersection]	خذ من الرسم أو [Point/Distance/Angle/Intersection]
 	Go ahead with the plot?	هل تريد متابعة الطباعة؟
 	Gradians	غراد
@@ -2114,9 +2131,11 @@ menu	View	عرض
 	Indicate dimension point to add	حدد نقطة بُعد لإضافتها
 	Indicate dimension point to remove	حدد نقطة بُعد لإزالتها
 	Insertion Point	نقطة الإدراج
+	Insertion of	اختر عنصراً لالتقاط نقطة إدراجه
 	Insertion point	نقطة الإدراج
 	Integral	علامة التكامل
 	Internal error; press Enter to end the command	خطأ داخلي؛ اضغط Enter لإنهاء الأمر
+	Intersection of	حدد نقطة تقاطع عنصرين
 	Invalid base X coordinate.	إحداثي X لنقطة الأساس غير صالح.
 	Invalid base Y coordinate.	إحداثي Y لنقطة الأساس غير صالح.
 	Invalid captured PAT definition	تعريف PAT الملتقط غير صالح
@@ -2173,6 +2192,7 @@ menu	View	عرض
 	Middle center	منتصف الوسط
 	Middle left	منتصف اليسار
 	Middle right	منتصف اليمين
+	Midpoint of	اختر عنصراً لالتقاط نقطة منتصفه
 	Minor radius	نصف القطر الأصغر
 	Misc	متفرقات
 	Missing captured PAT definition	تعريف PAT الملتقط مفقود
@@ -2186,6 +2206,7 @@ menu	View	عرض
 	Multiline: edit it with Edit Attributes	متعدد الأسطر: حرره باستخدام تحرير السمات
 	Named (.stb): styles that layers and objects name	حسب الاسم (.stb): أنماط تحددها الطبقات والعناصر بالاسم
 	Named UCS	نظام UCS مسمى
+	Nearest of	اختر عنصراً لالتقاط أقرب نقطة عليه إلى المؤشر
 	Needs Ctrl, Alt or a function key	يحتاج إلى Ctrl أو Alt أو أحد مفاتيح الوظائف
 	New Dimension Style: {style}	نمط أبعاد جديد: {style}
 	New Layout from Area...	تخطيط جديد من منطقة...
@@ -2211,6 +2232,7 @@ menu	View	عرض
 	No perpendicular from that point. Specify another second point	لا يوجد خط متعامد مع العنصر من تلك النقطة. حدد نقطة ثانية أخرى
 	No table: object properties	بلا جدول: خصائص العناصر
 	No tangent from that point. Specify another second point	لا يوجد مماس من تلك النقطة. حدد نقطة ثانية أخرى
+	Node of	اختر عنصراً لالتقاط عقدته
 	Not a point: {text}	ليست نقطة: {text}
 	Not a positive height: {text}	ليس ارتفاعاً موجباً: {text}
 	Not an angle: {text}	ليست زاوية: {text}
@@ -2253,12 +2275,14 @@ menu	View	عرض
 	Paper Text Height	ارتفاع النص على الورق
 	Paper units	وحدات الورقة
 	Paper units per drawing unit, or a ratio such as 1:50	وحدات الورقة لكل وحدة رسم، أو نسبة مثل 1:50
+	Parallel of	اختر عنصراً ليكون الخط موازياً له
 	Parameters, set through the ui.spacemouse control method	معاملات، تُضبط عبر طريقة التحكم ui.spacemouse
 	Password	كلمة المرور
 	Paste Image	لصق الصورة
 	Paste Table	لصق الجدول
 	Pattern name	اسم النقش
 	Period	نقطة
+	Perpendicular of	اختر عنصراً ليكون الخط متعامداً معه
 	Pick a table cell	انقر على خلية في الجدول
 	Pick an internal point for the new boundary	انقر على نقطة داخلية للحدود الجديدة
 	Pick center	انقر على المركز
@@ -2298,6 +2322,7 @@ menu	View	عرض
 	Publish...	نشر...
 	Purple	بنفسجي
 	Putting the drawing together	تجميع الرسم
+	Quadrant of	اختر عنصراً لالتقاط إحدى نقاط الربع
 	Quick Leader	خط إشارة سريع
 	Reading objects	قراءة العناصر
 	Reading the DXF	قراءة ملف DXF
@@ -2432,9 +2457,11 @@ menu	View	عرض
 	Select object to trim or release Shift to extend	اختر عنصراً لتشذيبه أو أفلت Shift للتمديد
 	Select objects first	اختر عناصر أولاً
 	Select objects or	اختر عناصر أو
+	Select objects to add	اختر عناصر لإضافتها إلى الكتلة
 	Select objects to add to the group	اختر عناصر لإضافتها إلى المجموعة
 	Select objects to erase or	اختر عناصر لمسحها أو
 	Select objects to join to the spline	اختر عناصر لوصلها بالمنحنى الحر
+	Select objects to remove	اختر عناصر لإزالتها من الكتلة
 	Select objects to remove from the group	اختر عناصر لإزالتها من المجموعة
 	Select polyline or	اختر خطاً مركباً أو
 	Select reference	اختر مرجعاً
@@ -2660,6 +2687,7 @@ menu	View	عرض
 	Symbols and Arrows	رموز وأسهم
 	Tag	اسم السمة
 	Tag: {tag}	اسم السمة: {tag}
+	Tangent of	اختر عنصراً ليكون الخط مماساً له
 	Text Settings	إعدادات النص
 	Text Style	نمط النص
 	Text Style Manager	مدير أنماط النص
