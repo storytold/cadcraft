@@ -5,9 +5,9 @@
 //! The JSON forms (`laymrg {from, to}`, `laydel {names}`) never prompt. Typed, both pick layers by
 //! selecting objects on them (or by Name), then ask for confirmation before changing anything.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, EntityStore, Handle, NamedMap};
 use serde_json::{Value, json};
 
 use super::super::blocks::{object_attribs, object_attribs_mut, referenced_block};
@@ -91,30 +91,45 @@ fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Itera
     store.iter().filter(|e| set.contains(&e.common.layer.to_ascii_lowercase())).map(|e| e.handle)
 }
 
-/// Tags (lower case), by block name (lower case), of attribute definitions.
-type TagsByBlock = HashMap<String, BTreeSet<String>>;
+/// Tags (lower case) of the attribute definitions on the layers being deleted, for every block
+/// under its own name: two blocks' names can differ only in case.
+type TagsByBlock = NamedMap<BTreeSet<String>>;
 
-/// The attributes defined on one of the `set` layers: an attribute with no layer of its own draws
-/// on its definition's. A block's first definition of a tag is the one that counts, as when it is
-/// drawn. `edited` is the block open in the Block Editor: its definition is the editor's model
-/// space, saved or not.
-fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>) -> TagsByBlock {
-    let mut out = TagsByBlock::new();
-    for block in d.blocks.values() {
-        let mut seen = HashSet::new();
-        let mut tags = BTreeSet::new();
-        let entities = if edited == Some(block.name.as_str()) { &d.model } else { &block.entities };
-        for e in entities.iter() {
-            if let EntityKind::AttDef(a) = &e.kind {
-                let tag = a.tag.to_ascii_lowercase();
-                if seen.insert(tag.clone()) && set.contains(&e.common.layer.to_ascii_lowercase()) {
-                    tags.insert(tag);
-                }
+/// Tags (lower case) of the attribute definitions of `entities` on one of the `set` layers. The
+/// first definition of a tag is the one that counts, as when it is drawn.
+fn tags_on(entities: &EntityStore, set: &HashSet<String>) -> BTreeSet<String> {
+    let mut seen = HashSet::new();
+    let mut tags = BTreeSet::new();
+    for e in entities.iter() {
+        if let EntityKind::AttDef(a) = &e.kind {
+            let tag = a.tag.to_ascii_lowercase();
+            if seen.insert(tag.clone()) && set.contains(&e.common.layer.to_ascii_lowercase()) {
+                tags.insert(tag);
             }
         }
-        if !tags.is_empty() {
-            out.insert(block.name.to_ascii_lowercase(), tags);
-        }
+    }
+    tags
+}
+
+/// The attributes defined on one of the `set` layers: an attribute with no layer of its own draws
+/// on its definition's.
+///
+/// `edited` is the block open in the Block Editor, whose definition there is the editor's model
+/// space, and `stored` the drawing's own definition of it. A tag counts only if both have it on the
+/// layers: the edit may yet be saved under another name (BSAVEAS), which leaves the stored
+/// definition to the references there are, and a value once erased is gone.
+fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>, stored: Option<&Block>) -> TagsByBlock {
+    let mut out = TagsByBlock::default();
+    for (key, block) in d.blocks.iter() {
+        let tags = if edited == Some(key.as_str()) {
+            let mut tags = tags_on(&d.model, set);
+            let was = stored.map(|b| tags_on(&b.entities, set)).unwrap_or_default();
+            tags.retain(|t| was.contains(t));
+            tags
+        } else {
+            tags_on(&block.entities, set)
+        };
+        out.insert(key.clone(), tags);
     }
     out
 }
@@ -124,13 +139,16 @@ fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>) -> TagsB
 fn attrib_on(e: &Entity, a: &Attrib, set: &HashSet<String>, defined: &TagsByBlock) -> bool {
     match &a.props.layer {
         Some(l) => set.contains(&l.to_ascii_lowercase()),
-        None => referenced_block(e).and_then(|b| defined.get(&b.to_ascii_lowercase())).is_some_and(|tags| tags.contains(&a.tag.to_ascii_lowercase())),
+        // The reference's block is found as `Drawing::block` finds it: by its exact name first.
+        None => referenced_block(e).and_then(|b| defined.by_name(&b)).is_some_and(|tags| tags.contains(&a.tag.to_ascii_lowercase())),
     }
 }
 
 /// Delete the attributes on the `set` layers from the references that stay, wherever
-/// [`for_each_store`] looks for objects, and return how many.
-fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock) -> usize {
+/// [`for_each_store`] looks for objects, and return how many. With the Block Editor open on the
+/// block `edited`, saving it puts the drawing's layouts back and takes that block's definition from
+/// model space, so what is erased from the layouts and from its stored definition isn't counted.
+fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock, edited: Option<&str>) -> usize {
     let holds = |e: &Entity| object_attribs(e).iter().any(|a| attrib_on(e, a, set, defined));
     let erase = |store: &mut EntityStore| {
         let hs: Vec<Handle> = store.iter().filter(|e| holds(e)).map(|e| e.handle).collect();
@@ -150,12 +168,18 @@ fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock) 
     };
     let mut n = erase(&mut d.model);
     for layout in &mut d.layouts {
-        n += erase(&mut layout.entities);
+        let erased = erase(&mut layout.entities);
+        if edited.is_none() {
+            n += erased;
+        }
     }
-    for block in d.blocks.values_mut() {
+    for (key, block) in d.blocks.iter_mut() {
         // Copy-on-write: only definitions that hold such an attribute are touched.
         if block.xref_path.is_none() && block.entities.iter().any(|e| holds(e)) {
-            n += erase(&mut std::sync::Arc::make_mut(block).entities);
+            let erased = erase(&mut std::sync::Arc::make_mut(block).entities);
+            if edited != Some(key.as_str()) {
+                n += erased;
+            }
         }
     }
     n
@@ -272,7 +296,9 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     let set = lower_set(&sources);
     // Before the definitions on those layers are deleted.
     let edited = s.state()?.edited_key().map(str::to_string);
-    let defined = defined_on(s.doc()?, &set, edited.as_deref());
+    // Not the editor's table entry, which can still be the one from before BSAVE.
+    let stored = s.state()?.block_edit.as_ref().and_then(|b| b.host.doc.blocks.get(&b.name)).cloned();
+    let defined = defined_on(s.doc()?, &set, edited.as_deref(), stored.as_deref());
     let d = s.doc_mut()?;
     let erased = for_each_store(d, &set, |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
@@ -281,7 +307,7 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
         }
         hs.len()
     });
-    let attributes = erase_attribs(d, &set, &defined);
+    let attributes = erase_attribs(d, &set, &defined, edited.as_deref());
     forget_in_viewports(d, &set);
     // A proxy isn't deleted for drawing on a deleted layer (its parts can't be); they fall back
     // to layer 0, the proxy's own layer.

@@ -195,12 +195,14 @@ fn saved_and_purged_drawings_have_no_attribute_on_the_old_layer() {
     }
 }
 
-#[test]
-fn laydel_in_the_block_editor_goes_by_the_definition_being_edited() {
+/// Block "Part" nested in "Assy", its values following their definitions except OWN, which names
+/// TAGS itself. BEDIT "Part" then has, unsaved, BACK moved onto TAGS and AWAY off it; BOTH stays
+/// on TAGS.
+fn edited_part() -> Session {
     let mut s = Session::new();
     s.execute("layer.new", &json!({ "name": "TAGS" })).unwrap();
     s.execute("layer.new", &json!({ "name": "KEEP" })).unwrap();
-    for (layer, tag) in [("TAGS", "AWAY"), ("KEEP", "BACK")] {
+    for (layer, tag) in [("KEEP", "BACK"), ("TAGS", "AWAY"), ("TAGS", "BOTH"), ("KEEP", "OWN")] {
         s.execute("layer.current", &json!({ "name": layer })).unwrap();
         s.execute("attdef", &json!({ "tag": tag, "at": [0, 1], "default": "v" })).unwrap();
     }
@@ -212,19 +214,139 @@ fn laydel_in_the_block_editor_goes_by_the_definition_being_edited() {
         .unwrap()
         .modify_entity(nested, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
-                i.attribs.iter_mut().for_each(|a| a.props.layer = None);
+                i.attribs.iter_mut().for_each(|a| a.props.layer = (a.tag == "OWN").then(|| "TAGS".into()));
             }
         })
         .unwrap();
     s.execute("block", &json!({ "name": "Assy", "base": [0, 0], "handles": [nested.hex()], "keep": "delete" })).unwrap();
     s.execute("bedit", &json!({ "name": "Part" })).unwrap();
-    // Swap the layers of the two definitions and leave the change unsaved.
-    for (tag, layer) in [("AWAY", "KEEP"), ("BACK", "TAGS")] {
-        let h = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == tag)).unwrap().handle;
-        s.execute("properties.set", &json!({ "handles": [h.hex()], "layer": layer })).unwrap();
+    move_def(&mut s, "BACK", "TAGS");
+    move_def(&mut s, "AWAY", "KEEP");
+    s
+}
+
+/// Put the attribute definition `tag` of the Block Editor's model space on `layer`.
+fn move_def(s: &mut Session, tag: &str, layer: &str) {
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == tag)).unwrap().handle;
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "layer": layer })).unwrap();
+}
+
+/// The values the reference nested in "Assy" holds, by tag, each with its own layer.
+fn nested_values(s: &Session) -> Vec<(String, Option<String>)> {
+    let mut out: Vec<_> = s.doc().unwrap().blocks["Assy"]
+        .entities
+        .iter()
+        .flat_map(|e| match &e.kind {
+            EntityKind::Insert(i) => i.attribs.clone(),
+            _ => Vec::new(),
+        })
+        .map(|a| (a.tag, a.props.layer))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn laydel_in_the_block_editor_keeps_a_value_either_definition_has_off_the_layer() {
+    for save in ["bsave", "bsaveas"] {
+        let mut s = edited_part();
+        let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+        // BOTH, on the layer in both definitions, and OWN, on it by itself.
+        assert_eq!(r["erasedAttributes"].as_u64(), Some(2), "{save}: {r}");
+        let params = if save == "bsaveas" { json!({ "name": "Copy" }) } else { json!({}) };
+        s.execute(save, &params).unwrap();
+        s.execute("bclose", &json!({})).unwrap();
+        // The reference still holds the values of BACK and AWAY, with no layer of their own.
+        assert_eq!(nested_values(&s), [("AWAY".to_string(), None), ("BACK".to_string(), None)], "{save}");
+        let d = s.doc().unwrap();
+        assert!(d.layer("TAGS").is_none(), "{save}");
+        if save == "bsave" {
+            // Nothing refers to the deleted layer. (BSAVEAS keeps the stored definition, whose
+            // objects saving the editor doesn't touch.)
+            let mut objects =
+                d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+            assert!(objects.all(|e| e.common.layer != "TAGS"));
+            assert!(attribs(d).iter().all(|a| a.props.layer.as_deref() != Some("TAGS")));
+        }
     }
+}
+
+#[test]
+fn laydel_in_the_block_editor_asks_the_definition_as_last_saved() {
+    let mut s = edited_part();
+    s.execute("bsave", &json!({})).unwrap();
+    // Unsaved again: AWAY back onto the layer it was saved off, BACK off the one it was saved on.
+    move_def(&mut s, "AWAY", "TAGS");
+    move_def(&mut s, "BACK", "KEEP");
+    let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+    assert_eq!(r["erasedAttributes"].as_u64(), Some(2), "{r}");
+    assert_eq!(nested_values(&s), [("AWAY".to_string(), None), ("BACK".to_string(), None)]);
+}
+
+/// Define block `name` with one attribute, ID, on layer `layer`.
+fn block_with_id(s: &mut Session, name: &str, layer: &str) {
+    s.execute("layer.current", &json!({ "name": layer })).unwrap();
+    let def = handle(&s.execute("attdef", &json!({ "tag": "ID", "at": [0, 1], "default": "v" })).unwrap());
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [def.hex()], "keep": "delete" })).unwrap();
+}
+
+/// Insert block `name`, its attributes with no layer of their own.
+fn following(s: &mut Session, name: &str) -> Handle {
+    let h = handle(&s.execute("insert", &json!({ "name": name, "at": [0, 0] })).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.iter_mut().for_each(|a| a.props.layer = None);
+            }
+        })
+        .unwrap();
+    h
+}
+
+fn attrib_count(s: &Session, h: Handle) -> usize {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Insert(i) => i.attribs.len(),
+        _ => panic!("not a block reference"),
+    }
+}
+
+#[test]
+fn laydel_tells_blocks_whose_names_differ_only_in_case_apart() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "TAGS" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "KEEP" })).unwrap();
+    block_with_id(&mut s, "Part", "KEEP");
+    block_with_id(&mut s, "Other", "TAGS");
+    // A file can hold two blocks that differ only in case; no command makes one.
+    let d = s.doc_mut().unwrap();
+    let mut other = d.blocks.remove("Other").unwrap();
+    std::sync::Arc::make_mut(&mut other).name = "part".into();
+    d.blocks.insert("part".into(), other);
+    let kept = following(&mut s, "Part");
+    let gone = following(&mut s, "part");
     let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
     assert_eq!(r["erasedAttributes"].as_u64(), Some(1), "{r}");
-    let left: Vec<String> = attribs(s.doc().unwrap()).into_iter().map(|a| a.tag).collect();
-    assert_eq!(left, ["AWAY"], "the attribute whose definition is now on TAGS is the one deleted");
+    assert_eq!((attrib_count(&s, kept), attrib_count(&s, gone)), (1, 0));
+}
+
+#[test]
+fn laydel_in_the_block_editor_counts_only_what_the_save_keeps() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "TAGS" })).unwrap();
+    block_with_id(&mut s, "Part", "TAGS");
+    let nested = following(&mut s, "Part");
+    s.execute("block", &json!({ "name": "Assy", "base": [0, 0], "handles": [nested.hex()], "keep": "delete" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    following(&mut s, "Part");
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    s.execute("bedit", &json!({ "name": "Assy" })).unwrap();
+    // The editor holds the nested reference twice (its model space and the stored definition) and
+    // a copy of the layout's reference, which saving replaces with the drawing's.
+    let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+    assert_eq!(r["erasedAttributes"].as_u64(), Some(1), "{r}");
+    s.execute("bclose", &json!({})).unwrap();
+    let saved = &s.doc().unwrap().blocks["Assy"].entities;
+    assert!(saved.iter().all(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.is_empty())));
 }
