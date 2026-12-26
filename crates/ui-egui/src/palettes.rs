@@ -15,6 +15,8 @@ mod described;
 mod layer_menu_tests;
 /// The hatch pattern picker.
 pub mod patterns;
+/// The rows of one 3D polyline.
+mod polyline3d;
 /// The QuickCalc palette.
 pub mod quickcalc;
 
@@ -875,6 +877,16 @@ fn pick_menu_response(ui: &mut egui::Ui, current: &str, items: impl IntoIterator
     (out, menu.response)
 }
 
+/// The Closed row of several polylines: `closed` is "Yes", "No" or `*VARIES*`, untranslated so that a
+/// change of language does not show stale text.
+fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option<Value>) {
+    prop_row(ui, "Closed", |ui| {
+        if let Some(n) = pick_menu_named(ui, "Closed", crate::i18n::t(closed), ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
+            *set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
+        }
+    });
+}
+
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
 /// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
 /// them was picked (#3691).
@@ -1672,6 +1684,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 });
             }
+            EntityKind::Polyline3d(pl) => {
+                let key = ui.scope_id().with(("poly3d", uid, e.handle));
+                polyline3d::rows(ui, pl, key, ids, &len, &mut set, &mut bad);
+            }
             EntityKind::Hatch(hh) => {
                 prop_row(ui, "Pattern", |ui| {
                     ui.menu_button(hh.pattern.clone(), |ui| {
@@ -1920,14 +1936,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 let closed = shared("poly.closed", &|k| {
                     if let EntityKind::LwPolyline(p) = k { Some(if p.closed { "Yes" } else { "No" }.to_string()) } else { None }
                 });
-                // Kept untranslated, so a change of language does not show stale text.
-                let closed = if closed == VARIES { closed } else { crate::i18n::t(&closed).to_string() };
-                prop_row(ui, "Closed", |ui| {
-                    if let Some(n) = pick_menu(ui, &closed, ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
-                        set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
-                    }
-                });
+                closed_menu(ui, &closed, ids, &mut set);
             }
+            EntityKind::Polyline3d(_) => polyline3d::shared_rows(ui, &shared, &lenx, ids, &mut set),
             EntityKind::Hatch(_) => {
                 let pattern = shared("hatch.pattern", &|k| if let EntityKind::Hatch(h) = k { Some(h.pattern.clone()) } else { None });
                 prop_row(ui, "Pattern", |ui| {

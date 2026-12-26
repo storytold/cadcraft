@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
-    Transparency, VAlign, Viewport,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText,
+    Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -592,6 +592,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                         took.insert("closed");
                     }
                 }
+                EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
                 EntityKind::Insert(i) => insert(i, &c, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
@@ -626,6 +627,24 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     if let Some(vh) = c.viewport_scale.and_then(|scale| view_height_at(v, scale)) {
         v.view_height = vh;
         used.insert("scale");
+    }
+}
+
+/// A 3D polyline's closing side, and the coordinates of its vertex number `vertex`, counted from 0
+/// as `vertexedit` counts them (#4005). A coordinate not given stays exactly as it is stored.
+fn polyline3d(pl: &mut Polyline3d, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(closed) = c.p.get("closed").and_then(Value::as_bool) {
+        pl.closed = closed;
+        used.insert("closed");
+    }
+    let index = c.p.get("vertex").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let Some(v) = index.and_then(|i| pl.points.get_mut(i)) else { return };
+    for (key, at) in [("vertexX", &mut v.x), ("vertexY", &mut v.y), ("vertexZ", &mut v.z)] {
+        if let Some(x) = c.num(key) {
+            *at = x;
+            used.insert(key);
+            used.insert("vertex");
+        }
     }
 }
 

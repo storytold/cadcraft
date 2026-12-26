@@ -222,6 +222,7 @@ mod post_command_passes;
 mod prompt_keywords;
 mod prompt_or_once;
 mod properties_describe;
+mod properties_polyline3d;
 mod properties_set_locked;
 mod properties_set_text_dims;
 mod props_bad_lineweight;

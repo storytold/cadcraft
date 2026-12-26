@@ -69,6 +69,7 @@ mod pickdrag;
 mod plot_scale_list;
 mod press_first_clicks;
 mod properties_described;
+mod properties_polyline3d;
 mod properties_units;
 mod qselect_dialog;
 mod quick_properties;
