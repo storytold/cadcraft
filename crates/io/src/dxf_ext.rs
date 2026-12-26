@@ -707,11 +707,18 @@ fn snap_code(s: &AssocSnap) -> i64 {
         AssocSnap::OnCircle { .. } => 4,
         AssocSnap::Intersection { .. } => 5,
         AssocSnap::Vertex { .. } => 6,
+        AssocSnap::SegmentCenter { .. } => 7,
+        AssocSnap::OnSegment { .. } => 8,
     }
 }
 
+/// A vertex or segment number as a 32-bit xdata integer.
+fn index_group(i: usize) -> i64 {
+    i64::try_from(i).unwrap_or(i64::from(i32::MAX)).min(i64::from(i32::MAX))
+}
+
 /// Exact associativity as CADCraft xdata groups: per link `1000 point`, `1005 object`,
-/// `1070 snap` and the snap's argument (`1040 angle`, `1005 other object`, `1071 vertex`).
+/// `1070 snap` and the snap's arguments (`1040 angle`, `1005 other object`, `1071 vertex or segment`).
 pub(crate) fn assoc_xdata(assoc: &[DimAssoc]) -> Vec<Tag> {
     let mut v = vec![Tag::s(1000, "ASSOC"), Tag::s(1002, "{")];
     for a in assoc {
@@ -722,7 +729,9 @@ pub(crate) fn assoc_xdata(assoc: &[DimAssoc]) -> Vec<Tag> {
         match &a.snap {
             AssocSnap::OnCircle { angle } => v.push(Tag::f(1040, *angle)),
             AssocSnap::Intersection { other } => v.push(Tag::s(1005, other.hex())),
-            AssocSnap::Vertex { index } => v.push(Tag::i(1071, i64::try_from(*index).unwrap_or(i64::from(i32::MAX)).min(i64::from(i32::MAX)))),
+            AssocSnap::Vertex { index } => v.push(Tag::i(1071, index_group(*index))),
+            AssocSnap::SegmentCenter { segment } => v.push(Tag::i(1071, index_group(*segment))),
+            AssocSnap::OnSegment { segment, angle } => v.extend([Tag::i(1071, index_group(*segment)), Tag::f(1040, *angle)]),
             _ => {}
         }
         v.push(Tag::s(1002, "}"));
@@ -950,12 +959,14 @@ pub(crate) fn read_assoc(tags: &[Tag]) -> Vec<DimAssoc> {
         let handles: Vec<Handle> = body.iter().filter(|x| x.code == 1005).filter_map(|x| Handle::parse_hex(&x.str())).collect();
         let Some(&handle) = handles.first() else { continue };
         let Some(code) = body.iter().find(|x| x.code == 1070).map(Tag::i64) else { continue };
+        let angle = || body.iter().find(|x| x.code == 1040).map(Tag::f64).filter(|a| a.is_finite());
+        let index = || body.iter().find(|x| x.code == 1071).and_then(|x| usize::try_from(x.i64()).ok());
         let snap = match code {
             0 => AssocSnap::Start,
             1 => AssocSnap::End,
             2 => AssocSnap::Mid,
             3 => AssocSnap::Center,
-            4 => match body.iter().find(|x| x.code == 1040).map(Tag::f64).filter(|a| a.is_finite()) {
+            4 => match angle() {
                 Some(angle) => AssocSnap::OnCircle { angle },
                 None => continue,
             },
@@ -963,8 +974,16 @@ pub(crate) fn read_assoc(tags: &[Tag]) -> Vec<DimAssoc> {
                 Some(&other) => AssocSnap::Intersection { other },
                 None => continue,
             },
-            6 => match body.iter().find(|x| x.code == 1071).and_then(|x| usize::try_from(x.i64()).ok()) {
+            6 => match index() {
                 Some(index) => AssocSnap::Vertex { index },
+                None => continue,
+            },
+            7 => match index() {
+                Some(segment) => AssocSnap::SegmentCenter { segment },
+                None => continue,
+            },
+            8 => match index().zip(angle()) {
+                Some((segment, angle)) => AssocSnap::OnSegment { segment, angle },
                 None => continue,
             },
             _ => continue,

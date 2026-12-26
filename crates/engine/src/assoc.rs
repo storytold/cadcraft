@@ -2,9 +2,10 @@
 //! them. [`update`] runs after every command that changed the drawing (from
 //! `Session::execute` and when an interactive command finishes).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, Space};
+use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, LwPolyline, Space};
 use cadcraft_geom::{Vec2, Vec3};
 
 /// Definition point names in the order they are tried.
@@ -36,6 +37,81 @@ fn def_point_mut<'a>(d: &'a mut Dimension, name: &str) -> Option<&'a mut Vec3> {
 
 fn arc_geom(a: &cadcraft_doc::Arc) -> cadcraft_geom::Arc {
     cadcraft_geom::Arc::new(a.center.xy(), a.radius, a.start, a.end)
+}
+
+/// The arc segment of a polyline that starts at vertex `i`.
+fn segment_arc(p: &LwPolyline, i: usize) -> Option<cadcraft_geom::Arc> {
+    let v = p.vertices.get(i)?;
+    let w = match p.vertices.get(i + 1) {
+        Some(w) => w,
+        None if p.closed => p.vertices.first()?,
+        None => return None,
+    };
+    let (arc, _) = cadcraft_geom::bulge_to_arc(v.p, w.p, v.bulge)?;
+    (arc.center.is_finite() && arc.radius.is_finite() && arc.radius > 0.0).then_some(arc)
+}
+
+/// The arc segments of a polyline, each with the index of the vertex it starts at.
+pub(crate) fn arc_segments(p: &LwPolyline) -> impl Iterator<Item = (usize, cadcraft_geom::Arc)> + '_ {
+    (0..p.vertices.len()).filter_map(|i| Some((i, segment_arc(p, i)?)))
+}
+
+/// The arc segment of `p` that is what is left of `arc`, with how good a match it is (more is
+/// better): the same arc first, then the one under the arrow at angle `arrow`, then the one that
+/// shares the most of `arc`. A segment elsewhere on the same circle is another arc.
+fn find_segment(p: &LwPolyline, arc: &cadcraft_geom::Arc, arrow: Option<f64>) -> Option<((bool, bool, f64), usize)> {
+    let mut best: Option<((bool, bool, f64), usize)> = None;
+    for (i, a) in arc_segments(p).filter(|(_, a)| same_circle((a.center, a.radius), (arc.center, arc.radius))) {
+        let shared = shared_sweep(&a, arc);
+        if shared <= 1e-6 * arc.sweep() {
+            continue;
+        }
+        let rank = (same_arc(&a, arc), arrow.is_some_and(|x| a.contains_angle(x)), shared);
+        if best.is_none_or(|(b, _)| rank > b) {
+            best = Some((rank, i));
+        }
+    }
+    best
+}
+
+fn same_arc(a: &cadcraft_geom::Arc, b: &cadcraft_geom::Arc) -> bool {
+    same_circle((a.center, a.radius), (b.center, b.radius)) && near(a.mid_point(), b.mid_point()) && (a.sweep() - b.sweep()).abs() < 1e-6
+}
+
+/// How much of the angle of `b` the arc `a` of the same circle covers.
+fn shared_sweep(a: &cadcraft_geom::Arc, b: &cadcraft_geom::Arc) -> f64 {
+    let from = (a.start - b.start).rem_euclid(std::f64::consts::TAU);
+    let to = from + a.sweep();
+    (to.min(b.sweep()) - from).max(0.0) + (to - std::f64::consts::TAU).min(b.sweep()).max(0.0)
+}
+
+/// The angle of the arrow of a radius or diameter dimension on its polyline arc.
+fn arrow_angle(assoc: &[DimAssoc]) -> Option<f64> {
+    assoc.iter().find_map(|a| match a.snap {
+        AssocSnap::OnSegment { angle, .. } if a.point == "p15" => Some(angle),
+        _ => None,
+    })
+}
+
+fn same_circle(a: (Vec2, f64), b: (Vec2, f64)) -> bool {
+    near(a.0, b.0) && (a.1 - b.1).abs() <= 1e-6 * (1.0 + b.1.abs())
+}
+
+/// `snap` moved to the arc segment that starts at vertex `to`; other snaps stay as they are.
+fn on_segment(snap: &AssocSnap, to: usize) -> AssocSnap {
+    match snap {
+        AssocSnap::SegmentCenter { .. } => AssocSnap::SegmentCenter { segment: to },
+        AssocSnap::OnSegment { angle, .. } => AssocSnap::OnSegment { segment: to, angle: *angle },
+        other => other.clone(),
+    }
+}
+
+/// The polyline segment a snap is on.
+fn segment_of(snap: &AssocSnap) -> Option<usize> {
+    match snap {
+        AssocSnap::SegmentCenter { segment } | AssocSnap::OnSegment { segment, .. } => Some(*segment),
+        _ => None,
+    }
 }
 
 /// Where a snap sits on an object now.
@@ -73,6 +149,11 @@ fn snap_on(d: &Drawing, kind: &EntityKind, snap: &AssocSnap) -> Option<Vec2> {
         (EntityKind::LwPolyline(p), AssocSnap::Vertex { index }) => p.vertices.get(*index).map(|v| v.p),
         (EntityKind::LwPolyline(p), AssocSnap::Start) => p.vertices.first().map(|v| v.p),
         (EntityKind::LwPolyline(p), AssocSnap::End) => p.vertices.last().map(|v| v.p),
+        (EntityKind::LwPolyline(p), AssocSnap::SegmentCenter { segment }) => Some(segment_arc(p, *segment)?.center),
+        (EntityKind::LwPolyline(p), AssocSnap::OnSegment { segment, angle }) => {
+            let arc = segment_arc(p, *segment)?;
+            Some(arc.center + Vec2::from_angle(*angle) * arc.radius)
+        }
         (EntityKind::Point(p), AssocSnap::Start | AssocSnap::Center) => Some(p.p.xy()),
         _ => None,
     }
@@ -80,6 +161,12 @@ fn snap_on(d: &Drawing, kind: &EntityKind, snap: &AssocSnap) -> Option<Vec2> {
 
 fn close(a: Vec2, b: Vec2) -> bool {
     a.dist(b) <= 1e-6 * (1.0 + a.x.abs().max(a.y.abs()))
+}
+
+/// Whether two points are the same but for rounding. [`close`] allows several units at survey
+/// coordinates, which can be more than an edit moves a point.
+fn near(a: Vec2, b: Vec2) -> bool {
+    a.dist(b) <= 1e-6 + 1e-9 * a.x.abs().max(a.y.abs())
 }
 
 /// Candidate snaps of an object (endpoints first, then centres, then midpoints).
@@ -119,24 +206,74 @@ fn same_kind(a: &AssocSnap, b: &AssocSnap) -> bool {
 /// its vertices from the break); one whose point is on a new piece moves to that piece, so a
 /// dimension across a line broken in its middle stays where it was; any other is left as it was,
 /// so the dimension follows the object's new end when that end was cut off. Attachments at an
-/// angle on a circle or arc and at an intersection stay on the object. [`update`] moves the
-/// definition points after the command.
+/// angle on a circle or arc and at an intersection stay on the object; those on an arc segment go
+/// to what is left of that segment, and to the piece under the arrow when both sides are left; they
+/// are released when nothing is.
+/// [`update`] moves the definition points after the command.
 pub fn follow_pieces(d: &mut Drawing, old: &EntityKind, pieces: &[Handle]) {
+    follow(d, old, pieces, false);
+}
+
+/// The part of [`follow_pieces`] for the arc segments of the polyline `old`; the other attachments
+/// stay as they are.
+pub(crate) fn follow_arcs(d: &mut Drawing, old: &LwPolyline, pieces: &[Handle]) {
+    follow(d, &EntityKind::LwPolyline(old.clone()), pieces, true);
+}
+
+fn follow(d: &mut Drawing, old: &EntityKind, pieces: &[Handle], arcs_only: bool) {
     let Some(&h) = pieces.first() else { return };
+    relink(d, |d, dm| {
+        if !dm.assoc.iter().any(|a| a.handle == h) {
+            return None;
+        }
+        let arrow = arrow_angle(&dm.assoc);
+        let moved = |a: &DimAssoc| {
+            let on_arc = a.handle == h && segment_of(&a.snap).is_some();
+            if arcs_only && !on_arc {
+                return Some(a.clone());
+            }
+            // A link to an arc segment that is gone is released here: the next cut of the same
+            // command would take its number for the segment that has it now.
+            on_piece(d, old, pieces, a, arrow).or_else(|| (!on_arc).then(|| a.clone()))
+        };
+        Some(dm.assoc.iter().filter_map(moved).collect())
+    });
+}
+
+/// Give each dimension the attachments `f` returns for it, if any.
+fn relink(d: &mut Drawing, f: impl Fn(&Drawing, &Dimension) -> Option<Vec<DimAssoc>>) {
     let mut changes: Vec<(Handle, Vec<DimAssoc>)> = Vec::new();
     for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
         for e in store.iter() {
-            let EntityKind::Dimension(dm) = &e.kind else { continue };
-            if !dm.assoc.iter().any(|a| a.handle == h) {
-                continue;
-            }
-            let assoc: Vec<DimAssoc> = dm.assoc.iter().map(|a| on_piece(d, old, pieces, a).unwrap_or_else(|| a.clone())).collect();
-            if assoc != dm.assoc {
+            if let EntityKind::Dimension(dm) = &e.kind
+                && let Some(assoc) = f(d, dm).filter(|assoc| *assoc != dm.assoc)
+            {
                 changes.push((e.handle, assoc));
             }
         }
     }
-    for (dh, assoc) in changes {
+    restore_links(d, changes);
+}
+
+/// The attachments of dimensions, by dimension.
+pub(crate) type Links = Vec<(Handle, Vec<DimAssoc>)>;
+
+/// The attachments of the dimensions on an arc segment of `h`, to put back with
+/// [`restore_links`] when a step of a command is undone.
+pub(crate) fn arc_links(d: &Drawing, h: Handle) -> Links {
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
+    let on_arc = |dm: &Dimension| dm.assoc.iter().any(|a| a.handle == h && segment_of(&a.snap).is_some());
+    stores
+        .flat_map(|store| store.iter())
+        .filter_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) if on_arc(dm) => Some((e.handle, dm.assoc.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn restore_links(d: &mut Drawing, links: Links) {
+    for (dh, assoc) in links {
         let _ = d.modify_entity(dh, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
                 dm.assoc = assoc;
@@ -145,10 +282,62 @@ pub fn follow_pieces(d: &mut Drawing, old: &EntityKind, pieces: &[Handle]) {
     }
 }
 
+/// One step of a command changed the polylines `was`, or turned them round (`reversed`): move the
+/// attachments on their arc segments along at once, as the next step may change the vertices again
+/// and [`update`] sees only the drawing before the whole command and the one after it. A step that
+/// leaves as many vertices keeps their numbers; when it adds or removes some, an attachment goes to
+/// what is left of its arc, and is released when nothing is.
+pub(crate) fn follow_step(s: &mut crate::Session, was: &HashMap<Handle, LwPolyline>, reversed: bool) -> crate::Result<()> {
+    let resized = |p: &LwPolyline, q: &LwPolyline| p.vertices.len() != q.vertices.len();
+    let d = s.doc()?;
+    if !was.iter().any(|(h, p)| polyline(d, *h).is_some_and(|q| if reversed { p != q } else { resized(p, q) })) {
+        return Ok(());
+    }
+    relink(s.doc_mut()?, |d, dm| {
+        let arrow = arrow_angle(&dm.assoc);
+        let moved = |a: &DimAssoc| {
+            let edited = segment_of(&a.snap).zip(was.get(&a.handle)).zip(polyline(d, a.handle));
+            let Some(((segment, p), q)) = edited.filter(|((_, p), q)| p != q) else { return Some(a.clone()) };
+            let n = p.vertices.len();
+            let to = if resized(p, q) {
+                find_segment(q, &segment_arc(p, segment)?, arrow)?.1
+            } else if reversed && segment < n {
+                (2 * n - 2 - segment) % n
+            } else {
+                segment
+            };
+            Some(DimAssoc { snap: on_segment(&a.snap, to), ..a.clone() })
+        };
+        dm.assoc.iter().any(|a| was.contains_key(&a.handle)).then(|| dm.assoc.iter().filter_map(moved).collect())
+    });
+    Ok(())
+}
+
+fn polyline(d: &Drawing, h: Handle) -> Option<&LwPolyline> {
+    match &d.entity(h)?.kind {
+        EntityKind::LwPolyline(p) => Some(p),
+        _ => None,
+    }
+}
+
 /// The piece attachment `a` moves to when its object became `pieces` (see [`follow_pieces`]).
-fn on_piece(d: &Drawing, old: &EntityKind, pieces: &[Handle], a: &DimAssoc) -> Option<DimAssoc> {
+/// `arrow` is the angle of the dimension's arrow on a polyline arc.
+fn on_piece(d: &Drawing, old: &EntityKind, pieces: &[Handle], a: &DimAssoc, arrow: Option<f64>) -> Option<DimAssoc> {
     if pieces.first() != Some(&a.handle) || matches!(a.snap, AssocSnap::OnCircle { .. } | AssocSnap::Intersection { .. }) {
         return None;
+    }
+    if let (EntityKind::LwPolyline(was), Some(segment)) = (old, segment_of(&a.snap)) {
+        let arc = segment_arc(was, segment)?;
+        let mut best: Option<((bool, bool, f64), Handle, usize)> = None;
+        for &ph in pieces {
+            let Some(EntityKind::LwPolyline(p)) = d.entity(ph).map(|e| &e.kind) else { continue };
+            if let Some((rank, to)) = find_segment(p, &arc, arrow)
+                && best.is_none_or(|b| rank > b.0)
+            {
+                best = Some((rank, ph, to));
+            }
+        }
+        return best.map(|(_, handle, to)| DimAssoc { point: a.point.clone(), handle, snap: on_segment(&a.snap, to) });
     }
     let p = snap_on(d, old, &a.snap)?;
     pieces.iter().find_map(|&ph| {
@@ -266,25 +455,39 @@ impl SnapIndex {
     }
 }
 
-/// A circle or arc (centre, radius) by handle.
-fn circle_of(d: &Drawing, h: Handle) -> Option<(Vec2, f64)> {
-    match &d.entity(h)?.kind {
-        EntityKind::Circle(c) => Some((c.center.xy(), c.radius)),
-        EntityKind::Arc(a) => Some((a.center.xy(), a.radius)),
+/// The circle (centre, radius) of a circle, an arc or a polyline's arc segment.
+fn circle_of(d: &Drawing, h: Handle, segment: Option<usize>) -> Option<(Vec2, f64)> {
+    match (&d.entity(h)?.kind, segment) {
+        (EntityKind::Circle(c), None) => Some((c.center.xy(), c.radius)),
+        (EntityKind::Arc(a), None) => Some((a.center.xy(), a.radius)),
+        (EntityKind::LwPolyline(p), Some(i)) => segment_arc(p, i).map(|a| (a.center, a.radius)),
         _ => None,
     }
 }
 
-/// A circle or arc whose centre is at `c` (and radius `r`, when given).
-fn circle_at(d: &Drawing, space: &Space, c: Vec2, r: Option<f64>) -> Option<Handle> {
-    d.space(space)?.iter().find_map(|e| {
-        let (cc, rr) = match &e.kind {
-            EntityKind::Circle(x) => (x.center.xy(), x.radius),
-            EntityKind::Arc(x) => (x.center.xy(), x.radius),
-            _ => return None,
-        };
-        (close(cc, c) && r.is_none_or(|r| (r - rr).abs() <= 1e-6 * (1.0 + r.abs()))).then_some(e.handle)
-    })
+/// A circle, arc or polyline arc segment on the circle at `c` with radius `r`: one that passes
+/// through `p` (a point of that circle) before one that does not, circles and arcs first.
+fn circle_at(d: &Drawing, space: &Space, c: Vec2, r: f64, p: Vec2) -> Option<(Handle, Option<usize>)> {
+    let mut best: Option<(usize, (Handle, Option<usize>))> = None;
+    let mut offer = |circle: (Vec2, f64), rank: usize, found: (Handle, Option<usize>)| {
+        if close(circle.0, c) && (circle.1 - r).abs() <= 1e-6 * (1.0 + r.abs()) && best.as_ref().is_none_or(|b| rank < b.0) {
+            best = Some((rank, found));
+        }
+    };
+    let through = |a: &cadcraft_geom::Arc| a.contains_angle(c.angle_to(p));
+    for e in d.space(space)?.iter() {
+        match &e.kind {
+            EntityKind::Circle(x) => offer((x.center.xy(), x.radius), 0, (e.handle, None)),
+            EntityKind::Arc(x) => offer((x.center.xy(), x.radius), if through(&arc_geom(x)) { 0 } else { 2 }, (e.handle, None)),
+            EntityKind::LwPolyline(x) => {
+                for (i, a) in arc_segments(x) {
+                    offer((a.center, a.radius), if through(&a) { 1 } else { 3 }, (e.handle, Some(i)));
+                }
+            }
+            _ => {}
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// Work out the associations of a dimension from the geometry under its definition points
@@ -294,24 +497,12 @@ pub fn reassociate(d: &Drawing, space: &Space, dm: &Dimension) -> Vec<DimAssoc> 
         DimKind::Linear { .. } | DimKind::Aligned => auto_assoc(d, space, &[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]),
         DimKind::Radius => {
             let (c, p) = (dm.defpt.xy(), dm.p15.xy());
-            match circle_at(d, space, c, Some(c.dist(p))) {
-                Some(h) => vec![
-                    DimAssoc { point: "defpt".into(), handle: h, snap: AssocSnap::Center },
-                    DimAssoc { point: "p15".into(), handle: h, snap: AssocSnap::OnCircle { angle: c.angle_to(p) } },
-                ],
-                None => Vec::new(),
-            }
+            circle_at(d, space, c, c.dist(p), p).map_or_else(Vec::new, |(h, segment)| radial_assoc(d, h, segment, false, c, p))
         }
         DimKind::Diameter => {
             let (a, b) = (dm.defpt.xy(), dm.p15.xy());
             let c = a.mid(b);
-            match circle_at(d, space, c, Some(a.dist(b) / 2.0)) {
-                Some(h) => vec![
-                    DimAssoc { point: "defpt".into(), handle: h, snap: AssocSnap::OnCircle { angle: c.angle_to(a) } },
-                    DimAssoc { point: "p15".into(), handle: h, snap: AssocSnap::OnCircle { angle: c.angle_to(b) } },
-                ],
-                None => Vec::new(),
-            }
+            circle_at(d, space, c, a.dist(b) / 2.0, b).map_or_else(Vec::new, |(h, segment)| radial_assoc(d, h, segment, true, a, b))
         }
         DimKind::Angular3P | DimKind::ArcLength => auto_assoc(d, space, &[("p13", dm.p13.xy()), ("p14", dm.p14.xy()), ("p15", dm.p15.xy())]),
         DimKind::Angular => auto_assoc(d, space, &[("p13", dm.p13.xy()), ("p14", dm.p14.xy()), ("defpt", dm.defpt.xy()), ("p15", dm.p15.xy())]),
@@ -319,14 +510,18 @@ pub fn reassociate(d: &Drawing, space: &Space, dm: &Dimension) -> Vec<DimAssoc> 
     }
 }
 
-/// Associations for a radius/diameter dimension made by picking a circle or arc.
-pub fn radial_assoc(d: &Drawing, h: Handle, diameter: bool, defpt: Vec2, p15: Vec2) -> Vec<DimAssoc> {
-    let Some((c, _)) = circle_of(d, h) else { return Vec::new() };
-    let on = |name: &str, p: Vec2| DimAssoc { point: name.into(), handle: h, snap: AssocSnap::OnCircle { angle: c.angle_to(p) } };
+/// Associations for a radius/diameter dimension of a circle, an arc or a polyline's arc segment.
+pub fn radial_assoc(d: &Drawing, h: Handle, segment: Option<usize>, diameter: bool, defpt: Vec2, p15: Vec2) -> Vec<DimAssoc> {
+    let Some((c, _)) = circle_of(d, h, segment) else { return Vec::new() };
+    let link = |name: &str, snap: AssocSnap| DimAssoc { point: name.into(), handle: h, snap };
+    let on = |name: &str, p: Vec2| {
+        let angle = c.angle_to(p);
+        link(name, segment.map_or(AssocSnap::OnCircle { angle }, |segment| AssocSnap::OnSegment { segment, angle }))
+    };
     if diameter {
         vec![on("defpt", defpt), on("p15", p15)]
     } else {
-        vec![DimAssoc { point: "defpt".into(), handle: h, snap: AssocSnap::Center }, on("p15", p15)]
+        vec![link("defpt", segment.map_or(AssocSnap::Center, |segment| AssocSnap::SegmentCenter { segment })), on("p15", p15)]
     }
 }
 
@@ -336,6 +531,84 @@ fn src_changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
         (Some(_), None) => true,
         _ => false,
     }
+}
+
+/// The attachments of a dimension the command moved, turned or mirrored so that its points are
+/// at other angles of the circles and arcs they are attached to (ROTATE and MIRROR of an arc with
+/// its radius dimension). `None` when no angle changes, or when an attached point has left its
+/// object.
+fn turned(dm: &Dimension, prev: Option<&Dimension>, after: &Drawing) -> Option<Vec<DimAssoc>> {
+    // One of the points may lie on the pivot or the mirror line and stay where it was.
+    let stayed = |p: &Dimension, name: &str| def_point(dm, name).zip(def_point(p, name)).is_some_and(|(a, b)| near(a.xy(), b.xy()));
+    let prev = prev.filter(|p| !std::ptr::eq(*p, dm))?;
+    if dm.assoc.iter().all(|a| stayed(prev, &a.point)) {
+        return None;
+    }
+    let on_object = |a: &DimAssoc| snap_point(after, a).zip(def_point(dm, &a.point)).is_some_and(|(s, p)| near(s, p.xy()));
+    let mut assoc = dm.assoc.clone();
+    for a in &mut assoc {
+        let p = def_point(dm, &a.point)?.xy();
+        if on_object(a) {
+            continue;
+        }
+        let segment = segment_of(&a.snap);
+        if let AssocSnap::OnCircle { angle } | AssocSnap::OnSegment { angle, .. } = &mut a.snap {
+            *angle = circle_of(after, a.handle, segment)?.0.angle_to(p);
+        }
+    }
+    // The ends of a diameter stay opposite; when one was dragged alone (a grip) nothing turned.
+    let opposite = |a: &DimAssoc, b: &DimAssoc| {
+        let ends = snap_point(after, a).zip(snap_point(after, b));
+        ends.zip(circle_of(after, a.handle, segment_of(&a.snap))).is_some_and(|((p, q), (c, _))| near(p, c * 2.0 - q))
+    };
+    let rigid = !matches!((dm.kind, assoc.as_slice()), (DimKind::Diameter, [a, b]) if !opposite(a, b));
+    (assoc != dm.assoc && rigid && assoc.iter().all(on_object)).then_some(assoc)
+}
+
+/// Whether an edit left the sides and arcs of a polyline where they were but numbers them from
+/// another one or backwards (a symmetric outline turned onto itself).
+fn reordered(before: &LwPolyline, after: &LwPolyline) -> bool {
+    let (p, q) = (&before.vertices, &after.vertices);
+    let n = p.len();
+    if n != q.len() {
+        return false;
+    }
+    let sides = if before.closed { n } else { n.saturating_sub(1) };
+    // Side `i` runs from vertex `i` to the next; read backwards, it starts at its other end.
+    let forward =
+        |j: usize| p.iter().enumerate().all(|(i, a)| near(a.p, q[(j + i) % n].p) && (i >= sides || same_bulge(a.bulge, q[(j + i) % n].bulge)));
+    let backward = |j: usize| {
+        p.iter().enumerate().all(|(i, a)| near(a.p, q[(j + n - i) % n].p) && (i >= sides || same_bulge(a.bulge, -q[(j + 2 * n - 1 - i) % n].bulge)))
+    };
+    !forward(0) && (0..n).filter(|&j| near(p[0].p, q[j].p)).any(|j| forward(j) || backward(j))
+}
+
+fn same_bulge(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Attachments to the arc segments of a polyline whose vertices may have got other numbers: each
+/// goes to the same arc. With as many vertices as before it keeps its number, also where another arc
+/// comes to lie on the old place of its own, unless the outline came to lie on itself: a command that
+/// gives the vertices other numbers moves the attachments itself ([`follow_step`]). When vertices were
+/// added or removed, it goes to what is left of its arc, and is dropped when nothing is.
+fn follow_segments(assoc: &mut Vec<DimAssoc>, was: &Dimension, before: &Drawing, after: &Drawing) {
+    let arrow = arrow_angle(assoc);
+    assoc.retain_mut(|a| {
+        // A link the command itself moved names the segment already.
+        let Some(segment) = segment_of(&a.snap).filter(|_| was.assoc.contains(a)) else { return true };
+        let Some((p, q)) = polyline(before, a.handle).zip(polyline(after, a.handle)) else { return true };
+        // A damaged link names no segment.
+        if segment >= p.vertices.len() {
+            return false;
+        }
+        if p.vertices.len() == q.vertices.len() && p.closed == q.closed && !reordered(p, q) {
+            return true;
+        }
+        let Some((_, to)) = segment_arc(p, segment).and_then(|arc| find_segment(q, &arc, arrow)) else { return false };
+        a.snap = on_segment(&a.snap, to);
+        true
+    });
 }
 
 /// Recompute an associative dimension's definition points from its objects. Attachments that
@@ -354,6 +627,10 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
 fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing, paper: bool) -> (Dimension, Vec2) {
     let mut carry_axis = None;
     let mut nd = dm.clone();
+    match turned(dm, prev, after) {
+        Some(assoc) => nd.assoc = assoc,
+        None => follow_segments(&mut nd.assoc, prev.unwrap_or(dm), before, after),
+    }
     let mut deltas: Vec<Vec2> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     let was = prev.unwrap_or(dm);
@@ -562,7 +839,7 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                     src_changed(before, d, a.handle)
                         || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
                         || prev.is_some_and(|p| !p.assoc.contains(a))
-                });
+                }) || turned(dm, prev, d).is_some();
                 let followed = touched.then(|| recompute_carrying(dm, prev, before, d, paper)).filter(|(nd, _)| nd != dm);
                 // A command that moved the dimension's points along with its objects leaves
                 // nothing to follow, but the cached measurement still has to be refreshed.

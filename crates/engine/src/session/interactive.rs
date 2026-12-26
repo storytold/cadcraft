@@ -77,9 +77,9 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
+        self.last_command_number = self.commands_started;
         if self.command_origin == Origin::Person {
-            self.person_starts = self.person_starts.wrapping_add(1);
-            self.person_last = Some(id.to_string());
+            self.count_person_start(id);
         }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
@@ -178,7 +178,7 @@ impl Session {
         // Not a routine's own input, nor the lines of a script it started.
         if self.lisp_running() && !self.program_input && !self.in_script {
             let newer = self.lisp_person_starts().is_some_and(|starts| starts != self.person_starts);
-            return self.person_last.as_deref().filter(|_| newer);
+            return self.person_last.as_ref().filter(|_| newer).map(|(name, _)| name.as_str());
         }
         let last = self.last_command.as_deref()?;
         match &self.repeat_lisp {
@@ -197,6 +197,15 @@ impl Session {
         }
     }
 
+    /// The number in `commands_started` of the start that [`Session::repeat_command`] names.
+    pub fn repeat_command_number(&self) -> u64 {
+        // While a routine runs its own input or a script it started, as in `repeat_command`.
+        if self.lisp_running() && !self.program_input && !self.in_script {
+            return self.person_last.as_ref().map_or(self.last_command_number, |(_, number)| *number);
+        }
+        self.last_command_number
+    }
+
     /// Run the LISP-defined command `lower` (`f` is its `c:` function) as a command start.
     fn start_lisp_command(&mut self, lower: &str, f: crate::lisp::value::Value) -> Result<()> {
         self.commands_started = self.commands_started.wrapping_add(1);
@@ -204,6 +213,7 @@ impl Session {
             self.cancel();
         }
         self.last_command = Some(lower.to_string());
+        self.last_command_number = self.commands_started;
         self.repeat_lisp = self.state().ok().map(|s| (lower.to_string(), s.uid));
         self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
         // Enter repeats this command, not the last one the routine ran itself.
@@ -223,7 +233,7 @@ impl Session {
     /// A command a person started: a routine that waits leaves Repeat on it.
     fn count_person_start(&mut self, id: &str) {
         self.person_starts = self.person_starts.wrapping_add(1);
-        self.person_last = Some(id.to_string());
+        self.person_last = Some((id.to_string(), self.last_command_number));
     }
 
     /// [`Session::start`] with the command's origin recorded for its whole life.
@@ -288,6 +298,27 @@ impl Session {
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
             return self.input(Input::Keyword("Undo".into()));
         }
+        // Capture the active drawing before any cancellation or deferred-answer settling in the
+        // barrier check, so a history start cannot act on another drawing if a LISP `*error*`
+        // handler switches drawings during cancellation.
+        let history_target = (!nested && matches!(spec.id, "u" | "undo" | "redo" | "mredo")).then(|| self.try_state().map(|st| st.uid)).flatten();
+        // Check REFCLOSE Save barriers before cancelling the waiting command, so a refused U
+        // leaves it (and any paused LISP routine) intact rather than refusing after cancel. UNDO
+        // only opens its option prompt here: it cancels the waiting command as any command does,
+        // and a count or Back chosen there is refused by the check in `run_undo`.
+        if !nested
+            && spec.id == "u"
+            && self.running.is_some()
+            && self.try_state().is_some_and(|st| st.undo_ctl.control != crate::undoctl::Control::None)
+        {
+            let refused = self.undo_barrier_before_cancel()?;
+            if let Some(target) = history_target {
+                self.require_history_target(target, spec.id)?;
+            }
+            if let Some(why) = refused {
+                return Err(EngineError::Other(why));
+            }
+        }
         if !nested {
             // The command this one replaces is cancelled first: its cancellation can run a paused
             // LISP routine's `*error*` handler, and a handler that starts a command records that
@@ -299,6 +330,9 @@ impl Session {
                 let expects = self.paste_expects.take();
                 self.cancel();
                 self.paste_expects = expects;
+            }
+            if let Some(target) = history_target {
+                self.require_history_target(target, spec.id)?;
             }
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
@@ -315,6 +349,7 @@ impl Session {
             self.echo(format!(">>{}", spec.id.to_ascii_uppercase()));
         } else {
             self.last_command = Some(spec.id.to_string());
+            self.last_command_number = self.commands_started;
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
         }
         match spec.interactive {
@@ -605,7 +640,10 @@ impl Session {
                 let store = d.space(&space);
                 let frozen = self.viewport_frozen();
                 let picked = match tl.as_str() {
-                    "all" => store.map(|s| s.iter().filter(|e| select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect()),
+                    "all" => store.map(|s| {
+                        let shown = select::Shown::new(d, frozen);
+                        s.iter().filter(|e| shown.selectable(&space, e)).map(|e| e.handle).collect()
+                    }),
                     "l" | "last" => store.and_then(|s| select::last_in(s, &space, frozen)).map(|h| vec![h]),
                     "p" | "previous" => {
                         let st = self.state()?;
@@ -841,8 +879,13 @@ impl Session {
         if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
-            st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
-            st.revision += 1;
+            let dup = st.undo.last().is_some_and(|last| Arc::ptr_eq(&last.doc, &run.before) && last.selection == run.selection_before);
+            if dup {
+                st.redo.clear();
+            } else {
+                st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
+                st.revision += 1;
+            }
         }
         // The routine's own undo step starts after the command it was started in.
         if host {
@@ -1144,6 +1187,35 @@ impl Session {
         let extra = d.extra.iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k.clone() }).collect();
         Some((d, extra))
     }
+    /// The running IMAGEADJUST ([`Interactive::image_adjust`]), also while a transparent command
+    /// (`'ZOOM`) holds it up.
+    pub fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        let mut a = [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.image_adjust())?;
+        // Another command can change the images meanwhile (a transparent one, the control channel).
+        a.shared = crate::ImageSettings::common(self, &a.images).unwrap_or_default();
+        Some(a)
+    }
+
+    /// Change what the running IMAGEADJUST has set; nothing without one.
+    pub fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        // As in the array window: the value the frames are working out comes first.
+        self.lisp_settle_answer();
+        if let Some(r) = self.running.as_mut() {
+            r.machine.set_image_adjust(set);
+        }
+    }
+
+    /// Finish the running IMAGEADJUST and keep its values: `Ok(true)` when the command ended,
+    /// `Ok(false)` when there is none or it is still asking for images.
+    pub fn commit_image_adjust(&mut self) -> Result<bool> {
+        self.lisp_settle_answer();
+        if !self.running.as_ref().and_then(|r| r.machine.image_adjust()).is_some_and(|a| !a.images.is_empty()) {
+            return Ok(false);
+        }
+        self.feed(Some(Input::Keyword("eXit".into())))?;
+        Ok(self.running.is_none())
+    }
+
     /// The live parameters of the running array command ([`Interactive::array_live`]).
     pub fn array_live(&self) -> Option<crate::ArrayLive> {
         let r = self.running.as_ref()?;

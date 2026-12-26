@@ -470,6 +470,13 @@ pub trait Interactive: Send {
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
+    /// Image window and the canvas, which shows them before they are kept.
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        None
+    }
+    /// Replace what the running IMAGEADJUST has set, as the window's sliders change it.
+    fn set_image_adjust(&mut self, _set: crate::ImageSettings) {}
     /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None
@@ -495,6 +502,11 @@ pub trait Interactive: Send {
     /// Ask the next canvas point to be the polar centre. False when the command has no centre.
     fn array_pick_center(&mut self) -> bool {
         false
+    }
+    /// The layout viewport handle whose view twist this command edits and records on exit
+    /// (DVIEW), if any.
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        None
     }
 }
 

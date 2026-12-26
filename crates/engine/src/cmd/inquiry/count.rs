@@ -9,7 +9,7 @@ use cadcraft_doc::{CellStyle, Drawing, Entity, EntityKind, Handle, Insert, MAX_B
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
-use super::super::table::{fit_columns, make_table, text_col_width};
+use super::super::table::{fit_all_rows, fit_columns, make_table, text_col_width};
 use super::super::{bad, bool_or, point_req, str_param, targets};
 
 use super::SelfCheck;
@@ -458,6 +458,8 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
         let share = missing / table.col_widths.len() as f64;
         table.col_widths.iter_mut().for_each(|w| *w += share);
     }
+    // Last: a row grows for the width its text has now, and never shrinks.
+    fit_all_rows(s.doc()?, &mut table);
     let h = s.add_entity(EntityKind::Table(table))?;
     Ok(json!({
         "handle": h.hex(),
