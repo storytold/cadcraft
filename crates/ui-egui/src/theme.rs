@@ -1958,6 +1958,11 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "the installed Chinese face is not first:\n{}", wrong.join("\n"));
+
+        // It sits on the Latin baseline, as the faces the on-demand loader adds do.
+        let definitions = stack_with_embedded_japanese("zh", true).flat_definitions();
+        let tweak = &definitions.font_data["system-han"].tweak;
+        assert!(matches!(tweak.fallback_align, egui::epaint::text::FallbackAlign::Baseline), "{:?}", tweak.fallback_align);
     }
 
     /// The other interfaces keep the order they have: an installed Chinese face is not put before the
@@ -1981,9 +1986,7 @@ mod tests {
     /// added to the chain: the on-demand loader supplies the Han characters.
     #[test]
     fn no_installed_face_is_added_when_no_embedded_face_draws_han() {
-        let japanese: &'static [u8] = Box::leak(han_font("BIZ UDPGothic").into_boxed_slice());
-        let embedded = craft_ui::fonts::EmbeddedFace::new("BIZ UDPGothic", "Regular", &["Jpan", "Latn"], japanese);
-        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).craft_faces(&[embedded]).ui_language("zh").stack();
+        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).ui_language("zh").stack();
         let installed = Some(egui::FontData::from_owned(han_font("Installed Chinese")));
         let stack = super::finish_font_stack(stack, "zh", installed, &[]);
         for family in [craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()] {
