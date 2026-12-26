@@ -118,18 +118,25 @@ fn usable_radial_geometry((c, r): &(Vec2, f64)) -> bool {
     c.is_finite() && r.is_finite() && *r > 0.0
 }
 
-/// Radial geometry plus whether the source was a polyline arc, rather than a circle or arc entity.
+/// Radial geometry and the object it was taken from: a circle or arc, or a polyline with the
+/// index of its arc segment. A circle or arc inside a block reference has no source to attach to.
 #[derive(Clone, Copy)]
 pub(super) struct RadialTarget {
     pub(super) geometry: (Vec2, f64),
-    from_polyline: bool,
+    source: Option<(Handle, Option<usize>)>,
 }
 
 impl RadialTarget {
-    pub(super) fn add_dim(self, s: &mut Session, k: EntityKind) -> Result<Handle> {
-        // The radial association cannot represent a polyline segment yet. Do not let its geometry
-        // match an unrelated circle or arc with the same centre and radius (#3744).
-        add_dim_with_auto_assoc(s, k, !self.from_polyline)
+    /// Add the dimension attached to its source, never to another curve that has the same centre
+    /// and radius (#3744).
+    pub(super) fn add_dim(self, s: &mut Session, mut k: EntityKind) -> Result<Handle> {
+        if let EntityKind::Dimension(dm) = &mut k
+            && let Some((h, segment)) = self.source
+            && assoc_enabled(s)
+        {
+            dm.assoc = crate::assoc::radial_assoc(s.doc()?, h, segment, dm.kind == DimKind::Diameter, dm.defpt.xy(), dm.p15.xy());
+        }
+        add_dim_with_auto_assoc(s, k, false)
     }
 }
 
@@ -137,19 +144,21 @@ impl RadialTarget {
 /// segment at `pick`, or a polyline's sole arc segment when `pick` is omitted.
 pub(super) fn radial_of(s: &Session, h: Handle, pick: Option<Vec2>) -> Option<RadialTarget> {
     if let Some(geometry) = circle_of(s, h) {
-        return Some(RadialTarget { geometry, from_polyline: false });
+        return Some(RadialTarget { geometry, source: Some((h, None)) });
     }
     let EntityKind::LwPolyline(pl) = &s.doc().ok()?.entity(h)?.kind else { return None };
-    if let Some(p) = pick {
-        let Segment::Arc { arc, .. } = segment_at(s, h, p)? else { return None };
-        return Some((arc.center, arc.radius)).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: true });
-    }
-    let mut arcs = cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: pl.closed }.segments().into_iter().filter_map(|seg| match seg {
-        Segment::Arc { arc, .. } => Some((arc.center, arc.radius)),
-        Segment::Line(_) => None,
-    });
-    let first = arcs.next()?;
-    arcs.next().is_none().then_some(first).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: true })
+    let mut arcs = crate::assoc::arc_segments(pl);
+    let (i, arc) = if let Some(p) = pick {
+        let Segment::Arc { arc: picked, .. } = segment_at(s, h, p)? else { return None };
+        arcs.find(|(_, arc)| *arc == picked)?
+    } else {
+        let only = arcs.next()?;
+        if arcs.next().is_some() {
+            return None;
+        }
+        only
+    };
+    Some((arc.center, arc.radius)).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, source: Some((h, Some(i))) })
 }
 
 /// The dimension line location of a radius/diameter dimension puts the text there, inside or
@@ -224,7 +233,7 @@ pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<RadialTarget> {
             nearest = Some((dist, circle));
         }
     });
-    nearest.and_then(|(_, c)| c).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: false })
+    nearest.and_then(|(_, c)| c).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, source: None })
 }
 
 /// The straight or curved piece of `h` picked at `p`: a line, an arc, or the polyline segment nearest `p`.
