@@ -326,16 +326,21 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// Handles for the command line, the first [`SHOWN`] of them, each with the tags it is listed
+/// for (`{handle, tags}` or `{reference, tags}`): "1A (PART, QTY)".
+pub(super) fn listed(list: &[Value], between: &str) -> String {
+    let entry = |v: &Value| match (v["handle"].as_str().or(v["reference"].as_str()), v["tags"].as_array()) {
+        (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+        _ => v.as_str().unwrap_or("").to_string(),
+    };
+    let more = if list.len() > SHOWN { format!(" (and {} more)", list.len() - SHOWN) } else { String::new() };
+    format!("{}{more}", list.iter().take(SHOWN).map(entry).collect::<Vec<_>>().join(between))
+}
+
 /// The report at the command line: what changed, then each kind of row left alone.
 fn echo_report(s: &mut Session, r: &Value) {
     let n = |k: &str| r[k].as_u64().unwrap_or(0);
     s.echo(format!("{} attribute values changed in {} block references.", n("changed"), n("references")));
-    // A handle, with the tags it is listed for: "1A (PART, QTY)".
-    let entry = |v: &Value| match (v["reference"].as_str(), v["tags"].as_array()) {
-        (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
-        _ => v.as_str().unwrap_or("").to_string(),
-    };
-    let list = |k: &str| -> Vec<String> { r[k].as_array().map(|a| a.iter().map(entry).collect()).unwrap_or_default() };
     for (key, what) in [
         ("notFound", "Handles not found"),
         ("notBlockReferences", "Not block references"),
@@ -343,13 +348,9 @@ fn echo_report(s: &mut Session, r: &Value) {
         ("unknownTags", "Values for tags the reference does not have, ignored"),
         ("constantTags", "Constant attributes, left unchanged"),
     ] {
-        let hs = list(key);
-        if hs.is_empty() {
-            continue;
-        }
-        let more = if hs.len() > SHOWN { format!(" (and {} more)", hs.len() - SHOWN) } else { String::new() };
+        let Some(hs) = r[key].as_array().filter(|a| !a.is_empty()) else { continue };
         let between = if key.ends_with("Tags") { "; " } else { ", " };
-        s.echo(format!("{what}: {}{more}", hs.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(between)));
+        s.echo(format!("{what}: {}", listed(hs, between)));
     }
 }
 

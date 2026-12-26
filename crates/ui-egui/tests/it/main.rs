@@ -69,6 +69,7 @@ mod pickdrag;
 mod plot_scale_list;
 mod press_first_clicks;
 mod properties_described;
+mod properties_polyline3d;
 mod properties_units;
 mod qselect_dialog;
 mod quick_properties;
@@ -89,6 +90,7 @@ mod spacemouse_questions;
 mod status_bar_toggles;
 mod style_dialogs;
 mod system_cursor;
+mod tab_wheel;
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
 mod text_double_click;

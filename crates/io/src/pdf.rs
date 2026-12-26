@@ -1088,7 +1088,7 @@ struct StrokeStyle {
 
 /// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
 /// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
-fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+pub(crate) fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
     let (w, h) = (r.width(), r.height());
     let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
@@ -1443,7 +1443,7 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     if !det.is_finite() || det == 0.0 {
         return;
     }
-    let text = g.ch.to_string();
+    let text = format!("{}{}", g.ch, t.joined);
     let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(g.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
     // The writer sets glyphs upright on a y-down surface: flip the em's y axis back.
     s.push_transform(&Transform::from_row(a, b, -c, -d, e, f));

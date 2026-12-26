@@ -7,7 +7,9 @@ use super::{CadApp, Handle, Input, Vec2};
 /// spreads a notch over several frames, so quick notches lag behind the wheel. On the desktop,
 /// units convert to points as egui does (a line is `line_scroll_speed` points, a page the view's
 /// height). On the web, a browser that doesn't count in pixels sends 3 lines (Firefox's default) or
-/// 1 page for a notch, so those convert to one [`WHEEL_NOTCH`]. Events egui turns into a pinch zoom
+/// 1 page for a notch, so those convert to one [`WHEEL_NOTCH`]. macOS speeds a wheel up: the faster it
+/// turns, the more lines each event has, hundreds from a free-spinning one. Such an event, which
+/// names a wheel as its source, counts for one notch at most (#4930). Events egui turns into a pinch zoom
 /// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does.
 pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOptions, page: f32) -> f32 {
     let (line, page) = if cfg!(target_arch = "wasm32") {
@@ -19,15 +21,15 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
     let points: f32 = events
         .iter()
         .filter_map(|e| match e {
-            egui::Event::MouseWheel { unit, delta, modifiers, .. }
+            egui::Event::MouseWheel { unit, delta, source, modifiers, .. }
                 if !modifiers.matches_any(opts.zoom_modifier) && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
             {
-                let per = match unit {
-                    egui::MouseWheelUnit::Point => 1.0,
-                    egui::MouseWheelUnit::Line => line,
-                    egui::MouseWheelUnit::Page => page,
-                };
-                Some(delta.y * per)
+                Some(match (unit, source) {
+                    (egui::MouseWheelUnit::Point, _) => delta.y,
+                    (egui::MouseWheelUnit::Line, egui::MouseWheelSource::Wheel) => delta.y.clamp(-1.0, 1.0) * line,
+                    (egui::MouseWheelUnit::Line, _) => delta.y * line,
+                    (egui::MouseWheelUnit::Page, _) => delta.y * page,
+                })
             }
             _ => None,
         })

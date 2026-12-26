@@ -73,7 +73,7 @@ impl Session {
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
-        if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, id) {
+        if let Some(why) = cmd::blocks::bedit::refused_interactive_in_editor(self, id) {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
@@ -221,7 +221,7 @@ impl Session {
             self.command_origin = origin;
         }
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
-        if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
+        if let Some(why) = cmd::blocks::bedit::refused_interactive_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
         if nested {
@@ -807,7 +807,7 @@ impl Session {
     /// Where a picked point lands: the document, the drawing the Block Editor has on show in it,
     /// its tab and the MSPACE viewport entered, and how many space switches have been made
     /// ([`Session::space_switches`]): a round trip to the same space is not the same stay in it.
-    fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
+    pub(crate) fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
         let st = self.state().ok()?;
         Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h), self.space_switches))
     }

@@ -19,6 +19,7 @@ pub(super) mod areas;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
+mod new_viewport;
 mod prompts;
 mod viewports;
 
@@ -55,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("mview", "Viewports", run_mview)
             .alias(&["mv"])
             .params(
-                "{option?: fit|polygonal|object|on|off|lock|restore, p1?, p2? (default: printable area), count?: 1-4, arrangement?: vertical|horizontal|left|right|above|below, points?: [[x,y]…] + bulges? (polygonal), object? (closed object to clip by), handles? + locked? (on/off/lock), name? (restore: a model space viewport configuration, default *Active; its viewports fill p1-p2 or the printable area), layout?}",
+                "{option?: fit|polygonal|object|on|off|lock|new|restore, p1?, p2? (default: printable area), count?: 1-4, arrangement?: vertical|horizontal|left|right|above|below, points?: [[x,y]…] + bulges? (polygonal), object? (closed object to clip by), handles? + locked? (on/off/lock), name? (restore: a model space viewport configuration, default *Active; its viewports fill p1-p2 or the printable area), layout?} | {option: new, window: [[x1,y1],[x2,y2]] (the model area to show), scale?: paper units per model unit | \"1:50\" | a name from the scale list (default: the largest listed at which the area fits in the printable area, or 1:200, 1:500… when none does), at?: [x,y] the viewport's center (default: the middle of the printable area), locked?: bool (default true), layout?} → {viewports, scale, scaleName, width, height, locked, onSheet (all of it is in the printable area)}",
             )
             .interactive(|_| Ok(Box::new(MviewM::new(1, true)))),
         CommandSpec::new("mview.polygonal", "Polygonal Viewport", |s, p| run_mview(s, &viewports::with(p.clone(), "option", json!("polygonal"))))
@@ -159,6 +160,14 @@ fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewpo
         .unwrap_or_default()
 }
 
+impl Session {
+    /// The viewport of the layout shown that MSPACE's `at` means: the topmost one under a point of
+    /// the sheet. MSPACE can still refuse it, when it shows the model from below.
+    pub fn viewport_at(&self, at: Vec2) -> Option<Handle> {
+        viewports::viewport_at(self, at)
+    }
+}
+
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     let vps = layout_viewports(s)?;
     let at = p.get("at").and_then(|v| Some(Vec2::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)));
@@ -169,11 +178,16 @@ fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
         viewports::viewport_at(s, a).ok_or_else(|| bad("mspace", "no viewport at that point"))?
     } else {
         let last = s.state()?.mspace;
-        match last.filter(|h| vps.iter().any(|(x, _)| x == h)).or_else(|| vps.first().map(|(h, _)| *h)) {
+        // One seen from below only when there is no other, to say why it can't be entered.
+        let open = || vps.iter().filter(|(_, v)| !v.from_below);
+        match open().find(|(h, _)| Some(*h) == last).or_else(|| open().next()).or(vps.first()).map(|(h, _)| *h) {
             Some(h) => h,
             None => return Err(bad("mspace", "There are no active model space viewports.")),
         }
     };
+    if vps.iter().any(|(h, v)| *h == pick && v.from_below) {
+        return Err(crate::EngineError::Other("This viewport shows the model from below. Edit the model on the Model tab.".into()));
+    }
     let st = s.state_mut()?;
     st.mspace = Some(pick);
     st.selection.clear();
@@ -613,6 +627,9 @@ fn printable(s: &Session, layout: &str) -> Result<Bounds2> {
 
 /// The layout a viewport command acts on: `layout` param or the current layout.
 fn target_layout(s: &Session, cmd: &str, p: &Value) -> Result<Space> {
+    if let Some(why) = super::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     if let Some(n) = str_param(p, "layout") {
         return Ok(Space::Paper(layout_name(cmd, s.doc()?, n)?));
     }
@@ -767,6 +784,7 @@ fn viewport_json(h: Handle, v: &Viewport) -> Value {
         "viewCenter": [v.view_center.x, v.view_center.y],
         "viewHeight": v.view_height,
         "twist": v.view_twist().to_degrees(),
+        "fromBelow": v.from_below,
         "scale": if v.view_height > 0.0 { v.height / v.view_height } else { 0.0 },
         "locked": v.locked,
         "on": v.on,
@@ -974,6 +992,9 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
             "devices": super::plotters::device_names(),
         }));
     };
+    if changes && let Some(why) = super::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
     // The standard size the layout had before this call, so that resubmitting it (the Plot
     // dialog's Apply to Layout always sends `paper`) keeps the layout's paper units.
