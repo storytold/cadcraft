@@ -5,10 +5,11 @@
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
 # "added as {name}" is wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT ISOLATE and U+2069 POP
 # DIRECTIONAL ISOLATE: its line starts with a Latin paper name, and without them {name} is shown away from its words.
+# " or [" starts with an invisible U+200E LEFT-TO-RIGHT MARK, which keeps the bracket beside the options after it.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
-	 or [	 أو [
+	 or [	‎ أو [
 	% of all commits	% من كل الإيداعات
 	* Wildcard Match	* مطابقة أحرف البدل
 	*VARIES*	*متفاوت*
