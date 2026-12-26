@@ -268,6 +268,15 @@ impl Interactive for Guarded {
             false
         })
     }
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.viewport_edit_target())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
 }
 
 #[cfg(test)]
