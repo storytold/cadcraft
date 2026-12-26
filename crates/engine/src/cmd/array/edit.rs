@@ -234,6 +234,24 @@ fn source_key_point(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Result<Vec2> 
     nearest_key_point(src.entities.iter().map(|e| e.as_ref()), &m, at)?.ok_or_else(|| other("The source objects have no key point; specify a point."))
 }
 
+/// Add a copy of `block` to the drawing, its base point moved by `by`. The original can stay in use
+/// (by a copy of the array), so the objects take new handles: `copies` gets (original, copy).
+fn add_rebased(d: &mut Drawing, block: &Block, by: Vec2, copies: &mut Vec<(Handle, Handle)>) -> String {
+    let mut nb = block.clone();
+    nb.base = (nb.base.xy() + by).to3(nb.base.z);
+    nb.name = d.anonymous_block_name("*U");
+    nb.entities = Block::new("").entities;
+    for e in block.entities.iter() {
+        let mut ne = (**e).clone();
+        ne.handle = d.new_handle();
+        copies.push((e.handle, ne.handle));
+        nb.entities.push(ne);
+    }
+    let name = nb.name.clone();
+    d.blocks.insert(name.clone(), Arc::new(nb));
+    name
+}
+
 /// Move the base point of array `h` to world point `base` without moving the items.
 fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     let d = s.doc()?;
@@ -244,13 +262,10 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
         return Err(other("Requires a valid base point."));
     }
     // The source block keeps its objects; its base point moves with the array's.
-    let src = d.block(&p.source).ok_or_else(|| other("The array's source block is missing."))?;
-    let mut ns = (**src).clone();
-    ns.base = (ns.base.xy() + b).to3(ns.base.z);
+    let src = d.block(&p.source).cloned().ok_or_else(|| other("The array's source block is missing."))?;
     let d = s.doc_mut()?;
-    ns.name = d.anonymous_block_name("*U");
-    p.source.clone_from(&ns.name);
-    d.blocks.insert(ns.name.clone(), Arc::new(ns));
+    let mut copies = Vec::new();
+    p.source = add_rebased(d, &src, b, &mut copies);
     // A replacement is placed as the source is, so its base point moves the same way (each block
     // once, however many items share it), also one outside the grid: it comes back when the array grows.
     let mut moved: HashMap<String, String> = HashMap::new();
@@ -261,13 +276,10 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
             continue;
         }
         let Some(rb) = d.block(&r.block).cloned() else { continue };
-        let mut nb = (*rb).clone();
-        nb.base = (nb.base.xy() + b).to3(nb.base.z);
-        nb.name = d.anonymous_block_name("*U");
-        moved.insert(key, nb.name.clone());
-        r.block.clone_from(&nb.name);
-        d.blocks.insert(nb.name.clone(), Arc::new(nb));
+        r.block = add_rebased(d, &rb, b, &mut copies);
+        moved.insert(key, r.block.clone());
     }
+    super::super::merge::copy_representations(s, &copies)?;
     if let ArrayKind::Polar(k) = &mut p.kind {
         k.center -= b;
     }

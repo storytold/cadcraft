@@ -368,3 +368,38 @@ fn two_arrays_of_one_reference_pasted_together_stay_dynamic() {
     let widths: Vec<_> = doors.iter().map(|h| property(&mut s, *h, "Width")).collect();
     assert_eq!(widths, ["36.0000", "30.0000", "30.0000", "30.0000", "30.0000", "30.0000"].map(|w| json!(w)));
 }
+
+/// ARRAYEDIT's base point gives a copied array blocks of its own: saved, the objects in them are not
+/// the ones of the array it was copied from, so the items of both are still dynamic in the file, a
+/// replaced item too.
+#[test]
+fn an_array_and_its_copy_with_another_base_point_stay_dynamic_once_saved() {
+    let (mut s, h) = door();
+    s.execute("copy", &json!({ "handles": [h.hex()], "delta": [0, 1000] })).unwrap();
+    let other = references(&s).into_iter().find(|c| *c != h).unwrap();
+    set(&mut s, other, "Width", "36");
+    let grid = json!({ "handles": [h.hex()], "rows": 1, "cols": 3, "rowSpacing": 200, "colSpacing": 200, "associative": true });
+    s.execute("arrayrect", &grid).unwrap();
+    let array = references(&s).into_iter().find(|c| *c != other).unwrap();
+    let item = json!({ "handles": [other.hex()], "base": [100, 1000], "items": [[1, 0, 0]] });
+    s.execute("arrayedit", &json!({ "handle": array.hex(), "replace": item })).unwrap();
+    s.execute("erase", &json!({ "handles": [other.hex()] })).unwrap();
+    s.execute("copy", &json!({ "handles": [array.hex()], "delta": [0, 500] })).unwrap();
+    let copy = *references(&s).last().unwrap();
+    s.execute("arrayedit", &json!({ "handle": copy.hex(), "base": [110, 500] })).unwrap();
+    for name in ["arrays.dxf", "arrays.dwg"] {
+        let mut r = reopened(&mut s, name);
+        for array in references(&r) {
+            r.execute("explode", &json!({ "handles": [array.hex()] })).unwrap();
+        }
+        // A replaced item comes out as a reference to the block its replacement is in.
+        for h in references(&r) {
+            if reference(&mut r, h).is_null() {
+                r.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+            }
+        }
+        let mut widths: Vec<String> = references(&r).into_iter().map(|h| property(&mut r, h, "Width").to_string()).collect();
+        widths.sort();
+        assert_eq!(widths, [r#""30.0000""#, r#""30.0000""#, r#""30.0000""#, r#""30.0000""#, r#""36.0000""#, r#""36.0000""#], "{name}");
+    }
+}
