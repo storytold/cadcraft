@@ -270,20 +270,15 @@ fn load(text: &str, path: Option<String>) -> (usize, Vec<String>) {
 
 /// ALIASEDIT `{file? | text?, set?: {alias: command}, remove?: [alias], builtin?: {alias: bool},
 /// clear?: bool}`: load an alias file (replacing the user aliases), clear them, add and remove single
-/// aliases, or turn built-in ones off (`false`) and on. Clearing turns them all on.
+/// aliases, or turn built-in ones off (`false`) and on. Clearing turns them all on. The whole request
+/// is checked first: a refused one changes nothing.
 fn run_aliasedit(_s: &mut Session, p: &Value) -> Result<Value> {
-    let mut warnings = Vec::new();
-    let mut added = 0;
-    if bool_or(p, "clear", false) {
-        let mut st = store();
-        st.map.clear();
-        st.off.clear();
-        st.file = None;
-    }
-    if let Some((text, source)) = support_text("aliasedit", p, "file", "text")? {
+    let clear = bool_or(p, "clear", false);
+    let loaded = support_text("aliasedit", p, "file", "text")?.map(|(text, source)| {
         let path = p.get("file").and_then(Value::as_str).map(|_| source);
-        (added, warnings) = load(&text, path);
-    }
+        (parse(&text), path)
+    });
+    let mut set = Vec::new();
     match p.get("set") {
         None | Some(Value::Null) => {}
         Some(Value::Object(m)) => {
@@ -291,48 +286,63 @@ fn run_aliasedit(_s: &mut Session, p: &Value) -> Result<Value> {
                 let name = alias_name(alias).map_err(|e| bad("aliasedit", e))?;
                 let target = target.as_str().ok_or_else(|| bad("aliasedit", format!("{alias}: the command must be a name")))?;
                 let id = command_id(target).ok_or_else(|| bad("aliasedit", format!("{alias}: unknown command {target}")))?;
-                let mut st = store();
-                if !st.map.contains_key(&name) && st.map.len() >= MAX_ALIASES {
-                    return Err(bad("aliasedit", format!("more than {MAX_ALIASES} aliases")));
-                }
-                st.map.insert(name, id);
-                added += 1;
+                set.push((name, id));
             }
         }
         Some(_) => return Err(bad("aliasedit", "`set` is an object {alias: command}")),
     }
-    match p.get("remove") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(a)) => {
-            let mut st = store();
-            for v in a {
-                if let Some(n) = v.as_str() {
-                    st.map.remove(&n.trim().to_ascii_lowercase());
-                }
-            }
-        }
+    let remove: Vec<String> = match p.get("remove") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|n| n.trim().to_ascii_lowercase()).collect(),
         Some(_) => return Err(bad("aliasedit", "`remove` is a list of aliases")),
-    }
+    };
+    let mut built_in = Vec::new();
     match p.get("builtin") {
         None | Some(Value::Null) => {}
         Some(Value::Object(m)) => {
-            let mut changes = Vec::with_capacity(m.len());
             for (alias, on) in m {
                 let name = built_in_name(alias).ok_or_else(|| bad("aliasedit", format!("{alias} is not a built-in alias")))?;
                 let on = on.as_bool().ok_or_else(|| bad("aliasedit", format!("{alias}: true turns it on, false off")))?;
-                changes.push((name, on));
-            }
-            let mut st = store();
-            for (name, on) in changes {
-                if on {
-                    st.off.remove(&name);
-                } else {
-                    st.off.insert(name);
-                }
+                built_in.push((name, on));
             }
         }
         Some(_) => return Err(bad("aliasedit", "`builtin` is an object {alias: true or false}")),
     }
+
+    let mut st = store();
+    let mut map = if clear || loaded.is_some() { BTreeMap::new() } else { st.map.clone() };
+    let (mut file, mut warnings, mut added) = (None, Vec::new(), 0);
+    if let Some(((aliases, notes), path)) = loaded {
+        (map, warnings, file) = (aliases, notes, path);
+        added = map.len();
+    }
+    for (name, id) in set {
+        if !map.contains_key(&name) && map.len() >= MAX_ALIASES {
+            return Err(bad("aliasedit", format!("more than {MAX_ALIASES} aliases")));
+        }
+        map.insert(name, id);
+        added += 1;
+    }
+    for name in &remove {
+        map.remove(name);
+    }
+    // Nothing can be refused from here on.
+    st.map = map;
+    if clear {
+        st.off.clear();
+        st.file = None;
+    }
+    if file.is_some() {
+        st.file = file;
+    }
+    for (name, on) in built_in {
+        if on {
+            st.off.remove(&name);
+        } else {
+            st.off.insert(name);
+        }
+    }
+    drop(st);
     Ok(listing(&warnings, added))
 }
 

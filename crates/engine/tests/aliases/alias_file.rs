@@ -318,3 +318,24 @@ fn a_built_in_alias_turned_off_starts_nothing_until_it_is_turned_on() {
     assert_eq!(resolve_alias("line"), "line");
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
 }
+
+#[test]
+fn a_refused_request_changes_nothing() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "clear": true, "set": { "myline": "line" }, "builtin": { "c": false } })).unwrap();
+    let before = s.execute("aliasedit", &json!({})).unwrap();
+    // Each has a valid part ahead of the refused one.
+    for refused in [
+        json!({ "clear": true, "builtin": { "circle": false } }),
+        json!({ "clear": true, "set": { "zzx": "nosuchcommand" } }),
+        json!({ "text": "ZZL, *LINE", "set": { "two words": "line" } }),
+        json!({ "set": { "zzq": "qsave" }, "remove": "myline" }),
+        json!({ "remove": ["myline"], "builtin": { "c": 1 } }),
+        json!({ "text": alias_prefix(MAX_ALIASES), "set": { "zzq": "qsave" } }),
+    ] {
+        assert!(s.execute("aliasedit", &refused).is_err());
+        assert_eq!(s.execute("aliasedit", &json!({})).unwrap(), before);
+    }
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+}
