@@ -1,7 +1,7 @@
 //! Snap queries through the same rectangular layout viewports that the renderer displays.
 
 use cadcraft_doc::{Drawing, EntityKind, Handle, Space, Viewport};
-use cadcraft_geom::{Bounds2, Vec2};
+use cadcraft_geom::{Bounds2, Mat3, Vec2};
 use serde::Serialize;
 
 use super::{Deferred, SnapCurve, SnapHit};
@@ -14,6 +14,17 @@ pub struct ViewportPoint {
     pub point: Vec2,
     /// Paper units per model unit at the time of the pick.
     pub scale: f64,
+    /// [`Viewport::model_to_paper_matrix`] at the time of the pick.
+    #[serde(skip)]
+    pub(crate) to_paper: Mat3,
+}
+
+impl ViewportPoint {
+    /// The model point the viewport shows `by` away from this one on the sheet.
+    pub(crate) fn moved(self, by: Vec2) -> Option<Self> {
+        let point = self.point + self.to_paper.inverse()?.apply_vec(by);
+        point.is_finite().then_some(Self { point, ..self })
+    }
 }
 
 pub(super) struct Projection<'a> {
@@ -62,7 +73,8 @@ impl<'a> Projection<'a> {
         if !hit.point.is_finite() || !self.paper_clip.contains(hit.point) {
             return None;
         }
-        hit.viewport = Some(ViewportPoint { viewport: self.handle, point: model_point, scale: self.scale });
+        let to_paper = self.viewport.model_to_paper_matrix();
+        hit.viewport = Some(ViewportPoint { viewport: self.handle, point: model_point, scale: self.scale, to_paper });
         if let Some(d) = hit.deferred {
             let curve = match d.curve {
                 SnapCurve::Circle { center, radius } => {
