@@ -98,6 +98,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{layout?: current | layouts?: [names] | \"all\" (the same changes to each, in one step), device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotOffset?: [x,y] mm (from the printable corner when center is false; each within the plot offset limit), plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
             ),
+        CommandSpec::new("modelpagesetup", "Model Page Setup", run_modelpagesetup)
+            .params(
+                "{device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|…, width?, height? (mm), landscape?, margins?: [l,b,r,t] mm, lineweights?, plotArea?: extents|display|limits|window, window?: [[x1,y1],[x2,y2]], scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|…, displayPlotStyles?: bool, plotTransparency?: bool} → {layout: \"Model\", page}: the model-space page setup (PLOT dialog's Apply to Model; kept in DXF)",
+            ),
         // PLOT and EXPORTPDF are undoable for what a plot keeps in the drawing (a folder table's
         // copy, Model's table); a plot that changes nothing leaves no undo step.
         CommandSpec::new("plot", "Print...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "plot")?, "plot"))
@@ -1129,6 +1133,138 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "layout": name, "page": serde_json::to_value(&page).unwrap_or(Value::Null) }))
 }
 
+/// Model space page setup for the Plot dialog's Apply to Model: the saved page setup a model-space
+/// plot (and the DXF writer) starts from. Model has no `layout` plot area: its areas are extents,
+/// display, limits and window.
+fn run_modelpagesetup(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "modelpagesetup";
+    let keys = [
+        "device",
+        "paper",
+        "width",
+        "height",
+        "landscape",
+        "margins",
+        "lineweights",
+        "plotArea",
+        "window",
+        "twist",
+        "scale",
+        "scaleToFit",
+        "center",
+        "plotStyleTable",
+        "displayPlotStyles",
+        "plotTransparency",
+    ];
+    let changes = keys.iter().any(|k| p.get(k).is_some());
+    let mut page = cadcraft_render::paper::model_page(s.doc()?);
+    if !changes {
+        return Ok(json!({ "layout": "Model", "page": serde_json::to_value(&page).unwrap_or(Value::Null) }));
+    }
+    let turned = p.get("landscape").and_then(Value::as_bool).filter(|l| *l != page.landscape);
+    if let Some(l) = turned {
+        page.landscape = l;
+    }
+    // A plotter's own papers (with their printable areas) come first.
+    let device_paper = super::plotters::page_device(cmd, p, &mut page)?;
+    if turned.is_some() && !device_paper && p.get("margins").is_none() {
+        page.margins_mm =
+            if page.landscape { super::plotters::landscape_margins(page.margins_mm) } else { super::plotters::portrait_margins(page.margins_mm) };
+    }
+    if let Some(paper) = p.get("paper").filter(|_| !device_paper) {
+        let n = paper.as_str().ok_or_else(|| bad(cmd, "`paper` must be a paper name"))?;
+        let ps = cadcraft_render::paper_size(n).ok_or_else(|| {
+            let known: Vec<&str> = cadcraft_render::PAPER_SIZES.iter().filter_map(|p| p.aliases.first().copied()).collect();
+            bad(cmd, format!("unknown paper size `{n}` (known: {})", known.join(", ")))
+        })?;
+        page.paper = ps.name.into();
+        page.width_mm = ps.width_mm;
+        page.height_mm = ps.height_mm;
+    }
+    let mm = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0 && *v <= 5080.0);
+    match (mm("width"), mm("height")) {
+        (Some(w), Some(h)) => super::plotters::set_custom_size(&mut page, w, h),
+        (None, None) if p.get("width").is_none() && p.get("height").is_none() => {}
+        _ => return Err(bad(cmd, "`width` and `height` (mm, 0-5080) are both required for a custom size")),
+    }
+    if let Some(m) = p.get("margins") {
+        // Exactly four numbers: a non-numeric or extra entry is refused, not filtered out.
+        let nums: Option<Vec<f64>> = m.as_array().filter(|a| a.len() == 4).and_then(|a| a.iter().map(Value::as_f64).collect());
+        match nums.as_deref() {
+            Some([l, b, r, t])
+                if l.is_finite()
+                    && b.is_finite()
+                    && r.is_finite()
+                    && t.is_finite()
+                    && [*l, *b, *r, *t].iter().all(|v| (0.0..=1000.0).contains(v)) =>
+            {
+                page.margins_mm = [*l, *b, *r, *t];
+            }
+            _ => return Err(bad(cmd, "`margins` must be [left, bottom, right, top] in mm")),
+        }
+    }
+    if let Some(v) = p.get("lineweights").and_then(Value::as_bool) {
+        page.lineweights = v;
+    }
+    if let Some(v) = p.get("scaleToFit").and_then(Value::as_bool) {
+        page.scale_to_fit = v;
+    }
+    if let Some(v) = p.get("center").and_then(Value::as_bool) {
+        page.center = v;
+    }
+    if let Some(v) = p.get("scale") {
+        page.scale = parse_scale(v).ok_or_else(|| bad(cmd, "`scale` must be positive"))?;
+    }
+    if let Some(v) = str_param(p, "plotArea") {
+        let v = v.to_ascii_lowercase();
+        if !["extents", "display", "limits", "window"].contains(&v.as_str()) {
+            return Err(bad(cmd, "`plotArea` must be extents, display, limits or window"));
+        }
+        page.plot_area = v;
+    }
+    if let Some(w) = p.get("window") {
+        let a = w.as_array().and_then(|a| a.first()).and_then(point_value);
+        let b = w.as_array().and_then(|a| a.get(1)).and_then(point_value);
+        let corners = match (a, b) {
+            (Some(a), Some(b)) if a.is_finite() && b.is_finite() => (a, b),
+            _ => return Err(bad(cmd, "`window` must be [[x1, y1], [x2, y2]] with two finite corners")),
+        };
+        let (a, b) = corners;
+        // A window picked in a turned view comes with that view's `twist` (degrees), as for
+        // PLOT: its corners are square to the view turned by it. The page setup has no view
+        // twist, so the window saved is a world rectangle: the bounds of the turned rectangle's
+        // four corners. Turning only the two corners would collapse a square pick at 45 degrees.
+        let twist = match sent_twist(p) {
+            Some(t) => {
+                let deg = t.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad(cmd, "`twist` must be a number of degrees"))?;
+                super::plotters::window_twist(deg)
+            }
+            None => 0.0,
+        };
+        let view = Bounds2::new(a.rotate(twist), b.rotate(twist));
+        if !super::plotters::has_area(&view, twist) {
+            return Err(bad(cmd, "`window` must be [[x1, y1], [x2, y2]] with two finite corners"));
+        }
+        let world = if twist == 0.0 { view } else { Bounds2::from_points(view.corners().map(|c| c.rotate(-twist))) };
+        page.plot_window = [world.min.x, world.min.y, world.max.x, world.max.y];
+    }
+    if let Some(v) = str_param(p, "plotStyleTable") {
+        page.plot_style_table = v.chars().take(260).collect();
+        plotstyle::keep_folder_copy(s.doc_mut()?, &page.plot_style_table);
+    }
+    if let Some(v) = p.get("displayPlotStyles").and_then(Value::as_bool) {
+        page.show_plot_styles = v;
+    }
+    if let Some(v) = p.get("plotTransparency").and_then(Value::as_bool) {
+        page.plot_transparency = v;
+    }
+    // Model paper units follow its paper: millimetres for ISO and user sizes, inches for ANSI/ARCH.
+    cadcraft_render::paper::apply_model_paper_units(&mut page);
+    s.doc_mut()?.model_page = Some(page.clone());
+    s.touch();
+    Ok(json!({ "layout": "Model", "page": serde_json::to_value(&page).unwrap_or(Value::Null) }))
+}
+
 // ---------- plotting ----------
 
 /// Most sheets in one plot (the PDF writer's own limit, `cadcraft_io::pdf::MAX_PAGES`).
@@ -1264,12 +1400,14 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // centre live in the session, while the drawing's saved `*Active` tiles stay at the first
     // tile's view (the untiled record alone follows view changes). Send the override when the
     // live view is turned or the saved tile is (an explicit zero suppresses a stale saved twist);
-    // an unrotated plot with no saved twist adds nothing to the plot options.
+    // an unrotated plot with no saved twist adds nothing to the plot options. An explicit
+    // `modelView` in the options (Multi-Plot's plan view for detected frames) is kept.
     let live_model_view = s.state().ok().and_then(|st| st.live_model_view());
     let live_twist = live_model_view.and_then(|v| Drawing::model_plot_twist(v.twist, v.center));
     let saved_twist = s.doc().ok().and_then(Drawing::active_model_view_twist);
     if let Some(v) = live_model_view
         && let Some(o) = opts.as_object_mut()
+        && o.get("modelView").is_none()
         && (live_twist.is_some() || saved_twist.is_some())
     {
         o.insert("modelView".into(), json!({ "twist": v.twist, "center": [v.center.x, v.center.y] }));

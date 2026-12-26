@@ -401,7 +401,19 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
     layout_objs.sort_by_key(|l| l.1);
     for (name, order, br, page, limits, flags) in layout_objs.iter() {
         if name.eq_ignore_ascii_case("Model") {
-            d.model_page = Some(page.clone());
+            // Older CADCraft versions wrote the legacy default page (ANSI A, extents, fit, not
+            // centred) into every saved drawing: it is no saved Model page setup, so read it back
+            // as the drawing's default page (keeping a remembered plot style table). An explicit
+            // Apply to Model that only unticked Center on an inch drawing has the same shape but
+            // carries its paper units (inches, from PSUNITS), so it is kept.
+            let legacy = page.paper_mm != Some(false) && cadcraft_render::paper::is_legacy_default_model_page(page);
+            d.model_page = Some(if legacy {
+                let mut default = cadcraft_render::paper::default_model_page(d);
+                default.plot_style_table.clone_from(&page.plot_style_table);
+                default
+            } else {
+                page.clone()
+            });
             d.model_layout_flags = *flags;
             continue;
         }

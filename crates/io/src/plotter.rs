@@ -126,7 +126,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
     let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
     let note = resolution_note(dpi, dpi * shrink, width, height);
-    let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
+    let lineweights = o.lineweights.unwrap_or(page.lineweights);
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
     // `scale` option or 1:1, as PDF plots it.
@@ -1056,6 +1056,33 @@ mod tests {
             let group = svg.split(&format!("<g clip-path=\"url(#{id})\">")).nth(1).expect("a group uses the clip").split("</g>").next().unwrap();
             assert!(group.contains("<polyline"), "the line is inside the clipped group: {svg}");
         }
+    }
+
+    /// A Model plot saved by `modelpagesetup` (a window) is the default of an SVG plot too;
+    /// an explicit window or plot area wins.
+    #[test]
+    fn svg_uses_the_saved_model_window_unless_the_options_override_it() {
+        let mut d = drawing();
+        d.model_page = Some(cadcraft_doc::PageSetup {
+            paper: "ISO A4 (210.00 x 297.00 MM)".into(),
+            width_mm: 210.0,
+            height_mm: 297.0,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [10.0, 5.0, 30.0, 15.0],
+            scale_to_fit: true,
+            center: true,
+            ..cadcraft_doc::PageSetup::default()
+        });
+        let view_box = |svg: &str| svg.split("viewBox=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let svg = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg"})).unwrap()).unwrap();
+        assert_eq!(view_box(&svg), "0 0 20.000000 10.000000", "the saved Model window is the SVG view");
+        // An explicit window overrides the saved one.
+        let svg = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg", "window": [[0.0, 0.0], [6.0, 4.0]]})).unwrap()).unwrap();
+        assert_eq!(view_box(&svg), "0 0 6.000000 4.000000", "an explicit window wins");
+        // An explicit Extents area plots the whole drawing, not the saved window.
+        let svg = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg", "plotArea": "extents"})).unwrap()).unwrap();
+        assert_ne!(view_box(&svg), "0 0 20.000000 10.000000", "Extents is not clipped to the saved window");
     }
 
     /// A layout with `window`/`scale` saved (any values, hostile ones included).
