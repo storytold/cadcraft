@@ -183,7 +183,11 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         Some(s) => {
             d.insert_temp(sel_id, s.clone());
         }
-        None => d.remove::<String>(sel_id),
+        None => {
+            d.remove::<String>(sel_id);
+            // A reference attached later under the same name starts from its own path.
+            d.remove::<(String, String)>(path_id);
+        }
     });
     if let Some(r) = selected.as_ref().and_then(|s| rows.iter().find(|r| &r.name == s)) {
         ui.add_space(8.0);

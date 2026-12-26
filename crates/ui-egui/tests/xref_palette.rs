@@ -102,16 +102,27 @@ fn a_typed_path_stays_with_its_reference() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::TextInput, "Saved Path").type_text("typed");
     h.run_steps(3);
-    assert!(shown(&h).contains("typed"));
+    let draft = shown(&h);
+    assert_ne!(draft, saved(&h, "site"));
     h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
     h.run_steps(3);
     assert_eq!(shown(&h), saved(&h, "site"), "the other drawing");
     h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
     h.run_steps(3);
-    assert!(shown(&h).contains("typed"), "still there in its own drawing");
+    assert_eq!(shown(&h), draft, "still there in its own drawing");
     h.state_mut().run("-xref", json!({ "option": "detach", "names": "site" })).unwrap();
     h.run_steps(3);
     assert_eq!(shown(&h), saved(&h, "tower"), "the reference selected after a detach");
+    h.get_by_role_and_label(Role::TextInput, "Saved Path").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Saved Path").type_text("typed");
+    h.run_steps(3);
+    assert_ne!(shown(&h), saved(&h, "tower"));
+    h.state_mut().run("-xref", json!({ "option": "detach", "names": "tower" })).unwrap();
+    h.run_steps(3);
+    attach(h.state_mut(), "tower", "tower.dxf");
+    h.run_steps(3);
+    assert_eq!(shown(&h), saved(&h, "tower"), "a new reference of the same name");
 }
 
 /// Window ▸ Reference Manager closes the palette when it is open, like Window ▸ QuickCalc; typed,
