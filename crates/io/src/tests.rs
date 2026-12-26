@@ -5633,19 +5633,46 @@ fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
 }
 
+/// New CLASS records name the application of their type in DXF (raster images; multileaders and
+/// wipeouts, #4450), and the generic one in the text for the DWG writer.
 #[test]
-fn raster_class_applications_in_dxf_and_dwg_bridge() {
+fn class_applications_in_dxf_and_dwg_bridge() {
     let mut d = Drawing::new_imperial();
     let image = Image { path: "logo.png".into(), ..Image::default() };
-    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0)];
+    let mleader = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        landing: Vec3::new(10.0, 5.0, 0.0),
+        dogleg: 2.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: None,
+    };
+    for kind in [EntityKind::Image(image), EntityKind::Wipeout(Wipeout { boundary }), EntityKind::MLeader(mleader)] {
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    d.header.set_i64("WIPEOUTFRAME", 0);
 
+    let wipeout = "WipeOut|ACAD Express Tool|www.autodesk.com";
+    let applications = [
+        ("IMAGE", "ISM"),
+        ("IMAGEDEF", "ISM"),
+        ("IMAGEDEF_REACTOR", "ISM"),
+        ("RASTERVARIABLES", "ISM"),
+        ("MULTILEADER", "ACDB_MLEADER_CLASS"),
+        ("MLEADERSTYLE", "ACDB_MLEADERSTYLE_CLASS"),
+        ("WIPEOUT", wipeout),
+        ("WIPEOUTVARIABLES", wipeout),
+    ];
     let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
-    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+    for (text, to_dwg) in [(dxf_2018(&d), false), (bridge, true)] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
-        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
-            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        for (name, application) in applications {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap_or_else(|| panic!("no CLASS {name}"));
+            assert_eq!(group(class, "3"), Some(if to_dwg { "ObjectDBX Classes" } else { application }), "CLASS {name}");
         }
     }
 }

@@ -23,7 +23,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
 
 use crate::dxf_read::mtext_dxf;
-use crate::dxf_write::{GENERIC_APPLICATION, raster_module};
+use crate::dxf_write::{GENERIC_APPLICATION, class_application};
 
 /// Named object dictionary entries CADCraft writes itself from its model (plus every key that
 /// starts with `CADCRAFT`): they are read into the model, not kept raw. A change that starts
@@ -2631,14 +2631,14 @@ fn proxy_class_number(f: &Foreign, numbers: &HashMap<String, i64>, old: Option<i
     }
 }
 
-/// Puts a source CLASS record into `out` as read, except that a raster class naming the generic
-/// application gets the module new records name (#4449).
+/// Puts a source CLASS record into `out` as read, except that a class naming the generic
+/// application gets the one a new record of its type names (#4449, #4450).
 fn push_source_class(class: &[RawTag], bridge: bool, out: &mut Vec<Tag>) {
     let name = class.iter().find(|t| t.code == 1).map(|t| up(&t.value)).unwrap_or_default();
-    let module = raster_module(&name, bridge);
+    let application = class_application(&name, bridge);
     out.push(Tag::s(0, "CLASS"));
-    out.extend(class.iter().map(|t| match module {
-        Some(module) if t.code == 3 && t.value.trim().eq_ignore_ascii_case(GENERIC_APPLICATION) => Tag::s(3, module),
+    out.extend(class.iter().map(|t| match application {
+        Some(application) if t.code == 3 && t.value.trim().eq_ignore_ascii_case(GENERIC_APPLICATION) => Tag::s(3, application),
         _ => tag(t),
     }));
 }
