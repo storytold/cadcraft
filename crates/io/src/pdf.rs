@@ -1127,7 +1127,12 @@ fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::colle
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
-    let img = if let Some(png) = encode_png(r)
+    let img = if let Some(jpeg) = r.jpeg()
+        && let Ok(kimg) = KrillaImage::from_jpeg(jpeg.to_vec().into(), true)
+        && kimg.size() == (r.width(), r.height())
+    {
+        kimg
+    } else if let Some(png) = encode_png(r)
         && let Ok(kimg) = KrillaImage::from_png(png.into(), true)
     {
         kimg

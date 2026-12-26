@@ -118,6 +118,44 @@ fn files_written_by_another_program_are_read() {
     }
 }
 
+/// `file` with `segment` (its marker and data) put in after the first two bytes.
+fn with_segment(file: &[u8], marker: u8, data: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(data.len() + 2).unwrap().to_be_bytes();
+    [&file[..2], &[0xff, marker], &len, data, &file[2..]].concat()
+}
+
+/// A JPEG is kept beside its pixels for PDF output, without what a photo says about where and how it was taken.
+#[test]
+fn a_kept_jpeg_shows_the_same_pixels_and_holds_no_metadata() {
+    let file = bytes(SIPS_JPEG);
+    let noted = [with_segment(&file, 0xfe, b"SECRET comment"), b"SECRET after the picture".to_vec()].concat();
+    let r = decode(&noted).unwrap();
+    let kept = r.jpeg().expect("a plain JPEG is kept");
+    for gone in [&b"Exif"[..], b"Photoshop", b"SECRET"] {
+        assert!(noted.windows(gone.len()).any(|w| w == gone) && !kept.windows(gone.len()).any(|w| w == gone), "{gone:?}");
+    }
+    assert_eq!(decode(kept).unwrap().rgba(), r.rgba());
+}
+
+/// Colours that a PDF reader could take for others are left to the pixels.
+#[test]
+fn a_jpeg_of_other_colours_is_read_but_not_kept() {
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(&mut file, &[90; 16 * 8 * 3], 16, 8, image::ExtendedColorType::Rgb8, image::ImageFormat::Jpeg).unwrap();
+    let file = file.into_inner();
+    assert!(decode(&file).unwrap().jpeg().is_some());
+    // The same file with its three components named R, G and B, in the frame and in the scan.
+    let mut named = file.clone();
+    let data = |marker: u8| file.windows(2).position(|w| w == [0xff, marker]).unwrap() + 4;
+    for (first, step) in [(data(0xc0) + 6, 3), (data(0xda) + 1, 2)] {
+        for (i, name) in b"RGB".iter().enumerate() {
+            named[first + i * step] = *name;
+        }
+    }
+    assert!(decode(&named).unwrap().jpeg().is_none());
+    assert!(decode(&bytes(SIPS_PNG)).unwrap().jpeg().is_none());
+}
+
 /// An uncompressed RGB TIFF of one strip, laid out by hand: header, pixels, then the directory.
 fn tiff_by_hand(big_endian: bool, w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let u16b = |v: u16| if big_endian { v.to_be_bytes() } else { v.to_le_bytes() };

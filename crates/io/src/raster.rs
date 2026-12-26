@@ -55,8 +55,89 @@ pub fn decode(bytes: &[u8]) -> Result<Raster> {
     if image.dimensions() != (width, height) {
         return Err(bad("decoded image size does not match its header"));
     }
+    let clean = image.warnings.is_empty();
     let rgba = if image.layout() == ChannelLayout::Rgba && image.sample_type() == SampleType::U8 { image.into_data() } else { image.to_rgba8() };
-    Raster::new(width, height, rgba).ok_or_else(|| bad("the image is empty"))
+    let raster = Raster::new(width, height, rgba).ok_or_else(|| bad("the image is empty"))?;
+    // A file larger than its plain colours (and the tables every JPEG has) would only cost memory.
+    let worth_keeping = |jpeg: &Vec<u8>| u64::try_from(jpeg.len()).is_ok_and(|n| n <= pixels.saturating_mul(3).saturating_add(4096));
+    let jpeg = if clean && format == Format::Jpeg { plain_jpeg(bytes, (width, height)).filter(worth_keeping) } else { None };
+    Ok(match jpeg {
+        Some(jpeg) => raster.with_jpeg(jpeg),
+        None => raster,
+    })
+}
+
+/// The JPEG file `bytes` reduced to what its pixels need, so that it can go into a PDF as it is. Exif (a photo's
+/// position among it), colour profiles, comments, thumbnails and anything after the picture are left out.
+/// `None` for a file a PDF reader could show differently from [`decode`]: other than 8-bit Huffman baseline,
+/// extended or progressive, other than grey or YCbCr, or not of `size`.
+fn plain_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(bytes.get(..2).filter(|b| *b == [0xff, 0xd8])?);
+    let (mut at, mut jfif, mut adobe, mut frame) = (2usize, false, None, None);
+    loop {
+        if *bytes.get(at)? != 0xff {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        if marker == 0xff {
+            // A fill byte before the marker.
+            at += 1;
+            continue;
+        }
+        if marker == 0xd9 {
+            out.extend_from_slice(&[0xff, marker]);
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([*bytes.get(at + 2)?, *bytes.get(at + 3)?]));
+        let end = at.checked_add(2)?.checked_add(len)?;
+        let segment = bytes.get(at..end)?;
+        let body = segment.get(4..)?;
+        at = end;
+        match marker {
+            0xe0 if body.starts_with(b"JFIF\0") && !jfif => {
+                jfif = true;
+                // The version and density, then a thumbnail of 0 x 0.
+                out.extend_from_slice(&[0xff, marker, 0, 16]);
+                out.extend_from_slice(body.get(..12)?);
+                out.extend_from_slice(&[0, 0]);
+            }
+            0xee if body.starts_with(b"Adobe") => {
+                adobe = Some(*body.get(11)?);
+                out.extend_from_slice(segment);
+            }
+            0xe0..=0xef | 0xfe => {}
+            0xc0..=0xc2 => {
+                let &[8, h1, h0, w1, w0, n, ref parts @ ..] = body else { return None };
+                let ids: Vec<u8> = parts.as_chunks::<3>().0.iter().map(|[id, _, _]| *id).collect();
+                let same = (u32::from(u16::from_be_bytes([w1, w0])), u32::from(u16::from_be_bytes([h1, h0]))) == size;
+                if frame.is_some() || !same || ids.len() != usize::from(n) {
+                    return None;
+                }
+                frame = Some(ids);
+                out.extend_from_slice(segment);
+            }
+            // Quantisation and Huffman tables, and the restart interval.
+            0xdb | 0xc4 | 0xdd => out.extend_from_slice(segment),
+            0xda => {
+                out.extend_from_slice(segment);
+                // The scan's data runs to the next marker other than a restart; ff 00 is a data byte.
+                let data = bytes.get(at..)?;
+                let next = data.windows(2).position(|w| matches!(w, [0xff, m] if !matches!(m, 0 | 0xd0..=0xd7 | 0xff)))?;
+                out.extend_from_slice(data.get(..next)?);
+                at += next;
+            }
+            _ => return None,
+        }
+    }
+    let plain = match (frame?.as_slice(), adobe) {
+        ([_], _) => true,
+        ([_, _, _], Some(transform)) => transform == 1,
+        // Some readers go by component names of R, G and B, others by the JFIF header.
+        (ids @ [_, _, _], None) => ids == [1, 2, 3] || (jfif && ids != b"RGB"),
+        _ => false,
+    };
+    plain.then_some(out)
 }
 
 /// `raster` as a PNG file, encoded in rows to avoid a full extra image copy.

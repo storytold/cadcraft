@@ -148,7 +148,7 @@ fn decode(bytes: &[u8]) -> std::result::Result<Raster, String> {
 }
 
 fn bytes_of(r: &Raster) -> u64 {
-    u64::try_from(r.rgba().len()).unwrap_or(u64::MAX)
+    r.bytes()
 }
 
 /// Whether one more OLE picture, `key` of `bytes` pixel bytes, can be added to `d` within the limits a drawing opens
