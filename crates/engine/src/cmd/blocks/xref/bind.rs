@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, TextStyle, XrefStatus};
+use cadcraft_doc::{ArrayParams, Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, TextStyle, XrefStatus};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -323,6 +323,16 @@ fn same_object(a: &Entity, b: &Entity) -> bool {
     matches!((data(&a), data(&b)), (Some(a), Some(b)) if same_data(&a, &b, false))
 }
 
+/// The names of the blocks `array` uses: its source block and those of its replaced items.
+fn array_blocks(array: &mut ArrayParams) -> impl Iterator<Item = &mut String> {
+    std::iter::once(&mut array.source).chain(array.replaced.iter_mut().map(|r| &mut r.block))
+}
+
+/// Whether two blocks' array parameters are equal, numbers within rounding as in [`same_object`].
+fn same_array(a: &Option<ArrayParams>, b: &Option<ArrayParams>) -> bool {
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if same_data(&a, &b, false))
+}
+
 /// Whether block `existing` is the definition made of `copy`'s properties and `objects`, whatever
 /// its name and its objects' handles.
 fn same_block(existing: &Block, copy: &Block, objects: &[Entity]) -> bool {
@@ -333,7 +343,7 @@ fn same_block(existing: &Block, copy: &Block, objects: &[Entity]) -> bool {
         && existing.annotative == copy.annotative
         && existing.scale_uniformly == copy.scale_uniformly
         && existing.description == copy.description
-        && existing.array == copy.array
+        && same_array(&existing.array, &copy.array)
         && existing.entities.len() == objects.len()
         && existing.entities.iter().zip(objects).all(|(a, b)| same_object(a, b))
 }
@@ -423,12 +433,25 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                     None
                 });
             }
+            let mut array = b.array.clone();
+            // An array can name a block none of its objects refers to: the source once every item is
+            // replaced, or the block of an item outside a smaller array. ARRAYEDIT brings them back.
+            for n in array.iter_mut().flat_map(array_blocks) {
+                if dep(n) && taken(d, Sym::Block, n) {
+                    used.borrow_mut().insert((Sym::Block, n.clone()));
+                }
+            }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
             let get = |s: Sym, n: &str| map.get(&(s, n.to_ascii_uppercase())).cloned();
+            for n in array.iter_mut().flat_map(array_blocks) {
+                if let Some(to) = get(Sym::Block, n) {
+                    *n = to;
+                }
+            }
             // Named after its dependencies: another block can have the same flattened name, and
             // only the renamed objects compare with an earlier copy.
             let mut copy = Block::new(key);
@@ -436,6 +459,9 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             copy.description = b.description.clone();
             copy.explodable = b.explodable;
             copy.units = b.units;
+            copy.annotative = b.annotative;
+            copy.scale_uniformly = b.scale_uniformly;
+            copy.array = array;
             let objects = b
                 .entities
                 .iter()
