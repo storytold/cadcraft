@@ -7,18 +7,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use cadcraft_doc::{Drawing, EntityKind, Image, Raster};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 mod paste;
 
+use super::blocks::xref::load::Outcome;
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
+use crate::image_lock::{self, ImageStore};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most image files loaded per drawing.
-const MAX_IMAGE_FILES: usize = 1000;
+pub(crate) const MAX_IMAGE_FILES: usize = 1000;
 /// Largest image file read (bytes).
 const MAX_IMAGE_BYTES: u64 = 256 << 20;
 /// Longest base64 text taken for `data`: what a file of [`MAX_IMAGE_BYTES`] encodes to.
@@ -54,6 +56,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{value?: 0|1|2} (none: report) → {value, message}")
             .transparent()
             .interactive(|_| Ok(Box::new(ImageframeM))),
+        CommandSpec::new("imagepositionlock", "Image Position Lock", run_imagepositionlock)
+            .alias(&["imlock"])
+            .params(
+                "{handle?: an IMAGE's handle, block?: the block definition holding a nested image, locked?: true|false (omit to report)}; without handle acts on all directly selected images, ignoring other objects; an image on a locked layer is left unchanged and counted in lockedLayer → \
+                 {handle?, handles, count, skipped, lockedLayer?, space?, layout?, block?, locked, changed, changedCount?, message}",
+            )
+            .interactive(|_| Ok(Box::new(ImagePositionLockM::default()))),
     ]
 }
 
@@ -74,10 +83,14 @@ fn images(d: &Drawing) -> impl Iterator<Item = &Image> {
 }
 
 /// The image files `d` names, each once, in the order they are first used.
-fn paths(d: &Drawing) -> Vec<String> {
+pub(crate) fn paths(d: &Drawing) -> Vec<String> {
+    distinct_paths(images(d))
+}
+
+fn distinct_paths<'a>(images: impl Iterator<Item = &'a Image>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
-    for i in images(d) {
+    for i in images {
         if !i.path.trim().is_empty() && seen.insert(i.path.as_str()) {
             paths.push(i.path.clone());
         }
@@ -93,11 +106,16 @@ fn full_path(path: &str) -> bool {
     std::path::Path::new(path.trim()).is_absolute() || b.starts_with(b"\\\\") || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
 }
 
-/// The contents of the image file saved as `path` in a drawing at `host`.
-fn read_file(path: &str, host: Option<&str>) -> std::result::Result<Vec<u8>, String> {
+/// The contents of the image file saved as `path` in a drawing at `host`. The loaders share `searches`, the folders that
+/// may still be searched for a name in other letter case.
+fn read_file(path: &str, host: Option<&str>, searches: &Mutex<usize>) -> std::result::Result<Vec<u8>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let file = super::blocks::xref::find_file(path, host).ok_or_else(|| {
+        use super::blocks::xref::find_file_within;
+        // The one name that is not there waits for its turn to search, not the files found as they are spelled.
+        let file = find_file_within(path, host, &mut 0)
+            .or_else(|| find_file_within(path, host, &mut searches.lock().unwrap_or_else(PoisonError::into_inner)));
+        let file = file.ok_or_else(|| {
             // An unsaved drawing has no folder for a relative path to be relative to.
             if host.is_none() && !full_path(path) { "file not found (save the drawing first, or give a full path)" } else { "file not found" }
         })?;
@@ -114,7 +132,7 @@ fn read_file(path: &str, host: Option<&str>) -> std::result::Result<Vec<u8>, Str
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (path, host);
+        let _ = (path, host, searches);
         Err("files are not available on the web".into())
     }
 }
@@ -176,7 +194,8 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     // The pictures of the OLE objects count against the same memory limit as the image files.
-    notes.extend(load_missing(&paths, st.path.as_deref(), &mut rasters, ole_bytes));
+    let files: Vec<(&str, Option<&str>)> = paths.iter().map(|p| (p.as_str(), st.path.as_deref())).collect();
+    notes.extend(load_missing(&files, &mut rasters, ole_bytes, MAX_IMAGE_FILES));
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -300,19 +319,184 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
     }
 }
 
-/// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
-/// `host`. Returns one message per file that could not be loaded.
-fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters, already: u64) -> Vec<String> {
+/// The image files of the xrefs of one load.
+pub(crate) struct XrefImages {
+    /// The folders that may still be searched for a name in other letter case.
+    searches: usize,
+    /// Each file found, by its full name, with the drawing it was found from. That drawing's place says what may be read:
+    /// one on a network share, which only the user can choose, may show files of that share.
+    found: BTreeMap<String, Arc<str>>,
+}
+
+impl Default for XrefImages {
+    fn default() -> Self {
+        Self { searches: MAX_IMAGE_FILES, found: BTreeMap::new() }
+    }
+}
+
+/// The pictures the xrefs just loaded, reloaded or saved back (`out`) brought into `d`, a drawing at `host`: their image
+/// files, and those of their OLE objects ([`load_pictures_of`]). An image none of the xrefs found (`images`) is looked for
+/// from `host`, as an image of `d` itself is. Returns one message per file that could not be loaded.
+pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<&str>, images: XrefImages) -> Vec<String> {
+    load_pictures_of(d);
+    let loaded = out.iter().filter(|o| !o.name.is_empty() && o.status == cadcraft_doc::XrefStatus::Loaded);
+    let loaded: BTreeSet<String> = loaded.map(|o| o.name.to_ascii_lowercase()).collect();
+    let of_them = |b: &Block| b.name.split('|').next().is_some_and(|n| loaded.contains(&n.to_ascii_lowercase()));
+    let shown = d.blocks.values().filter(|b| of_them(b)).flat_map(|b| b.entities.iter());
+    let paths = distinct_paths(shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }));
+    let from = |path: &str| images.found.get(path).map(AsRef::as_ref).or(host);
+    let files: Vec<(&str, Option<&str>)> = paths.iter().map(|p| (p.as_str(), from(p))).collect();
+    let mut rasters = d.rasters.clone();
+    let already = rasters.bytes();
+    let notes = load_missing(&files, &mut rasters, already, images.searches);
+    d.rasters = rasters;
+    notes
+}
+
+/// Load the image files `added` and the OLE pictures that came into `d`, a drawing at `host`, with
+/// objects of another drawing. Returns one message for each that could not be loaded.
+pub(crate) fn load_added(d: &mut Drawing, added: &[String], host: Option<&str>) -> Vec<String> {
+    let mut rasters = d.rasters.clone();
+    let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
+    let files: Vec<(&str, Option<&str>)> = added.iter().map(|p| (p.as_str(), host)).collect();
+    notes.extend(load_missing(&files, &mut rasters, bytes, MAX_IMAGE_FILES));
+    d.rasters = rasters;
+    notes
+}
+
+/// The image files loaded in `d` that its xrefs `names` show.
+pub(crate) fn loaded_in(d: &Drawing, names: &[String]) -> BTreeSet<String> {
+    if d.rasters.is_empty() {
+        return BTreeSet::new();
+    }
+    let names: BTreeSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let of_them = |b: &Block| b.name.split('|').next().is_some_and(|n| names.contains(&n.to_lowercase()));
+    let shown = d.blocks.values().filter(|b| of_them(b)).flat_map(|b| b.entities.iter());
+    let paths = shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(&i.path) } else { None });
+    paths.filter(|p| d.rasters.get(p).is_some()).cloned().collect()
+}
+
+/// Drop the loaded image files `files` that no image of `d` shows any more: they count against what a drawing may load.
+pub(crate) fn let_go(d: &mut Drawing, mut files: BTreeSet<String>) {
+    if files.is_empty() {
+        return;
+    }
+    for i in images(d) {
+        files.remove(&i.path);
+    }
+    for f in files {
+        d.rasters.remove(&f);
+    }
+}
+
+/// The images of `d`, the drawing in `file`, whose files are found from there: each path with the file's full one, with no more
+/// than `searches` of folders for a name in other letter case.
+fn full_names(d: &Drawing, file: Option<&str>, searches: &mut usize) -> BTreeMap<String, String> {
+    let mut find = |path: &str| super::blocks::xref::find_file_within(path, file, searches)?.to_str().map(str::to_string);
+    paths(d).into_iter().filter_map(|path| Some((path.clone(), find(&path)?))).collect()
+}
+
+/// Whether `name`, saved in the drawing in `source`, reaches `file` by the place it names (or is `file` itself, a picture
+/// that is gone), not only by the bare file name beside that drawing, which finds another file once one appears at the place.
+pub(crate) fn names_directly(name: &str, file: &str, source: &str) -> bool {
+    name == file || place(name, Some(source)).and_then(|p| Some(p.to_str()?.to_lowercase() == file.to_lowercase())) == Some(true)
+}
+
+/// The place `path`, saved in the drawing in `file`, names, whether or not there is a file.
+fn place(path: &str, file: Option<&str>) -> Option<std::path::PathBuf> {
+    crate::doc_path::resolve(path, file.map(std::path::Path::new)).ok()
+}
+
+fn put_path(e: &mut Entity, path: String) {
+    if let EntityKind::Image(i) = &mut e.kind {
+        i.path = path;
+    }
+}
+
+/// Give each image of `d` whose file `names` has the name there.
+fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
+    if names.is_empty() {
+        return;
+    }
+    let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).filter(|n| **n != i.path).cloned() } else { None };
+    d.model.modify_each(new, put_path);
+    for b in d.blocks.values_mut().filter(|b| b.entities.iter().any(|e| new(e).is_some())) {
+        Arc::make_mut(b).entities.modify_each(new, put_path);
+    }
+}
+
+/// Name in full the images of `d`, read from `file` to be shown in another drawing as an xref: from the folder of that one
+/// a relative path is another file, or none. `images` is shared by the xrefs of one load.
+pub(crate) fn name_in_full(d: &mut Drawing, file: &str, images: &mut XrefImages) {
+    let names = full_names(d, Some(file), &mut images.searches);
+    let from: Arc<str> = file.into();
+    for full in names.values() {
+        images.found.entry(full.clone()).or_insert_with(|| from.clone());
+    }
+    rename_files(d, &names);
+}
+
+/// The reverse, for `d` (a drawing at `host`) before the objects of its block `block` are written into `source`, an xref's
+/// drawing as read from `file`: images are named in full, or as the file names the same picture by the place that name
+/// says (a name that finds it only beside the drawing is not that picture's name). Those of the block in
+/// `own` came from the file and still show what they did, so they get the name given there, the file's own, whether or
+/// not the picture can be found now.
+pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str, block: &str, own: &BTreeMap<Handle, String>) {
+    // A picture that is gone goes by the place its path says.
+    let full = |found: &BTreeMap<String, String>, path: &str, from: Option<&str>| {
+        found.get(path).cloned().or_else(|| place(path, from)?.to_str().map(str::to_string))
+    };
+    // Each drawing has searches of its own: names that are gone from one must not hide the files of the other.
+    let in_source = full_names(source, Some(file), &mut { MAX_IMAGE_FILES });
+    let mut theirs: BTreeMap<String, String> = BTreeMap::new();
+    // Each name there with its file: one picture can have several.
+    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
+    let mut gone: BTreeSet<String> = BTreeSet::new();
+    for path in paths(source) {
+        if !in_source.contains_key(&path) {
+            gone.insert(path.clone());
+        }
+        if let Some(f) = full(&in_source, &path, Some(file)) {
+            spelled.insert(path.clone(), f.clone());
+            if names_directly(&path, &f, file) {
+                theirs.entry(f).or_insert(path);
+            }
+        }
+    }
+    let here = full_names(d, host, &mut { MAX_IMAGE_FILES });
+    let name = |path: String| {
+        // Gone here and there under one name: nothing tells the two apart.
+        if !here.contains_key(&path) && gone.contains(&path) {
+            return None;
+        }
+        let f = full(&here, &path, host)?;
+        if spelled.get(&path) == Some(&f) {
+            return None;
+        }
+        Some((path, theirs.get(&f).cloned().unwrap_or(f)))
+    };
+    let names = paths(d).into_iter().filter_map(name).collect();
+    rename_files(d, &names);
+    let key = super::blocks::block_entry(d, block).map(|(key, _)| key.clone());
+    if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
+        Arc::make_mut(b).entities.modify_each(|e| own.get(&e.handle).cloned(), put_path);
+    }
+}
+
+/// Read and decode into `rasters` the image files that are not in it yet: each of `files` is a path and the drawing it is
+/// looked for from. No more than `searches` folders are searched for a name in other letter case. Returns one message per
+/// file that could not be loaded.
+fn load_missing(files: &[(&str, Option<&str>)], rasters: &mut cadcraft_doc::Rasters, already: u64, searches: usize) -> Vec<String> {
     let mut notes = Vec::new();
-    let mut missing: Vec<&str> = paths.iter().map(String::as_str).filter(|p| rasters.get(p).is_none()).collect();
+    let mut missing: Vec<(&str, Option<&str>)> = files.iter().copied().filter(|(path, _)| rasters.get(path).is_none()).collect();
     if missing.len() > MAX_IMAGE_FILES {
         missing.truncate(MAX_IMAGE_FILES);
         notes.push(format!("Images: only the first {MAX_IMAGE_FILES} image files are loaded"));
     }
-    let decoded = decode_files(&missing, host, already);
+    let decoded = decode_files(&missing, already, searches);
     // Kept in the order the drawing uses them, up to the memory limit.
     let mut kept_bytes = already;
-    for (path, result) in missing.iter().zip(decoded) {
+    for ((path, _), result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
                 kept_bytes = kept_bytes.saturating_add(bytes_of(&r));
@@ -332,20 +516,21 @@ fn over_limit(path: &str) -> String {
     format!("Image {path}: not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20)
 }
 
-/// Read and decode the image files `paths` of a drawing at `host`, a few at a time (decoding is
-/// what opening a drawing with large images waits for). The results are in the order of `paths`.
-fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::result::Result<Raster, String>> {
+/// Read and decode the image `files`, each a path and the drawing it is looked for from, a few at a time (decoding is
+/// what opening a drawing with large images waits for). The results are in the order of `files`.
+fn decode_files(files: &[(&str, Option<&str>)], already: u64, searches: usize) -> Vec<std::result::Result<Raster, String>> {
     // Decoded bytes so far (`already` are kept from elsewhere), shared by the loaders: past the limit no further file is
     // started.
     let budget = Budget { spent: Mutex::new(Spent { decoded: already, decoding: 0 }), ..Budget::default() };
-    let load = |path: &str| -> std::result::Result<Raster, String> {
+    let searches = Mutex::new(searches);
+    let load = |(path, host): (&str, Option<&str>)| -> std::result::Result<Raster, String> {
         let mut decoding = budget.start().ok_or_else(|| format!("not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20))?;
-        let r = read_file(path, host).and_then(|bytes| decode(&bytes))?;
+        let r = read_file(path, host, &searches).and_then(|bytes| decode(&bytes))?;
         decoding.bytes = bytes_of(&r);
         Ok(r)
     };
-    let mut results: Vec<Option<std::result::Result<Raster, String>>> = paths.iter().map(|_| None).collect();
-    let loaders = loader_count(paths.len());
+    let mut results: Vec<Option<std::result::Result<Raster, String>>> = files.iter().map(|_| None).collect();
+    let loaders = loader_count(files.len());
     if loaders > 1 {
         // Each loader takes the next file nobody has started.
         let next = AtomicUsize::new(0);
@@ -356,8 +541,8 @@ fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::re
                 let mut done = Vec::new();
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else { break };
-                    done.push((index, load(path)));
+                    let Some(file) = files.get(index) else { break };
+                    done.push((index, load(*file)));
                 }
                 done
             })
@@ -373,7 +558,7 @@ fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::re
         }
     }
     // One loader, or files a loader that could not start or finish left behind.
-    results.into_iter().zip(paths).map(|(result, path)| result.unwrap_or_else(|| load(path))).collect()
+    results.into_iter().zip(files).map(|(result, file)| result.unwrap_or_else(|| load(*file))).collect()
 }
 
 /// The decoded bytes the loaders of one drawing share.
@@ -645,7 +830,7 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
                 return Ok(loaded.clone());
             }
             let host = s.state()?.path.clone();
-            read_file(path, host.as_deref()).map_err(|e| bad(ID, format!("{path}: {e}")))?
+            read_file(path, host.as_deref(), &Mutex::new(1)).map_err(|e| bad(ID, format!("{path}: {e}")))?
         }
     };
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
@@ -686,6 +871,436 @@ fn describe(d: &Drawing, path: &str, host: Option<&str>) -> Value {
     json!({ "path": path, "foundAt": found_at, "status": status, "pixels": loaded.map(|r| json!([r.width(), r.height()])) })
 }
 
+// ---------------- image position lock ----------------
+
+const LOCK_ID: &str = "imagepositionlock";
+
+/// The `space`/`block`/`layout` fields of a lock result.
+fn store_json(store: &ImageStore) -> Value {
+    match store {
+        ImageStore::Model => json!({ "space": "model" }),
+        ImageStore::Paper(name) => json!({ "space": "paper", "layout": name }),
+        ImageStore::Block(name) => json!({ "space": "block", "block": name }),
+    }
+}
+
+fn with_store(mut out: Value, store: &ImageStore) -> Value {
+    let fields = store_json(store);
+    if let (Some(o), Some(s)) = (out.as_object_mut(), fields.as_object()) {
+        for (k, v) in s {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+/// Where the image `h` is, in block `block` when the caller names a block definition (a nested
+/// image), else wherever the drawing keeps it.
+fn resolve_image(d: &Drawing, h: Handle, block: Option<&str>) -> Result<(ImageStore, Handle)> {
+    if let Some(name) = block {
+        let store = ImageStore::Block(name.to_string());
+        if image_lock::entity_in(d, &store, h).is_some_and(|e| matches!(e.kind, EntityKind::Image(_))) {
+            return Ok((store, h));
+        }
+        return Err(bad(LOCK_ID, format!("no image {} in block \"{name}\"", h.hex())));
+    }
+    image_lock::image_entry(d, h).map(|(store, _)| (store, h)).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
+}
+
+const SELECT_IMAGE: &str = "select at least one image directly (use handle and block for a nested image)";
+
+/// One directly selected image target.
+#[derive(Clone)]
+struct LockTarget {
+    store: ImageStore,
+    handle: Handle,
+}
+
+/// The directly selected images and how many selected objects were not images (skipped).
+struct LockSelection {
+    targets: Vec<LockTarget>,
+    skipped: usize,
+}
+
+/// A directly selected image handle, with the store that holds it. Block references are not
+/// searched: name a nested image by its handle and block instead.
+fn image_target_in(d: &Drawing, h: Handle) -> Option<(ImageStore, Handle)> {
+    if !matches!(d.entity(h)?.kind, EntityKind::Image(_)) {
+        return None;
+    }
+    image_lock::image_entry(d, h).map(|(store, _)| (store, h))
+}
+
+/// Collect every directly selected image, ignoring other selected objects and counting them as
+/// skipped. Refuse only when no selected object is an image.
+fn direct_image_targets(d: &Drawing, hs: &[Handle]) -> Result<LockSelection> {
+    let mut targets = Vec::new();
+    let mut skipped = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for h in hs {
+        if !seen.insert(*h) {
+            continue;
+        }
+        if let Some((store, handle)) = image_target_in(d, *h) {
+            targets.push(LockTarget { store, handle });
+        } else {
+            skipped += 1;
+        }
+    }
+    if targets.is_empty() {
+        let detail = if skipped == 0 {
+            SELECT_IMAGE.to_string()
+        } else {
+            format!("{SELECT_IMAGE}; {skipped} other {} skipped", if skipped == 1 { "object" } else { "objects" })
+        };
+        return Err(bad(LOCK_ID, detail));
+    }
+    Ok(LockSelection { targets, skipped })
+}
+
+fn selected_targets(s: &Session) -> Result<LockSelection> {
+    let d = s.doc()?;
+    direct_image_targets(d, &s.selection())
+}
+
+/// A message suffix that says how many selected non-image objects were skipped.
+fn skipped_note(skipped: usize) -> String {
+    if skipped == 0 {
+        String::new()
+    } else if skipped == 1 {
+        " 1 other object was skipped.".to_string()
+    } else {
+        format!(" {skipped} other objects were skipped.")
+    }
+}
+
+/// A message suffix that says how many selected images were left unchanged on a locked layer.
+fn layer_note(held: usize) -> String {
+    match held {
+        0 => String::new(),
+        1 => " 1 image was on a locked layer and was left unchanged.".to_string(),
+        n => format!(" {n} images were on a locked layer and were left unchanged."),
+    }
+}
+
+fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
+    image_lock::entity_in(d, store, h)
+        .filter(|e| matches!(e.kind, EntityKind::Image(_)))
+        .map(|e| e.common.image_position_locked())
+        .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
+}
+
+/// Whether a lock change on this target is allowed (not a linked drawing, a host layout while the
+/// Block Editor is editing a block definition, or outside a REFEDIT working set). Checked for
+/// every target before any target is written.
+fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
+    if matches!(store, ImageStore::Paper(_))
+        && let Some(block) = s.state()?.edited_key()
+    {
+        return Err(bad(
+            LOCK_ID,
+            format!("Cannot change a layout image's lock while the Block Editor is editing \"{block}\"; close it first (BCLOSE)."),
+        ));
+    }
+    if let Some(r) = s.doc()?.refedit.as_ref() {
+        if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
+            return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
+        }
+        if matches!(store, ImageStore::Block(_)) || !r.is_working(h) {
+            return Err(bad(LOCK_ID, "Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit)."));
+        }
+    }
+    if let ImageStore::Block(name) = store
+        && let Some(b) = s.doc()?.block(name)
+        && (b.xref_path.is_some() || b.name.contains('|'))
+    {
+        return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
+    }
+    Ok(())
+}
+
+/// Refuse new locks that a save would lose, naming the first few such images and how many more
+/// there are, as [`image_lock::refusal`] does. Checked before any target is written.
+fn check_lock_room<'a>(d: &Drawing, targets: impl Iterator<Item = &'a LockTarget>) -> Result<()> {
+    let full: Vec<Handle> = targets
+        .filter(|t| image_lock::entity_in(d, &t.store, t.handle).is_some_and(|e| !image_lock::has_room_for_lock(&e)))
+        .map(|t| t.handle)
+        .collect();
+    if full.is_empty() {
+        return Ok(());
+    }
+    let (images, hold) = if full.len() == 1 { ("image", "holds") } else { ("images", "hold") };
+    let (names, max) = (image_lock::name_list(&full), cadcraft_doc::MAX_XDATA_GROUPS);
+    let why = format!("{images} {names} {hold} so much data of other applications (xdata) that a lock would be lost on saving");
+    Err(bad(LOCK_ID, format!("Nothing was locked: {why}. An object can have {max} xdata groups, and the lock takes 2.")))
+}
+
+/// Lock or unlock through copy-on-write. The state is read first: `doc_mut` is copy-on-write, so
+/// taking it for a request that changes nothing would clone the drawing and mark it dirty.
+fn apply_lock(s: &mut Session, store: &ImageStore, h: Handle, locked: bool) -> Result<bool> {
+    check_lock_change(s, store, h)?;
+    if lock_state(s.doc()?, store, h)? == locked {
+        return Ok(false);
+    }
+    let changed = image_lock::set_locked(s.doc_mut()?, store, h, locked).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))?;
+    if changed
+        && !locked
+        && let Some(r) = s.doc_mut()?.refedit.as_mut()
+        && let Some(source) = r.items.iter().find(|i| i.copy == h).and_then(|i| i.source)
+        && !r.unlocked_images.contains(&source)
+    {
+        r.unlocked_images.push(source);
+    }
+    if changed {
+        s.touch();
+    }
+    Ok(changed)
+}
+
+/// Report or set the lock on every target image. `skipped` is the number of selected non-image
+/// objects ignored; every message states it. Multiple images are all acted on, and the message
+/// states how many changed and how many were already in the requested state.
+fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize, locked: Option<bool>) -> Result<Value> {
+    let n = targets.len();
+    let states: Vec<bool> = targets.iter().map(|t| lock_state(s.doc()?, &t.store, t.handle)).collect::<Result<_>>()?;
+    let handles: Vec<String> = targets.iter().map(|t| t.handle.hex()).collect();
+    let Some(want) = locked else {
+        let note = skipped_note(skipped);
+        if n == 1 {
+            let current = states.first().copied().unwrap_or(false);
+            let mut out = with_store(
+                json!({ "handle": targets[0].handle.hex(), "handles": handles, "count": n, "skipped": skipped, "locked": current, "changed": false }),
+                &targets[0].store,
+            );
+            out["message"] = json!(format!("{}{note}", if current { "Image position is locked." } else { "Image position is not locked." }));
+            return Ok(out);
+        }
+        let locked_n = states.iter().filter(|s| **s).count();
+        let state = if locked_n == n {
+            json!(true)
+        } else if locked_n == 0 {
+            json!(false)
+        } else {
+            Value::Null
+        };
+        return Ok(json!({
+            "handles": handles,
+            "count": n,
+            "skipped": skipped,
+            "locked": state,
+            "changed": false,
+            "message": format!("Selected {n} images: {locked_n} locked, {} unlocked.{note}", n - locked_n),
+        }));
+    };
+    // As `properties.set` does, leave an image on a locked layer alone and count it. The refusal
+    // checks and the writes below see only the other images.
+    let on_locked_layer: Vec<bool> = {
+        let d = s.doc()?;
+        targets
+            .iter()
+            .map(|t| image_lock::entity_in(d, &t.store, t.handle).is_some_and(|e| d.layer(&e.common.layer).is_some_and(|l| l.locked)))
+            .collect()
+    };
+    let held = on_locked_layer.iter().filter(|h| **h).count();
+    let free = n - held;
+    for (t, _) in targets.iter().zip(&on_locked_layer).filter(|(_, h)| !**h) {
+        check_lock_change(s, &t.store, t.handle)?;
+    }
+    if want {
+        let new = targets.iter().zip(&states).zip(&on_locked_layer).filter(|((_, was), held)| !**was && !**held);
+        check_lock_room(s.doc()?, new.map(|((t, _), _)| t))?;
+    }
+    let mut changed_count = 0usize;
+    for ((t, was), _) in targets.iter().zip(states.iter()).zip(&on_locked_layer).filter(|(_, h)| !**h) {
+        if *was != want && apply_lock(s, &t.store, t.handle, want)? {
+            changed_count += 1;
+        }
+    }
+    let note = format!("{}{}", layer_note(held), skipped_note(skipped));
+    let message = if free == 0 {
+        format!("Nothing was changed.{note}")
+    } else if free == 1 {
+        match (changed_count > 0, want) {
+            (true, true) => format!("Image position locked.{note}"),
+            (true, false) => format!("Image position unlocked.{note}"),
+            (false, true) => format!("Image position is already locked.{note}"),
+            (false, false) => format!("Image position is already unlocked.{note}"),
+        }
+    } else {
+        let already = free - changed_count;
+        let core = match (want, changed_count) {
+            (true, 0) => format!("{free} images are already locked."),
+            (true, c) if c == free => format!("Locked {free} images."),
+            (true, c) => format!("Locked {c} of {free} images; {already} already locked."),
+            (false, 0) => format!("{free} images are already unlocked."),
+            (false, c) if c == free => format!("Unlocked {free} images."),
+            (false, c) => format!("Unlocked {c} of {free} images; {already} already unlocked."),
+        };
+        format!("{core}{note}")
+    };
+    // The state the images are in now: an image left alone on a locked layer keeps its own, so the
+    // answer is `want` only when every image has it.
+    let now: Vec<bool> = targets.iter().map(|t| lock_state(s.doc()?, &t.store, t.handle)).collect::<Result<_>>()?;
+    let state = if now.iter().all(|b| *b) {
+        json!(true)
+    } else if now.iter().all(|b| !*b) {
+        json!(false)
+    } else {
+        Value::Null
+    };
+    let mut out = json!({
+        "handles": handles,
+        "count": n,
+        "skipped": skipped,
+        "lockedLayer": held,
+        "locked": state,
+        "changed": changed_count > 0,
+        "changedCount": changed_count,
+        "message": message,
+    });
+    if n == 1 {
+        out["handle"] = json!(targets[0].handle.hex());
+        out = with_store(out, &targets[0].store);
+    }
+    Ok(out)
+}
+
+/// IMAGEPOSITIONLOCK `{handle?, block?, locked?}`: report an image's position lock, or set it.
+/// Without `handle`, acts on every directly selected IMAGE and ignores other selected objects,
+/// stating how many were skipped. A selection with no image is refused. A report or a request
+/// that changes nothing records no undo step; changes across selected images are one command.
+/// As `properties.set` does, an image on a locked layer is left unchanged and counted in
+/// `lockedLayer`; the message says so.
+fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
+    // A `block` that is given must be a string: taking `"block": 123` as absent would lock or
+    // unlock an image the caller did not name (#4662).
+    let block = match p.get("block") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(b)) => Some(b.trim()).filter(|b| !b.is_empty()).map(str::to_string),
+        Some(v) => return Err(bad(LOCK_ID, format!("`block` must be a string, got {v}"))),
+    };
+    let selection = match p.get("handle") {
+        Some(v) => {
+            let h = super::curves::handle_value(v).ok_or_else(|| bad(LOCK_ID, "`handle` must be a hex handle or a handle number"))?;
+            let d = s.doc()?;
+            let store = if let Some(name) = block.as_deref()
+                && s.state()?.block_editor().is_some_and(|active| match (d.block(name), d.block(active)) {
+                    (Some(requested), Some(edited)) => Arc::ptr_eq(requested, edited),
+                    (None, None) => active.eq_ignore_ascii_case(name),
+                    _ => false,
+                }) {
+                ImageStore::Model
+            } else {
+                resolve_image(d, h, block.as_deref())?.0
+            };
+            LockSelection { targets: vec![LockTarget { store, handle: h }], skipped: 0 }
+        }
+        None => selected_targets(s)?,
+    };
+    let want = p.get("locked").map(|v| v.as_bool().ok_or_else(|| bad(LOCK_ID, "`locked` must be true or false"))).transpose()?;
+    execute_lock_targets(s, &selection.targets, selection.skipped, want)
+}
+
+/// IMAGEPOSITIONLOCK at the command line: pick directly selected images, then Lock/Unlock up to the
+/// selected images. Non-image objects are skipped and reported. With several images or skipped
+/// objects the default option is Lock, so Enter never silently unlocks a multi-object selection.
+#[derive(Default)]
+struct ImagePositionLockM {
+    targets: Vec<LockTarget>,
+    skipped: usize,
+    default_lock: bool,
+}
+
+impl ImagePositionLockM {
+    fn set_targets(&mut self, s: &mut Session, selection: LockSelection) -> Result<()> {
+        let n = selection.targets.len();
+        let states: Vec<bool> = selection.targets.iter().map(|t| lock_state(s.doc()?, &t.store, t.handle)).collect::<Result<_>>()?;
+        let locked_n = states.iter().filter(|s| **s).count();
+        self.default_lock = n > 1 || selection.skipped > 0 || locked_n == 0;
+        let summary = if n == 1 {
+            format!("1 image selected ({}).", if locked_n == 1 { "locked" } else { "unlocked" })
+        } else {
+            format!("{n} images selected ({locked_n} locked, {} unlocked).", n - locked_n)
+        };
+        let suffix = skipped_note(selection.skipped);
+        let default = if self.default_lock { "Lock" } else { "Unlock" };
+        s.echo(format!("IMLOCK: {summary}{suffix} Enter defaults to {default}."));
+        self.targets = selection.targets;
+        self.skipped = selection.skipped;
+        Ok(())
+    }
+
+    fn finish(&self, s: &mut Session, want: bool) -> Result<Step> {
+        let out = execute_lock_targets(s, &self.targets, self.skipped, Some(want))?;
+        if let Some(message) = out["message"].as_str() {
+            s.echo(message.to_string());
+        }
+        Ok(Step::Done)
+    }
+}
+
+impl Interactive for ImagePositionLockM {
+    fn name(&self) -> &'static str {
+        "IMAGEPOSITIONLOCK"
+    }
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        if !s.selection().is_empty() {
+            let selection = selected_targets(s)?;
+            self.set_targets(s, selection)?;
+        }
+        Ok(Step::Continue)
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        if self.targets.is_empty() {
+            Prompt::new("Select an image directly", Accept { select: true, ..Accept::TEXT })
+        } else {
+            Prompt::new("Enter image lock option", Accept::TEXT).kw(&["Lock", "Unlock"]).default(if self.default_lock { "Lock" } else { "Unlock" })
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match i {
+            Input::Cancel => Ok(Step::Cancel),
+            Input::Enter => {
+                if self.targets.is_empty() {
+                    return Ok(Step::Done);
+                }
+                self.finish(s, self.default_lock)
+            }
+            Input::Pick(hs) => {
+                let resolved = {
+                    let d = s.doc()?;
+                    direct_image_targets(d, &hs)
+                };
+                match resolved {
+                    Ok(selection) => {
+                        self.set_targets(s, selection)?;
+                        Ok(Step::Continue)
+                    }
+                    Err(e) => {
+                        s.echo(e.to_string());
+                        Ok(Step::Continue)
+                    }
+                }
+            }
+            Input::Keyword(k) | Input::Text(k) => {
+                if self.targets.is_empty() {
+                    return Ok(Step::Continue);
+                }
+                let want = if k.trim().eq_ignore_ascii_case("lock") {
+                    true
+                } else if k.trim().eq_ignore_ascii_case("unlock") {
+                    false
+                } else {
+                    s.echo("Enter Lock or Unlock.".to_string());
+                    return Ok(Step::Continue);
+                };
+                self.finish(s, want)
+            }
+            _ => Ok(Step::Continue),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,7 +1332,7 @@ mod tests {
     #[test]
     fn decode_files_finishes_when_every_file_fails() {
         let paths = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png"];
-        let results = decode_files(&paths, None, 0);
+        let results = decode_files(&paths.map(|p| (p, None)), 0, 0);
         assert_eq!(results.len(), paths.len());
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
     }
@@ -747,10 +1362,10 @@ mod tests {
     /// started, and the refusal says why (not that the file is missing).
     #[test]
     fn bytes_kept_by_ole_pictures_count_against_the_image_limit() {
-        let results = decode_files(&["a.png"], None, MAX_LOADED_BYTES + 1);
+        let results = decode_files(&[("a.png", None)], MAX_LOADED_BYTES + 1, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(reason.contains("more than"), "{reason}");
-        let results = decode_files(&["a.png"], None, 0);
+        let results = decode_files(&[("a.png", None)], 0, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(!reason.contains("more than"), "{reason}");
     }

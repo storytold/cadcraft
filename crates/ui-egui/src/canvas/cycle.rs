@@ -46,7 +46,11 @@ pub(super) fn cycle_click(app: &mut CadApp, ctx: &egui::Context, xf: &Xf, hover:
     }
     let (Some(hp), Some(w)) = (hover, world) else { return false };
     // Grips, and the Block Editor's parameters, actions and their grips, take the click first.
-    if crate::dyngrips::at(app, xf, hover).is_some() || grip_at(app, xf, hover).is_some() || super::blockedit::target(app, ctx, xf, hover).is_some() {
+    if crate::dyngrips::at(app, xf, hover).is_some()
+        || crate::clipgrips::at(app, xf, hover).is_some()
+        || grip_at(app, xf, hover).is_some()
+        || super::blockedit::target(app, ctx, xf, hover).is_some()
+    {
         return false;
     }
     let hs = app.session.cycling_candidates(w);

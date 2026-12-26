@@ -30,7 +30,7 @@ mod marks;
 mod reference;
 mod write;
 pub use apply::{align_grip, drag_grip, grip_stops, set_property};
-pub use copy::{copy_definition, remap_handles, restore_definition, transfer, validate_transfer};
+pub use copy::{copy_definition, remap_handles, restore_definition, transfer, transfer_relinked, validate_transfer};
 pub use edit::{ElementPoint, element_points, erase_elements, move_element, set_element_point};
 pub use grips::{DynGrip, GripPart, GripShape, grips};
 pub use lookup::{MAX_LOOKUP_ROWS, TableColumn, cell_key, column_property, input_properties, set_lookup_table};

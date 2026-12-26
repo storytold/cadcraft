@@ -95,7 +95,13 @@ fn bsaveas_gives_a_dynamic_block_its_own_graph() {
     let made = |v: Value| if v["handle"].is_null() { v["handles"][0].clone() } else { v["handle"].clone() };
     let n = made(s.execute("circle", &json!({ "center": [2, 2], "radius": 0.5 })).unwrap());
     s.execute("baction", &json!({ "parameter": "Distance1", "type": "move", "handles": [n], "at": [2, -4] })).unwrap();
+    s.set_selection(vec![h(&n)]);
     s.execute("bsaveas", &json!({ "name": "Box2" })).unwrap();
+    let selected = s.selection();
+    assert_eq!(selected.len(), 1);
+    assert_ne!(selected[0], h(&n));
+    assert!(s.doc().unwrap().model.contains(selected[0]));
+    assert!(s.doc().unwrap().block("Box2").unwrap().entities.contains(selected[0]));
     let check = |s: &Session| {
         let d = s.doc().unwrap();
         let (a, b) = (dynamic_block(d, "Box").unwrap(), dynamic_block(d, "Box2").expect("the copy has dynamic data"));

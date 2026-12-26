@@ -94,6 +94,125 @@ fn moving_the_line_keeps_a_free_continued_origin() {
 }
 
 #[test]
+fn multiple_linear_and_aligned_dimensions_keep_the_command_running() {
+    for id in ["dimlinear", "dimaligned"] {
+        let mut s = Session::new();
+        s.cmdline(id).unwrap();
+        s.cmdline("Multiple").unwrap();
+        for p in ["0,0", "10,0", "5,-2"] {
+            s.cmdline(p).unwrap();
+        }
+        assert!(s.running.is_some(), "{id} must continue after placing a dimension");
+        let first = s.last_dim.unwrap();
+        for p in ["20,5", "25,10", "22,13"] {
+            s.cmdline(p).unwrap();
+        }
+        assert!(s.running.is_some());
+        let second = s.last_dim.unwrap();
+        assert_ne!(first, second);
+        assert!(near(dim(&s, first).p13.xy(), Vec2::ZERO));
+        assert!(near(dim(&s, first).p14.xy(), Vec2::new(10.0, 0.0)));
+        let dm = dim(&s, second);
+        assert!(near(dm.p13.xy(), Vec2::new(20.0, 5.0)));
+        assert!(near(dm.p14.xy(), Vec2::new(25.0, 10.0)));
+        assert_eq!(matches!(dm.kind, DimKind::Aligned), id == "dimaligned");
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+        s.undo().unwrap();
+        assert!(s.doc().unwrap().model.is_empty());
+    }
+}
+
+#[test]
+fn multiple_dimensions_cancel_keeps_completed_dimensions() {
+    let mut s = Session::new();
+    s.cmdline("dimlinear").unwrap();
+    s.cmdline("Multiple").unwrap();
+    for p in ["0,0", "10,0", "5,-2", "20,0"] {
+        s.cmdline(p).unwrap();
+    }
+    let completed = s.last_dim.unwrap();
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    assert!(s.doc().unwrap().entity(completed).is_some());
+}
+
+#[test]
+fn multiple_dimensions_reset_per_dimension_options() {
+    for id in ["dimlinear", "dimaligned"] {
+        let mut s = Session::new();
+        s.cmdline(id).unwrap();
+        s.cmdline("Multiple").unwrap();
+        for input in ["0,0", "10,0", "Text", "TEN", "Angle", "30"] {
+            s.cmdline(input).unwrap();
+        }
+        if id == "dimlinear" {
+            s.cmdline("Horizontal").unwrap();
+        }
+        s.cmdline("5,-2").unwrap();
+        let first = s.last_dim.unwrap();
+        for p in ["20,0", "20,10"] {
+            s.cmdline(p).unwrap();
+        }
+        if id == "dimlinear" {
+            let prompt = s.current_prompt().unwrap();
+            assert!(prompt.keywords.iter().any(|k| k == "Vertical"));
+        }
+        s.cmdline("22,5").unwrap();
+        let second = s.last_dim.unwrap();
+        s.cmdline("").unwrap();
+
+        let a = dim(&s, first);
+        let b = dim(&s, second);
+        assert_eq!(a.text, "TEN");
+        assert!((a.text_rotation - 30.0_f64.to_radians()).abs() < 1e-9);
+        assert!(b.text.is_empty());
+        assert_eq!(b.text_rotation, 0.0);
+        if id == "dimlinear" {
+            assert!(matches!(a.kind, DimKind::Linear { rotation } if rotation.abs() < 1e-9));
+            assert!(matches!(b.kind, DimKind::Linear { rotation } if (rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
+        }
+    }
+}
+
+#[test]
+fn multiple_dimensions_keep_independent_edits_out_of_the_undo_batch() {
+    for id in ["dimlinear", "dimaligned"] {
+        let mut s = Session::new();
+        let other = json!({ "points": [[30, 0], [40, 0]] });
+        s.cmdline(id).unwrap();
+        s.cmdline("Multiple").unwrap();
+        assert!(s.execute("line", &other).is_err());
+        for p in ["0,0", "10,0", "5,-2"] {
+            s.cmdline(p).unwrap();
+        }
+        let first = s.last_dim.unwrap();
+        assert!(s.execute("line", &other).is_err());
+        assert!(s.undo().is_err());
+        assert!(s.redo().is_err());
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        assert!(s.doc().unwrap().entity(first).is_some());
+        for p in ["20,0", "20,10", "22,5"] {
+            s.cmdline(p).unwrap();
+        }
+        let second = s.last_dim.unwrap();
+        s.cmdline("").unwrap();
+        s.execute("line", &other).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 3);
+        s.undo().unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+        assert!(s.doc().unwrap().entity(first).is_some());
+        assert!(s.doc().unwrap().entity(second).is_some());
+        s.undo().unwrap();
+        assert!(s.doc().unwrap().model.is_empty());
+        s.redo().unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+}
+
+#[test]
 fn interactive_dimlinear_select_object_is_associative() {
     let mut s = Session::new();
     s.cmdline("line 0,0 6,0").unwrap();
@@ -729,6 +848,63 @@ fn table_create_edit_merge() {
     // It renders: grid lines plus text.
     let dl = cadcraft_render::build(s.doc().unwrap(), &cadcraft_doc::Space::Model, &cadcraft_render::Options::default());
     assert!(dl.prims.len() > 10);
+}
+
+#[test]
+fn table_col_width_takes_a_width_per_column() {
+    let mut s = Session::new();
+    let get = |s: &Session, r: &Value| match &s.doc().unwrap().entity(h(r)).unwrap().kind {
+        EntityKind::Table(t) => t.col_widths.clone(),
+        _ => panic!("not a table"),
+    };
+    // An array sets one width per column when `cols` is omitted and matches `cells` / `header`.
+    let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["No", "Name"]], "colWidth": [4.0, 40.0] })).unwrap();
+    assert_eq!(get(&s, &r), vec![4.0, 40.0]);
+    let r = s.execute("table", &json!({ "at": [0, 5], "colWidth": [4.0, 40.0] })).unwrap();
+    assert_eq!(get(&s, &r), vec![4.0, 40.0]);
+    // A single number sets every column.
+    let r = s.execute("table", &json!({ "at": [0, 10], "cols": 2, "colWidth": 7.0 })).unwrap();
+    assert_eq!(get(&s, &r), vec![7.0, 7.0]);
+    // Width lists that disagree with `cols`, `cells`, `header`, or a 1-item array for >1 cols are refused.
+    for p in [
+        json!({ "at": [0, 0], "cols": 3, "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cells": [["1", "Bolt", "M8"]], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "header": ["a", "b", "c"], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cols": 3, "colWidth": [40.0] }),
+    ] {
+        let msg = s.execute("table", &p).unwrap_err().to_string();
+        assert!(msg.contains("colWidth"), "unexpected error: {msg}");
+    }
+    let msg = s.execute("table", &json!({ "at": [0, 0], "colWidths": [4.0, 40.0] })).unwrap_err().to_string();
+    assert!(msg.contains("colWidths"), "unexpected error: {msg}");
+    // Rows or headers wider than an explicit `cols` are rejected rather than truncated.
+    for p in [
+        json!({ "at": [0, 0], "cols": 2, "cells": [["1", "Bolt", "M8"]], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cols": 2, "header": ["a", "b", "c"], "colWidth": [4.0, 40.0] }),
+    ] {
+        let msg = s.execute("table", &p).unwrap_err().to_string();
+        assert!(msg.contains("exceeding `cols`"), "unexpected error: {msg}");
+    }
+}
+
+/// Text the table has no room for is refused, never left out: too many rows for `rows`, or a list over the limits.
+#[test]
+fn table_refuses_cells_it_has_no_room_for() {
+    let mut s = Session::new();
+    let long = vec![json!(["Bolt"]); 2_500];
+    let wide = vec![json!("Bolt"); 250];
+    for p in [
+        json!({ "at": [0, 0], "rows": 1, "cells": [["1", "Bolt"], ["2", "Nut"]] }),
+        json!({ "at": [0, 0], "cells": long }),
+        json!({ "at": [0, 0], "rows": 5, "cells": long }),
+        json!({ "at": [0, 0], "cells": [wide] }),
+    ] {
+        let error = s.execute("table", &p).unwrap_err().to_string();
+        assert!(error.contains("rows") || error.contains("columns"), "{error}");
+    }
+    assert!(s.doc().unwrap().model.is_empty(), "no table was made");
+    // More rows than the text fills are still blank rows.
+    s.execute("table", &json!({ "at": [0, 0], "rows": 3, "cells": [["1", "Bolt"]] })).unwrap();
 }
 
 #[test]

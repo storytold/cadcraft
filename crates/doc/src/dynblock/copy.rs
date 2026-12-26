@@ -287,7 +287,7 @@ pub fn copy_definition(d: &mut Drawing, from: &str, to: &str, store: &mut Entity
 /// The map must be complete:
 /// one entity can name another copied later, or an object in a copied extension dictionary.
 /// The numeric element IDs (1071) are not handles and must stay as they were.
-fn remap_transferred_links(dst: &mut Drawing, targets: &HashSet<Handle>, map: &HashMap<Handle, Handle>) {
+fn remap_transferred_links(dst: &mut Drawing, targets: &HashSet<Handle>, map: &HashMap<Handle, Handle>, relinked: bool) {
     if targets.is_empty() {
         return;
     }
@@ -295,21 +295,36 @@ fn remap_transferred_links(dst: &mut Drawing, targets: &HashSet<Handle>, map: &H
         if !targets.contains(&e.handle) {
             return None;
         }
-        let xdata = e.common.xdata.iter().any(|t| t.code == 1005 && mapped(map, &t.value).is_some_and(|h| h.hex() != t.value));
+        let mut roomtag = false;
+        let xdata = e.common.xdata.iter().any(|t| {
+            if t.code == 1001 {
+                roomtag = t.value.eq_ignore_ascii_case("CADCRAFT_ROOMTAG");
+            }
+            t.code == 1005 && !(relinked && roomtag) && mapped(map, &t.value).is_some_and(|h| h.hex() != t.value)
+        });
         let hatch = match &e.kind {
             EntityKind::Hatch(h) => h.loops.iter().any(|l| l.sources.iter().any(|s| map.get(s).is_some_and(|new| new != s))),
             _ => false,
         };
-        (xdata || hatch).then_some(())
+        (xdata || (!relinked && hatch)).then_some(())
     };
     let update = |store: &mut EntityStore| {
         store.modify_each(take, |e, ()| {
-            for t in e.common.xdata.iter_mut().filter(|t| t.code == 1005) {
-                if let Some(h) = mapped(map, &t.value) {
+            let mut roomtag = false;
+            for t in &mut e.common.xdata {
+                if t.code == 1001 {
+                    roomtag = t.value.eq_ignore_ascii_case("CADCRAFT_ROOMTAG");
+                }
+                if t.code == 1005
+                    && !(relinked && roomtag)
+                    && let Some(h) = mapped(map, &t.value)
+                {
                     t.value = h.hex();
                 }
             }
-            remap_hatch_sources(&mut e.kind, map);
+            if !relinked {
+                remap_hatch_sources(&mut e.kind, map);
+            }
         });
     };
     update(&mut dst.model);
@@ -328,6 +343,52 @@ fn transfer_record(src: &Drawing, extra: &ForeignExtra) -> bool {
         t.code == 1001
             && (t.value.to_ascii_uppercase().starts_with("ACDBBLOCKREP") || DYNAMIC_APPS.iter().any(|app| t.value.eq_ignore_ascii_case(app)))
     }) || extra.xdict.and_then(|h| dict_entry(src, h, "ACAD_ENHANCEDBLOCK")).is_some()
+}
+
+/// Resolve shared records for block names differing only in case.
+fn transfer_record_owners<'a>(src: &'a Drawing, blocks: &'a std::collections::BTreeMap<String, String>) -> HashMap<String, &'a str> {
+    let mut first = HashMap::new();
+    for from in blocks.keys() {
+        let upper = from.to_ascii_uppercase();
+        if src.foreign.records.get(&("BLOCK_RECORD".into(), upper.clone())).is_some_and(|x| x.xdict.is_some() || transfer_record(src, x)) {
+            first.entry(upper).or_insert(from.as_str());
+        }
+    }
+    let mut spellings: HashMap<String, Vec<&str>> = HashMap::new();
+    for name in src.blocks.keys() {
+        let upper = name.to_ascii_uppercase();
+        if first.contains_key(&upper) {
+            spellings.entry(upper).or_default().push(name.as_str());
+        }
+    }
+    let mut owners = HashMap::new();
+    if !spellings.values().any(|names| names.len() > 1) {
+        return owners;
+    }
+    let index = src.foreign.object_index();
+    for (upper, names) in spellings.into_iter().filter(|(_, names)| names.len() > 1) {
+        let Some(&fallback) = first.get(&upper) else { continue };
+        let tree = src
+            .foreign
+            .records
+            .get(&("BLOCK_RECORD".into(), upper.clone()))
+            .and_then(|x| x.xdict)
+            .map(|root| crate::foreign::Foreign::tree_in(&index, root))
+            .unwrap_or_default();
+
+        let links: HashSet<Handle> = tree
+            .iter()
+            .filter_map(|h| index.get(h))
+            .flat_map(|o| o.tags.iter())
+            .filter(|t| crate::foreign::is_handle_group(t.code))
+            .filter_map(|t| Handle::parse_hex(t.value.trim()))
+            .collect();
+
+        let linked = names.into_iter().find(|name| src.blocks.get(*name).is_some_and(|b| b.entities.iter().any(|e| links.contains(&e.handle))));
+
+        owners.insert(upper, linked.unwrap_or(fallback));
+    }
+    owners
 }
 
 /// Refuse a clipboard payload that cannot carry all of its owned objects. The definitions
@@ -354,14 +415,40 @@ pub fn transfer(
     src: &Drawing,
     dst: &mut Drawing,
     blocks: &std::collections::BTreeMap<String, String>,
-    mut handles: HashMap<Handle, Handle>,
+    handles: HashMap<Handle, Handle>,
 ) -> Result<usize, String> {
+    transfer_impl(src, dst, blocks, handles, false)
+}
+
+/// Transfer dictionaries when the engine has already relinked hatch associations.
+/// Room-label XDATA is handled by the engine's room-label relinker, not by this transfer.
+pub fn transfer_relinked(
+    src: &Drawing,
+    dst: &mut Drawing,
+    blocks: &std::collections::BTreeMap<String, String>,
+    handles: HashMap<Handle, Handle>,
+) -> Result<usize, String> {
+    transfer_impl(src, dst, blocks, handles, true)
+}
+
+fn transfer_impl(
+    src: &Drawing,
+    dst: &mut Drawing,
+    blocks: &std::collections::BTreeMap<String, String>,
+    mut handles: HashMap<Handle, Handle>,
+    relinked: bool,
+) -> Result<usize, String> {
+    let owners = transfer_record_owners(src, blocks);
+    let owns = |from: &str| owners.get(&from.to_ascii_uppercase()).is_none_or(|owner| *owner == from);
     let targets: HashSet<Handle> = handles.values().copied().collect();
     let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_ascii_uppercase());
     let mut records = Vec::new();
     let mut inserts = Vec::new();
     let mut roots = HashSet::new();
     for (from, to) in blocks {
+        if !owns(from) {
+            continue;
+        }
         let Some(extra) = src.foreign.records.get(&key(from)) else { continue };
         if extra.xdict.is_none() && !transfer_record(src, extra) {
             continue;
@@ -377,13 +464,14 @@ pub fn transfer(
         }
     }
     if records.is_empty() && inserts.is_empty() {
-        remap_transferred_links(dst, &targets, &handles);
+        remap_transferred_links(dst, &targets, &handles, relinked);
         return Ok(0);
     }
     let owned: HashSet<Handle> = owned_subtrees(src, roots)?.into_iter().collect();
     // Resolve named records using the same allow-list as the engine's drawing merge.
     // Anonymous blocks are only equivalent when explicitly copied by this transfer.
-    let renamed: HashMap<_, _> = blocks.iter().map(|(from, to)| (from.to_ascii_uppercase(), to.to_ascii_uppercase())).collect();
+    let renamed: HashMap<_, _> =
+        blocks.iter().filter(|(from, _)| owns(from)).map(|(from, to)| (from.to_ascii_uppercase(), to.to_ascii_uppercase())).collect();
     let mut roles: HashMap<_, _> = dst.foreign.targets.iter().map(|(h, role)| (role.clone(), *h)).collect();
     let block_names: HashSet<_> = dst.blocks.keys().map(|n| n.to_ascii_uppercase()).collect();
     let layers: HashSet<_> = dst.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
@@ -485,7 +573,7 @@ pub fn transfer(
             f.classes.push(class.clone());
         }
     }
-    remap_transferred_links(dst, &targets, &handles);
+    remap_transferred_links(dst, &targets, &handles, relinked);
     Ok(cleared)
 }
 
@@ -707,6 +795,42 @@ mod copy_integrity_tests {
         assert_eq!(imported.loops[0].sources, [boundary]);
         let EntityKind::Hatch(existing) = &dst.entity(untouched).unwrap().kind else { panic!("expected hatch") };
         assert_eq!(existing.loops[0].sources, [old_boundary]);
+    }
+
+    #[test]
+    fn transfer_relinked_does_not_retarget_hatches_or_room_labels_twice() {
+        let src = Drawing::new_metric();
+        let mut dst = Drawing::new_metric();
+        let boundary = dst.new_handle();
+        let hatch = dst.new_handle();
+        let old_boundary = Handle(0x1000);
+        // This source handle happens to equal the boundary's new handle.
+        let old_hatch = boundary;
+        let kind = crate::Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: vec![crate::HatchLoop { vertices: Vec::new(), outer: true, boundary_flags: None, sources: vec![boundary] }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: true,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Default::default(),
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        };
+        let mut e = Entity::new(hatch, EntityKind::Hatch(kind));
+        e.common.xdata = vec![tag(1001, "CADCRAFT_ROOMTAG"), tag(1005, old_hatch.hex()), tag(1001, ETAG), tag(1005, old_hatch.hex())];
+        dst.model.push(line(boundary));
+        dst.model.push(e);
+        transfer_relinked(&src, &mut dst, &BTreeMap::new(), HashMap::from([(old_boundary, boundary), (old_hatch, hatch)])).unwrap();
+        let e = dst.entity(hatch).unwrap();
+        let EntityKind::Hatch(h) = &e.kind else { panic!("expected hatch") };
+        assert_eq!(h.loops[0].sources, [boundary]);
+        assert_eq!(e.common.xdata[1].value, old_hatch.hex());
+        assert_eq!(e.common.xdata[3].value, hatch.hex());
     }
 
     #[test]
