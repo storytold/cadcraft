@@ -71,7 +71,8 @@ fn next_unnamed(d: &Drawing) -> String {
     (1..=d.groups.len() + 1).map(|n| format!("*A{n}")).find(|n| !used.contains(n)).unwrap_or_else(|| format!("*A{}", d.groups.len() + 1))
 }
 
-/// When entities are copied, replicate any whole groups whose members were all copied.
+/// When entities are copied, replicate the groups of `src_groups` whose members were all copied. The
+/// members name objects of the drawing they were copied from, which `d` may not have.
 pub(crate) fn replicate_groups_from(d: &mut Drawing, src_groups: &[Group], copies: &[(Handle, Handle)]) {
     if copies.is_empty() || src_groups.is_empty() {
         return;
@@ -79,9 +80,9 @@ pub(crate) fn replicate_groups_from(d: &mut Drawing, src_groups: &[Group], copie
     let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
     let mut new_groups = Vec::new();
     for g in src_groups {
-        let active_members: Vec<Handle> = g.members.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
-        if !active_members.is_empty() && active_members.iter().all(|h| map.contains_key(h)) {
-            let new_members: Vec<Handle> = active_members.iter().filter_map(|h| map.get(h).copied()).collect();
+        if !g.members.is_empty()
+            && let Some(new_members) = g.members.iter().map(|h| map.get(h).copied()).collect::<Option<Vec<Handle>>>()
+        {
             new_groups.push((g.description.clone(), g.selectable, new_members));
         }
     }
@@ -96,7 +97,8 @@ pub(crate) fn replicate_groups_from(d: &mut Drawing, src_groups: &[Group], copie
 
 /// When entities in the drawing `d` are copied, replicate any whole groups among them.
 pub(crate) fn replicate_groups_for_copies(d: &mut Drawing, copies: &[(Handle, Handle)]) {
-    let groups = d.groups.clone();
+    let mut groups = d.groups.clone();
+    groups.iter_mut().for_each(|g| g.members.retain(|h| d.entity(*h).is_some()));
     replicate_groups_from(d, &groups, copies);
 }
 
