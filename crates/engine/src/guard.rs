@@ -68,6 +68,12 @@ impl Interactive for Guarded {
         })
     }
 
+    fn group_named(&mut self, old: &str, new: Option<&str>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.group_named(old, new))).is_err() {
+            self.broken.set(Some("panic in group name"));
+        }
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
