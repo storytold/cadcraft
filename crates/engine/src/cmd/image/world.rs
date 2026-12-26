@@ -23,10 +23,16 @@ struct World {
     first: Vec2,
 }
 
-/// The six numbers of a world file, in its order.
+/// The six numbers of a world file, in its order. Programs set to a language that writes decimals with a comma
+/// (`0,25`) write world files so too. Commas and points in one file are refused: a comma that groups
+/// thousands (`390,000.5`), read as a decimal one, would put the image somewhere else.
 fn parse(text: &str) -> std::result::Result<World, String> {
-    let words = text.trim_start_matches('\u{feff}').split_whitespace();
-    let numbers: Option<Vec<f64>> = words.map(|w| w.parse::<f64>().ok().filter(|n| n.is_finite())).collect();
+    let text = text.trim_start_matches('\u{feff}');
+    if text.contains(',') && text.contains('.') {
+        return Err("a world file writes its numbers with a decimal point or a decimal comma, not both, and without thousands separators".into());
+    }
+    let text = text.replace(',', ".");
+    let numbers: Option<Vec<f64>> = text.split_whitespace().map(|w| w.parse::<f64>().ok().filter(|n| n.is_finite())).collect();
     match numbers.as_deref() {
         Some(&[a, d, b, e, c, f]) => Ok(World { column: Vec2::new(a, d), row: Vec2::new(b, e), first: Vec2::new(c, f) }),
         _ => Err("a world file holds six numbers and nothing else".into()),

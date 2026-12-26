@@ -445,8 +445,12 @@ fn a_world_file_places_every_pixel_by_its_coordinates() {
     let image = dir.join("site.png");
     std::fs::write(&image, png()).unwrap();
     let path = image.to_string_lossy().into_owned();
-    // North up in map coordinates, then turned with pixels that are not square.
-    for (ext, [a, d, b, e, c, f]) in [("PGW", [0.25, 0.0, 0.0, -0.25, 390_000.5, 6_460_000.25]), ("pgw", [0.3, 0.4, 0.8, -0.6, 1000.0, 2000.0])] {
+    // North up in map coordinates, then turned with pixels that are not square, then skewed.
+    for (ext, [a, d, b, e, c, f]) in [
+        ("PGW", [0.25, 0.0, 0.0, -0.25, 390_000.5, 6_460_000.25]),
+        ("pgw", [0.3, 0.4, 0.8, -0.6, 1000.0, 2000.0]),
+        ("pgw", [1.0, 0.0, 0.5, -1.0, 1000.0, 2000.0]),
+    ] {
         let world = dir.join("site").with_extension(ext);
         std::fs::write(&world, format!("{a}\r\n{d}\r\n{b}\r\n{e}\r\n{c}\r\n{f}\r\n")).unwrap();
         // Beside the image, and named.
@@ -464,6 +468,24 @@ fn a_world_file_places_every_pixel_by_its_coordinates() {
         }
         std::fs::remove_file(&world).unwrap();
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A world file written with decimal commas places the image as the same one with points.
+#[test]
+fn a_world_file_with_decimal_commas_is_read() {
+    hooks();
+    let dir = folder("world-comma");
+    std::fs::write(dir.join("site.png"), png()).unwrap();
+    let points = "0.25\n0.0\n0.0\n-0.25\n390000.5\n6460000.25\n";
+    let placed = [points.to_string(), points.replace('.', ",")].map(|text| {
+        std::fs::write(dir.join("site.pgw"), text).unwrap();
+        let mut s = Session::new();
+        s.execute("imageattach", &json!({ "path": dir.join("site.png").to_string_lossy(), "worldFile": true })).unwrap();
+        let i = images(&s).pop().unwrap();
+        (i.insert, i.u, i.v)
+    });
+    assert_eq!(placed[0], placed[1]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -494,10 +516,21 @@ fn a_world_file_that_cannot_place_the_image_is_refused() {
     let e = s.execute("imageattach", &json!({ "path": path, "worldFile": true })).unwrap_err().to_string();
     assert!(e.contains(".pgw") && e.contains(".wld"), "the names looked for: {e}");
     let world = dir.join("site.pgw");
-    for text in ["", "1 0 0 -1 5", "1 0 0 -1 5 5 5", "1 0 0 -1 east 5", "NaN 0 0 -1 5 5", "0 0 0 0 5 5", "1 1 -1 -1 5 5", "1e308 0 0 -1e308 1e308 5"]
-        .map(str::to_string)
-        .into_iter()
-        .chain(["1 0 0 -1 5 5".to_string() + &" ".repeat(1 << 20)])
+    for text in [
+        "",
+        "1 0 0 -1 5",
+        "1 0 0 -1 5 5 5",
+        "1 0 0 -1 east 5",
+        "NaN 0 0 -1 5 5",
+        "0 0 0 0 5 5",
+        "1 1 -1 -1 5 5",
+        "1e308 0 0 -1e308 1e308 5",
+        "0.25 0 0 -0.25 390,000.5 6,460,000.25",
+        "1,0,0,-1,5,5",
+    ]
+    .map(str::to_string)
+    .into_iter()
+    .chain(["1 0 0 -1 5 5".to_string() + &" ".repeat(1 << 20)])
     {
         std::fs::write(&world, &text).unwrap();
         let e = s.execute("imageattach", &json!({ "path": path, "worldFile": true })).unwrap_err().to_string();
@@ -510,11 +543,38 @@ fn a_world_file_that_cannot_place_the_image_is_refused() {
         json!({ "path": path, "worldFile": dir.join("none.pgw").to_string_lossy() }),
         json!({ "path": path, "worldFile": true, "width": 5 }),
         json!({ "path": path, "worldFile": true, "at": [0, 0] }),
+        // Handed-over pixels need not be those of the file the world file lies beside.
+        json!({ "path": path, "worldFile": true, "data": base64_encode(&png()) }),
     ] {
         assert!(s.execute("imageattach", &p).is_err(), "{p}");
     }
     assert!(images(&s).is_empty());
-    s.execute("imageattach", &json!({ "path": path, "worldFile": true })).unwrap();
+    // A null is an omitted value.
+    s.execute("imageattach", &json!({ "path": path, "worldFile": true, "at": null, "scale": null, "width": null, "rotation": null })).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image file replaced by one of another size since the drawing loaded it: its new world file is not about the
+/// pixels the drawing shows.
+#[test]
+fn a_world_file_is_not_paired_with_the_pixels_of_an_earlier_file() {
+    hooks();
+    let dir = folder("world-replaced");
+    let image = dir.join("site.png");
+    std::fs::write(&image, png()).unwrap();
+    std::fs::write(dir.join("site.pgw"), "1 0 0 -1 5 5").unwrap();
+    let p = json!({ "path": image.to_string_lossy(), "worldFile": true });
+    let mut s = Session::new();
+    s.execute("imageattach", &p).unwrap();
+    s.execute("imageattach", &p).unwrap();
+    let larger = Raster::new(8, 4, vec![9; 8 * 4 * 4]).unwrap();
+    std::fs::write(&image, cadcraft_io::raster::encode_png(&larger).unwrap()).unwrap();
+    let e = s.execute("imageattach", &p).unwrap_err().to_string();
+    assert!(e.contains("changed"), "{e}");
+    assert_eq!(images(&s).len(), 2);
+    // A drawing that has not loaded the earlier file takes the new one.
+    let r = Session::new().execute("imageattach", &p).unwrap();
+    assert_eq!(r["pixels"], json!([8.0, 4.0]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
