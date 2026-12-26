@@ -60,9 +60,6 @@ pub struct DocState {
     pub disk: Option<crate::disk_stamp::DiskStamp>,
     /// The user was told that the current UCS is tilted ([`Session::note_tilted_ucs`]).
     pub ucs_tilted_noted: bool,
-    /// Arcs drawn clockwise in this open drawing. Geometry in the file is always CCW.
-    /// Handles survive undo/redo and are never reassigned to a newly drawn arc.
-    pub(crate) clockwise_arcs: std::collections::HashSet<Handle>,
     /// What the last erase removed, for OOPS.
     pub(crate) erased: crate::cmd::Erased,
     /// The fonts missing on Windows that a save last named: the next save names them again only
@@ -141,7 +138,6 @@ impl DocState {
             block_edit: None,
             disk: None,
             ucs_tilted_noted: false,
-            clockwise_arcs: Default::default(),
             erased: Default::default(),
             fonts_noted: String::new(),
             chosen_links: Default::default(),

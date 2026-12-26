@@ -77,6 +77,10 @@ fn poly_grip(p: &LwPolyline, index: usize) -> Option<PolyGrip> {
 /// The shape after dragging grip `index` to `to` (STRETCH mode). `None` when the grip does not
 /// exist or the result would be degenerate.
 pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityKind> {
+    stretch_with_direction(kind, index, to, &mut false)
+}
+
+fn stretch_with_direction(kind: &EntityKind, index: usize, to: Vec2, clockwise: &mut bool) -> Option<EntityKind> {
     if !to.is_finite() {
         return None;
     }
@@ -119,7 +123,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             c.radius = r;
         }
         EntityKind::Arc(a) => {
-            return stretch_arc(kind, a, index, to, delta);
+            return stretch_arc(kind, a, index, to, delta, clockwise);
         }
         EntityKind::Ellipse(e) => {
             if e.major.xy().len() <= EPS {
@@ -256,7 +260,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
     Some(k)
 }
 
-fn stretch_arc(kind: &EntityKind, arc: &cadcraft_doc::Arc, index: usize, to: Vec2, delta: Vec2) -> Option<EntityKind> {
+fn stretch_arc(kind: &EntityKind, arc: &cadcraft_doc::Arc, index: usize, to: Vec2, delta: Vec2, clockwise: &mut bool) -> Option<EntityKind> {
     let geometry = Arc::new(arc.center.xy(), arc.radius, arc.start, arc.end);
     let (mut start, mut mid, mut end) = (geometry.start_point(), geometry.mid_point(), geometry.end_point());
     match index {
@@ -266,6 +270,8 @@ fn stretch_arc(kind: &EntityKind, arc: &cadcraft_doc::Arc, index: usize, to: Vec
         _ => return Some(translated(kind, delta)),
     }
     let adjusted = Arc::from_3_points(start, mid, end)?;
+    // Crossing the chord swaps the stored endpoints, just as a reflection does.
+    *clockwise ^= crate::cmd::curves::clockwise_turn(start, mid - start, end);
     Some(crate::cmd::helpers::arc(&adjusted))
 }
 
@@ -605,7 +611,9 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
         return clip::stretch(d, e, &[(i, to)]);
     }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
-        return with(stretch_grip(&e.kind, index, to)?);
+        let mut common = e.common.clone();
+        let kind = stretch_with_direction(&e.kind, index, to, &mut common.arc_continuation.clockwise)?;
+        return Some(Entity { handle: e.handle, common, kind });
     };
     let shown = d.anno_placed(e, factor, by).kind;
     let from = *shown.grips().get(index)?;

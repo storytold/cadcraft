@@ -189,6 +189,56 @@ fn arc_continuation_after_undo_uses_the_earlier_arcs_direction() {
     assert!(near(l.a.xy(), 2.0, 0.0) && near(l.b.xy(), 2.0, -3.0), "{l:?}");
 }
 
+/// The drawn end stays at (2,0) as the arc turns or flips; its tangent turns with it.
+fn check_arc_edit(command: &str, params: serde_json::Value, tangent: Vec2) {
+    let mut s = Session::new();
+    s.cmdline("ARC 0,0 1,1 2,0").unwrap();
+    let handle = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let mut p = params;
+    p["handle"] = json!(handle);
+    p["handles"] = json!([handle]);
+    s.execute(command, &p).unwrap();
+    let check = |s: &Session, dir: Vec2| {
+        let end = super::curves::last_curve_end(s).unwrap();
+        assert!(near(end.at.xy(), 2.0, 0.0) && end.dir.near(dir, 1e-6), "{command}: {:?}, {:?}", end.at, end.dir);
+    };
+    check(&s, tangent);
+    s.undo().unwrap().unwrap();
+    check(&s, -Vec2::Y);
+    s.redo().unwrap().unwrap();
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 2.0, 0.0) && l.b.xy().near(l.a.xy() + tangent * 3.0, 1e-6), "{command}: {l:?}");
+}
+
+#[test]
+fn arc_continuation_after_mirror_follows_the_reflected_end() {
+    check_arc_edit("mirror", json!({"p1":[0,0], "p2":[1,0], "erase":true}), Vec2::Y);
+}
+
+#[test]
+fn arc_continuation_after_a_midpoint_grip_crosses_the_chord() {
+    check_arc_edit("grip.move", json!({"index":1, "to":[1,-1]}), Vec2::Y);
+}
+
+#[test]
+fn arc_continuation_after_rotate_copy_follows_the_copy() {
+    check_arc_edit("rotate", json!({"base":[2,0], "angle":90, "copy":true}), Vec2::X);
+}
+
+#[test]
+fn arc_continuation_is_session_history_for_equal_entities() {
+    let draw = |cmd: &str| {
+        let mut s = Session::new();
+        s.cmdline(cmd).unwrap();
+        s.doc().unwrap().model.last().unwrap().clone()
+    };
+    let clockwise = draw("ARC 0,0 1,1 2,0");
+    let counterclockwise = draw("ARC 2,0 1,1 0,0");
+    assert_eq!(clockwise, counterclockwise);
+    assert_eq!(json!(&*clockwise), json!(&*counterclockwise));
+}
+
 // ---------------- CIRCLE ----------------
 
 #[test]

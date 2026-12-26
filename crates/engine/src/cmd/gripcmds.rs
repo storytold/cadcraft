@@ -82,6 +82,7 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         d.modify_entity(*o, |e| {
             e.kind = k.clone();
             e.common.anno_moves = moves.clone();
+            e.common.arc_continuation = ne.common.arc_continuation;
         })?;
     }
     Ok(json!({ "handle": h.hex(), "handles": edits.iter().map(|(o, _)| o.hex()).collect::<Vec<_>>() }))
@@ -362,6 +363,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             d.modify_entity(h, |e| {
                 e.kind = ne.kind;
                 e.common.anno_moves = ne.common.anno_moves;
+                e.common.arc_continuation = ne.common.arc_continuation;
             })?;
             out.push(h);
         }

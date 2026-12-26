@@ -79,6 +79,20 @@ impl Transparency {
     }
 }
 
+/// The end ARC drew to, kept with the entity through copies and undo. The stored
+/// geometry is always counterclockwise, so a clockwise arc ended at its start.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArcContinuation {
+    pub clockwise: bool,
+}
+
+/// Like the handle floor, drawing history does not change equality of file contents.
+impl PartialEq for ArcContinuation {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// Properties every entity has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -90,6 +104,9 @@ pub struct Common {
     pub ltscale: f64,
     pub transparency: Transparency,
     pub visible: bool,
+    /// Used only for ARC. Never written to a drawing or included in entity JSON.
+    #[serde(skip)]
+    pub arc_continuation: ArcContinuation,
     pub thickness: f64,
     pub extrusion: Vec3,
     /// Named plot style: `ByLayer`, `ByBlock` or a style of the layout's named (`.stb`) plot
@@ -119,6 +136,7 @@ impl Default for Common {
             ltscale: 1.0,
             transparency: Transparency::ByLayer,
             visible: true,
+            arc_continuation: ArcContinuation::default(),
             thickness: 0.0,
             extrusion: Vec3::Z,
             plot_style: "ByLayer".into(),
