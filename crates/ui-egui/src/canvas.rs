@@ -42,7 +42,7 @@ pub(crate) use hover_details::path_len;
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, editable_block_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -126,6 +126,10 @@ pub struct CanvasState {
     /// Bumped whenever `list` is rebuilt (identifies it for [`PrimIndex`]).
     list_gen: u64,
     prim_index: PrimIndex,
+    /// The block references with an attribute to edit, for a double-click on their attribute text
+    /// ([`pick::editable_block_at`]); kept between double-clicks, rebuilt for what changed.
+    attrib_targets: cadcraft_render::AttribTargets,
+    attrib_drawing: Option<u64>,
     /// Set when the app runs on wgpu: entities are drawn by [`crate::gpu`]; otherwise on the CPU.
     pub gpu: Option<crate::gpu::GpuTarget>,
     /// The wgpu device, for background rebuilds to create their buffers (see [`rebuild`]).
@@ -257,6 +261,14 @@ pub struct CanvasState {
 type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
 
 impl CanvasState {
+    /// The attribute target cache owns a store snapshot. Drop it as soon as the active drawing changes.
+    pub(crate) fn sync_attribute_drawing(&mut self, drawing: Option<u64>) {
+        if self.attrib_drawing != drawing {
+            self.attrib_drawing = drawing;
+            self.attrib_targets = cadcraft_render::AttribTargets::default();
+        }
+    }
+
     /// The active MSPACE viewport's contents when they are drawn apart from the layout's list
     /// (see [`VpContent`]): where they are on paper at the viewport's current view, and how many
     /// times they have been built.
@@ -903,6 +915,19 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         let pp = xf_paper.to_world(hp);
         let in_rect = |v: &cadcraft_doc::Viewport| (pp.x - v.center.x).abs() <= v.width / 2.0 && (pp.y - v.center.y).abs() <= v.height / 2.0;
         let in_active = active_viewport.as_ref().is_some_and(|v| active_clip.as_ref().map_or(in_rect(v), |c| c.contains(pp)));
+        // A paper-space block reference (a title block) edits its attributes on the sheet, before
+        // the viewport navigation below takes the click as entering model space. A point over a
+        // viewport, or a click in MSPACE, still goes to the viewport.
+        if !in_active
+            && app.session.running.is_none()
+            && app.session.state().is_ok_and(|st| st.mspace.is_none())
+            && app.session.viewport_at(pp).is_none()
+            && let Some(h) = editable_block_at(app, pp)
+        {
+            app.session.set_selection(vec![h]);
+            app.start("eattedit");
+            return None;
+        }
         // In paper space, a double-click on paper-space text edits it, as on the Model tab;
         // only elsewhere does it enter the viewport under the cursor.
         if active_viewport.is_none() && edit_text_at(app, pp) {
@@ -925,6 +950,19 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             return None;
         }
     }
+    // Double-click a block reference with attributes to open its Attribute Editor via EATTEDIT.
+    // Consume the click so it cannot also start a grip edit.
+    if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = editable_block_at(app, xf.to_world(hp))
+    {
+        app.session.set_selection(vec![h]);
+        app.start("eattedit");
+        return None;
+    }
+
     // Double-click text to edit it, as in AutoCAD: TEXTEDIT with that object already picked.
     if inside
         && double

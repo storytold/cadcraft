@@ -5,6 +5,7 @@ mod animation_effects;
 mod appload_dialog;
 mod attdef_dialog;
 mod attedit_dialog;
+mod block_attribute_double_click;
 mod block_description_palette;
 mod chrome_geometry;
 mod clipboard_between_drawings;
