@@ -284,14 +284,8 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     cadcraft_render::clip::PolyClip::new(&clip.polygon()).is_some().then_some(clip)
 }
 
-/// Whether `e` is a reference to a block `d` has.
-fn of_known_block(d: &Drawing, e: &cadcraft_doc::Entity) -> bool {
-    matches!(&e.kind, EntityKind::Insert(i) if d.block(&i.block).is_some())
-}
-
 /// Put the planar filters of the file read into `d` on their references, taking them out of
-/// the kept foreign data (the model writes them from now on). The filter of a reference whose block
-/// the drawing lacks stays there and is saved as it was: [`prepare`] needs the block to write one.
+/// the kept foreign data (the model writes them from now on).
 pub(crate) fn read(d: &mut Drawing) {
     if d.foreign.objects.is_empty() {
         return;
@@ -317,11 +311,18 @@ pub(crate) fn read(d: &mut Drawing) {
                 i.clip = Some(clip.clone());
             }
         };
-        let done = if d.entity(h).is_some_and(|e| of_known_block(d, e)) {
+        let is_insert = |e: &cadcraft_doc::Entity| matches!(e.kind, EntityKind::Insert(_));
+        let done = if d.entity(h).is_some_and(|e| is_insert(e)) {
             d.modify_entity(h, set).is_ok()
         } else {
-            let holder = d.blocks.iter().find(|(_, b)| b.entities.get(h).is_some_and(|e| of_known_block(d, e))).map(|(name, _)| name.clone());
-            holder.and_then(|name| d.blocks.get_mut(&name)).is_some_and(|b| Arc::make_mut(b).entities.modify(h, set))
+            let mut done = false;
+            for b in d.blocks.values_mut() {
+                if b.entities.get(h).is_some_and(|e| is_insert(e)) {
+                    done = Arc::make_mut(b).entities.modify(h, set);
+                    break;
+                }
+            }
+            done
         };
         if done {
             taken.push(h);
@@ -479,8 +480,10 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         if let EntityKind::Insert(i) = &e.kind
             && let Some(c) = &i.clip
             && c.polygon().len() >= 3
-            && let Some(base) = d.block(&i.block).map(|b| b.base.xy())
         {
+            // The boundary is in the block's coordinates and the filter's matrices cancel the base
+            // point, so a reference whose block the drawing lacks gets a filter that reads the same.
+            let base = d.block(&i.block).map_or(Vec2::ZERO, |b| b.base.xy());
             clips.push((e.handle, c.clone(), i.transform(base)));
         }
     };

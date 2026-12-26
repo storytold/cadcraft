@@ -148,28 +148,45 @@ fn refer_to(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// A reference whose block the file does not define keeps its filter through saves, and has its
-/// clip again once the definition is there.
+/// A reference whose block the file does not define has its clip in the session and keeps it
+/// through saves, whatever base point the block has once it is defined.
 #[test]
 fn clips_of_references_without_a_definition_are_kept() {
     let mut d = drawing();
+    Arc::make_mut(d.blocks.get_mut("Plan").unwrap()).base = Vec3::new(3.0, 4.0, 0.0);
     let clipped = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).unwrap().kind.clone();
     let mut outer = Block::new("Outer");
     outer.entities.push(Entity::new(d.new_handle(), clipped));
     d.blocks.insert(outer.name.clone(), Arc::new(outer));
     let nested =
         |d: &Drawing| d.block("Outer").unwrap().entities.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).count();
+    let filters = |text: &str| text.matches("SPATIAL_FILTER").count();
 
     let mut text = refer_to(&String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap(), "Plan", "Gone");
     for _ in 0..2 {
         let back = read(text.as_bytes(), "a.dxf").unwrap();
         assert!(back.block("Gone").is_none());
+        same(&clips(&back), &clips(&d));
         text = String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap();
-        assert_eq!(text.matches("SPATIAL_FILTER").count(), 4, "three in the model, one in a block");
+        assert_eq!(filters(&text), 4, "three in the model, one in a block");
     }
     let defined = read(refer_to(&text, "Gone", "Plan").as_bytes(), "a.dxf").unwrap();
     same(&clips(&defined), &clips(&d));
     assert_eq!(nested(&defined), 1);
+
+    // A copy is saved with its clip, and a deleted clip doesn't come back.
+    let mut back = read(text.as_bytes(), "a.dxf").unwrap();
+    let (h, kind) =
+        back.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).map(|e| (e.handle, e.kind.clone())).unwrap();
+    back.add(&Space::Model, Common::default(), kind).unwrap();
+    assert_eq!(filters(&String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap()), 5);
+    back.modify_entity(h, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.clip = None;
+        }
+    })
+    .unwrap();
+    assert_eq!(filters(&String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap()), 4);
 }
 
 #[test]
