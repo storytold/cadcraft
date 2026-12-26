@@ -153,10 +153,11 @@ impl DimGeometry {
         out.push_str(&trailing);
         out
     }
-    /// The contents of an MTEXT for plain text that is already decoded, as the part of a
-    /// dimension's text below the line is (`below`). Its `%%` sequences are literal text, not
-    /// codes: `%%c6` is written `%%%%c6`, which reads back as `%%c6`. The diameter sign is
-    /// written `%%c` (#1645).
+    /// The `%` and diameter signs of plain text that is already decoded, as the part of a
+    /// dimension's text below the line is (`below`), for the contents of an MTEXT. Its `%%`
+    /// sequences are literal text, not codes: `%%c6` is written `%%%%c6`, which reads back as
+    /// `%%c6`. The diameter sign is written `%%c` (#1645). Braces, backslashes and line breaks
+    /// are left as they are: [`Self::mtext_plain`] writes those.
     pub fn plain_mtext_code(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         let mut chars = text.chars().peekable();
@@ -170,23 +171,19 @@ impl DimGeometry {
         out
     }
     /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
-    /// its codes. None of it is read back as a code or as formatting: a backslash and braces are
-    /// written as the characters they are, a line break as `\P`, and a `%` that would run into a
-    /// code as `%%%`, so `%%c6` stays those four characters. The diameter sign is written `%%c`,
-    /// as [`Self::mtext_code`] writes it.
+    /// its codes. None of it is read back as a code or as formatting: [`Self::plain_mtext_code`]
+    /// for its `%` and diameter signs, with a backslash and braces written as the characters they
+    /// are and a line break as `\P`.
     pub fn mtext_plain(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
+        for c in text.chars() {
             match c {
                 '\\' | '{' | '}' => out.extend(['\\', c]),
                 '\n' => out.push_str("\\P"),
-                '⌀' => out.push_str("%%c"),
-                '%' if matches!(chars.peek(), Some('%' | '⌀')) => out.push_str("%%%"),
                 c => out.push(c),
             }
         }
-        out
+        Self::plain_mtext_code(&out)
     }
     /// A dimension line that is a curve sampled into points: drawn as the run, but not a
     /// straight piece of the dimension.
