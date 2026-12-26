@@ -59,8 +59,8 @@ pub fn decode(bytes: &[u8]) -> Result<Raster> {
     let rgba = if image.layout() == ChannelLayout::Rgba && image.sample_type() == SampleType::U8 { image.into_data() } else { image.to_rgba8() };
     let raster = Raster::new(width, height, rgba).ok_or_else(|| bad("the image is empty"))?;
     // A file larger than its plain colours (and the tables every JPEG has) would only cost memory.
-    let worth_keeping = |jpeg: &Vec<u8>| u64::try_from(jpeg.len()).is_ok_and(|n| n <= pixels.saturating_mul(3).saturating_add(4096));
-    let jpeg = if clean && format == Format::Jpeg { plain_jpeg(bytes, (width, height)).filter(worth_keeping) } else { None };
+    let most = usize::try_from(pixels.saturating_mul(3).saturating_add(4096)).unwrap_or(usize::MAX);
+    let jpeg = if clean && format == Format::Jpeg { plain_jpeg(bytes, (width, height), most) } else { None };
     Ok(match jpeg {
         Some(jpeg) => raster.with_jpeg(jpeg),
         None => raster,
@@ -68,11 +68,12 @@ pub fn decode(bytes: &[u8]) -> Result<Raster> {
 }
 
 /// The JPEG file `bytes` reduced to what its pixels need, so that it can go into a PDF as it is. Exif (a photo's
-/// position among it), colour profiles, comments, thumbnails and anything after the picture are left out.
+/// position among it), colour profiles, comments, thumbnails and anything after the picture are left out, and the
+/// headers that say how the colours are stored are written anew.
 /// `None` for a file a PDF reader could show differently from [`decode`]: other than 8-bit Huffman baseline,
-/// extended or progressive, other than grey or YCbCr, or not of `size`.
-fn plain_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.len());
+/// extended or progressive, other than grey or YCbCr, or not of `size`; also for one of more than `most` bytes.
+fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len().min(most));
     out.extend_from_slice(bytes.get(..2).filter(|b| *b == [0xff, 0xd8])?);
     let (mut at, mut jfif, mut adobe, mut frame) = (2usize, false, None, None);
     loop {
@@ -97,16 +98,15 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
         match marker {
             0xe0 if body.starts_with(b"JFIF\0") && !jfif => {
                 jfif = true;
-                // The version and density, then a thumbnail of 0 x 0.
-                out.extend_from_slice(&[0xff, marker, 0, 16]);
-                out.extend_from_slice(body.get(..12)?);
-                out.extend_from_slice(&[0, 0]);
+                // Version 1.1, square pixels, no thumbnail.
+                out.extend_from_slice(b"\xff\xe0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
             }
             0xee if body.starts_with(b"Adobe") => {
-                adobe = Some(*body.get(11)?);
-                // Its twelve bytes, without any that follow them.
-                out.extend_from_slice(&[0xff, marker, 0, 14]);
-                out.extend_from_slice(body.get(..12)?);
+                let transform = *body.get(11)?;
+                adobe = Some(transform);
+                // Version 100 and no flags, then how the colours are stored.
+                out.extend_from_slice(b"\xff\xee\0\x0eAdobe\0\x64\0\0\0\0");
+                out.push(transform);
             }
             0xe0..=0xef | 0xfe => {}
             0xc0..=0xc2 => {
@@ -126,6 +126,9 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
                 // The scan's data runs to the next marker other than a restart; ff 00 is a data byte.
                 let data = bytes.get(at..)?;
                 let next = data.windows(2).position(|w| matches!(w, [0xff, m] if !matches!(m, 0 | 0xd0..=0xd7 | 0xff)))?;
+                if next > most.saturating_sub(out.len()) {
+                    return None;
+                }
                 out.extend_from_slice(data.get(..next)?);
                 at += next;
             }
@@ -139,7 +142,7 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
         (ids @ [_, _, _], None) => ids == [1, 2, 3] || (jfif && ids != b"RGB"),
         _ => false,
     };
-    plain.then_some(out)
+    (plain && out.len() <= most).then_some(out)
 }
 
 /// `raster` as a PNG file, encoded in rows to avoid a full extra image copy.
