@@ -65,7 +65,8 @@ An entry may carry `"as": "name"` to remember the last object handle the command
 together on one entry. Binding names use the same rule as parameter names (the entry index is
 reported on a bad name); `as` names cannot be redefined, and `append_to` may only extend a group,
 not a single `as` binding. Both need the command to return at least one handle: a command that
-returns none is a runtime error (exit 1) naming the entry and binding.
+returns none is a runtime error (exit 1) naming the entry and binding. Both also take handles
+from a command that only reports on objects, such as `properties`, which leaves `{last}` as it was.
 
 A later `params` string whose entire value is `{ref:name}` is replaced at run time: by the handle
 string for an `as` binding, or by a JSON array of handles for an `append_to` group, so it can feed

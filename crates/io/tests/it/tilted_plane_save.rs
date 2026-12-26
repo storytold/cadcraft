@@ -112,18 +112,41 @@ fn the_saved_circle_is_in_object_coordinates_with_its_normal() {
 #[test]
 fn a_mirrored_plane_is_still_written_in_world_form() {
     // Extrusion (0,0,-1), what MIRROR leaves: the reader turns it into world coordinates and the
-    // writer keeps writing them as such, with no normal. Not changed here.
+    // writer keeps writing them as such, with no normal. Not changed here. An arc is the exception
+    // since #4695: it keeps its normal, with its centre and angles as seen from below.
     let text = "0\nSECTION\n2\nENTITIES\n\
                 0\nCIRCLE\n8\n0\n10\n-5\n20\n1\n40\n2\n210\n0\n220\n0\n230\n-1\n\
                 0\nARC\n8\n0\n10\n-5\n20\n1\n40\n2\n50\n0\n51\n90\n210\n0\n220\n0\n230\n-1\n\
                 0\nENDSEC\n0\nEOF\n";
     let d = read(text.as_bytes(), "m.dxf").unwrap();
     let saved = String::from_utf8(write(&d, "m.dxf").unwrap()).unwrap();
-    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
-    assert!(!lines.windows(2).any(|w| w[0] == "210"), "a normal was written for a mirrored plane");
+    let circle = records(&saved, "CIRCLE");
+    assert!(circle.len() == 1 && num(&circle[0], "210").is_none(), "a normal was written for a mirrored circle: {circle:?}");
+    let arc = records(&saved, "ARC");
+    assert!(arc.len() == 1 && num(&arc[0], "230") == Some(-1.0), "the arc facing down lost its normal: {arc:?}");
     let back = read(saved.as_bytes(), "m.dxf").unwrap();
     for (a, b) in d.model.iter().zip(back.model.iter()) {
         assert!(near(&serde_json::to_value(&a.kind).unwrap(), &serde_json::to_value(&b.kind).unwrap()));
+    }
+}
+
+#[test]
+fn the_noise_limit_of_a_normal_decides_between_flat_and_tilted_for_an_arc_facing_down() {
+    // Up to 1e-3 of its Z component off the axis a normal is noise: the arc is written flat, facing
+    // straight down (#4695). Beyond it the plane is a tilted one, and the arc keeps it.
+    for (x, tilted) in [(0.0005, false), (0.01, true)] {
+        let text =
+            format!("0\nSECTION\n2\nENTITIES\n0\nARC\n8\n0\n10\n3\n20\n4\n40\n2\n50\n10\n51\n80\n210\n{x}\n220\n0\n230\n-1\n0\nENDSEC\n0\nEOF\n");
+        let d = read(text.as_bytes(), "n.dxf").unwrap();
+        let saved = String::from_utf8(write(&d, "n.dxf").unwrap()).unwrap();
+        let arc = records(&saved, "ARC");
+        assert_eq!(arc.len(), 1);
+        assert_eq!(num(&arc[0], "210").is_some_and(|v| v.abs() > 1e-4), tilted, "x = {x}: {arc:?}");
+        // Either way the angles the file names are those it was read with.
+        let back = read(saved.as_bytes(), "n.dxf").unwrap();
+        for (a, b) in d.model.iter().zip(back.model.iter()) {
+            assert!(near(&serde_json::to_value(&a.kind).unwrap(), &serde_json::to_value(&b.kind).unwrap()), "x = {x}");
+        }
     }
 }
 

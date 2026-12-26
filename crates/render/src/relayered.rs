@@ -1,0 +1,144 @@
+//! The objects a change of layer properties draws otherwise.
+//!
+//! Turning a layer off, freezing it or giving it another colour changes the objects on it, and the
+//! objects that draw a block with something on it. The rest of the drawing stays as it was.
+
+use std::collections::{HashMap, HashSet};
+
+use super::loops::{address, drawn_blocks};
+use super::{Drawing, Entity, EntityKind};
+use cadcraft_doc::{Insert, Layer};
+
+/// The layers two drawings with the same blocks have otherwise, and what is drawn with them.
+pub(crate) struct Relayered<'d> {
+    d: &'d Drawing,
+    /// Their names in lower case.
+    layers: HashSet<String>,
+    /// The blocks ([`address`]) that draw something with one of them.
+    blocks: HashSet<usize>,
+}
+
+impl<'d> Relayered<'d> {
+    /// `d` against `before`, whose blocks are the same.
+    pub fn between(before: &Drawing, d: &'d Drawing) -> Self {
+        let mut out = Relayered { d, layers: HashSet::new(), blocks: HashSet::new() };
+        if before.layers == d.layers {
+            return out;
+        }
+        // By the first layer of a name, as an object finds its layer; one that isn't there draws
+        // with other properties than one that is.
+        for l in before.layers.iter().chain(d.layers.iter()) {
+            let same = match (before.layer(&l.name), d.layer(&l.name)) {
+                (Some(a), Some(b)) => draws_alike(a, b),
+                _ => false,
+            };
+            if !same {
+                out.layers.insert(l.name.to_ascii_lowercase());
+            }
+        }
+        out.find_blocks();
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    /// Whether `e`, an object of a space, may be drawn otherwise.
+    pub fn redraws(&self, e: &Entity) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let mut drawn = Vec::new();
+        self.uses(e) || (drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone()) && drawn.iter().any(|b| self.blocks.contains(&address(b))))
+    }
+
+    fn holds(&self, layer: &str) -> bool {
+        if layer.bytes().any(|b| b.is_ascii_uppercase()) { self.layers.contains(&layer.to_ascii_lowercase()) } else { self.layers.contains(layer) }
+    }
+
+    /// Whether `e` itself, apart from the blocks it draws, is drawn with one of the layers. An
+    /// object on layer 0 in a block takes the layer of the reference, which is looked at itself.
+    fn uses(&self, e: &Entity) -> bool {
+        self.holds(&e.common.layer)
+            || match &e.kind {
+                EntityKind::Insert(i) => self.uses_attributes(i),
+                EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|i| self.uses_attributes(i)),
+                // They have contents with layers of their own.
+                EntityKind::Table(_) | EntityKind::Unknown(_) | EntityKind::Viewport(_) => true,
+                EntityKind::Line(_)
+                | EntityKind::Point(_)
+                | EntityKind::Circle(_)
+                | EntityKind::Arc(_)
+                | EntityKind::Ellipse(_)
+                | EntityKind::LwPolyline(_)
+                | EntityKind::Polyline3d(_)
+                | EntityKind::Spline(_)
+                | EntityKind::Helix(_)
+                | EntityKind::Ray(_)
+                | EntityKind::XLine(_)
+                | EntityKind::Text(_)
+                | EntityKind::MText(_)
+                | EntityKind::AttDef(_)
+                | EntityKind::Dimension(_)
+                | EntityKind::MLine(_)
+                | EntityKind::Leader(_)
+                | EntityKind::Hatch(_)
+                | EntityKind::Solid(_)
+                | EntityKind::Trace(_)
+                | EntityKind::Face3d(_)
+                | EntityKind::PolyfaceMesh(_)
+                | EntityKind::Region(_)
+                | EntityKind::Image(_)
+                | EntityKind::Wipeout(_)
+                | EntityKind::Tolerance(_) => false,
+            }
+    }
+
+    fn uses_attributes(&self, i: &Insert) -> bool {
+        i.attribs.iter().any(|a| a.props.layer.as_deref().is_some_and(|l| self.holds(l)))
+    }
+
+    /// Fill `blocks`: those with an object that [`Self::uses`] the layers, and those that draw one
+    /// of these at any depth.
+    fn find_blocks(&mut self) {
+        if self.is_empty() {
+            return;
+        }
+        let mut drawn_in: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut found = Vec::new();
+        for b in self.d.blocks.values() {
+            let mut drawn = Vec::new();
+            let mut uses = false;
+            for e in b.entities.iter() {
+                uses = uses || self.uses(e);
+                drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone());
+            }
+            if uses {
+                found.push(address(b));
+            }
+            for inner in drawn {
+                drawn_in.entry(address(inner)).or_default().push(address(b));
+            }
+        }
+        while let Some(b) = found.pop() {
+            if self.blocks.insert(b) {
+                found.extend(drawn_in.get(&b).into_iter().flatten());
+            }
+        }
+    }
+}
+
+/// Whether an object on the screen is drawn the same with either layer.
+fn draws_alike(a: &Layer, b: &Layer) -> bool {
+    // Every property is named, so that a new one has to be placed here.
+    let Layer { name: _, color, linetype, lineweight, on, frozen, locked, plot: _, transparency, description: _, plot_style: _, vp_freeze_new: _ } =
+        a;
+    *color == b.color
+        && *linetype == b.linetype
+        && *lineweight == b.lineweight
+        && *on == b.on
+        && *frozen == b.frozen
+        && *locked == b.locked
+        && *transparency == b.transparency
+}

@@ -124,6 +124,9 @@ enum RAsk {
 #[derive(Default)]
 pub(crate) struct RectM2 {
     first: Option<Vec2>,
+    /// The Z of the first point ([`Session::point_z`]). Unless it is 0, this rectangle lies at it
+    /// rather than at `elevation`, which stays as set for the next one.
+    first_z: f64,
     /// The first point is the rectangle's centre (the `Center` option), not a corner.
     center: bool,
     fillet: f64,
@@ -210,7 +213,8 @@ impl RectM2 {
         }
         let dir = self.direction(s);
         let first = self.origin(w, h, dir).unwrap_or(a);
-        let hd = s.add_entity(rect_kind(first, (w, h), dir, self.fillet, self.chamfer, self.width, self.elevation))?;
+        let elevation = if self.first_z == 0.0 { self.elevation } else { self.first_z };
+        let hd = s.add_entity(rect_kind(first, (w, h), dir, self.fillet, self.chamfer, self.width, elevation))?;
         // A rectangle has its own thickness option and does not take THICKNESS.
         let t = self.thickness;
         s.doc_mut()?.modify_entity(hd, |e| e.common.thickness = t)?;
@@ -408,6 +412,7 @@ impl Interactive for RectM2 {
             Input::Point(p) => match self.first {
                 None => {
                     self.first = Some(p);
+                    self.first_z = s.point_z();
                     Ok(Step::Continue)
                 }
                 Some(_) => {

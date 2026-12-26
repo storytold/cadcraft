@@ -229,6 +229,13 @@ fn in_the_block_editor_the_dialog_switches_blocks_asking_to_save_first() {
     h.get_by_label("Cancel").click();
     h.run_steps(2);
     assert!(!h.state().bedit.ask_save, "back to the list");
+    // Cmd+W on the question is its Cancel too.
+    assert!(!bedit::confirm(h.state_mut()));
+    let ctx = h.ctx.clone();
+    cadcraft_ui_egui::menus::activate_native(h.state_mut(), &ctx, "close");
+    h.run_steps(2);
+    assert!(!h.state().bedit.ask_save);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("bedit"));
     assert_eq!(h.state().session.state().unwrap().block_editor(), Some("Window"));
     assert!(h.state().session.state().unwrap().block_unsaved(), "nothing lost");
 

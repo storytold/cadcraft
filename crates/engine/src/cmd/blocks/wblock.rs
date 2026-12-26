@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_doc::{Drawing, Entity, Handle};
+use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -179,17 +179,57 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
-    let mut copies = Vec::new();
+    let mut ents: Vec<Entity> = ents.collect();
+    let copies = renumber(&mut d, &mut ents);
     for mut e in ents {
-        let old = e.handle;
-        e.handle = d.new_handle();
         super::roomtag::cut(&mut e);
-        copies.push((old, e.handle));
         d.model.push(e);
     }
     super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
     d
+}
+
+/// Give `ents` new handles of `d`, their links to each other following ([`relink`]). Returns the
+/// old and the new handle of each.
+pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Handle)> {
+    let copies: Vec<(Handle, Handle)> = ents.iter_mut().map(|e| (std::mem::replace(&mut e.handle, d.new_handle()), e.handle)).collect();
+    // Once every object has its new handle: a link can name an object that comes later.
+    relink(ents, &copies.iter().copied().collect());
+    copies
+}
+
+/// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
+/// handle to new) of the objects they follow. A dimension point whose object has no copy is no
+/// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
+pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+    ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
+}
+
+fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
+    match kind {
+        EntityKind::Dimension(dm) => dm.assoc.retain_mut(|a| {
+            let Some(&to) = copies.get(&a.handle) else { return false };
+            a.handle = to;
+            if let AssocSnap::Intersection { other } = &mut a.snap {
+                let Some(&to) = copies.get(other) else { return false };
+                *other = to;
+            }
+            true
+        }),
+        EntityKind::Hatch(h) => {
+            if h.loops.iter().flat_map(|l| &l.sources).any(|src| !copies.contains_key(src)) {
+                h.associative = false;
+                h.loops.iter_mut().for_each(|l| l.sources.clear());
+            }
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                if let Some(&to) = copies.get(src) {
+                    *src = to;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn moved(e: &Entity, m: &Mat3) -> Entity {

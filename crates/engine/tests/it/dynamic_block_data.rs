@@ -18,7 +18,7 @@ fn session() -> Session {
 }
 
 /// [`session`], with an attribute NO (default "1") in Door when `attribute`.
-fn session_with(attribute: bool) -> Session {
+pub(super) fn session_with(attribute: bool) -> Session {
     let mut s = Session::new();
     let mut hs = vec![s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap()["handles"][0].clone()];
     if attribute {
