@@ -644,11 +644,11 @@ struct Row {
     constraint: Option<u32>,
 }
 
-/// Why the Parameters Manager's last command was refused: said of `drawing` as it then was, and
-/// last shown in the egui pass `pass`.
+/// Why the Parameters Manager's last command was refused: said of the drawing as it then was
+/// (`state_seen`: its uid and revision), and last shown in the egui pass `pass`.
 #[derive(Clone)]
 struct Refusal {
-    drawing: Option<(u64, u64)>,
+    state_seen: Option<(u64, u64)>,
     pass: u64,
     why: String,
 }
@@ -672,9 +672,9 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     // A refusal is shown until the next command, until the drawing changes, or until a pass goes
     // by without this window, however it was closed.
     let refusal_id = egui::Id::unique("par_refusal");
-    let drawing = app.session.state().map(|st| (st.uid, st.revision)).ok();
+    let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
     let pass = ctx.cumulative_pass_nr();
-    let refusal = ctx.data_mut(|d| d.get_temp::<Refusal>(refusal_id)).filter(|r| r.drawing == drawing && r.pass + 1 >= pass);
+    let refusal = ctx.data_mut(|d| d.get_temp::<Refusal>(refusal_id)).filter(|r| r.state_seen == state_seen && r.pass + 1 >= pass);
     ctx.data_mut(|d| match &refusal {
         Some(r) => {
             d.insert_temp(refusal_id, Refusal { pass, ..r.clone() });
@@ -789,10 +789,10 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                 why = Some(e);
             }
         }
-        let drawing = app.session.state().map(|st| (st.uid, st.revision)).ok();
+        let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
         ctx.data_mut(|d| match why {
             Some(why) => {
-                d.insert_temp(refusal_id, Refusal { drawing, pass, why });
+                d.insert_temp(refusal_id, Refusal { state_seen, pass, why });
             }
             None => {
                 d.remove::<Refusal>(refusal_id);
