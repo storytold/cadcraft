@@ -344,29 +344,40 @@ impl Session {
         // How a typed point was typed travels with it to the command that gets it, and no further:
         // not to a routine resumed afterwards, nor to a point a modifier builds from it.
         self.feed_typed = typed;
-        let r = self.input_to_command(input);
+        let mut to = self.input_target();
+        let (r, taken) = if self.running.is_some() && !self.point_mods.is_empty() {
+            self.feed_typed = None;
+            self.modifier_input(input)
+        } else {
+            let point = matches!(input, Input::Point(_) | Input::Deferred(_));
+            let (r, fed) = self.input_to_command(input);
+            to.corner = point && !fed && r.is_ok();
+            (r, fed.then_some(0))
+        };
         self.feed_typed = None;
         // `'CAL` worked out a value for the prompt it was typed at. Given as a typed input of its
         // own, it is also what a paused routine carries on after.
         if let Some(a) = self.cal_answer.take()
             && self.running.is_some()
         {
-            let inputs = self.inputs;
             let r = self.typed(&a);
-            // A value a point modifier takes (`<90`, TK, FROM) is no input of its own. A point
-            // that completes the angle override has gone to the command, and the routine carries
-            // on; a modifier still pending took the value as part of the point it is working out,
-            // and the routine's pause still waits for that point.
-            if self.inputs == inputs && self.point_mods.is_empty() {
-                self.lisp_after_command_input();
-            }
+            // CAL has ended, and a pause that began inside it is not for the next transparent command to answer.
+            self.lisp_after_command_input(to, None);
             return r;
         }
-        self.lisp_after_command_input();
+        self.lisp_after_command_input(to, taken);
         r
     }
 
-    fn input_to_command(&mut self, input: Input) -> Result<()> {
+    /// Whether the selection at the prompt has a window, a polygon or a fence begun, whose next point it keeps or
+    /// completes the selection with.
+    pub(crate) fn awaits_corner(&self) -> bool {
+        super::awaits_corner(self.select_mode.as_ref(), self.pending_window.as_ref())
+    }
+
+    /// Gives an input to the running command, and says whether the command got it (not when the selection handling
+    /// kept it, or failed before it).
+    fn input_to_command(&mut self, input: Input) -> (Result<()>, bool) {
         if self.running.is_none() {
             if input == Input::Enter
                 && let Some(last) = self.last_command.clone()
@@ -376,20 +387,16 @@ impl Session {
                 if last == "pastetable"
                     && let Some((tsv, th)) = self.last_paste_table.clone()
                 {
-                    return self.start_paste_table(&tsv, th);
+                    return (self.start_paste_table(&tsv, th), true);
                 }
                 if last == "pasteimage"
                     && let Some(png) = self.last_paste_image.clone()
                 {
-                    return self.start_paste_image(&png);
+                    return (self.start_paste_image(&png), true);
                 }
-                return self.start(&last);
+                return (self.start(&last), true);
             }
-            return Ok(());
-        }
-        if !self.point_mods.is_empty() {
-            self.feed_typed = None;
-            return self.modifier_input(input);
+            return (Ok(()), true);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
         // point it was picked at.
@@ -398,21 +405,29 @@ impl Session {
             other => other,
         };
         // Generic selection handling during "Select objects:" prompts.
-        let input = self.preprocess_selection(input)?;
+        let input = match self.preprocess_selection(input) {
+            Ok(i) => i,
+            Err(e) => return (Err(e), false),
+        };
         match input {
             Some(i) => {
                 // SIngle: the first selection that finds objects also ends the prompt.
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
-                self.feed(Some(i))?;
+                if let Err(e) = self.feed(Some(i)) {
+                    return (Err(e), true);
+                }
                 if single {
                     self.select_single = false;
-                    if self.current_prompt().is_some_and(|p| p.accept.select) {
-                        self.feed(Some(Input::Enter))?;
+                    if self.current_prompt().is_some_and(|p| p.accept.select)
+                        && let Err(e) = self.feed(Some(Input::Enter))
+                    {
+                        return (Err(e), true);
                     }
                 }
-                Ok(())
+                (Ok(()), true)
             }
-            None => Ok(()),
+            // A selection mode or a window corner the prompt keeps for itself: the command got no selection yet.
+            None => (Ok(()), false),
         }
     }
 
@@ -795,6 +810,11 @@ impl Session {
     fn pick_space(&self) -> Option<(u64, u64, Space, Option<Handle>, u64)> {
         let st = self.state().ok()?;
         Some((st.uid, st.editor_epoch, st.space.clone(), st.active_viewport().map(|(h, _)| h), self.space_switches))
+    }
+
+    /// How many point modifiers are pending, with those of the command a transparent one runs inside.
+    pub(crate) fn pending_mods(&self) -> usize {
+        self.suspended_input.point_mods.len() + self.point_mods.len()
     }
 
     /// Take what is pending at the prompt, for a transparent command to run inside it.

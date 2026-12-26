@@ -990,9 +990,18 @@ fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
         .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-/// Whether a lock change on this target is allowed (not a linked drawing or outside a REFEDIT
-/// working set). Checked for every target before any target is written.
+/// Whether a lock change on this target is allowed (not a linked drawing, a host layout while the
+/// Block Editor is editing a block definition, or outside a REFEDIT working set). Checked for
+/// every target before any target is written.
 fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
+    if matches!(store, ImageStore::Paper(_))
+        && let Some(block) = s.state()?.edited_key()
+    {
+        return Err(bad(
+            LOCK_ID,
+            format!("Cannot change a layout image's lock while the Block Editor is editing \"{block}\"; close it first (BCLOSE)."),
+        ));
+    }
     if let Some(r) = s.doc()?.refedit.as_ref() {
         if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
             return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));

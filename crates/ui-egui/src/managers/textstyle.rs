@@ -517,7 +517,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     }
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
-    let mut keep = true;
+    // Asked to close from outside (⌘W): as its ×, which asks first when edits wait.
+    let mut keep = std::mem::replace(open, true);
     let page_before = page(&st);
     let shown = egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))

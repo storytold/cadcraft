@@ -137,11 +137,22 @@ pub(super) struct LinearM {
     rotating: bool,
     /// A selected circle (centre, radius): measured across its diameter along the dimension line.
     circle: Option<(Vec2, f64)>,
+    /// Keep asking for another pair of origins after a dimension is placed.
+    multiple: bool,
 }
 
 impl LinearM {
     pub(super) fn new(aligned: bool) -> Self {
-        LinearM { aligned, pts: Vec::new(), rotation: None, text: DimText::default(), selecting: false, rotating: false, circle: None }
+        LinearM {
+            aligned,
+            pts: Vec::new(),
+            rotation: None,
+            text: DimText::default(),
+            selecting: false,
+            rotating: false,
+            circle: None,
+            multiple: false,
+        }
     }
 
     /// The extension line origins and the kind of the dimension placed at `at`. A selected circle
@@ -159,6 +170,10 @@ impl LinearM {
 }
 
 impl Interactive for LinearM {
+    fn exclusive_undo_batch(&self) -> bool {
+        self.multiple
+    }
+
     fn name(&self) -> &'static str {
         if self.aligned { "DIMALIGNED" } else { "DIMLINEAR" }
     }
@@ -173,7 +188,8 @@ impl Interactive for LinearM {
             return Prompt::new("Select object to dimension", Accept::POINT);
         }
         match self.pts.len() {
-            0 => Prompt::new("Specify first extension line origin", Accept::POINT).default("select object"),
+            0 if self.multiple => Prompt::new("Specify first extension line origin", Accept::POINT).default("Finish"),
+            0 => Prompt::new("Specify first extension line origin", Accept::POINT).kw(&["Multiple"]).default("select object"),
             1 => Prompt::new("Specify second extension line origin", Accept::POINT).base_opt(self.pts.first().copied()),
             // Once the orientation is forced, only the text options remain.
             _ if self.aligned || self.rotation.is_some() => {
@@ -233,6 +249,11 @@ impl Interactive for LinearM {
             return Ok(Step::Continue);
         }
         match (self.pts.len(), i) {
+            (0, Input::Keyword(k)) if k == "Multiple" => {
+                self.multiple = true;
+                Ok(Step::Continue)
+            }
+            (0, Input::Enter) if self.multiple => Ok(Step::Done),
             (0, Input::Enter) => {
                 self.selecting = true;
                 Ok(Step::Continue)
@@ -250,7 +271,15 @@ impl Interactive for LinearM {
                     let g = cadcraft_render::dimension_in_space(s.doc()?, &d, s.space().is_paper());
                     s.echo(format!("Dimension text = {}", g.value));
                 }
-                Ok(Step::Done)
+                if self.multiple {
+                    self.pts.clear();
+                    self.circle = None;
+                    self.rotation = None;
+                    self.text = DimText::default();
+                    Ok(Step::Continue)
+                } else {
+                    Ok(Step::Done)
+                }
             }
             (_, Input::Keyword(k)) => {
                 match k.as_str() {

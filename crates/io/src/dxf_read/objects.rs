@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::common::T;
 use super::dimassoc::dimassoc;
 use super::document::sortents_table;
@@ -23,6 +25,8 @@ pub(super) struct Objects<'a> {
     xrecord_order: Vec<String>,
     /// TABLESTYLE objects: (handle, groups).
     table_styles: Vec<(String, &'a [Tag])>,
+    /// TABLECONTENT objects.
+    table_contents: Vec<&'a [Tag]>,
     /// DIMASSOC objects.
     dimassocs: Vec<&'a [Tag]>,
     /// MLEADERSTYLE objects: (handle, groups).
@@ -97,6 +101,7 @@ impl<'a> Objects<'a> {
                 }
             }
             "TABLESTYLE" if self.table_styles.len() < MAX_OBJECTS => self.table_styles.push((h, tags)),
+            "TABLECONTENT" if self.table_contents.len() < MAX_OBJECTS => self.table_contents.push(tags),
             "DIMASSOC" if self.dimassocs.len() < MAX_OBJECTS => self.dimassocs.push(tags),
             "MLEADERSTYLE" if self.mleader_styles.len() < MAX_OBJECTS => self.mleader_styles.push((h, tags)),
             "GROUP" if self.groups.len() < MAX_OBJECTS => self.groups.push((h, tags)),
@@ -257,29 +262,65 @@ impl<'a> Objects<'a> {
         }
     }
 
-    fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) {
-        for (h, sh) in &rx.table_style_fix {
+    /// Give the tables of other programs their style, and their title and header rows. Returns the
+    /// tables whose rows would be others without their table content.
+    fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) -> HashSet<Handle> {
+        let mut from_content = HashSet::new();
+        let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
+        for (h, sh, off) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
             // A table from another writer has no scale of its own: its text height is its
             // style's, so every cell style height applies as it is.
-            let height = {
-                let style = name.as_deref().unwrap_or("Standard");
-                d.table_styles.by_name(style).map_or(cadcraft_doc::TableStyle::default().text_height, |s| s.text_height)
+            let (height, title, header) = {
+                let default = cadcraft_doc::TableStyle::default();
+                let style = d.table_styles.by_name(name.as_deref().unwrap_or("Standard")).unwrap_or(&default);
+                (style.text_height, style.title, style.header)
             };
+            let suppressed = (off.0.unwrap_or(!title), off.1.unwrap_or(!header));
+            let rows = contents.get(h).map(|tags| crate::dxf_table::content_row_styles(tags)).unwrap_or_default();
             let _ = d.modify_entity(*h, |e| {
                 if let EntityKind::Table(t) = &mut e.kind {
                     if let Some(name) = name {
                         t.style = name;
                     }
                     t.text_height = height;
+                    let mut inferred = (!rows.is_empty()).then(|| t.clone());
+                    crate::dxf_table::set_row_kinds(t, &rows, suppressed);
+                    if let Some(inferred) = &mut inferred {
+                        crate::dxf_table::set_row_kinds(inferred, &[], suppressed);
+                        if !inferred.same_model(t) {
+                            from_content.insert(*h);
+                        }
+                    }
                 }
             });
         }
+        from_content
+    }
+
+    /// The TABLECONTENT of each table: it belongs to an XRECORD (`ACAD_XREC_ROUNDTRIP`) in the
+    /// table's extension dictionary, so its owners lead to the table.
+    fn table_contents_by_table(&self) -> HashMap<Handle, &'a [Tag]> {
+        let mut out = HashMap::new();
+        // Many of them can name the same record or dictionary, whose groups are read once.
+        let (mut records, mut dictionaries) = (HashMap::new(), HashMap::new());
+        for tags in &self.table_contents {
+            let Some(record) = owner(tags) else { continue };
+            let dictionary: &Option<Handle> =
+                records.entry(record).or_insert_with_key(|record| owner(self.xrecords.get(record)?).and_then(|h| Handle::parse_hex(&h)));
+            let Some(dictionary) = *dictionary else { continue };
+            let table: &Option<Handle> =
+                dictionaries.entry(dictionary).or_insert_with(|| owner(self.dictionaries.get(&dictionary)?).and_then(|h| Handle::parse_hex(&h)));
+            if let Some(table) = *table {
+                out.entry(table).or_insert(*tags);
+            }
+        }
+        out
     }
 
     /// Give each table of another program the groups and `*T` block it was read with, as the
     /// model stands after its style is known (#4178).
-    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx) {
+    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx, from_content: &HashSet<Handle>) {
         for (h, block, groups) in &rx.table_keep {
             // A block of two tables is no table's own display block: leave both to the model.
             if rx.table_block_claims.get(block) != Some(&1) {
@@ -307,6 +348,7 @@ impl<'a> Objects<'a> {
                         groups: groups.clone(),
                         block: block.clone(),
                         modern,
+                        rows_in_xdict: from_content.contains(h),
                     }));
                 }
             });
@@ -418,8 +460,8 @@ impl<'a> Objects<'a> {
         }
         self.apply_ucs_name(d);
         self.apply_table_styles(d);
-        self.apply_table_style_fixes(d, rx);
-        self.apply_kept_tables(d, rx);
+        let from_content = self.apply_table_style_fixes(d, rx);
+        self.apply_kept_tables(d, rx, &from_content);
         // Parametric constraints and parameters.
         if let Some((c, p)) = self.xrecord_text(crate::dxf_ext::CONSTRAINTS_KEY).and_then(|t| crate::dxf_ext::parse_constraints(&t)) {
             d.constraints = c;

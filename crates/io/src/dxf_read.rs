@@ -70,8 +70,9 @@ struct Rx {
     table_blocks: std::collections::HashSet<String>,
     /// Upper-case block names used by INSERTs.
     inserted: std::collections::HashSet<String>,
-    /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
-    table_style_fix: Vec<(Handle, String)>,
+    /// Tables whose style is known only by TABLESTYLE handle: (table, style handle, title and
+    /// header row suppression of the table's own).
+    table_style_fix: Vec<(Handle, String, crate::dxf_table::RowsOff)>,
     /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
     /// (table, upper-case block name, groups from `AcDbTable` on).
     table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
@@ -310,7 +311,7 @@ fn read_budgeted(
     d.header.set_i64("INSUNITS", 0);
     let mut rx = Rx {
         pstyles: plot_style_names(&secs),
-        curves: hatch::CurvePoints { left: curve_points, cut: 0 },
+        curves: hatch::CurvePoints { left: curve_points, cut: 0, given_back: 0 },
         entities_refused_past,
         from_dwg,
         control: control.clone(),
@@ -980,6 +981,39 @@ mod hatch_budget_tests {
         assert_eq!(d.model.len(), 2);
         // One edge sampled in full is far more than its four control points.
         assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
+    }
+
+    /// A loop flagged as not closed (92 = 33) of a curve from (0,0) to (10,0) with a control point
+    /// of next to no weight a million units away, and a line that starts half a unit from its end:
+    /// the first, coarse check lets it pass, the curve sampled in full shows the gap.
+    fn far_control_hatch() -> String {
+        "0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n33\n93\n2\n\
+         72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n\
+         10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n10\n20\n0\n42\n1\n\
+         72\n1\n10\n10\n20\n0.5\n11\n0\n21\n0\n"
+            .to_string()
+    }
+
+    /// The curve points a loop left out after the second check took are given back, so the hatch
+    /// after it is still sampled in full and nothing says a read was coarse.
+    #[test]
+    fn a_not_closed_loop_the_second_check_leaves_out_gives_back_its_points() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", far_control_hatch(), spline_hatch(1));
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 2);
+        assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
+    }
+
+    /// With no allowance left the curve can't be sampled to see the gap: the loop stays out, as
+    /// it does when the check shows the gap, and the coarse check is no coarse read of the file.
+    #[test]
+    fn a_not_closed_loop_is_left_out_when_its_curves_cannot_be_sampled() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", far_control_hatch());
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 0, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 1);
+        assert_eq!(hatch_points(&d), 0);
         assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
     }
 }
