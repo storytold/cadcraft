@@ -437,7 +437,7 @@ fn at_alignment(t: &Text) -> bool {
     t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0))
 }
 
-fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
+pub(crate) fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
     let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
     let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
     let ts = d.text_style(&t.style).cloned().unwrap_or_default();
@@ -494,7 +494,7 @@ const MAX_MOVED_ATTRIBS: usize = 64;
 
 /// Whether the text style `name` still draws its texts as `read`, the style it was then, does. The
 /// height last used with the style is no part of that: it is only offered for the next text.
-fn draws_as_read(d: &Drawing, name: &str, read: &cadcraft_doc::TextStyle) -> bool {
+pub(crate) fn draws_as_read(d: &Drawing, name: &str, read: &cadcraft_doc::TextStyle) -> bool {
     let default = cadcraft_doc::TextStyle::default();
     let now = d.text_style(name).unwrap_or(&default);
     now == read || *now == cadcraft_doc::TextStyle { last_height: now.last_height, ..read.clone() }

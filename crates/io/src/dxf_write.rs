@@ -23,6 +23,7 @@ mod blocks;
 mod common;
 #[cfg(test)]
 pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
+pub(crate) use common::{computed_text_insert, draws_as_read};
 mod ctx;
 mod entity;
 mod header;

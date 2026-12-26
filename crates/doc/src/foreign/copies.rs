@@ -68,6 +68,9 @@ impl Foreign {
             if let Some(placed) = self.placements.get(from).cloned() {
                 self.placements.insert(*to, placed);
             }
+            if let Some(text) = self.texts.get(from).cloned() {
+                self.texts.insert(*to, text);
+            }
         }
         self.copy_geometry(copies);
     }

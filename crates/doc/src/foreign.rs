@@ -63,6 +63,9 @@ pub struct ForeignExtra {
     /// polyline's segments by them, so they are written back while the polyline's vertices are
     /// where they were read ([`vertex_ids_for`]).
     pub vertex_ids: Vec<VertexId>,
+    /// The object is annotative (its `AcadAnnotative` xdata) and its annotation scale contexts are
+    /// kept in its extension dictionary: the xdata is written back while one of them is.
+    pub annotative: bool,
 }
 
 /// A vertex of a lightweight polyline as it was read: its identifier and its point as the
@@ -94,6 +97,7 @@ impl ForeignExtra {
             && self.props.is_empty()
             && self.tail.is_empty()
             && self.vertex_ids.is_empty()
+            && !self.annotative
     }
 }
 
@@ -155,6 +159,9 @@ pub struct Foreign {
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
+    /// Text with kept annotation scale contexts (annotative text and MText inside blocks, and
+    /// attribute definitions), as it was read: what a context is brought up to date from.
+    pub texts: BTreeMap<Handle, std::sync::Arc<crate::Entity>>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
@@ -199,6 +206,7 @@ impl Foreign {
             && self.class_order.is_empty()
             && self.data_store.is_empty()
             && self.placements.is_empty()
+            && self.texts.is_empty()
             && self.appids.is_empty()
     }
 
