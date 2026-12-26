@@ -389,6 +389,7 @@ fn a_damaged_record_loses_no_attribute() {
         ("a line missing", "340\n42\n10\n2\n20\n56", "340\n4F\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line missing with its handle", record, "340\n0\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line counted and not named", record, "10\n2\n20\n56", vec![label, all[1], all[2]]),
+        ("more lines counted than the file has", "70\n1\n340\n42\n10\n2\n20\n56", "70\n1000\n10\n2\n20\n56", all.to_vec()),
         ("the definition's line", record, "340\n32\n10\n2\n20\n56", vec![label, all[1], all[2]]),
         ("a line twice", record, "340\n42\n340\n42\n10\n2\n20\n56", vec![label, all[2]]),
     ] {
