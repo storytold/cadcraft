@@ -3109,6 +3109,51 @@ fn two_point_changed_distance_scales_aligned_and_recomputes_fit() {
 }
 
 #[test]
+fn fit_text_read_without_a_width_factor_is_saved_stretched_between_its_points() {
+    // A height of 0 is drawn at the drawing's text size.
+    for height in ["2.0", "0.0"] {
+        let dxf = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n40.0\n20\n0.0\n40\n{height}\n1\nAjuste\n72\n5\n11\n70.0\n21\n0.0\n0\nENDSEC\n0\nEOF\n"
+        );
+        let d = read(dxf.as_bytes(), "fit.dxf").unwrap();
+        let text = |d: &Drawing| first(d, |kind| if let EntityKind::Text(t) = kind { Some(t.clone()) } else { None });
+        let imported = text(&d);
+        let drawn = Text { height: d.text_height(&imported), ..imported.clone() };
+        let expected = cadcraft_render::fitted_text_entity(&d, &drawn, &drawn.value).width_factor;
+        assert!((expected - 1.0).abs() > 0.1 && expected < 100.0, "{height}: {expected}");
+        for name in two_point_formats() {
+            let saved = text(&read(&write(&d, name).unwrap(), name).unwrap());
+            assert!((saved.width_factor / expected - 1.0).abs() < 1e-9, "{height} {name}: {}", saved.width_factor);
+            assert!((saved.height - imported.height).abs() < 1e-10, "{height} {name}: {}", saved.height);
+        }
+    }
+}
+
+#[test]
+fn fit_definition_with_no_default_value_is_stretched_by_its_tag() {
+    let mut d = Drawing::new_metric();
+    let text = Text { insert: Vec3::ZERO, align_pt: Some(Vec3::new(30.0, 0.0, 0.0)), halign: HAlign::Fit, ..intl_text("") };
+    let definition = Attrib {
+        tag: "LABEL".into(),
+        text,
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let expected = cadcraft_render::fitted_text_entity(&d, &definition.text, &definition.tag).width_factor;
+    assert!((expected - 1.0).abs() > 0.1, "{expected}");
+    d.add(&Space::Model, Common::default(), EntityKind::AttDef(definition)).unwrap();
+    for name in two_point_formats() {
+        let saved = read(&write(&d, name).unwrap(), name).unwrap();
+        let factor = first(&saved, |kind| if let EntityKind::AttDef(a) = kind { Some(a.text.width_factor) } else { None });
+        assert!((factor / expected - 1.0).abs() < 1e-9, "{name}: {factor}");
+    }
+}
+
+#[test]
 fn two_point_authored_text_recomputes_measurements() {
     for name in two_point_formats() {
         check_two_point_save(&two_point_text_sample(), name, true, false);
