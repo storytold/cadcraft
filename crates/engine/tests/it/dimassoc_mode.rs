@@ -735,3 +735,51 @@ fn a_break_in_place_is_refused_when_it_would_change_a_dimension_outside_the_work
     assert!(done.is_err(), "{done:?}");
     assert_eq!(dimension(&s, d).measurement, before.measurement);
 }
+
+/// FILLET, CHAMFER and PEDIT Join are refused while a block is edited in place when they would
+/// change the link of a dimension outside the working set that is on the polyline that stays. Its
+/// arc is dropped here and the polyline ends with as many vertices as it had, so a link left as it
+/// was would name the arc of the other polyline.
+#[test]
+fn a_corner_or_pedit_in_place_does_not_move_a_dimension_outside_the_working_set_to_another_arc() {
+    let corner = json!([{"p": [30, 60], "bulge": 1}, [30, 40], [30, -20]]);
+    let front = json!([{"p": [-30, 0], "bulge": 1}, [-10, 0], [0, 0]]);
+    for (command, other) in
+        [("FILLET R 0 45,0 30,20\n", &corner), ("CHAMFER D 0 0 45,0 30,20\n", &corner), ("PEDIT 15,0 J -5,0  E N S N N N G X \n", &front)]
+    {
+        for in_place in [false, true] {
+            let what = format!("{command}, in place: {in_place}");
+            let mut s = Session::new();
+            mode(&mut s, 2);
+            let pl = handle(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0], [20, 0], [50, 0]]})).unwrap());
+            let other = handle(&s.execute("pline", &json!({"vertices": other})).unwrap());
+            let (d, before) = radius_at(&mut s, pl, [5.0, -5.0]);
+            if in_place {
+                edit_in_place(&mut s, &[pl, other]);
+            }
+            let _ = s.script(command);
+            let after = dimension(&s, d);
+            assert_eq!(after.measurement, before.measurement, "{what}: {after:?}");
+            assert_eq!(s.doc().unwrap().entity(other).is_some(), in_place, "{what}: joined only outside REFEDIT");
+            assert_eq!(after.assoc, if in_place { before.assoc } else { Vec::new() }, "{what}");
+        }
+    }
+}
+
+/// While a block is edited in place, PEDIT Join and its Undo leave the dimensions outside the
+/// working set as they were, on the polyline that stays and on the one that goes into it.
+#[test]
+fn undo_of_a_pedit_join_in_place_keeps_the_links_outside_the_working_set() {
+    let mut s = Session::new();
+    let (pl, own) = half_circle(&mut s);
+    let end = handle(&s.execute("pline", &json!({"vertices": [[10, 0], {"p": [20, 0], "bulge": 1}, [40, 0]]})).unwrap());
+    let (theirs, _) = radius_at(&mut s, end, [30.0, -10.0]);
+    let before = [own, theirs].map(|d| dimension(&s, d).assoc);
+    edit_in_place(&mut s, &[pl, end]);
+    // The width shows that the command itself was not refused.
+    s.script("PEDIT 1.4644661,-3.5355339 J 15,0  U W 1 \n").unwrap();
+    let EntityKind::LwPolyline(p) = s.doc().unwrap().entity(pl).unwrap().kind.clone() else { panic!() };
+    assert_eq!((p.vertices.len(), p.const_width), (2, 1.0), "{p:?}");
+    assert!(s.doc().unwrap().entity(end).is_some(), "the join is undone");
+    assert_eq!([own, theirs].map(|d| dimension(&s, d).assoc), before);
+}

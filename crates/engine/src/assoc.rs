@@ -278,16 +278,13 @@ pub(crate) fn arc_links(d: &Drawing, h: Handle) -> Links {
         .collect()
 }
 
-/// Put `links` on their dimensions as [`restore_links`] does, leaving out those outside the working
-/// set of a block edited in place: REFEDIT refuses a command that changes anything there.
-pub(crate) fn restore_editable_links(d: &mut Drawing, mut links: Links) {
-    links.retain(|(dh, _)| !crate::cmd::blocks::refedit::locked(d, *dh));
-    restore_links(d, links);
-}
-
-/// Put `links` on their dimensions.
+/// Put `links` on their dimensions. One that has them already is not touched: REFEDIT refuses a
+/// command that writes anything outside its working set.
 pub(crate) fn restore_links(d: &mut Drawing, links: Links) {
     for (dh, assoc) in links {
+        if d.entity(dh).is_some_and(|e| matches!(&e.kind, EntityKind::Dimension(dm) if dm.assoc == assoc)) {
+            continue;
+        }
         let _ = d.modify_entity(dh, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
                 dm.assoc = assoc;
@@ -334,12 +331,14 @@ fn polyline(d: &Drawing, h: Handle) -> Option<&LwPolyline> {
     }
 }
 
-/// JOIN, PEDIT Join and FILLET or CHAMFER of two objects put the polylines `was` together into the
-/// polyline `to`: move the attachments on their arc segments to what is left of each arc there. An
+/// JOIN, PEDIT Join and FILLET or CHAMFER of two objects put the polylines `was` into the polyline
+/// `to`: move the attachments on their arc segments to what is left of each arc there. An
 /// attachment whose arc is gone is released. A dimension outside the working set of a block edited
-/// in place is left alone, so that it doesn't keep the objects from being joined.
+/// in place is left alone, so that it doesn't keep the objects from being joined. A command that
+/// may go on to change the vertices of `to`, or cuts it, moves the attachments `to` had before with
+/// [`follow_arcs`] instead: left alone, they could name another arc.
 pub(crate) fn follow_join(d: &mut Drawing, was: &HashMap<Handle, LwPolyline>, to: Handle) {
-    let links = changed_links(d, |d, dm| {
+    let mut links = changed_links(d, |d, dm| {
         let joined = polyline(d, to)?;
         let arrow = arrow_angle(&dm.assoc);
         let moved = |a: &DimAssoc| {
@@ -349,7 +348,8 @@ pub(crate) fn follow_join(d: &mut Drawing, was: &HashMap<Handle, LwPolyline>, to
         };
         dm.assoc.iter().any(|a| was.contains_key(&a.handle)).then(|| dm.assoc.iter().filter_map(moved).collect())
     });
-    restore_editable_links(d, links);
+    links.retain(|(dh, _)| !crate::cmd::blocks::refedit::locked(d, *dh));
+    restore_links(d, links);
 }
 
 /// The piece attachment `a` moves to when its object became `pieces` (see [`follow_pieces`]).

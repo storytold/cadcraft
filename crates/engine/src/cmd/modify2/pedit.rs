@@ -264,13 +264,13 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         }
     }
     // The dimensions on the arcs of the polyline and of those that go into it.
-    let mut was = polylines(s, &joined);
-    was.insert(h, base.clone());
+    let (was, taken) = (base.clone(), polylines(s, &joined));
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(base))?;
-    crate::assoc::follow_join(d, &was, h);
+    crate::assoc::follow_arcs(d, &was, &[h]);
+    crate::assoc::follow_join(d, &taken, h);
     Ok(Erased::take(d, &joined))
 }
 
@@ -1010,7 +1010,7 @@ impl Interactive for PeditM {
                                 s.echo("Nothing to undo.");
                             } else {
                                 set_kind(s, h, k)?;
-                                crate::assoc::restore_editable_links(s.doc_mut()?, links);
+                                crate::assoc::restore_links(s.doc_mut()?, links);
                                 if let Some((_, joined)) = self.joined.pop_if(|j| j.0 == at) {
                                     joined.bring_back(s.doc_mut()?);
                                 }
