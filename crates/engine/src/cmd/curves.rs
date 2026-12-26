@@ -143,9 +143,28 @@ pub fn arc_ser(st: Vec2, en: Vec2, radius: f64) -> Option<Arc> {
     finite_arc(Arc::new(c, r, c.angle_to(st), c.angle_to(en)))
 }
 
-/// End point and outgoing unit tangent of the last line/arc/open polyline in the current space
-/// (ARC "Continue" and LINE continuation).
-pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
+/// Where the last line, arc or open polyline ended ([`last_curve_end`]).
+#[derive(Clone, Copy)]
+pub struct CurveEnd {
+    pub at: Vec3,
+    /// Unit tangent, leaving the curve; zero for a vertical line ([`last_drawn_end`] only).
+    pub dir: Vec2,
+    /// It is an arc, or a polyline's arc segment.
+    pub arc: bool,
+}
+
+/// The end of the last line/arc/open polyline in the current space, for ARC, which leaves it
+/// tangent: a vertical line has no direction in the plane and is passed over.
+pub fn last_curve_end(s: &Session) -> Option<CurveEnd> {
+    last_end(s, false)
+}
+
+/// The same for LINE, which only starts there: a vertical line counts too.
+pub fn last_drawn_end(s: &Session) -> Option<CurveEnd> {
+    last_end(s, true)
+}
+
+fn last_end(s: &Session, vertical: bool) -> Option<CurveEnd> {
     let d = s.doc().ok()?;
     let space = s.space();
     let store = d.space(&space)?;
@@ -153,24 +172,25 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
         match &e.kind {
             EntityKind::Line(l) => {
                 let dir = (l.b.xy() - l.a.xy()).normalized();
-                if dir != Vec2::ZERO {
-                    return Some((l.b.xy(), dir));
+                if dir != Vec2::ZERO || (vertical && l.a != l.b) {
+                    return Some(CurveEnd { at: l.b, dir, arc: false });
                 }
             }
             EntityKind::Arc(a) => {
                 let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
                 // Arcs are stored CCW: one drawn clockwise ended on its start point, so continue
                 // from the last picked point (LASTPOINT), leaving it in the drawing direction.
+                let end = |p: Vec2, dir: Vec2| Some(CurveEnd { at: p.to3(a.center.z), dir, arc: true });
                 let tol = 1e-9 * g.radius.max(1.0);
                 if g.start_point().near(s.last_point, tol) && !g.end_point().near(s.last_point, tol) {
-                    return Some((g.start_point(), -Vec2::from_angle(g.start).perp()));
+                    return end(g.start_point(), -Vec2::from_angle(g.start).perp());
                 }
-                return Some((g.end_point(), Vec2::from_angle(g.end).perp()));
+                return end(g.end_point(), Vec2::from_angle(g.end).perp());
             }
             EntityKind::LwPolyline(p) if !p.closed => {
                 let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
                 if let Some(sg) = segs.last() {
-                    return Some((sg.end(), sg.tangent(1.0)));
+                    return Some(CurveEnd { at: sg.end().to3(end_heights(e).1), dir: sg.tangent(1.0), arc: matches!(sg, Segment::Arc { .. }) });
                 }
             }
             _ => {}

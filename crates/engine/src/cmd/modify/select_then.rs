@@ -3,7 +3,7 @@ use super::explode::explode;
 use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, number,
+    mirror_entities, mirror_kind, mtext_span, number,
 };
 
 // ---------------- interactive ----------------
@@ -156,7 +156,9 @@ impl SelectThen {
             .map(|e| {
                 let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
-                    mirror_kind(&mut k, &m);
+                    // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                    let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                    mirror_kind(&mut k, &m, span);
                 } else {
                     k.transform(&m);
                 }
@@ -200,7 +202,9 @@ impl SelectThen {
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
                 let mut k = e.kind.clone();
-                mirror_kind(&mut k, &matrix);
+                // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                let span = if matrix.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                mirror_kind(&mut k, &matrix, span);
                 extra.push(k);
             }
         }

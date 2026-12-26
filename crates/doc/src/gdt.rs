@@ -423,6 +423,8 @@ pub struct GdtLayout {
     /// The symbols (drawn with the text colour).
     pub symbols: Vec<GdtPrim>,
     pub texts: Vec<GdtText>,
+    /// The corners of each line's box, going round it: the frame covers these and nothing else.
+    pub rows: Vec<[Vec2; 4]>,
     pub bounds: Bounds2,
 }
 
@@ -482,12 +484,9 @@ pub fn layout_frame(text: &str, insert: Vec2, rotation: f64, h: f64, gap: f64, m
             out.frame.push(GdtPrim::Line(vec![to_w(Vec2::new(prev_width, top)), to_w(Vec2::new(x, top))]));
         }
         out.frame.push(GdtPrim::Line(vec![to_w(Vec2::new(0.0, bot)), to_w(Vec2::new(x, bot))]));
-        out.bounds = out.bounds.union(&Bounds2::from_points([
-            to_w(Vec2::new(0.0, top)),
-            to_w(Vec2::new(x, bot)),
-            to_w(Vec2::new(0.0, bot)),
-            to_w(Vec2::new(x, top)),
-        ]));
+        let corners = [(0.0, top), (x, top), (x, bot), (0.0, bot)].map(|(x, y)| to_w(Vec2::new(x, y)));
+        out.bounds = out.bounds.union(&Bounds2::from_points(corners));
+        out.rows.push(corners);
         prev_width = x;
     }
     if rows.is_empty() {

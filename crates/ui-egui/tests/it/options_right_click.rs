@@ -333,3 +333,28 @@ fn the_time_sensitive_quick_right_click_enters_what_was_typed() {
         assert_eq!(a.cmd.buffer, if expected.is_some() { "" } else { typed }, "{ran:?} held {held}");
     }
 }
+
+#[test]
+fn a_repeating_right_click_runs_the_routine_again_unless_something_is_typed() {
+    let (mut a, ctx) = with_typed("", "", &[]);
+    // LS is also the alias of LIST.
+    a.cmdline("(defun c:ls () (command \"_.CIRCLE\" '(0 0) 5) (princ))");
+    a.cmdline("ls");
+    let count = |a: &CadApp| a.session.doc().unwrap().model.iter().count();
+    assert_eq!(count(&a), 1);
+    right_click(&mut a, &ctx, 0.1, 0.05);
+    assert_eq!(count(&a), 2, "the routine again");
+    frame(&mut a, &ctx, vec![egui::Event::Text("L".into())], 1.0);
+    right_click(&mut a, &ctx, 1.1, 0.05);
+    assert_eq!(running(&a), Some("line"), "the typed text, not the routine");
+    assert_eq!(count(&a), 2);
+
+    // A routine named like an app command is repeated as the routine: the app does not quit.
+    let (mut a, ctx) = with_typed("", "", &[]);
+    a.cmdline("(defun c:ui.quit () (command \"_.CIRCLE\" '(0 0) 5) (princ))");
+    a.cmdline("_ui.quit");
+    assert_eq!(count(&a), 1);
+    right_click(&mut a, &ctx, 0.1, 0.05);
+    assert_eq!(count(&a), 2);
+    assert!(!a.quit_requested);
+}

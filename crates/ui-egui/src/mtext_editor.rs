@@ -399,7 +399,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
         let para = st.fmt.para(st.fmt.paragraph_of(range.start));
         for (al, tip) in [
             (ParaAlign::Left, crate::tl!("Left")),
-            (ParaAlign::Center, crate::tl!("Center")),
+            (ParaAlign::Center, crate::i18n::justify("Center")),
             (ParaAlign::Right, crate::tl!("Right")),
             (ParaAlign::Justify, crate::tl!("Justify")),
         ] {
