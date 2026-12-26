@@ -780,10 +780,15 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
 /// [`expr_field`] in a line of several, `width` points wide at most, where no label of its own
 /// stands before it: `name` is what a screen reader calls it.
 pub(crate) fn named_expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
+    named_expr_commit(ui, id, value, name, width).filter(|t| !t.is_empty())
+}
+
+/// [`named_expr_field`] that also commits an emptied field, as [`expr_commit`] does.
+pub(crate) fn named_expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
     let typed = ui
         .scope(|ui| {
             ui.set_max_width(width);
-            expr_field(ui, id, value, None)
+            expr_commit(ui, id, value, None)
         })
         .inner;
     ui.ctx().accesskit_node_builder(id.with("te"), |node| node.set_label(name));
