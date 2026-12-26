@@ -1389,15 +1389,6 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Entities a DXF or DWG file doesn't keep: those of object types CADCraft doesn't model
-/// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
-/// not written), counted by DXF type across model space, layouts and block definitions. Saved
-/// at the drawing's own version; see [`not_saved_as`].
-pub fn not_saved(d: &Drawing) -> std::collections::BTreeMap<String, usize> {
-    let v = d.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver).unwrap_or_default();
-    not_saved_as(d, v)
-}
-
 /// Solid modeler entities whose ACIS geometry a file of AutoCAD 2013 and later keeps in its data
 /// store section, which is written back with the drawing (`Foreign::data_store`).
 const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
@@ -1409,7 +1400,9 @@ const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
 /// the bridge gets the type as stored, and acadrust knows only this spelling of it.
 const DWG_WRITES: [&str; 2] = ["OLE2FRAME", "ARCALIGNEDTEXT"];
 
-/// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
+/// Entities a DWG file saved as `version` doesn't keep: those of object types CADCraft doesn't model
+/// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
+/// not written), counted by DXF type across model space, layouts and block definitions. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
 /// another program's proxy entity whose class the file names, from 2013 on: the DWG writes it
 /// with that class. Before 2013 the pinned bridge leaves it out, so it is counted then; when
@@ -1457,7 +1450,7 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
     out
 }
 
-/// The command-line warning for [`not_saved`] entities, or `None` when the file keeps everything.
+/// The command-line warning for [`not_saved_as`] entities, or `None` when the file keeps everything.
 pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
     if lost.is_empty() {
         return None;
@@ -1541,7 +1534,9 @@ fn lock_position_attribs(d: &Drawing) -> usize {
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
+/// While REFEDIT is open the file is written without its working copies, so they don't count.
 pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
+    let d = &*d.committed();
     if !is_dxf_file(path) {
         return if drops_unknown(path) { not_saved_as(d, version) } else { Default::default() };
     }
@@ -1569,6 +1564,13 @@ pub(crate) fn report_lost(s: &mut Session, r: &mut Value, path: &str, version: V
     if let Some(o) = r.as_object_mut() {
         o.insert("notSaved".into(), json!(lost));
     }
+}
+
+/// The warning for what a DXF or DWG file at `path` leaves out of `d`, written at the drawing's own
+/// version, or `None` when it keeps everything. For callers that write the file themselves (the CLI).
+pub fn left_out_message(d: &Drawing, path: &str) -> Option<String> {
+    let version = own_version(d, path);
+    lost_message(path, version, &lost_writing(d, path, version))
 }
 
 /// The command-line warning for what a file at `path` written at `version` left out, or `None`
@@ -1614,7 +1616,7 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     Some(parts.join(" "))
 }
 
-/// Whether saving to `path` leaves out the entities [`not_saved`] counts: DWG does (the DWG
+/// Whether saving to `path` leaves out the entities [`not_saved_as`] counts: DWG does (the DWG
 /// bridge drops types it doesn't know); DXF writes them back as read.
 pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path).is_some_and(Format::drops_unknown)
