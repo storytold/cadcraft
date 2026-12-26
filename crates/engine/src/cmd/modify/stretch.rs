@@ -54,9 +54,26 @@ fn keep_height(bulge: f64, old_chord: f64, new_chord: f64) -> f64 {
     }
 }
 
-/// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
-fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
-    let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
+/// How far `e`'s position is moved at the annotation scale it shows at ([`cadcraft_doc::AnnoMove`]);
+/// `view` as in [`cadcraft_doc::Drawing::anno_draw_in`].
+fn shown_shift(doc: &cadcraft_doc::Drawing, e: &Entity, view: Option<f64>) -> Vec2 {
+    match doc.anno_draw_in(e, view) {
+        cadcraft_doc::AnnoDraw::Scaled { by, .. } => by,
+        _ => Vec2::ZERO,
+    }
+}
+
+/// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH); whether any
+/// does. The position of an annotative text, block reference or dimension text is tested where it
+/// shows, `shift` from the stored one ([`shown_shift`]), and moves at every scale, as MOVE moves it;
+/// automatic dimension text moves only at the scales it was placed at.
+fn stretch_entity(e: &mut Entity, shift: Vec2, wins: &[StretchArea], d: Vec2) -> bool {
+    let moved = std::cell::Cell::new(false);
+    let inside = |p: Vec2| {
+        let hit = wins.iter().any(|a| a.contains(p));
+        moved.set(moved.get() || hit);
+        hit
+    };
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
             p.x += d.x;
@@ -123,18 +140,32 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
         }
         EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(mv),
         EntityKind::Dimension(dm) => {
-            for p in [&mut dm.p13, &mut dm.p14, &mut dm.defpt, &mut dm.text_mid] {
+            for p in [&mut dm.p13, &mut dm.p14, &mut dm.defpt] {
                 mv(p);
             }
-            dm.block = None;
+            let text_alone = !moved.get();
+            if inside(dm.text_mid.xy() + shift) {
+                if text_alone && !dm.user_text_pos && shift != Vec2::ZERO {
+                    // Automatic text placed at some scales and moved on its own: those places move.
+                    // The shared position stays, as it is worked out again from the points; at the
+                    // other scales the text stays automatic.
+                    e.common.anno_moves.iter_mut().for_each(|m| m.by += d);
+                } else {
+                    (dm.text_mid.x, dm.text_mid.y) = (dm.text_mid.x + d.x, dm.text_mid.y + d.y);
+                }
+            }
+            if moved.get() {
+                dm.block = None;
+            }
         }
         k => {
-            let g = k.grips();
-            if g.first().is_some_and(|p| inside(*p)) {
+            let shift = if cadcraft_doc::is_position_grip(k, 0) { shift } else { Vec2::ZERO };
+            if k.grips().first().is_some_and(|p| inside(*p + shift)) {
                 k.transform(&Mat3::translate(d));
             }
         }
     }
+    moved.get()
 }
 
 pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -183,12 +214,18 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     crate::image_lock::refuse_moved(s, &moving, false)?;
+    let view = s.anno_view();
     let doc = s.doc_mut()?;
     let areas = [area];
+    // An object crossed with no vertex inside is not counted.
+    let mut stretched = 0;
     for h in &hs {
-        doc.modify_entity(*h, |e| stretch_entity(e, &areas, d))?;
+        let shift = doc.entity(*h).map_or(Vec2::ZERO, |e| shown_shift(doc, e, view));
+        let mut moved = false;
+        doc.modify_entity(*h, |e| moved = stretch_entity(e, shift, &areas, d))?;
+        stretched += usize::from(moved);
     }
-    Ok(json!({ "stretched": hs.len() }))
+    Ok(json!({ "stretched": stretched }))
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -419,11 +456,13 @@ impl StretchM {
         }
         crate::image_lock::refuse_moved(s, &moving, false)?;
         transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
+        let view = s.anno_view();
         let doc = s.doc_mut()?;
         for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
             let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
             if !locked {
-                doc.modify_entity(*h, |e| stretch_entity(e, &self.windows, d))?;
+                let shift = doc.entity(*h).map_or(Vec2::ZERO, |e| shown_shift(doc, e, view));
+                doc.modify_entity(*h, |e| _ = stretch_entity(e, shift, &self.windows, d))?;
             }
         }
         s.set_selection(Vec::new());
@@ -505,6 +544,7 @@ impl Interactive for StretchM {
             (StretchPhase::Second, _, Some(base)) => {
                 let Ok(doc) = s.doc() else { return Vec::new() };
                 let m = Mat3::translate(c - base);
+                let view = s.anno_view();
                 let mut out: Vec<EntityKind> = self
                     .objs
                     .iter()
@@ -515,9 +555,10 @@ impl Interactive for StretchM {
                         if self.whole.contains(&e.handle) {
                             e.kind.transform(&m);
                         } else {
-                            stretch_entity(&mut e, &self.windows, c - base);
+                            let shift = shown_shift(doc, &e, view);
+                            stretch_entity(&mut e, shift, &self.windows, c - base);
                         }
-                        e.kind
+                        doc.anno_shown_in(&e, view)
                     })
                     .collect();
                 out.push(line(base, c));

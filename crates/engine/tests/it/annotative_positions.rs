@@ -100,6 +100,85 @@ fn move_and_rotate_carry_every_scale() {
     assert!(near(shown_at(&mut s, h, "1:1"), Vec2::new(0.0, 1.0)));
 }
 
+/// STRETCH takes text whose shown position is inside the window, as JSON and at the prompts, where
+/// it previews it as it will show, and like MOVE it carries every scale (#4734). A layout viewport
+/// shows it at the viewport's scale, whatever the current one.
+#[test]
+fn stretch_moves_text_where_it_shows() {
+    for (prompts, viewport) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut s, h) = two_scales();
+        s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [500, 500] })).unwrap();
+        if viewport {
+            setvar(&mut s, "CANNOSCALE", json!("1:1"));
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+            s.execute("viewport.set", &json!({ "handle": vp["viewports"][0], "scale": "1:50", "center": [0, 0] })).unwrap();
+            s.execute("mspace", &json!({ "handle": vp["viewports"][0] })).unwrap();
+        }
+        if prompts {
+            s.script("STRETCH C 600,600 400,400  0,0\n").unwrap();
+            let to = Vec2::new(510.0, 500.0);
+            assert!(s.preview(Vec2::new(10.0, 0.0)).iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if near(t.insert.xy(), to))));
+            s.cmdline("10,0").unwrap();
+        } else {
+            s.execute("stretch", &json!({ "window": [[400, 400], [600, 600]], "delta": [10, 0] })).unwrap();
+        }
+        if viewport {
+            s.execute("pspace", &json!({})).unwrap();
+            s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+        }
+        let case = format!("prompts {prompts}, viewport {viewport}");
+        assert!(near(shown_at(&mut s, h, "1:50"), Vec2::new(510.0, 500.0)), "{case}");
+        assert!(near(shown_at(&mut s, h, "1:1"), Vec2::new(10.0, 0.0)), "{case}");
+    }
+}
+
+/// The text of an annotative dimension is tested where it shows too: a window round it moves it, one
+/// round its place at the other scale doesn't.
+#[test]
+fn stretch_moves_dimension_text_where_it_shows() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let h = handle(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 20] })).unwrap());
+    // On the dimension line at 1:1 (clear of its middle, which the line is defined by), far from it at 1:50.
+    let on_line = Vec2::new(2.5, 20.0);
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 3, "to": [on_line.x, on_line.y] })).unwrap();
+    setvar(&mut s, "CANNOSCALE", json!("1:50"));
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 3, "to": [500, 500] })).unwrap();
+    let r = s.execute("stretch", &json!({ "window": [[1.5, 19], [3.5, 21]], "delta": [10, 0] })).unwrap();
+    assert_eq!(r["stretched"], 0, "the line is crossed, the text isn't shown there");
+    // One window crosses the line, the other holds the text.
+    s.script("STRETCH C 3.5,21 1.5,19 C 600,600 400,400  0,0 10,0\n").unwrap();
+    assert!(near(shown_at(&mut s, h, "1:50"), Vec2::new(510.0, 500.0)));
+    assert!(near(shown_at(&mut s, h, "1:1"), on_line + Vec2::new(10.0, 0.0)));
+}
+
+/// Automatic text shown away from the dimension at one scale stays where STRETCH takes it, also
+/// after a save and reopen. At the other scale it stays automatic.
+#[test]
+fn stretch_keeps_automatic_dimension_text_where_it_puts_it() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Notes", "annotative": true, "current": true, "DIMTAD": 0 })).unwrap();
+    let h = handle(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [1000, 0], "at": [1000, 100] })).unwrap());
+    let centred = shown_at(&mut s, h, "1:1");
+    setvar(&mut s, "CANNOSCALE", json!("1:50"));
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 3, "to": [500, 500] })).unwrap();
+    // One window crosses the dimension line clear of its points, the other holds the text.
+    s.script("STRETCH C 300,110 200,90 C 550,550 450,450  0,0 10,0\n").unwrap();
+    setvar(&mut s, "CANNOSCALE", json!("1:1"));
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2000), ..Default::default() };
+    let file = cadcraft_io::write_with(s.doc().unwrap(), "a.dxf", &opts).unwrap();
+    let mut reopened = Session::empty();
+    reopened.open_drawing(cadcraft_io::read(&file, "a.dxf").unwrap(), "a.dxf", None);
+    for s in [&mut s, &mut reopened] {
+        assert!(near(shown_at(s, h, "1:50"), Vec2::new(510.0, 500.0)));
+        assert!(near(shown_at(s, h, "1:1"), centred));
+        assert!(matches!(&entity(s, h).kind, EntityKind::Dimension(dm) if !dm.user_text_pos));
+    }
+}
+
 #[test]
 fn annoreset_puts_every_scale_at_the_current_one() {
     let (mut s, h) = two_scales();
