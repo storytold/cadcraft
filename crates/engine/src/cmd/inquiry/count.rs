@@ -440,6 +440,14 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     let st = table_style(s);
     let mut table = make_table(&st, at, cells.len(), 2, None, None, Some(TITLE), header, &cells);
     fit_columns(&mut table, &st);
+    // The Header and Data styles can have a text height and margin of their own.
+    let (hs, ds) = (st.cell_style(CellStyle::HEADER), st.cell_style(CellStyle::DATA));
+    for (r, row) in table.cells.iter().enumerate().skip(1) {
+        let cs = if r == 1 { &hs } else { &ds };
+        for (cell, w) in row.iter().zip(&mut table.col_widths) {
+            *w = w.max(text_col_width(cell.text.chars().count().clamp(1, 80), cs.text_height, cs.margin_h));
+        }
+    }
     // Short names leave less room than the title needs: the columns share what is missing.
     let ts = st.cell_style(CellStyle::TITLE);
     let missing = text_col_width(TITLE.chars().count(), ts.text_height, ts.margin_h) - table.col_widths.iter().sum::<f64>();
