@@ -760,10 +760,11 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     let (frame, placed) = match place {
         Place::Given(place) => (place.frame(w, h)?, None),
         Place::World(which) => {
+            let placed = world::place(s.state()?.path.as_deref(), &path, which, w, h)?;
+            // After the world file is read, so that a change up to then is seen.
             if p.get("data").is_none() {
                 check_unchanged(s, &path)?;
             }
-            let placed = world::place(s.state()?.path.as_deref(), &path, which, w, h)?;
             (placed.frame, Some(placed))
         }
     };
@@ -814,8 +815,11 @@ enum Place<'a> {
 /// shows the earlier one. A file that is gone has nothing newer to be about.
 fn check_unchanged(s: &Session, path: &str) -> Result<()> {
     let Some(loaded) = s.doc()?.rasters.get(path) else { return Ok(()) };
-    let Ok(bytes) = read_file(path, s.state()?.path.as_deref(), &Mutex::new(1)) else { return Ok(()) };
-    let now = decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?;
+    let host = s.state()?.path.as_deref();
+    if super::blocks::xref::find_file(path, host).is_none() {
+        return Ok(());
+    }
+    let now = read_file(path, host, &Mutex::new(1)).and_then(|bytes| decode(&bytes)).map_err(|e| bad(ID, format!("{path}: {e}")))?;
     if (now.width(), now.height()) == (loaded.width(), loaded.height()) && now.rgba() == loaded.rgba() {
         return Ok(());
     }

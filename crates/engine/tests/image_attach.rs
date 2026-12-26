@@ -575,6 +575,13 @@ fn a_world_file_is_not_paired_with_the_pixels_of_an_earlier_file() {
     // A drawing that has not loaded the earlier file takes the new one.
     let r = Session::new().execute("imageattach", &p).unwrap();
     assert_eq!(r["pixels"], json!([8.0, 4.0]));
+    // A file that is there but can't be read is not taken for the earlier one: here, one too large to read.
+    std::fs::File::create(&image).unwrap().set_len((256 << 20) + 1).unwrap();
+    let e = s.execute("imageattach", &p).unwrap_err().to_string();
+    assert!(e.contains("larger than"), "{e}");
+    // With the file gone, the pixels the drawing has are the only ones a named world file can be about.
+    std::fs::remove_file(&image).unwrap();
+    s.execute("imageattach", &json!({ "path": image.to_string_lossy(), "worldFile": dir.join("site.pgw").to_string_lossy() })).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
