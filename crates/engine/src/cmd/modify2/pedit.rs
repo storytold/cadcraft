@@ -1184,9 +1184,6 @@ impl Interactive for PeditM {
                                     joined.bring_back(d);
                                     ties.bring_back(d);
                                 }
-                                if !self.pending.0.is_empty() {
-                                    self.pending.bring_back(s.doc_mut()?);
-                                }
                                 // A restored spline is not a polyline; the convert question can run again.
                                 // A restored polyline stays on the option menu.
                                 if spline {
@@ -1194,6 +1191,10 @@ impl Interactive for PeditM {
                                     self.phase = PPhase::Convert;
                                 }
                             }
+                        }
+                        // With no step left to undo too: another command may have put back what they need.
+                        if !self.pending.0.is_empty() {
+                            self.pending.bring_back(s.doc_mut()?);
                         }
                     }
                     _ => return Err(other("Invalid option keyword.")),

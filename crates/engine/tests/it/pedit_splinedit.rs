@@ -747,6 +747,21 @@ fn pedit_undo_after_join_moves_nothing_to_fit_a_constraint() {
     assert!(s.log.iter().any(|l| l.contains("1 constraint(s) no longer fit")));
 }
 
+/// Undo with no step left tries a constraint again, once the object it needs is back in place.
+#[test]
+fn pedit_undo_again_restores_a_constraint_that_fits_meanwhile() {
+    let (mut s, hs) = chain();
+    s.execute("gccoincident", &json!({ "h1": hs[1].hex(), "p1": "end", "h2": hs[2].hex(), "p2": "start" })).unwrap();
+    join_each(&mut s, hs[0], &[hs[1]]);
+    let shift = |s: &mut Session, by: f64| s.execute("move", &json!({ "handles": [hs[2].hex()], "from": [0, 0], "to": [by, 0] })).unwrap();
+    shift(&mut s, 100.0);
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().constraints.is_empty());
+    shift(&mut s, -100.0);
+    s.cmdline("U").unwrap();
+    assert_eq!(s.doc().unwrap().constraints.len(), 1);
+}
+
 /// A constraint that needs the objects of two Joins, or a value from the other, comes back when
 /// both are undone, and nothing is said before (#5075).
 #[test]

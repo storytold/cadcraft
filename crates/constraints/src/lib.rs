@@ -359,6 +359,9 @@ impl Comp {
     }
 }
 
+/// How far, at any coordinates, a direction may be from what its constraint asks for, in radians.
+const MAX_ANGLE_ERROR: f64 = 1e-6;
+
 fn scale_tol(x: &[f64]) -> f64 {
     1e-9 * x.iter().fold(1.0f64, |m, v| m.max(v.abs()))
 }
@@ -699,7 +702,9 @@ pub fn holds(d: &Drawing, c: &Constraint) -> bool {
     let Some(b) = target.and_then(|t| interpret(c, &mut model, t).ok()) else { return false };
     let mut out = Vec::new();
     b.eval(&model, &model.x0, &mut out);
-    lm::max_abs(&out) <= scale_tol(&model.x0) * 10.0
+    let tol = scale_tol(&model.x0) * 10.0;
+    // Far from the origin that is a real angle: a tenth of a radian at 1e7.
+    out.iter().enumerate().all(|(row, v)| v.abs() <= if b.is_length(row) { tol } else { tol.min(MAX_ANGLE_ERROR) })
 }
 
 /// Check that a constraint's references make sense for its type.
