@@ -101,6 +101,35 @@ fn move_and_rotate_carry_every_scale() {
 }
 
 #[test]
+fn mirror_carries_every_scale() {
+    let (mut s, h) = two_scales();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();
+    s.execute("mirror", &json!({ "handles": [h.hex()], "p1": [10, 0], "p2": [10, 10], "erase": true })).unwrap();
+    assert!(near(shown_at(&mut s, h, "1:1"), Vec2::new(20.0, 0.0)));
+    assert!(near(shown_at(&mut s, h, "1:50"), Vec2::new(15.0, 5.0)), "1:50 lands on the mirror image of (5, 5)");
+    // Showing a scale sets CANNOSCALE, an undo step of its own, so undo on a fresh session.
+    let (mut s, h) = two_scales();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();
+    s.execute("mirror", &json!({ "handles": [h.hex()], "p1": [10, 0], "p2": [10, 10], "erase": true })).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert!(near(shown_at(&mut s, h, "1:1"), Vec2::ZERO));
+    assert!(near(shown_at(&mut s, h, "1:50"), Vec2::new(5.0, 5.0)), "undo puts the 1:50 position back");
+}
+
+#[test]
+fn a_mirrored_copy_carries_every_scale_and_the_source_stays() {
+    let (mut s, h) = two_scales();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 0] })).unwrap();
+    // A line slanted at 45 degrees through (10, 0) maps (x, y) to (y + 10, x - 10).
+    let c = handle(&s.execute("mirror", &json!({ "handles": [h.hex()], "p1": [10, 0], "p2": [20, 10] })).unwrap());
+    assert_ne!(c, h);
+    assert!(near(shown_at(&mut s, c, "1:1"), Vec2::new(10.0, -10.0)));
+    assert!(near(shown_at(&mut s, c, "1:50"), Vec2::new(10.0, -5.0)), "the copy's 1:50 position is mirrored too");
+    assert!(near(shown_at(&mut s, h, "1:1"), Vec2::ZERO));
+    assert!(near(shown_at(&mut s, h, "1:50"), Vec2::new(5.0, 0.0)), "the source keeps its 1:50 position");
+}
+
+#[test]
 fn annoreset_puts_every_scale_at_the_current_one() {
     let (mut s, h) = two_scales();
     s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();
