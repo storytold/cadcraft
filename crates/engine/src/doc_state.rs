@@ -213,7 +213,8 @@ impl DocState {
     pub fn edit_space(&self) -> Space {
         if self.active_viewport().is_some() { Space::Model } else { self.space.clone() }
     }
-    /// The active MSPACE viewport, if it still exists in the current layout.
+    /// The active MSPACE viewport, if it still exists in the current layout. Never one that shows
+    /// the model from below: a [`View`] can't be mirrored, so nothing is edited through it.
     pub fn active_viewport(&self) -> Option<(Handle, cadcraft_doc::Viewport)> {
         self.active_viewport_ref().map(|(h, v)| (h, v.clone()))
     }
@@ -222,7 +223,7 @@ impl DocState {
         let h = self.mspace?;
         let e = self.doc.space(&self.space)?.get(h)?;
         match &e.kind {
-            cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some((h, v)),
+            cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 && !v.from_below => Some((h, v)),
             _ => None,
         }
     }

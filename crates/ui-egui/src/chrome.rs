@@ -619,7 +619,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         // The annotation scale list (model space).
         coord_right = annoscale::status(app, ui, coord_right, r.center().y);
         if matches!(app.session.layout_space(), cadcraft_doc::Space::Paper(_)) {
-            let model = app.session.state().is_ok_and(|st| st.mspace.is_some());
+            let model = app.session.state().is_ok_and(|st| st.active_viewport().is_some());
             let label = if model { "MODEL" } else { "PAPER" };
             let br = Rect::from_min_max(pos2(rx - 60.0, r.center().y - 9.0), pos2(rx - 6.0, r.center().y + 9.0));
             let resp = ui.interact(br, ui.scope_id().with("mspace_toggle"), Sense::click());

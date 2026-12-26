@@ -911,7 +911,11 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
             app.canvas.press = None;
-            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err() && active_viewport.is_some() {
+            // A viewport seen from below refuses the click and says why; the active one stays.
+            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err()
+                && active_viewport.is_some()
+                && app.session.viewport_at(pp).is_none()
+            {
                 let _ = app.run("pspace", serde_json::json!({}));
             }
             app.session.pending_window = None;

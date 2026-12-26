@@ -159,6 +159,14 @@ fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewpo
         .unwrap_or_default()
 }
 
+impl Session {
+    /// The viewport of the layout shown that MSPACE's `at` means: the topmost one under a point of
+    /// the sheet. MSPACE can still refuse it, when it shows the model from below.
+    pub fn viewport_at(&self, at: Vec2) -> Option<Handle> {
+        viewports::viewport_at(self, at)
+    }
+}
+
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     let vps = layout_viewports(s)?;
     let at = p.get("at").and_then(|v| Some(Vec2::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)));
@@ -169,11 +177,16 @@ fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
         viewports::viewport_at(s, a).ok_or_else(|| bad("mspace", "no viewport at that point"))?
     } else {
         let last = s.state()?.mspace;
-        match last.filter(|h| vps.iter().any(|(x, _)| x == h)).or_else(|| vps.first().map(|(h, _)| *h)) {
+        // One seen from below only when there is no other, to say why it can't be entered.
+        let open = || vps.iter().filter(|(_, v)| !v.from_below);
+        match open().find(|(h, _)| Some(*h) == last).or_else(|| open().next()).or(vps.first()).map(|(h, _)| *h) {
             Some(h) => h,
             None => return Err(bad("mspace", "There are no active model space viewports.")),
         }
     };
+    if vps.iter().any(|(h, v)| *h == pick && v.from_below) {
+        return Err(crate::EngineError::Other("This viewport shows the model from below. Edit the model on the Model tab.".into()));
+    }
     let st = s.state_mut()?;
     st.mspace = Some(pick);
     st.selection.clear();
@@ -770,6 +783,7 @@ fn viewport_json(h: Handle, v: &Viewport) -> Value {
         "viewCenter": [v.view_center.x, v.view_center.y],
         "viewHeight": v.view_height,
         "twist": v.view_twist().to_degrees(),
+        "fromBelow": v.from_below,
         "scale": if v.view_height > 0.0 { v.height / v.view_height } else { 0.0 },
         "locked": v.locked,
         "on": v.on,

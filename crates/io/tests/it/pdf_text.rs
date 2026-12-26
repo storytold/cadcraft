@@ -248,6 +248,7 @@ fn text_seen_through_a_viewport_and_on_layers() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
