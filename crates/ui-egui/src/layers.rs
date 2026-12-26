@@ -775,8 +775,27 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     batch_row_actions(st, &name, &mut actions[start..]);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many selected names `batch_row_actions` has looked up, so a test can see that idle rows look up none.
+    static SELECTION_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn batch_row_actions(st: &LpmState, name: &str, actions: &mut [(&'static str, Value)]) {
-    let names: Vec<&String> = st.selection.iter().filter(|n| st.visible.contains(n)).collect();
+    // Every row comes through here on every frame, and matching the selection against the shown rows is costly
+    // when many layers are selected.
+    if actions.is_empty() {
+        return;
+    }
+    let names: Vec<&String> = st
+        .selection
+        .iter()
+        .filter(|n| {
+            #[cfg(test)]
+            SELECTION_LOOKUPS.set(SELECTION_LOOKUPS.get() + 1);
+            st.visible.contains(n)
+        })
+        .collect();
     if names.len() > 1 && names.iter().any(|selected| selected.as_str() == name) {
         for (cmd, p) in actions {
             if *cmd == "layer.set" {
@@ -1008,6 +1027,19 @@ mod tests {
         retain_visible_selection(&mut st);
         assert_eq!(st.selection, vec!["Wall1".to_string(), "Wall2".to_string()]);
         assert_eq!(st.selected.as_deref(), Some("Wall2"));
+    }
+
+    #[test]
+    fn a_row_without_an_action_does_not_match_the_selection() {
+        let names = vec!["Walls".to_string(), "Doors".to_string()];
+        let st = LpmState { selection: names.clone(), visible: names, ..Default::default() };
+        SELECTION_LOOKUPS.set(0);
+        batch_row_actions(&st, "Walls", &mut []);
+        assert_eq!(SELECTION_LOOKUPS.get(), 0);
+        let mut actions = [("layer.set", json!({"name":"Walls","locked":true}))];
+        batch_row_actions(&st, "Walls", &mut actions);
+        assert_eq!(SELECTION_LOOKUPS.get(), 2);
+        assert_eq!(actions[0].0, "layer.setmany");
     }
 
     #[test]
