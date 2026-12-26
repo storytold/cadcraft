@@ -142,7 +142,11 @@ fn stretch_entity(e: &mut Entity, shift: Vec2, wins: &[StretchArea], d: Vec2) ->
             for p in [&mut dm.p13, &mut dm.p14, &mut dm.defpt] {
                 mv(p);
             }
+            let text_alone = !moved.get();
             if inside(dm.text_mid.xy() + shift) {
+                // Text placed at one scale and moved on its own stays where it is put; as automatic
+                // text it would go back to the middle of its line, and its place at that scale with it.
+                dm.user_text_pos |= text_alone && !e.common.anno_moves.is_empty();
                 (dm.text_mid.x, dm.text_mid.y) = (dm.text_mid.x + d.x, dm.text_mid.y + d.y);
             }
             if moved.get() {
