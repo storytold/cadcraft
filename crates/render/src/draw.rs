@@ -669,8 +669,12 @@ fn draw_dimension(
         } else {
             let solids: Vec<&Entity> =
                 blk.entities.iter().map(|be| &**be).filter(|be| matches!(be.kind, EntityKind::Solid(_))).take(MAX_FILL_SOLIDS).collect();
-            // A text's own box (no gap): a SOLID holding all its corners is its background.
-            let covered = |be: &Entity| block_text_box(ctx.d, be, 0.0).is_some_and(|t| solids.iter().any(|s| t.iter().all(|p| solid_covers(s, *p))));
+            // A text background already in the block (the MTEXT's own mask, or a SOLID) is
+            // authoritative. Adding DIMTFILL again hides arrowheads with a wider, mismatched box.
+            let covered = |be: &Entity| {
+                let masked = matches!(&be.kind, EntityKind::MText(t) if t.background.as_ref().is_some_and(|b| b.mask & 0x03 != 0));
+                masked || block_text_box(ctx.d, be, 0.0).is_some_and(|t| solids.iter().any(|s| t.iter().all(|p| solid_covers(s, *p))))
+            };
             blk.entities
                 .iter()
                 .filter(|be| matches!(be.kind, EntityKind::MText(_) | EntityKind::Text(_)))

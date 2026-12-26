@@ -3835,12 +3835,14 @@ fn mtext_background_mask_quads_of_columns_turn_with_the_text() {
 
 #[test]
 fn mtext_background_mask_of_one_column_is_one_quad_as_before() {
-    // The quad the mask had before columns got their own: the layout's box, grown by the text
-    // drawn past it and by the border offset, turned by the rotation about the insertion point.
+    // The quad follows the visible text, not the MTEXT reference rectangle, grown by the border.
     let one_quad = |d: &Drawing, t: &cadcraft_doc::MText| {
         let u = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() });
-        let mut bounds = u.bounds;
+        let mut bounds = cadcraft_geom::Bounds2::EMPTY;
         u.strokes.iter().flatten().for_each(|q| bounds.add(*q));
+        if bounds.is_empty() {
+            bounds = u.bounds;
+        }
         let gap = 0.5 * t.height;
         let (lo, hi) = (bounds.min - cadcraft_geom::Vec2::new(gap, gap), bounds.max + cadcraft_geom::Vec2::new(gap, gap));
         let (at, x) = (t.insert.xy(), cadcraft_geom::Vec2::from_angle(t.rotation));
