@@ -261,6 +261,7 @@ mod rotation_grip_input;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_changed_on_disk;
 mod save_keeps_view;
+mod save_tilemode;
 mod scale_drag_relative;
 mod scale_factor_field;
 mod scale_offset_z;

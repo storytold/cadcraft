@@ -101,9 +101,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
-            // The written drawing is a drawing of its own.
+            // The written drawing is a drawing of its own, and opens on Model: from a layout too,
+            // and whatever $TILEMODE the drawing was read with.
             let mut d = src.clone();
             d.detach_floor();
+            d.header.set_i64("TILEMODE", 1);
             d
         }
         Source::Block(name, base) => {
@@ -164,6 +166,8 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     d.layers = src.layers.clone();
     d.linetypes = src.linetypes.clone();
     d.text_styles = src.text_styles.clone();

@@ -87,7 +87,12 @@ fn saving_from_a_layout_keeps_the_model_view() {
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
     assert!(s.state_mut().unwrap().set_view(View { center: Vec2::new(150.0, 100.0), height: 250.0, twist: 0.0 }));
     s.execute("saveas", &json!({ "path": path })).unwrap();
-    let v = opened_at(&path);
+    // It reopens on the layout it was saved from; the Model tab has the view it was left at.
+    let mut t = Session::empty();
+    t.open_drawing(cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap(), "reopened", Some(path.clone()));
+    assert_eq!(t.state().unwrap().space.layout(), Some("Layout1"));
+    t.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    let v = t.state().unwrap().view();
     assert!(same(v, ZOOMED), "opened at {v:?}");
 }
 

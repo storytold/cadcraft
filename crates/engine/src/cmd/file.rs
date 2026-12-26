@@ -426,6 +426,75 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     r.map_err(|e| bad(cmd, e))
 }
 
+/// The drawing as saved from the tab `st` shows, when that differs from what it holds: `$TILEMODE`
+/// is 0 on a layout and 1 on Model, the layout shown is the one in `*Paper_Space`, and its own
+/// paper-space viewport (id 1) holds the view it is shown at, in the frame
+/// (`center`/`width`/`height`) and in the view (`view_center`/`view_height`) alike, so a reader of
+/// either gets it. That viewport is not drawn or plotted, and is left out of the
+/// extents. A layout with none gets one, in the sheet's shape. A view that cannot be shown writes
+/// nothing. Only the saved copy changes, not the open drawing; `None` when nothing does. In the
+/// Block Editor it is the drawing outside it that is saved, with the tab it shows.
+pub fn on_shown_tab(st: &crate::DocState) -> Option<Drawing> {
+    use cadcraft_doc::{Common, EntityKind, Space, Viewport};
+    // Inside the Block Editor a file is the drawing outside it: the host, with the tab it shows.
+    let st = st.block_edit.as_ref().map_or(st, |b| &*b.host);
+    let d = st.drawing();
+    let layout = st.space.layout().and_then(|n| d.layouts.iter().find(|l| l.name == n).or_else(|| d.layout(n)));
+    let tilemode = i64::from(layout.is_none());
+    if layout.is_none() && d.header.i64("TILEMODE", 1) == tilemode {
+        return None;
+    }
+    let mut c = (**d).clone();
+    c.detach_floor();
+    c.header.set_i64("TILEMODE", tilemode);
+    let Some(l) = layout else { return Some(c) };
+    c.active_layout = Some(l.name.clone());
+    // The paper view, not the model view seen through an active viewport (`DocState::view`).
+    let view = st.paper_view();
+    // A layout whose view was never set (nothing to fit) has none to write.
+    let has_view = st.views.iter().any(|(s, _)| *s == st.space);
+    if !has_view || !(view.center.is_finite() && view.height.is_finite() && view.height > 0.0) {
+        return Some(c);
+    }
+    let space = Space::Paper(l.name.clone());
+    let old = l.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::Viewport(v) if v.is_sheet() => Some((e.handle, v.width, v.height)),
+        _ => None,
+    });
+    let usable = |v: f64| v.is_finite() && v > 0.0;
+    // The frame keeps its shape, or takes the sheet's.
+    let shape = old.filter(|(_, w, h)| usable(*w) && usable(*h)).map(|(_, w, h)| w / h).filter(|r| usable(*r)).or_else(|| {
+        let s = cadcraft_render::paper::sheet(d, &l.name)?;
+        usable(s.size.x / s.size.y).then_some(s.size.x / s.size.y)
+    });
+    let width = view.height * shape.unwrap_or(1.0);
+    if !usable(width) {
+        return Some(c);
+    }
+    let set = |v: &mut Viewport| {
+        v.center = cadcraft_geom::Vec3::new(view.center.x, view.center.y, v.center.z);
+        v.width = width;
+        v.height = view.height;
+        v.view_center = view.center;
+        v.view_height = view.height;
+    };
+    match old {
+        Some((h, ..)) => {
+            c.space_mut(&space)?.modify(h, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    set(v);
+                }
+            });
+        }
+        None => {
+            let mut v = Viewport { id: 1, ..Viewport::default() };
+            set(&mut v);
+            c.add(&space, Common::default(), EntityKind::Viewport(v)).ok()?;
+        }
+    }
+    Some(c)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("new", "New Drawing...", run_new)
@@ -980,10 +1049,10 @@ pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
     Ok(())
 }
 
-/// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
-/// it is saved at (`$VIEWCTR`/`$VIEWSIZE`, which the writer repeats in the first `*Active` VPORT
-/// record), so the file opens there again (#1602). Saving used to write the view it was opened at,
-/// or the extents.
+/// The active drawing as a save writes it: on the tab shown ([`on_shown_tab`]), with the Model
+/// tab's view as it is on screen as the view it is saved at (`$VIEWCTR`/`$VIEWSIZE`, which the
+/// writer repeats in the first `*Active` VPORT record), so the file opens there again (#1602).
+/// Saving used to write the view it was opened at, or the extents.
 ///
 /// - From a layout or the Block Editor, the Model tab's view as it was left, never the sheet's, a
 ///   viewport's or the block's.
@@ -996,7 +1065,9 @@ pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
 /// an edit: it stays clean or not as it was, and no undo step, LISP routine or running command sees
 /// a change.
 pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
-    let mut d = s.state()?.drawing().clone();
+    let st = s.state()?;
+    // The tab shown is recorded too, so that the file reopens on it.
+    let mut d = on_shown_tab(st).map_or_else(|| st.drawing().clone(), std::sync::Arc::new);
     let stored = d.header.saved_view();
     if let Some(v) = s.opening_view().filter(crate::view::usable_view)
         && stored != Some((v.center, v.height))
@@ -1373,8 +1444,11 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let lost = host_dwg_lost(s, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
+    // It records the tab shown, as a save does.
     refresh_output(s, &name)?;
     let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
+    let tab = if is_drawing_file(&name) { on_shown_tab(s.state()?) } else { None };
+    let d = tab.as_ref().unwrap_or(d);
     let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);

@@ -259,8 +259,21 @@ impl DocState {
     }
     /// The drawing to keep for recovery (autosave): with the Block Editor's unsaved changes in the
     /// block, so a crash doesn't lose them. An error when the editor's changes can't be put in the
-    /// block (it would contain itself): the host drawing alone would lose them.
+    /// block (it would contain itself): the host drawing alone would lose them. It opens on Model:
+    /// an autosave is written when the drawing changes, not on a tab switch, so the `$TILEMODE`
+    /// the drawing was read with would not say which tab is current.
     pub fn recovery_drawing(&self) -> Result<Arc<Drawing>> {
+        let mut d = self.recovery_contents()?;
+        if d.header.i64("TILEMODE", 1) == 0 {
+            let copy = Arc::make_mut(&mut d);
+            copy.detach_floor();
+            copy.header.set_i64("TILEMODE", 1);
+        }
+        Ok(d)
+    }
+
+    /// What [`DocState::recovery_drawing`] keeps, with the `$TILEMODE` it was read with.
+    fn recovery_contents(&self) -> Result<Arc<Drawing>> {
         let mut d = match &self.block_edit {
             Some(be) if self.block_unsaved() => {
                 let mut d = Arc::new(be.compose(&self.doc, &be.name)?);

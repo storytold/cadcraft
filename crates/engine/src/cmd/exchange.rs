@@ -154,12 +154,28 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     super::file::update_room_labels(s)?;
     let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(s.doc()?)) } else { None } };
+    // A drawing file records the tab that was shown, as a save does. In the Block Editor an export
+    // is of the drawing being edited (the block's objects, in model space), not of the drawing outside
+    // it: it opens on Model, whatever `$TILEMODE` the drawing outside it was read with.
+    let tab = if !drawing_format {
+        None
+    } else if s.state()?.block_editor().is_none() {
+        super::file::on_shown_tab(s.state()?)
+    } else {
+        let mut d = s.doc()?.clone();
+        d.header.set_i64("TILEMODE", 1);
+        Some(d)
+    };
+    let doc = match tab.as_ref() {
+        Some(d) => d,
+        None => s.doc()?,
+    };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
-        (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+        (w(doc, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, doc, &file, image).map_err(|e| bad("export", e))?
     };
     if true_size && s.doc()?.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
