@@ -111,7 +111,7 @@ impl LineM {
     /// Enter at the first point: start where the last line or arc ended, tangent to an arc.
     fn continue_last(&mut self, s: &mut Session) -> Step {
         let Some(end) = curves::last_drawn_end(s) else {
-            s.echo("No line or arc to continue.");
+            s.refuse("No line or arc to continue.");
             return Step::Done;
         };
         s.last_point = end.at.xy();
@@ -161,7 +161,7 @@ impl Interactive for LineM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.left_behind(s) {
-            s.echo("The drawing or space changed since the line was continued; LINE ended.");
+            s.refuse("The drawing or space changed since the line was continued; LINE ended.");
             return Ok(Step::Done);
         }
         if self.pts.is_empty()

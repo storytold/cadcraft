@@ -161,7 +161,7 @@ impl Interactive for LeaderM {
                 });
                 match text {
                     Some(m) => return self.finish(s, Annotation::Copy(m)),
-                    None if picked.is_some() => s.echo("The object is not text."),
+                    None if picked.is_some() => s.refuse("The object is not text."),
                     None => {}
                 }
             }

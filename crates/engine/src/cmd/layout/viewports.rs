@@ -527,7 +527,7 @@ fn pick_viewports(s: &mut Session, i: &Input, picked: &mut Vec<Handle>) {
     if picked.len() > before {
         s.echo(format!("{} viewport(s) selected.", picked.len()));
     } else {
-        s.echo("No viewport found there.");
+        s.refuse("No viewport found there.");
     }
 }
 
@@ -715,7 +715,7 @@ impl Interactive for MviewM {
                 Input::Point(p) => {
                     let Some(h) = curves::pick_at(s, p) else {
                         self.stage = Stage::Object;
-                        s.echo("No object found.");
+                        s.refuse("No object found.");
                         return Ok(Step::Continue);
                     };
                     if let Err(e) = mview_object(s, &json!({ "object": h.hex() })) {
@@ -904,7 +904,7 @@ impl Interactive for VpclipM {
                     Some(h) => self.stage = ClipStage::Clip(h),
                     None => {
                         if matches!(i, Input::Point(_) | Input::Pick(_)) {
-                            s.echo("No viewport found there.");
+                            s.refuse("No viewport found there.");
                         }
                         if matches!(i, Input::Enter) {
                             return Ok(Step::Done);
@@ -918,7 +918,7 @@ impl Interactive for VpclipM {
                     Input::Point(p) => {
                         let Some(o) = curves::pick_at(s, *p) else {
                             self.stage = ClipStage::Clip(vh);
-                            s.echo("No object found.");
+                            s.refuse("No object found.");
                             return Ok(Step::Continue);
                         };
                         o

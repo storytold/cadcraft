@@ -5,6 +5,15 @@ use super::{
     Step, Value, Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
+/// The state a typed word finds ([`Session::typed_word`]).
+struct TypedWord {
+    word: String,
+    prompt: Prompt,
+    doc: Arc<Drawing>,
+    selection: Vec<Handle>,
+    said: u64,
+}
+
 impl Session {
     // ---------------- interactive commands ----------------
 
@@ -86,7 +95,8 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid });
+        self.running =
+            Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid, line: self.report_line });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -277,7 +287,7 @@ impl Session {
                 return self.execute(spec.id, &Value::Null).map(|_| ());
             }
             if self.suspended.is_some() {
-                self.echo("A transparent command is already in progress.");
+                self.refuse("A transparent command is already in progress.");
                 return Ok(());
             }
         }
@@ -333,7 +343,7 @@ impl Session {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input();
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
+                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid, line: self.report_line });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -636,7 +646,7 @@ impl Session {
                 Input::Text(name) | Input::Keyword(name) => match select::select_group_in(self.doc()?, &space, self.viewport_frozen(), &name) {
                     Some(hs) => Ok(Some(Input::Pick(hs))),
                     None => {
-                        self.echo(format!("No group named \"{}\".", name.trim()));
+                        self.refuse(format!("No group named \"{}\".", name.trim()));
                         Ok(None)
                     }
                 },
@@ -644,7 +654,7 @@ impl Session {
                 Input::Cancel => Ok(Some(input)),
                 Input::Enter => Ok(None),
                 _ => {
-                    self.echo("Invalid group name.");
+                    self.refuse("Invalid group name.");
                     self.select_mode = Some(mode);
                     Ok(None)
                 }
@@ -662,7 +672,7 @@ impl Session {
             // Enter ends a fence or polygon; with too few points the mode is dropped.
             Input::Enter => return Ok(mode.select_in(&*self.pick_doc()?, &self.space(), self.viewport_frozen()).map(Input::Pick)),
             Input::Cancel | Input::Pick(_) => return Ok(Some(input)),
-            _ => self.echo("Invalid point."),
+            _ => self.refuse("Invalid point."),
         }
         self.select_mode = Some(mode);
         Ok(None)
@@ -671,6 +681,7 @@ impl Session {
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
+        let word = input.as_ref().and_then(|i| self.typed_word(&run, i));
         let step = match input {
             Some(Input::Cancel) => {
                 run.machine.cancelled(self);
@@ -717,6 +728,9 @@ impl Session {
         }
         match step {
             Ok(Step::Continue) => {
+                if let Some(why) = word.and_then(|w| self.word_refused(&run, &w)) {
+                    self.fail_line(&why);
+                }
                 self.running = Some(run);
                 Ok(())
             }
@@ -756,6 +770,55 @@ impl Session {
                 Ok(())
             }
         }
+    }
+
+    /// Fail the script line that [`Session::script_report`] runs, if one does, for a reason the
+    /// command line already shows.
+    pub(crate) fn fail_line(&mut self, why: &str) {
+        if self.refusals_count() {
+            self.refused = Some(why.to_string());
+        }
+    }
+
+    /// Whether a refused answer fails the script line. What a LISP routine feeds the command line
+    /// is not the line's own input: the routine is asked again, as it is everywhere else.
+    fn refusals_count(&self) -> bool {
+        self.report_line.is_some() && !self.program_input
+    }
+
+    /// What a typed word finds, to tell afterwards whether the command took it. `?` and `~` ask for
+    /// a list, so the prompt comes back after them.
+    fn typed_word(&self, run: &Running, input: &Input) -> Option<TypedWord> {
+        let Input::Text(word) = input else { return None };
+        if !self.refusals_count() || word.trim_start().starts_with(['?', '~']) {
+            return None;
+        }
+        let st = self.state().ok()?;
+        Some(TypedWord {
+            word: word.trim().to_string(),
+            prompt: run.machine.prompt(self),
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            said: self.log_mark(),
+        })
+    }
+
+    /// Why the command refused a typed word, if it did: it asks the same again and nothing changed.
+    /// Most commands only say so, some just ignore it. A point or a pick can be one of several the
+    /// same prompt takes, so for those a command calls [`Session::refuse`].
+    fn word_refused(&self, run: &Running, w: &TypedWord) -> Option<String> {
+        let st = self.state().ok()?;
+        if !Arc::ptr_eq(&st.doc, &w.doc) || st.selection != w.selection || run.machine.prompt(self) != w.prompt {
+            return None;
+        }
+        let said = self.log_since(w.said);
+        if !said.is_empty() {
+            return Some(said.join(" "));
+        }
+        // Silence at a free-text prompt (the lines of MTEXT) or while objects are selected (Add) is
+        // no refusal.
+        let takes_words = w.prompt.accept.text || w.prompt.accept.select;
+        (!takes_words).then(|| format!("\"{}\" is no answer to: {}", w.word, w.prompt.message.trim()))
     }
 
     /// End a command: every way out of one comes through here. The passes after a command

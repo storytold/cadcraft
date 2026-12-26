@@ -131,14 +131,14 @@ impl Interactive for BreakM {
                 let d = s.doc()?;
                 self.table = hs.into_iter().find(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Table(_))));
                 if self.table.is_none() {
-                    s.echo("The object is not a table.");
+                    s.refuse("The object is not a table.");
                 }
                 Ok(Step::Continue)
             }
             (None, Input::Point(p)) => {
                 self.table = table_at(s, p);
                 if self.table.is_none() {
-                    s.echo("No table there.");
+                    s.refuse("No table there.");
                 }
                 Ok(Step::Continue)
             }

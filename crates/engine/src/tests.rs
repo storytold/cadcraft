@@ -1105,6 +1105,251 @@ fn scripts_allow_one_leading_utf8_bom() {
     }
 }
 
+/// Runs `text` with [`Session::script_report`]: the kinds drawn and the lines that failed.
+fn report(text: &str) -> (Session, Vec<&'static str>, Vec<(usize, String)>) {
+    let mut s = Session::new();
+    let failures = s.script_report(text).failures.into_iter().map(|(n, e)| (n, e.to_string())).collect();
+    let drawn = kinds(&s);
+    assert!(!s.prompting() && !s.lisp_running(), "nothing is left waiting for input");
+    (s, drawn, failures)
+}
+
+/// The numbers of the lines that failed.
+fn lines(failures: &[(usize, String)]) -> Vec<usize> {
+    failures.iter().map(|(n, _)| *n).collect()
+}
+
+#[test]
+fn script_report_keeps_the_lines_that_are_fine() {
+    // A blank line is Enter: it ends the LINE, and the unknown command on line 3 fails on its own.
+    let mut s = Session::new();
+    let f = s.script_report("LINE 0,0 10,0\n\nNOT_A_COMMAND\nCIRCLE 5,5 2\n").failures;
+    assert_eq!(kinds(&s), vec!["Line", "Circle"], "the drawing survives the bad line");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].0, 3, "the position is the line in the script, counted with the blank separator");
+    assert!(matches!(&f[0].1, EngineError::UnknownCommand(c) if c == "NOT_A_COMMAND"));
+}
+
+#[test]
+fn script_report_is_empty_when_everything_runs() {
+    let (_, drawn, f) = report("\u{feff}; a comment\r\nLINE 0,0 10,0\r\n\r\nCIRCLE 5,5 2\r\n");
+    assert_eq!(drawn, vec!["Line", "Circle"]);
+    assert!(f.is_empty(), "{f:?}");
+}
+
+#[test]
+fn script_report_ends_a_command_that_rejected_its_input() {
+    // `abc` is no radius: line 1 fails and CIRCLE ends with it, so line 2 starts a fresh LINE
+    // instead of being read as CIRCLE's radius (#1528 review).
+    let (_, drawn, f) = report("CIRCLE 5,5 abc\nLINE 0,0 10,0\n\n");
+    assert_eq!(drawn, vec!["Line"], "the line, and no circle");
+    assert_eq!(lines(&f), vec![1], "{f:?}");
+}
+
+#[test]
+fn script_report_ends_a_lisp_routine_whose_prompt_refused_the_answer() {
+    let (_, drawn, f) = report("(getreal)\nabc\nLINE 0,0 10,0\n\n");
+    assert_eq!(drawn, vec!["Line"], "the line is no answer to getreal");
+    assert_eq!(lines(&f), vec![2], "{f:?}");
+}
+
+/// Whatever refuses the answer, a line that a prompt doesn't take fails and the next line is none of
+/// its business: a command that only says so, one that ignores the word, a selection mode, a point
+/// modifier, a LISP value, a pick that finds nothing.
+#[test]
+fn script_report_fails_the_line_whose_answer_is_refused() {
+    let square = "LINE 0,0 10,0\n\n";
+    for (bad, why) in [
+        ("SETVAR LUNITS abc", "invalid value for LUNITS"),
+        ("ERASE abc", "*Invalid selection*"),
+        ("ERASE W abc", "Invalid point."),
+        ("ERASE W 0,0 abc", "Invalid point."),
+        ("ERASE G nosuch", "No group named \"nosuch\"."),
+        ("LINE FROM abc", "Invalid point."),
+        ("LINE M2P 0,0 abc", "Invalid point."),
+        ("CIRCLE 0,0 (quote (1))", "Invalid input: (1)"),
+        ("CIRCLE 0,0 (car 1)", "; error: "),
+        ("LINE 5,5 'ZOOM 'PAN", "A transparent command is already in progress."),
+        ("FILLET 50,50", "*Invalid selection*"),
+        ("DIMRADIUS 5,0", "Object selected is not a circle or arc."),
+        ("-HATCH 50,50", "Valid hatch boundary not found."),
+        ("BREAK abc", "abc"),
+    ] {
+        let (s, drawn, f) = report(&format!("{square}{bad}\nCIRCLE 5,5 2\n"));
+        assert_eq!(drawn, vec!["Line", "Circle"], "{bad}: {f:?}");
+        assert_eq!(lines(&f), vec![3], "{bad}: {f:?}");
+        assert!(f[0].1.contains(why), "{bad}: {f:?}");
+        assert_eq!(s.doc().unwrap().header.i64("LUNITS", 2), 2);
+    }
+}
+
+/// Answers a prompt takes are none refused although it comes back unchanged: a list, a switch, a
+/// selection that grows or shrinks, one of several picks, the lines of a text.
+#[test]
+fn script_report_takes_answers_that_leave_the_prompt_as_it_was() {
+    let squares = "RECTANG 0,0 10,10\nRECTANG 20,0 30,10\n";
+    for (script, kinds) in [
+        ("ERASE L ALL U R L A L\n\n", 0..=2),
+        ("-HATCH 5,5 25,5\n\n", 3..=4),
+        ("SCALE ALL  0,0 C 2\n", 4..=4),
+        ("-LAYER ? *\n\n", 2..=2),
+        ("MLINE ST ?\n\n\n", 2..=2),
+        ("MTEXT 0,0 5,5 one\ntwo\ntwo\n\n", 3..=3),
+    ] {
+        let (_, drawn, f) = report(&format!("{squares}{script}"));
+        assert!(f.is_empty(), "{script}: {f:?}");
+        assert!(kinds.contains(&drawn.len()), "{script}: {drawn:?}");
+    }
+}
+
+/// A point or an Enter that -ATTDEF refuses fails its line too: a second endpoint on the first, and
+/// Enter at the start point with no definition to align below.
+#[test]
+fn script_report_fails_a_refused_point_or_enter() {
+    let asked = "-ATTDEF\n\nT\n\n\n";
+    for (bad, line, why) in [("\n", 6, "No previous attribute definition"), ("J\nA\n0,0\n0,0\n", 9, "The second endpoint must differ")] {
+        let (_, drawn, f) = report(&format!("{asked}{bad}CIRCLE 5,5 2\n"));
+        assert_eq!(drawn, vec!["Circle"], "{bad:?}: {f:?}");
+        assert_eq!(lines(&f), vec![line], "{bad:?}: {f:?}");
+        assert!(f[0].1.contains(why), "{bad:?}: {f:?}");
+    }
+}
+
+/// The blank lines that would have ended the failed command don't repeat it, however many there
+/// are and with a comment between them: the next line would be read as the repeated command's input.
+#[test]
+fn script_report_skips_every_blank_line_after_a_failed_line() {
+    for blank in ["\n", "\n\n", "\n \n\n", "\n; a comment\n\n"] {
+        let (_, drawn, f) = report(&format!("CIRCLE 5,5 abc\n{blank}LINE 0,0 10,0\n\n"));
+        assert_eq!(drawn, vec!["Line"], "{blank:?}: the line, and no circle");
+        assert_eq!(lines(&f), vec![1], "{blank:?}: {f:?}");
+    }
+    // Once a line ran, a blank line is Enter again: it repeats CIRCLE.
+    let (_, drawn, f) = report("NOT_A_COMMAND\n\nCIRCLE 5,5 2\n\n7,7 1\n");
+    assert_eq!(drawn, vec!["Circle", "Circle"]);
+    assert_eq!(lines(&f), vec![1], "{f:?}");
+}
+
+/// With one answer per line, the answers after the one that failed are not run as commands: `U`
+/// would undo the circle before it, `C` start another, `E` and `ALL` erase everything (#1528).
+#[test]
+fn script_report_skips_the_other_answers_of_a_failed_command() {
+    let circle = "CIRCLE 0,0 1\n";
+    for (script, drawn, failed, skipped) in [
+        ("LINE\n10,0\n20;0\nU\n20,0\n\n", vec!["Circle"], 4, vec![5, 6]),
+        ("PLINE\n0,0\n10;0\n10,10\nC\nCIRCLE 50,50 5\n", vec!["Circle", "Circle"], 4, vec![5, 6]),
+        ("TEXT 0,0 abc\nE\nALL\n\nLINE 0,0 10,0\n\n", vec!["Circle", "Line"], 2, vec![3, 4]),
+        // The same for a command whose name is wrong, and a LISP routine's answers.
+        ("LIEN\n0,0\nU\n\nLINE 0,0 10,0\n\n", vec!["Circle", "Line"], 2, vec![3, 4]),
+        ("(progn (getreal) (getstring))\nabc\nU\n\n", vec!["Circle"], 3, vec![4]),
+        // An alias with a point, or a name alone, can be an option.
+        ("ARC\n0,0\nabc\nC 5,5\nCLOSE\nLINE 0,0 10,0\n\n", vec!["Circle", "Line"], 4, vec![5, 6]),
+    ] {
+        let mut s = Session::new();
+        let r = s.script_report(&format!("{circle}{script}"));
+        assert_eq!(kinds(&s), drawn, "{script}: {r:?}");
+        assert_eq!(r.failures.iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![failed], "{script}: {r:?}");
+        assert_eq!(r.skipped, skipped, "{script}: {r:?}");
+    }
+}
+
+/// A call with JSON parameters asks nothing, so the line after one that fails is run, and such a
+/// call is no answer to another command.
+#[test]
+fn script_report_goes_on_right_after_a_failed_json_call() {
+    let r = |text: &str| {
+        let mut s = Session::new();
+        let r = s.script_report(text);
+        (kinds(&s), r.failures.iter().map(|(n, _)| *n).collect::<Vec<_>>(), r.skipped)
+    };
+    assert_eq!(r("circle {\"center\": 1}\nC 5,5 2\n"), (vec!["Circle"], vec![1], vec![]));
+    let circle = "circle {\"center\": [5, 5], \"radius\": 2}\n";
+    assert_eq!(r(&format!("CIRCLE 5,5 abc\n{circle}")), (vec!["Circle"], vec![1], vec![]));
+}
+
+/// Enter at LINE's or ARC's first point with nothing to continue ends the command: its line fails,
+/// so the points after it are not run.
+#[test]
+fn script_report_fails_a_line_with_nothing_to_continue() {
+    for name in ["LINE", "ARC"] {
+        let (_, drawn, f) = report(&format!("{name}\n\nCIRCLE 5,5 2\n"));
+        assert_eq!(drawn, vec!["Circle"], "{name}: {f:?}");
+        assert_eq!(lines(&f), vec![2], "{name}: {f:?}");
+        assert!(f[0].1.contains("No line or arc to continue"), "{name}: {f:?}");
+    }
+}
+
+#[test]
+fn script_report_reports_an_unfinished_last_command() {
+    let (_, drawn, f) = report("LINE 0,0 10,0\n\nCIRCLE 5,5\n");
+    assert_eq!(drawn, vec!["Line"], "everything else is kept");
+    assert_eq!(lines(&f), vec![3], "the line the unfinished command started on: {f:?}");
+    assert!(f[0].1.contains("CIRCLE"), "{f:?}");
+    // It can start on the line that ends the command before it.
+    let (_, drawn, f) = report("CIRCLE 5,5\n2 CIRCLE 8,8\n");
+    assert_eq!(drawn, vec!["Circle"]);
+    assert_eq!(lines(&f), vec![2], "{f:?}");
+    // TEXT keeps the height it was given as TEXTSIZE, and has no text yet.
+    let (_, drawn, f) = report("LINE 0,0 10,0\n\nTEXT 0,0 2.5\n");
+    assert_eq!(drawn, vec!["Line"]);
+    assert_eq!(lines(&f), vec![3], "{f:?}");
+    assert!(f[0].1.contains("TEXT"), "{f:?}");
+}
+
+/// A transparent command has a line of its own, and the command it interrupts keeps its own.
+#[test]
+fn script_report_names_the_line_of_a_transparent_command() {
+    let (_, drawn, f) = report("LINE 0,0 10,0\n'ZOOM\n");
+    assert_eq!(drawn, vec!["Line"], "the segment was drawn");
+    assert_eq!(lines(&f), vec![2], "{f:?}");
+    assert!(f[0].1.contains("ZOOM"), "{f:?}");
+    let (_, _, f) = report("CIRCLE 0,0\n'ZOOM\n");
+    assert_eq!(lines(&f), vec![1, 2], "both wait, each on its line: {f:?}");
+    // ZOOM ended: CIRCLE still waits since line 1.
+    let (_, _, f) = report("CIRCLE 0,0\n'ZOOM E\n");
+    assert_eq!(lines(&f), vec![1], "{f:?}");
+    assert!(f[0].1.contains("CIRCLE"), "{f:?}");
+}
+
+/// A LISP routine waits for its answer with no command running, or in a command it paused.
+#[test]
+fn script_report_reports_a_lisp_routine_still_waiting_at_the_end() {
+    for waits in ["(getpoint)", "(progn (getreal \"Width: \") (command \"circle\" \"0,0\" 1))", "(command \"circle\" \"0,0\" pause)"] {
+        let (_, drawn, f) = report(&format!("LINE 0,0 10,0\n\n{waits}\n"));
+        assert_eq!(drawn, vec!["Line"], "{waits}");
+        assert_eq!(lines(&f), vec![3], "{waits}: {f:?}");
+        assert!(f[0].1.contains("LISP"), "{waits}: {f:?}");
+    }
+    // Its first answer came; the routine is still the one line 1 started.
+    let (_, drawn, f) = report("(progn (getpoint) (command \"circle\" \"0,0\" 1) (getpoint))\n1,1\n");
+    assert_eq!(drawn, vec!["Circle"], "what the routine drew is kept");
+    assert_eq!(lines(&f), vec![1], "{f:?}");
+    // The answer ended the routine, and the rest of its line started what waits now.
+    for next in ["CIRCLE 0,0", "(getreal)"] {
+        let (_, _, f) = report(&format!("(getreal)\n1 {next}\n"));
+        assert_eq!(lines(&f), vec![2], "{next}: {f:?}");
+    }
+}
+
+#[test]
+fn script_report_ends_an_open_line_at_the_end_of_the_script() {
+    // LINE without a closing blank line has drawn its segments: the end of the script ends it.
+    let (_, drawn, f) = report("LINE 0,0 10,0 10,10");
+    assert_eq!(drawn, vec!["Line", "Line"]);
+    assert!(f.is_empty(), "{f:?}");
+}
+
+#[test]
+fn command_line_still_reprompts_after_bad_input() {
+    // Typed at the command line, a bad radius asks again; only a reporting script ends the
+    // command, and only while it runs.
+    let (mut s, ..) = report("CIRCLE 5,5 abc\n");
+    s.cmdline("CIRCLE 5,5 abc").unwrap();
+    assert!(s.running.is_some(), "still asking for the radius");
+    s.cmdline("2").unwrap();
+    assert_eq!(kinds(&s), vec!["Circle"]);
+}
+
 #[test]
 fn script_splits_line_at_keyword_prompt() {
     let mut s = Session::new();

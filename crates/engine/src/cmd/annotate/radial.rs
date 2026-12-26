@@ -87,7 +87,7 @@ impl Interactive for RadialM {
             (None, Input::Point(p)) => {
                 match circle_at(s, p) {
                     Some(t) => self.target = Some(t),
-                    None => s.echo("Object selected is not a circle or arc."),
+                    None => s.refuse("Object selected is not a circle or arc."),
                 }
                 Ok(Step::Continue)
             }

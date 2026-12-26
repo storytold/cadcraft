@@ -222,7 +222,7 @@ impl Interactive for LengthenM {
                 match measure_len(&k) {
                     Some((l, Some(a))) => s.echo(format!("Current length: {l:.4}, included angle: {:.0}", a.to_degrees())),
                     Some((l, None)) => s.echo(format!("Current length: {l:.4}")),
-                    None => s.echo("Cannot measure that object."),
+                    None => s.refuse("Cannot measure that object."),
                 }
                 Ok(Step::Continue)
             }

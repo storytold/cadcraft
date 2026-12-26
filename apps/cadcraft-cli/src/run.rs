@@ -6,8 +6,8 @@ use super::template::{
     self, BindingSpec, Budget, BudgetExceeded, FileCmd, LAST_HANDLE, LoadError, MAX_RESOLVED_BYTES, ResolvedValue, handle_group_json_len,
     handle_json_len, string_len, value_len,
 };
-use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
+use cadcraft_engine::{ScriptReport, Session};
 use serde_json::Value;
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,8 @@ pub(crate) enum RunError {
     ReadParams { path: PathBuf, source: std::io::Error },
     #[error("--params-file {}: {message}", .path.display())]
     Params { path: PathBuf, message: String },
+    #[error("script: {failed} line(s) failed, {skipped} skipped")]
+    ScriptLines { failed: usize, skipped: usize },
 }
 
 /// A `{last}` placeholder with no handle to fill in.
@@ -282,6 +284,20 @@ fn params_load_error(path: &Path, e: LoadError) -> CliError {
     }
 }
 
+/// Run a script and report each line that failed or was skipped on stderr, in the script's order;
+/// returns how many failed and how many were skipped.
+fn run_script(s: &mut Session, body: &str, io: &mut Streams) -> (usize, usize) {
+    let ScriptReport { failures, skipped } = s.script_report(body);
+    let why = "skipped, it can be an answer to the command that failed".to_string();
+    let mut lines: Vec<(usize, String)> = failures.iter().map(|(n, e)| (*n, e.to_string())).collect();
+    lines.extend(skipped.iter().map(|n| (*n, why.clone())));
+    lines.sort_by_key(|(n, _)| *n);
+    for (line, what) in lines {
+        io.errln(format_args!("script line {line}: {what}"));
+    }
+    (failures.len(), skipped.len())
+}
+
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     // Parse and validate --params-file and --commands before opening any drawing or running any
     // step, so a bad file never leaves a half-run drawing or a written output (RFC-0018). A file
@@ -333,6 +349,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     let mut bindings: Bindings = Bindings::new();
     let mut binding_budget = Budget::default();
     let mut runtime_budget = Budget::default();
+    let (mut failed_lines, mut skipped_lines) = (0usize, 0usize);
     for step in steps {
         // A handle belongs to the drawing that returned it: if this step makes another drawing
         // current (`new`, `open`, `document.switch`, `close`, or a script running one of them),
@@ -345,7 +362,9 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         let drawing = active_drawing(&s);
         match step {
             Ready::Script(body) => {
-                s.script(&body)?;
+                let (failed, skipped) = run_script(&mut s, &body, io);
+                failed_lines += failed;
+                skipped_lines += skipped;
                 if s.doc_epoch != epoch {
                     last_handle = None;
                     bindings.clear();
@@ -455,6 +474,11 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
             None
         };
         export_framed(&s, p, window, background, io)?;
+    }
+    // The drawing is written first: a bad line costs its command, not the output. The exit status
+    // still says so, for the scripts and agents that check it (#1522).
+    if failed_lines > 0 {
+        return Err(RunError::ScriptLines { failed: failed_lines, skipped: skipped_lines }.into());
     }
     Ok(())
 }

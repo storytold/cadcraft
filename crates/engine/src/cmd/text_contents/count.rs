@@ -440,7 +440,7 @@ impl Interactive for CountM {
             },
             Ask::Find => match typed {
                 Some(t) => return self.finish(s, Place::Find(t.to_string())),
-                None => s.echo("Requires the text to replace."),
+                None => s.refuse("Requires the text to replace."),
             },
         }
         Ok(Step::Continue)

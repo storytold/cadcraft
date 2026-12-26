@@ -700,7 +700,7 @@ impl Interactive for HatchEditM {
                     let d = s.doc()?;
                     self.hatches = hs.into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).collect();
                     if self.hatches.is_empty() {
-                        s.echo("No hatch selected.");
+                        s.refuse("No hatch selected.");
                     }
                     Step::Continue
                 }

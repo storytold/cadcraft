@@ -198,7 +198,7 @@ impl Interactive for AngularM {
             }
             Input::Point(p) => {
                 let Some(h) = pick_at(s, p) else {
-                    s.echo("*Invalid selection*");
+                    s.refuse("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
                 let circle = s
@@ -224,7 +224,7 @@ impl Interactive for AngularM {
                             self.second = Some(seg);
                         }
                     }
-                    _ => s.echo("Select an arc, circle or line."),
+                    _ => s.refuse("Select an arc, circle or line."),
                 }
                 Ok(Step::Continue)
             }
@@ -292,7 +292,7 @@ impl Interactive for ArcLenM {
                 (Input::Point(p), None, _) => self.partial = Some(vec![p]),
                 (Input::Point(q), Some(p), Some(g)) => match arc_part(&g, p, q) {
                     Some(part) => self.arc = Some(part),
-                    None => s.echo("The two points must be different."),
+                    None => s.refuse("The two points must be different."),
                 },
                 (Input::Enter, ..) => {}
                 _ => self.partial = Some(picked),
@@ -304,7 +304,7 @@ impl Interactive for ArcLenM {
                 if let Some(EntityKind::Arc(a)) = pick_at(s, p).and_then(|h| s.doc().ok()?.entity(h).map(|e| e.kind.clone())) {
                     self.arc = Some(cadcraft_geom::Arc::new(a.center.xy(), a.radius, a.start, a.end));
                 } else {
-                    s.echo("Select an arc.");
+                    s.refuse("Select an arc.");
                 }
                 Ok(Step::Continue)
             }

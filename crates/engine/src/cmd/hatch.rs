@@ -1518,7 +1518,7 @@ impl Interactive for HatchM {
                         s.echo(format!("Analyzing the selected data... {} loop(s)", l.len()));
                         self.loops.push(l);
                     }
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
@@ -1532,7 +1532,7 @@ impl Interactive for HatchM {
                             self.loops.push(l);
                         }
                     }
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
@@ -1632,7 +1632,7 @@ impl Interactive for BoundaryM {
                             let what = if self.region { "region" } else { "polyline" };
                             s.echo(format!("BOUNDARY created {} {what}(s)", hs.len()));
                         }
-                        Err(e) => s.echo(e.to_string()),
+                        Err(e) => s.refuse(e.to_string()),
                     }
                     Ok(Step::Continue)
                 }
@@ -1642,7 +1642,7 @@ impl Interactive for BoundaryM {
                 }
                 Input::Enter => Ok(Step::Done),
                 Input::Text(_) => {
-                    s.echo("Point or option keyword required.");
+                    s.refuse("Point or option keyword required.");
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),
