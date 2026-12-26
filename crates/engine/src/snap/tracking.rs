@@ -894,7 +894,8 @@ impl crate::Session {
         let mut p = grid.unwrap_or(raw);
         let mut track = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, q.base, &frozen);
         // Ortho holds the cursor to its direction from the base point; only an object snap leaves
-        // it. A path counts where it crosses that direction, or when it runs along it.
+        // it, as the apparent intersection of two objects is. A path counts where it crosses that
+        // direction, or when it runs along it.
         if let Some(base) = q.base
             && s.orthomode
             && !q.corner
@@ -903,7 +904,7 @@ impl crate::Session {
             && track.as_ref().is_none_or(|t| {
                 // Only rounding: at map coordinates a path a millimetre beside the direction is another one.
                 let rounding = 16.0 * f64::EPSILON * (1.0 + t.point.len() + base.len());
-                t.object.is_none() && dir.cross(t.point - base).abs() > rounding
+                (t.object.is_none() || t.paths.len() == 1) && dir.cross(t.point - base).abs() > rounding
             })
         {
             let along = Path { shape: PathShape::Ray { origin: base, dir }, kind: PathKind::Alignment, from: base, name: "Ortho" };

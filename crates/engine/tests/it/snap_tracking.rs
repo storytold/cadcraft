@@ -431,6 +431,25 @@ fn a_tracking_path_does_not_pull_the_cursor_off_the_ortho_direction() {
     }
 }
 
+/// Where a path crosses an object, ortho still holds the cursor.
+#[test]
+fn a_path_crossing_an_object_does_not_pull_the_cursor_off_the_ortho_direction() {
+    let base = Some(v(10.0, 5.0));
+    let mut s = session(mode::END | mode::INT);
+    line(&mut s, (0.0, 0.0), (-3.0, -2.0));
+    line(&mut s, (20.0, -2.0), (20.0, 3.0));
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    rest(&mut s, Vec2::ZERO, base);
+    let cursor = v(20.0, 0.05);
+    let r = at(&mut s, cursor, base);
+    assert!(r.point.near(v(20.0, 5.0), 1e-9) && r.track.is_none(), "{r:?}");
+    let free = s.snap_cursor(cursor, &CursorQuery { shift: true, ..query(base, 101.0) });
+    assert!(free.track.is_some_and(|t| t.object.is_some()), "without ortho the crossing is found");
+    // On the ortho direction itself, the crossing is kept.
+    let r = at(&mut s, cursor, Some(v(10.0, 0.0)));
+    assert!(r.point.near(v(20.0, 0.0), 1e-9) && r.track.is_some(), "{r:?}");
+}
+
 /// Every acquired path that crosses the ortho direction counts, not only the one the cursor is on.
 #[test]
 fn ortho_stops_at_a_crossing_of_a_path_beside_the_nearest_one() {
