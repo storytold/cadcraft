@@ -90,8 +90,6 @@ struct Rx {
     table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
-    /// Upper-case xref block name → the external drawing's path (BLOCK group 1).
-    xref_paths: HashMap<String, String>,
     /// Plot style name placeholder handle (upper case) → plot style name (`ACAD_PLOTSTYLENAME`).
     pstyles: HashMap<String, String>,
     /// Upper-case block name → associative array parameters from its BLOCK_RECORD.
@@ -254,8 +252,8 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
 }
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
-/// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
+/// flag, entity), an xref's path and whether it is an overlay, and the owner's handle.
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, Option<(String, bool)>, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
