@@ -7,8 +7,8 @@
 //! the text ([`ATOM_BASE`] + n) that [`Formatted::to_contents`] writes back as the original
 //! code, so opening and closing the editor never loses them.
 
-use cadcraft_fonts::ParaProps;
 pub use cadcraft_fonts::{ListStyle, MTextColor, ParaAlign, TabKind};
+use cadcraft_fonts::{ParaProps, swap_red_blue};
 
 /// Largest paragraph indent or tab stop, in drawing units.
 const MAX_INDENT: f64 = 1e6;
@@ -197,7 +197,7 @@ impl Formatted {
                                 }
                                 'c' => {
                                     if let Ok(v) = a.trim().parse::<u32>() {
-                                        cur.color = Some(MTextColor::Rgb(v & 0xFF_FFFF));
+                                        cur.color = Some(MTextColor::Rgb(swap_red_blue(v)));
                                     }
                                 }
                                 _ => {
@@ -493,7 +493,7 @@ impl Formatted {
         }
         match f.color {
             Some(MTextColor::Aci(v)) => s.push_str(&format!("\\C{v};")),
-            Some(MTextColor::Rgb(v)) => s.push_str(&format!("\\c{v};")),
+            Some(MTextColor::Rgb(v)) => s.push_str(&format!("\\c{};", swap_red_blue(v))),
             None => {}
         }
         s
@@ -580,6 +580,13 @@ mod tests {
         // ByBlock (0) and out-of-range values still carry no colour.
         assert_eq!(Formatted::from_contents("{\\C257;a}").fmt_at(0).color, None);
         assert_eq!(Formatted::from_contents("{\\C0;a}").fmt_at(0).color, None);
+    }
+
+    #[test]
+    fn a_true_colour_run_is_read_and_written_with_red_in_the_low_byte() {
+        let f = Formatted::from_contents("{\\c33023;orange}x");
+        assert_eq!(f.fmt_at(0).color, Some(MTextColor::Rgb(0x00FF_8000)));
+        assert_eq!(f.to_contents(), "{\\c33023;orange}x");
     }
 
     #[test]

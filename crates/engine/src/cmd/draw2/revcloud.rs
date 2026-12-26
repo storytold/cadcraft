@@ -99,6 +99,21 @@ fn object_outline(s: &Session, h: Handle) -> Result<Vec<Vec2>> {
     Ok(pts)
 }
 
+/// The first of `hs` in the current space that a cloud can be made of, with its outline. When none
+/// can, the error of the first one there.
+fn first_outline(s: &Session, hs: &[Handle], arc_len: f64) -> Result<(Handle, Vec<Vec2>)> {
+    let (d, space) = (s.doc()?, s.space());
+    let mut refused = None;
+    for &h in hs.iter().filter(|h| d.space_of(**h).as_ref() == Some(&space)) {
+        match object_outline(s, h) {
+            Ok(pts) if cloud_vertices(&pts, arc_len, false, false).is_some() => return Ok((h, pts)),
+            Ok(_) => refused.get_or_insert(other("The object has no area.")),
+            Err(e) => refused.get_or_insert(e),
+        };
+    }
+    Err(refused.unwrap_or_else(|| other("*Invalid selection*")))
+}
+
 fn cloud_entity(vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f64) -> EntityKind {
     let vs = if calligraphy { vs.into_iter().map(|v| PolyVertex { start_width: 0.0, end_width: arc_len * 0.15, ..v }).collect() } else { vs };
     lwpoly(vs, true)
@@ -108,9 +123,14 @@ fn cloud_entity(vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f64) -> EntityK
 const REVCLOUD_APP: &str = "RevcloudProps";
 
 /// Adds a revision cloud with its `RevcloudProps` xdata (how AutoCAD and other readers tell a
-/// revision cloud from a polyline). A cloud made from `src` copies its properties. DELOBJ 0
-/// keeps that source object alongside the cloud.
+/// revision cloud from a polyline). A cloud made from `src`, an object of the current space,
+/// copies its properties. DELOBJ 0 keeps that source object alongside the cloud.
 fn add_cloud(s: &mut Session, vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f64, src: Option<Handle>) -> Result<Handle> {
+    if let Some(src) = src
+        && s.doc()?.space_of(src) != Some(s.space())
+    {
+        return Err(bad("revcloud", format!("object {} is not in the current space; switch to its layout first", src.hex())));
+    }
     let h = s.add_entity(cloud_entity(vs, calligraphy, arc_len))?;
     let mut common = match src {
         Some(src) => curves::entity(s, src)?.common,
@@ -262,7 +282,8 @@ impl Interactive for RevcloudM {
         if let Some((h, pts)) = self.picked.take() {
             let reverse = matches!(&i, Input::Keyword(k) | Input::Text(k) if k.to_ascii_lowercase().starts_with('y'));
             let vs = cloud_vertices(&pts, self.arc_len, false, reverse).ok_or_else(|| other("The object has no area."))?;
-            add_cloud(s, vs, self.calligraphy, self.arc_len, Some(h))?;
+            // Refused (its tab was left meanwhile), the command asks for another object.
+            add_cloud(s, vs, self.calligraphy, self.arc_len, Some(h)).inspect_err(|_| self.object = true)?;
             s.echo("Revision cloud finished.");
             return Ok(Step::Done);
         }
@@ -297,18 +318,15 @@ impl Interactive for RevcloudM {
             return Ok(Step::Continue);
         }
         if self.object {
-            let h = match i {
-                Input::Point(p) => curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?,
-                Input::Pick(hs) => hs.first().copied().ok_or_else(|| other("*Invalid selection*"))?,
+            // A selection set (`(ssget)` given to LISP's `command`) can hold objects of other spaces.
+            let hs = match i {
+                Input::Point(p) => curves::pick_at(s, p).into_iter().collect(),
+                Input::Pick(hs) => hs,
                 Input::Enter => return Ok(Step::Cancel),
                 _ => return Ok(Step::Continue),
             };
-            let pts = object_outline(s, h)?;
-            if cloud_vertices(&pts, self.arc_len, false, false).is_none() {
-                return Err(other("The object has no area."));
-            }
+            self.picked = Some(first_outline(s, &hs, self.arc_len)?);
             self.object = false;
-            self.picked = Some((h, pts));
             return Ok(Step::Continue);
         }
         match i {
