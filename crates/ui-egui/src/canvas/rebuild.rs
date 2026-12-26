@@ -9,8 +9,9 @@
 //! builds the new one. A view that needs a different list cancels the build in flight (dropping
 //! its [`Job`] sets the build's cancel flag, see `cadcraft_render::Options::cancel`) and starts
 //! one for itself, so a long scroll through many zoom bands builds only for where it stops.
-//! Edits still rebuild at once, so a change is never drawn late. The web build has no threads and
-//! rebuilds synchronously.
+//! An edit is still drawn at once, never late: its objects are built on the UI thread and put in
+//! the current list (`cadcraft_render::rebuild_changed`), or everything is. The web build has no
+//! threads and rebuilds synchronously.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,11 +63,11 @@ pub(super) struct BuiltMesh {
     pub ms: f64,
 }
 
-/// A build in flight: the list key and area it is for, and where its result arrives. Dropping
-/// it cancels the build.
+/// A build in flight: the list key and options (with the area) it is for, and where its result
+/// arrives. Dropping it cancels the build.
 pub(super) struct Job {
     pub key: super::ListKey,
-    pub window: Option<Bounds2>,
+    pub opts: Options,
     rx: Receiver<Built>,
     cancel: Arc<AtomicBool>,
 }
@@ -96,7 +97,7 @@ impl Job {
 
     /// Whether this build serves list `key` for the visible area `visible`.
     pub fn serves(&self, key: &super::ListKey, visible: &Bounds2) -> bool {
-        self.key == *key && self.window.is_none_or(|w| visible.is_empty() || w.contains_box(visible))
+        self.key == *key && self.opts.view.is_none_or(|w| visible.is_empty() || w.contains_box(visible))
     }
 }
 
@@ -137,13 +138,14 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
     Some(Built { list, build_ms, mesh })
 }
 
-/// Start building `req` on a worker thread for `key` / `window`; the worker asks `ctx` for a
+/// Start building `req` on a worker thread for `key`; the worker asks `ctx` for a
 /// frame when it is done. `None` when there are no threads (the web build) or none could be
 /// started: the caller builds synchronously.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn(mut req: Request, key: super::ListKey, window: Option<Bounds2>, ctx: &egui::Context) -> Option<Job> {
+pub(super) fn spawn(mut req: Request, key: super::ListKey, ctx: &egui::Context) -> Option<Job> {
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
+    let opts = req.opts.clone();
     req.opts.cancel = Some(cancel.clone());
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new().name("cadcraft-regen".into()).spawn(move || {
@@ -162,7 +164,7 @@ pub(super) fn spawn(mut req: Request, key: super::ListKey, window: Option<Bounds
         }
     });
     match spawned {
-        Ok(_) => Some(Job { key, window, rx, cancel }),
+        Ok(_) => Some(Job { key, opts, rx, cancel }),
         Err(e) => {
             log::warn!("canvas: could not start a regen thread ({e}); rebuilding on the UI thread");
             None
@@ -171,7 +173,7 @@ pub(super) fn spawn(mut req: Request, key: super::ListKey, window: Option<Bounds
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn spawn(_req: Request, _key: super::ListKey, _window: Option<Bounds2>, _ctx: &egui::Context) -> Option<Job> {
+pub(super) fn spawn(_req: Request, _key: super::ListKey, _ctx: &egui::Context) -> Option<Job> {
     None
 }
 
@@ -202,7 +204,7 @@ mod tests {
             }),
         };
         let ctx = egui::Context::default();
-        let Some(job) = spawn(req, Default::default(), None, &ctx) else { panic!("no worker") };
+        let Some(job) = spawn(req, Default::default(), &ctx) else { panic!("no worker") };
         let built = loop {
             match job.poll() {
                 Poll::Done(b) => break b,
@@ -279,7 +281,7 @@ mod tests {
     fn dropping_a_job_cancels_its_build() {
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        drop(Job { key: Default::default(), window: None, rx, cancel: cancel.clone() });
+        drop(Job { key: Default::default(), opts: Options::default(), rx, cancel: cancel.clone() });
         assert!(cancel.load(Ordering::Relaxed));
     }
 }

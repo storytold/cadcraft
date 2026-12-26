@@ -8,6 +8,10 @@ workflows:
         - 'step-security/harden-runner@v2.24.1'
         - 'storytold/craft-common-actions@5c6d94042c1d334c751ab24ed46e149043a02acd'
     '.github/workflows/ci.yml': []
+    '.github/workflows/dependencies.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'step-security/harden-runner@v2.24.1'
+        - 'step-security/taiki-e-install-action@v2.87.32'
     '.github/workflows/freebsd.yml': []
     '.github/workflows/house-rules.yml': []
     '.github/workflows/lockfile.yml':
@@ -35,6 +39,11 @@ dependencies:
         commit: 'sha1-2729a7c62761011636927c1fdd6ae297c79cf96c'
         owner_id: 88700172
         repo_id: 422287306
+    'step-security/taiki-e-install-action@v2.87.32':
+        ref: 'v2.87.32'
+        commit: 'sha1-76747d22a7567cc4438546a84f11bdf18e670ab8'
+        owner_id: 88700172
+        repo_id: 1382753260
     'storytold/craft-common-actions@5c6d94042c1d334c751ab24ed46e149043a02acd':
         ref: 'main'
         commit: 'sha1-5c6d94042c1d334c751ab24ed46e149043a02acd'

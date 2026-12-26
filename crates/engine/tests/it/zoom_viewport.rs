@@ -107,3 +107,26 @@ fn zoom_in_a_locked_viewport_or_on_the_model_tab_is_unchanged() {
     s.cmdline("zoom 2xp").unwrap();
     assert!((s.state().unwrap().view().height - v.height / 2.0).abs() < 1e-9);
 }
+
+/// A viewport that shows the model from below can't be edited through, as the view would have to
+/// be mirrored: MSPACE says so for it and enters another viewport when none is named, also when
+/// it was the last one entered (#4437).
+#[test]
+fn mspace_does_not_enter_a_viewport_seen_from_below() {
+    let (mut s, below) = session();
+    s.execute("pspace", &json!({})).unwrap();
+    let other = s.execute("mview", &json!({"p1": [130, 20], "p2": [180, 100]})).unwrap()["viewports"][0].clone();
+    s.execute("mspace", &json!({"handle": below})).unwrap();
+    let h = cadcraft_doc::Handle::parse_hex(&below).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Viewport(v) = &mut e.kind {
+                v.from_below = true;
+            }
+        })
+        .unwrap();
+    assert!(s.state().unwrap().active_viewport().is_none());
+    s.execute("mspace", &json!({"handle": below})).unwrap_err();
+    assert_eq!(s.execute("mspace", &json!({})).unwrap()["viewport"], other);
+}

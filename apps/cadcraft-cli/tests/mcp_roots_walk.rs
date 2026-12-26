@@ -621,6 +621,7 @@ fn the_walk_finds_escapes_without_roots() {
             "plottermanager",
             "appload",
             "attin",
+            "layout.template",
             "datalink",
             "tool:open",
             "setvar:QNEWTEMPLATE",

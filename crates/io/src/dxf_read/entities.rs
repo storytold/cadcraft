@@ -504,12 +504,19 @@ pub(super) fn entity_with_table_budget(
         "VIEWPORT" => EntityKind::Viewport({
             // View twist (group 51, degrees).
             let twist = t.f(51).map_or(0.0, |a| cadcraft_geom::norm_angle(a.to_radians()));
+            // View direction: (0,0,-1) is a view from below; any other is shown as a plan view.
+            let dir = t.p(16);
+            let from_below = dir.z < 0.0 && dir.xy().len() <= -dir.z * 1e-6;
             Viewport {
                 center: t.p(10),
                 width: t.fd(40, 1.0),
                 height: t.fd(41, 1.0),
                 // 12/22 is in display coordinates, whose origin is the view target 17/27/37.
-                view_center: t.view_center(12, 17, twist),
+                view_center: if from_below {
+                    crate::dxf_ext::below_center_to_model(t.p(12).xy(), twist, t.p(17).xy())
+                } else {
+                    t.view_center(12, 17, twist)
+                },
                 view_height: t.fd(45, 1.0),
                 // ZWCAD writes -1 (unknown): 0 here, numbered in order by the reader (#1463).
                 // Group 69 is 16-bit: other out-of-range values are unknown too, never truncated.
@@ -521,6 +528,7 @@ pub(super) fn entity_with_table_budget(
                 clip: t.s(340).and_then(|h| Handle::parse_hex(&h)).filter(|h| h.0 != 0 && t.i(90).unwrap_or(0) & 65536 != 0),
                 on: t.i(90).unwrap_or(0) & 131072 == 0,
                 twist,
+                from_below,
                 ucs: viewport_ucs(tags),
                 ucs_per_viewport: t.i(71) == Some(1),
                 extra: viewport_extra(tags, from_dwg),
@@ -781,7 +789,8 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
-                rx.table_style_fix.push((h, t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default()));
+                let style = t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default();
+                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags)));
                 if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
                     let b = b.to_ascii_uppercase();
                     *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;

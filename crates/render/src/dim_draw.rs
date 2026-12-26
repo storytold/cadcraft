@@ -18,9 +18,19 @@ pub fn dimension_in(d: &Drawing, dm: &cadcraft_doc::Dimension) -> DimGeometry {
 /// Geometry of a dimension in a drawing, in paper space (`paper`) or model space: a negative
 /// DIMLFAC scales the measurement in paper space only.
 pub fn dimension_in_space(d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool) -> DimGeometry {
-    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-    let st = style.with_overrides(&dm.overrides);
-    dim::dimension_geometry_in(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st), paper)
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    styled_dimension(d, dm, style, paper, d.header.i64("TEXTFILL", 1) != 0)
+}
+
+pub(super) fn styled_dimension(
+    d: &Drawing,
+    dm: &cadcraft_doc::Dimension,
+    style: cadcraft_doc::DimStyle,
+    paper: bool,
+    fill_glyphs: bool,
+) -> DimGeometry {
+    let font = dim_text(d, &style);
+    dim::geometry_with_style(dm, style, d.header.f64("DIMSCALE", 1.0), &font, paper, fill_glyphs)
 }
 
 /// Whether the object `ctx` draws (or the block reference it is part of) is in paper space.
@@ -54,8 +64,12 @@ pub(crate) fn dimension(
     ltscale: f64,
 ) {
     let d = ctx.d;
-    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in_space(d, dm, in_paper(ctx));
+    let mut style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    // With fills disabled the builder draws neither glyph interiors nor the DIMTFILL mask.
+    if !b.opts.fill {
+        style.text_fill = 0;
+    }
+    let g = styled_dimension(d, dm, style.clone(), in_paper(ctx), b.opts.fill && d.header.i64("TEXTFILL", 1) != 0);
     // DIMCLRD / DIMCLRE / DIMCLRT: ByBlock = the dimension's own colour.
     let layer_name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
@@ -112,8 +126,11 @@ pub(crate) fn dimension(
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
     if b.opts.text {
-        let sh = cadcraft_fonts::Shaped { strokes: g.text.clone(), glyphs: g.text_glyphs.clone(), width: 0.0, text: g.text_runs.clone() };
-        b.shaped(ctx, txt_rgb, lw, &sh);
+        // Colours typed in the text show as in the MTEXT of its saved `*D` block (#4970).
+        let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
+        for run in &g.text_colors {
+            b.shaped(ctx, crate::text_entity::mtext_color(run.color, txt_rgb, by_layer), lw, &g.shaped_run(run));
+        }
     }
 }
 

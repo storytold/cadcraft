@@ -517,8 +517,10 @@ pub(crate) const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 /// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
+/// While the MTEXT editor is open every key is the editor's: a line entered here would replace the
+/// whole text.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
-    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) {
+    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) || crate::mtext_editor::editing(app).is_some() {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
         return;
@@ -729,7 +731,7 @@ pub fn escape(app: &mut CadApp) {
 
 /// The app's dialogs that close (or cancel what they show) on Esc, each through
 /// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
-const DIALOGS_TAKING_ESC: [&str; 5] = ["hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
+const DIALOGS_TAKING_ESC: [&str; 6] = ["hatch", "wblock", "preview", "pdfimport", "exportsvg", "stylesmanager"];
 
 /// Whether something other than the command line reads an Esc as things are now: a modal, menu
 /// or popup, a widget other than the drawing that has the keyboard, the shortcut editor while it

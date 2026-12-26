@@ -97,6 +97,16 @@ fn without_a_file_system_a_typed_open_name_is_reported_not_dropped() {
     assert!(!app.session.log[before..].iter().any(|l| l.contains("no file system")), "{:?}", app.session.log);
 }
 
+/// The engine leaves a plotted file out of the command history where the host has no file system
+/// (`Session::no_file_system`), so the app has to pass its host's flag on.
+#[test]
+fn a_typed_plot_keeps_to_whether_the_host_has_a_file_system() {
+    for no_file_system in [false, true] {
+        let app = CadApp::new(Session::new(), Services { no_file_system, ..Services::default() });
+        assert_eq!(app.session.no_file_system, no_file_system);
+    }
+}
+
 /// A command typed with the Greek keyboard layout active is the Latin name's keys for the
 /// interface's own commands too: ΛΑΥΕΡ opens the Layers dialog and `;ΣΑΩΕ` (the Q key types a
 /// semicolon) asks where to save a drawing that has no file, as LAYER and QSAVE do.

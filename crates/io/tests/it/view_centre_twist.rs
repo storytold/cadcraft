@@ -166,3 +166,45 @@ fn display_centres_are_measured_from_the_view_target() {
     assert!(tiles.first().is_some_and(|c| close(*c, SITE)), "{tiles:?}");
     assert!(back.views.iter().all(|v| close(v.center, SITE)), "{:?}", back.views);
 }
+
+/// A viewport that looks from below, direction (0,0,-1), shows the drawing mirrored: its display
+/// x axis runs along -X. Its centre is read from there, and the view is written back as it was
+/// read, in DXF and in DWG (#4437).
+#[test]
+fn a_layout_viewport_seen_from_below_keeps_its_side_and_direction() {
+    let d = Drawing::new_metric();
+    let sheet = Space::Paper(d.layouts[0].name.clone());
+    let EntityKind::Viewport(v) = viewport(SITE) else { unreachable!() };
+    for twist in [0.0, twist()] {
+        let mut d = d.clone();
+        d.add(&sheet, Common::default(), EntityKind::Viewport(Viewport { twist, from_below: true, ..v.clone() })).unwrap();
+        let dxf = cadcraft_io::write_dxf(&d);
+        // The point of the display plane where a view from below has the drawing point `m`.
+        let display = |m: Vec2| Vec2::new(-m.x, m.y).rotate(twist);
+        let record: Vec<(i32, String)> = {
+            let all = pairs(&dxf);
+            let records = all.split(|(c, _)| *c == 0);
+            records.filter(|r| r.iter().any(|(c, v)| *c == 69 && v == "2")).flatten().cloned().collect()
+        };
+        let group = |code: i32| record.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok());
+        assert_eq!((group(16), group(26), group(36)), (Some(0.0), Some(0.0), Some(-1.0)));
+        assert!(close(Vec2::new(group(12).unwrap(), group(22).unwrap()), display(SITE)));
+        // wasm32 and FreeBSD aarch64 build without the DWG bridge; the DXF half runs everywhere.
+        #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+        let from_dwg = {
+            cadcraft_io::dwg_worker::allow_in_process();
+            Some(cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").unwrap(), "x.dwg").unwrap())
+        };
+        #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+        let from_dwg = None;
+        for back in [Some(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap()), from_dwg].into_iter().flatten() {
+            let v = sheet_viewport(&back);
+            assert!(v.from_below && close(v.view_center, SITE), "{v:?}");
+            // A point beside the site is on the sheet where the display plane has it.
+            let m = SITE + Vec2::new(7.0, 3.0);
+            let p = Vec2::new(230.0, 80.0) + (display(m) - display(SITE)) * v.scale();
+            assert!(close(v.model_to_paper(m), p) && close(v.paper_to_model(p), m), "{v:?}");
+            assert!(close(v.model_to_paper_matrix().apply(m), p), "{v:?}");
+        }
+    }
+}

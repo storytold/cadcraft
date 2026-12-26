@@ -569,8 +569,8 @@ fn onto_polyline(sp: &cadcraft_doc::LwPolyline, src: Handle, links: &[Piece], cl
 /// - Arcs on the source's circle join counterclockwise from the source's start to the farthest
 ///   end; arcs that reach all the way round make a circle, a new object in their place.
 ///
-/// With a sloped line source and only lines picked, leave off-axis lines alone if at least one
-/// other line lies on the source. Otherwise return `None` if the picks do not fit this join.
+/// With a sloped line source, leave everything picked that isn't a line on it alone if at least
+/// one other line is. Otherwise return `None` if the picks do not fit this join.
 fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let d = s.doc()?;
     let ents: Vec<std::sync::Arc<Entity>> = hs.iter().filter_map(|h| d.entity(*h).cloned()).collect();
@@ -598,7 +598,7 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                     _ => None,
                 })
                 .collect();
-            if lines.len() != rest.len() || len <= 0.0 || !len.is_finite() {
+            if len <= 0.0 || !len.is_finite() {
                 return Ok(None);
             }
             let u = run * (1.0 / len);
@@ -606,8 +606,8 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                 let off = (p - l.a).cross(u);
                 if level { off.z.abs() < tol && (p.z - l.a.z).abs() < tol } else { off.len() < tol }
             };
-            // An unrelated line must not force a sloped source and its collinear lines through
-            // the polyline fallback, which would flatten them. Keep the existing level-line path.
+            // Nothing else picked may force a sloped source and its collinear lines through the
+            // polyline fallback, which would flatten them. Keep the existing level-line path.
             lines.retain(|(_, o)| on_line(o.a) && on_line(o.b));
             if lines.is_empty() || (level && lines.len() != rest.len()) {
                 return Ok(None);

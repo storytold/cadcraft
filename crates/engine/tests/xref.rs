@@ -8,8 +8,12 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
+use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_engine::doc::{
+    Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Leader, Line, Linetype, MAX_BLOCK_DEPTH, MLeader, RawTag,
+    Space, TextStyle, Viewport, XrefStatus,
+};
 use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
@@ -30,7 +34,7 @@ fn hooks() {
             cadcraft_io::read(b, name).map_err(|e| e.to_string())
         },
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
+        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
 }
 
@@ -355,6 +359,9 @@ fn circular_and_deeply_nested_references_are_bounded() {
     open(&mut s, &dir.join("a.dxf"));
     assert_eq!(status(&s, "b"), Some(XrefStatus::Loaded));
     assert_eq!(objects(&s, "b|a"), 0, "the circular reference back to a isn't loaded");
+    // The cycle leaves no file missing, so a strict PUBLISH goes through (#4486).
+    let r = s.execute("publish", &json!({ "layouts": ["Model"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
     // A drawing can't reference itself.
     assert!(s.execute("xattach", &json!({ "path": "a.dxf", "name": "self" })).is_err());
 
@@ -370,6 +377,34 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert_eq!(status(&t, "f1"), Some(XrefStatus::Loaded));
     let depth = t.doc().unwrap().blocks.keys().map(|k| k.matches('|').count()).max().unwrap_or(0);
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
+}
+
+/// Bind renames the xref's linetypes, and the layers LAYERP brings back follow: a layer put back
+/// is on the linetype under its bound name, not on a name the drawing no longer has.
+#[test]
+fn layerp_follows_the_linetypes_bind_renames() {
+    hooks();
+    let dir = folder("bind-layerp");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound) in [(false, "site$0$Walls"), (true, "Walls")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        // LAYON keeps a copy of the layers as they were, with Walls off, for LAYERP.
+        s.execute("layer.set", &json!({ "name": "site|Walls", "on": false })).unwrap();
+        s.execute("layon", &json!({})).unwrap();
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layerp", &json!({})).unwrap();
+        let d = s.doc().unwrap();
+        let l = d.layer(bound).unwrap();
+        assert!(!l.on, "insert {insert}: LAYERP put {bound} back");
+        assert!(d.linetype(&l.linetype).is_some(), "insert {insert}: {bound} is on {}, which the drawing has", l.linetype);
+        assert!(!l.linetype.eq_ignore_ascii_case("Continuous"), "insert {insert}: {bound} keeps its dashes");
+    }
 }
 
 /// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
@@ -394,6 +429,363 @@ fn a_layer_state_follows_the_layers_bind_renames() {
         let l = s.doc().unwrap().layer(bound).unwrap();
         assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
     }
+}
+
+fn raw(tags: &[(i32, &str)]) -> Vec<RawTag> {
+    tags.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect()
+}
+
+/// The text of the xdata kept for a table record, empty without any.
+fn kept_note(d: &Drawing, kind: &str, name: &str) -> String {
+    let extra = d.foreign.records.get(&(kind.to_string(), name.to_string()));
+    extra.and_then(|x| x.xdata.iter().find(|t| t.code == 1000)).map(|t| t.value.clone()).unwrap_or_default()
+}
+
+/// The linetype named by the record in a layer's kept extension dictionary.
+fn linetype_in_dictionary(d: &Drawing, layer: &str) -> Option<String> {
+    let object = |h: Handle| d.foreign.objects.iter().find(|o| o.handle == h);
+    let handle = |o: &ForeignObject, code: i32| o.tags.iter().find(|t| t.code == code).and_then(|t| Handle::parse_hex(t.value.trim()));
+    let dictionary = object(d.foreign.records.get(&("LAYER".to_string(), layer.to_string()))?.xdict?)?;
+    let linetype = handle(object(handle(dictionary, 360)?)?, 340)?;
+    d.foreign.targets.get(&linetype).filter(|k| k.0 == "LTYPE").map(|k| k.1.clone())
+}
+
+/// Bind keeps what the host's file has for the xref's layers beyond CADCraft's model, as RENAME
+/// does: xdata, and an extension dictionary whose record names a linetype of the xref.
+#[test]
+fn bind_keeps_the_xdata_and_extension_dictionary_of_the_xrefs_layers() {
+    hooks();
+    let dir = folder("bind-kept");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    site.layers.push(Layer { name: "Doors".into(), ..Layer::default() });
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    let mut own = host_with(&[("site.dxf", false)]);
+    own.linetypes.push(Linetype::simple("Fence", "Fence", &[1.0, -1.0]));
+    own.layers.push(Layer { name: "Doors".into(), ..Layer::default() });
+    save(&own, &host);
+
+    // The host's file gets the kept data on the layers it lists for the xref.
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    let layer = |name: &str| ("LAYER".to_string(), name.to_string());
+    let note = |text: &str| raw(&[(1001, "ACME_TAGS"), (1000, text)]);
+    f.records.insert(layer("SITE|WALLS"), ForeignExtra { xdict: Some(Handle(0x7F00)), xdata: note("walls"), ..Default::default() });
+    f.records.insert(layer("SITE|DOORS"), ForeignExtra { xdata: note("xref doors"), ..Default::default() });
+    f.records.insert(layer("DOORS"), ForeignExtra { xdata: note("host doors"), ..Default::default() });
+    f.targets.insert(Handle(0x7E00), layer("SITE|WALLS"));
+    f.targets.insert(Handle(0x7E01), ("LTYPE".into(), "SITE|FENCE".into()));
+    let dictionary = raw(&[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "ACME_LINETYPE"), (360, "7F01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F00), kind: "DICTIONARY".into(), tags: dictionary });
+    let record = raw(&[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F01), kind: "XRECORD".into(), tags: record });
+    s.execute("qsave", &json!({})).unwrap();
+
+    for (insert, walls, doors, linetype, doors_note) in
+        [(false, "SITE$0$WALLS", "SITE$0$DOORS", "SITE$0$FENCE", "xref doors"), (true, "WALLS", "DOORS", "FENCE", "host doors")]
+    {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        let d = s.doc().unwrap();
+        assert_eq!(kept_note(d, "LAYER", "SITE|WALLS"), "walls", "the host's file has it");
+        assert_eq!(linetype_in_dictionary(d, "SITE|WALLS").as_deref(), Some("SITE|FENCE"), "the host's file has it");
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        let out = dir.join(format!("bound-{insert}.dxf"));
+        save(s.doc().unwrap(), &out);
+        let d = cadcraft_io::read(&std::fs::read(&out).unwrap(), "bound.dxf").unwrap();
+        assert_eq!(kept_note(&d, "LAYER", walls), "walls", "insert: {insert}");
+        assert_eq!(linetype_in_dictionary(&d, walls).as_deref(), Some(linetype), "insert: {insert}");
+        assert_eq!(kept_note(&d, "LAYER", doors), doors_note, "insert: {insert}: a layer of the host keeps its own");
+        assert_eq!(kept_note(&d, "LAYER", "DOORS"), "host doors", "insert: {insert}");
+    }
+}
+
+/// The linetypes, text styles and dimension styles a host's file lists for an xref keep their
+/// xdata through Bind too.
+#[test]
+fn bind_keeps_the_xdata_of_the_xrefs_linetypes_and_styles() {
+    let mut d = Drawing::new_metric();
+    let mut site = Block::new("site");
+    site.xref_path = Some("site.dxf".into());
+    site.xref_status = XrefStatus::Loaded;
+    d.blocks.insert("site".into(), Arc::new(site));
+    d.linetypes.push(Linetype { name: "site|Own".into(), ..Linetype::simple("Own", "Own", &[0.5, -0.25]) });
+    d.text_styles.push(TextStyle { name: "site|Own".into(), ..TextStyle::default() });
+    d.dim_styles.push(DimStyle { name: "site|Own".into(), ..DimStyle::default() });
+    let kinds = ["LTYPE", "STYLE", "DIMSTYLE"];
+    for kind in kinds {
+        let extra = ForeignExtra { xdata: raw(&[(1001, "ACME_TAGS"), (1000, kind)]), ..Default::default() };
+        Arc::make_mut(&mut d.foreign).records.insert((kind.into(), "SITE|OWN".into()), extra);
+    }
+    let mut s = Session::empty();
+    s.open_drawing(d, "host", None);
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let saved = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    for kind in kinds {
+        assert_eq!(kept_note(&saved, kind, "SITE$0$OWN"), kind);
+    }
+}
+
+/// Detach forgets what the host's file has for the xref's symbols: another file attached under the
+/// same name doesn't get it, in Bind either. Another xref keeps its own, and undo brings it back.
+#[test]
+fn detach_forgets_the_kept_data_of_the_xrefs_symbols() {
+    hooks();
+    let dir = folder("detach-kept");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    site.text_styles.push(TextStyle { name: "Fence".into(), ..TextStyle::default() });
+    site.dim_styles.push(DimStyle { name: "Fence".into(), ..DimStyle::default() });
+    save(&site, &dir.join("site.dxf"));
+    save(&site, &dir.join("yard.dxf"));
+    // Another file of the same name, with symbols of the same names.
+    std::fs::create_dir(dir.join("other")).unwrap();
+    save(&site, &dir.join("other").join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false), ("yard.dxf", false)]), &host);
+
+    // The host's file has xdata on both xrefs' layers, and yard's names a linetype of site.
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let key = |kind: &str, name: &str| (kind.to_string(), name.to_string());
+    let note = |text: &str| raw(&[(1001, "ACME_TAGS"), (1000, text)]);
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    f.records.insert(key("LAYER", "SITE|WALLS"), ForeignExtra { xdata: note("site"), ..Default::default() });
+    f.records.insert(key("LAYER", "YARD|WALLS"), ForeignExtra { xdict: Some(Handle(0x7F00)), xdata: note("yard"), ..Default::default() });
+    f.targets.insert(Handle(0x7E00), key("LAYER", "YARD|WALLS"));
+    f.targets.insert(Handle(0x7E01), key("LTYPE", "SITE|FENCE"));
+    let dictionary = raw(&[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "ACME_LINETYPE"), (360, "7F01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F00), kind: "DICTIONARY".into(), tags: dictionary });
+    let record = raw(&[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F01), kind: "XRECORD".into(), tags: record });
+    s.execute("qsave", &json!({})).unwrap();
+
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let d = s.doc_mut().unwrap();
+    assert_eq!(kept_note(d, "LAYER", "SITE|WALLS"), "site", "the host's file has it");
+    assert_eq!(linetype_in_dictionary(d, "YARD|WALLS").as_deref(), Some("SITE|FENCE"), "the host's file has it");
+    // CADCraft doesn't save an xref's styles in the host; another application's file can have them.
+    for kind in ["LTYPE", "STYLE", "DIMSTYLE"] {
+        Arc::make_mut(&mut d.foreign).records.insert(key(kind, "SITE|FENCE"), ForeignExtra { xdata: note(kind), ..Default::default() });
+    }
+    let before = d.foreign.clone();
+
+    let detach = json!({ "option": "detach", "names": "site" });
+    s.execute("-xref", &detach).unwrap();
+    assert!(s.undo().unwrap().is_some());
+    assert!(s.doc().unwrap().foreign == before, "undo brings the kept data back");
+
+    s.execute("-xref", &detach).unwrap();
+    s.execute("xattach", &json!({ "path": "other/site.dxf" })).unwrap();
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let out = dir.join("bound.dxf");
+    save(s.doc().unwrap(), &out);
+    let d = cadcraft_io::read(&std::fs::read(&out).unwrap(), "bound.dxf").unwrap();
+    assert!(d.layer("site$0$Walls").is_some() && d.linetype("site$0$Fence").is_some());
+    assert!(d.text_style("site$0$Fence").is_some() && d.dim_style("site$0$Fence").is_some());
+    for (kind, name) in [("LAYER", "SITE$0$WALLS"), ("LTYPE", "SITE$0$FENCE"), ("STYLE", "SITE$0$FENCE"), ("DIMSTYLE", "SITE$0$FENCE")] {
+        assert_eq!(kept_note(&d, kind, name), "", "{kind}: the detached file's data");
+    }
+    assert_eq!(kept_note(&d, "LAYER", "YARD|WALLS"), "yard", "another xref keeps its own");
+    assert_eq!(linetype_in_dictionary(&d, "YARD|WALLS"), None, "the linetype it named is gone");
+}
+
+fn xbind_layer_fixture(tag: &str, layer_collision: bool, linetype_collision: bool) -> (TempDir, Session) {
+    hooks();
+    let dir = folder(tag);
+    let mut source = site();
+    source.layers.iter_mut().find(|l| l.name == "Walls").unwrap().linetype = "GuideDash".into();
+    source.layers.push(Layer { name: "Roof".into(), linetype: "GuideDash".into(), ..Layer::default() });
+    source.linetypes.push(Linetype::simple("GuideDash", "Source dash", &[2.0, -1.0]));
+    // Degrees in the file and radians in the drawing: a save and reopen changes its last digit.
+    source.text_styles.push(TextStyle { name: "Slant".into(), oblique: 12f64.to_radians(), ..TextStyle::default() });
+    source.dim_styles.push(DimStyle { name: "Slant".into(), text_style: "Slant".into(), ..DimStyle::default() });
+    save(&source, &dir.join("site.dxf"));
+    let host_path = dir.join("host.dxf");
+    let mut host = host_with(&[("site.dxf", false)]);
+    if layer_collision {
+        host.layers.push(Layer { name: "SITE$0$WALLS".into(), color: Color::Index(5), ..Layer::default() });
+    }
+    if linetype_collision {
+        host.linetypes.push(Linetype::simple("SITE$0$GUIDEDASH", "Host dash", &[7.0, -3.0]));
+    }
+    save(&host, &host_path);
+    let mut s = Session::new();
+    open(&mut s, &host_path);
+    assert_eq!(status(&s, "site"), Some(XrefStatus::Loaded));
+    assert_eq!(s.doc().unwrap().layer("site|Walls").unwrap().linetype, "site|GuideDash");
+    (dir, s)
+}
+
+#[test]
+fn xbind_layer_uses_the_zero_suffix_when_free() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-free", false, false);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    assert_eq!(result["bound"], json!(["site$0$Walls"]));
+    let d = s.doc().unwrap();
+    let copied = d.layer("site$0$Walls").unwrap();
+    assert_eq!(copied.color, Color::Index(1));
+    assert_eq!(copied.linetype, "site$0$GuideDash");
+    assert_eq!(d.linetype(&copied.linetype).unwrap().pattern_length(), 3.0);
+}
+
+#[test]
+fn xbind_layer_does_not_reuse_an_unrelated_local_layer() {
+    let (dir, mut s) = xbind_layer_fixture("xbind-layer-collision", true, false);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.layer("site$0$Walls").unwrap().color, Color::Index(5));
+    assert_eq!(result["bound"], json!(["site$1$Walls"]));
+    assert_eq!(d.layer("site$1$Walls").unwrap().color, Color::Index(1));
+    assert_eq!(d.layer("site|Walls").unwrap().color, Color::Index(1));
+
+    s.execute("qsave", &json!({})).unwrap();
+    std::fs::remove_file(dir.join("site.dxf")).unwrap();
+    let mut reopened = Session::new();
+    open(&mut reopened, &dir.join("host.dxf"));
+    let d = reopened.doc().unwrap();
+    assert_eq!(d.layer("site$0$Walls").unwrap().color, Color::Index(5));
+    assert_eq!(d.layer("site$1$Walls").unwrap().color, Color::Index(1));
+}
+
+#[test]
+fn xbind_layer_does_not_reuse_an_unrelated_local_linetype() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-linetype-collision", false, true);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    assert_eq!(result["bound"], json!(["site$0$Walls"]));
+    let d = s.doc().unwrap();
+    assert_eq!(d.linetype("site$0$GuideDash").unwrap().pattern_length(), 10.0);
+    let copied = d.layer("site$0$Walls").unwrap();
+    assert_eq!(copied.linetype, "site$1$GuideDash");
+    assert_eq!(d.linetype(&copied.linetype).unwrap().pattern_length(), 3.0);
+}
+
+#[test]
+fn xbind_layer_shares_a_copied_linetype_within_one_command() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-shared-linetype", false, true);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": ["site|Walls", "site|Roof"] })).unwrap();
+    assert_eq!(result["bound"].as_array().unwrap().len(), 2);
+    let d = s.doc().unwrap();
+    for name in ["site$0$Walls", "site$0$Roof"] {
+        assert_eq!(d.layer(name).unwrap().linetype, "site$1$GuideDash");
+    }
+    assert!(d.linetype("site$2$GuideDash").is_none());
+}
+
+#[test]
+fn xbind_layer_reuses_equal_local_definitions_across_commands() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-repeat", false, true);
+    let mut bound = Vec::new();
+    for name in ["site|Walls", "site|Roof", "site|Walls"] {
+        let result = s.execute("xbind", &json!({ "type": "layer", "names": name })).unwrap();
+        bound.push(result["bound"][0].as_str().unwrap().to_string());
+    }
+    assert_eq!(bound, ["site$0$Walls", "site$0$Roof", "site$0$Walls"]);
+    let d = s.doc().unwrap();
+    for name in ["site$0$Walls", "site$0$Roof"] {
+        assert_eq!(d.layer(name).unwrap().linetype, "site$1$GuideDash");
+    }
+    assert_eq!(d.linetype("site$0$GuideDash").unwrap().pattern_length(), 10.0);
+    assert_eq!(d.linetype("site$1$GuideDash").unwrap().pattern_length(), 3.0);
+    assert!(d.linetype("site$2$GuideDash").is_none());
+    assert!(d.layer("site$1$Walls").is_none());
+}
+
+#[test]
+fn xbind_styles_are_reused_after_reopening_and_a_changed_last_height() {
+    let (dir, _) = xbind_layer_fixture("xbind-style-repeat", false, false);
+    let bind = |s: &mut Session, ext: &str| {
+        let r = s.execute("xbind", &json!({ "type": "dimstyle", "names": "site|Slant" })).unwrap();
+        assert_eq!(r["bound"], json!(["site$0$Slant"]), "{ext}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.dim_style("site$0$Slant").unwrap().text_style, "site$0$Slant", "{ext}");
+        assert!(d.text_style("site$1$Slant").is_none() && d.dim_style("site$1$Slant").is_none(), "{ext}");
+    };
+    let path = dir.join("site.dxf");
+    let original = std::fs::read(&path).unwrap();
+    for ext in ["dxf", "dwg"] {
+        std::fs::write(&path, &original).unwrap();
+        let host = dir.join(format!("host.{ext}"));
+        save(&host_with(&[("site.dxf", false)]), &host);
+        let mut s = Session::new();
+        open(&mut s, &host);
+        bind(&mut s, ext);
+        // Twice: the saved copy is the one whose angle has been through the file again.
+        for _ in 0..2 {
+            s.execute("qsave", &json!({})).unwrap();
+            s = Session::new();
+            open(&mut s, &host);
+            bind(&mut s, ext);
+        }
+
+        // The referenced file has stored another last-used height since.
+        let mut source = cadcraft_io::read(&original, "site.dxf").unwrap();
+        source.text_styles.iter_mut().for_each(|t| t.last_height = 3.7);
+        save(&source, &path);
+        let mut s = Session::new();
+        open(&mut s, &host);
+        assert_eq!(s.doc().unwrap().text_style("site|Slant").unwrap().last_height, 3.7, "{ext}");
+        bind(&mut s, ext);
+    }
+}
+
+#[test]
+fn xbind_block_reuses_an_equal_copy_across_commands_and_reopening() {
+    hooks();
+    let dir = folder("xbind-block-repeat");
+    // Grove places Tree. A DWG save changes its hatch (the boundary object isn't in the block) and
+    // the last digit of its xline's direction.
+    let mut source = site();
+    let mut grove = Block::new("Grove");
+    let hatch = json!({ "type": "hatch", "pattern": "SOLID", "solid": true, "associative": true, "loops": [{
+        "vertices": [{ "p": { "x": 0, "y": 0 }, "bulge": 0 }, { "p": { "x": 1, "y": 0 }, "bulge": 0 }, { "p": { "x": 1, "y": 1 }, "bulge": 0 }],
+        "sources": [999],
+    }] });
+    let d = std::f64::consts::FRAC_1_SQRT_2;
+    let xline = json!({ "type": "xLine", "base": { "x": 0, "y": 0, "z": 0 }, "dir": { "x": d, "y": d, "z": 0 } });
+    for kind in [insert("Tree", 1.0), serde_json::from_value(hatch).unwrap(), serde_json::from_value(xline).unwrap()] {
+        grove.entities.push(Entity::new(source.new_handle(), kind));
+    }
+    source.blocks.insert("Grove".into(), Arc::new(grove));
+    save(&source, &dir.join("site.dxf"));
+
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        let mut host = host_with(&[("site.dxf", false)]);
+        // A different local block has the name Tree would take first.
+        host.blocks.insert("SITE$0$TREE".into(), Arc::new(Block::new("SITE$0$TREE")));
+        save(&host, &path);
+        let bind = |s: &mut Session| {
+            let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
+            (r["bound"][0].as_str().unwrap().to_string(), s.doc().unwrap().blocks.len())
+        };
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let first = bind(&mut s);
+        assert_eq!(first.0, "site$0$Grove", "{ext}");
+        assert!(s.doc().unwrap().block("site$1$Tree").is_some(), "{ext}");
+        assert_eq!(bind(&mut s), first, "{ext}: nothing added");
+        s.execute("qsave", &json!({})).unwrap();
+        let mut reopened = Session::new();
+        open(&mut reopened, &path);
+        assert_eq!(bind(&mut reopened), first, "{ext}: nothing added after reopening");
+    }
+
+    // A changed nested block gets a new number, and so does the block placing it.
+    let mut tree = Block::new("Tree");
+    tree.entities.push(Entity::new(Handle(0x50), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 2.0 })));
+    source.blocks.insert("Tree".into(), Arc::new(tree));
+    save(&source, &dir.join("site.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &dir.join("host.dxf"));
+    let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
+    assert_eq!(r["bound"], json!(["site$1$Grove"]));
+    assert!(s.doc().unwrap().block("site$2$Tree").is_some());
 }
 
 #[test]
@@ -779,4 +1171,201 @@ fn a_large_xref_that_fits_frames_the_drawing_and_says_nothing() {
     assert!(v.height >= 500_000.0 && v.height * 1.5 >= 999_500.0, "{v:?}");
     assert!((v.center.x - 499_750.0).abs() < 1.0 && (v.center.y - 250_000.0).abs() < 1.0, "{v:?}");
     assert!(!s.log.iter().any(|m| m == TOO_LARGE), "{:?}", s.log);
+}
+
+/// PUBLISH names the xrefs its sheets lack (#4486): in the reply and `warnings`, per sheet, a nested
+/// one too; not one that loaded, was unloaded on purpose, is not on the sheets or is frozen there.
+#[test]
+fn publish_reports_the_xrefs_missing_from_its_sheets() {
+    hooks();
+    let dir = folder("publish-missing");
+    save(&site(), &dir.join("site.dxf"));
+    save(&site(), &dir.join("off.dxf"));
+    save(&host_with(&[("part.dxf", false)]), &dir.join("plan.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("gone.dxf", false), ("plan.dxf", false), ("site.dxf", false), ("off.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("-xref", &json!({ "option": "unload", "names": "off" })).unwrap();
+    // Layout1 shows the model through a viewport; Layout2 shows nothing of it.
+    let view = Viewport { width: 100.0, height: 100.0, view_height: 100.0, id: 2, ..Viewport::default() };
+    let vp = s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Default::default(), EntityKind::Viewport(view)).unwrap();
+
+    for single in [false, true] {
+        let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1", "Layout2"], "singlePdf": single })).unwrap();
+        let on = json!(["Model", "Layout1"]);
+        let expected = json!([
+            { "name": "gone", "path": "gone.dxf", "status": "Not Found", "sheets": on },
+            { "name": "plan|part", "path": null, "status": "Not Found", "sheets": on },
+        ]);
+        assert_eq!(r["missingXrefs"], expected, "singlePdf {single}");
+        let warnings = r["warnings"].to_string();
+        assert!(warnings.contains("gone") && warnings.contains("plan|part"), "{warnings}");
+    }
+    let r = s.execute("publish", &json!({ "layouts": ["Layout2"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]), "a sheet without the xrefs is complete");
+    assert!(r.get("warnings").is_none(), "{r}");
+
+    // Frozen in the viewport, the references are not on its sheet.
+    let sheet = s.doc_mut().unwrap().space_mut(&Space::Paper("Layout1".into())).unwrap();
+    sheet.modify(vp, |e| {
+        if let EntityKind::Viewport(v) = &mut e.kind {
+            v.frozen_layers.push("0".into());
+        }
+    });
+    let r = s.execute("publish", &json!({ "layouts": ["Layout1"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+}
+
+/// A nested xref whose reference is on a frozen layer of its parent is not on the sheet (#4486).
+#[test]
+fn publish_leaves_out_a_missing_nested_xref_on_a_frozen_layer() {
+    hooks();
+    let dir = folder("publish-frozen-nested");
+    let mut plan = host_with(&[("part.dxf", false)]);
+    plan.layers.push(Layer { name: "Refs".into(), ..Layer::default() });
+    let part = plan.model.iter().next().unwrap().handle;
+    plan.model.modify(part, |e| e.common.layer = "Refs".into());
+    save(&plan, &dir.join("plan.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("plan.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let frozen_layers = vec!["plan|Refs".into()];
+    let view = Viewport { width: 100.0, height: 100.0, view_height: 100.0, id: 2, frozen_layers, ..Viewport::default() };
+    s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Default::default(), EntityKind::Viewport(view)).unwrap();
+
+    // Frozen in the viewport only: missing from the model sheet, not from the layout.
+    let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1"] })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([{ "name": "plan|part", "path": null, "status": "Not Found", "sheets": ["Model"] }]));
+
+    s.doc_mut().unwrap().layers.iter_mut().find(|l| l.name == "plan|Refs").unwrap().frozen = true;
+    let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+}
+
+/// `strict` refuses before the first file is written, though the first sheet alone is complete.
+#[test]
+fn strict_publish_writes_nothing_when_an_xref_is_missing() {
+    hooks();
+    let dir = folder("publish-strict");
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("gone.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    for single in [false, true] {
+        let p = json!({ "path": dir.path_str("out/set.pdf"), "layouts": ["Layout1", "Model"], "singlePdf": single, "strict": true });
+        let e = s.execute("publish", &p).unwrap_err().to_string();
+        assert!(e.contains("gone (Not Found)"), "{e}");
+        assert!(!dir.join("out").exists(), "singlePdf {single}: nothing is written");
+    }
+    assert!(s.execute("publish", &json!({ "strict": "yes" })).unwrap_err().to_string().contains("strict"));
+
+    // Once the file is there and the xref reloaded, the same call publishes.
+    save(&site(), &dir.join("gone.dxf"));
+    s.execute("-xref", &json!({ "option": "reload", "names": "gone" })).unwrap();
+    let r = s.execute("publish", &json!({ "path": dir.path_str("set.pdf"), "layouts": ["Model"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+    assert!(dir.join("set-Model.pdf").is_file());
+}
+
+/// The names PUBLISH lists as missing from `sheet` of a new drawing that `draw` fills, where the
+/// xref `gone` has no file.
+fn missing_from(sheet: &str, draw: impl FnOnce(&mut Drawing)) -> Vec<String> {
+    hooks();
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut gone = Block::new("gone");
+    gone.xref_path = Some("gone.dxf".into());
+    gone.xref_status = XrefStatus::NotFound;
+    d.blocks.insert("gone".into(), Arc::new(gone));
+    draw(d);
+    let r = s.execute("publish", &json!({ "layouts": [sheet] })).unwrap();
+    r["missingXrefs"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Define block `name` with the single object `kind`.
+fn define(d: &mut Drawing, name: &str, kind: EntityKind) {
+    let mut b = Block::new(name);
+    b.entities.push(Entity::new(d.new_handle(), kind));
+    d.blocks.insert(name.into(), Arc::new(b));
+}
+
+/// A leader draws a built-in arrowhead whatever block its style override names, so an xref named
+/// only there is not on the sheet (#4486).
+#[test]
+fn publish_leaves_out_a_missing_xref_only_an_arrowhead_override_names() {
+    let missing = missing_from("Model", |d| {
+        let leader = Leader {
+            vertices: vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)],
+            arrow: true,
+            spline: false,
+            style: "Standard".into(),
+            overrides: json!({ "leaderArrowBlock": "gone" }).as_object().cloned().unwrap(),
+        };
+        define(d, "Note", EntityKind::Leader(leader));
+        d.add(&Space::Model, Common::default(), insert("Note", 0.0)).unwrap();
+    });
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// A viewport too degenerate to draw model space shows no xref of it (#4486).
+#[test]
+fn publish_leaves_out_what_only_an_unusable_viewport_would_show() {
+    for (width, view_height, expected) in [(100.0, 100.0, 1), (0.0, 100.0, 0), (100.0, 0.0, 0)] {
+        let missing = missing_from("Layout1", |d| {
+            d.add(&Space::Model, Common::default(), insert("gone", 0.0)).unwrap();
+            let view = Viewport { width, height: 100.0, view_height, id: 2, ..Viewport::default() };
+            d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(view)).unwrap();
+        });
+        assert_eq!(missing.len(), expected, "width {width}, view height {view_height}");
+    }
+}
+
+/// An xref nested deeper than blocks are drawn is not on the sheet, unless a shorter path leads to
+/// it as well (#4486).
+#[test]
+fn publish_leaves_out_a_missing_xref_past_the_nesting_limit() {
+    // `gone` inside `levels` nested blocks; `shortcut` inserts the innermost one directly too.
+    let nested = |levels: usize, shortcut: bool| {
+        missing_from("Model", |d| {
+            define(d, "N0", insert("gone", 0.0));
+            for i in 1..levels {
+                define(d, &format!("N{i}"), insert(&format!("N{}", i - 1), 0.0));
+            }
+            d.add(&Space::Model, Common::default(), insert(&format!("N{}", levels - 1), 0.0)).unwrap();
+            if shortcut {
+                d.add(&Space::Model, Common::default(), insert("N0", 0.0)).unwrap();
+            }
+        })
+    };
+    assert_eq!(nested(MAX_BLOCK_DEPTH - 1, false), ["gone"]);
+    assert!(nested(MAX_BLOCK_DEPTH, false).is_empty());
+    assert_eq!(nested(MAX_BLOCK_DEPTH, true), ["gone"]);
+}
+
+/// On a layer that is not plotted, a multileader is left out whole, block content included. A block
+/// reference there still plots what its block has on other layers, so its xref is missing (#4486).
+#[test]
+fn publish_follows_the_plot_flag_of_layers_as_the_plot_does() {
+    let content = Insert { block: "gone".into(), scale: Vec3::new(1.0, 1.0, 1.0), ..Insert::default() };
+    let note = MLeader {
+        leaders: Vec::new(),
+        landing: Vec3::ZERO,
+        dogleg: 0.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: Some(content.clone()),
+    };
+    let on_notes = |plot: bool, kind: EntityKind| {
+        missing_from("Model", |d| {
+            d.layers.push(Layer { name: "Notes".into(), plot, ..Layer::default() });
+            d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, kind).unwrap();
+        })
+    };
+    assert_eq!(on_notes(true, EntityKind::MLeader(note.clone())), ["gone"]);
+    assert!(on_notes(false, EntityKind::MLeader(note)).is_empty());
+    assert_eq!(on_notes(false, EntityKind::Insert(content)), ["gone"]);
 }

@@ -39,6 +39,15 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
 /// (128) per face that names them (the others draw nothing and are dropped, as on read). Counts
 /// and indices are 16-bit groups (71–74), and no index is above the vertex count: a mesh too large
 /// for them is written as its 3D faces rather than with numbers cut short.
+/// Two numbers with the same bits: unlike `==`, -0.0 differs from 0.0 and a NaN equals itself.
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+fn same2(a: (f64, f64), b: (f64, f64)) -> bool {
+    same(a.0, b.0) && same(a.1, b.1)
+}
+
 fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, owner: &str, paper: bool, cx: &Ctx) {
     let faces: Vec<&[i32; 4]> = m.faces.iter().filter(|f| m.face3d(f).is_some()).collect();
     let max = usize::try_from(i16::MAX).unwrap_or(usize::MAX);
@@ -138,12 +147,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, a.center);
-            w.f(40, a.radius);
-            w.s(100, "AcDbArc");
-            w.f(50, a.start.to_degrees());
-            w.f(51, a.end.to_degrees());
+            write_arc(w, e, a);
         }
         EntityKind::Ellipse(el) => {
             w.s(0, "ELLIPSE");
@@ -379,8 +383,20 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.f(44, t.line_spacing);
             // Before the column tags (75/101), where the reader stops.
             background_tags(w, t);
-            w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, cx.target >= Version::R2018 && !cx.legacy_columns));
+            let embedded = cx.target >= Version::R2018 && !cx.legacy_columns;
+            if let Some(c) = t.columns.as_ref().filter(|c| cx.bridge && !embedded && c.heights.is_empty()) {
+                // The height all columns have: the DWG writer takes it from here only. With an
+                // embedded object it is among the column tags.
+                w.f(46, c.height);
+            }
+            w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, embedded));
+            if cx.target < Version::R2018 {
+                w.xdata(crate::dxf_read::mtext_dxf::columns_xdata(t));
+            }
             cx.anno_xdata(w, e);
+            if cx.linked_texts.contains(&e.handle) {
+                w.xdata(crate::dxf_read::mtext_dxf::own_width_xdata());
+            }
         }
         _ => {}
     }
@@ -570,7 +586,7 @@ fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
-        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+        if let Some(k) = cx.kept_table(d, e, t) {
             // As read, but for the handles of the style and the block, which are this file's.
             for g in &k.groups {
                 match g.code {
@@ -795,6 +811,31 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             // writes the lines it read back.
             let k = cadcraft_doc::library::effective_hatch_pattern_scale(h.scale);
             for pl in lines {
+                // Lines read from a file and not touched since write back the file's own numbers
+                // (#4586): deriving them again from the unit-scale form drifts in the last digit.
+                // Compared bit for bit: a signed-zero edit is an edit, and a derived NaN that is
+                // unchanged still matches itself.
+                if let Some(f) = pl.file.as_ref().filter(|f| {
+                    same(f.derived.0, pl.angle)
+                        && same2(f.derived.1, pl.origin)
+                        && same2(f.derived.2, pl.delta)
+                        && f.derived.3.len() == pl.dashes.len()
+                        && f.derived.3.iter().zip(&pl.dashes).all(|(a, b)| same(*a, *b))
+                        && same(f.hatch_angle, h.angle)
+                        && same(f.hatch_scale, k)
+                        && same2(f.hatch_origin, (h.origin.x, h.origin.y))
+                }) {
+                    w.f(53, f.angle_deg);
+                    w.f(43, f.base.0);
+                    w.f(44, f.base.1);
+                    w.f(45, f.offset.0);
+                    w.f(46, f.offset.1);
+                    w.i(79, f.dashes.len() as i64);
+                    for dsh in &f.dashes {
+                        w.f(49, *dsh);
+                    }
+                    continue;
+                }
                 let ang = pl.angle.to_radians() + h.angle;
                 w.f(53, ang.to_degrees());
                 let o = h.origin + Vec2::new(pl.origin.0, pl.origin.1).rotate(h.angle) * k;
@@ -841,7 +882,12 @@ fn write_viewport_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper:
         // Within one turn, so a hostile twist (from JSON or MCP) writes a sane angle.
         let twist = cadcraft_geom::norm_angle(v.view_twist());
         // The view centre in display coordinates (turned by the twist).
-        w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        if v.from_below {
+            w.p2(12, dxf_ext::model_center_to_below(v.view_center, twist));
+            w.p(16, Vec3::new(0.0, 0.0, -1.0));
+        } else {
+            w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        }
         w.f(45, v.view_height);
         // View twist (degrees), when the viewport has one.
         if twist != 0.0 {
@@ -1032,6 +1078,32 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.i(1070, i64::from(g.centered));
     w.s(1000, g.color1.name());
     w.s(1000, g.color2.name());
+}
+
+/// The groups of the arc `a` from its circle on. One facing down is written with normal 0,0,-1, the
+/// centre and the angles seen from below, as it was read (#4695): seen from above its angles run the
+/// other way, so without the normal its start and end would change places. The arc is held flat, so a
+/// tilted one is written flat too.
+fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
+    if e.common.extrusion.z < 0.0 {
+        if e.common.thickness != 0.0 {
+            w.f(39, e.common.thickness);
+        }
+        w.p(10, Vec3::new(-a.center.x, a.center.y, -a.center.z));
+        w.f(40, a.radius);
+        w.p(210, Vec3::new(0.0, 0.0, -1.0));
+        w.s(100, "AcDbArc");
+        let below = |angle: f64| cadcraft_geom::norm_angle(std::f64::consts::PI - angle).to_degrees();
+        w.f(50, below(a.end));
+        w.f(51, below(a.start));
+    } else {
+        thickness(w, e);
+        w.p(10, a.center);
+        w.f(40, a.radius);
+        w.s(100, "AcDbArc");
+        w.f(50, a.start.to_degrees());
+        w.f(51, a.end.to_degrees());
+    }
 }
 
 /// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They

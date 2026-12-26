@@ -15,7 +15,8 @@ use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
 use super::modify::{
-    at_elevation, extents_size, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+    at_elevation, extents_size, mtext_span, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents,
+    transform_entities, transform_reading_forward,
 };
 use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
@@ -561,7 +562,9 @@ impl Interactive for GripEdit {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        k.transform(&m);
+                        // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
+                        let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                        transform_reading_forward(&mut k, &m, span);
                         k
                     })
                     .collect(),

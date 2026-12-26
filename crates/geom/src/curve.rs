@@ -654,7 +654,8 @@ impl Polyline {
 /// Gauss-Legendre quadrature instead of sector-minus-triangle subtraction.
 const SHALLOW_CAP_RAD: f64 = 0.5;
 
-fn circular_cap_area(a: Vec2, b: Vec2, arc: Arc, ccw: bool) -> f64 {
+/// Signed area between the chord `a`-`b` and its arc.
+pub(crate) fn circular_cap_area(a: Vec2, b: Vec2, arc: Arc, ccw: bool) -> f64 {
     let dt = if ccw { arc.sweep() } else { -arc.sweep() };
     if dt.abs() < SHALLOW_CAP_RAD { cap_moments_gl(a, b, arc.radius, ccw).area } else { 0.5 * arc.radius * arc.radius * (dt - dt.sin()) }
 }

@@ -185,26 +185,26 @@ fn style_index(d: &Drawing, name: Option<&str>) -> Option<usize> {
     d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name))
 }
 
-/// Recalculate the formulas of every table using table style `style`.
-fn recalc_tables_of(d: &mut Drawing, style: &str) {
-    let hs: Vec<Handle> = std::iter::once(&d.model)
-        .chain(d.layouts.iter().map(|l| &l.entities))
-        .flat_map(|st| st.iter())
-        .filter(|e| matches!(&e.kind, EntityKind::Table(t) if t.style.eq_ignore_ascii_case(style)))
-        .map(|e| e.handle)
-        .collect();
-    let st = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(style)).cloned().unwrap_or_default();
-    for h in hs {
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Table(t) = &mut e.kind {
-                formula::recalc(t, &st);
-            }
-        });
-    }
+/// After an edit of the table style `before`, recalculate the formulas of its tables when
+/// `formulas`, and grow the rows whose text the edit gave another height.
+pub(crate) fn restyle_tables(d: &mut Drawing, before: &TableStyle, formulas: bool) {
+    let after = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&before.name)).cloned().unwrap_or_default();
+    super::edit_tables(d, |d, t| {
+        if !t.style.eq_ignore_ascii_case(&before.name) {
+            return None;
+        }
+        let mut next = t.clone();
+        let mut rows = if formulas { formula::recalc(&mut next, &after) } else { Vec::new() };
+        let changed_formula = !rows.is_empty();
+        rows.extend(super::rows_resized_by(&next, before, &after));
+        super::fit_rows(d, &mut next, rows);
+        (changed_formula || next.row_heights != t.row_heights).then_some(next)
+    });
 }
 
-/// Define, change or delete cell style `p.name` of a table style.
-pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
+/// Define, change or delete cell style `p.name` of a table style. Its tables are left to
+/// [`restyle_tables`].
+fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
     let id = "tablestyle.cellstyle";
     let i = style_index(d, str_param(p, "style")).ok_or_else(|| bad(id, "no such table style"))?;
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` of the cell style is required"))?;
@@ -231,24 +231,30 @@ pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
         apply_fields(&mut cs, p).map_err(|m| bad(id, m))?;
         st.set_cell_style(cs);
     }
-    let st = st.clone();
-    recalc_tables_of(d, &st.name);
     let styles: Vec<Value> = st.cell_style_names().iter().map(|n| serde_json::to_value(st.cell_style(n)).unwrap_or(Value::Null)).collect();
     Ok(json!({ "style": st.name, "cellStyles": styles }))
 }
 
 fn run_cellstyle_def(s: &mut Session, p: &Value) -> Result<Value> {
-    define_cell_style(s.doc_mut()?, p)
+    let d = s.doc_mut()?;
+    let before = style_index(d, str_param(p, "style")).and_then(|i| d.table_styles.get(i)).cloned();
+    let r = define_cell_style(d, p)?;
+    if let Some(before) = before {
+        restyle_tables(d, &before, true);
+    }
+    Ok(r)
 }
 
 /// TABLESTYLE's `cellStyle` parameter: `{name, …}` cell style fields for the style just edited.
-pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> Result<()> {
+/// Whether it was given.
+pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> Result<bool> {
     if let Some(cs) = p.get("cellStyle").filter(|v| v.is_object()) {
         let mut q = cs.clone();
         q["style"] = json!(style);
         define_cell_style(d, &q)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
@@ -301,7 +307,7 @@ fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(())
+        Ok((r..r + nr).collect())
     })
 }
 
@@ -377,7 +383,9 @@ pub(crate) fn recalc(s: &mut Session, hs: Option<Vec<Handle>>) -> Result<usize> 
         let Some(EntityKind::Table(t)) = d.entity(h).map(|e| &e.kind) else { continue };
         let mut t = t.clone();
         let st = cadcraft_render::table_style_of(d, &t);
-        if formula::recalc(&mut t, &st) {
+        let rows = formula::recalc(&mut t, &st);
+        if !rows.is_empty() {
+            super::fit_rows(d, &mut t, rows);
             changed.push((h, t));
         }
     }
@@ -633,7 +641,7 @@ impl CellStyleM {
         let mut q = field;
         q["style"] = json!(self.style);
         q["name"] = json!(self.cell.clone().unwrap_or_else(|| CellStyle::DATA.into()));
-        define_cell_style(s.doc_mut()?, &q).map(|_| ())
+        run_cellstyle_def(s, &q).map(|_| ())
     }
 }
 
