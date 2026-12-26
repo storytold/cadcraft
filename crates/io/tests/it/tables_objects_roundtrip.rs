@@ -84,6 +84,26 @@ fn multileader_styles_and_current_style_round_trip() {
     assert_eq!(r.header.str("CMLEADERSTYLE", ""), "Callout");
 }
 
+/// A DWG holds the current table style only in its variable dictionary, which is kept as read: it
+/// is read from there, and a later change is written there.
+#[test]
+fn current_table_style_round_trips_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let reopen = |d: &Drawing| cadcraft_io::read(&cadcraft_io::write(d, "t.dwg").expect("save"), "t.dwg").expect("reopen");
+    let mut d = Drawing::new_metric();
+    d.table_styles.push(TableStyle { name: "Doors".into(), ..TableStyle::default() });
+    d.table_styles.push(TableStyle { name: "Rooms".into(), ..TableStyle::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let mut back = reopen(&d);
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Doors");
+    back.header.set_str("CTABLESTYLE", "Rooms");
+    let back = reopen(&back);
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Rooms");
+    // The header of a DXF comes before the dictionary, which can be older.
+    let dxf = write_dxf(&back).replace("DictionaryVariables\r\n280\r\n0\r\n1\r\nRooms", "DictionaryVariables\r\n280\r\n0\r\n1\r\nDoors");
+    assert_eq!(read_dxf(dxf.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Rooms");
+}
+
 #[test]
 fn current_table_style_round_trips() {
     let mut d = Drawing::new_imperial();
