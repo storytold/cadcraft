@@ -175,6 +175,9 @@ fn getdist_measures_with_the_z_of_both_points() {
         ("(getdist p)", &["3,4,19"], 13.0),
         ("(progn (initget 64) (getdist p))", &["3,4,19"], 5.0),
         ("(getdist)", &["0,0,7", "3,4,7"], 5.0),
+        // A relative point is level with the first one, whatever LASTPOINT is.
+        ("(getdist)", &["0,0,7", "@3,4"], 5.0),
+        ("(getdist p)", &["@3,4,12"], 13.0),
     ];
     for (code, typed, d) in cases {
         let mut s = Session::new();
@@ -225,6 +228,36 @@ fn a_routines_points_keep_their_z_in_a_raised_ucs() {
     s.cmdline("(setq p (getpoint))").unwrap();
     s.input(cadcraft_engine::Input::Point(Vec2::new(20.0, 20.0))).unwrap();
     assert_eq!(z(&mut s), 0.0, "a plain pick");
+}
+
+/// In a raised UCS the points of one routine are level, however each is given: a list, a text, a
+/// typed answer or a plain pick without a Z are all on the UCS plane, so its lines are flat.
+#[test]
+fn a_routines_points_without_a_z_are_level_in_a_raised_ucs() {
+    let raised = || {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s
+    };
+    let flat = vec![(Vec3::new(0.0, 0.0, 5.0), Vec3::new(5.0, 0.0, 5.0))];
+    for (code, typed) in [
+        (r#"(command "_.LINE" '(0 0) "5,0" "")"#, None),
+        (r#"(command "_.LINE" '(0 0) pause "")"#, Some("5,0")),
+        (r#"(command "_.LINE" '(0 0) pause "")"#, Some("@5,0")),
+    ] {
+        let mut s = raised();
+        s.cmdline(code).unwrap();
+        if let Some(t) = typed {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(lines(&s), flat, "{code} {typed:?}");
+    }
+    let mut s = raised();
+    s.cmdline(r#"(command "_.LINE" (getpoint) pause "")"#).unwrap();
+    for x in [0.0, 5.0] {
+        s.input(cadcraft_engine::Input::Point(Vec2::new(x, 0.0))).unwrap();
+    }
+    assert_eq!(lines(&s), flat, "plain picks");
 }
 
 /// A LINE started with a deferred tangent keeps the Z typed for its next point, and the

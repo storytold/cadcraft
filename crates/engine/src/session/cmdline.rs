@@ -211,7 +211,12 @@ impl Session {
                 self.point_typed = None;
                 return r;
             }
-            if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
+            let mut last = self.last_point3();
+            // The second point of `getdist` is level with the first, which isn't LASTPOINT.
+            if let Some(z) = self.lisp_dist_z() {
+                last.z = z;
+            }
+            if let Some(p) = self.parse_typed_point3(tt, last) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
                 // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
                 // plane, also when that Z is 0.

@@ -801,6 +801,13 @@ impl Session {
         })
     }
 
+    /// The world Z of the point a waiting `getdist` measures from, once it has one.
+    pub(crate) fn lisp_dist_z(&self) -> Option<f64> {
+        let Need::Get(req) = self.lisp.run.as_ref()?.waiting.as_ref()? else { return None };
+        let [x, y, z] = req.first.or(req.base).filter(|_| matches!(req.kind, input::GetKind::Dist))?;
+        Some(self.input_ucs().to_wcs3(cadcraft_geom::Vec3::new(x, y, z)).z)
+    }
+
     /// Give an input to a waiting routine. `true` when the routine took it.
     pub(crate) fn lisp_input(&mut self, input: Input) -> bool {
         let Some(req) = self.lisp.run.as_ref().and_then(|r| match &r.waiting {

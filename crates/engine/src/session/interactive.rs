@@ -321,8 +321,10 @@ impl Session {
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
+    /// While a LISP routine runs, a point given without a Z is on the current UCS's XY plane, as
+    /// its point lists are, so that the points of one routine agree.
     pub fn point_z(&self) -> f64 {
-        self.point_z.unwrap_or(0.0)
+        self.point_z.unwrap_or_else(|| if self.lisp_groups_undo() { self.input_ucs().origin.z } else { 0.0 })
     }
 
     /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:
