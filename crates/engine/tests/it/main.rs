@@ -67,6 +67,7 @@ mod dim_commands;
 mod dim_diameter_sign;
 mod dim_edit_undo;
 mod dim_edits_locked;
+mod dim_explode_colors;
 mod dim_explode_text;
 mod dim_layer;
 mod dim_nested_circle;
