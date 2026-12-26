@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Insert, Layer, Line, Viewport};
+use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Viewport};
 use serde_json::{Value, json};
 
 use crate::refedit_xref::hooks;
@@ -215,5 +215,52 @@ fn layers_of_the_xref_that_become_one_are_compared_with_each_other() {
         let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
         let named = r["notes"].as_array().is_some_and(|n| n.iter().any(|m| m.as_str().is_some_and(|m| m.contains("\"deep$0$Deep\""))));
         assert_eq!(named, differ, "{freeze:?}: {r}");
+        // The first of the two in the layer list, `deep$0$Deep`, is the one whose setting stays.
+        let kept = if freeze.contains(&both[0]) { upper(&["deep$0$Deep"]) } else { Vec::new() };
+        assert_eq!(settings(s.doc().unwrap())[0].0, kept, "{freeze:?}");
     }
+}
+
+#[test]
+fn bind_drops_a_viewport_entry_left_under_a_name_it_takes() {
+    // Entries for names no layer has yet, as `viewport.set` and another file can leave them.
+    let dir = TempDir::new("bind-viewport-left-over");
+    let (mut s, views) = host(&dir, &[], &[]);
+    vplayer(&mut s, &views[0], json!({ "freeze": ["site$0$Hidden"], "colors": { "site$0$Paint": "red" } }));
+    vplayer(&mut s, &views[0], json!({ "colors": { "site|Paint": "green" } }));
+    vplayer(&mut s, &views[1], json!({ "freeze": ["site$0$Hidden"], "colors": { "site$0$Paint": "red" } }));
+    s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": false })).unwrap();
+    let green = Color::parse("green").unwrap();
+    let expected = vec![(vec![], vec![("SITE$0$PAINT".to_string(), green)]), (vec![], vec![]), (vec![], vec![])];
+    assert_eq!(settings(s.doc().unwrap()), expected);
+}
+
+#[test]
+fn a_repeated_viewport_color_is_compared_as_it_is_drawn() {
+    // A file can list one layer twice; the first entry is the one drawn.
+    let dir = TempDir::new("bind-viewport-repeated");
+    let (mut s, views) = host(&dir, &["Paint"], &[]);
+    let (green, blue) = (Color::parse("green").unwrap(), Color::parse("blue").unwrap());
+    let h = Handle::parse_hex(&views[0]).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Viewport(v) = &mut e.kind {
+                v.layer_colors = vec![("Paint".into(), green), ("PAINT".into(), blue), ("site|Paint".into(), blue)];
+            }
+        })
+        .unwrap();
+    let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
+    assert!(r["notes"][0].as_str().is_some_and(|m| m.contains("\"Paint\"")), "{r}");
+}
+
+#[test]
+fn a_layer_that_two_spellings_go_into_is_named_once_as_the_drawing_has_it() {
+    let dir = TempDir::new("bind-viewport-spelling");
+    let (mut s, views) = host(&dir, &["deep$0$Deep"], &["DEEP$0$DEEP"]);
+    vplayer(&mut s, &views[0], json!({ "freeze": ["deep$0$Deep"] }));
+    let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
+    let note = r["notes"][0].as_str().unwrap_or_default();
+    assert!(note.contains("\"deep$0$Deep\""), "{r}");
+    assert_eq!(note.to_ascii_lowercase().matches("\"deep$0$deep\"").count(), 1, "{r}");
 }

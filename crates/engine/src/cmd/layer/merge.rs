@@ -152,10 +152,12 @@ pub(super) fn rename_in_viewports(d: &mut Drawing, old: &str, new: &str) {
 /// lower-case old name, the name each of the xref's layers has now. Those in `renamed` kept their
 /// own settings, and their entries move to the new name. Those in `merged` went into a layer that
 /// was already there (the drawing's own, or one just renamed), which keeps its settings in every
-/// viewport: their entries go. Gives the names of those layers where a viewport showed the two
-/// differently.
+/// viewport: their entries go. An entry already there under a name a renamed layer takes was no
+/// layer's: it goes too, so it can't apply to the bound layer. Gives the names of the layers
+/// merged into where a viewport showed the two differently.
 pub(crate) fn bind_in_viewports(d: &mut Drawing, renamed: &HashMap<String, String>, merged: &HashMap<String, String>) -> BTreeSet<String> {
-    // Renames an entry of a layer that kept its settings; false for a merged layer's, which goes.
+    let taken: HashSet<String> = renamed.values().map(|n| n.to_ascii_lowercase()).collect();
+    // Renames an entry of a layer that kept its settings; false for one that goes.
     let moved = |name: &mut String| {
         let old = name.to_ascii_lowercase();
         match renamed.get(&old) {
@@ -163,7 +165,7 @@ pub(crate) fn bind_in_viewports(d: &mut Drawing, renamed: &HashMap<String, Strin
                 new.clone_into(name);
                 true
             }
-            None => !merged.contains_key(&old),
+            None => !merged.contains_key(&old) && !taken.contains(&old),
         }
     };
     let mut differed = BTreeSet::new();
@@ -176,18 +178,23 @@ pub(crate) fn bind_in_viewports(d: &mut Drawing, renamed: &HashMap<String, Strin
                 let l = l.to_ascii_lowercase();
                 renamed.get(&l).map_or(l, |n| n.to_ascii_lowercase())
             };
-            let frozen: HashSet<String> = v.frozen_layers.iter().map(|l| now(l)).collect();
-            let colors: HashMap<String, _> = v.layer_colors.iter().map(|(l, c)| (now(l), *c)).collect();
+            let kept = |l: &str| !taken.contains(&l.to_ascii_lowercase());
+            let frozen: HashSet<String> = v.frozen_layers.iter().filter(|l| kept(l)).map(|l| now(l)).collect();
+            // A layer listed twice is drawn in its first colour.
+            let mut colors = HashMap::new();
+            for (l, c) in v.layer_colors.iter().filter(|(l, _)| kept(l)) {
+                colors.entry(now(l)).or_insert(*c);
+            }
             // Compared while both layers' entries are still there; either may be the only one.
             for (old, new) in merged {
                 let own = new.to_ascii_lowercase();
                 if frozen.contains(old) != frozen.contains(&own) || colors.get(old) != colors.get(&own) {
-                    differed.insert(new.clone());
+                    differed.insert(own);
                 }
             }
             let listed = |l: &String| {
                 let l = l.to_ascii_lowercase();
-                renamed.contains_key(&l) || merged.contains_key(&l)
+                renamed.contains_key(&l) || merged.contains_key(&l) || taken.contains(&l)
             };
             if v.frozen_layers.iter().chain(v.layer_colors.iter().map(|(l, _)| l)).any(listed) {
                 hs.push(e.handle);
@@ -201,7 +208,8 @@ pub(crate) fn bind_in_viewports(d: &mut Drawing, renamed: &HashMap<String, Strin
             });
         }
     }
-    differed
+    // Each once, spelled as the layer is: two of the xref's layers may give its name two ways.
+    differed.into_iter().map(|n| d.layer(&n).map_or(n, |l| l.name.clone())).collect()
 }
 
 fn lower_set(names: &[String]) -> HashSet<String> {
