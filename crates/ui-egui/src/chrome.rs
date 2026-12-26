@@ -65,7 +65,10 @@ const OPTIONS_BUTTON_SIZE: f32 = 26.0;
 /// start page show, and nothing turns it off, so the preferences are always one click away. It
 /// sits above the panels (its own foreground area) and under dialogs' windows only by order.
 pub fn options_button(app: &mut CadApp, ctx: &egui::Context) {
-    let top = if app.integrated_titlebar { (MAC_TITLE_BAR - OPTIONS_BUTTON_SIZE) / 2.0 } else { 4.0 };
+    // On macOS the window buttons are at the left of the title row, so the gear sits in it. Where
+    // the framework draws the title row with Close at its right end (GNOME on Wayland), it goes below.
+    let title_h = title_height(app, ctx);
+    let top = if ctx.os().is_mac() && title_h > 0.0 { (MAC_TITLE_BAR - OPTIONS_BUTTON_SIZE) / 2.0 } else { title_h + 4.0 };
     let mut clicked = false;
     egui::Area::new(egui::Id::unique("cc_options_button")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_TOP, vec2(-8.0, top)).show(
         ctx,
@@ -82,19 +85,24 @@ pub fn options_button(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// The height of the title row the app draws itself: 0 where the desktop draws the window's frame.
+fn title_height(app: &CadApp, ctx: &egui::Context) -> f32 {
+    // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
+    let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    match (app.integrated_titlebar, ctx.os().is_mac()) {
+        (false, _) => 0.0,
+        (true, true) => MAC_TITLE_BAR,
+        (true, false) if fullscreen => 0.0,
+        (true, false) => INTEGRATED_TITLE_BAR,
+    }
+}
+
 /// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
 /// desktop leaves the frame to the app) and the Tool Bar.
 pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mac = ui.ctx().os().is_mac();
-    // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
-    let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-    let title_h = match (app.integrated_titlebar, mac) {
-        (false, _) => 0.0,
-        (true, true) => MAC_TITLE_BAR,
-        (true, false) if fullscreen => 0.0,
-        (true, false) => INTEGRATED_TITLE_BAR,
-    };
+    let title_h = title_height(app, ui.ctx());
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();

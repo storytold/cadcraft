@@ -70,3 +70,17 @@ fn a_narrow_window_still_shows_it() {
     let mut h = harness(420.0);
     click_options(&mut h);
 }
+
+/// Review of #2166: where the app draws the title row with the window's buttons at its right end
+/// (GNOME on Wayland), the gear is below that row and doesn't cover Close.
+#[test]
+fn the_options_button_is_below_a_title_row_with_window_buttons() {
+    let mut h = harness(1600.0);
+    let plain = h.get_by_role_and_label(Role::Button, "Options").rect().top();
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(3);
+    let below = h.get_by_role_and_label(Role::Button, "Options").rect().top();
+    // The row is the framework's `size.bar.title`, 38 pt.
+    assert!(below >= plain + 38.0, "{plain} -> {below}");
+    click_options(&mut h);
+}

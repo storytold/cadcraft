@@ -3,6 +3,7 @@
 //! refused value changes nothing; the profile keeps them across a restart.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::doc::EntityKind;
 use cadcraft_ui_egui::{CadApp, Services};
 use serde_json::{Value, json};
 
@@ -574,5 +575,34 @@ fn a_dimension_style_row_draft_keeps_its_original_values_and_drawing() {
             assert_eq!(current(a, "DIMTXT"), json!(19.0));
             assert_eq!(a.session.dim_defaults.get("DIMDEC"), defaults.get("DIMDEC"));
         }
+    }
+}
+
+/// Review of #2166: a `dimStyle` the drawing refuses (during REFEDIT, a dimension outside the
+/// working set would change) is an error that leaves the settings sent with it unapplied.
+#[test]
+fn a_dim_style_refused_during_refedit_applies_nothing_else() {
+    let mut a = app();
+    let s = &mut a.session;
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    let line: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": line, "keep": "convert" })).unwrap();
+    let insert = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    s.execute("dimlinear", &json!({ "p1": [0, 20], "p2": [30, 20], "at": [15, 30] })).unwrap();
+    // As one read from a file, with the block it was drawn with: a change of its style redraws it.
+    let d = s.doc_mut().unwrap();
+    let dim = d.model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    d.modify_entity(dim, |e| {
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.block = Some("*D1".into());
+        }
+    })
+    .unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let before = a.run("options", json!({})).unwrap();
+    assert!(a.run("options", json!({ "dimStyle": { "DIMTXT": 9 }, "historyLines": 7, "PICKBOX": 11 })).is_err());
+    let after = a.run("options", json!({})).unwrap();
+    for key in ["dimStyle", "historyLines", "PICKBOX"] {
+        assert_eq!(before[key], after[key], "{key}");
     }
 }
