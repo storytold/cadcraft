@@ -86,7 +86,7 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
     }
     let Some((first, k0, _)) = items.first() else { return Ok((Vec::new(), locked)) };
     let (height, style, rotation, z) = match k0 {
-        EntityKind::Text(t) => (t.height, t.style.clone(), t.rotation, t.insert.z),
+        EntityKind::Text(t) => (t.height, t.style.clone(), t.rotation, elevation(t)),
         EntityKind::MText(m) => (m.height, m.style.clone(), m.rotation, m.insert.z),
         _ => return Ok((Vec::new(), locked)),
     };
@@ -124,6 +124,14 @@ fn insertion(k: &EntityKind) -> cadcraft_geom::Vec2 {
         EntityKind::Text(t) => t.insert.xy(),
         EntityKind::MText(m) => m.insert.xy(),
         _ => cadcraft_geom::Vec2::ZERO,
+    }
+}
+
+/// The elevation of the point a TEXT is placed by ([`Text::justify_point`]).
+fn elevation(t: &Text) -> f64 {
+    match (t.halign, t.valign) {
+        (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => t.insert.z,
+        _ => t.align_pt.unwrap_or(t.insert).z,
     }
 }
 
@@ -186,7 +194,7 @@ fn single(t: &Text) -> MText {
         _ => 2,
     };
     MText {
-        insert: t.justify_point().to3(t.insert.z),
+        insert: t.justify_point().to3(elevation(t)),
         height: t.height,
         width: 0.0,
         attach: row * 3 + col + 1,

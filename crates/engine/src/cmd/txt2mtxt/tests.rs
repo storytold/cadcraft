@@ -73,6 +73,30 @@ fn the_mtext_keeps_the_elevation_of_the_texts() {
     }
 }
 
+/// Justified text is placed by its alignment point; its start point, which a file can leave at the
+/// origin, does not count. Fit text is placed by its start point.
+#[test]
+fn the_mtext_of_justified_text_is_at_the_elevation_of_its_alignment_point() {
+    use cadcraft_doc::HAlign;
+    for (halign, expected) in [(HAlign::Center, 25.0), (HAlign::Fit, 0.0)] {
+        for (combine, count) in [(true, 1), (false, 3)] {
+            let mut s = Session::new();
+            let hs = three_lines(&mut s);
+            for h in handles(&hs) {
+                let justify = |e: &mut cadcraft_doc::Entity| {
+                    let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+                    t.halign = halign;
+                    t.align_pt = Some(t.insert.xy().to3(25.0));
+                };
+                s.doc_mut().unwrap().modify_entity(h, justify).unwrap();
+            }
+            s.execute("txt2mtxt", &json!({"handles": hs, "combine": combine})).unwrap();
+            let z: Vec<_> = mtexts(&s).iter().map(|(_, m)| m.insert.z).collect();
+            assert_eq!(z, vec![expected; count], "{halign:?}, combine: {combine}");
+        }
+    }
+}
+
 #[test]
 fn selection_order_wrap_and_one_mtext_per_text() {
     let mut s = Session::new();
