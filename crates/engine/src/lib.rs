@@ -442,11 +442,35 @@ impl Session {
     pub(crate) fn stored_selection(&self) -> Vec<Handle> {
         self.state().map(|s| s.selection.clone()).unwrap_or_default()
     }
+    /// Select `sel` in place of what was selected, and forget the windows that picked that
+    /// ([`DocState::selection_windows`]).
     pub fn set_selection(&mut self, sel: Vec<Handle>) {
         if let Ok(st) = self.state_mut() {
+            st.forget_windows();
+        }
+        self.select_keeping_windows(sel);
+    }
+
+    /// [`Session::set_selection`] for a pick that adds to the selection or removes from it: the
+    /// windows stay for the objects that were and still are selected.
+    pub(crate) fn select_keeping_windows(&mut self, sel: Vec<Handle>) {
+        if let Ok(st) = self.state_mut() {
+            // Switching layouts empties the selection without going through here.
+            st.prune_windows();
             let mut seen = std::collections::HashSet::new();
             st.selection = sel.into_iter().filter(|h| seen.insert(*h)).collect();
+            st.prune_windows();
         }
+    }
+
+    /// The selection windows that picked the current selection's objects (see
+    /// [`DocState::selection_windows`]), or `None` when the drawing changed since they were drawn.
+    pub fn selection_windows(&self) -> Option<Vec<(select::SelectArea, Vec<Handle>)>> {
+        let Ok(st) = self.state() else { return Some(Vec::new()) };
+        if st.selection_windows.is_empty() {
+            return Some(Vec::new());
+        }
+        st.windows_apply().then(|| st.selection_windows.clone())
     }
 
     /// Message on the command line history.

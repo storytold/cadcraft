@@ -294,6 +294,7 @@ mod spline_degree;
 mod spline_options;
 mod spline_pick_short_span;
 mod stretch;
+mod stretch_pickfirst;
 mod stretch_select;
 mod stretch_window_ortho;
 mod table_formulas;

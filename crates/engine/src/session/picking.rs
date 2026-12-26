@@ -36,19 +36,30 @@ impl Session {
         [Vec2::new(0.0, 0.0), Vec2::new(d.x, 0.0), d, Vec2::new(0.0, d.y)].map(|v| corner + v.rotate(-twist))
     }
 
-    /// The objects a selection window dragged from `corner` to `p` takes. At a twist that is a
-    /// whole number of quarter turns the window on screen is exactly the box between the two
-    /// corners, so it takes what the box takes; at any other twist it is a turned rectangle.
-    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
-        let crossing = self.window_is_crossing(corner, p);
-        let (space, frozen) = (self.space(), self.viewport_frozen());
+    /// The area of a selection window dragged from `corner` to `p`. At a twist that is a whole
+    /// number of quarter turns the window on screen is exactly the box between the two corners;
+    /// at any other twist it is a turned rectangle.
+    fn drag_window_area(&self, corner: Vec2, p: Vec2) -> select::SelectArea {
         let twist = self.state().map_or(0.0, |st| st.view().twist);
         // The rounding a twist set as an angle in degrees carries.
         let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
-        Ok(if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
-            select::select_window_in(&*self.pick_doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+        if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
+            select::SelectArea::Box(Bounds2::new(corner, p))
         } else {
-            select::select_turned_window_in(&*self.pick_doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            select::SelectArea::Polygon(self.window_corners(corner, p).to_vec())
+        }
+    }
+
+    /// The objects a selection window dragged from `corner` to `p` takes: what its area
+    /// ([`Self::drag_window_area`]) takes.
+    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
+        let crossing = self.window_is_crossing(corner, p);
+        let (space, frozen) = (self.space(), self.viewport_frozen());
+        Ok(match self.drag_window_area(corner, p) {
+            select::SelectArea::Box(bx) => select::select_window_in(&*self.pick_doc()?, &space, frozen, bx, crossing),
+            select::SelectArea::Polygon(_) => {
+                select::select_turned_window_in(&*self.pick_doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            }
         })
     }
 
@@ -87,15 +98,27 @@ impl Session {
         let space = self.space();
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
-            let hs = self.drag_window_hits(pw.corner, p)?;
-            let hs = cmd::groups::expand(self, hs);
-            let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
-            if shift && pickadd {
+            let hits = self.drag_window_hits(pw.corner, p)?;
+            let hs = cmd::groups::expand(self, hits.clone());
+            let before = if pickadd || shift { self.stored_selection() } else { Vec::new() };
+            let mut sel = before.clone();
+            let removing = shift && pickadd;
+            if removing {
                 sel.retain(|h| !hs.contains(h));
             } else {
                 sel.extend(hs);
             }
-            self.set_selection(sel);
+            if pickadd || shift {
+                self.select_keeping_windows(sel);
+            } else {
+                self.set_selection(sel);
+            }
+            // STRETCH stretches only the objects the window hit; the rest of their groups come
+            // into the selection and move whole.
+            if !removing {
+                let area = self.drag_window_area(pw.corner, p);
+                self.state_mut()?.add_window(area, hits, &before);
+            }
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
@@ -123,7 +146,11 @@ impl Session {
         } else if !had {
             sel.extend(hs);
         }
-        self.set_selection(sel);
+        if pickadd || shift {
+            self.select_keeping_windows(sel);
+        } else {
+            self.set_selection(sel);
+        }
     }
 
     /// Whether a click at `p` selects objects by picking: no command running, or a command at
