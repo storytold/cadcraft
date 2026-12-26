@@ -525,21 +525,43 @@ impl PlotM {
         }
     }
 
-    /// The area a plot of the layout covers, as its keyword: the plot window its page setup
-    /// stores when that is a real one, its extents when that is what it stores and the device
-    /// places them (#3821), else its sheet. Another stored area (display, limits) changes nothing
-    /// in a plot.
+    /// The area a plot of the layout covers, as its keyword: its whole sheet, its extents, a
+    /// picked window (when the saved box is valid) or the live view. An SVG layout places its
+    /// saved window, but shows the whole sheet for any other stored area.
     fn plotted_area(&self, s: &Session) -> &'static str {
-        let window = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).window.is_some());
-        let extents = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).extents);
-        // An SVG plot of a layout places its saved window, but shows the whole sheet for saved extents.
+        let Some(page) = self.page(s) else { return "Layout" };
+        let area = match page.plot_area.to_ascii_lowercase().as_str() {
+            "window" if cadcraft_render::paper::page_window(&page).is_ok() => "Window",
+            "extents" => "Extents",
+            "display" => "Display",
+            _ => "Layout",
+        };
         let svg = self.device(s).is_some_and(|d| d.output == PlotOutput::Svg);
-        if window {
-            "Window"
-        } else if extents && !svg {
-            "Extents"
-        } else {
-            "Layout"
+        if svg && area != "Window" { "Layout" } else { area }
+    }
+
+    /// Whether this plots a layout to SVG, which places a saved window but not the other areas.
+    fn svg_plot(&self, s: &Session) -> bool {
+        self.form == Form::Plot && self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
+    }
+
+    /// The area the area prompt shows as its default: -PLOT shows what the plot covers;
+    /// -PAGESETUP what the page setup stores (including `"view"` or `"limits"` so Enter keeps
+    /// them untouched).
+    fn shown_area(&self, s: &Session) -> &'static str {
+        if !self.on_layout(s) {
+            return "Display";
+        }
+        match self.form {
+            Form::Plot => self.plotted_area(s),
+            Form::PageSetup => match self.stored_area(s).as_str() {
+                "window" => "Window",
+                "extents" => "Extents",
+                "display" => "Display",
+                "view" => "View",
+                "limits" => "Limits",
+                _ => "Layout",
+            },
         }
     }
 
@@ -695,8 +717,18 @@ impl PlotM {
         if self.a.millimeters.is_some() || page.as_ref().is_some_and(|p| self.implicit_millimeters(s, p) != mm) {
             o.insert("paperUnits".into(), json!(if mm { "mm" } else { "inches" }));
         }
-        if self.a.area == Some(Area::Layout) {
-            o.insert("plotArea".into(), json!("layout"));
+        if let Some(area) = self.a.area {
+            let (name, window) = match area {
+                Area::Layout => ("layout", None),
+                Area::Extents => ("extents", None),
+                Area::Display => ("display", None),
+                Area::Window(a, b, _) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
+                Area::Limits => ("limits", None),
+            };
+            o.insert("plotArea".into(), json!(name));
+            if let Some(w) = window {
+                o.insert("window".into(), w);
+            }
         }
         // An answered offset on a layout's stored area is stored with it (#3821).
         for (k, v) in self.placement_params(s, "plotOffset") {
@@ -743,20 +775,38 @@ impl PlotM {
             o.insert("margins".into(), json!(m));
         }
         let unit = self.unit_mm(s);
-        if !self.on_layout(s) {
+        let layout = self.on_layout(s);
+        if layout {
+            if let Some(area) = self.a.area {
+                let (name, window) = match area {
+                    Area::Extents => ("extents", None),
+                    Area::Display => ("display", None),
+                    Area::Layout => ("layout", None),
+                    Area::Window(a, b, _) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
+                    Area::Limits => ("limits", None),
+                };
+                o.insert("plotArea".into(), json!(name));
+                if let Some(w) = window {
+                    o.insert("window".into(), w);
+                }
+            }
+        } else {
             let (area, window) = match self.a.area.unwrap_or(Area::Display) {
                 Area::Extents => ("extents", None),
+                Area::Display => ("display", None),
+                Area::Layout => ("layout", None),
                 Area::Limits => ("limits", None),
                 Area::Window(a, b, twist) => {
                     o.insert("twist".into(), json!(twist));
                     ("window", Some(json!([[a.x, a.y], [b.x, b.y]])))
                 }
-                Area::Display | Area::Layout => ("display", None),
             };
             o.insert("plotArea".into(), json!(area));
             if let Some(w) = window {
                 o.insert("window".into(), w);
             }
+        }
+        if !layout {
             match self.offset(s) {
                 Offset::Center => {
                     o.insert("center".into(), json!(true));
@@ -880,15 +930,10 @@ impl Interactive for PlotM {
             }),
             Ask::UpsideDown => yes_no_q("Plot upside down?", false),
             Ask::Area if layout => {
-                // -PLOT shows what the plot covers; -PAGESETUP what the page setup stores.
-                let stored = self.stored_area(s);
-                let shown = match self.form {
-                    Form::Plot => self.plotted_area(s),
-                    Form::PageSetup => {
-                        ["Display", "Extents", "Layout", "View", "Window"].into_iter().find(|k| k.eq_ignore_ascii_case(&stored)).unwrap_or("Layout")
-                    }
-                };
-                Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Layout", "View", "Window"]).default(shown)
+                // -PLOT shows what the plot covers; -PAGESETUP what the page setup stores. SVG
+                // offers the sheet and a window, not extents or display.
+                let areas: &[&str] = if self.svg_plot(s) { &["Layout", "Window"] } else { &["Display", "Extents", "Layout", "Window"] };
+                Prompt::new("Which plot area?", KW).kw(areas).default(self.shown_area(s))
             }
             Ask::Area => Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Limits", "View", "Window"]).default("Display"),
             Ask::WindowFirst => Prompt::new("Specify lower left corner of window", Accept::POINT).default("0,0"),
@@ -998,33 +1043,23 @@ impl Interactive for PlotM {
                     return Err(refuse("Plotting upside down is not available yet."));
                 }
             }
-            Ask::Area if self.on_layout(s) && self.form == Form::Plot => {
-                // A layout plots its sheet, or the plot window its page setup stores: only that
-                // is an answer. Layout, when answered, is also what a save stores.
-                if let Some(k) = keyword(&i)? {
-                    let plotted = self.plotted_area(s);
-                    if k != plotted {
-                        let what = match plotted {
-                            "Window" => "stored plot window",
-                            "Extents" => "stored plot extents",
-                            _ => "sheet",
-                        };
-                        return Err(refuse(format!("This layout plots its {what}: no other plot area is available for a layout yet.")));
-                    }
-                    if k == "Layout" {
-                        self.a.area = Some(Area::Layout);
-                    }
-                }
-            }
             Ask::Area if self.on_layout(s) => {
-                // A page setup keeps the area it stores (the sheet, unless a file said otherwise)
-                // and can be set back to the sheet.
+                // A layout plots its sheet, its extents, a picked window or its live view; a page
+                // setup stores the same area. Enter leaves the stored area untouched; an explicit
+                // Window answer picks new corners.
                 if let Some(k) = keyword(&i)? {
-                    let stored = self.stored_area(s);
-                    if k == "Layout" {
-                        self.a.area = Some(Area::Layout);
-                    } else if !k.eq_ignore_ascii_case(&stored) {
-                        return Err(refuse(format!("This layout plots its {stored} area: no other plot area is available for a layout yet.")));
+                    if self.svg_plot(s) && matches!(k, "Extents" | "Display") {
+                        return Err(refuse("CADCraft SVG plots a layout's sheet or a window: choose Layout or Window, or plot with PDF or PNG."));
+                    }
+                    match k {
+                        "Layout" => self.a.area = Some(Area::Layout),
+                        "Extents" => self.a.area = Some(Area::Extents),
+                        "Display" => self.a.area = Some(Area::Display),
+                        "Window" => {
+                            self.ask = Ask::WindowFirst;
+                            return Ok(Step::Continue);
+                        }
+                        _ => return Err(refuse("A layout plots its sheet, extents, a window or its display.")),
                     }
                 }
             }
@@ -1042,7 +1077,7 @@ impl Interactive for PlotM {
                     // The limits or the view (also Enter's) may have no area: `plot` refuses
                     // that at the end, so it is told here.
                     let (area, name) = if k == Some("Limits") { (Area::Limits, "limits") } else { (Area::Display, "display") };
-                    super::plot_window(s, &json!({ "plotArea": name }), "plot", &Space::Model).map_err(|e| refuse(told(e)))?;
+                    super::plot_area(s, &json!({ "plotArea": name }), "plot", &Space::Model, true, false).map_err(|e| refuse(told(e)))?;
                     if k.is_some() {
                         self.a.area = Some(area);
                     }
@@ -1057,7 +1092,8 @@ impl Interactive for PlotM {
                 // are: the window is square to that view, and `plot` rules on its area (#3401).
                 let (b, twist) = (point(&i)?, crate::cmd::plotters::screen_twist(s).to_degrees());
                 let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
-                super::plot_window(s, &window, "plot", &Space::Model).map_err(|_| refuse("The window needs a width and a height."))?;
+                super::plot_area_turned(s, &window, "plot", &Space::Model, true, false)
+                    .map_err(|_| refuse("The window needs a width and a height."))?;
                 self.a.area = Some(Area::Window(a, b, twist));
             }
             Ask::View => {

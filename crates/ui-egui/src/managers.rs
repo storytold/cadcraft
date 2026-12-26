@@ -613,16 +613,63 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             if chosen.len() > 1 {
                 right.label(RichText::new(crate::tf!("{n} layouts selected: a change applies to all of them", n = chosen.len())).color(t.text_dim));
             }
-            // Layout plotting always prints the whole sheet, so only that area is offered.
+            // A layout plots its sheet, its extents, a picked window or its live view.
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
-            let rows = PageRows { device: true, areas: &["layout"], scale: Some(unit_mm), center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
+            let rows = PageRows {
+                device: true,
+                areas: LAYOUT_AREAS,
+                scale: Some(unit_mm),
+                center: true,
+                paper_mm: Some(unit_mm == 1.0),
+                unit_mm,
+                svg: page_is_svg(page, &choices),
+            };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                 if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", uid, name, opened)), page, &rows, &choices, None, chosen.len() > 1)
                 {
                     if k == NEW_TABLE || k == EDIT_TABLE {
                         menu = Some(((k, v), name.clone()));
+                    } else if k == "plotArea" && v.as_str() == Some("window") {
+                        // Why: a new window starts at the layout's saved corners, else its extents,
+                        // so the fields are never a zero box the plotter would refuse.
+                        let [x1, y1, x2, y2] = plot_window_from(d, name, page);
+                        let mut params = pagesetup_change(&chosen, name, "plotArea", json!("window"));
+                        params["window"] = json!([[x1, y1], [x2, y2]]);
+                        action = Some(("pagesetup", params));
                     } else {
                         action = Some(("pagesetup", pagesetup_change(&chosen, name, k, v)));
+                    }
+                }
+                if page.plot_area.eq_ignore_ascii_case("window") {
+                    let mut win = page.plot_window;
+                    let mut changed = false;
+                    let layout_name = name.as_str();
+                    for i in [0, 2] {
+                        let (corner_label, axis_names) = if i == 0 {
+                            (crate::tl!("First corner"), [crate::tl!("First corner X"), crate::tl!("First corner Y")])
+                        } else {
+                            (crate::tl!("Opposite corner"), [crate::tl!("Opposite corner X"), crate::tl!("Opposite corner Y")])
+                        };
+                        ui.label(corner_label);
+                        ui.horizontal(|ui| {
+                            for (j, axis_label_text) in axis_names.into_iter().enumerate() {
+                                let axis_label = ui.label(axis_label_text);
+                                let k = i + j;
+                                if let Some(v) = num_field(ui, ("pagesetup_window", layout_name, k), win[k], Some(axis_label.id)) {
+                                    win[k] = v;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    if changed {
+                        action = Some(("pagesetup", pagesetup_change(&chosen, name, "window", json!([[win[0], win[1]], [win[2], win[3]]]))));
+                    }
+                    if cadcraft_render::paper::window_from_array(page.plot_window).is_err() {
+                        ui.label("");
+                        ui.colored_label(t.warn, crate::tl!("The window needs a width and a height greater than 1e-9."));
+                        ui.end_row();
                     }
                 }
             });
@@ -751,9 +798,31 @@ struct PageRows {
     /// Effective paper units (`Some(true)` = millimetres, `Some(false)` = inches) for the layout's
     /// page setup, or `None` to hide the row (the Plot dialog).
     paper_mm: Option<bool>,
+
+    /// The chosen device is CADCraft SVG, whose layout export still draws the whole sheet: only
+    /// the sheet area is offered, with a note for any other stored area.
+    svg: bool,
     /// Millimetres per unit of a custom sheet's width and height fields: the layout's paper units,
     /// millimetres on Model (a custom Model sheet is a millimetre sheet).
     unit_mm: f64,
+}
+
+impl PageRows {
+    /// The plot areas to offer for `page`: every one, but for SVG a layout only its sheet or a
+    /// window (plus the stored area, so it can be changed back).
+    fn area_choices<'a>(&'a self, page: &'a cadcraft_doc::PageSetup) -> Vec<&'a str> {
+        if !self.svg {
+            return self.areas.to_vec();
+        }
+        let mut areas = vec!["layout", "window"];
+        // Unsupported stored values (such as "limits" or DXF named "view", group 74 = 3)
+        // fall back to the sheet ("layout").
+        let stored = cadcraft_render::paper::PlotArea::for_layout(&page.plot_area).as_str();
+        if !areas.contains(&stored) {
+            areas.push(stored);
+        }
+        areas
+    }
 }
 
 /// The temp ids of a custom sheet's width and height fields: the text being typed, or typed and
@@ -887,19 +956,32 @@ fn device_label(page: &cadcraft_doc::PageSetup) -> &str {
     if page.device.trim().is_empty() { "None" } else { page.device.as_str() }
 }
 
+/// Whether the page's device writes SVG, whose layout export still draws the whole sheet.
+fn page_is_svg(page: &cadcraft_doc::PageSetup, choices: &PageChoices) -> bool {
+    choices.devices.iter().find(|d| d.name.eq_ignore_ascii_case(&page.device)).is_some_and(|d| d.output.as_str() == "svg")
+}
+
 /// A page setup's plot style table, or `"None"`.
 fn style_label(page: &cadcraft_doc::PageSetup) -> &str {
     if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "None" } else { page.plot_style_table.as_str() }
 }
 
+/// The plot style table a command stores: an unassigned one is the empty string.
+fn plot_style_param(page: &cadcraft_doc::PageSetup) -> &str {
+    // Why: an unassigned plot style must be serialized as "" to avoid persisting a
+    // literal "None.ctb" table name into the page setup.
+    if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "" } else { page.plot_style_table.as_str() }
+}
+
 fn area_label(a: &str) -> &str {
-    match a {
-        "layout" => crate::tl!("Layout"),
+    match a.trim().to_ascii_lowercase().as_str() {
+        "" | "layout" => crate::tl!("Layout"),
         "extents" => crate::tl!("Extents"),
         "display" => crate::tl!("Display"),
         "limits" => crate::tl!("Limits"),
+        "view" => crate::tl!("View"),
         "window" => crate::tl!("Window"),
-        other => other,
+        _ => a,
     }
 }
 
@@ -1014,17 +1096,43 @@ fn page_rows(
         ui.end_row();
     }
     let label = ui.label(crate::tl!("Plot area"));
-    ui.add_enabled_ui(rows.areas.len() > 1, |ui| {
-        let menu = egui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
-            for a in rows.areas {
-                if ui.selectable_label(page.plot_area == *a, area_label(a)).clicked() && (force || page.plot_area != *a) {
+    // Why: CADCraft SVG plots a layout's sheet or a window, not extents or display (#3931).
+    let areas = rows.area_choices(page);
+    let selected = if rows.svg && cadcraft_render::paper::PlotArea::for_layout(&page.plot_area) == cadcraft_render::paper::PlotArea::Layout {
+        "layout"
+    } else {
+        page.plot_area.as_str()
+    };
+    ui.add_enabled_ui(areas.len() > 1, |ui| {
+        let menu = egui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(selected)).show_ui(ui, |ui| {
+            for a in &areas {
+                if ui.selectable_label(selected.eq_ignore_ascii_case(a), area_label(a)).clicked() && (force || !selected.eq_ignore_ascii_case(a)) {
                     change = Some(("plotArea", json!(a)));
                 }
             }
         });
-        menu.response.labelled_by(label.id);
+        menu.response.labelled_by(label.id).on_hover_text(if rows.svg {
+            crate::tl!("CADCraft SVG plots a layout's sheet or a window; choose Extents or Display with PDF or PNG")
+        } else {
+            crate::tl!("Which part of the sheet this plot covers")
+        });
     });
     ui.end_row();
+    if rows.svg
+        && !matches!(
+            cadcraft_render::paper::PlotArea::for_layout(&page.plot_area),
+            cadcraft_render::paper::PlotArea::Layout | cadcraft_render::paper::PlotArea::Window
+        )
+    {
+        ui.label("");
+        ui.colored_label(
+            Tokens::get().warn,
+            crate::tl!(
+                "CADCraft SVG plots a layout's sheet or a window: the chosen area is not exported. Plot with PDF or PNG, or choose Layout or Window."
+            ),
+        );
+        ui.end_row();
+    }
     ui.label("");
     let mut fit = page.scale_to_fit;
     if ui.checkbox(&mut fit, crate::tl!("Fit to paper")).changed() {
@@ -1208,6 +1316,7 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
     if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), state) {
         (st.window, st.twist) = ([a.x, a.y, b.x, b.y], twist);
         st.page.plot_area = "window".into();
+        st.area_changed = true;
         set_temp(ctx, "plot_state", st);
     }
 }
@@ -1217,8 +1326,10 @@ pub(crate) fn set_flag(ctx: &egui::Context, id: &str, on: bool) {
     set_temp(ctx, id, on);
 }
 
-/// Plot areas for model space (a layout always plots its sheet).
+/// Plot areas for model space.
 const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
+/// Plot areas a layout offers: its whole sheet, its extents, a picked window or the live view.
+const LAYOUT_AREAS: &[&str] = &["layout", "extents", "window", "display"];
 
 /// The Plot dialog's settings until OK.
 #[derive(Clone, PartialEq)]
@@ -1240,18 +1351,30 @@ struct PlotState {
     twist: f64,
     /// Copies a system printer prints.
     copies: u32,
+    /// Whether the user changed the plot area in the dialog (so untouched stored `"view"` or
+    /// `"limits"` are not overwritten on Apply to Layout).
+    area_changed: bool,
     /// Model-space placement; stays outside PageSetup so layouts keep their existing behavior.
     center: bool,
     offset_mm: [f64; 2],
 }
 
-/// The page setup a plot of `target` starts from: the layout's, or model-space defaults (fitted
-/// extents on A4 in metric drawings, ANSI A otherwise).
+/// Load the dialog's `target` page setup, its window squared to the current Model view, and
+/// start without an area edit. Every reload of `st.page` goes through here so a previous
+/// sheet's window or area-change flag never carries over.
+fn reload_plot_page(d: &cadcraft_doc::Drawing, view_twist: f64, export: bool, st: &mut PlotState) {
+    let target = st.target.clone();
+    st.page = start_page(d, &target, export);
+    (st.window, st.twist) = plot_window_in_view(d, &target, &st.page, view_twist);
+    st.area_changed = false;
+}
+
+/// The page setup a plot of `target` starts from: the layout's (keeping its stored `plot_area`
+/// intact until changed), or model-space defaults (fitted extents on A4 in metric drawings, ANSI A
+/// otherwise).
 fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup {
     if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
-        let mut page = l.page.clone();
-        page.plot_area = "layout".into();
-        return page;
+        return l.page.clone();
     }
     // Model remembers only its plot style table.
     let plot_style_table = d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
@@ -1264,6 +1387,55 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
         page.height_mm = a4.height_mm;
     }
     page
+}
+
+/// The window a plot of `target` starts with: its saved one when it is a real box, else the
+/// extents of the space (model or the layout).
+fn plot_window_from(d: &cadcraft_doc::Drawing, target: &str, page: &cadcraft_doc::PageSetup) -> [f64; 4] {
+    if let Ok(w) = cadcraft_render::paper::window_from_array(page.plot_window) {
+        return [w.min.x, w.min.y, w.max.x, w.max.y];
+    }
+    let space = if target == "Model" { cadcraft_doc::Space::Model } else { cadcraft_doc::Space::Paper(target.to_string()) };
+    let ext = d.extents(&space);
+    // Why: a horizontal line's extents have no height; the plot window validator refuses them,
+    // so the dialog starts from a usable box instead.
+    let candidate = if ext.is_empty() { [0.0, 0.0, 12.0, 9.0] } else { [ext.min.x, ext.min.y, ext.max.x, ext.max.y] };
+    if cadcraft_render::paper::window_from_array(candidate).is_ok() { candidate } else { [0.0, 0.0, 12.0, 9.0] }
+}
+
+/// [`plot_window_from`] as a Model plot takes it, with the twist (radians) of the view it is
+/// square to: the window as the model view `view_twist` shows it, so in a turned view the corners
+/// are square to the screen (#3401). A layout's window is in its sheet's own frame, untwisted.
+fn plot_window_in_view(d: &cadcraft_doc::Drawing, target: &str, page: &cadcraft_doc::PageSetup, view_twist: f64) -> ([f64; 4], f64) {
+    let [x1, y1, x2, y2] = plot_window_from(d, target, page);
+    if target != "Model" {
+        return ([x1, y1, x2, y2], 0.0);
+    }
+    let t = view_twist;
+    let ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::new(x1, y1), cadcraft_geom::Vec2::new(x2, y2));
+    let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
+    let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
+    ([lo.x, lo.y, hi.x, hi.y], t)
+}
+
+/// Whether the dialog's plot window is a rectangle the plotter accepts. In Model space a turn of
+/// the view can make two world corners sharing X or Y a real window, so a twisted Model window is
+/// checked after turning its corners into the view frame (as the engine does), while the raw
+/// corners must still be finite. Layout windows keep their sheet frame and plain check.
+fn plot_window_ok(model: bool, window: [f64; 4], twist: f64) -> bool {
+    if !window.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let twist = if model { cadcraft_doc::Drawing::model_plot_twist(twist, cadcraft_geom::Vec2::ZERO).map_or(0.0, |(t, _)| t) } else { 0.0 };
+    if twist == 0.0 {
+        return cadcraft_render::paper::window_from_array(window).is_ok();
+    }
+    let a = cadcraft_geom::Vec2::new(window[0], window[1]).rotate(twist);
+    let b = cadcraft_geom::Vec2::new(window[2], window[3]).rotate(twist);
+    let w = cadcraft_geom::Bounds2::new(a, b);
+    let size = w.min.x.abs().max(w.min.y.abs()).max(w.max.x.abs()).max(w.max.y.abs());
+    let tol = 1e-9_f64.max(4.0 * f64::EPSILON * size);
+    w.min.is_finite() && w.max.is_finite() && w.width().is_finite() && w.height().is_finite() && w.width() > tol && w.height() > tol
 }
 
 /// [`plot_page`], and for Export to PDF as `exportpdf` alone plots it, on the sheet as it is: the
@@ -1385,8 +1557,26 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
         if style_label(page) != "None" || st.target == "Model" {
             o.insert("plotStyleTable".into(), json!(style_label(page)));
         }
+        // Every area is passed for a layout too: its Window, Extents or Display choice must reach
+        // the plotter, while unsupported stored layout areas (such as "view" or "limits") map to
+        // "layout" without mutating the page setup.
         if st.target == "Model" {
             o.insert("plotArea".into(), json!(page.plot_area));
+            if page.plot_area.eq_ignore_ascii_case("window") {
+                let [x1, y1, x2, y2] = st.window;
+                o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+                // The twist of the view the corners were picked in: the window is square to it.
+                o.insert("twist".into(), json!(st.twist.to_degrees()));
+            }
+        } else {
+            let area = cadcraft_render::paper::PlotArea::for_layout(&page.plot_area).as_str();
+            o.insert("plotArea".into(), json!(area));
+            if area == "window" {
+                let [x1, y1, x2, y2] = st.window;
+                o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+            }
+        }
+        if st.target == "Model" {
             if output != "svg" {
                 o.insert("center".into(), json!(st.center));
                 if !st.center {
@@ -1400,11 +1590,11 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 let unit_mm = if by_name { 1.0 } else { cadcraft_render::paper::model_unit_mm(page) };
                 o.insert("scale".into(), json!(page.scale * unit_mm));
             }
-            if page.plot_area == "window" {
-                let [x1, y1, x2, y2] = st.window;
-                o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
-                o.insert("twist".into(), json!(st.twist.to_degrees()));
+        } else {
+            if !page.scale_to_fit {
+                o.insert("scale".into(), json!(page.scale));
             }
+            o.insert("center".into(), json!(page.center));
         }
     }
     p
@@ -1432,7 +1622,13 @@ fn export_params(d: &cadcraft_doc::Drawing, st: &PlotState, preview_dpi: Option<
             }
             // The margins as the dialog shows them: they turn with the sheet.
             o.insert("margins".into(), json!(st.page.margins_mm));
-            // The layout's saved plot window and scale apply, unless Fit to paper is changed here.
+            // The layout's saved area, window and scale apply, unless changed in the dialog.
+            let same_area = st.page.plot_area.eq_ignore_ascii_case(&own.plot_area)
+                && (!st.page.plot_area.eq_ignore_ascii_case("window") || st.page.plot_window == own.plot_window);
+            if same_area {
+                o.remove("plotArea");
+                o.remove("window");
+            }
             if st.page.scale_to_fit == own.scale_to_fit {
                 o.remove("fit");
             } else if !st.page.scale_to_fit {
@@ -1462,7 +1658,8 @@ fn apply_params(st: &PlotState) -> Value {
         "scaleToFit": page.scale_to_fit,
         "lineweights": page.lineweights,
         "plotTransparency": page.plot_transparency,
-        "plotStyleTable": style_label(page),
+        "plotStyleTable": plot_style_param(page),
+        "center": page.center,
     });
     if let Some(o) = params.as_object_mut() {
         if custom_sheet(page) {
@@ -1474,8 +1671,25 @@ fn apply_params(st: &PlotState) -> Value {
         } else {
             o.insert("paper".into(), json!(page.paper));
         }
+        // Why: stored "view" or "limits" on a layout is kept until the user changes the area.
+        if st.area_changed {
+            o.insert("plotArea".into(), json!(page.plot_area));
+        }
+        if !page.scale_to_fit {
+            o.insert("scale".into(), json!(page.scale));
+        }
+        if page.plot_area.eq_ignore_ascii_case("window") {
+            let [x1, y1, x2, y2] = st.window;
+            o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+        }
     }
     params
+}
+
+/// Show the tab `target` (`Model` or a layout) so a pick happens in its space; false when the
+/// tab cannot be shown.
+fn show_target(app: &mut CadApp, target: &str) -> bool {
+    app.session.layout_space().tab_name() == target || app.run("layout.set", json!({ "name": target })).is_ok()
 }
 
 /// Whether the dialog's page is a sheet of the user's own size: no paper of its device (no
@@ -1520,35 +1734,31 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     if kept.is_none() {
         set_temp(ctx, PLOT_NOW, false);
     }
+    let view_twist = cadcraft_engine::cmd::plotters::view_twist(&app.session);
     let mut st = kept.unwrap_or_else(|| {
         let target = app.session.layout_space().tab_name().to_string();
-        let mut ext = d.extents(&cadcraft_doc::Space::Model);
-        if ext.is_empty() {
-            ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
-        }
-        // The extents as the model view shows them: in a turned view the window is square to the screen (#3401).
-        let t = cadcraft_engine::cmd::plotters::view_twist(&app.session);
-        let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
-        let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
+        let page = start_page(d, &target, export);
+        let (window, twist) = plot_window_in_view(d, &target, &page, view_twist);
         PlotState {
             generation,
             export,
             uid,
-            page: start_page(d, &target, export),
+            page,
             sheets: vec![target.clone()],
             target,
-            window: [lo.x, lo.y, hi.x, hi.y],
-            twist: t,
+            window,
+            twist,
             center: true,
             offset_mm: [0.0, 0.0],
             copies: 1,
+            area_changed: false,
         }
     });
     let before = st.clone();
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     let current = app.session.layout_space().tab_name().to_string();
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-        st.page = start_page(d, &st.target, export);
+        reload_plot_page(d, view_twist, export, &mut st);
     }
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1587,9 +1797,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             let menu = egui::ComboBox::from_id_salt("plot_layout").selected_text(shown(&st.target)).width(190.0).show_ui(ui, |ui| {
                 for n in &targets {
                     if ui.selectable_label(*n == st.target, shown(n)).clicked() && (*n != st.target || st.sheets.len() > 1) {
-                        st.page = start_page(d, n, export);
                         st.target = n.clone();
                         st.sheets = vec![n.clone()];
+                        reload_plot_page(d, view_twist, export, &mut st);
                     }
                 }
             });
@@ -1604,8 +1814,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                 if ui.small_button(crate::tl!("All layouts")).on_hover_text(crate::tl!("Every layout, in tab order (not the Model tab)")).clicked() {
                     st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
                     if let Some(first) = st.sheets.first().cloned() {
-                        st.page = start_page(d, &first, export);
                         st.target = first;
+                        reload_plot_page(d, view_twist, export, &mut st);
                     }
                 }
                 if ui.small_button(crate::tl!("Only this one")).clicked() {
@@ -1626,7 +1836,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                         toggle_sheet(&mut st.sheets, &targets, n, on);
                         // The target stays one of the ticked sheets: the dialog edits and previews it.
                         if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-                            st.page = start_page(d, &st.target, export);
+                            reload_plot_page(d, view_twist, export, &mut st);
                         }
                     }
                 }
@@ -1657,15 +1867,26 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                     let rows = if model {
                         // Model has no page setup: its paper says whether the scale is in inches.
                         let scale = Some(cadcraft_render::paper::model_unit_mm(&st.page));
-                        PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0 }
+                        PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0, svg: false }
                     } else {
-                        PageRows { device: !export, areas: &["layout"], scale: None, center: false, paper_mm: None, unit_mm }
+                        PageRows {
+                            device: !export,
+                            areas: LAYOUT_AREAS,
+                            scale: Some(unit_mm),
+                            center: true,
+                            paper_mm: None,
+                            unit_mm,
+                            svg: page_is_svg(&st.page, &choices),
+                        }
                     };
                     let placement = model.then_some((&mut st.center, &mut st.offset_mm, offset_supported));
                     if let Some((k, v)) = page_rows(ui, salt, &st.page, &rows, &choices, placement, false) {
                         if k == NEW_TABLE || k == EDIT_TABLE {
                             menu = Some((k, v));
                         } else {
+                            if k == "plotArea" {
+                                st.area_changed = true;
+                            }
                             apply_page_change(&mut st.page, k, &v);
                         }
                     }
@@ -1674,15 +1895,21 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                         ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(label.id);
                         ui.end_row();
                     }
-                    if model && st.page.plot_area == "window" {
-                        for (i, label) in [(0, crate::tl!("First corner")), (2, crate::tl!("Opposite corner"))] {
-                            ui.label(label);
+                    if st.page.plot_area.eq_ignore_ascii_case("window") {
+                        for i in [0, 2] {
+                            // Each field has its own name for a screen reader: the corner and the axis.
+                            let (corner_label, axis_names) = if i == 0 {
+                                (crate::tl!("First corner"), [crate::tl!("First corner X"), crate::tl!("First corner Y")])
+                            } else {
+                                (crate::tl!("Opposite corner"), [crate::tl!("Opposite corner X"), crate::tl!("Opposite corner Y")])
+                            };
+                            ui.label(corner_label);
                             ui.horizontal(|ui| {
-                                for (j, axis) in ["X", "Y"].iter().enumerate() {
-                                    let axis_label = ui.label(*axis);
+                                for (j, axis_label_text) in axis_names.into_iter().enumerate() {
+                                    let axis_label = ui.label(axis_label_text);
                                     let k = i + j;
                                     if let Some(slot) = st.window.get_mut(k)
-                                        && let Some(v) = num_field(ui, ("plot_window", k), *slot, Some(axis_label.id))
+                                        && let Some(v) = num_field(ui, ("plot_window", st.target.as_str(), k), *slot, Some(axis_label.id))
                                     {
                                         *slot = v;
                                     }
@@ -1693,10 +1920,31 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                         ui.label("");
                         pick = ui.button(crate::tl!("Window <")).on_hover_text(crate::tl!("Pick the window's corners in the drawing")).clicked();
                         ui.end_row();
+                        // Keep the dialog's page in step with corner edits so Export to PDF can tell
+                        // an edited window from the layout's saved one.
+                        st.page.plot_window = st.window;
                     }
                 });
                 sheet_sketch(ui, &st.page, &t);
             });
+        }
+        let svg_area_ok = model
+            || !page_is_svg(&st.page, &choices)
+            || matches!(
+                cadcraft_render::paper::PlotArea::for_layout(&st.page.plot_area),
+                cadcraft_render::paper::PlotArea::Layout | cadcraft_render::paper::PlotArea::Window
+            );
+        let valid_window = !st.page.plot_area.eq_ignore_ascii_case("window") || plot_window_ok(model, st.window, st.twist);
+        // Several sheets each plot with their own page setup, so the hidden target window cannot
+        // block OK (or Preview): only the single-sheet settings are validated here.
+        let window_ok = several || (svg_area_ok && valid_window);
+        let disabled_why = if !svg_area_ok {
+            crate::tl!("CADCraft SVG plots a layout's sheet or a window: choose Layout or Window, or plot with PDF or PNG.")
+        } else {
+            crate::tl!("The window needs a width and a height greater than 1e-9.")
+        };
+        if !window_ok {
+            ui.colored_label(t.warn, disabled_why);
         }
         ui.separator();
         // After the size rows, so text they dropped this pass no longer holds the buttons.
@@ -1715,18 +1963,32 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             };
             // With several sheets ticked there is no one page setup to save. Export to PDF keeps
             // none: the papers it offers may not be the ones the layout's printer has.
-            if !several && !export && ui.add_enabled(sized, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(hover).clicked() {
+            if !several
+                && !export
+                && ui
+                    .add_enabled(sized && window_ok, egui::Button::new(crate::tl!("Apply to Layout")))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(if !window_ok { disabled_why } else { crate::tl!("Type a paper size first") })
+                    .clicked()
+            {
                 action = Some(("pagesetup", apply_params(&st)));
             }
             preview = ui
-                .add_enabled(sized, egui::Button::new(crate::tl!("Preview")))
+                .add_enabled(sized && window_ok, egui::Button::new(crate::tl!("Preview")))
                 .on_hover_text(crate::tl!("The sheet as these settings plot it"))
+                .on_disabled_hover_text(if !window_ok { disabled_why } else { crate::tl!("Type a paper size first") })
                 .clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button(crate::tl!("Cancel")).clicked();
-                let plot = ui.add_enabled(!unresolved && sized, egui::Button::new(crate::tl!("OK")));
-                let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
-                clicked = plot.on_disabled_hover_text(why).clicked();
+                let ok_why = if unresolved {
+                    crate::tl!("Looking for the system printers")
+                } else if !window_ok {
+                    disabled_why
+                } else {
+                    crate::tl!("Type a paper size first")
+                };
+                let plot = ui.add_enabled(!unresolved && sized && window_ok, egui::Button::new(crate::tl!("OK")));
+                clicked = plot.on_disabled_hover_text(ok_why).clicked();
                 ok |= clicked;
             });
         });
@@ -1763,6 +2025,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         ok = false;
     }
     if pick {
+        // The corners are picked in the target's own space: show it first, or the canvas would
+        // still be the previously active tab and the picked points would land in its coordinates.
+        if !show_target(app, &st.target) {
+            return action;
+        }
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
         *open = false;
         pick_plot_window(app, ctx);
@@ -1978,6 +2245,7 @@ mod plot_dialog_tests {
             center: true,
             offset_mm: [0.0, 0.0],
             copies: 1,
+            area_changed: false,
         }
     }
 
@@ -2062,6 +2330,32 @@ mod plot_dialog_tests {
     }
 
     #[test]
+    fn an_unassigned_plot_style_is_sent_as_empty() {
+        let mut page = cadcraft_doc::PageSetup::default();
+        assert_eq!(plot_style_param(&page), "", "no table");
+        page.plot_style_table = "None".into();
+        assert_eq!(plot_style_param(&page), "", "the sentinel is no table");
+        page.plot_style_table = "monochrome.ctb".into();
+        assert_eq!(plot_style_param(&page), "monochrome.ctb");
+    }
+
+    #[test]
+    fn a_layouts_area_window_and_scale_reach_the_plot() {
+        let mut st = state("Layout1");
+        st.page.plot_area = "window".into();
+        st.window = [10.0, 20.0, 110.0, 70.0];
+        let p = plot_params(&st, None);
+        assert_eq!(p["plotArea"], json!("window"));
+        assert_eq!(p["window"], json!([[10.0, 20.0], [110.0, 70.0]]));
+        st.page.plot_area = "extents".into();
+        st.page.scale_to_fit = false;
+        st.page.scale = 0.5;
+        let p = plot_params(&st, None);
+        assert_eq!((p["plotArea"].as_str(), p["scale"].as_f64()), (Some("extents"), Some(0.5)));
+        assert!(p.get("window").is_none(), "extents has no stored window");
+    }
+
+    #[test]
     fn plot_center_and_offsets_are_model_only_and_omitted_for_svg() {
         let mut st = state("Model");
         assert_eq!(plot_params(&st, None)["center"], json!(true));
@@ -2087,7 +2381,320 @@ mod plot_dialog_tests {
         st.target = "Layout1".into();
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
         let params = plot_params(&st, None);
-        assert!(params.get("center").is_none() && params.get("offset").is_none(), "layout plots retain their page setup mapping");
+        assert!(params.get("offset").is_none(), "a layout has no model-space offset: {params}");
+        assert_eq!(params["center"], json!(st.page.center), "the layout's page setup centring reaches the plot");
+        assert_eq!(params["plotArea"], json!(st.page.plot_area), "the layout's area reaches the plot");
+    }
+
+    #[test]
+    fn a_degenerate_extents_window_falls_back_to_a_usable_box() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(100.0, 0.0, 0.0) }),
+        )
+        .unwrap();
+        let page = cadcraft_doc::PageSetup::default();
+        // A horizontal line has extents but no height: the validator refuses them.
+        assert_eq!(plot_window_from(&d, "Model", &page), [0.0, 0.0, 12.0, 9.0]);
+        d.add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(0.0, 100.0, 0.0) }),
+        )
+        .unwrap();
+        let w = plot_window_from(&d, "Model", &page);
+        assert!(cadcraft_render::paper::window_from_array(w).is_ok(), "real extents are kept: {w:?}");
+    }
+
+    #[test]
+    fn svg_layout_offers_only_its_sheet_or_window_area() {
+        let rows = |svg| PageRows { device: true, areas: LAYOUT_AREAS, scale: Some(1.0), center: true, paper_mm: None, unit_mm: 1.0, svg };
+        let mut page = cadcraft_doc::PageSetup { plot_area: "window".into(), ..Default::default() };
+        // The stored area stays listed so it can be changed back, but extents and display are not offered.
+        assert_eq!(rows(true).area_choices(&page), vec!["layout", "window"]);
+        page.plot_area = "view".into();
+        assert_eq!(rows(true).area_choices(&page), vec!["layout", "window"], "DXF named view falls back to the sheet");
+        page.plot_area = "display".into();
+        assert_eq!(rows(true).area_choices(&page), vec!["layout", "window", "display"]);
+        page.plot_area = "layout".into();
+        assert_eq!(rows(true).area_choices(&page), vec!["layout", "window"]);
+        assert_eq!(rows(false).area_choices(&page), LAYOUT_AREAS.to_vec());
+    }
+
+    #[test]
+    fn plot_page_keeps_view_separate_from_display() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = "view".into();
+        assert_eq!(plot_page(&d, "Layout1").plot_area, "view");
+        d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = "display".into();
+        assert_eq!(plot_page(&d, "Layout1").plot_area, "display");
+    }
+
+    #[test]
+    fn apply_layout_preserves_untouched_stored_view_and_limits_while_plot_params_falls_back() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        for stored in ["view", "limits"] {
+            d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = stored.into();
+            let mut st = PlotState {
+                generation: 0,
+                export: false,
+                uid: None,
+                page: plot_page(&d, "Layout1"),
+                sheets: vec!["Layout1".into()],
+                target: "Layout1".into(),
+                window: [0.0, 0.0, 10.0, 10.0],
+                copies: 1,
+                twist: 0.0,
+                area_changed: false,
+                center: false,
+                offset_mm: [0.0, 0.0],
+            };
+            assert!(apply_params(&st).get("plotArea").is_none(), "{stored}: untouched area is not overwritten");
+            assert_eq!(plot_params(&st, None)["plotArea"], json!("layout"), "{stored}: plot_params falls back to layout");
+
+            st.page.plot_area = "extents".into();
+            st.area_changed = true;
+            assert_eq!(apply_params(&st)["plotArea"], json!("extents"));
+            assert_eq!(plot_params(&st, None)["plotArea"], json!("extents"));
+        }
+    }
+
+    #[test]
+    fn area_label_is_case_insensitive_and_defaults_empty_to_layout() {
+        assert_eq!(area_label(""), "Layout");
+        assert_eq!(area_label("VIEW"), "View");
+        assert_eq!(area_label("Limits"), "Limits");
+        assert_eq!(area_label("window"), "Window");
+    }
+
+    #[test]
+    fn plot_dialog_disables_apply_to_layout_when_window_is_degenerate() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        let mut st = state("Layout1");
+        st.uid = drawing_uid(&app);
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 0.0, 0.0];
+
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, open): &mut (CadApp, bool)| {
+                let _ = plot(app, ui.ctx(), open, false);
+            },
+            (app, true),
+        );
+        set_temp(&h.ctx, "plot_state", st);
+        h.run_steps(3);
+        let apply = h.get_by_role_and_label(egui::accesskit::Role::Button, "Apply to Layout");
+        assert!(apply.accesskit_node().is_disabled(), "Apply to Layout must be disabled when window is degenerate");
+    }
+
+    /// With several sheets ticked each plots its own page setup; a degenerate hidden window on
+    /// the target sheet must not disable OK.
+    #[test]
+    fn plot_dialog_ok_stays_enabled_when_several_sheets_are_ticked() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        let mut st = state("Layout1");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.sheets = vec!["Layout1".into(), "Layout2".into()];
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 0.0, 0.0];
+
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, open): &mut (CadApp, bool)| {
+                let _ = plot(app, ui.ctx(), open, false);
+            },
+            (app, true),
+        );
+        set_temp(&h.ctx, "plot_state", st);
+        h.run_steps(3);
+        let ok = h.get_by_role_and_label(egui::accesskit::Role::Button, "OK");
+        assert!(!ok.accesskit_node().is_disabled(), "OK must stay enabled for several sheets with their own page setups");
+    }
+
+    /// In a turned Model view, a window's world corners can share X or Y yet have an area once
+    /// turned by the view twist. OK and Preview must stay enabled; a window that collapses after
+    /// the turn must still keep them disabled.
+    #[test]
+    fn plot_dialog_validates_a_twisted_model_window_in_the_view_frame() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let check = |mut st: PlotState, enabled: bool| {
+            let app = CadApp::new(Session::new(), crate::Services::default());
+            st.generation = PLOT_GEN.load(Ordering::Relaxed);
+            st.uid = drawing_uid(&app);
+            let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+                |ui, (app, open): &mut (CadApp, bool)| {
+                    let _ = plot(app, ui.ctx(), open, false);
+                },
+                (app, true),
+            );
+            set_temp(&h.ctx, "plot_state", st);
+            h.run_steps(3);
+            for label in ["OK", "Preview"] {
+                let button = h.get_by_role_and_label(egui::accesskit::Role::Button, label);
+                assert_eq!(!button.accesskit_node().is_disabled(), enabled, "{label} enabled state for {enabled}");
+            }
+        };
+
+        for window in [[0.0, 0.0, 10.0, 0.0], [0.0, 0.0, 0.0, 10.0]] {
+            let mut st = state("Model");
+            st.page.plot_area = "window".into();
+            st.window = window;
+            st.twist = std::f64::consts::FRAC_PI_4;
+            check(st, true);
+        }
+
+        let mut st = state("Model");
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = std::f64::consts::FRAC_PI_4;
+        check(st, false);
+    }
+
+    /// Reloading the page setup resets both the area-change flag and the window/twist, including
+    /// the deleted-target sync, "All layouts", and unticking the target sheet.
+    #[test]
+    fn plot_dialog_reloads_clear_the_area_flag_and_window() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let setup = |app: &mut CadApp| {
+            app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[10, 20], [60, 45]] })).unwrap();
+            app.run("pagesetup", json!({ "layout": "Layout2", "plotArea": "window", "window": [[100, 200], [300, 400]] })).unwrap();
+        };
+        let build = |app: CadApp, st: PlotState| {
+            let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+                |ui, (app, open): &mut (CadApp, bool)| {
+                    let _ = plot(app, ui.ctx(), open, false);
+                },
+                (app, true),
+            );
+            set_temp(&h.ctx, "plot_state", st);
+            h.run_steps(3);
+            h
+        };
+
+        // First sync: the target layout was deleted, so the dialog falls back to Layout2.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        setup(&mut app);
+        let mut st = state("Layout1");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.target = "Gone".into();
+        st.sheets = vec!["Gone".into(), "Layout2".into()];
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = 0.5;
+        st.area_changed = true;
+        let h = build(app, st);
+        let st = temp::<PlotState>(&h.ctx, "plot_state").unwrap();
+        assert_eq!((st.target.as_str(), st.sheets.as_slice()), ("Layout2", &["Layout2".to_string()][..]));
+        assert_eq!(st.window, [100.0, 200.0, 300.0, 400.0]);
+        assert!(!st.area_changed, "a reloaded page must not keep the old area edit");
+
+        // "All layouts" reloads the first layout and clears both stale fields.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        setup(&mut app);
+        let mut st = state("Model");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.sheets = vec!["Model".into(), "Layout2".into()];
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = 0.5;
+        st.area_changed = true;
+        let mut h = build(app, st);
+        h.get_by_label("Plot several sheets").click();
+        h.run_steps(2);
+        h.get_by_label("All layouts").click();
+        h.run_steps(3);
+        let st = temp::<PlotState>(&h.ctx, "plot_state").unwrap();
+        assert_eq!(st.target, "Layout1");
+        assert_eq!(st.window, [10.0, 20.0, 60.0, 45.0]);
+        assert_eq!(st.twist, 0.0);
+        assert!(!st.area_changed, "All layouts reloads the page setup");
+
+        // Unticking the target sheet moves to Layout2 and reloads its window and area flag.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        setup(&mut app);
+        let mut st = state("Layout1");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.sheets = vec!["Layout1".into(), "Layout2".into()];
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = 0.5;
+        st.area_changed = true;
+        let mut h = build(app, st);
+        h.get_by_label("Plot several sheets").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Layout1").click();
+        h.run_steps(3);
+        let st = temp::<PlotState>(&h.ctx, "plot_state").unwrap();
+        assert_eq!((st.target.as_str(), st.sheets.as_slice()), ("Layout2", &["Layout2".to_string()][..]));
+        assert_eq!(st.window, [100.0, 200.0, 300.0, 400.0]);
+        assert_eq!(st.twist, 0.0);
+        assert!(!st.area_changed, "ticking sheets reloads the page setup");
+    }
+
+    #[test]
+    fn pagesetup_window_corner_ids_are_distinct_per_layout() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[10.0, 20.0], [110.0, 70.0]] })).unwrap();
+        app.run("pagesetup", json!({ "layout": "Layout2", "plotArea": "window", "window": [[50.0, 60.0], [250.0, 160.0]] })).unwrap();
+
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 560.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, open): &mut (CadApp, bool)| {
+                let _ = page_setup(app, ui.ctx(), open);
+            },
+            (app, true),
+        );
+        set_temp(&h.ctx, "pagesetup_sel", "Layout1".to_string());
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").type_text("999");
+        h.run_steps(2);
+        let typed =
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").accesskit_node().value().unwrap_or_default().to_string();
+        assert!(typed.contains("999"), "expected uncommitted text in Layout1, got {typed:?}");
+
+        // Switch selected layout without blurring or committing the edit: if the corner fields shared
+        // a widget ID across layouts, Layout2 would inherit Layout1's focused draft buffer ("999").
+        set_temp(&h.ctx, "pagesetup_sel", "Layout2".to_string());
+        h.run_steps(3);
+        let switched =
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").accesskit_node().value().unwrap_or_default().to_string();
+        assert!(!switched.contains("999"), "Layout2 must not inherit Layout1's uncommitted text, got {switched:?}");
+        assert!(switched == "50" || switched == "50.0", "Layout2 should display its own first corner X, got {switched:?}");
+    }
+
+    #[test]
+    fn picking_switches_to_the_target_tab_first() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("layout.set", json!({ "name": "Model" })).unwrap();
+        assert!(show_target(&mut app, "Layout1"));
+        assert_eq!(app.session.layout_space().tab_name(), "Layout1");
+        assert!(!show_target(&mut app, "No Such Layout"));
+        assert_eq!(app.session.layout_space().tab_name(), "Layout1", "a failed switch leaves the tab alone");
     }
 
     #[test]
@@ -2598,6 +3205,8 @@ mod page_setup_selection_tests {
         assert_eq!(one, json!({ "layout": "Layout1", "paper": "A3" }));
         let many = pagesetup_change(&["Layout1".to_string(), "Sheet 3".to_string()], "Sheet 3", "plotStyleTable", json!("monochrome.ctb"));
         assert_eq!(many, json!({ "layouts": ["Layout1", "Sheet 3"], "plotStyleTable": "monochrome.ctb" }));
+        let window = pagesetup_change(&["Layout1".to_string(), "Sheet 3".to_string()], "Sheet 3", "window", json!([[0, 0], [10, 10]]));
+        assert_eq!(window, json!({ "layouts": ["Layout1", "Sheet 3"], "window": [[0, 0], [10, 10]] }));
         // And the engine takes exactly that.
         let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
         app.run("layout.new", json!({ "name": "Sheet 3" })).unwrap();

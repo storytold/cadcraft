@@ -90,9 +90,12 @@ pub struct PdfOptions {
     /// Flate-compress the content stream.
     pub compress: bool,
     pub title: String,
-    /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
-    /// instead of the extents. Ignored for layouts.
+    /// A plot rectangle (drawing units): in model space the area to plot instead of the extents;
+    /// in a layout a window plot's corners, which override the page setup's saved window.
     pub window: Option<Bounds2>,
+    /// The plot area asked for this plot; `None` uses the page setup's. Model space defaults to
+    /// the extents.
+    pub plot_area: Option<paper::PlotArea>,
     /// Model space, with [`PdfOptions::window`]: the twist (radians, as VIEWTWIST) of the view the
     /// window was picked in (#3401). The window is then square to that view (drawing coordinates
     /// turned by it about the origin) and the plot turns by it instead of by the current view, so
@@ -151,6 +154,7 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            plot_area: None,
             twist: None,
             window_in_view: false,
             layers: true,
@@ -169,9 +173,9 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
-    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
-    /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
+    /// plotArea?: layout|extents|window|display|limits (display: window already in view
+    /// coordinates), window?: [[x1, y1], [x2, y2]], twist?: degrees (with a window, the view it is
+    /// square to), lineweights?, compress?, title?, margins?: [l, b, r, t] (mm), hyperlinks?: bool,
     /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
@@ -198,6 +202,7 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            plot_area: v.get("plotArea").and_then(Value::as_str).and_then(paper::PlotArea::parse),
             twist: num("twist").map(f64::to_radians),
             window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
@@ -312,7 +317,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         Some(Value::String(a)) if a.eq_ignore_ascii_case("all") => {
             let mut layouts: Vec<_> = d.layouts.iter().collect();
             layouts.sort_by_key(|l| l.tab_order);
-            let model = (!d.model.is_empty()).then_some(Space::Model);
+            let model = (!d.model.is_empty() && o.plot_area != Some(paper::PlotArea::Layout)).then_some(Space::Model);
             let spaces: Vec<Space> = model.into_iter().chain(layouts.iter().map(|l| Space::Paper(l.name.clone()))).collect();
             pdf_items_noted(d, &sheet_items(&spaces, &o), &o)
         }
@@ -674,9 +679,35 @@ pub(crate) fn saved_half_turn_fits(page: &PageSetup, (w, h, rotation): (f64, f64
 
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
-    let saved = with_saved_setup(d, space, o);
-    let o = &saved;
     let page = page_for(d, space, o)?;
+    // Why: an explicit `fit: false` with no scale asks for the plain 1:1 sheet of a layout, as the
+    // Plot dialog's unchecked "Fit to paper" always did; it is not a 1:1 of the saved window.
+    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none() && o.plot_area.is_none() && o.window.is_none();
+    let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
+    let explicit = if plain { None } else { o.window };
+    let display = if o.window_in_view { o.window } else { None };
+    let frame = paper::resolve_plot_frame(d, space, &page, asked, explicit, display).map_err(IoError::Format)?;
+    let fit = match (o.fit, o.scale) {
+        (Some(fit), _) => fit,
+        // Why: a scale option overrides a saved "scale to fit" (the two cannot both apply).
+        (None, Some(_)) => false,
+        (None, None) => frame.fit,
+    };
+    // Why: the legacy plain-sheet shortcut keeps its 1:1, not the sheet's saved scale.
+    let scale = if fit {
+        None
+    } else if plain {
+        o.scale
+    } else {
+        o.scale.or(frame.scale)
+    };
+    let window = frame.window;
+    let saved_framed = space.is_paper() && (window.is_some() || matches!(frame.area, paper::PlotArea::Extents | paper::PlotArea::Display));
+    let center = match o.center {
+        Some(center) => center,
+        None if saved_framed => frame.center && o.offset.is_none(),
+        None => frame.center,
+    };
     // The landscape flag accounts for the quarter-turn parity, but loses which of the two
     // opposite directions the file requested. Match the short and long sides independently of
     // dimension order, allowing small device-reported size differences but not a change of
@@ -713,13 +744,12 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         ropts.view_center = c;
     }
     let k = unit_mm * PT_PER_MM;
-    let window = o.window.filter(|w| !w.is_empty());
     let window_twist = window_turn(o, twist);
     let window_bounds = window.map(|w| turned_bounds(w, window_twist));
-    let fit = o.fit.unwrap_or(matches!(space, Space::Model));
+    // Chord tolerance: TOLERANCE_MM on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
     let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
-    let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
+    let est = plot_scale(&estimate_bounds, &sheet, fit, scale);
     let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
@@ -728,13 +758,23 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let pen_scale = if fit && window.is_none() { 1.0 } else { est };
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts });
     let b = window_bounds.unwrap_or(list.bounds);
-    let s = plot_scale(&b, &sheet, fit, o.scale);
+    let s = plot_scale(&b, &sheet, fit, scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
-    // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
-    let placed = fit || window.is_some() || o.extents || matches!(space, Space::Model);
+    // Extents (and Display with no live view) are placed by the drawn bounds too; only a whole
+    // layout sheet keeps its sheet origin.
+    let framed = matches!(space, Space::Model) || window.is_some() || matches!(frame.area, paper::PlotArea::Extents | paper::PlotArea::Display);
+    let placed = fit || framed;
     let map = if placed {
-        let by = if window.is_some() || o.extents { &Space::Model } else { space };
-        let (from, to) = placement(by, &b, fit, &sheet, o);
+        let mut placed_o = o.clone();
+        placed_o.center = Some(center);
+        if saved_framed
+            && placed_o.offset.is_none()
+            && !center
+            && let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page)
+        {
+            placed_o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
+        }
+        let (from, to) = placement(framed, &b, fit, &sheet, &placed_o);
         Map { from, s, to, k }
     } else {
         Map { from: Vec2::ZERO, s, to: Vec2::ZERO, k }
@@ -747,7 +787,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         // Clip to the placed window (#3087). A turned world window also gets a polygon clip below.
         Some(w) => {
             let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
-            Bounds2::new(c.min * k, c.max * k)
+            let hit = Bounds2::new(c.min * k, c.max * k);
+            // Why: an intersection with no area is a blank sheet; a zero-size clip is not
+            // `is_empty` and would still write marks for objects outside it.
+            if hit.width() > 0.0 && hit.height() > 0.0 { hit } else { Bounds2::EMPTY }
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
         None => Bounds2::new(Vec2::ZERO, media),
@@ -777,9 +820,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     Ok(SheetPage { media, half_turn, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
 }
 
-/// Source and destination origins for the shared model-space PDF/PNG placement behavior.
-pub(crate) fn placement(space: &Space, bounds: &Bounds2, fit: bool, sheet: &Sheet, o: &PdfOptions) -> (Vec2, Vec2) {
-    if matches!(space, Space::Model) {
+/// Source and destination origins for the shared PDF/PNG placement of model space or a framed
+/// part of a layout (`framed`); a whole layout sheet is centred when fitted, else 1:1.
+pub(crate) fn placement(framed: bool, bounds: &Bounds2, fit: bool, sheet: &Sheet, o: &PdfOptions) -> (Vec2, Vec2) {
+    if framed {
         let from = if bounds.is_empty() {
             Vec2::ZERO
         } else if o.center.unwrap_or(true) {
@@ -1058,9 +1102,11 @@ fn write_page(
         (true, true) => Transform::from_row(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
     };
     surface.push_transform(&to_page);
-    // Clip to the plot area.
+    // Clip to the plot area; an empty plot area draws no marks at all.
     let mut drawn = Ok(());
-    if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
+    if !p.clip_pt.is_empty()
+        && let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max)
+    {
         surface.push_clip_path(&clip, &FillRule::NonZero);
         if let Some(poly) = poly.as_ref() {
             surface.push_clip_path(poly, &FillRule::NonZero);
@@ -1886,7 +1932,7 @@ mod extents_placement_tests {
         });
         let m = map(&d, json!({"fit": false}));
         assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "fit: false without a scale is the plain plot");
-        for area in ["layout", "display", "limits", "view"] {
+        for area in ["layout", "limits", "view"] {
             let d = drawing(|p| {
                 p.plot_area = area.into();
                 p.center = true;
@@ -1895,5 +1941,14 @@ mod extents_placement_tests {
             let m = map(&d, json!({}));
             assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "plot area {area}");
         }
+        // Display is placed by its drawn bounds like the extents, with its saved placement.
+        let d = drawing(|p| {
+            p.plot_area = "display".into();
+            p.center = false;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({}));
+        assert_eq!(m.s, 1.0, "display keeps the saved 1:1 scale");
+        assert!(rect_min_on_sheet(&m).dist(printable_min() + Vec2::new(12.0, 7.0)) < 1e-9, "display uses its saved placement");
     }
 }

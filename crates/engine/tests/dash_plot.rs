@@ -6,11 +6,15 @@
 //! are process-wide and set once (`set_io` keeps the first value), so in `tests/it` they would
 //! change what the other tests' saves and plots do, by test order.
 
+use cadcraft_doc::{Common, EntityKind, Line, Space};
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, set_plotter_store};
 use cadcraft_engine::{Input, Session};
+use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
+#[path = "../../io/tests/support/pdf_read.rs"]
+mod pdf_read;
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
 
@@ -587,38 +591,26 @@ fn store_plot_area(s: &mut Session, layout: &str, area: &str, window: [f64; 4]) 
 #[test]
 fn a_layout_is_offered_the_plot_area_it_really_plots() {
     let mut s = session();
-    let dir = TempDir::new("dash-plot-layout-area");
     s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
-    let sheet = out(&dir, "sheet.pdf");
-    s.execute("plot", &json!({ "layout": "Layout1", "fit": false, "scale": 1, "path": sheet })).unwrap();
 
-    // A stored area that changes nothing in a plot (and a window with no size) is the sheet.
-    for (area, window) in [("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
+    // A stored area that a layout now plots is what -PLOT offers; limits and degenerate
+    // windows fall back to the sheet, so Layout is offered instead.
+    for (area, window, shown) in
+        [("extents", [0.0; 4], "Extents"), ("display", [0.0; 4], "Display"), ("limits", [0.0; 4], "Layout"), ("window", [0.0; 4], "Layout")]
+    {
         store_plot_area(&mut s, "Layout1", area, window);
         s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
         let question = asked(&s);
-        assert!(question.to_lowercase().contains("plot area") && question.contains("<Layout>"), "stored {area}: {question}");
-        for other in ["E", "D", "W", "V"] {
-            let said = s.log.len();
-            s.cmdline(other).unwrap();
-            assert_eq!(asked(&s), question, "stored {area}: `{other}` is not what a layout plots");
-            assert!(s.log.len() > said, "`{other}` is told why it is refused");
-        }
-        let pdf = out(&dir, &format!("{area}.pdf"));
-        s.script(&format!("L 1=1 0,0 Y\n.\nY N N N\n{pdf}\nN Y\n")).unwrap();
-        assert!(s.current_prompt().is_none(), "stored {area}: the command ended: {:?}", s.current_prompt());
-        assert!(std::fs::read(&pdf).unwrap() == std::fs::read(&sheet).unwrap(), "stored {area}: the sheet is what is plotted");
-        assert_eq!(page(&mut s, "Layout1")["plotArea"], area, "saving answered No: the stored area stays");
+        assert!(question.to_lowercase().contains("plot area") && question.contains(&format!("<{shown}>")), "stored {area}: {question}");
+        s.input(Input::Cancel).unwrap();
     }
 
-    // A real stored window is what the plot covers: it is shown, and the sheet is refused.
+    // A real stored window is what the plot covers: it is shown as the default.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
     for device in ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"] {
         s.script(&format!("-PLOT Y\nLayout1\n{device}\n\nM P N\n")).unwrap();
         let question = asked(&s);
         assert!(question.contains("<Window>"), "{device}: {question}");
-        s.cmdline("L").unwrap();
-        assert_eq!(asked(&s), question, "{device}: the stored window is plotted, not the sheet");
         s.input(Input::Cancel).unwrap();
     }
 
@@ -627,8 +619,6 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
     let question = asked(&s);
     assert!(question.contains("<Extents>"), "{question}");
-    s.cmdline("L").unwrap();
-    assert_eq!(asked(&s), question, "the stored extents are plotted, not the sheet");
     s.input(Input::Cancel).unwrap();
 
     // -PAGESETUP shows what the file stored and keeps it unless Layout is answered.
@@ -639,6 +629,99 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert_eq!(page(&mut s, "Layout1")["plotArea"], "extents");
+}
+
+/// Pressing Enter at -PAGESETUP's plot area prompt preserves stored `"view"` and `"limits"` on a
+/// layout without overwriting them to `"layout"`; an explicit `L` answer switches to `"layout"`.
+#[test]
+fn dash_pagesetup_enter_preserves_stored_view_and_limits() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+
+    for (stored, shown) in [("view", "<View>"), ("limits", "<Limits>")] {
+        store_plot_area(&mut s, "Layout1", stored, [0.0; 4]);
+        s.script("-PAGESETUP\nLayout1\n\n\nM P N\n").unwrap();
+        assert!(asked(&s).contains(shown), "stored {stored}: {}", asked(&s));
+        s.cmdline("").unwrap();
+        s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
+        assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+        assert_eq!(page(&mut s, "Layout1")["plotArea"], stored);
+    }
+
+    // Explicitly answering Layout overwrites stored `"view"` to `"layout"`.
+    store_plot_area(&mut s, "Layout1", "view", [0.0; 4]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\nL\n1=1 0,0 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert_eq!(page(&mut s, "Layout1")["plotArea"], "layout");
+}
+
+/// A typed Window answer is a request for new corners, even when the layout already stores one.
+#[test]
+fn an_explicit_window_answer_picks_new_corners() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+    assert!(asked(&s).contains("<Window>"), "{}", asked(&s));
+    s.cmdline("W").unwrap();
+    let question = asked(&s);
+    assert!(question.to_lowercase().contains("lower left corner"), "typed Window asks for the corners: {question}");
+    s.input(Input::Cancel).unwrap();
+}
+
+/// CADCraft SVG plots a layout's sheet or its saved window; -PLOT offers both and refuses extents
+/// or display instead of saving an SVG the preview would not match.
+#[test]
+fn a_layout_svg_plot_offers_its_saved_window_and_refuses_extents() {
+    let mut s = session();
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\nCADCraft SVG\nA4\nM P N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<Window>"), "{question}");
+    s.cmdline("E").unwrap();
+    assert_eq!(asked(&s), question, "Extents is refused, the question is asked again");
+    s.cmdline("W").unwrap();
+    assert!(asked(&s).to_lowercase().contains("lower left corner"), "Window asks for its corners");
+    s.input(Input::Cancel).unwrap();
+}
+
+/// Enter at the area question keeps the `<Window>` it shows: the saved window is plotted, so a
+/// mark inside it stays and one outside it does not.
+#[test]
+fn enter_keeps_the_shown_window_and_plots_only_it() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-enter-window");
+    let pdf = out(&dir, "window.pdf");
+    let sp = Space::Paper("Layout1".into());
+    {
+        let d = s.doc_mut().unwrap();
+        d.add(&sp, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(40.0, 40.0, 0.0) })).unwrap();
+        d.add(&sp, Common::default(), EntityKind::Line(Line { a: Vec3::new(60.0, 60.0, 0.0), b: Vec3::new(90.0, 90.0, 0.0) })).unwrap();
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.plot_area, page.plot_window) = ("window".into(), [0.0, 0.0, 50.0, 50.0]);
+        (page.scale_to_fit, page.scale, page.center) = (false, 1.0, true);
+    }
+    // Enter at the area question (the blank line after the orientation answers).
+    s.script(&format!("-PLOT Y\nLayout1\nCADCraft PDF\nA4\nM P N\n\n1=1\n0,0\nY\n.\nY N N N\n{pdf}\nN Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let doc = pdf_read::read(&std::fs::read(&pdf).unwrap());
+    let clip = pdf_read::clip_rect(doc.content()).expect("a plot area clip");
+    let inside = |p: (f64, f64)| p.0 >= clip[0] && p.0 <= clip[2] && p.1 >= clip[1] && p.1 <= clip[3];
+    let mut segments = Vec::new();
+    let mut start = None;
+    for o in pdf_read::drawn(doc.content()) {
+        match o.op.as_str() {
+            "m" if o.nums.len() >= 2 => start = Some((o.nums[0], o.nums[1])),
+            "l" if o.nums.len() >= 2 => {
+                if let Some(a) = start.replace((o.nums[0], o.nums[1])) {
+                    segments.push((a, (o.nums[0], o.nums[1])));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(segments.iter().any(|(a, b)| inside(*a) && inside(*b)), "the mark inside the window is kept: {segments:?} clip {clip:?}");
+    assert!(segments.iter().any(|(a, b)| !inside(*a) && !inside(*b)), "the mark outside the window is clipped: {segments:?} clip {clip:?}");
 }
 
 /// An SVG plot of a layout places the saved window by the stored centring and plot offset, so
@@ -662,7 +745,7 @@ fn an_svg_device_places_a_layouts_saved_window_but_plots_the_sheet_for_saved_ext
     // A saved window: the stored offset is the default, and an answered one is plotted.
     store(&mut s, "window", [0.0, 0.0, 100.0, 50.0]);
     let plot = |s: &mut Session, name: &str, answer: &str| -> Vec<u8> {
-        s.script("-PLOT Y\nLayout1\n\n\nM P N\nW 1=1\n").unwrap();
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\n\n1=1\n").unwrap();
         assert!(asked(s).contains("<20,15>"), "{}", asked(s));
         s.cmdline(answer).unwrap();
         let path = out(&dir, name);
@@ -889,7 +972,7 @@ fn the_offset_question_of_a_layout_with_stored_extents_follows_the_stored_placem
     assert!(off_centre == saved, "an answered offset beats the stored centring");
     // A stored window is placed the same way.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
-    s.script("-PLOT Y\nLayout1\n\n\nM P N\nW 1=1\n").unwrap();
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n\n1=1\n").unwrap();
     assert!(asked(&s).contains("<Center>"), "{}", asked(&s));
     s.input(Input::Cancel).unwrap();
     // -PAGESETUP stores the answered placement on the layout.
