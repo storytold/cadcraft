@@ -391,6 +391,13 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
             });
         }
+        // The wheel goes through the Start tab and the drawings, also those without a tab in view.
+        let at = if app.ui.start_tab { 0 } else { current.map_or(0, |i| i + 1) };
+        match crate::tab_wheel::turned_to(ui, r, at, titles.len() + 1) {
+            Some(0) => app.ui.start_tab = true,
+            Some(i) => switch_to = Some(i - 1),
+            None => {}
+        }
         if let Some(i) = switch_to {
             // Picking a drawing, even the current one, brings its tab into view.
             ui.ctx().data_mut(|d| d.insert_temp(run_id, (plan.shown.start, uid, false)));
@@ -666,6 +673,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         let clip = Rect::from_min_max(r.min, pos2(limit.max(r.left()), r.bottom()));
         let tp = p.with_clip_rect(clip);
         let mut switch = None;
+        let tabs_left = x;
         for (i, (name, (g, cut))) in tabs.iter().zip(labels).enumerate() {
             if i > 0 && !shown.contains(&(i - 1)) {
                 continue;
@@ -724,6 +732,10 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 });
             });
+        }
+        let bar = Rect::from_min_max(pos2(tabs_left, r.top()), pos2(x, r.bottom())).intersect(clip);
+        if let Some(to) = active_tab.and_then(|a| crate::tab_wheel::turned_to(ui, bar, a, tabs.len())) {
+            switch = tabs.get(to).cloned();
         }
         if let Some(n) = switch {
             let _ = app.run("layout.set", json!({ "name": n }));

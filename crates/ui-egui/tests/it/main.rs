@@ -90,6 +90,7 @@ mod spacemouse_questions;
 mod status_bar_toggles;
 mod style_dialogs;
 mod system_cursor;
+mod tab_wheel;
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
 mod text_double_click;
