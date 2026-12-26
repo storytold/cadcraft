@@ -451,6 +451,7 @@ fn read_budgeted(
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    crate::dxf_ext::drop_rounded_dim_colors(&mut d);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
         d.header.set_i64("IMAGEFRAME", mode);

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb, nearest_aci};
 use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, LayerState, Parametric, PlotStyleTable};
 use cadcraft_render::Arrowhead;
 use craft_dxf::{Tag, Version};
@@ -684,6 +684,64 @@ fn read_dimvar_list(
         }
     }
     out
+}
+
+/// Xdata list of the true colours among dimension variables, whose groups only hold an index.
+const DIMRGB_LIST: &str = "DIMRGB";
+
+/// The RGB of a dimension variable's value (the JSON of a [`Color`]) that is a true colour.
+fn true_color(v: &Value) -> Option<Rgb> {
+    if let Ok(Color::True(rgb)) = serde_json::from_value(v.clone()) { Some(rgb) } else { None }
+}
+
+/// The true colours among a style's or an object's dimension variables, as CADCraft xdata:
+/// `1000 DIMRGB`, `1002 {`, then per colour `1070 code` and `1000 r,g,b`, `1002 }`. Nothing
+/// without one.
+pub(crate) fn true_colors_xdata(fields: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let mut list = Vec::new();
+    for (k, v) in fields {
+        let Some((field, (code, K::Color))) = DimStyle::field_name(k).and_then(|f| Some((f, dim_code(f)?))) else { continue };
+        if let Some(rgb) = canonical(field, v).as_ref().and_then(true_color) {
+            list.extend([Tag::i(1070, i64::from(code)), Tag::s(1000, Color::True(rgb).name())]);
+        }
+    }
+    if list.is_empty() {
+        return list;
+    }
+    [Tag::s(1000, DIMRGB_LIST), Tag::s(1002, "{")].into_iter().chain(list).chain([Tag::s(1002, "}")]).collect()
+}
+
+/// Give the colours in `fields` the true colours [`true_colors_xdata`] wrote. A colour whose group
+/// no longer holds the index nearest to the true colour was changed by another program and stays.
+pub(crate) fn restore_true_colors(tags: &[Tag], fields: &mut serde_json::Map<String, Value>) {
+    let list = xdata_list(xdata(tags, APP), DIMRGB_LIST);
+    let list = list.get(..list.len().min(MAX_XDATA_ITEMS)).unwrap_or(&[]);
+    for [code, color] in list.as_chunks::<2>().0 {
+        if code.code != 1070 || color.code != 1000 {
+            continue;
+        }
+        let Some((field, K::Color)) = i32::try_from(code.i64()).ok().and_then(dim_field) else { continue };
+        let Some(color @ Color::True(_)) = Color::parse(&color.str()) else { continue };
+        let index = serde_json::to_value(Color::from_aci(color.to_aci())).ok();
+        if let (true, Ok(v)) = (fields.get(field) == index.as_ref(), serde_json::to_value(color)) {
+            fields.insert(field.to_string(), v);
+        }
+    }
+}
+
+/// Remove the header's dimension colours that are the index nearest to the current style's true
+/// colour: the header has no room for the true colour, and the index would read as an override of
+/// the style ([`Drawing::dim_overrides`]).
+///
+/// [`Drawing::dim_overrides`]: cadcraft_doc::Drawing::dim_overrides
+pub(crate) fn drop_rounded_dim_colors(d: &mut cadcraft_doc::Drawing) {
+    let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")).and_then(|st| serde_json::to_value(st).ok()) else { return };
+    for (var, field) in cadcraft_doc::DIMVARS {
+        let Some(rgb) = style.get(*field).and_then(true_color) else { continue };
+        if d.header.get(var).and_then(cadcraft_doc::HVal::as_i64) == Some(i64::from(nearest_aci(rgb))) {
+            d.header.vars.remove(*var);
+        }
+    }
 }
 
 /// Xdata marker of the paper-space viewport (id 1) the writer adds to layouts that have none;

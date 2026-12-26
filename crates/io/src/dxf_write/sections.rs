@@ -334,13 +334,17 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         if s.annotative {
             annotative_xdata(w);
         }
-        if !newer.t.is_empty() {
+        let colors = v.as_object().map(dxf_ext::true_colors_xdata).unwrap_or_default();
+        if !newer.t.is_empty() || !colors.is_empty() {
             w.s(1001, dxf_ext::APP);
+        }
+        if !newer.t.is_empty() {
             w.s(1000, dxf_ext::DIMVARS_LIST);
             w.s(1002, "{");
             w.xdata(newer.t);
             w.s(1002, "}");
         }
+        w.xdata(colors);
     }
     w.s(0, "ENDTAB");
 }

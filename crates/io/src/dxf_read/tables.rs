@@ -298,6 +298,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                         fields.insert(field, v);
                     }
                 }
+                crate::dxf_ext::restore_true_colors(tg, &mut fields);
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
                 dim_style_names.put(&mut d.dim_styles, &name, st);
