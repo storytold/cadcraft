@@ -35,6 +35,8 @@ pub struct CmdLine {
     pub expanded: bool,
     /// Dragging the history's top edge: (pointer y, line count) when the drag started.
     resize_from: Option<(f32, usize)>,
+    /// Dragging a side edge of the floating bar: how far outside the edge the pointer took hold.
+    widen_from: Option<f32>,
     /// The Dynamic Input options menu at the cursor (Down Arrow at a prompt with keywords).
     pub options: Option<crate::dyninput::OptionsMenu>,
     /// The text whose second Dynamic Input value Tab locked; the lock holds while it is unchanged.
@@ -855,6 +857,22 @@ pub fn dock(app: &mut CadApp, area: Rect) -> Rect {
     app.cmd.strip.map_or(area, |strip| area.with_max_y(strip.top()))
 }
 
+/// The widths, in points, a floating command line can be set to.
+pub const BAR_WIDTHS: std::ops::RangeInclusive<f32> = 360.0..=8192.0;
+
+/// `width` as a width the floating command line can have, in whole points as Options shows it; `None` when it is not a number.
+pub fn valid_width(width: f64) -> Option<f32> {
+    width.is_finite().then(|| (width as f32).round().clamp(*BAR_WIDTHS.start(), *BAR_WIDTHS.end()))
+}
+
+/// The floating command bar at the bottom-centre of `canvas`: as wide as the user made it, or else
+/// 48 % of the canvas (360 to 760 points), and never wider than the canvas minus 8 points.
+fn floating_bar(app: &CadApp, canvas: Rect) -> Rect {
+    let width = app.ui.cmdline_width.and_then(|w| valid_width(w.into())).unwrap_or_else(|| (canvas.width() * 0.48).clamp(360.0, 760.0));
+    let w = width.min((canvas.width() - 8.0).max(0.0));
+    Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - BAR_H - 10.0), vec2(w, BAR_H))
+}
+
 fn visible_lines(app: &CadApp, canvas: Rect, bar: Rect) -> usize {
     let canvas = app.cmd.strip.unwrap_or(canvas);
     let available = ((bar.top() - canvas.top() - 8.0).max(0.0) / LINE_H) as usize;
@@ -962,20 +980,14 @@ impl PromptLayout {
 }
 
 /// Draw the command bar and its history. Docked, they fill the strip [`dock`] took below `canvas`.
-/// Otherwise they float over the bottom-centre of `canvas`; the bar is 48 % of the canvas width,
-/// clamped to 360–760 points and never wider than the canvas minus 8 points.
+/// Otherwise they float over the bottom-centre of `canvas` ([`floating_bar`]).
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
     let t = Tokens::get();
     let h = BAR_H;
     let strip = app.cmd.strip;
     // A long prompt, AutoComplete and the full history reach up over the drawing.
     let canvas = strip.map_or(canvas, |s| canvas.union(s));
-    let entry = if let Some(s) = strip {
-        s.with_min_y(s.bottom() - h)
-    } else {
-        let w = (canvas.width() * 0.48).clamp(360.0, 760.0).min((canvas.width() - 8.0).max(0.0));
-        Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - h - 10.0), vec2(w, h))
-    };
+    let entry = if let Some(s) = strip { s.with_min_y(s.bottom() - h) } else { floating_bar(app, canvas) };
     let w = entry.width();
     let p = ui.painter_at(canvas);
     if let Some(s) = strip {
@@ -1105,6 +1117,8 @@ struct Zones {
     chevron: Rect,
     /// The top edge that resizes the inline history.
     grip: Rect,
+    /// The left and right edges that widen the floating bar.
+    sides: Option<[Rect; 2]>,
     /// Everything, AutoComplete list included: kept away from the drawing underneath.
     all: Rect,
 }
@@ -1122,7 +1136,11 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
     let strip = app.cmd.strip;
     let top = window.or(strip).or(lines).map_or(bar.top(), |r| r.top()).min(bar.top());
     let grip = Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0));
+    let sides = strip.is_none().then(|| [bar.left(), bar.right()].map(|x| Rect::from_x_y_ranges(x - 3.0..=x + 3.0, bar.y_range())));
     let mut all = strip.map_or(bar, |s| s.union(bar)).union(grip);
+    if let Some([left, right]) = sides {
+        all = all.union(left).union(right);
+    }
     if !app.session.prompting() {
         let k = suggestions_in(&app.session, &app.cmd.buffer).len();
         if k > 0 {
@@ -1130,20 +1148,24 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
             all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
         }
     }
-    Zones { lines, window, chevron: Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(24.0, 22.0)), grip, all }
+    Zones { lines, window, chevron: Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(24.0, 22.0)), grip, sides, all }
 }
 
 /// The pointer on the command line: one widget under all of it keeps clicks, drags and the wheel
 /// off the drawing (the keywords and AutoComplete rows sit on top of it). Clicking the history
 /// lines or the chevron opens/closes the history window (`ui.toggle.history`, also F2); dragging
-/// the top edge sets how many lines show (`ui.cmdline.lines`).
+/// the top edge sets how many lines show (`ui.cmdline.lines`), and a side edge of the floating bar
+/// how wide it is (`ui.cmdline.width`).
 fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
     let z = zones(app, canvas, bar);
     let resp = ui.interact(z.all, ui.scope_id().with("cmdline"), Sense::click_and_drag());
     let at = resp.hover_pos().or(resp.interact_pointer_pos());
-    let on_grip = |p: Pos2| z.grip.contains(p) && z.window.is_none();
+    let on_side = |p: Pos2| z.sides.is_some_and(|s| s.iter().any(|r| r.contains(p)));
+    let on_grip = |p: Pos2| z.grip.contains(p) && z.window.is_none() && !on_side(p);
     let on_toggle = |p: Pos2| z.chevron.contains(p) || z.lines.is_some_and(|r| r.contains(p));
-    if app.cmd.resize_from.is_some() || at.is_some_and(on_grip) {
+    if app.cmd.widen_from.is_some() || (app.cmd.resize_from.is_none() && at.is_some_and(on_side)) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    } else if app.cmd.resize_from.is_some() || at.is_some_and(on_grip) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     } else if at.is_some_and(on_toggle) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1155,6 +1177,21 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
         // A long prompt fills the strip's lines while it is on; the strip still has room for them.
         let bar = app.cmd.strip.map_or(bar, |s| s.with_min_y(s.bottom() - BAR_H));
         app.cmd.resize_from = Some((o.y, visible_lines(app, canvas, bar)));
+    }
+    // The bar stays centred, so both edges move and the dragged one keeps to the pointer.
+    let from_middle = |p: Pos2| (p.x - bar.center().x).abs();
+    if resp.drag_started()
+        && let Some(o) = ui.input(|i| i.pointer.press_origin())
+        && on_side(o)
+    {
+        app.cmd.widen_from = Some(from_middle(o) - bar.width() / 2.0);
+    }
+    if let Some(outside) = app.cmd.widen_from {
+        if let (true, Some(p)) = (resp.dragged() && z.sides.is_some(), resp.interact_pointer_pos()) {
+            let _ = app.run("ui.cmdline.width", serde_json::json!({ "width": ((from_middle(p) - outside) * 2.0).min(canvas.width() - 8.0) }));
+        } else {
+            app.cmd.widen_from = None;
+        }
     }
     if let Some((y0, n0)) = app.cmd.resize_from {
         if let (true, Some(p)) = (resp.dragged(), resp.interact_pointer_pos()) {
@@ -1248,8 +1285,7 @@ mod tests {
             app.session.echo(format!("line {i}"));
         }
         let canvas = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 180.0));
-        let w = (canvas.width() * 0.48).clamp(360.0, 760.0).min((canvas.width() - 8.0).max(0.0));
-        let bar = Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - 34.0), vec2(w, 24.0));
+        let bar = floating_bar(&app, canvas);
         let z = zones(&app, canvas, bar);
         assert!(canvas.contains_rect(bar));
         assert!(canvas.contains_rect(z.chevron));
@@ -1536,8 +1572,7 @@ mod tests {
         frame(&mut app, &ctx, Vec::new());
         frame(&mut app, &ctx, Vec::new());
         let canvas = app.canvas.rect.unwrap_or(Rect::NOTHING);
-        let w = (canvas.width() * 0.48).clamp(360.0, 760.0).min((canvas.width() - 8.0).max(0.0));
-        let bar = Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - 34.0), vec2(w, 24.0));
+        let bar = floating_bar(&app, canvas);
         let z = zones(&app, canvas, bar);
         let Some(lines) = z.lines else { panic!("three history lines show by default") };
         // A click on the history lines opens the history window, and doesn't start a selection.
@@ -1576,6 +1611,46 @@ mod tests {
         assert!(app.session.pending_window.is_none());
         assert_eq!(app.run("ui.cmdline.lines", serde_json::json!({"lines": 99})), Ok(serde_json::json!({"lines": MAX_LINES})));
     }
+    #[test]
+    fn a_side_edge_of_the_floating_bar_sets_its_width_within_the_drawing() {
+        let mut app = CadApp::new(Session::empty(), crate::Services::default());
+        app.start("ui.sample");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        let shown = |app: &CadApp| app.cmd.ime_rect.unwrap().0;
+        let drag = |app: &mut CadApp, from: Pos2, to: Pos2| {
+            frame(app, &ctx, vec![Event::PointerMoved(from)]);
+            press(app, &ctx, from, true);
+            for at in [from.lerp(to, 0.5), to] {
+                frame(app, &ctx, vec![Event::PointerMoved(at)]);
+            }
+            press(app, &ctx, to, false);
+            frame(app, &ctx, Vec::new());
+        };
+        let canvas = app.canvas.rect.unwrap();
+        let first = shown(&app);
+        // Each edge follows the pointer, and the bar stays in the middle.
+        drag(&mut app, first.right_center(), first.right_center() + vec2(60.0, 0.0));
+        let wide = shown(&app);
+        assert!((wide.right() - first.right() - 60.0).abs() < 1.0 && (wide.center().x - first.center().x).abs() < 1.0, "{first:?} {wide:?}");
+        drag(&mut app, wide.left_center(), wide.left_center() + vec2(40.0, 0.0));
+        let narrower = shown(&app);
+        assert!((narrower.left() - wide.left() - 40.0).abs() < 1.0, "{wide:?} {narrower:?}");
+        assert!(app.session.pending_window.is_none(), "the drags stayed on the command line");
+        // However far it is dragged, or whatever is asked for, it stays inside the drawing.
+        drag(&mut app, narrower.right_center(), canvas.right_center() + vec2(500.0, 0.0));
+        assert!(shown(&app).width() > narrower.width() && canvas.contains_rect(shown(&app)));
+        app.run("ui.cmdline.width", serde_json::json!({ "width": 1e300 })).unwrap();
+        frame(&mut app, &ctx, Vec::new());
+        assert!(canvas.contains_rect(shown(&app)));
+        assert!(app.run("ui.cmdline.width", serde_json::json!({ "width": "wide" })).is_err());
+        app.run("ui.cmdline.width", serde_json::json!({ "width": null })).unwrap();
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(shown(&app), first);
+    }
+
     #[test]
     fn a_long_entry_is_shifted_only_to_keep_its_caret_in_the_field() {
         use egui_kittest::Harness;
