@@ -232,6 +232,27 @@ fn cell_styles_rows_and_formulas_roundtrip() {
     assert!(std.cell_styles.is_empty());
 }
 
+/// A Data style with its own height says nothing about the heights of the title and the header.
+#[test]
+fn a_data_style_of_its_own_height_leaves_the_style_height_alone() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
+    let mut data = st.cell_style(CellStyle::DATA);
+    data.text_height = 3.0;
+    st.set_cell_style(data);
+    d.table_styles.push(st.clone());
+    for (file, version) in [("t.dxf", Version::R2000), ("t.dxf", Version::R2018), ("t.dwg", Version::R2018)] {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, file, &options).unwrap(), file).unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+        assert_eq!((read.text_height, read.margin), (st.text_height, st.margin), "{file} {version:?}");
+        for kind in [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA] {
+            assert_eq!(read.cell_style(kind).text_height, st.cell_style(kind).text_height, "{file} {version:?} {kind}");
+        }
+    }
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();
