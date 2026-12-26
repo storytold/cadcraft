@@ -1,0 +1,58 @@
+//! RENAME of a linetype reaches every object and style that names it, not only layers and the
+//! objects' own linetype: nothing may keep a name the drawing no longer has.
+
+use cadcraft_doc::EntityKind;
+use cadcraft_engine::Session;
+use serde_json::{Value, json};
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    s.execute(cmd, &p).unwrap_or_else(|e| panic!("{cmd}: {e}"))
+}
+
+/// The linetypes named by the attributes, the dimension overrides and the multilines of `es`.
+fn named(es: &cadcraft_doc::EntityStore) -> Vec<String> {
+    es.iter()
+        .flat_map(|e| match &e.kind {
+            EntityKind::Insert(i) => i.attribs.iter().filter_map(|a| a.props.linetype.clone()).collect(),
+            EntityKind::Dimension(d) => d.overrides.values().filter_map(|v| v.as_str().map(String::from)).collect(),
+            EntityKind::MLine(m) => m.def.elements.iter().map(|e| e.linetype.clone()).collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_renamed_linetype_is_followed_inside_objects_and_styles() {
+    let mut s = Session::new();
+    run(&mut s, "linetype", json!({ "load": "DASHED" }));
+    run(&mut s, "mlstyle", json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] }));
+    run(&mut s, "mline", json!({ "points": [[0, 0], [50, 0]], "style": "WALL" }));
+    let dim = run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] }))["handle"].clone();
+    run(&mut s, "dimoverride", json!({ "handles": [dim], "DIMLTYPE": "DASHED" }));
+    run(&mut s, "attdef", json!({ "tag": "NR", "default": "7", "at": [0, 0], "height": 2 }));
+    let def = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    run(&mut s, "-block", json!({ "name": "TAG", "base": [0, 0], "handles": [def] }));
+    run(&mut s, "insert", json!({ "name": "TAG", "at": [0, 30] }));
+    let d = s.doc_mut().unwrap();
+    d.dim_styles[0].ext_linetype1 = "DASHED".into();
+    let insert = d.model.iter().last().unwrap().handle;
+    d.modify_entity(insert, |e| {
+        let EntityKind::Insert(i) = &mut e.kind else { panic!("a block reference") };
+        i.attribs[0].props.linetype = Some("Dashed".into());
+    })
+    .unwrap();
+    // The same objects inside a block definition too.
+    let all: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    run(&mut s, "copy", json!({ "handles": all, "from": [0, 0], "to": [0, 100] }));
+    run(&mut s, "-block", json!({ "name": "GROUPED", "base": [0, 0], "handles": all }));
+
+    run(&mut s, "rename", json!({ "table": "linetype", "from": "DASHED", "to": "TIRETS" }));
+
+    let d = s.doc().unwrap();
+    for es in [&d.model, &d.block("GROUPED").unwrap().entities] {
+        assert_eq!(named(es), ["TIRETS"; 3], "attribute, dimension override and multiline");
+    }
+    assert_eq!(d.dim_styles[0].ext_linetype1, "TIRETS");
+    let wall = d.mline_styles.iter().find(|t| t.name == "WALL").unwrap();
+    assert_eq!(wall.elements[0].linetype, "TIRETS");
+}

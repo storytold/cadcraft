@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::super::bad;
 use crate::cmd::blocks::block_entry;
+use crate::cmd::blocks::purge::{is_linetype_override, linetypes_inside, override_name};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -53,6 +54,50 @@ fn repoint_entities_in(d: &mut Drawing, uses: &dyn Fn(&Entity) -> bool, fix: &dy
 /// [`repoint_entities`] for a name an entity's own data holds.
 fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mut EntityKind)) -> Result<()> {
     repoint_entities(d, &|e| uses(&e.kind), &|e| fix(&mut e.kind))
+}
+
+/// Point everything that names linetype `from` at `to`: layers and their saved copies, CELTYPE,
+/// dimension and multiline styles, and objects with the names inside them (the ones PURGE counts:
+/// attributes, dimension overrides and a multiline's copy of its style).
+pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()> {
+    let fix = |n: &mut String| {
+        if n.trim().eq_ignore_ascii_case(from) {
+            *n = to.to_string();
+        }
+    };
+    d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
+    d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
+    crate::cmd::layer::rename_linetype_in_copies(d, from, to);
+    if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(from) {
+        d.header.set_str("CELTYPE", to);
+    }
+    for t in d.dim_styles.iter_mut() {
+        [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2].into_iter().for_each(fix);
+    }
+    d.mline_styles.iter_mut().flat_map(|t| t.elements.iter_mut()).for_each(|e| fix(&mut e.linetype));
+    let uses = |e: &Entity| std::iter::once(&e.common.linetype).chain(&linetypes_inside(e)).any(|n| n.trim().eq_ignore_ascii_case(from));
+    let repoint = |e: &mut Entity| {
+        fix(&mut e.common.linetype);
+        let attribs = match &mut e.kind {
+            EntityKind::Insert(i) => &mut i.attribs[..],
+            EntityKind::MLeader(m) => m.block.as_mut().map_or(&mut [][..], |b| &mut b.attribs[..]),
+            EntityKind::Dimension(dm) => {
+                for (_, v) in dm.overrides.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
+                    if override_name(v).is_some_and(|n| n.eq_ignore_ascii_case(from)) {
+                        *v = json!(to);
+                    }
+                }
+                return;
+            }
+            EntityKind::MLine(m) => {
+                m.def.elements.iter_mut().for_each(|e| fix(&mut e.linetype));
+                return;
+            }
+            _ => return,
+        };
+        attribs.iter_mut().filter_map(|a| a.props.linetype.as_mut()).for_each(fix);
+    };
+    repoint_entities(d, &uses, &repoint)
 }
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes

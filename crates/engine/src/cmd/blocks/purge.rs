@@ -229,17 +229,17 @@ fn is(name: &str, list: &[&str]) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// Whether a dimension override is one of the linetypes (DIMLTYPE, DIMLTEX1, DIMLTEX2).
+pub(in crate::cmd) fn is_linetype_override(key: &str) -> bool {
+    cadcraft_doc::DimStyle::field_name(key).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2"))
+}
+
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
 /// overrides, and the copy of its style a multiline keeps.
-fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
     match &e.kind {
-        EntityKind::Dimension(dm) => out.extend(
-            dm.overrides
-                .iter()
-                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2")))
-                .filter_map(|(_, v)| override_name(v)),
-        ),
+        EntityKind::Dimension(dm) => out.extend(dm.overrides.iter().filter(|(k, _)| is_linetype_override(k)).filter_map(|(_, v)| override_name(v))),
         EntityKind::MLine(m) => out.extend(m.def.elements.iter().map(|e| e.linetype.clone())),
         _ => {}
     }
