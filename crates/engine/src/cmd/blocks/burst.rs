@@ -21,6 +21,7 @@ pub(super) fn burst_spec() -> CommandSpec {
 
 fn run_burst(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
+    crate::cmd::file::update_room_labels(s)?;
     let r = explode_with(s, &hs, burst_pieces)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }

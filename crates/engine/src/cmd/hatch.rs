@@ -4,8 +4,9 @@
 mod capture;
 mod patfile;
 pub(super) use edit::{set_pattern, takes_pattern};
+pub(super) use patfile::run_patterns;
 pub use patfile::{PatternChoice, pattern_choices, pattern_choices_in, register_drawing_patterns};
-pub(super) use patfile::{drawing_lines, run_patterns};
+pub(crate) use patfile::{drawing_lines, user_pattern};
 
 use cadcraft_color::Color;
 use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
@@ -22,7 +23,10 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::{MAX_NEW_CHECKED, detach, refill_erased_boundaries, refill_scaled, retrace_copy};
+pub(crate) use assoc::{
+    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_erased_boundaries, refill_scaled, rename_traced_layers, retrace_copy,
+    traced_without,
+};
 mod edit;
 mod pick;
 mod window;
@@ -58,7 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?}")
             // Typed with nothing selected it asks for objects, as in AutoCAD, rather than converting none.
             .interactive(|_| Ok(Box::new(SelectRun::new("region", "REGION")))),
-        CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern?, scale?, angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\", associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
+        CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern?, scale?, angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\" (every hatch must be in the current space), associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
         CommandSpec::new("hatchgenerateboundary", "Generate Boundary", edit::run_hatchgenerateboundary)
             .params("{handles?} (a closed polyline around each boundary loop of the hatches, which stay as they are) → handles")
             .interactive(|_| Ok(Box::new(SelectRun::new("hatchgenerateboundary", "HATCHGENERATEBOUNDARY")))),

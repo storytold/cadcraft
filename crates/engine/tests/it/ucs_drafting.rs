@@ -276,3 +276,74 @@ fn point_filters_and_ortho_follow_the_ucs() {
     // UCS (3, 9): the UCS at (5, 5) turned 90° puts it at world (5 - 9, 5 + 3).
     assert!(near(l.b.xy(), -4.0, 8.0), "{l:?}");
 }
+
+/// What `script` draws, the vertices of a polyline or a construction line's point and direction,
+/// in the current UCS.
+fn drawn_in_ucs(s: &mut Session, script: &str) -> Vec<Vec2> {
+    s.script(script).unwrap();
+    assert!(s.running.is_none(), "{script}: {}", s.prompt_text());
+    let ucs = s.input_ucs();
+    let kind = s.doc().unwrap().model.iter().last().expect("something drawn").kind.clone();
+    match kind {
+        EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| ucs.to_ucs(v.p)).collect(),
+        EntityKind::XLine(x) => vec![ucs.to_ucs(x.base.xy()), ucs.to_ucs(x.base.xy() + x.dir.xy())],
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Shapes whose sides are horizontal and vertical are so in the current UCS: the same input
+/// draws the same shape in it as in the World UCS.
+#[test]
+fn shapes_with_level_sides_follow_the_ucs_axes() {
+    for script in [
+        "RECTANG 1,2 6,5\n",
+        "RECTANG 1,2 D 4 2 -9,9\n",
+        "RECTANG 1,2 A 20 L 4\n",
+        "RECTANG CE 1,2 6,5\n",
+        "RECTANG 1,2 R 30 6,9\n",
+        "RECTANG 1,2 R 4,5 6,9\n",
+        "RECTANG 1,2 R P 0,0 4,1 6,9\n",
+        "RECTANG 1,2 R 1,2 6,9\n",
+        "RECTANG 1,2 R P 0,0 0,0 6,9\n",
+        "REVCLOUD R 1,2 60,50\n",
+        "POLYGON 5 1,2 I 3\n",
+        "POLYGON 6 1,2 C 3\n",
+        "XLINE H 1,2 \n",
+        "XLINE V 1,2 \n",
+    ] {
+        let world = drawn_in_ucs(&mut session(), script);
+        let mut s = session();
+        turned(&mut s, 30.0);
+        let drawn = drawn_in_ucs(&mut s, script);
+        assert_eq!(drawn.len(), world.len(), "{script}");
+        assert!(drawn.iter().zip(&world).all(|(a, b)| a.dist(*b) < 1e-9), "{script}: {drawn:?} for {world:?}");
+    }
+}
+
+/// The rubber band shows the rectangle that the next point draws.
+#[test]
+fn the_rectangle_shown_while_drawing_follows_the_ucs_axes() {
+    let mut s = session();
+    turned(&mut s, 30.0);
+    s.cmdline("RECTANG").unwrap();
+    s.cmdline("0,0").unwrap();
+    let corner = s.input_ucs().to_wcs(Vec2::new(4.0, 2.0));
+    let shown: Vec<_> = s.preview(corner).into_iter().map(|e| e.kind).collect();
+    s.cmdline("4,2").unwrap();
+    assert_eq!(shown, vec![s.doc().unwrap().model.iter().last().unwrap().kind.clone()]);
+}
+
+/// RECTANG keeps its rotation from the X axis of the UCS it is used in, not a world direction.
+#[test]
+fn the_rotation_rectang_remembers_follows_the_ucs() {
+    let mut s = session();
+    turned(&mut s, 30.0);
+    // Along the X axis is no rotation: no mode is left on.
+    s.script("RECTANG 1,2 R P 0,0 5,0 6,9\nRECTANG 1,2 6,5\n").unwrap();
+    assert!(!s.log.iter().any(|l| l.contains("rectangle modes")), "{:?}", s.log);
+    s.script("RECTANG 1,2 R 20 6,9\n").unwrap();
+    let drawn = drawn_in_ucs(&mut s, "RECTANG 1,2 6,9\n");
+    turned(&mut s, 45.0);
+    let later = drawn_in_ucs(&mut s, "RECTANG 1,2 6,9\n");
+    assert!(drawn.iter().zip(&later).all(|(a, b)| a.dist(*b) < 1e-9), "{later:?} for {drawn:?}");
+}

@@ -152,6 +152,7 @@ fn viewport_contents_keep_their_layers() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -361,6 +362,110 @@ fn reversed_paper_dimensions_keep_the_saved_half_turn() {
 fn different_paper_does_not_inherit_the_saved_half_turn() {
     check_saved_half_turn((297.0, 420.0), json!({"width": 297.0, "height": 420.0}), false);
     check_saved_half_turn((210.0, 296.4), json!({"width": 210.0, "height": 296.4}), false);
+}
+
+#[test]
+fn saving_a_resized_layout_keeps_its_plotted_half_turn_and_current_size() {
+    let space = Space::Paper("Layout1".into());
+    let points = |p: &pdf_read::Page| -> Vec<Vec<f64>> {
+        pdf_read::drawn(&p.content).into_iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).map(|o| o.nums).collect()
+    };
+    for (w, h, rotation) in [(210.0, 297.0, 2), (210.0, 297.0, 3), (297.0, 210.0, 2), (297.0, 210.0, 3)] {
+        let mut d = Drawing::new_metric();
+        add_line(&mut d, &space, "0", (20.0, 20.0), (120.0, 60.0));
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        page.paper = "A4".into();
+        page.width_mm = 210.0;
+        page.height_mm = 297.0;
+        page.landscape = (rotation == 3) != (w > h);
+        page.file_paper = Some((w, h, rotation));
+        let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "turn.dxf").unwrap(), "turn.dxf").unwrap();
+        let mut d = reopen(&d);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert_eq!(page.file_paper, Some((w, h, rotation)));
+        // Resize the short side, once with the page dimensions in opposite order. Neither
+        // edit changes the orientation the saved plot uses.
+        let (short, long) = (209.9, 297.0);
+        (page.width_mm, page.height_mm) = if w > h { (long, short) } else { (short, long) };
+        let plot_page = |drawing: &Drawing| read(&plot(drawing, &space, &raw(json!({}))).unwrap()).pages.into_iter().next().unwrap();
+        let before = plot_page(&d);
+        let reopened = reopen(&d);
+        let actual = &reopened.layout("Layout1").unwrap().page;
+        let expected = if w > h { (long, short, rotation) } else { (short, long, rotation) };
+        assert_eq!(actual.file_paper, Some(expected));
+        assert_eq!((actual.width_mm, actual.height_mm), (short, long));
+        let after = plot_page(&reopened);
+        assert_eq!(before.media, after.media);
+        let (first, second) = (points(&before), points(&after));
+        assert!(!first.is_empty());
+        assert_eq!(first, second, "saving must not turn the plotted marks");
+    }
+}
+
+#[test]
+fn a_resized_named_page_setup_keeps_its_own_half_turn() {
+    use cadcraft_doc::{NamedPageSetup, PageSetup};
+
+    let mut d = Drawing::new_metric();
+    d.page_setups.push(NamedPageSetup {
+        name: "Saved turn".into(),
+        model: false,
+        page: PageSetup {
+            paper: "A4".into(),
+            width_mm: 210.0,
+            height_mm: 297.0,
+            landscape: true,
+            file_paper: Some((297.0, 210.0, 2)),
+            ..PageSetup::default()
+        },
+        file: None,
+    });
+    let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "setup.dxf").unwrap(), "setup.dxf").unwrap();
+    let mut d = reopen(&d);
+    assert_eq!(d.page_setups[0].page.file_paper, Some((297.0, 210.0, 2)));
+    let page = &mut d.page_setups[0].page;
+    page.width_mm = 209.9;
+    page.file_paper = None; // A new page given to the setup has no file convention of its own.
+    let reopened = reopen(&d);
+    let page = &reopened.page_setups[0].page;
+    assert_eq!((page.width_mm, page.height_mm, page.landscape), (209.9, 297.0, true));
+    assert_eq!(page.file_paper, Some((297.0, 209.9, 2)));
+}
+
+#[test]
+fn resizing_to_a_square_keeps_the_orientation_and_half_turn_of_layouts_and_named_setups() {
+    use cadcraft_doc::{NamedPageSetup, PageSetup};
+
+    for (w, h, rotation) in [(210.2, 210.0, 2), (210.2, 210.0, 3), (210.0, 210.2, 2), (210.0, 210.2, 3)] {
+        let landscape = (rotation == 3) != (w > h);
+        let page = PageSetup {
+            paper: "Custom".into(),
+            width_mm: 210.0,
+            height_mm: 210.2,
+            landscape,
+            file_paper: Some((w, h, rotation)),
+            ..PageSetup::default()
+        };
+        let mut d = Drawing::new_metric();
+        d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page = page.clone();
+        d.page_setups.push(NamedPageSetup { name: "Saved turn".into(), model: false, page, file: None });
+
+        let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "square.dxf").unwrap(), "square.dxf").unwrap();
+        let mut d = reopen(&d);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert_eq!((page.landscape, page.file_paper), (landscape, Some((w, h, rotation))));
+        page.height_mm = 210.0;
+        let page = &mut d.page_setups[0].page;
+        assert_eq!((page.landscape, page.file_paper), (landscape, Some((w, h, rotation))));
+        page.height_mm = 210.0;
+        page.file_paper = None; // A named setup also retains its own convention after replacement.
+
+        let reopened = reopen(&d);
+        for page in [&reopened.layout("Layout1").unwrap().page, &reopened.page_setups[0].page] {
+            assert_eq!((page.width_mm, page.height_mm, page.landscape), (210.0, 210.0, landscape));
+            assert_eq!(page.file_paper, Some((210.0, 210.0, if landscape { 3 } else { 2 })));
+        }
+    }
 }
 
 /// The page-space centre and bounds of each image drawn (`Do`): the image's unit square mapped

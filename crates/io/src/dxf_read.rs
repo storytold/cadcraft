@@ -70,8 +70,9 @@ struct Rx {
     table_blocks: std::collections::HashSet<String>,
     /// Upper-case block names used by INSERTs.
     inserted: std::collections::HashSet<String>,
-    /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
-    table_style_fix: Vec<(Handle, String)>,
+    /// Tables whose style is known only by TABLESTYLE handle: (table, style handle, title and
+    /// header row suppression of the table's own).
+    table_style_fix: Vec<(Handle, String, crate::dxf_table::RowsOff)>,
     /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
     /// (table, upper-case block name, groups from `AcDbTable` on).
     table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
@@ -310,7 +311,7 @@ fn read_budgeted(
     d.header.set_i64("INSUNITS", 0);
     let mut rx = Rx {
         pstyles: plot_style_names(&secs),
-        curves: hatch::CurvePoints { left: curve_points, cut: 0 },
+        curves: hatch::CurvePoints { left: curve_points, cut: 0, given_back: 0 },
         entities_refused_past,
         from_dwg,
         control: control.clone(),
@@ -429,6 +430,8 @@ fn read_budgeted(
     // A file CADCraft wrote names its own next handle (#495): its table records and objects
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
+    let older_styles = objs.xrecord_text(crate::dxf_ext::OLDER_STYLES_KEY);
+    let listed_styles = objs.xrecord_pointers(crate::dxf_ext::OLDER_STYLES_KEY);
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
@@ -455,6 +458,8 @@ fn read_budgeted(
     rx.check()?;
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
+    // Before the scale contexts: these widths are at the default scale.
+    mtext_dxf::narrow_linked_columns(&secs, &mut d);
     // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
     // the file since).
     crate::dxf_anno::resolve(&secs, &mut d);
@@ -468,6 +473,16 @@ fn read_budgeted(
     }
     rx.check()?;
     crate::dxf_raw::read(&secs, &mut d);
+    if let Some(text) = older_styles {
+        let f = std::sync::Arc::make_mut(&mut d.foreign);
+        if text.trim() == crate::dxf_ext::OLDER_STYLES_LISTED {
+            let styles = f.objects.iter().filter(|o| cadcraft_doc::foreign::old_visual_style(o)).map(|o| o.handle);
+            let source = |h: Handle| cadcraft_doc::foreign::StyleSource { version: None, older: listed_styles.contains(&h) };
+            f.style_sources = styles.map(|h| (h, source(h))).collect();
+        } else {
+            f.older_styles = true;
+        }
+    }
     rx.check()?;
     crate::dxf_clip::read(&mut d);
     #[cfg(test)]
@@ -572,8 +587,26 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
     place_list_common_groups(&mut tags);
+    drop_hatch_list_z(kind, &mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
+}
+
+/// A HATCH's boundary, edge and seed points are 2D in a file, and the hatch reader takes each
+/// group by its place. An entity list holds a point as one group, and its groups come here with
+/// a z (30 to 33) for every point, which put the reader off: the hatch's own `entget` list made
+/// no hatch (#4784). Drop them after the loop count (91), where a hatch has no such group of its
+/// own; the z of the elevation point is before it and stays.
+fn drop_hatch_list_z(kind: &str, tags: &mut Vec<Tag>) {
+    if !kind.eq_ignore_ascii_case("HATCH") {
+        return;
+    }
+    let Some(loops) = tags.iter().position(|t| t.code == 91) else { return };
+    let mut index = 0;
+    tags.retain(|t| {
+        index += 1;
+        index <= loops || !(30..=33).contains(&t.code)
+    });
 }
 
 /// LISP can append or replace common properties in an entget list (#3964). Place the colour,
@@ -956,6 +989,39 @@ mod hatch_budget_tests {
         assert_eq!(d.model.len(), 2);
         // One edge sampled in full is far more than its four control points.
         assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
+    }
+
+    /// A loop flagged as not closed (92 = 33) of a curve from (0,0) to (10,0) with a control point
+    /// of next to no weight a million units away, and a line that starts half a unit from its end:
+    /// the first, coarse check lets it pass, the curve sampled in full shows the gap.
+    fn far_control_hatch() -> String {
+        "0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n33\n93\n2\n\
+         72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n\
+         10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n10\n20\n0\n42\n1\n\
+         72\n1\n10\n10\n20\n0.5\n11\n0\n21\n0\n"
+            .to_string()
+    }
+
+    /// The curve points a loop left out after the second check took are given back, so the hatch
+    /// after it is still sampled in full and nothing says a read was coarse.
+    #[test]
+    fn a_not_closed_loop_the_second_check_leaves_out_gives_back_its_points() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", far_control_hatch(), spline_hatch(1));
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 2);
+        assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
+    }
+
+    /// With no allowance left the curve can't be sampled to see the gap: the loop stays out, as
+    /// it does when the check shows the gap, and the coarse check is no coarse read of the file.
+    #[test]
+    fn a_not_closed_loop_is_left_out_when_its_curves_cannot_be_sampled() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", far_control_hatch());
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 0, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 1);
+        assert_eq!(hatch_points(&d), 0);
         assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
     }
 }

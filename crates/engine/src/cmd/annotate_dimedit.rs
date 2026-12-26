@@ -61,25 +61,29 @@ fn handles_json(hs: &[Handle]) -> Value {
     json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>())
 }
 
-/// Change each dimension of `hs` with `f` (its block regenerated); returns how many changed. With
-/// no dimension given the drawing is not taken for writing, so no undo step is made.
+/// Change each dimension of `hs` with `f` (its block regenerated); returns how many changed. The
+/// changes are worked out on copies first: with no dimension given, or none that `f` changes, the
+/// drawing is not taken for writing, so no undo step is made.
 fn edit_dims(s: &mut Session, hs: &[Handle], f: &dyn Fn(&mut Dimension) -> bool) -> Result<usize> {
-    if hs.is_empty() {
+    let d = s.doc()?;
+    let mut edits = Vec::new();
+    for h in hs {
+        let e = d.entity(*h).ok_or(cadcraft_doc::DocError::NoEntity(*h))?;
+        if let EntityKind::Dimension(dm) = &e.kind {
+            let mut dm = dm.clone();
+            if f(&mut dm) {
+                dm.block = None;
+                edits.push((*h, dm));
+            }
+        }
+    }
+    if edits.is_empty() {
         return Ok(0);
     }
+    let n = edits.len();
     let d = s.doc_mut()?;
-    let mut n = 0;
-    for h in hs {
-        let mut changed = false;
-        d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind
-                && f(dm)
-            {
-                dm.block = None;
-                changed = true;
-            }
-        })?;
-        n += usize::from(changed);
+    for (h, dm) in edits {
+        d.modify_entity(h, |e| e.kind = EntityKind::Dimension(dm))?;
     }
     Ok(n)
 }

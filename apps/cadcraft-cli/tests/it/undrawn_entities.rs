@@ -92,6 +92,90 @@ fn run_image_export_warns_about_undrawn_entities() {
     assert!(!err.contains("not drawn"), "{err}");
 }
 
+/// An original, synthetic DXF. Only the nested block holds a solid, so the model-space
+/// proxy check sees an ordinary INSERT. The solid's payload is deliberately opaque.
+fn nested_solid(model: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nBLOCKS\n\
+         0\nBLOCK\n2\nCore\n70\n0\n10\n0\n20\n0\n30\n0\n\
+         0\n3DSOLID\n8\n0\n70\n1\n1\nstub\n0\nENDBLK\n\
+         0\nBLOCK\n2\nGroup\n70\n0\n10\n0\n20\n0\n30\n0\n\
+         0\nINSERT\n2\nCore\n10\n0\n20\n0\n0\nENDBLK\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{model}0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+const INSERT: &str = "0\nINSERT\n2\nGroup\n10\n0\n20\n0\n";
+
+#[test]
+fn svg_warns_when_a_populated_model_produces_no_geometry() {
+    let scratch = Scratch::new("empty-svg");
+    let input = scratch.0.join("nested.dxf");
+    std::fs::write(&input, nested_solid(INSERT)).unwrap();
+    let input = input.to_str().unwrap();
+    let image = scratch.0.join("preview.svg");
+    let image = image.to_str().unwrap();
+    let convert = ["convert", input, image];
+    let export = ["run", input, "--export", image, "--background", "transparent"];
+    for args in [convert.as_slice(), export.as_slice()] {
+        let out = cli(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && out.stdout.is_empty(), "{err}");
+        let svg = std::fs::read_to_string(image).unwrap();
+        assert_eq!(svg.contains("<rect"), args[0] == "convert", "{svg}");
+        let notes: Vec<_> = err.lines().filter(|l| l.contains("no drawing geometry")).collect();
+        assert_eq!(notes.len(), 1, "{err}");
+        assert!(notes[0].starts_with(image), "{err}");
+    }
+}
+
+#[test]
+fn svg_does_not_warn_for_an_empty_model_or_a_drawable_one() {
+    let scratch = Scratch::new("svg-controls");
+    let input = scratch.0.join("model.dxf");
+    let output = scratch.0.join("preview.svg");
+    let line = "0\nLINE\n10\n0\n20\n0\n11\n3\n21\n4\n";
+    let mixed = format!("{INSERT}{line}");
+    for (model, window) in [("", false), (mixed.as_str(), false), (line, true)] {
+        std::fs::write(&input, nested_solid(model)).unwrap();
+        let mut args = vec!["convert", input.to_str().unwrap(), output.to_str().unwrap()];
+        if window {
+            args.extend(["--window", "50,50,60,60"]);
+        }
+        let out = cli(&args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(!err.contains("no drawing geometry"), "{err}");
+    }
+}
+
+/// A frameless wipeout's white mask alone leaves the page looking blank, so it earns the
+/// empty-SVG warning; the default visible frame is drawing geometry (review on #4555).
+#[test]
+fn svg_warns_when_only_frameless_wipeout_masks_paint_the_page() {
+    let scratch = Scratch::new("wipeout-svg");
+    let points = r#"wipeout {"points": [[0,0],[4,0],[4,3],[0,3]]}"#;
+    let masks = scratch.0.join("masks.dxf");
+    let out = cli(&["run", "--cmd", points, "--cmd", r#"wipeout {"frames": "off"}"#, "--save", masks.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let image = scratch.0.join("preview.svg");
+    let out = cli(&["convert", masks.to_str().unwrap(), image.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let notes: Vec<_> = err.lines().filter(|l| l.contains("no drawing geometry")).collect();
+    assert_eq!(notes.len(), 1, "{err}");
+    assert!(notes[0].starts_with(image.to_str().unwrap()), "{err}");
+
+    // The default frame is visible geometry: no warning.
+    let framed = scratch.0.join("framed.dxf");
+    let out = cli(&["run", "--cmd", points, "--save", framed.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = cli(&["convert", framed.to_str().unwrap(), image.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(!err.contains("no drawing geometry"), "{err}");
+}
+
 /// An OLE2FRAME's frame outline is drawn, so an image export doesn't call it an undrawn entity (#2422); it
 /// says once that the OLE content inside the frame is not drawn (review on #2587).
 #[test]
