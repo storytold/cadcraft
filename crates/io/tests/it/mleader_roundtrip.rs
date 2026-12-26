@@ -295,11 +295,15 @@ fn saved(d: &Drawing, name: &str, version: cadcraft_io::Version, binary: bool) -
     cadcraft_io::read(&bytes, name).unwrap()
 }
 
-/// The multileader is still one, of its style, and nothing it breaks into is there.
+/// Whether the multileader of [`text_mleader`] is still one, of its style. If not, all it breaks
+/// into has to be there: a LEADER for each of its two lines and the MTEXT.
 fn whole(d: &Drawing) -> bool {
-    let pieces = d.model.iter().any(|e| matches!(e.kind, EntityKind::Leader(_) | EntityKind::MText(_)));
+    let count = |is: fn(&EntityKind) -> bool| d.model.iter().filter(|e| is(&e.kind)).count();
+    let pieces = (count(|k| matches!(k, EntityKind::Leader(_))), count(|k| matches!(k, EntityKind::MText(_))));
     let one = matches!(mleaders(d)[..], [m] if m.style == "Callout");
-    assert_ne!(one, pieces, "either whole or in pieces; styles {:?}", mleaders(d).iter().map(|m| &m.style).collect::<Vec<_>>());
+    let styles: Vec<_> = mleaders(d).iter().map(|m| &m.style).collect();
+    assert_eq!(pieces, if one { (0, 0) } else { (2, 1) }, "LEADERs and MTEXTs beside multileaders of styles {styles:?}");
+    assert!(one || styles.is_empty(), "{styles:?}");
     one && d.mleader_styles.iter().any(|s| s.name == "Callout" && s.arrow_size == 0.3)
 }
 
