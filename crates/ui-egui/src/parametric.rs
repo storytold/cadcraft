@@ -611,7 +611,7 @@ fn p_line(p: &egui::Painter, a: Pos2, b: Pos2, s: Stroke) {
     p.line_segment([a, b], s);
 }
 
-fn trim_num(v: f64, prec: usize) -> String {
+pub(crate) fn trim_num(v: f64, prec: usize) -> String {
     let s = format!("{v:.prec$}");
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
@@ -777,15 +777,34 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
     expr_commit(ui, id, value, label).filter(|t| !t.is_empty())
 }
 
+/// [`expr_field`] in a line of several, `width` points wide at most, where no label of its own
+/// stands before it: `name` is what a screen reader calls it.
+pub(crate) fn named_expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
+    let typed = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            expr_field(ui, id, value, None)
+        })
+        .inner;
+    ui.ctx().accesskit_node_builder(id.with("te"), |node| node.set_label(name));
+    typed
+}
+
 /// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses
 /// that entry and says why rather than quietly putting the value back.
 pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let was_typed = typed.is_some();
+    let mut buf = typed.unwrap_or_else(|| value.to_string());
     let resp = expr_editor(ui, id, &mut buf, label);
     // Focus from memory: `Response::has_focus` is false while the OS window is unfocused,
     // which dropped the pending edit (matches `palettes::edit_field`).
     if ui.memory(|m| m.has_focus(id.with("te"))) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        // Until something is typed the field follows `value`, or leaving it would write back what an
+        // undo had changed.
+        if was_typed || resp.changed() {
+            ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        }
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }

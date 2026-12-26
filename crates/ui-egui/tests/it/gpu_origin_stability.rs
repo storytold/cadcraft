@@ -384,6 +384,7 @@ fn layout_viewport_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn()
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -576,4 +577,37 @@ fn hovered_point_highlight_is_whole_and_centred() {
     // With half of it dashed away the highlight was smaller than the point it outlines.
     assert!(r.hl.lit >= r.draw.lit && r.draw.lit > 0, "highlight {} px, drawn point {} px", r.hl.lit, r.draw.lit);
     assert!(r.hl.centroid.distance(screen) <= 0.75, "highlight centroid {:?} vs point {screen:?}", r.hl.centroid);
+}
+
+/// Closing the last drawing frees what was drawn of it, on the GPU too: it stayed in memory for as
+/// long as the start page was shown. The next drawing is uploaded and drawn as the first was.
+#[test]
+fn closing_the_last_drawing_frees_its_meshes() {
+    let rs = create_render_state();
+    let open = |session: &mut Session| {
+        let mut d = Drawing::new_metric();
+        let handles = add_cross(&mut d, Vec2::new(5.0, 5.0), 2.0, Color::from_aci(1));
+        session.open_drawing(d, "gpu-close", None);
+        session.set_selection(handles.to_vec());
+        session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.0, 5.0), height: 20.0, twist: 0.0 });
+    };
+    let mut session = Session::empty();
+    open(&mut session);
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+    let first = step_and_render(&mut h, &rs, 0);
+    assert!(first.draw.lit > 0 && first.hl.lit > 0);
+    assert!(gpu::mesh_bytes(&rs) > 0);
+
+    h.state_mut().session.execute("closeall", &json!({})).unwrap();
+    h.step();
+    assert_eq!(gpu::mesh_bytes(&rs), 0);
+    assert!(h.state().canvas.list.is_none());
+
+    open(&mut h.state_mut().session);
+    h.state_mut().canvas.zoom_pending = false;
+    let again = step_and_render(&mut h, &rs, 0);
+    assert_eq!((again.draw.lit, again.hl.lit), (first.draw.lit, first.hl.lit));
 }

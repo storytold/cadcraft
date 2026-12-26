@@ -177,6 +177,18 @@ fn the_type_asked_defaults_to_the_one_used_last() {
     assert!(s.prompt_text().contains("[Rectangular/Polar] <P>"), "{}", s.prompt_text());
 }
 
+/// An arc facing down is written as seen from below, but a polar array that doesn't rotate its
+/// copies moves them around the centre by where the arc lies (#4695).
+#[test]
+fn polar_copies_of_an_arc_facing_down_move_around_the_centre_it_has() {
+    let mut s = run(&format!("{} (210 0.0 0.0 -1.0)", arc([30.0, 20.0], 5.0, 10.0, 80.0)), "");
+    let first = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    let [x, y] = points(&s)[0];
+    s.execute("-array", &json!({ "handles": [first], "type": "polar", "center": [0, 0], "count": 4, "rotate": false })).unwrap();
+    let want = [[x, y], [-y, x], [-x, -y], [y, -x]];
+    assert!(same(&points(&s), &want, 1e-9), "{:?} vs {want:?}", points(&s));
+}
+
 #[test]
 fn classic_array_by_json() {
     let mut s = run(&circle([0.0, 0.0], 1.0), "");

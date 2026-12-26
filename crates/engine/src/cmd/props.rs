@@ -33,6 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
              multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
@@ -609,6 +610,7 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
         regen_dims_using_text_style(d, &name)?;
+        super::table::refit_text_style(d, &name);
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -1051,6 +1053,7 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
                 d.table_styles.len() - 1
             }
         };
+        let before = d.table_styles.get(idx).cloned();
         if let Some(st) = d.table_styles.get_mut(idx) {
             if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
                 st.text_height = h;
@@ -1065,7 +1068,10 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
                 st.header = b;
             }
         }
-        super::table::tablestyle_cell_style(d, name, p)?;
+        let cell_style = super::table::tablestyle_cell_style(d, name, p)?;
+        if let Some(before) = before {
+            super::table::restyle_tables(d, &before, cell_style);
+        }
         if bool_or(p, "current", true) {
             d.header.set_str("CTABLESTYLE", name);
         }
