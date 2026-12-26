@@ -272,6 +272,10 @@ impl Session {
                 _ => {}
             }
             self.point_mods.push(f);
+            // An angle override is measured from a point it already has.
+            if f.has_point() {
+                self.note_point_space();
+            }
             return Some(Ok(()));
         }
         // A distance at "Next point" of TK: straight across or up from the last tracking point,
@@ -355,12 +359,20 @@ impl Session {
     /// point, hand that to the frame (or command) below. Also says what took the point, as
     /// [`Self::modifier_input`] counts it.
     fn give_modifier_point(&mut self, p: Vec2) -> (Result<()>, Option<usize>) {
+        // The points the modifiers wait with lie in another space: the command ends (#5072).
+        if self.points_left_behind() {
+            self.point_mods.clear();
+            return (self.feed(Some(Input::Point(p))), Some(0));
+        }
         // The frames below may give the point another Z (a snap's, a midpoint's); the next
         // point starts from the Z it comes with.
         let z = self.point_z;
         let result = match self.modifier_point_frames(p) {
             Ok(Took::Command(p)) => (self.feed(Some(Input::Point(p))), Some(0)),
-            Ok(Took::Modifier(depth)) => (Ok(()), Some(depth)),
+            Ok(Took::Modifier(depth)) => {
+                self.note_point_space();
+                (Ok(()), Some(depth))
+            }
             Ok(Took::Nothing) => (Ok(()), None),
             Err(e) => (Err(e), None),
         };
