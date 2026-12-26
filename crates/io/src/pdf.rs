@@ -2632,8 +2632,16 @@ mod saved_setup_tests {
     #[test]
     fn an_image_outside_the_window_does_not_emit() {
         let raster = std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, vec![0u8; 16]).expect("raster"));
-        let img =
-            cadcraft_render::DImage { raster, origin: Vec2::ZERO, right: Vec2::new(1.0, 0.0), down: Vec2::new(0.0, 1.0), clips: Vec::new(), fade: 0 };
+        let img = cadcraft_render::DImage {
+            raster,
+            origin: Vec2::ZERO,
+            right: Vec2::new(1.0, 0.0),
+            down: Vec2::new(0.0, 1.0),
+            clips: Vec::new(),
+            fade: 0,
+            tone: cadcraft_render::Tone::default(),
+            object: cadcraft_doc::Handle(0),
+        };
         let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
         let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
         assert!(image_emits(&img, &map, &rect(0.5, 0.5, 1.5, 1.5), None), "overlapping the image");
