@@ -381,7 +381,9 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     // After the model space's objects: a dictionary's link to one of them follows it to its copy.
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &placed);
     roomtag::relink(&mut d, &placed.into_iter().collect::<Vec<_>>());
+    let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
+    notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;

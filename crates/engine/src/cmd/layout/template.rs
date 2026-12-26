@@ -14,9 +14,10 @@ use cadcraft_doc::{AssocSnap, DimAssoc, Drawing, Entity, EntityKind, Group, Hand
 use serde_json::{Value, json};
 
 use super::super::blocks::insert_file::{adopt, blocks_shown_by, copy_blocks, merge_tables};
+use super::super::blocks::purge::used_definitions;
 use super::super::blocks::{roomtag, xref};
 use super::super::file::{base64_decode, io};
-use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames, merge_named, rename_style_arrows};
+use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames_of, merge_named, rename_style_arrows};
 use super::super::qselect::wildcard;
 use super::super::{bad, bool_or, groups, image, modify, str_param};
 use super::saveas::template_of;
@@ -150,11 +151,16 @@ impl Source {
         let mut d = s.doc()?.clone();
         let had = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_lowercase()).collect::<BTreeSet<String>>();
         let own_dim_styles = had(&mut d.dim_styles.iter().map(|t| &t.name));
-        let renames = Renames::new(block_renames(&d, &src, None));
+        // PURGE keeps a block when another spelling of its name is used: it stays behind here.
+        let used = used_definitions(&src);
+        let shown: BTreeSet<String> = src.blocks.iter().filter(|(_, b)| used.contains(&std::ptr::from_ref(*b))).map(|(n, _)| n.clone()).collect();
+        let folded: BTreeSet<String> = shown.iter().map(|n| n.to_ascii_uppercase()).collect();
+        let need = |n: &str| shown.contains(n) || !folded.contains(&n.to_ascii_uppercase());
+        let renames = Renames::new(block_renames_of(&d, &src, None, None, need));
         keep_xref_layers(&mut src, &self.drawing, &renames);
         merge_tables(&mut d, &src);
         rename_style_arrows(&mut d, &own_dim_styles, &renames);
-        let copied = copy_blocks(&mut d, &src, &renames);
+        let copied = copy_blocks(&mut d, &src, &renames, None);
 
         let mut links: BTreeMap<Handle, Handle> = BTreeMap::new();
         let mut added = Vec::new();
@@ -196,11 +202,12 @@ impl Source {
         // blocks that only that one used came along without being shown.
         let mut came: BTreeSet<&str> = src.layouts.iter().flat_map(|l| l.entities.iter()).filter_map(|e| image_path(e)).collect();
         let reached = blocks_shown_by(&src, src.layouts.iter().flat_map(|l| l.entities.iter()), |n| renames.copied_definition(&src, n));
-        let shown = src.blocks.values().filter(|b| renames.exact.contains_key(&b.name) && reached.contains(&b.name.to_ascii_uppercase()));
+        let shown = src.blocks.values().filter(|b| renames.exact.contains_key(&b.name) && reached.contains(&b.name));
         for b in shown {
             came.extend(b.xref_path.as_deref().into_iter().chain(b.entities.iter().filter_map(|e| image_path(e))));
         }
         notes.extend(elsewhere.into_iter().filter(|(path, _)| came.contains(path.as_str())).map(|(_, note)| note));
+        notes.extend(renames.case_notes(&d));
         if constraints > 0 {
             notes.push(format!("Dimensional constraints left out: {constraints}."));
         }
@@ -278,8 +285,8 @@ impl Source {
 /// the copied blocks.
 fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
     let xrefs = src.blocks.values().filter(|b| b.xref_path.is_some());
-    let xrefs: BTreeMap<String, String> = xrefs.filter_map(|b| Some((b.name.to_ascii_uppercase(), renames.get(&b.name)?.clone()))).collect();
-    let here = |n: &str| n.split_once('|').and_then(|(x, own)| Some(format!("{}|{own}", xrefs.get(&x.to_ascii_uppercase())?)));
+    let xrefs = Renames::new(xrefs.filter_map(|b| Some((b.name.clone(), renames.get(&b.name)?.clone()))).collect());
+    let here = |n: &str| n.split_once('|').and_then(|(x, own)| Some(format!("{}|{own}", xrefs.get(x)?)));
     let layers: Vec<_> = file.layers.iter().filter(|l| here(&l.name).is_some()).cloned().collect();
     let used: BTreeSet<String> = layers.iter().map(|l| l.linetype.to_ascii_uppercase()).collect();
     let linetypes: Vec<_> = file.linetypes.iter().filter(|t| used.contains(&t.name.to_ascii_uppercase())).cloned().collect();
@@ -288,7 +295,7 @@ fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
     merge_named(&mut src.layers, &layers, |l| &l.name);
     merge_named(&mut src.linetypes, &linetypes, |t| &t.name);
     merge_named(&mut src.text_styles, &styles, |t| &t.name);
-    if xrefs.iter().all(|(from, to)| to.eq_ignore_ascii_case(from)) {
+    if xrefs.exact.iter().all(|(from, to)| to.eq_ignore_ascii_case(from)) {
         return;
     }
     let rename = |n: &mut String| {
