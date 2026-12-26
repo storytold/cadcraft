@@ -410,6 +410,13 @@ pub(super) fn edit_entities(
     }
     if copy && !copies.is_empty() {
         let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        // A hatch copied together with its boundary follows the copied boundary.
+        for (_, h) in &copies {
+            let Some(EntityKind::Hatch(mut x)) = d.entity(*h).map(|e| e.kind.clone()) else { continue };
+            if crate::cmd::hatch::remap_copied_sources(&mut x, &map) {
+                d.modify_entity(*h, |e| e.kind = EntityKind::Hatch(x))?;
+            }
+        }
         for (vp, clip) in pairs {
             if let (Some(&new_vp), Some(&new_clip)) = (map.get(vp), map.get(clip)) {
                 d.modify_entity(new_vp, |e| {

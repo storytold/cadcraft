@@ -31,7 +31,7 @@ mod edit;
 mod pick;
 mod window;
 use super::has_doc;
-pub(crate) use assoc::update as refill_associative;
+pub(crate) use assoc::{remap_sources as remap_copied_sources, update as refill_associative};
 pub use pick::{HatchPicks, PickMode};
 
 /// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).
