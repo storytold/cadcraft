@@ -36,8 +36,8 @@ that means JIS B4/B5 says `B4 (JIS)`/`B5 (JIS)`. A drawing keeps the sheet size 
 
 The computer's printers come next ([System printers](#system-printers)). `plottermanager {action: "refresh"}`
 (the Plot dialog's Refresh printers) asks the system again instead of using a list up to 5 s
-old. `plot {device: <printer>, copies?, path?}` prints; with `path` ("Plot to file") the PDF is
-written there first, and nothing prints when it can't be. `plot {stamp: true | text}` stamps a
+old. `plot {device: <printer>, copies?, path?}` prints; with `path` ("Plot to file") it
+writes the PDF there instead and nothing prints. `plot {stamp: true | text}` stamps a
 line at the printable area's lower-left corner (`{drawing}`, `{layout}`, `{device}`, `{paper}`
 and `{scale}` are filled in, once each: a name holding `{paper}` stays as it is; `{{` is a
 literal `{`; PDF and PNG plots, not SVG). `plot {layouts: [a, b, …]}` without `device` writes one

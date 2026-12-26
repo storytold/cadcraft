@@ -2692,6 +2692,20 @@ mod plot_dialog_tests {
         assert_eq!(device_where(None), "File (PDF)");
     }
 
+    /// Review of #2171: a layout set up for a printer this computer doesn't have keeps that name;
+    /// `pagesetup` would refuse it with everything else sent.
+    #[test]
+    fn apply_to_layout_leaves_a_device_not_found_here() {
+        let mut session = Session::new();
+        session.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.device = "Far printer".into();
+        let mut st = state("Layout1");
+        st.page = plot_page(session.doc().unwrap(), "Layout1");
+        st.page.lineweights = !st.page.lineweights;
+        session.execute("pagesetup", &apply_params(&st)).unwrap();
+        let page = &session.doc().unwrap().layout("Layout1").unwrap().page;
+        assert_eq!((page.device.as_str(), page.lineweights), ("Far printer", st.page.lineweights));
+    }
+
     /// Apply to Layout sends the chosen device, plot style table and paper to the layout's page setup.
     #[test]
     fn apply_to_layout_saves_selected_device_and_plot_style() {
