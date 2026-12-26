@@ -199,6 +199,14 @@ fn simplify(contour: &[Vec2], tolerance: f64) -> Vec<Vec2> {
     {
         points.push(first);
     }
+    let Some(keep) = needed(&points, tolerance) else { return contour.to_vec() };
+    let result: Vec<_> = points.into_iter().zip(keep).filter_map(|(p, keep)| keep.then_some(p)).collect();
+    if result.len() >= 4 { result } else { contour.to_vec() }
+}
+
+/// Which points of a line the Douglas-Peucker method keeps: every point left out is within
+/// `tolerance` of the line through the kept ones. `None` when that takes too much work.
+fn needed(points: &[Vec2], tolerance: f64) -> Option<Vec<bool>> {
     let last = points.len().saturating_sub(1);
     let mut keep = vec![false; points.len()];
     if let Some(k) = keep.first_mut() {
@@ -218,7 +226,7 @@ fn simplify(contour: &[Vec2], tolerance: f64) -> Vec<Vec2> {
         for (i, &p) in points.iter().enumerate().take(end).skip(start + 1) {
             steps += 1;
             if steps > MAX_SIMPLIFY_STEPS {
-                return contour.to_vec();
+                return None;
             }
             let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
             let d = p.dist(a + ab * t);
@@ -234,8 +242,24 @@ fn simplify(contour: &[Vec2], tolerance: f64) -> Vec<Vec2> {
             pending.extend([(start, i), (i, end)]);
         }
     }
-    let result: Vec<_> = points.into_iter().zip(keep).filter_map(|(p, keep)| keep.then_some(p)).collect();
-    if result.len() >= 4 { result } else { contour.to_vec() }
+    Some(keep)
+}
+
+/// The points of a stroke-font stroke that a plot needs to draw it within `tolerance`, given where
+/// they are `placed`. The fonts draw a round letter with the same points at any height, most of them
+/// closer together than a plotter's dot in small text. `None` keeps the stroke as it is.
+pub(super) fn plotted_stroke(stroke: &[Vec2], placed: &[Vec2], tolerance: f64) -> Option<Vec<Vec2>> {
+    if stroke.len() < 3 || !(tolerance.is_finite() && tolerance > 0.0) || !placed.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    let (first, last) = (*placed.first()?, *placed.last()?);
+    let mut keep = needed(placed, tolerance)?;
+    // A closed stroke smaller than the tolerance keeps its size: its ends alone would be a dot.
+    if keep.iter().filter(|k| **k).count() == 2 && first.dist(last) <= tolerance {
+        let far = placed.iter().enumerate().max_by(|a, b| a.1.dist(first).total_cmp(&b.1.dist(first))).map(|(i, _)| i)?;
+        *keep.get_mut(far)? = true;
+    }
+    Some(stroke.iter().zip(keep).filter_map(|(p, keep)| keep.then_some(*p)).collect())
 }
 
 /// Monotone tessellation with the nonzero winding rule that TrueType and OpenType outlines are

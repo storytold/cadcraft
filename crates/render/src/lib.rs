@@ -799,10 +799,29 @@ impl<'a> Builder<'a> {
         self.list.truncated |= !whole;
         tris
     }
+    /// A stroke of a stroke font as plotted: without the points the chord tolerance has no use for.
+    fn plotted_stroke(&mut self, ctx: &Ctx, color: Ink, lw: f32, stroke: &[Vec2]) {
+        let placed: Vec<Vec2> = stroke.iter().map(|p| ctx.xf.apply(*p)).collect();
+        let prims = self.list.prims.len();
+        match crate::text::plotted_stroke(stroke, &placed, self.opts.tolerance) {
+            Some(kept) => self.polyline(ctx, color, lw, &kept),
+            None => self.polyline(ctx, color, lw, stroke),
+        }
+        // A plot is fitted to these bounds, so they stay those of the whole stroke.
+        if self.list.prims.len() > prims {
+            for q in placed {
+                self.list.bounds.add(q);
+            }
+        }
+    }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
-            self.polyline(ctx, color, lw, s);
+            if self.plotting {
+                self.plotted_stroke(ctx, color, lw, s);
+            } else {
+                self.polyline(ctx, color, lw, s);
+            }
         }
         if sh.glyphs.is_empty() {
             return;
