@@ -284,8 +284,14 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     cadcraft_render::clip::PolyClip::new(&clip.polygon()).is_some().then_some(clip)
 }
 
+/// Whether `e` is a reference to a block `d` has.
+fn of_known_block(d: &Drawing, e: &cadcraft_doc::Entity) -> bool {
+    matches!(&e.kind, EntityKind::Insert(i) if d.block(&i.block).is_some())
+}
+
 /// Put the planar filters of the file read into `d` on their references, taking them out of
-/// the kept foreign data (the model writes them from now on).
+/// the kept foreign data (the model writes them from now on). The filter of a reference whose block
+/// the drawing lacks stays there and is saved as it was: [`prepare`] needs the block to write one.
 pub(crate) fn read(d: &mut Drawing) {
     if d.foreign.objects.is_empty() {
         return;
@@ -311,18 +317,11 @@ pub(crate) fn read(d: &mut Drawing) {
                 i.clip = Some(clip.clone());
             }
         };
-        let is_insert = |e: &cadcraft_doc::Entity| matches!(e.kind, EntityKind::Insert(_));
-        let done = if d.entity(h).is_some_and(|e| is_insert(e)) {
+        let done = if d.entity(h).is_some_and(|e| of_known_block(d, e)) {
             d.modify_entity(h, set).is_ok()
         } else {
-            let mut done = false;
-            for b in d.blocks.values_mut() {
-                if b.entities.get(h).is_some_and(|e| is_insert(e)) {
-                    done = Arc::make_mut(b).entities.modify(h, set);
-                    break;
-                }
-            }
-            done
+            let holder = d.blocks.iter().find(|(_, b)| b.entities.get(h).is_some_and(|e| of_known_block(d, e))).map(|(name, _)| name.clone());
+            holder.and_then(|name| d.blocks.get_mut(&name)).is_some_and(|b| Arc::make_mut(b).entities.modify(h, set))
         };
         if done {
             taken.push(h);

@@ -132,6 +132,46 @@ fn deleting_a_clip_read_from_a_file_removes_its_filter() {
     assert!(clips(&read(text.as_bytes(), "a.dxf").unwrap()).iter().all(Option::is_none));
 }
 
+/// `text` with every reference to block `from` naming `to` instead; the definitions stay.
+fn refer_to(text: &str, from: &str, to: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut in_insert = false;
+    let mut out = String::new();
+    for pair in lines.chunks(2) {
+        let (code, value) = (pair[0].trim(), pair.get(1).copied().unwrap_or(""));
+        if code == "0" {
+            in_insert = value == "INSERT";
+        }
+        let value = if in_insert && code == "2" && value == from { to } else { value };
+        out.push_str(&format!("{}\r\n{value}\r\n", pair[0]));
+    }
+    out
+}
+
+/// A reference whose block the file does not define keeps its filter through saves, and has its
+/// clip again once the definition is there.
+#[test]
+fn clips_of_references_without_a_definition_are_kept() {
+    let mut d = drawing();
+    let clipped = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).unwrap().kind.clone();
+    let mut outer = Block::new("Outer");
+    outer.entities.push(Entity::new(d.new_handle(), clipped));
+    d.blocks.insert(outer.name.clone(), Arc::new(outer));
+    let nested =
+        |d: &Drawing| d.block("Outer").unwrap().entities.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).count();
+
+    let mut text = refer_to(&String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap(), "Plan", "Gone");
+    for _ in 0..2 {
+        let back = read(text.as_bytes(), "a.dxf").unwrap();
+        assert!(back.block("Gone").is_none());
+        text = String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap();
+        assert_eq!(text.matches("SPATIAL_FILTER").count(), 4, "three in the model, one in a block");
+    }
+    let defined = read(refer_to(&text, "Gone", "Plan").as_bytes(), "a.dxf").unwrap();
+    same(&clips(&defined), &clips(&d));
+    assert_eq!(nested(&defined), 1);
+}
+
 #[test]
 fn filter_matrices_are_the_inverse_reference_transform() {
     // A reference at (150, 0), unrotated: the inverse moves by -150; vertices in drawing units.
