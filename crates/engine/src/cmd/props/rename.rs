@@ -67,7 +67,9 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if key.starts_with('*') || block.anonymous {
         return Err(bad("rename", "an anonymous block cannot be renamed"));
     }
-    if taken(&before, "block", key, &to) {
+    // A new block open in the Block Editor is in no table before it is saved.
+    let edited = s.state()?.edited_key();
+    if taken(&before, "block", key, &to) || edited.is_some_and(|e| e != key && e.eq_ignore_ascii_case(&to)) {
         return Err(bad("rename", format!("a block `{to}` already exists")));
     }
     // REFCLOSE writes the file, then loads the xref again by the names the edit began with.

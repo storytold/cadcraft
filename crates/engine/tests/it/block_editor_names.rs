@@ -250,6 +250,23 @@ fn a_new_block_saved_under_another_name_is_edited_under_it() {
     assert_eq!(d.blocks["GATE"].entities.len(), 2);
 }
 
+/// A new block is not in the drawing until it is saved, but its name is taken: a block renamed to
+/// it was overwritten by the save.
+#[test]
+fn the_name_of_a_new_block_is_taken_before_it_is_saved() {
+    let mut s = editing_door();
+    run(&mut s, "bclose", json!({ "save": false }));
+    let before = picture(s.doc().unwrap());
+    run(&mut s, "bedit", json!({ "name": "NEW", "create": true }));
+    run(&mut s, "circle", json!({ "center": [0, 0], "radius": 2 }));
+    let renamed = ["NEW", "new"].map(|to| s.execute("rename", &json!({ "table": "block", "from": "DOOR", "to": to })).is_ok());
+    run(&mut s, "bclose", json!({ "save": true }));
+    let d = s.doc().unwrap();
+    assert_eq!(picture(d), before);
+    assert_eq!(renamed, [false; 2]);
+    assert!(d.block("NEW").is_some_and(|b| b.entities.iter().any(|e| matches!(e.kind, EntityKind::Circle(_)))));
+}
+
 /// The drawing's own objects are in no list and no file of the editor.
 #[test]
 fn the_editor_shows_and_writes_only_what_is_in_it() {
