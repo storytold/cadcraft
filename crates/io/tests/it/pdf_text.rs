@@ -374,6 +374,7 @@ fn pdf_plots_raster_image_xobject() {
 }
 
 /// A photo's own JPEG data goes into the PDF: its pixels stored again without loss are several times larger.
+/// With its brightness or contrast adjusted, the pixels are plotted: the JPEG holds them as they were.
 #[test]
 fn pdf_holds_an_attached_jpeg_as_it_is() {
     use craft_pdf::syntax::object::{Dict, Stream};
@@ -382,31 +383,30 @@ fn pdf_holds_an_attached_jpeg_as_it_is() {
     image::write_buffer_with_format(&mut jpeg, &rgb, 64, 48, image::ExtendedColorType::Rgb8, image::ImageFormat::Jpeg).unwrap();
     let raster = cadcraft_io::raster::decode(&jpeg.into_inner()).unwrap();
     let kept = raster.jpeg().unwrap().to_vec();
-    let mut d = drawing();
-    d.rasters.insert("site.jpg", std::sync::Arc::new(raster));
-    let img = cadcraft_doc::Image {
-        insert: Vec3::ZERO,
-        u: Vec3::new(64.0, 0.0, 0.0),
-        v: Vec3::new(0.0, 48.0, 0.0),
-        size: cadcraft_geom::Vec2::new(64.0, 48.0),
-        path: "site.jpg".into(),
-        name: "site".into(),
-        clip: Vec::new(),
-        clipping: false,
-        display: 1,
-        brightness: 50,
-        contrast: 50,
-        fade: 0,
-        pixel_size: cadcraft_geom::Vec2::ZERO,
-        resolution_units: 0,
-    };
-    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
-    let bytes = plot(&d, &Space::Model, &json!({})).unwrap();
-    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
-    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
-    let image = xobjs.keys().find_map(|k| xobjs.get::<Stream<'_>>(k.as_ref())).unwrap();
-    assert_eq!((image.dict().get::<i64>(b"Width"), image.dict().get::<i64>(b"Height")), (Some(64), Some(48)));
-    assert!(bytes.windows(kept.len()).any(|w| w == kept), "the JPEG data is in the PDF unchanged");
+    let raster = std::sync::Arc::new(raster);
+    for (brightness, contrast) in [(50, 50), (80, 50), (50, 80)] {
+        let mut d = drawing();
+        d.rasters.insert("site.jpg", raster.clone());
+        let img = cadcraft_doc::Image {
+            insert: Vec3::ZERO,
+            u: Vec3::new(64.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 48.0, 0.0),
+            size: cadcraft_geom::Vec2::new(64.0, 48.0),
+            path: "site.jpg".into(),
+            name: "site".into(),
+            brightness,
+            contrast,
+            ..cadcraft_doc::Image::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+        let bytes = plot(&d, &Space::Model, &json!({})).unwrap();
+        let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+        let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+        let image = xobjs.keys().find_map(|k| xobjs.get::<Stream<'_>>(k.as_ref())).unwrap();
+        assert_eq!((image.dict().get::<i64>(b"Width"), image.dict().get::<i64>(b"Height")), (Some(64), Some(48)));
+        let as_it_is = bytes.windows(kept.len()).any(|w| w == kept);
+        assert_eq!(as_it_is, (brightness, contrast) == (50, 50), "brightness {brightness}, contrast {contrast}");
+    }
 }
 
 #[test]
@@ -473,6 +473,34 @@ fn pdf_keeps_distinct_xobjects_for_2x1_and_1x2_transparent_rasters() {
         .collect();
     dims.sort_unstable();
     assert_eq!(dims, vec![(1, 2), (2, 1)], "2x1 and 1x2 transparent rasters must not collide");
+}
+
+/// Images of one file at different brightness and contrast are each plotted as adjusted, and
+/// those set alike still share one stored picture.
+#[test]
+fn pdf_plots_each_image_with_its_own_brightness_and_contrast() {
+    use craft_pdf::syntax::object::{Dict, Stream};
+    let mut d = drawing();
+    d.rasters.insert("test.png", std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![100, 100, 100, 255]).unwrap()));
+    for (n, (brightness, contrast)) in [(50, 50), (80, 50), (80, 50), (50, 90)].into_iter().enumerate() {
+        let img = cadcraft_doc::Image {
+            insert: Vec3::new(20.0 * n as f64, 0.0, 0.0),
+            u: Vec3::new(10.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 10.0, 0.0),
+            size: cadcraft_geom::Vec2::new(1.0, 1.0),
+            path: "test.png".into(),
+            name: "test".into(),
+            brightness,
+            contrast,
+            ..cadcraft_doc::Image::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    }
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+    let pictures = xobjs.keys().filter(|k| xobjs.get::<Stream<'_>>(k.as_ref()).is_some_and(|st| st.dict().get::<i64>(b"Width").is_some())).count();
+    assert_eq!(pictures, 3, "as attached, brighter (shared by two) and more contrast");
 }
 
 /// The text layer reads as typed (issue #2899): the shaper splits sara am into nikhahit and

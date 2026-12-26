@@ -78,7 +78,7 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
     out.extend_from_slice(bytes.get(..2).filter(|b| *b == [0xff, 0xd8])?);
     let (mut at, mut jfif, mut adobe, mut frame) = (2usize, false, None, None);
     // The Huffman tables defined so far, by class (0 for DC, 1 for AC) and number as in the file.
-    let mut tables = Vec::new();
+    let mut tables = std::collections::BTreeSet::new();
     let mut progressive = false;
     loop {
         if *bytes.get(at)? != 0xff {
@@ -129,7 +129,7 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
                 let mut rest = body;
                 while let Some((&[id, ref counts @ ..], values)) = rest.split_first_chunk::<17>() {
                     rest = values.get(counts.iter().map(|n| usize::from(*n)).sum()..)?;
-                    tables.push(id);
+                    tables.insert(id);
                 }
                 out.extend_from_slice(segment);
             }

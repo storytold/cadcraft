@@ -3,7 +3,7 @@
 //! it was in the draw order, as AutoCAD 2024 does (accoreconsole, the drawing's `entnext` order read
 //! back afterwards).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Space};
@@ -68,6 +68,16 @@ impl Erased {
     /// Never bring back the objects `drop` picks.
     pub(crate) fn forget(&mut self, drop: impl Fn(Handle) -> bool) {
         self.0.retain(|t| !drop(t.entity.handle));
+    }
+
+    /// The objects have other handles now (`moved`: old handle to new), as their neighbours do.
+    pub(crate) fn rename(&mut self, moved: &BTreeMap<Handle, Handle>) {
+        for t in &mut self.0 {
+            t.entity = Arc::new(crate::blockedit::copies::renamed(&t.entity, moved));
+            for h in t.below.iter_mut().chain(&mut t.above) {
+                *h = moved.get(h).copied().unwrap_or(*h);
+            }
+        }
     }
 }
 

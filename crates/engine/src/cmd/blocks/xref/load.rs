@@ -19,6 +19,8 @@ use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_D
 
 use crate::doc_path::{self, Refused};
 
+/// Why a file already being loaded further up is not loaded again.
+const CIRCULAR: &str = "circular reference";
 /// Most objects the xrefs of one drawing load in one go (nested xrefs included).
 pub(crate) const MAX_XREF_OBJECTS: usize = 4_000_000;
 /// Most referenced files read in one go (nested xrefs included).
@@ -546,7 +548,7 @@ fn fetch(
     let file = find(path, host, chosen).map_err(|m| m.outcome(path))?;
     let canon = canonical(&file);
     if cx.chain.contains(&canon) {
-        return Err(unresolved("circular reference"));
+        return Err(unresolved(CIRCULAR));
     }
     if cx.files >= MAX_XREF_FILES {
         return Err(unresolved("too many referenced files"));
@@ -567,6 +569,10 @@ fn fetch(
         let (status, detail) = load_in(&mut x, &n, Some(&file), false, cx, depth + 1);
         if status != XrefStatus::Loaded {
             cx.notes.push(format!("nested xref \"{n}\" not loaded: {detail}"));
+        }
+        // A cycle stops here by design: no file is missing, so PUBLISH must not report one.
+        if detail == CIRCULAR {
+            set_status(&mut x, &n, XrefStatus::NotLoaded);
         }
     }
     cx.chain.pop();
@@ -666,6 +672,8 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         nb.anonymous = b.anonymous;
         nb.explodable = b.explodable;
         nb.units = b.units;
+        // A nested xref keeps why it has no objects, so PUBLISH can report it.
+        nb.xref_status = b.xref_status;
         // Array parameters keep their kind and spacing; block names follow the block renaming, and
         // a source edit in progress in the referenced file is not carried over.
         nb.array = b.array.as_ref().map(|a| {
