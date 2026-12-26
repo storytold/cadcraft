@@ -12,7 +12,7 @@ type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 /// <https://forum.aspose.com/t/missing-layer-in-the-pdf-rendering-file/272362> and in Autodesk's
 /// sample drawings `architectural_example-imperial.dwg`, `civil_example-imperial.dwg` and
 /// `mechanical_example-imperial.dwg`.
-pub(crate) const DYNAMIC_CONSTRAINT_LAYER: &str = "*LayerNameForDynamicConstraint";
+pub const DYNAMIC_CONSTRAINT_LAYER: &str = "*LayerNameForDynamicConstraint";
 
 pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     // A selection through a viewport counts a point on Defpoints inside a block whatever the

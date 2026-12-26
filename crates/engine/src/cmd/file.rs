@@ -847,8 +847,9 @@ pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(u
     save_as(s, "save", path, &opts, overwrite)
 }
 
-/// `overwrite`: save over the drawing's own file although another program changed it.
-fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
+/// `overwrite`: save over the drawing's own file although another program changed it, or export
+/// over a file that is there.
+pub(super) fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
     match p.get("overwrite") {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),

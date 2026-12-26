@@ -583,6 +583,37 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             .unwrap_or(Ok(Value::Null))
         }
         "qsave" if no_path => return user_qsave(app),
+        // EXPORTLAYOUT from the menu or typed: pick the new drawing's file, then the command writes
+        // it and asks whether to open it. Without a picker (the web), or with no layout to export,
+        // the command line asks or says why not.
+        "exportlayout" if params.is_null() && app.session.state().is_ok() => {
+            let (layout, name) = cadcraft_engine::cmd::suggested_export(&app.session)?;
+            let was_prompting = app.session.prompting();
+            return app.pick_then(Pick::Save(name), move |app, path| {
+                if cadcraft_engine::cmd::suggested_export(&app.session).is_none_or(|(now, _)| now != layout) {
+                    return Err(crate::tf!(
+                        "EXPORTLAYOUT: another layout than \"{layout}\" was made current while the file dialog was open; run it again.",
+                        layout = layout
+                    ));
+                }
+                // The dialog asked before giving a file that is there. It did not for a name the
+                // command changes: one without an extension, or with spaces or quotes at an end.
+                let replace = cadcraft_engine::cmd::keeps_export_path(&path) && std::path::Path::new(&path).exists();
+                app.start_after_pick("exportlayout", was_prompting)?;
+                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                if replace && cadcraft_engine::cmd::asks_to_replace(&app.session) {
+                    app.session.input(cadcraft_engine::Input::Keyword("Yes".into())).map_err(|e| e.to_string())?;
+                }
+                // Refused, it asks for another name. The name came from the dialog, so end it and
+                // say why where it shows with the command history closed too.
+                if app.session.current_prompt().is_some_and(|p| p.keywords.is_empty()) {
+                    let why = app.session.log.last().cloned().unwrap_or_default();
+                    app.session.cancel();
+                    app.set_status(why);
+                }
+                Ok(Value::Null)
+            });
+        }
         "ui.sample" => {
             let d = cadcraft_engine::sample::default_sample();
             app.session.open_drawing(d, "Bracket", None);

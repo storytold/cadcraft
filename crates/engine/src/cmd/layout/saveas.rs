@@ -26,14 +26,19 @@ const MAX_PURGE_PASSES: usize = 64;
 
 /// The file a SAveas typed at the command line suggests: `<layout>.dwt` beside the drawing.
 pub(super) fn default_path(s: &Session, layout: &str) -> String {
+    beside_drawing(s, layout, "dwt")
+}
+
+/// A free path for `<name>.<ext>` beside the drawing, `name` made safe as a file name.
+pub(super) fn beside_drawing(s: &Session, name: &str, ext: &str) -> String {
     // A layout name from a file may hold path separators or `..`; the suggestion is one file name
     // beside the drawing, so those become `_`.
-    let name: String = layout.chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '_' } else { c }).collect();
+    let name: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '_' } else { c }).collect();
     // Windows reserves device names (`CON`, `NUL`, `COM1`...) with any extension, so prefix them.
     let base = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && base.ends_with(|c: char| ('1'..='9').contains(&c)));
-    let file = if reserved { format!("_{name}.dwt") } else { format!("{name}.dwt") };
+    let file = if reserved { format!("_{name}.{ext}") } else { format!("{name}.{ext}") };
     let candidate = match s.try_state().and_then(|st| st.path.clone()) {
         Some(p) => std::path::Path::new(&p).with_file_name(&file),
         None => std::path::PathBuf::from(file),
@@ -42,7 +47,7 @@ pub(super) fn default_path(s: &Session, layout: &str) -> String {
         return candidate.to_string_lossy().into_owned();
     }
     let stem = candidate.file_stem().and_then(|s| s.to_str()).unwrap_or("layout");
-    let extension = candidate.extension().and_then(|e| e.to_str()).unwrap_or("dwt");
+    let extension = candidate.extension().and_then(|e| e.to_str()).unwrap_or(ext);
     let parent = candidate.parent().unwrap_or_else(|| std::path::Path::new(""));
     // The suffix range never ends in practice; the fallback only keeps the code panic-free.
     let alternative = (2u64..)
@@ -126,7 +131,7 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("layout.saveas", "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&t, &path).map_err(|e| bad("layout.saveas", e))?;
     let folder = super::super::file::new_folder(&path);
-    store(&path, &bytes)?;
+    store("layout.saveas", &path, &bytes, true)?;
     let mut r = json!({ "name": name, "path": path, "bytes": bytes.len() });
     super::super::file::report_new_folder(s, &mut r, folder);
     let version = own_version(&t, &path);
@@ -137,19 +142,33 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Write the template: natively to `path` through a temporary file; on the web as a download.
-fn store(path: &str, bytes: &[u8]) -> Result<()> {
+/// Write the file: natively to `path` through a temporary file; on the web as a download. Without
+/// `replace` a file that is there by then stays, and the write fails.
+pub(super) fn store(cmd: &str, path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+        let file = std::path::Path::new(path);
+        if !replace {
+            return crate::atomic_write::write_new_making_folders(file, bytes).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => taken(cmd, path),
+                _ => bad(cmd, format!("{path}: {e}")),
+            });
+        }
         // Exclusively create a fresh temporary file and rename it into place so a planted
         // `<path>.cadcraft-tmp` symlink cannot redirect the write (CWE-59).
-        crate::file_access::check_write(path).map_err(|e| bad("layout.saveas", e))?;
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("layout.saveas", format!("{path}: {e}")))
+        crate::atomic_write::write_atomic_making_folders(file, bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        super::super::exchange::deliver_file("layout.saveas", path, bytes, super::super::file::deliver())
+        let _ = replace;
+        super::super::exchange::deliver_file(cmd, path, bytes, super::super::file::deliver())
     }
+}
+
+/// Why a file is not written where there is one.
+pub(super) fn taken(cmd: &str, path: &str) -> crate::EngineError {
+    bad(cmd, format!("{path} already exists: pass overwrite: true to replace it"))
 }
 
 #[cfg(test)]

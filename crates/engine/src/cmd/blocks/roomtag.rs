@@ -349,6 +349,18 @@ pub(crate) fn cut(e: &mut Entity) {
     }
 }
 
+/// Every label and unit text of `d` stays as it is from here on, following nothing.
+pub(crate) fn release(d: &mut Drawing) {
+    let linked = |e: &Entity| [APP, STARTER_UNIT].iter().any(|app| xdata_of(&e.common.xdata, app).is_some()).then_some(());
+    let drop = |e: &mut Entity, ()| [APP, STARTER_UNIT].iter().for_each(|app| set_xdata_app(&mut e.common.xdata, app, None));
+    d.model.modify_each(linked, drop);
+    for b in d.blocks.values_mut() {
+        if b.entities.iter().any(|e| linked(e).is_some()) {
+            Arc::make_mut(b).entities.modify_each(linked, drop);
+        }
+    }
+}
+
 /// The label `e` and the objects `moved` names get new handles where they are (old handle to new):
 /// its link, live or dead, stays as it was.
 pub(crate) fn follow(e: &mut Entity, moved: &BTreeMap<Handle, Handle>) {

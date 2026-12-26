@@ -528,13 +528,21 @@ fn a_read_root_alone_still_draws_but_writes_nothing() {
     let refused = |s: &mut Server, name: &str, args: Value| {
         let r = call(s, 98, "tools/call", json!({"name": name, "arguments": args}));
         assert_eq!(r["result"]["isError"], json!(true), "{name} was not refused: {r}");
+        r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string()
     };
     refused(&mut s, "save", json!({"path": out("a.dxf")}));
     refused(&mut s, "execute", json!({"command": "saveas", "params": {"path": out("b.dxf")}}));
     refused(&mut s, "execute", json!({"command": "wblock", "params": {"path": out("c.dxf")}}));
+    // With something on the sheet, only the write is left to refuse.
+    tool(&mut s, "execute", json!({"command": "layout.set", "params": {"name": "Layout1"}}));
+    tool(&mut s, "execute", json!({"command": "line", "params": {"points": [[0, 0], [90, 0]]}}));
+    let why = refused(&mut s, "execute", json!({"command": "exportlayout", "params": {"path": out("g.dxf")}}));
+    assert!(why.contains("automation"), "{why}");
     refused(&mut s, "render", json!({"path": out("d.png")}));
     let _ = call(&mut s, 97, "tools/call", json!({"name": "command_line", "arguments": {"text": format!("zoom e save {}", out("e.dxf"))}}));
     let _ = call(&mut s, 96, "tools/call", json!({"name": "script", "arguments": {"text": format!("circle 0,0 1\nsave {}\n", out("f.dxf"))}}));
+    let r = call(&mut s, 95, "tools/call", json!({"name": "script", "arguments": {"text": format!("exportlayout\n{}\n", out("h.dxf"))}}));
+    assert!(r.to_string().contains("automation filesystem access"), "{r}");
     let written: Vec<_> = std::fs::read_dir(&outside).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
     assert!(written.is_empty(), "nothing is written outside the roots: {written:?}");
 }

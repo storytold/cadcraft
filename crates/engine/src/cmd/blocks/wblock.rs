@@ -161,7 +161,7 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 /// A new drawing of `ents`, with `src`'s settings and the layers, linetypes, styles and blocks
 /// they use, as AutoCAD's WBLOCK writes them (#2423): what nothing in it uses is purged, and
 /// the defaults and the current ones stay. Its insertion base is 0,0.
-fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
+pub(crate) fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
     d.layers = src.layers.clone();
@@ -202,7 +202,7 @@ pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Han
 /// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
 /// handle to new) of the objects they follow. A dimension point whose object has no copy is no
 /// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
-pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+pub(crate) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
     ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
 }
 
