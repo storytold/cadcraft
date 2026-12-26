@@ -6,7 +6,7 @@
 //! the same font code the renderer places it with, so what the drawing shows does not move.
 
 use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, MText, Text, VAlign};
-use cadcraft_fonts::{TextFont, TextParams, baseline_start, place};
+use cadcraft_fonts::{TextFont, TextParams, baseline_start};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -76,8 +76,9 @@ fn two_points(h: HAlign) -> bool {
 
 // ---------------- TEXT ----------------
 
-/// A TEXT in its own frame: where its baseline starts, its rotation, and the height and width
-/// factor it is drawn with (aligned and fit text are drawn between their points).
+/// A TEXT in its own frame: where its baseline starts, its rotation, the height and width factor
+/// it is drawn with (aligned and fit text are drawn between their points), and how far apart the
+/// two points of aligned or fit text that draws the same are.
 struct Frame {
     start: Vec2,
     rot: f64,
@@ -106,33 +107,19 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         upside_down: t.upside_down,
     };
     let start = baseline_start(&font, &t.value, &p);
-    let mut f = Frame {
+    // As the renderer fits it between its points, when it has two.
+    let fitted = cadcraft_fonts::fit_params(&font, &t.value, &p);
+    let (height, wf) = (fitted.height, fitted.width_factor);
+    Frame {
         start,
-        rot: t.rotation,
-        height: t.height,
-        wf: t.width_factor,
-        width: place(&font, &t.value, &p).0.width,
+        rot: fitted.rotation,
+        height,
+        wf,
+        width: cadcraft_fonts::fit_width(&font, &t.value, height, wf, t.oblique),
         font,
         backwards: t.backwards,
         upside_down: t.upside_down,
-    };
-    if let (true, Some(end)) = (two_points(t.halign), t.align_pt) {
-        // As the renderer fits it between its points.
-        let len = t.insert.xy().dist(end.xy());
-        let plain = TextParams { h: cadcraft_fonts::Align::Left, v: cadcraft_fonts::VAlign::Baseline, align_pt: None, ..p };
-        let w = place(&f.font, &t.value, &plain).0.width;
-        if w > 1e-12 && len > 1e-12 {
-            let k = len / w;
-            if t.halign == HAlign::Aligned {
-                f.height *= k;
-            } else {
-                f.wf *= k;
-            }
-        }
-        f.rot = t.insert.xy().angle_to(end.xy());
-        f.width = len;
     }
-    f
 }
 
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw

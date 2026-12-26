@@ -731,4 +731,18 @@ fn attributes_are_picked_at_every_copy_of_an_array() {
             assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(row, col), 0.01), Some(h), "{block}: copy {row}, {col}");
         }
     }
+    // With the layer of the reference off, attributes on a layer that is on are still drawn.
+    s.execute("layer.new", &json!({"name": "Hidden"})).unwrap();
+    let hide = |e: &mut cadcraft_doc::Entity| {
+        e.common.layer = "Hidden".into();
+        let EntityKind::Insert(i) = &mut e.kind else { unreachable!() };
+        i.block = "Tagged".into();
+        i.attribs[0].props.layer = Some("0".into());
+    };
+    s.doc_mut().unwrap().modify_entity(h, hide).unwrap();
+    s.execute("layer.set", &json!({"name": "Hidden", "on": false})).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    let (inside, _) = turned_box(d, &ins.attribs[0].text);
+    assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(1, 1), 0.01), Some(h), "the layer of the reference is off");
 }

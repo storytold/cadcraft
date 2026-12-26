@@ -301,10 +301,11 @@ pub(crate) fn fillet_polyline(s: &mut Session, h: Handle, r: f64) -> Result<usiz
             }
         }
     }
-    if wraps && corners.first().is_some_and(|c| c.turn.is_none()) {
-        // The closing arc stayed: the polyline starts where it did.
+    if wraps && (r > 1e-12 || corners.first().is_some_and(|c| c.turn.is_none())) {
+        // The closing arc stayed or became the fillet: the polyline starts at the end of it, as before.
         out.rotate_left(1);
     }
     set_kind(s, h, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
+    crate::assoc::follow_step(s, &std::collections::HashMap::from([(h, pl.clone())]), false)?;
     Ok(count)
 }

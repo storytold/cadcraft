@@ -1,4 +1,5 @@
 use crate::cmd::helpers::{arc_at, v3};
+use crate::cmd::inquiry::fmt_d;
 
 use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, bad,
@@ -332,12 +333,13 @@ impl Interactive for FilletM {
             if d.header.i64("CHAMMODE", 0) == 1 {
                 let (au, ap) = (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0));
                 let a = crate::units::format_angle(d.header.f64("CHAMFERD", 0.0), au, ap);
-                format!("({mode} mode) Current chamfer Length = {:.4}, Angle = {a}", d.header.f64("CHAMFERC", 0.0))
+                format!("({mode} mode) Current chamfer Length = {}, Angle = {a}", fmt_d(s, d.header.f64("CHAMFERC", 0.0)))
             } else {
-                format!("({mode} mode) Current chamfer Dist1 = {:.4}, Dist2 = {:.4}", d.header.f64("CHAMFERA", 0.0), d.header.f64("CHAMFERB", 0.0))
+                let dist = |k: &str| fmt_d(s, d.header.f64(k, 0.0));
+                format!("({mode} mode) Current chamfer Dist1 = {}, Dist2 = {}", dist("CHAMFERA"), dist("CHAMFERB"))
             }
         } else {
-            format!("Current settings: Mode = {}, Radius = {:.4}", if trim { "TRIM" } else { "NOTRIM" }, d.header.f64("FILLETRAD", 0.0))
+            format!("Current settings: Mode = {}, Radius = {}", if trim { "TRIM" } else { "NOTRIM" }, fmt_d(s, d.header.f64("FILLETRAD", 0.0)))
         };
         s.echo(msg);
         Ok(Step::Continue)
@@ -352,7 +354,7 @@ impl Interactive for FilletM {
                 (true, 1) => ("Specify first chamfer distance", hdr("CHAMFERA")),
                 (true, _) => ("Specify second chamfer distance", hdr("CHAMFERA")),
             };
-            return Prompt::new(msg, Accept::NUMBER).default(format!("{v:.4}"));
+            return Prompt::new(msg, Accept::NUMBER).default(fmt_d(s, v));
         }
         let hdr_i = |k: &str, dflt: i64| s.try_doc().map(|d| d.header.i64(k, dflt)).unwrap_or(dflt);
         match self.ask {
@@ -366,7 +368,7 @@ impl Interactive for FilletM {
             }
             Some(FilletAsk::Length) => {
                 let v = s.try_doc().map(|d| d.header.f64("CHAMFERC", 0.0)).unwrap_or(0.0);
-                return Prompt::new("Specify chamfer length on the first line", Accept::NUMBER).default(format!("{v:.4}"));
+                return Prompt::new("Specify chamfer length on the first line", Accept::NUMBER).default(fmt_d(s, v));
             }
             Some(FilletAsk::Angle) => {
                 let (a, au, ap) =
@@ -723,8 +725,10 @@ fn chamfer_polyline(s: &mut Session, h: Handle, cut: ChamferCut) -> Result<usize
         out.push(PolyVertex { p: t2, bulge: 0.0, ..v });
         count += 1;
     }
+    let was = std::collections::HashMap::from([(h, pl.clone())]);
     let mut npl = pl.clone();
     npl.vertices = out;
     s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(npl))?;
+    crate::assoc::follow_step(s, &was, false)?;
     Ok(count)
 }

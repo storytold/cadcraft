@@ -368,6 +368,26 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
     seed_pos
 }
 
+/// The application a CLASS record (group 3) names when no application of its own registers the type.
+pub(crate) const GENERIC_APPLICATION: &str = "ObjectDBX Classes";
+
+/// The application that registers the class `name`, as the pinned DWG class table lists it. `None`
+/// for a class that names [`GENERIC_APPLICATION`], and in the DWG bridge's text, where every new
+/// record does.
+pub(crate) fn class_application(name: &str, bridge: bool) -> Option<&'static str> {
+    if bridge {
+        return None;
+    }
+    match name {
+        // The Imaging Support Module.
+        "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES" => Some("ISM"),
+        "MULTILEADER" => Some("ACDB_MLEADER_CLASS"),
+        "MLEADERSTYLE" => Some("ACDB_MLEADERSTYLE_CLASS"),
+        "WIPEOUT" | "WIPEOUTVARIABLES" => Some("WipeOut|ACAD Express Tool|www.autodesk.com"),
+        _ => None,
+    }
+}
+
 fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
     w.s(0, "SECTION");
     w.s(2, "CLASSES");
@@ -416,10 +436,7 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         w.s(0, "CLASS");
         w.s(1, dxf_name);
         w.s(2, cpp);
-        // CLASS group 3 names the application that registers the type. Raster classes
-        // belong to the Imaging Support Module (ISM), as in the pinned DWG class table.
-        let raster = matches!(dxf_name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES");
-        w.s(3, if raster && !cx.bridge { "ISM" } else { "ObjectDBX Classes" });
+        w.s(3, class_application(dxf_name, cx.bridge).unwrap_or(GENERIC_APPLICATION));
         w.i(90, proxy);
         w.i(280, 0);
         w.i(281, i64::from(is_entity));
@@ -536,7 +553,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     w.s(2, if device.is_empty() || device.eq_ignore_ascii_case("None") { "none_device" } else { device });
     w.s(4, page.paper.replace(' ', "_"));
     w.s(6, "");
-    let (paper_w, paper_h, rotation) = plot_paper(page);
+    let (paper_w, paper_h, rotation) = cadcraft_render::paper::plot_paper(page);
     for (c, v) in [
         (40, page.margins_mm[0]),
         (41, page.margins_mm[1]),
@@ -1015,7 +1032,7 @@ fn page_setup_unchanged(s: &NamedPageSetup) -> bool {
 fn named_page(s: &NamedPageSetup) -> std::borrow::Cow<'_, PageSetup> {
     let Some(x) = &s.file else { return std::borrow::Cow::Borrowed(&s.page) };
     let (page, own) = (&s.page, &x.page);
-    let file_paper = own.file_paper.filter(|&kept| file_paper_fits(page, kept)).or(page.file_paper);
+    let file_paper = own.file_paper.and_then(|kept| cadcraft_render::paper::file_paper_for_page(page, kept)).or(page.file_paper);
     let file_standard_scale = own.file_standard_scale.filter(|&kept| file_standard_fits(page, kept)).or(page.file_standard_scale);
     if page.file_plot_settings == own.file_plot_settings
         && page.file_plot_flags == own.file_plot_flags
@@ -1361,7 +1378,8 @@ fn write_annotation_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
 fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
-    let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
+    let mut written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
+    written.extend(crate::dxf_raw::unknown_handles(plan.d));
     let groups: Vec<(&Group, String)> =
         plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
@@ -1676,7 +1694,7 @@ fn table_block_definitions(
             tn += 1;
             let brh = w.h();
             cx.tables.insert(e.handle, (name.clone(), brh.clone()));
-            let block = match cx.kept_table(d, t, &e.common.layer) {
+            let block = match cx.kept_table(d, e, t) {
                 // Copies of a table share what was kept, so the entities get handles of their own.
                 Some(k) => k
                     .block
@@ -1787,7 +1805,7 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
-/// `old_visual_styles`: whether visual styles in the layout from before 2013 are written.
+/// `old_visual_styles`: whether visual styles in the older layout from files before 2013 are written.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
@@ -1887,15 +1905,15 @@ pub(super) fn tags_kept_for(
     let image_frame = d.header.get("IMAGEFRAME").map(|value| value.as_i64().unwrap_or(1));
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
+    cx.linked_texts = crate::dxf_read::mtext_dxf::linked_texts(every.iter().copied());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
     // The handles are allocated here, before the entities are written, so common_x can give
     // each member its back-pointer; write_objects reuses them. Entities kept as raw records
-    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
-    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
-    // the reactors earlier groups added.
-    let present: std::collections::HashSet<Handle> =
-        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
+    // (Unknown) are placed by dxf_raw::finish, which gives them theirs, and takes those it leaves
+    // out off the GROUP's 340 list again. Members deduplicate per group, not by scanning the
+    // reactors earlier groups added.
+    let present: std::collections::HashSet<Handle> = every.iter().map(|e| e.handle).collect();
     cx.group_handles = d
         .groups
         .iter()
@@ -2191,6 +2209,7 @@ pub(super) fn tags_kept_for(
             strings,
             old_visual_styles,
             bridge,
+            columns_from_xdata: bridge && target >= Version::R2018,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },
     );
@@ -2248,51 +2267,11 @@ fn plot_settings_compatibility(tags: &mut Vec<Tag>, target: Version) {
     });
 }
 
-/// Paper size (groups 44, 45) and plot rotation (group 73) for a LAYOUT object. Page setups
-/// keep a portrait size and a landscape flag. The values read from the file are written back
-/// as they were while they still describe that size and orientation, whatever convention the
-/// program that wrote them follows. Otherwise a media whose name makes it wider than tall,
-/// such as `ISO_full_bleed_A3_(420.00_x_297.00_MM)`, gets its size in that order and the
-/// rotation relative to it, so readers that take the media's size from its name agree with
-/// groups 44 and 45 (#1463). Other media are written as before.
-fn plot_paper(page: &PageSetup) -> (f64, f64, i64) {
-    if let Some(kept) = page.file_paper.filter(|&kept| file_paper_fits(page, kept)) {
-        return kept;
-    }
-    if media_is_landscape(&page.paper) {
-        let (short, long) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
-        (long, short, i64::from(!page.landscape))
-    } else {
-        (page.width_mm, page.height_mm, i64::from(page.landscape))
-    }
-}
-
-/// Whether a paper size and rotation as a file stored them (`file_paper`: groups 44, 45, 73) still
-/// describe `page`'s sheet: its size and orientation.
-fn file_paper_fits(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> bool {
-    let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
-    let landscape = matches!(rotation, 1 | 3) != (w > h);
-    same(w.min(h), page.width_mm) && same(w.max(h), page.height_mm) && landscape == page.landscape
-}
-
 /// Whether a standard scale as a file chose it (`file_standard_scale`: code, scale read with it)
 /// still stands for `page`'s scale.
 fn file_standard_fits(page: &PageSetup, (_, kept): (i64, f64)) -> bool {
     let scale = if page.scale.is_finite() && page.scale > 0.0 { page.scale } else { 1.0 };
     !page.scale_to_fit && kept == scale
-}
-
-/// Whether a media name ends in a size wider than tall, like `… (420.00 x 297.00 MM)`.
-fn media_is_landscape(paper: &str) -> bool {
-    let name = paper.replace('_', " ");
-    let Some(open) = name.rfind('(') else { return false };
-    let mut sides = name[open + 1..].splitn(2, ['x', 'X', '×']);
-    let num = |s: Option<&str>| {
-        let s = s?.trim_start();
-        let end = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
-        s[..end].parse::<f64>().ok()
-    };
-    matches!((num(sides.next()), num(sides.next())), (Some(w), Some(h)) if w > h)
 }
 
 /// DXF Reference group 91 of CLASS records, the instance count, which came with the 2004 format.
