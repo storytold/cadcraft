@@ -426,7 +426,7 @@ impl Interactive for OffsetM {
             (false, _) => Prompt::new("Specify offset distance", Accept::POINT_OR_NUMBER).kw(&["Through", "Erase", "Layer"]).default(if last < 0.0 {
                 "Through".to_string()
             } else {
-                format!("{last:.4}")
+                crate::cmd::inquiry::fmt_d(s, last)
             }),
             (true, None) => Prompt::new("Select object to offset", Accept::POINT).kw(&["Exit", "Undo"]).default("Exit"),
             (true, Some(_)) if self.multiple => {
