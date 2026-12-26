@@ -2,14 +2,15 @@
 
 use cadcraft_geom::Vec2;
 
-use crate::{Drawing, Entity, EntityKind, Handle, Insert, MLeader, entity_bounds};
+use crate::{Drawing, Entity, EntityKind, Handle, Insert, MLeader, any_layer_bounds};
 
 /// Extents centre of a multileader's block reference, preferring its block geometry alone (as a
 /// new multileader centres it) and falling back to the full bounds when geometry is empty.
+/// Hidden layers count, so turning one off does not move the landing.
 fn block_center(d: &Drawing, b: &Insert) -> Option<Vec2> {
     let center_of = |ins: Insert| {
         let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins) };
-        let bounds = entity_bounds(d, &probe, 0);
+        let bounds = any_layer_bounds(d, &probe);
         (!bounds.is_empty()).then(|| bounds.center()).filter(|c| c.is_finite())
     };
     if !b.attribs.is_empty() { center_of(Insert { attribs: Vec::new(), ..b.clone() }).or_else(|| center_of(b.clone())) } else { center_of(b.clone()) }

@@ -60,7 +60,7 @@ pub(super) fn apply(s: &Session, k: EntityKind, c: &Content) -> Result<EntityKin
             // Move the block so the centre of its extents lands on the anchor.
             let d = s.doc()?;
             let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins.clone()) };
-            let b = cadcraft_doc::entity_bounds(d, &probe, 0);
+            let b = cadcraft_doc::any_layer_bounds(d, &probe);
             if !b.is_empty() {
                 let c = b.center();
                 if c.is_finite() {

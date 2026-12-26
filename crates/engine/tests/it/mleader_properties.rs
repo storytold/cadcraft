@@ -468,3 +468,39 @@ fn a_shorter_landing_still_meets_a_block_set_by_its_centre() {
     s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
     assert_eq!(to_x(s.doc().unwrap()), 13.0);
 }
+
+/// Hiding the layer of a part of a multileader's block leaves its landing on the side it was, also
+/// for a multileader made while the part is hidden.
+#[test]
+fn hiding_a_layer_of_the_block_leaves_the_landing_on_its_side() {
+    for hide in ["off", "frozen"] {
+        for hidden_first in [false, true] {
+            let mut s = Session::new();
+            s.execute("layer.new", &json!({"name": "Far", "current": false})).unwrap();
+            s.execute("mleaderstyle", &json!({"name": "Two", "dogleg": 2, "current": true})).unwrap();
+            // The centre is 8 right of the insertion point, and 4 with the part on layer Far
+            // hidden: then the insertion point or that centre meets the landing's other end.
+            let mut parts = Vec::new();
+            for (x0, x1, layer) in [(3.5, 4.5, "0"), (11.5, 12.5, "Far")] {
+                let r = s.execute("line", &json!({"points": [[x0, 0], [x1, 1]]})).unwrap();
+                let h = r["handles"][0].as_str().or(r["handle"].as_str()).unwrap().to_string();
+                s.execute("properties.set", &json!({"handles": [h], "layer": layer})).unwrap();
+                parts.push(h);
+            }
+            s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": parts})).unwrap();
+            let set = |s: &mut Session, on: bool| {
+                let p = if hide == "off" { json!({"name": "Far", "on": on}) } else { json!({"name": "Far", "frozen": !on}) };
+                s.execute("layer.set", &p).unwrap();
+            };
+            set(&mut s, !hidden_first);
+            let r = s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "block": "B", "blockAttach": "center"})).unwrap();
+            let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+            for on in [true, false] {
+                set(&mut s, on);
+                let m = get(&s, h);
+                let dir = m.block_dogleg_dir(s.doc().unwrap(), m.block.as_ref().unwrap());
+                assert_eq!(dir, 1.0, "{hide}, made hidden: {hidden_first}, shown: {on}");
+            }
+        }
+    }
+}

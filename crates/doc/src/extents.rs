@@ -611,7 +611,7 @@ fn in_block_visible(d: &Drawing, e: &Entity, count: Counting, frozen: &[String])
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
     // A reference is walked whatever hides its layer 0 here: on layer "0" it takes the layer that
     // hides it, but what it has on layers of their own still draws.
-    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false } } else { count };
+    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false, ..count } } else { count };
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
     !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, count, frozen)
@@ -626,6 +626,8 @@ struct Counting {
     /// reference, which is off and hides them (the renderer still draws the reference's objects
     /// on layers of their own). Never set when `off_counts` is.
     zero_hidden: bool,
+    /// Every layer counts, on or off, frozen or not ([`any_layer_bounds`]).
+    any_layer: bool,
 }
 
 impl Counting {
@@ -647,6 +649,9 @@ impl Counting {
 /// `off_counts`. Nor does one of the layers in `frozen`, those frozen in the layout viewport
 /// measured through, which does not draw them (the names compared as the renderer compares them).
 fn layer_counts(d: &Drawing, layer: &str, count: Counting, frozen: &[String]) -> bool {
+    if count.any_layer {
+        return true;
+    }
     if layer == "0" {
         return !count.zero_hidden;
     }
@@ -862,6 +867,13 @@ pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
     bounds_of(d, e, 0, true, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
+/// The box of `e` whatever layers are turned off or frozen: a place worked out from it stays where
+/// it is when a layer is hidden or shown.
+pub fn any_layer_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
+    let count = Counting { off_counts: true, zero_hidden: false, any_layer: true };
+    bounds_in(d, e, 0, &mut HashMap::new(), &mut HashMap::new(), count, &[])
+}
+
 /// The bounds of block contents measured so far, kept across the entities of one unchanged
 /// drawing. Measuring many entities with [`entity_bounds_cached`] or [`extent_bounds_cached`]
 /// and one cache measures each block definition once per depth (and per hidden state of its layer "0") for all of them; a fresh cache per
@@ -944,7 +956,7 @@ fn bounds_of<'a>(
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
     // The layer of `e` itself is the caller's to check, so layer "0" counts as far as it goes.
-    let count = Counting { off_counts, zero_hidden: false };
+    let count = Counting { off_counts, zero_hidden: false, any_layer: false };
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
