@@ -130,7 +130,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     if let Some(st) = d.space_mut(&space) {
         follow(st, &links, &stays);
     }
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| stays(h) && !in_blocks.contains_key(&h));
+    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
     drop(stays);
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
@@ -181,7 +181,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     }
     let stays = still_named(s, &in_blocks, &links)?;
     follow(&mut b.entities, &links, &stays);
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| stays(h) && !in_blocks.contains_key(&h));
+    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
     drop(stays);
     d.blocks.insert(name.clone(), Arc::new(b));
     let notes = renames.case_notes(&d);
