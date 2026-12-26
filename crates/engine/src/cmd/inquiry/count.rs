@@ -441,7 +441,7 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     let mut table = make_table(&st, at, cells.len(), 2, None, None, Some(TITLE), header, &cells);
     fit_columns(&mut table, &st);
     // That is an estimate from the table style. Measure what is drawn, in the style of its cell, and
-    // widen where it needs more: rows are one line high, so wrapped text would run into the next row.
+    // widen where it needs more, so that each text stays on one line.
     let d = s.doc()?;
     for mut tx in cadcraft_render::table_geometry(d, &table).texts.into_iter().filter(|tx| tx.row > 0) {
         tx.wrap_width = 0.0;

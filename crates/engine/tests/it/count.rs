@@ -145,7 +145,8 @@ fn counttable_inserts_a_table() {
     assert!(Session::new().execute("counttable", &json!({"at": [0, 0]})).is_err(), "nothing to count");
 }
 
-/// Insert a COUNTTABLE of one block and check that every text fits its cell.
+/// Insert a COUNTTABLE of one block and check that every text fits its cell on one line, in a row
+/// that is not made for more.
 fn assert_counttable_fits(case: &str, drawing: Drawing, name: &str) {
     let mut s = Session::new();
     s.open_drawing(drawing, "Count", None);
@@ -162,6 +163,8 @@ fn assert_counttable_fits(case: &str, drawing: Drawing, name: &str) {
         let b = cadcraft_render::layout_table_text(d, &tx).bounds;
         let width = b.max.x - b.min.x;
         assert!(width > 0.0 && width <= room, "{case}: {:?} is {width} wide in a cell with room for {room}", tx.text);
+        let (row, two_lines) = (t.row_heights[tx.row], 2.0 * tx.height * 5.0 / 3.0);
+        assert!(row < two_lines, "{case}: the row of {:?} is {row} high, two lines of it are {two_lines}", tx.text);
     }
 }
 
