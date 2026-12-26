@@ -1,7 +1,7 @@
 //! PEDIT Edit vertex Break / Straighten / Tangent / Regen and the SPLINEDIT Fit data and Edit
 //! vertex options, at the command line and in the JSON form (#554).
 
-use cadcraft_doc::{EntityKind, LwPolyline};
+use cadcraft_doc::{ConstraintKind, EntityKind, Handle, LwPolyline};
 use cadcraft_engine::{Input, Session};
 use cadcraft_geom::{Spline, Vec2};
 use serde_json::{Value, json};
@@ -701,6 +701,130 @@ fn pedit_undo_after_join_restores_only_constraints_that_fit() {
     }
     let log = s.log.iter().skip(mark).cloned().collect::<Vec<_>>().join("\n");
     assert!(log.contains("1 constraint(s) no longer fit") && !log.contains("could not be satisfied"), "{log}");
+    let mut kept: Vec<_> = s.doc().unwrap().constraints.iter().map(|c| (c.kind, c.refs[0].handle)).collect();
+    kept.sort_by_key(|k| k.1);
+    assert_eq!(kept, [(ConstraintKind::Fix, hs[1]), (ConstraintKind::Fix, hs[2])]);
+}
+
+/// Three lines that touch, the first a polyline to join the others to, and a line apart.
+fn chain() -> (Session, Vec<Handle>) {
+    let mut s = Session::new();
+    s.script("PLINE 0,0 10,0\n\nLINE 10,0 10,5\n\nLINE 10,5 20,5\n\nLINE 50,50 57,50\n\n").unwrap();
+    let hs = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    (s, hs)
+}
+
+fn dimension(s: &mut Session, h: Handle) {
+    s.execute("dcaligned", &json!({ "h1": h.hex(), "p1": "start", "h2": h.hex(), "p2": "end" })).unwrap();
+}
+
+/// PEDIT on the polyline of [`chain`], waiting after a Join of its own for each of `joins`.
+fn join_each(s: &mut Session, pline: Handle, joins: &[Handle]) {
+    s.set_selection(vec![pline]);
+    s.cmdline("PEDIT").unwrap();
+    for h in joins {
+        s.cmdline("J").unwrap();
+        s.input(Input::Pick(vec![*h])).unwrap();
+        s.cmdline("").unwrap();
+    }
+}
+
+/// Undo of a Join moves nothing: a constraint that would is left out (#5075).
+#[test]
+fn pedit_undo_after_join_moves_nothing_to_fit_a_constraint() {
+    let (mut s, hs) = chain();
+    s.execute("gccoincident", &json!({ "h1": hs[1].hex(), "p1": "end", "h2": hs[2].hex(), "p2": "start" })).unwrap();
+    let first = s.doc().unwrap().entity(hs[1]).unwrap().kind.clone();
+    join_each(&mut s, hs[0], &[hs[1]]);
+    s.execute("move", &json!({ "handles": [hs[2].hex()], "from": [0, 0], "to": [100, 0] })).unwrap();
+    let moved = s.doc().unwrap().entity(hs[2]).unwrap().kind.clone();
+    for t in ["U", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let d = s.doc().unwrap();
+    assert_eq!((&d.entity(hs[1]).unwrap().kind, &d.entity(hs[2]).unwrap().kind), (&first, &moved));
+    assert!(d.constraints.is_empty());
+    assert!(s.log.iter().any(|l| l.contains("1 constraint(s) no longer fit")));
+}
+
+/// A constraint that needs the objects of two Joins, or a value from the other, comes back when
+/// both are undone, and nothing is said before (#5075).
+#[test]
+fn pedit_undo_of_two_joins_restores_the_constraints_between_them() {
+    // Whether a new constraint takes the first name meanwhile.
+    for taken in [false, true] {
+        let (mut s, hs) = chain();
+        dimension(&mut s, hs[1]);
+        dimension(&mut s, hs[2]);
+        s.execute("parameters", &json!({ "name": "d2", "expr": "d1 * 2" })).unwrap();
+        s.execute("gccoincident", &json!({ "h1": hs[1].hex(), "p1": "end", "h2": hs[2].hex(), "p2": "start" })).unwrap();
+        let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+        join_each(&mut s, hs[0], &[hs[1], hs[2]]);
+        s.cmdline("'SETVAR LTSCALE 2").unwrap();
+        assert!(s.doc().unwrap().constraints.is_empty());
+        if taken {
+            dimension(&mut s, hs[3]);
+        }
+        for t in ["U", "U", ""] {
+            s.cmdline(t).unwrap();
+        }
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), before);
+        assert_eq!(d.constraints.len(), 3 + usize::from(taken));
+        let of = |i: usize| d.constraints.iter().find(|c| !c.name.is_empty() && c.refs[0].handle == hs[i]).unwrap();
+        assert_eq!(of(2).expr, format!("{} * 2", of(1).name));
+        assert_eq!(of(1).name != "d1", taken);
+        assert!(!s.log.iter().any(|l| l.contains("no longer fit")), "{:?}", s.log);
+    }
+}
+
+/// A parameter renamed while PEDIT waits is renamed in the constraints that come back, also when
+/// another takes its old name (#5075).
+#[test]
+fn pedit_undo_after_join_follows_a_renamed_parameter() {
+    let (mut s, hs) = chain();
+    s.execute("parameters", &json!({ "name": "w", "expr": "5" })).unwrap();
+    dimension(&mut s, hs[1]);
+    s.execute("parameters", &json!({ "name": "d1", "expr": "w" })).unwrap();
+    join_each(&mut s, hs[0], &[hs[1]]);
+    // To a name one of the missing constraints has.
+    s.execute("parameters", &json!({ "name": "w", "expr": "5" })).unwrap();
+    s.execute("parameters", &json!({ "name": "w", "rename": "d1" })).unwrap();
+    s.execute("parameters", &json!({ "name": "w", "expr": "9" })).unwrap();
+    for t in ["U", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let d = s.doc().unwrap();
+    assert_eq!(d.constraints.len(), 1);
+    assert_eq!(d.constraints[0].expr, "d1");
+    assert!(d.constraints[0].name != "d1" && d.constraints[0].name != "w");
+}
+
+/// A group that takes the name of one that went with the joined objects does not get them (#5074).
+#[test]
+fn pedit_undo_after_join_leaves_other_groups_alone() {
+    let (mut s, hs) = chain();
+    let hex = |i: usize| hs[i].hex();
+    for (name, members) in [(None, vec![hex(1)]), (Some("ALONE"), vec![hex(1)]), (Some("LAST"), vec![hex(1), hex(2)]), (Some("OTHER"), vec![hex(3)])]
+    {
+        s.execute("group", &json!({ "name": name, "handles": members })).unwrap();
+    }
+    let unnamed = s.doc().unwrap().groups[0].name.clone();
+    // The copy of its one object has a group of its own, under the first free unnamed name.
+    s.execute("group", &json!({ "handles": [hex(3)] })).unwrap();
+    join_each(&mut s, hs[0], &[hs[1]]);
+    s.cmdline("'SETVAR LTSCALE 2").unwrap();
+    s.execute("groupedit", &json!({ "name": "OTHER", "rename": "ALONE" })).unwrap();
+    s.execute("groupedit", &json!({ "name": "LAST", "remove": [hex(2)] })).unwrap();
+    s.execute("copy", &json!({ "handles": [hex(3)], "from": [0, 0], "to": [0, 10] })).unwrap();
+    assert!(s.doc().unwrap().groups.iter().any(|g| g.name == unnamed), "the copy took the name");
+    for t in ["U", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let d = s.doc().unwrap();
+    assert!(d.entity(hs[1]).is_some());
+    assert!(d.groups.iter().all(|g| !g.members.contains(&hs[1])), "{:?}", d.groups);
+    assert!(d.groups.iter().all(|g| g.name != "LAST"));
 }
 
 /// An Undo that cannot be done changes nothing: the polyline is gone for the moment, or the layer

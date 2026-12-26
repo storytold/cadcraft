@@ -691,6 +691,17 @@ pub fn all_satisfied(d: &Drawing) -> bool {
     residuals_with_model(d, model).all(|(_, r)| r.is_none_or(|v| v <= tol))
 }
 
+/// True when `c`, which need not be one of the drawing's constraints, holds at the current geometry.
+pub fn holds(d: &Drawing, c: &Constraint) -> bool {
+    let target = if c.kind.is_dimensional() { constraint_value(&mut env(d), c).ok() } else { Some(0.0) };
+    let handles: Vec<Handle> = c.refs.iter().map(|r| r.handle).collect();
+    let mut model = Model::build(d, &handles);
+    let Some(b) = target.and_then(|t| interpret(c, &mut model, t).ok()) else { return false };
+    let mut out = Vec::new();
+    b.eval(&model, &model.x0, &mut out);
+    lm::max_abs(&out) <= scale_tol(&model.x0) * 10.0
+}
+
 /// Check that a constraint's references make sense for its type.
 pub fn validate(d: &Drawing, c: &Constraint) -> Result<(), String> {
     validate_with(d, c, &mut Prep::new(model::MAX_RIGID_WORK))
