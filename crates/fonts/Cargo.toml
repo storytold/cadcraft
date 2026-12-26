@@ -19,6 +19,9 @@ unicode-bidi = { workspace = true }
 icu_segmenter = { workspace = true }
 encoding_rs = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 cadcraft-doc = { workspace = true }
 
