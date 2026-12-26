@@ -1099,11 +1099,12 @@ fn infer_after(s: &mut Session, before: &Drawing) {
     let mut others: Vec<Handle> = Vec::new();
     let mut parallel: Option<(f64, Handle)> = None;
     let near = pts.first().copied().unwrap_or_default();
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
     for e in store.iter().take(MAX_INFER_SCAN) {
         if placed.contains(&e.handle) || !cs::supported(&e.kind) || !d.is_visible(e) {
             continue;
         }
-        let b = cadcraft_doc::entity_bounds(d, e, 0).expand(tol);
+        let b = cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache).expand(tol);
         if pts.iter().any(|p| b.contains(*p)) {
             if others.len() < 150 {
                 others.push(e.handle);
