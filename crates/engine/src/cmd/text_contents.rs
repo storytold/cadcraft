@@ -124,7 +124,7 @@ fn percent(s: &str) -> Option<(usize, Option<(char, Piece)>)> {
 fn symbol_font(font: &str) -> bool {
     let file = font.rsplit(['/', '\\']).next().unwrap_or_default().trim().to_ascii_lowercase();
     let name = [".shx", ".ttf"].iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file);
-    ["gdt", "amgdt", "wingdings"].iter().any(|start| name.starts_with(start))
+    ["gdt", "amgdt", "wingding", "wingdng"].iter().any(|start| name.starts_with(start))
         || ["syastro", "symap", "symath", "symeteo", "symusic", "symbol", "webdings"].contains(&name)
 }
 

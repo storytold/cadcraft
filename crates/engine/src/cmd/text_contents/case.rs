@@ -86,7 +86,7 @@ fn change(s: &str, markup: Markup, symbols: bool, case: Case) -> String {
         match (p.piece, p.c) {
             (Piece::Break, _) => (word, start, ended) = (false, true, false),
             (Piece::Edge, _) => word = false,
-            (Piece::Symbol, _) => (word, ended) = (false, false),
+            (Piece::Symbol, _) => word = false,
             (_, c) if c.is_alphanumeric() => (word, start, ended) = (true, false, false),
             // Marks that sit on a letter, and the apostrophe of "don't", are inside the word.
             (_, '\'' | '’' | '\u{300}'..='\u{36f}') => {}
@@ -250,11 +250,14 @@ mod tests {
             (r"{\fGDT.SHX|b0|i0;n{\H2x;m}\Sj/k;\fArial;a}b", r"{\fGDT.SHX|b0|i0;n{\H2x;m}\Sj/k;\fArial;A}B"),
             // An empty name keeps the font.
             (r"\Fgdt;n\f;m", r"\Fgdt;n\f;m"),
+            // Wingdings by its file names on Windows.
+            (r"{\Fwingding.ttf;n}{\FWINGDNG2.TTF;n}a", r"{\Fwingding.ttf;n}{\FWINGDNG2.TTF;n}A"),
         ] {
             assert_eq!(m(from, Case::Upper), upper);
         }
         assert_eq!(m(r"{\Fgdt;n}hole", Case::Title), r"{\Fgdt;n}Hole");
         assert_eq!(m(r"{\Fgdt;n}hole", Case::Sentence), r"{\Fgdt;n}Hole");
+        assert_eq!(m(r"done.{\Fgdt;n} next", Case::Sentence), r"Done.{\Fgdt;n} Next");
     }
 
     #[test]
