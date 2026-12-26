@@ -170,8 +170,8 @@ fn assert_counttable_fits(case: &str, drawing: Drawing, name: &str) {
 fn counttable_columns_hold_their_text() {
     for (units, drawing) in [("imperial", Drawing::new_imperial()), ("metric", Drawing::new_metric())] {
         // The title, a header or a block name is the widest text in turn.
-        for name in ["A", "TRAFFIC CONE", "TEMPORARY CONCRETE BARRIER"] {
-            assert_counttable_fits(units, drawing.clone(), name);
+        for name in ["A", "TRAFFIC CONE", "TEMPORARY CONCRETE BARRIER", &"LONG NAME ".repeat(20), &"WM".repeat(20)] {
+            assert_counttable_fits(units, drawing.clone(), name.trim());
         }
     }
 }

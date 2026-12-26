@@ -440,12 +440,15 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     let st = table_style(s);
     let mut table = make_table(&st, at, cells.len(), 2, None, None, Some(TITLE), header, &cells);
     fit_columns(&mut table, &st);
-    // The Header and Data styles can have a text height and margin of their own.
-    let (hs, ds) = (st.cell_style(CellStyle::HEADER), st.cell_style(CellStyle::DATA));
-    for (r, row) in table.cells.iter().enumerate().skip(1) {
-        let cs = if r == 1 { &hs } else { &ds };
-        for (cell, w) in row.iter().zip(&mut table.col_widths) {
-            *w = w.max(text_col_width(cell.text.chars().count().clamp(1, 80), cs.text_height, cs.margin_h));
+    // That is an estimate from the table style. Measure what is drawn, in the style of its cell, and
+    // widen where it needs more: rows are one line high, so wrapped text would run into the next row.
+    let d = s.doc()?;
+    for mut tx in cadcraft_render::table_geometry(d, &table).texts.into_iter().filter(|tx| tx.row > 0) {
+        tx.wrap_width = 0.0;
+        let b = cadcraft_render::layout_table_text(d, &tx).bounds;
+        let margin = st.cell_style(table.cell_style_name(tx.row, tx.col)).margin_h;
+        if let Some(w) = table.col_widths.get_mut(tx.col) {
+            *w = w.max(b.max.x - b.min.x + 2.0 * margin + tx.height);
         }
     }
     // Short names leave less room than the title needs: the columns share what is missing.
