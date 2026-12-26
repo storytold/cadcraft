@@ -1307,8 +1307,8 @@ impl AreaM {
                 Some(h) => return self.height(s, h),
                 None => s.echo("Requires a distance."),
             },
-            (Input::Enter, None) => s.echo("Requires a height."),
-            (Input::Enter, Some(_)) => s.echo("Requires a second point."),
+            (Input::Enter, None) => s.refuse("Requires a height."),
+            (Input::Enter, Some(_)) => s.refuse("Requires a second point."),
             (Input::Text(_), Some(_)) => s.echo("Requires a point."),
             _ => {}
         }
@@ -1330,8 +1330,8 @@ impl AreaM {
                                 break;
                             }
                         }
-                        Err(crate::EngineError::BadParams { msg, .. }) if msg == HATCH_AREA_LIMIT => s.echo(msg),
-                        Err(_) => s.echo("The selected object has no area."),
+                        Err(crate::EngineError::BadParams { msg, .. }) if msg == HATCH_AREA_LIMIT => s.refuse(msg),
+                        Err(_) => s.refuse("The selected object has no area."),
                     }
                 }
             }

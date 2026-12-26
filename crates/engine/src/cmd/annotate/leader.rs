@@ -207,7 +207,7 @@ pub(super) fn copy_pick(s: &mut Session, i: &Input) -> Result<Option<MText>> {
         _ => None,
     });
     if text.is_none() && picked.is_some() {
-        s.echo("The object is not text.");
+        s.refuse("The object is not text.");
     }
     Ok(text)
 }

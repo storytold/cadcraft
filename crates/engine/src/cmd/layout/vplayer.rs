@@ -266,7 +266,7 @@ impl VplayerM {
                             s.echo(format!("{} viewport(s) selected.", picked.len()));
                         }
                         Some(_) => {}
-                        None => s.echo("No viewport found there."),
+                        None => s.refuse("No viewport found there."),
                     }
                     Stage::Select(change, layers, picked)
                 }

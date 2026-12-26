@@ -230,7 +230,7 @@ impl Interactive for SeqM {
         }
         if i == Input::Enter && self.v == ArcV::ThreeP && self.vals.is_empty() {
             let Some(end) = curves::last_curve_end(s) else {
-                s.echo("No line or arc to continue.");
+                s.refuse("No line or arc to continue.");
                 return Ok(Step::Cancel);
             };
             self.cont = Some((end.at.xy(), end.dir));
@@ -358,7 +358,7 @@ impl Interactive for ArcContinueM {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.from = curves::last_curve_end(s).map(|e| (e.at.xy(), e.dir, e.at.z));
         if self.from.is_none() {
-            s.echo("No line or arc to continue.");
+            s.refuse("No line or arc to continue.");
             return Ok(Step::Cancel);
         }
         Ok(Step::Continue)

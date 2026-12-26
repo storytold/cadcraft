@@ -1011,8 +1011,8 @@ impl ImageM {
 /// An error at a prompt is reported and the prompt asked again.
 fn report(s: &mut Session, e: EngineError) -> Result<Step> {
     match e {
-        EngineError::BadParams { msg, .. } => s.echo(msg),
-        other => s.echo(other.to_string()),
+        EngineError::BadParams { msg, .. } => s.refuse(msg),
+        other => s.refuse(other.to_string()),
     }
     Ok(Step::Continue)
 }
@@ -1090,7 +1090,7 @@ impl Interactive for ImageM {
                     _ => return Ok(Step::Continue),
                 };
                 if !(width.is_finite() && width > 0.0) {
-                    s.echo("Requires a positive number.");
+                    s.refuse("Requires a positive number.");
                     return Ok(Step::Continue);
                 }
                 // A pixel, and the image's height, must have a size that can be drawn (the
@@ -1098,7 +1098,7 @@ impl Interactive for ImageM {
                 if let Some((_, raster)) = &self.file {
                     let pixel = width / f64::from(raster.width());
                     if !(pixel.is_normal() && (pixel * f64::from(raster.height())).is_normal()) {
-                        s.echo("The image would be too small or too large to draw.");
+                        s.refuse("The image would be too small or too large to draw.");
                         return Ok(Step::Continue);
                     }
                 }
@@ -1599,7 +1599,7 @@ impl Interactive for ImagePositionLockM {
                         Ok(Step::Continue)
                     }
                     Err(e) => {
-                        s.echo(e.to_string());
+                        s.refuse(e.to_string());
                         Ok(Step::Continue)
                     }
                 }
@@ -1613,7 +1613,7 @@ impl Interactive for ImagePositionLockM {
                 } else if k.trim().eq_ignore_ascii_case("unlock") {
                     false
                 } else {
-                    s.echo("Enter Lock or Unlock.".to_string());
+                    s.refuse("Enter Lock or Unlock.");
                     return Ok(Step::Continue);
                 };
                 self.finish(s, want)

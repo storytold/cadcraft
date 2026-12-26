@@ -159,7 +159,7 @@ impl Interactive for DashUnits {
                 let prec = if u.fractional() {
                     let den = text.map_or(Some(1 << u.luprec), |t| t.trim().parse::<i64>().ok());
                     let Some(p) = den.and_then(|d| (0..=8).find(|p| 1_i64 << p == d)) else {
-                        s.echo("Invalid choice.");
+                        s.refuse("Invalid choice.");
                         s.echo(DENOMINATOR);
                         return Ok(Step::Continue);
                     };

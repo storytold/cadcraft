@@ -16,6 +16,7 @@ mod picking;
 mod zoom;
 
 pub use checkpoint::Checkpoint;
+pub use cmdline::ScriptReport;
 pub(crate) use picking::group_10;
 
 /// What is pending at a command's prompt besides the prompt itself, kept while a transparent

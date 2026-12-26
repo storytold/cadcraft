@@ -562,7 +562,7 @@ impl Interactive for FilletM {
             }
             Input::Point(p) => {
                 let Some(h) = Self::pick(s, p)? else {
-                    s.echo("*Invalid selection*");
+                    s.refuse("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
                 if self.polyline {
@@ -589,7 +589,7 @@ impl Interactive for FilletM {
                         match fillet_corner(s, h1, p1, h, p, r, cut, trim) {
                             Ok(_) => Ok(self.next(s, before)),
                             Err(e) => {
-                                s.echo(e.to_string());
+                                s.refuse(e.to_string());
                                 self.first = None;
                                 s.set_selection(Vec::new());
                                 Ok(Step::Continue)
