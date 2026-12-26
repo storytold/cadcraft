@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cadcraft_engine::Input;
-use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, HatchLoop, Insert, MAX_BLOCK_DEPTH};
+use cadcraft_engine::doc::{Block, BlockBoundsCache, Drawing, Entity, EntityKind, HatchLoop, Insert, MAX_BLOCK_DEPTH, extent_bounds_cached};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::render::{DisplayList, Kind, Options, build_entities};
 use egui::{Color32, Pos2, RichText, Sense, Stroke, vec2};
@@ -92,9 +92,9 @@ pub(crate) fn insert_drawing(app: &mut CadApp, params: &Value) -> Result<Value, 
         return Err(said(app, crate::tl!("There is no file system here: a drawing file can't be inserted. Open it and copy what you need instead.")));
     }
     // A command started while an asynchronous file dialog was open is left running.
-    let was_prompting = app.session.prompting();
+    let started = app.session.commands_started;
     let picked = app.pick_then(Pick::Open, move |app, path| {
-        if !was_prompting && app.session.prompting() {
+        if app.session.prompting() && app.session.commands_started != started {
             return Err(said(app, crate::tl!("Another command started while the file dialog was open; choose Insert ▸ Drawing File... again.")));
         }
         place_drawing(app, &path)
@@ -104,7 +104,7 @@ pub(crate) fn insert_drawing(app: &mut CadApp, params: &Value) -> Result<Value, 
 
 /// Put `why` in the status bar, where a menu user sees it (a UI command's error goes no further),
 /// and give it back as the error.
-fn said(app: &mut CadApp, why: &str) -> String {
+pub(crate) fn said(app: &mut CadApp, why: &str) -> String {
     app.set_status(why.to_string());
     why.to_string()
 }
@@ -115,6 +115,12 @@ fn said(app: &mut CadApp, why: &str) -> String {
 fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
     let item = drawing_item(path, path.to_string());
     let existing = app.session.doc().ok().is_some_and(|d| d.block(&item.label).is_some());
+    // Asked before anything looks at the file: under automation roots, one outside them is refused
+    // whether it is there or not.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(why) = cadcraft_engine::file_access::check_read(path) {
+        return Err(said(app, &why));
+    }
     // The file isn't read then: one that isn't there is still an error.
     if existing && !std::path::Path::new(path).is_file() {
         return Err(said(app, &crate::tf!("There is no drawing file at {path}.", path = path)));
@@ -125,7 +131,10 @@ fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
         let why = app.status.as_ref().map(|(why, _)| why.clone());
         return Err(why.unwrap_or_else(|| said(app, crate::tl!("The drawing could not be inserted."))));
     };
-    let message = if existing {
+    // Enter or a right-click after this placement asks for the next file, not for a block name.
+    app.canvas.drawing_insert = Some(app.session.commands_started);
+    let by_corner = place_by_corner(app, &name);
+    let mut message = if existing {
         crate::tf!(
             "{name} is already a block in this drawing, so its definition is placed, not the file's (to replace it, type -INSERT and the file's path). Pick the insertion point.",
             name = name.as_str()
@@ -134,8 +143,51 @@ fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
         crate::tf!("Pick the insertion point of {name} on the drawing.", name = name.as_str())
     }
     .to_string();
+    if by_corner {
+        message = format!("{message} {}", far_message(&name));
+    }
     app.set_status(message.clone());
-    Ok(json!({ "block": name, "existing": existing, "message": message }))
+    Ok(json!({ "block": name, "existing": existing, "byCorner": by_corner, "message": message }))
+}
+
+/// What the status bar says when [`place_by_corner`] took the drawing's corner.
+pub(crate) fn far_message(name: &str) -> String {
+    crate::tf!(
+        "{name} is drawn far from its base point, so its lower left corner goes where you click. To keep its own coordinates, type 0,0.",
+        name = name
+    )
+    .to_string()
+}
+
+/// The running INSERT or XATTACH waits for the insertion point of block `name`. A drawing kept at
+/// survey coordinates lies far from its base point, so it would land that far from the click,
+/// out of sight. It is held by its lower left corner instead (INSERT's Basepoint option: the
+/// block's definition stays as the file has it). `true` when it was.
+pub(crate) fn place_by_corner(app: &mut CadApp, name: &str) -> bool {
+    let Some((base, corner)) = app.session.doc().ok().and_then(|d| far_corner(d, name)) else { return false };
+    let last = app.session.last_point;
+    if app.session.input(Input::Keyword("Basepoint".into())).is_err() {
+        return false;
+    }
+    // Basepoint drops the block at the cursor and takes a point on it.
+    let done = app.session.input(Input::Point(app.session.cursor + (corner - base))).is_ok();
+    app.session.last_point = last;
+    done
+}
+
+/// The base point and the lower left corner of block `name` when the base point is farther from
+/// its objects than they are large.
+fn far_corner(d: &Drawing, name: &str) -> Option<(Vec2, Vec2)> {
+    let block = d.block(name)?;
+    let mut cache = BlockBoundsCache::default();
+    let b = block.entities.iter().filter(|e| d.in_extents(e)).fold(Bounds2::EMPTY, |b, e| b.union(&extent_bounds_cached(d, e, &mut cache)));
+    if b.is_empty() {
+        return None;
+    }
+    let base = block.base.xy();
+    let room = b.width().max(b.height());
+    let away = (b.min.x - base.x).max(base.x - b.max.x).max(b.min.y - base.y).max(base.y - b.max.y);
+    (away.is_finite() && away > room).then_some((base, b.min))
 }
 
 /// A drawing file as a gallery item: placed whole, as a block named after the file. A name a
@@ -148,7 +200,7 @@ fn drawing_item(path: &str, id: String) -> Item {
 /// A block name for a file's stem: trimmed, the characters block names can't hold as `_`, at
 /// most 255 bytes; "Drawing" when nothing is left.
 fn block_name_for(stem: &str) -> String {
-    let mut name: String = stem.trim().trim_start_matches('*').chars().map(|c| if "<>/\\\":;?*|,=`".contains(c) { '_' } else { c }).collect();
+    let mut name: String = stem.trim().chars().map(|c| if "<>/\\\":;?*|,=`".contains(c) { '_' } else { c }).collect();
     while name.len() > 255 {
         name.pop();
     }
@@ -1372,7 +1424,8 @@ fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> Option<St
                 }
             }
         }
-        _ => item.label.clone(),
+        // The name as the drawing has it: block names are the same whatever their case.
+        _ => app.session.doc().ok().and_then(|d| d.block(&item.label)).map_or_else(|| item.label.clone(), |b| b.name.clone()),
     };
     if let Err(e) = app.session.start("insert") {
         app.set_status(e.to_string());

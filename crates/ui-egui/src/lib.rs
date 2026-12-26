@@ -839,6 +839,9 @@ impl CadApp {
     /// Run again what Repeat offers. A routine of the drawing goes to the engine as it is: one
     /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler.
     pub(crate) fn repeat(&mut self, name: &str) {
+        if let Some(window) = self.repeat_with_window().map(str::to_string) {
+            return self.start(&window);
+        }
         let routine = cadcraft_engine::cmd::find_command(name).is_none() && self.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name));
         if !routine {
             return self.start(name);
@@ -850,6 +853,17 @@ impl CadApp {
         if let Err(e) = self.session.start(name) {
             self.session.echo(e.to_string());
         }
+    }
+
+    /// The command to repeat when repeating it opens a window or a file dialog again rather than
+    /// asking at the command line: the array windows, and a drawing file picked for INSERT (its
+    /// menu item) or XATTACH, which would ask for a block or file name to type.
+    pub(crate) fn repeat_with_window(&self) -> Option<&str> {
+        let name = self.session.repeat_command()?;
+        if name == "insert" && self.canvas.drawing_insert == Some(self.session.commands_started) {
+            return Some(blocks_palette::INSERT_DRAWING);
+        }
+        (arraydlg::owns_repeat(name) || name == "xattach").then_some(name)
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -868,8 +882,7 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
-            && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && arraydlg::owns_repeat(&name)
+            && let Some(name) = self.repeat_with_window().map(str::to_string)
         {
             self.start(&name);
             return None;

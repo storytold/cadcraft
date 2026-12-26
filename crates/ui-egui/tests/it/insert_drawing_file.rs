@@ -147,3 +147,95 @@ fn parameters_never_open_the_dialog_and_odd_names_are_made_block_names() {
     app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
     assert!(!name.contains([',', '=']) && inserts_of(&app, &name) == 1, "{name}: {:?}", app.session.log);
 }
+
+/// How many times the file dialog opened, and an app whose dialog answers `path` at once.
+fn app_picking(path: String) -> (std::sync::Arc<std::sync::atomic::AtomicUsize>, CadApp) {
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let o = opened.clone();
+    let services = Services {
+        pick_open: Some(Box::new(move || {
+            o.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(path.clone())
+        })),
+        ..Services::default()
+    };
+    (opened, CadApp::new(Session::new(), services))
+}
+
+/// Enter (or a right-click) after a placement asks for a file again; it used to ask for the name
+/// of a block to type.
+#[test]
+fn repeating_the_placement_asks_for_a_file_again() {
+    install_reader();
+    let dir = TempDir::new("insert-drawing-repeat");
+    let (opened, mut app) = app_picking(dir.file("part.dxf", b"0\nEOF\n"));
+    menus::activate(&mut app, "ui.insert.drawing");
+    app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    app.cmdline("");
+    assert_eq!(opened.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert!(app.session.current_prompt().is_some_and(|p| p.accept.point), "{:?}", app.session.log);
+    app.session.input(Input::Cancel).unwrap();
+    // A plain INSERT still asks for its block's name.
+    app.session.start("insert").unwrap();
+    app.session.input(Input::Cancel).unwrap();
+    app.cmdline("");
+    assert_eq!(opened.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+/// Insert ▸ DWG Reference...: a picked file that can't be attached ends the command with the
+/// reason in the status bar, and does not leave it asking for a file name to type.
+#[test]
+fn a_picked_reference_that_fails_says_why_and_ends() {
+    install_reader();
+    let dir = TempDir::new("insert-drawing-xattach");
+    let (_, mut app) = app_picking(dir.path_str("missing.dwg"));
+    menus::activate(&mut app, "xattach");
+    assert!(app.session.current_prompt().is_none(), "{:?}", app.session.log);
+    assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("missing.dwg")), "{:?}", app.status);
+}
+
+/// A drawing kept at survey coordinates, far from its base point, lands where the drawing is
+/// clicked, not that far away from it.
+#[test]
+fn a_drawing_far_from_its_base_point_lands_at_the_click() {
+    use cadcraft_engine::doc::Space;
+    use cadcraft_engine::geom::Vec2 as P;
+    let mut app = CadApp::new(Session::new(), Services::default());
+    for (name, at) in [("far", 1_500_000.0), ("near", 0.0)] {
+        app.session.execute("line", &json!({ "points": [[at, at], [at + 100.0, at + 50.0]] })).unwrap();
+        let handles: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        app.session.execute("block", &json!({ "name": name, "base": [0, 0], "handles": handles, "keep": "delete" })).unwrap();
+        let dir = TempDir::new("insert-drawing-far");
+        let file = dir.file(&format!("{name}.dxf"), b"0\nEOF\n");
+        let r = app.run("ui.insert.drawing", json!({ "path": file })).unwrap();
+        assert_eq!(r["byCorner"], json!(name == "far"), "{r}");
+        app.session.input(Input::Point(P::new(10.0, 20.0))).unwrap();
+        let b = app.session.doc().unwrap().extents(&Space::Model);
+        assert!((b.min.x - 10.0).abs() < 1e-3 && (b.min.y - 20.0).abs() < 1e-3 && b.max.x < 200.0, "{name}: {b:?}");
+        let handles: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        app.session.execute("erase", &json!({ "handles": handles })).unwrap();
+    }
+}
+
+/// Insert ▸ DWG Reference... asks for a file with the dialog only, a DWG as a DXF: never for its
+/// name, not even when Enter repeats the command.
+#[test]
+fn a_picked_reference_never_asks_for_the_file_name() {
+    install_reader();
+    let dir = TempDir::new("insert-drawing-xattach-repeat");
+    for name in ["site.dwg", "site2.dxf"] {
+        let (opened, mut app) = app_picking(dir.file(name, b"0\nEOF\n"));
+        menus::activate(&mut app, "xattach");
+        app.session.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+        for _ in 0..8 {
+            if !app.session.prompting() {
+                break;
+            }
+            app.cmdline("");
+        }
+        assert_eq!(inserts_of(&app, name.split('.').next().unwrap()), 1, "{name}: {:?}", app.session.log);
+        app.cmdline("");
+        assert_eq!(opened.load(std::sync::atomic::Ordering::Relaxed), 2, "the dialog opens again");
+        assert!(!app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point), "{:?}", app.session.current_prompt());
+    }
+}
