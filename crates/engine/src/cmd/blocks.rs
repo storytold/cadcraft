@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("insert", "Block...", run_insert)
             .menu(&["Insert", "Block..."])
             .alias(&["i", "-insert", "ddinsert"])
-            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
+            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE; the block keeps the file's $INSUNITS and every reference converts them to this drawing's, on top of `scale`), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
         roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
@@ -355,6 +355,8 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    // The block's units to this drawing's, on top of the scale asked for.
+    let scale = scale * insert_file::units_factor(&blk, s.doc()?);
     s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
 }
 
@@ -1032,8 +1034,9 @@ impl InsertM {
         }
     }
 
-    /// The reference of `b` the preview draws with the cursor at `c`.
-    fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
+    /// The reference of `b` the preview draws with the cursor at `c`; `units` converts the block's
+    /// units to this drawing's, as for the placed reference.
+    fn reference_at(&self, b: &Block, c: Vec2, units: f64) -> Insert {
         // Picking a new base point: the block sits at its definition position.
         if self.stage == InsStage::BasePoint {
             return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
@@ -1045,7 +1048,7 @@ impl InsertM {
             _ => Vec2::new(1.0, 1.0),
         });
         let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        let mut ins = insert_entity(b, at, self.scale3(scale) * units, rot, self.base);
         self.grid().apply(&mut ins);
         ins
     }
@@ -1513,7 +1516,7 @@ impl Interactive for InsertM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(n), Ok(d)) = (&self.name, s.doc()) else { return Vec::new() };
         let Some(b) = d.block(n) else { return Vec::new() };
-        vec![EntityKind::Insert(self.reference_at(b, c))]
+        vec![EntityKind::Insert(self.reference_at(b, c, insert_file::units_factor(b, d)))]
     }
     fn attribute_entry(&self) -> Option<AttribEntry> {
         // Only before the first answer: values typed at the command line go on there.
