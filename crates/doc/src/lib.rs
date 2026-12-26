@@ -461,7 +461,7 @@ impl Drawing {
         self.usable_text_height(t.height, &t.style)
     }
     fn usable_text_height(&self, own: f64, style: &str) -> f64 {
-        let usable = |h: f64| h.is_finite() && h > 1e-9;
+        let usable = entity::has_height;
         if usable(own) {
             return own;
         }
@@ -471,6 +471,45 @@ impl Drawing {
         }
         let size = self.header.f64("TEXTSIZE", 2.5);
         if usable(size) { size } else { 2.5 }
+    }
+    /// Give each text of `k` that is stored without a height the one it is drawn at.
+    pub fn set_drawn_heights(&self, k: &mut EntityKind) {
+        let attrib = |a: &mut Attrib| {
+            a.text.height = self.text_height(&a.text);
+            if let Some(m) = &mut a.multiline {
+                m.mtext.height = self.mtext_height(&m.mtext);
+            }
+        };
+        match k {
+            EntityKind::Text(t) => t.height = self.text_height(t),
+            EntityKind::MText(t) => t.height = self.mtext_height(t),
+            EntityKind::AttDef(a) => attrib(a),
+            EntityKind::Insert(ins) => ins.attribs.iter_mut().for_each(attrib),
+            EntityKind::MLeader(m) => {
+                if let Some(t) = &mut m.text {
+                    t.height = self.mtext_height(t);
+                }
+                m.block.iter_mut().flat_map(|ins| &mut ins.attribs).for_each(attrib);
+            }
+            _ => {}
+        }
+    }
+    /// [`EntityKind::transform`] for an object of this drawing. When `m` scales, a text stored
+    /// without a height takes the one it is drawn at first, so that it is scaled as it is seen;
+    /// moved or turned only, it stays as its file has it.
+    pub fn transform(&self, k: &mut EntityKind, m: &cadcraft_geom::Mat3) {
+        self.ready_to_scale(k, m);
+        k.transform(m);
+    }
+    /// The first step of [`Drawing::transform`].
+    pub fn ready_to_scale(&self, k: &mut EntityKind, m: &cadcraft_geom::Mat3) {
+        if Self::scales(m) {
+            self.set_drawn_heights(k);
+        }
+    }
+    /// Whether `m` changes the size of what it moves.
+    pub fn scales(m: &cadcraft_geom::Mat3) -> bool {
+        (m.scale_factor() - 1.0).abs() > 1e-9
     }
     /// The first dimension style named `name`, without case.
     pub fn dim_style(&self, name: &str) -> Option<&DimStyle> {

@@ -160,7 +160,7 @@ impl SelectThen {
                     let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
                     mirror_kind(&mut k, &m, span);
                 } else {
-                    k.transform(&m);
+                    d.transform(&mut k, &m);
                 }
                 k
             })

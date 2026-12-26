@@ -306,6 +306,7 @@ mod text_generation_flags;
 mod text_insert_on_edit;
 mod text_left_justify;
 mod text_style_creation;
+mod text_without_height;
 mod textstyle_cli;
 mod tolerance;
 mod transform_skipped;

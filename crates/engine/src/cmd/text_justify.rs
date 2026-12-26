@@ -365,17 +365,19 @@ enum Size {
 }
 
 fn scale_text(d: &Drawing, t: &mut Text, base: Just, size: Size) -> bool {
-    let f = frame(d, t);
-    let at = text_base(t, &f, base);
+    let drawn = Text { height: d.text_height(t), ..t.clone() };
+    let f = frame(d, &drawn);
+    let at = text_base(&drawn, &f, base);
     let k = match size {
-        Size::Height(h) => h / t.height,
+        Size::Height(h) => h / drawn.height,
         Size::Factor(k) => k,
     };
-    if !(k.is_finite() && k > 0.0) || !at.x.is_finite() || !at.y.is_finite() || t.height <= 0.0 {
+    if !(k.is_finite() && k > 0.0) || !at.x.is_finite() || !at.y.is_finite() {
         return false;
     }
-    let mut k3 = EntityKind::Text(t.clone());
-    k3.transform(&Mat3::scale_about(at, k));
+    // By a factor of 1, a text stored without a height stays so.
+    let mut k3 = EntityKind::Text(if matches!(size, Size::Height(_)) { drawn } else { t.clone() });
+    d.transform(&mut k3, &Mat3::scale_about(at, k));
     if let EntityKind::Text(new) = k3 {
         *t = new;
     }
@@ -383,19 +385,20 @@ fn scale_text(d: &Drawing, t: &mut Text, base: Just, size: Size) -> bool {
 }
 
 fn scale_mtext(d: &Drawing, m: &mut MText, base: Just, size: Size) -> bool {
+    let drawn = MText { height: d.mtext_height(m), ..m.clone() };
     let at = match base {
-        Just::Is(h, v) => attach_of(h, v).map_or_else(|| m.insert.xy(), |a| mtext_anchor(d, m, a)),
+        Just::Is(h, v) => attach_of(h, v).map_or_else(|| m.insert.xy(), |a| mtext_anchor(d, &drawn, a)),
         Just::Existing => m.insert.xy(),
     };
     let k = match size {
-        Size::Height(h) => h / m.height,
+        Size::Height(h) => h / drawn.height,
         Size::Factor(k) => k,
     };
-    if !(k.is_finite() && k > 0.0) || m.height <= 0.0 {
+    if !(k.is_finite() && k > 0.0) {
         return false;
     }
-    let mut kind = EntityKind::MText(m.clone());
-    kind.transform(&Mat3::scale_about(at, k));
+    let mut kind = EntityKind::MText(if matches!(size, Size::Height(_)) { drawn } else { m.clone() });
+    d.transform(&mut kind, &Mat3::scale_about(at, k));
     if let EntityKind::MText(new) = kind {
         *m = new;
     }
@@ -409,12 +412,12 @@ fn scale_texts(s: &mut Session, hs: &[Handle], base: Just, size: Size) -> Result
 /// The height of the text `h` is, for Match object: a TEXT, MTEXT, attribute definition, or the
 /// first attribute of a block reference.
 fn height_of(s: &Session, h: Handle) -> Option<f64> {
-    let e = s.doc().ok()?.entity(h)?;
-    let v = match &e.kind {
-        EntityKind::Text(t) => t.height,
-        EntityKind::MText(m) => m.height,
-        EntityKind::AttDef(a) => a.text.height,
-        EntityKind::Insert(i) => i.attribs.first()?.text.height,
+    let d = s.doc().ok()?;
+    let v = match &d.entity(h)?.kind {
+        EntityKind::Text(t) => d.text_height(t),
+        EntityKind::MText(m) => d.mtext_height(m),
+        EntityKind::AttDef(a) => d.text_height(&a.text),
+        EntityKind::Insert(i) => d.text_height(&i.attribs.first()?.text),
         _ => return None,
     };
     (v.is_finite() && v > 0.0).then_some(v)

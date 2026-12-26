@@ -550,7 +550,8 @@ fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
 /// The height Aligned or Fit text `t` has by the measurements of the file it was read from, if
 /// it is as `original` was read, with the text style `style` it had then, in what the fitting
 /// depends on: its string, style, justification, obliquing and width factor, and for Fit its
-/// height. The distance between its two points may differ; the height goes with it.
+/// height. The distance between its two points may differ; the height goes with it, unless the
+/// file had none (0, read as 1e-9): then the text's own is kept.
 fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> Option<f64> {
     let scale = imported_fit_scale(original, t)?;
     let same = original.value == t.value
@@ -561,7 +562,7 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
         && original.oblique == t.oblique
         && original.width_factor == t.width_factor
         && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale));
-    same.then_some(original.height * scale)
+    same.then_some(if original.height > 1e-9 { original.height * scale } else { t.height })
 }
 
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.

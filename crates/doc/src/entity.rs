@@ -375,7 +375,7 @@ impl EntityKind {
             }
             EntityKind::MText(t) => {
                 t3(&mut t.insert);
-                t.height *= s;
+                scale_height(&mut t.height, s);
                 t.width *= s;
                 if let Some(c) = &mut t.columns {
                     c.scale(s);
@@ -434,7 +434,7 @@ impl EntityKind {
                 ml.dogleg *= s;
                 if let Some(t) = &mut ml.text {
                     t3(&mut t.insert);
-                    t.height *= s;
+                    scale_height(&mut t.height, s);
                     t.width *= s;
                     if let Some(c) = &mut t.columns {
                         c.scale(s);
@@ -701,6 +701,20 @@ impl EntityKind {
     }
 }
 
+/// Whether `h` is a height a text can be drawn at. Not so for one its file stored without a height
+/// (0, which the DXF reader keeps as 1e-9): see [`crate::Drawing::text_height`].
+pub(crate) fn has_height(h: f64) -> bool {
+    h.is_finite() && h > 1e-9
+}
+
+/// Scale a text height by `s`. A text without one stays without: a multiple of the reader's 1e-9
+/// would be drawn, too small to see. [`crate::Drawing::transform`] gives it its drawn height first.
+fn scale_height(h: &mut f64, s: f64) {
+    if has_height(*h) {
+        *h *= s;
+    }
+}
+
 fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
     let q = m.apply(t.insert.xy());
     t.insert.x = q.x;
@@ -710,7 +724,7 @@ fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
         a.x = q.x;
         a.y = q.y;
     }
-    t.height *= s;
+    scale_height(&mut t.height, s);
     t.rotation = readable_rotation(t.rotation, rot, mirror);
 }
 
