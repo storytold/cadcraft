@@ -200,6 +200,20 @@ fn scaled(lt: &Linetype, scale: f64, min_pattern: f64) -> Option<Vec<f64>> {
     (total > 1e-12 && total >= min_pattern).then(|| lt.pattern.iter().map(|d| d.length * scale).collect())
 }
 
+/// Avoid drawing only the first part of a very long insulation run when the complex-shape
+/// placement limit would be reached. The whole run falls back to its centre line instead.
+fn insulation_limit(lt: &Linetype, pattern: &[f64], len: f64) -> bool {
+    cadcraft_doc::library::is_soft_insulation(lt) && len / pattern.iter().map(|x| x.abs()).sum::<f64>() + 2.0 > crate::linetype_text::MAX_TEXTS as f64
+}
+
+/// Centre complete cells inside an open run, including clearance for the first and last
+/// rounded lobes that project past the shape's advance. Returns the end margin.
+fn insulation_margin(len: f64, period: f64) -> Option<f64> {
+    let pad = period * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO;
+    let count = ((len - 2.0 * pad) / period + 1e-9).floor();
+    (count >= 1.0).then_some((len - count * period) * 0.5)
+}
+
 /// Whether `lt` is a pattern of gaps only: it draws no line on any run, also where a pattern with
 /// a dash or a dot is drawn continuous (shorter than a period, sub-pixel, past a limit). Texts and
 /// shapes in it are placed as [`phase`] says.
@@ -265,7 +279,32 @@ pub(crate) fn apply_as(pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64
         return None;
     }
     let pattern = scaled(lt, scale, min_pattern)?;
-    layout(length(pts), &pattern, how, min_pattern, budget).map(|r| cut(pts, &r))
+    let len = length(pts);
+    if insulation_limit(lt, &pattern, len) {
+        budget.refused();
+        return None;
+    }
+    if cadcraft_doc::library::is_soft_insulation(lt) {
+        let elements = visits(len, &pattern, min_pattern)?;
+        if elements > MAX_ELEMENTS {
+            budget.refused();
+            return None;
+        }
+        let period = pattern.iter().map(|x| x.abs()).sum::<f64>();
+        let ranges = match how {
+            Layout::Open => {
+                let margin = insulation_margin(len, period)?;
+                vec![(0.0, margin), (len - margin, len)]
+            }
+            Layout::Closed { .. } => Vec::new(),
+        };
+        // The repeated SHX shape supplies all the ink between the two end tails.
+        if !budget.take(elements.ceil() as usize) {
+            return None;
+        }
+        return Some(cut(pts, &ranges));
+    }
+    layout(len, &pattern, how, min_pattern, budget).map(|r| cut(pts, &r))
 }
 
 /// The dashes of the pattern along a run of length `len` laid out as `how` says, as (start, end)
@@ -277,7 +316,12 @@ pub(crate) fn ranges(len: f64, lt: &Linetype, scale: f64, min_pattern: f64, how:
     if gaps_only(lt) {
         return Some(Vec::new());
     }
-    if len > 0.0 { scaled(lt, scale, min_pattern).and_then(|p| layout(len, &p, how, min_pattern, budget)) } else { None }
+    // A filled wide polyline cannot carry this stroke-only profile; keep its band visible.
+    if !len.is_finite() || len <= 0.0 || cadcraft_doc::library::is_soft_insulation(lt) {
+        return None;
+    }
+    let pattern = scaled(lt, scale, min_pattern)?;
+    layout(len, &pattern, how, min_pattern, budget)
 }
 
 /// Where the pattern starts on a run `len` long laid out as `how`, and how much it is stretched:
@@ -287,7 +331,13 @@ pub(crate) fn ranges(len: f64, lt: &Linetype, scale: f64, min_pattern: f64, how:
 pub fn phase(len: f64, lt: &Linetype, scale: f64, min_pattern: f64, how: Layout) -> Option<(f64, f64)> {
     let pattern = scaled(lt, scale, min_pattern)?;
     let period: f64 = pattern.iter().map(|d| d.abs()).sum();
+    if insulation_limit(lt, &pattern, len) {
+        return None;
+    }
     visits(len, &pattern, min_pattern).filter(|v| *v <= MAX_ELEMENTS)?;
+    if how == Layout::Open && cadcraft_doc::library::is_soft_insulation(lt) {
+        return insulation_margin(len, period).map(|margin| (margin, 1.0));
+    }
     let first = pattern.first().copied().unwrap_or(0.0);
     Some(match how {
         Layout::Open => {

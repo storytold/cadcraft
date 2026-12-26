@@ -34,6 +34,13 @@ Generated-in-code assets are listed here with their provenance and have no file 
   provenance discussion);
 - the standard linetype and hatch-pattern libraries (`crates/doc/src/library.rs`; industry-common
   names, our own dash/spacing values);
+- soft insulation drafting shape: `crates/fonts/src/shx/cadcraft-soft-insulation-loop.shp` (original
+  CADCraft contributor geometry, using alternating rounded caps and continuous sloping flanks)
+  and `crates/fonts/src/shx/cadcraft-soft-insulation-loop.shx` (the same program compiled with
+  the pinned craft-shx compiler, rev 85856141f16244b6487273426b6b72973bc1225c).
+  MIT OR Apache-2.0. No measured, traced or vendor data; no text font. The independently chosen
+  design construction is documented in `docs/soft-insulation.md`; the SHX is provided for
+  interchange.
 - the colour index palette, generated from its structure (`crates/color/src/lib.rs`);
 - the sample drawings (`crates/engine/src/sample.rs`);
 - the synthetic two-hexagon hatch logo (`crates/io/tests/it/hatch_loop_flags.rs`, `logo`):

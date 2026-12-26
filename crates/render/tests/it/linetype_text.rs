@@ -103,3 +103,34 @@ fn text_height_follows_the_linetype_scale() {
     assert!(h1 > 0.05 && h1 < 0.2, "{h1}");
     assert!((h2 / h1 - 2.0).abs() < 1e-6, "{h1} {h2}");
 }
+
+#[test]
+fn soft_insulation_renders_and_remains_visible_in_fallbacks() {
+    let lt = library::standard_linetypes().into_iter().find(|l| l.name == "SOFT_INSULATION_100").unwrap();
+    let period = lt.pattern_length();
+    let a = Vec2::ZERO;
+    let b = Vec2::new(40.7 * period, 0.0);
+    let d = drawing(lt.clone(), a, b);
+    let marks = off_line(&d, &Options::default(), a, b);
+    assert_eq!(marks.len(), 40);
+    assert!(marks.iter().all(|m| m.min.x >= -1e-6 && m.max.x <= b.x + 1e-6));
+    let coarse = Options { text: false, ..Options::default() };
+    assert!(off_line(&d, &coarse, a, b).is_empty());
+    let coarse_list = build(&d, &Space::Model, &coarse);
+    let lines: Vec<_> = coarse_list.prims.iter().filter(|p| p.kind == Kind::Polyline).collect();
+    assert_eq!(lines.len(), 1);
+    let bounds = Bounds2::from_points(coarse_list.points(lines[0]).iter().copied());
+    assert!((bounds.width() - b.x).abs() < 1e-7 && bounds.height() < 1e-7);
+    // Short, sub-pixel or extremely long runs: one continuous centre line, never invisible.
+    for (length, min_dash) in [(0.5 * period, 0.0), (1.0 * period, 0.0), (40.7 * period, 2.0 * period), (20_000.0 * period, 0.0)] {
+        let b = Vec2::new(length, 0.0);
+        let d = drawing(lt.clone(), a, b);
+        let opts = Options { min_dash, ..Options::default() };
+        let l = build(&d, &Space::Model, &opts);
+        let lines: Vec<_> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p)).collect();
+        assert_eq!(lines.len(), 1, "fallback on {length}");
+        let bounds = Bounds2::from_points(lines[0].iter().copied());
+        assert!((bounds.min.x - a.x).abs() < 1e-7 && (bounds.max.x - b.x).abs() < 1e-7);
+        assert!(bounds.height() < 1e-7);
+    }
+}

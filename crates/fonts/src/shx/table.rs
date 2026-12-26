@@ -2,7 +2,8 @@
 //! `C:\fonts\simplex.shx`): only the file name counts, so a path stored in a drawing never
 //! reaches another folder or computer.
 //!
-//! Order: the font map ([`set_font_map`]) renames the file; then fonts registered by the app
+//! The reserved CADCraft insulation shape is embedded. For other names, the order is: the font
+//! map ([`set_font_map`]) renames the file; then fonts registered by the app
 //! ([`register`]: the web build's files opened alongside a drawing, tests); then the app's
 //! [`FontProvider`]; then, natively, the folders of opened drawings ([`add_drawing_dir`], most
 //! recent first), the user's font folders ([`set_font_dirs`], from Options) and the support
@@ -254,6 +255,13 @@ const MAX_LOOKUPS: usize = 4;
 /// folder or guard since dropped (a folder whose new guard refuses the file). The search runs again
 /// under the new ones, and a table that keeps changing gives no font.
 pub fn find(name: &str) -> Option<Arc<ShxFont>> {
+    // This is a single CADCraft-authored drafting shape, not a text font. Use exactly the
+    // compiled, portable shape shipped in the source tree, on native and web builds alike.
+    // A drawing's font paths, registrations and font substitutions cannot replace its geometry.
+    if key(name).as_deref() == Some("cadcraft-soft-insulation-loop.shx") {
+        static INSULATION: OnceLock<Option<Arc<ShxFont>>> = OnceLock::new();
+        return INSULATION.get_or_init(|| ShxFont::parse(include_bytes!("cadcraft-soft-insulation-loop.shx")).ok().map(Arc::new)).clone();
+    }
     (0..MAX_LOOKUPS).find_map(|_| lookup(name)).flatten()
 }
 
