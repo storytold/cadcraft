@@ -422,8 +422,10 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             if dep(&t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
-            for l in dim_style_linetypes(&mut t).into_iter().filter(|l| dep(l)) {
-                *l = xbind_in(d, Sym::Linetype, l, depth + 1, copied)?;
+            for l in dim_style_linetypes(&mut t) {
+                if dep(l) && taken(d, Sym::Linetype, l) {
+                    *l = xbind_in(d, Sym::Linetype, l, depth + 1, copied)?;
+                }
             }
             xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
         }
@@ -442,6 +444,10 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
+                // The xref's file can name a linetype it doesn't define.
+                if s == Sym::Linetype && !taken(d, s, &n) {
+                    continue;
+                }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }

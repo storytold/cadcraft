@@ -1316,3 +1316,30 @@ fn linetypes_named_inside_xref_objects_are_the_xrefs() {
         assert!(n != "DASHED" && d.linetype(&n).is_some(), "\"{n}\" is a linetype the bind brought");
     }
 }
+
+/// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
+/// XBIND of the block it is in.
+#[test]
+fn xbind_takes_a_block_naming_a_linetype_its_file_lacks() {
+    hooks();
+    let dir = folder("xbind-undefined-linetype");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
+    x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
+    let mline = x.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    x.execute("-block", &json!({ "name": "WALL", "base": [0, 0], "handles": [mline] })).unwrap();
+    // The table record (group 2) goes by another name; the multiline style (group 6) keeps naming DASHED.
+    let file = dir.join("site.dxf");
+    let dxf = String::from_utf8(cadcraft_io::write(x.doc().unwrap(), &file).unwrap()).unwrap().replace("\r\n", "\n");
+    std::fs::write(&file, dxf.replace("  2\nDASHED\n", "  2\nOTHER\n")).unwrap();
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
+    assert!(d.linetype("site|DASHED").is_none() && inside.iter().any(|n| n.contains("DASHED")), "{inside:?}");
+    s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
+}
