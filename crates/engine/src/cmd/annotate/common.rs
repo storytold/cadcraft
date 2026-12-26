@@ -186,14 +186,15 @@ pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<RadialTarget> {
         return usable_radial_geometry(&target.geometry).then_some(target);
     }
     let d = s.doc().ok()?;
-    let EntityKind::Insert(ins) = &d.entity(h)?.kind else { return None };
+    let e = d.entity(h)?;
+    let (EntityKind::Insert(ins), layer) = (&e.kind, &e.common.layer) else { return None };
     let ap = crate::cmd::curves::pick_aperture(s);
     let mut nearest: Option<(f64, Option<(Vec2, f64)>)> = None;
-    let mut budget = MAX_NESTED_PICK;
+    let mut budget = crate::snap::Budget::new(MAX_NESTED_PICK);
     // Inside a layout viewport, what its frozen layers hold isn't drawn there.
     let frozen = s.state().ok().and_then(|st| st.active_viewport().map(|(_, vp)| vp.frozen_layers)).unwrap_or_default();
     let inside = crate::snap::Inside::drawn(&frozen);
-    crate::snap::block_leaves(d, ins, &cadcraft_geom::Mat3::IDENTITY, None, 0, &mut budget, inside, &mut |entity, m, _| {
+    crate::snap::block_leaves(d, ins, layer, &cadcraft_geom::Mat3::IDENTITY, None, 0, &mut budget, inside, &mut |entity, m, _| {
         let k = &entity.kind;
         // Measured on what is drawn, as any pick measures (text inside its box, a SOLID inside
         // its fill, a ray only ahead of its start), on the object placed by the reference. A curve

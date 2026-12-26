@@ -289,11 +289,12 @@ impl DocState {
     pub fn hidden_in_viewport(&self, e: &cadcraft_doc::Entity) -> bool {
         crate::select::on_frozen_layer(self.viewport_frozen(), e) && self.doc.model.contains(e.handle)
     }
-    /// Whether the view being edited shows `e`: the drawing shows it ([`Drawing::is_visible`]),
+    /// Whether the view being edited shows `e`: the drawing shows it (`crate::select::shown`),
     /// and the active MSPACE viewport, if there is one, draws it
     /// ([`DocState::hidden_in_viewport`]).
     pub fn shows(&self, e: &cadcraft_doc::Entity) -> bool {
-        self.doc.is_visible(e) && !self.hidden_in_viewport(e)
+        let frozen = if self.doc.model.contains(e.handle) { self.viewport_frozen() } else { &[] };
+        !self.hidden_in_viewport(e) && crate::select::shown(&self.doc, e, frozen)
     }
     /// `handles` without the objects the active MSPACE viewport does not draw
     /// ([`DocState::hidden_in_viewport`]): a set of objects made earlier (the selection, the
