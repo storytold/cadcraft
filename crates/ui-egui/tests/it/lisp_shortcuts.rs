@@ -73,6 +73,36 @@ fn the_routine_runs_even_when_a_built_in_command_has_its_name() {
     h.state_mut().start("pline");
     press(&mut h, Key::F4);
     assert_eq!((circles(h.state()), running(h.state())), (1, None));
+    // Enter repeats the routine, not LINE.
+    press(&mut h, Key::Enter);
+    assert_eq!((circles(h.state()), running(h.state())), (2, None));
+    // LINE itself is still LINE, and then the one Enter repeats, also with the routine gone.
+    let app = h.state_mut();
+    app.start("line");
+    app.session.cancel();
+    define(app, "(setq c:line nil)");
+    press(&mut h, Key::Enter);
+    assert_eq!((circles(h.state()), running(h.state())), (2, Some("line")));
+}
+
+#[test]
+fn a_cancelled_routine_that_switches_drawings_stops_the_key() {
+    let mut app = new_app();
+    app.session.execute("new", &json!({})).unwrap();
+    let other = app.session.active;
+    define(&mut app, "(defun c:dot () (command \"_.CIRCLE\" '(0 0) 5) (princ))");
+    app.session.execute("document.next", &json!({})).unwrap();
+    assert_ne!(app.session.active, other);
+    define(&mut app, "(defun c:dot () (command \"_.CIRCLE\" '(0 0) 5) (princ))");
+    define(&mut app, "(defun *error* (m) (command \"_.DOCUMENT.NEXT\"))");
+    define(&mut app, "(defun c:ask () (getpoint \"Where: \") (princ))");
+    app.run("ui.shortcuts", json!({"set": {"c:ask": "F4", "c:dot": "F6"}})).unwrap();
+    let mut h = harness(app);
+    press(&mut h, Key::F4);
+    assert!(h.state().session.lisp_running());
+    press(&mut h, Key::F6);
+    assert_eq!(h.state().session.active, other, "the handler switched drawings");
+    assert_eq!(circles(h.state()), 0, "the other drawing's routine does not run");
 }
 
 #[test]
@@ -84,9 +114,12 @@ fn a_shortcut_waits_for_a_drawing_that_defines_its_command() {
     app.load_prefs(&saved.prefs_json());
     let mut h = harness(app);
     h.state_mut().start("pline");
+    h.state_mut().cmd.buffer = "10,2".into();
     press(&mut h, Key::F4);
+    assert_eq!(h.state().cmd.buffer, "10,2", "what was typed stays");
     assert_eq!(running(h.state()), Some("pline"), "neither LINE nor a cancel");
     assert!(h.state().session.log.iter().any(|l| l.contains("LINE is not defined in this drawing")), "{:?}", h.state().session.log);
+    h.state_mut().cmd.buffer.clear();
     h.state_mut().session.cancel();
     define(h.state_mut(), "(defun c:line () (command \"_.CIRCLE\" '(0 0) 5) (princ))");
     press(&mut h, Key::F4);

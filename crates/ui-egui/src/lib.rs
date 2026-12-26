@@ -819,11 +819,14 @@ impl CadApp {
     }
 
     /// Start the command `name` the drawing's LISP defines, for the shortcut a user gave it. In a
-    /// drawing that doesn't define it, nothing runs or is cancelled and the command line says why.
-    pub(crate) fn start_lisp(&mut self, name: &str) {
+    /// drawing that doesn't define it, nothing runs or is cancelled, the command line says why and this
+    /// is `false`.
+    pub(crate) fn start_lisp(&mut self, name: &str) -> bool {
+        // An expression still being worked out comes first: it can define the command, or drop it.
+        self.session.lisp_settle_answer();
         if !self.session.defines_lisp_command(name) {
             self.session.echo(crate::tf!("{command} is not defined in this drawing. Load its LISP file first.", command = name.to_ascii_uppercase()));
-            return;
+            return false;
         }
         // As for any command started: a paste still waiting for the clipboard is dropped.
         if !self.paste.running {
@@ -833,6 +836,7 @@ impl CadApp {
         if let Err(e) = self.session.start_lisp(name) {
             self.session.echo(e.to_string());
         }
+        true
     }
 
     /// [`CadApp::start`], also returning the error echoed when the command is refused.
@@ -867,18 +871,13 @@ impl CadApp {
     }
 
     /// Run again what Repeat offers. A routine of the drawing goes to the engine as it is: one
-    /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler.
+    /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler,
+    /// and one named like a built-in command (run by its shortcut) must not start that command.
     pub(crate) fn repeat(&mut self, name: &str) {
-        let routine = cadcraft_engine::cmd::find_command(name).is_none() && self.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name));
-        if !routine {
-            return self.start(name);
-        }
-        if !self.paste.running {
-            self.paste.cancel();
-        }
-        self.sync_bars();
-        if let Err(e) = self.session.start(name) {
-            self.session.echo(e.to_string());
+        if self.session.repeat_routine() == Some(name) {
+            self.start_lisp(name);
+        } else {
+            self.start(name);
         }
     }
 
@@ -901,6 +900,7 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
+            && self.session.repeat_routine().is_none()
             && let Some(name) = self.session.repeat_command().map(str::to_string)
             && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {

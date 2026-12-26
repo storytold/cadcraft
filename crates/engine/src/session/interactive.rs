@@ -77,6 +77,7 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
+        self.repeat_lisp = None;
         self.last_command_number = self.commands_started;
         if self.command_origin == Origin::Person {
             self.count_person_start(id);
@@ -197,6 +198,13 @@ impl Session {
         }
     }
 
+    /// The routine Repeat runs, when [`Session::repeat_command`] names one: a shortcut can start a
+    /// routine named like a built-in command, whose name alone would start the built-in one.
+    pub fn repeat_routine(&self) -> Option<&str> {
+        let last = self.repeat_command().filter(|_| !self.lisp_running())?;
+        self.repeat_lisp.as_ref().filter(|(name, _)| name == last).map(|(name, _)| name.as_str())
+    }
+
     /// The number in `commands_started` of the start that [`Session::repeat_command`] names.
     pub fn repeat_command_number(&self) -> u64 {
         // While a routine runs its own input or a script it started, as in `repeat_command`.
@@ -215,6 +223,7 @@ impl Session {
     /// Start the command `name` the active drawing's LISP defines, and only that: a built-in
     /// command or alias of the same name is never run instead. A command or routine that waits is
     /// cancelled first, as any command start does; a name the drawing doesn't define cancels nothing.
+    /// Refused when that cancel (a routine's `*error*`) switched drawings.
     pub fn start_lisp(&mut self, name: &str) -> Result<()> {
         self.lisp_settle_answer();
         if !self.defines_lisp_command(name) {
@@ -224,7 +233,9 @@ impl Session {
         self.pick_hint = None;
         // Only with something to cancel: with nothing running, a cancel clears the selection.
         if self.running.is_some() || self.lisp_waiting() {
+            let target = self.state()?.uid;
             self.cancel();
+            self.require_history_target(target, name)?;
         }
         // The cancelled routine's `*error*` handler can itself wait, or drop the command.
         if self.lisp_running() {
@@ -240,6 +251,8 @@ impl Session {
         if self.running.is_some() {
             self.cancel();
         }
+        // A selection window begun while idle ends, as at the start of a built-in command.
+        self.pending_window = None;
         self.last_command = Some(lower.to_string());
         self.last_command_number = self.commands_started;
         self.repeat_lisp = self.state().ok().map(|s| (lower.to_string(), s.uid));
@@ -377,6 +390,7 @@ impl Session {
             self.echo(format!(">>{}", spec.id.to_ascii_uppercase()));
         } else {
             self.last_command = Some(spec.id.to_string());
+            self.repeat_lisp = None;
             self.last_command_number = self.commands_started;
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
         }
@@ -538,6 +552,11 @@ impl Session {
     /// kept it, or failed before it).
     fn input_to_command(&mut self, input: Input) -> (Result<()>, bool) {
         if self.running.is_none() {
+            if input == Input::Enter
+                && let Some(routine) = self.repeat_routine().map(str::to_string)
+            {
+                return (self.start_lisp(&routine), true);
+            }
             if input == Input::Enter
                 && let Some(last) = self.repeat_command().map(str::to_string)
             {

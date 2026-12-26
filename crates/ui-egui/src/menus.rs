@@ -980,11 +980,15 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
-    app.cmd.buffer.clear();
-    match crate::keys::lisp_name(id) {
-        Some(name) => app.start_lisp(name),
-        None => app.start(id),
+    if let Some(name) = crate::keys::lisp_name(id) {
+        // What was typed goes only when a command starts.
+        if app.start_lisp(name) {
+            app.cmd.buffer.clear();
+        }
+        return;
     }
+    app.cmd.buffer.clear();
+    app.start(id);
 }
 
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key
