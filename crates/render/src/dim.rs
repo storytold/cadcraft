@@ -10,6 +10,7 @@
 use cadcraft_doc::{DimKind, DimStyle, Dimension};
 use cadcraft_fonts::{MTextParams, TextFont};
 use cadcraft_geom::Vec2;
+use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
 
 use crate::units::{NumFormat, format_decimal, format_linear};
 
@@ -55,6 +56,9 @@ pub struct DimGeometry {
     pub text_glyphs: Vec<Vec<Vec<Vec2>>>,
     /// The font glyphs of `text_glyphs` (outline indices into it).
     pub text_runs: Vec<cadcraft_fonts::TextGlyph>,
+    /// The colours typed in the text (`\C`, `\c`): the runs that together make up `text` and
+    /// `text_glyphs`, in their order.
+    pub text_colors: Vec<TextColorRun>,
     pub text_pos: Vec2,
     /// The measured value (DXF group 42): a length, or the angle in radians.
     pub measurement: f64,
@@ -81,16 +85,80 @@ pub struct DimGeometry {
     text_moved_off_line: bool,
 }
 
+/// A run of a dimension's text in one colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextColorRun {
+    /// The colour typed in the text; `None` is the dimension text's own (DIMCLRT).
+    pub color: Option<cadcraft_fonts::MTextColor>,
+    /// Its strokes, as indices into [`DimGeometry::text`].
+    pub strokes: std::ops::Range<usize>,
+    /// Its glyphs, as indices into [`DimGeometry::text_glyphs`].
+    pub glyphs: std::ops::Range<usize>,
+}
+
 impl DimGeometry {
-    /// `value` as the contents of a plain MTEXT (the dimension's `*D` block, its EXPLODE
-    /// pieces): the diameter sign as `%%c`, not the decoded ⌀ (U+2300), which no SHX font has,
-    /// so other programs plot nothing for it, while every font draws `%%c` (#1645). A `%`
-    /// that would run into a code is written `%%%`.
-    pub fn mtext_contents(&self) -> String {
-        Self::mtext_code(&self.value)
+    /// Add laid out text, one colour run per piece.
+    fn add_text(&mut self, pieces: Vec<cadcraft_fonts::MTextPiece>) {
+        for p in pieces {
+            let (strokes, glyphs) = (self.text.len(), self.text_glyphs.len());
+            self.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + glyphs, ..t }));
+            self.text.extend(p.shaped.strokes);
+            self.text_glyphs.extend(p.shaped.glyphs);
+            self.text_colors.push(TextColorRun { color: p.color, strokes: strokes..self.text.len(), glyphs: glyphs..self.text_glyphs.len() });
+        }
     }
-    /// [`Self::mtext_contents`] for any piece of a dimension's text (the part below the line too).
+    /// The geometry of one run of [`Self::text_colors`], ready to draw.
+    pub(crate) fn shaped_run(&self, run: &TextColorRun) -> cadcraft_fonts::Shaped {
+        let from = self.text_runs.partition_point(|t| t.outline < run.glyphs.start);
+        let glyphs = self.text_runs.iter().skip(from).take_while(|t| t.outline < run.glyphs.end);
+        cadcraft_fonts::Shaped {
+            strokes: self.text.get(run.strokes.clone()).unwrap_or_default().to_vec(),
+            glyphs: self.text_glyphs.get(run.glyphs.clone()).unwrap_or_default().to_vec(),
+            width: 0.0,
+            text: glyphs.map(|t| cadcraft_fonts::TextGlyph { outline: t.outline - run.glyphs.start, ..t.clone() }).collect(),
+        }
+    }
+    /// The contents of the MTEXT that stands for the dimension's text in its `*D` block and its
+    /// EXPLODE pieces: `mtext`, the formatted text the dimension itself is drawn from, so stacks,
+    /// heights and the other codes look the same there. Built from the plain `value`, a reopened
+    /// dimension (drawn from its block) showed `\S5^ ;` as `5/` at full height (#2854).
+    ///
+    /// A typed diameter sign is written `%%c`, not ⌀ (U+2300), which no SHX font has, so other
+    /// programs plot nothing for it, while every font draws `%%c` (#1645). `%%` codes already in
+    /// the text (`%%c`, `%%d`, `%%%`) are copied whole, so they aren't escaped again. A literal `%`
+    /// is written `%%%` where the text after it would make it start a code once the braces and
+    /// format codes around it are dropped, as they are when the contents are read back: before a
+    /// typed sign, before a `%%` code, or before another such `%`.
+    pub fn mtext_contents(&self) -> String {
+        Self::mtext_code(&self.mtext)
+    }
+    /// The contents of an MTEXT for formatted text (`mtext`, as [`Self::mtext_contents`] writes it):
+    /// the diameter sign as `%%c`, and a `%` escaped wherever the text after it, with its braces
+    /// and format codes dropped, would start a code.
     pub fn mtext_code(text: &str) -> String {
+        let (items, trailing) = split_items(text);
+        let units = units(&items);
+        let (kept, starts) = kept_text(&items, &units);
+        let mut out = String::with_capacity(text.len() + 2);
+        for (unit, start) in units.iter().zip(starts) {
+            match *unit {
+                Unit::Code { from, to } => {
+                    for item in &items[from..to] {
+                        write_item(&mut out, item, false);
+                    }
+                }
+                Unit::Char { item } => write_item(&mut out, &items[item], starts_code(&kept, start)),
+            }
+        }
+        out.push_str(&trailing);
+        out
+    }
+    /// The `%` and diameter signs of plain text that is already decoded, as the part of a
+    /// dimension's text below the line is (`below`), for the contents of an MTEXT. Its `%%`
+    /// sequences are literal text, not codes: `%%c6` is written `%%%%c6`, which reads back as
+    /// `%%c6`. The diameter sign is written `%%c` (#1645). Braces, backslashes and line breaks
+    /// are left as they are: [`Self::mtext_plain`] writes those.
+    pub fn plain_mtext_code(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
@@ -101,6 +169,21 @@ impl DimGeometry {
             }
         }
         out
+    }
+    /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
+    /// its codes. None of it is read back as a code or as formatting: [`Self::plain_mtext_code`]
+    /// for its `%` and diameter signs, with a backslash and braces written as the characters they
+    /// are and a line break as `\P`.
+    pub fn mtext_plain(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 2);
+        for c in text.chars() {
+            match c {
+                '\\' | '{' | '}' => out.extend(['\\', c]),
+                '\n' => out.push_str("\\P"),
+                c => out.push(c),
+            }
+        }
+        Self::plain_mtext_code(&out)
     }
     /// A dimension line that is a curve sampled into points: drawn as the run, but not a
     /// straight piece of the dimension.
@@ -150,6 +233,9 @@ impl DimGeometry {
         let hit = rows.iter().filter(|(c, (w, h))| line_in_box(a, u, *c, x, 0.999 * w, 0.999 * h).is_some());
         let spans = hit.filter_map(|(c, (w, h))| line_in_box(a, u, *c, x, w + 2.0 * gap, h + 2.0 * gap));
         let Some((t0, t1)) = spans.reduce(|p, q| (p.0.min(q.0), p.1.max(q.1))) else { return };
+        self.cut_axis(a, u, t0, t1);
+    }
+    fn cut_axis(&mut self, a: Vec2, u: Vec2, t0: f64, t1: f64) {
         // Arrowheads, ticks, the jog, the text's own marks and DIMTMOVE 1's leader aren't on the line.
         let near = 1e-3 * self.text_height;
         self.cut_lines(a + u * ((t0 + t1) / 2.0), (t1 - t0) / 2.0, |g, i| {
@@ -392,7 +478,18 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
 /// Generate the geometry of a dimension in paper space (`paper`) or model space, which decides
 /// what a negative DIMLFAC does. The dimension's own overrides are applied to `st`.
 pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: &DimText, paper: bool) -> DimGeometry {
-    let mut overridden = st.with_overrides(&d.overrides);
+    geometry_with_style(d, st.with_overrides(&d.overrides), dimscale, font, paper, true)
+}
+
+/// The caller has applied the dimension's overrides and resolved the drawing's text style.
+pub(super) fn geometry_with_style(
+    d: &Dimension,
+    mut overridden: DimStyle,
+    dimscale: f64,
+    font: &DimText,
+    paper: bool,
+    fill_glyphs: bool,
+) -> DimGeometry {
     overridden.linear_factor = overridden.linear_factor_in(paper);
     let config = DimConfig::new(d, &overridden, dimscale, font);
     let st = config.style;
@@ -403,9 +500,10 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     let measure = |text: &str| config.measure(text);
     let mut text_angle = 0.0;
     let mut text_mid = d.text_mid.xy();
+    let mut placement = None;
     // Place an end marker: tick or arrowhead. Returns how far the dimension line stops short.
     match d.kind {
-        DimKind::Linear { .. } | DimKind::Aligned => linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid),
+        DimKind::Linear { .. } | DimKind::Aligned => placement = Some(linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid)),
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
@@ -419,6 +517,14 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     // DIMBREAK: gaps in the dimension and extension lines.
     for b in d.marks.breaks.iter().take(MAX_BREAKS) {
         g.cut(b.at.xy(), b.size / 2.0, None);
+    }
+    if let Some(placement) = placement
+        && d.user_text_pos
+        && !g.mtext.is_empty()
+        && split_below(&g.mtext).1.is_none()
+    {
+        let layout = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(Vec2::ZERO, 0.0));
+        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, placement, &layout, fill_glyphs);
     }
     // DIMINSPECT: a frame round the text, with separators between label, value and rate.
     if let Some(ins) = &d.marks.inspect
@@ -525,12 +631,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
             // Horizontal text on a vertical or sloped line is on the line, which goes round it.
             g.cut_under_text([(text_mid, (wa, ha)), (below_mid, (wb, hb))], text_angle, gap);
             let l = cadcraft_fonts::layout_mtext_with(&below, &params(below_mid, text_angle));
-            for p in l.pieces {
-                let base = g.text_glyphs.len();
-                g.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + base, ..t }));
-                g.text.extend(p.shaped.strokes);
-                g.text_glyphs.extend(p.shaped.glyphs);
-            }
+            g.add_text(l.pieces);
             g.below = Some((decode_value(&cadcraft_fonts::plain_mtext(&below)), below_mid));
         }
         g.mtext = above;
@@ -561,12 +662,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     g.value = decode_value(&cadcraft_fonts::plain_mtext(&g.mtext));
     if !g.mtext.is_empty() {
         let l = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(text_mid, text_angle));
-        for p in l.pieces {
-            let base = g.text_glyphs.len();
-            g.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + base, ..t }));
-            g.text.extend(p.shaped.strokes);
-            g.text_glyphs.extend(p.shaped.glyphs);
-        }
+        g.add_text(l.pieces);
     }
     g.text_pos = text_mid;
     g.text_angle = text_angle;
@@ -592,6 +688,210 @@ fn split_below(text: &str) -> (&str, Option<&str>) {
     match text.split_once("\\X") {
         Some((above, below)) => (above, Some(below)),
         None => (text, None),
+    }
+}
+
+/// One character of formatted contents that `plain_mtext` keeps, written as `raw`, with the markup
+/// before it (the braces and format codes `plain_mtext` drops) written as it is.
+struct Item {
+    markup: String,
+    ch: char,
+    raw: String,
+}
+
+/// One unit of the kept text as `decode_controls` reads it: a `%%` code over the items `from..to`
+/// (with its digits, for a character code), or the single item `item`.
+enum Unit {
+    Code { from: usize, to: usize },
+    Char { item: usize },
+}
+
+/// Whether `c` after `%%` makes a code `decode_controls` reads: `d`, `p`, `c`, `%`, `u` or `o` in
+/// any case, or a digit (a character code).
+fn is_code_char(c: char) -> bool {
+    matches!(c.to_ascii_lowercase(), 'd' | 'p' | 'c' | '%' | 'u' | 'o') || c.is_ascii_digit()
+}
+
+/// The four hex digits at the start of `s`, as a number.
+fn hex4(s: &str) -> Option<u32> {
+    let digits = s.get(..4)?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// The character of the `\U+XXXX` or `\M+nXXXX` escape at the start of `rest`, and its length in
+/// bytes, as `craft_dxf::mtext::unescape_codes` reads it before the tokenizer does: a surrogate
+/// pair is one character, a lone surrogate U+FFFD, and an `\M+` code page is `mif_escape_at`'s.
+fn unicode_escape(rest: &str) -> Option<(char, usize)> {
+    if let Some(unit) = rest.strip_prefix("\\U+").and_then(hex4) {
+        if !(0xD800..0xDC00).contains(&unit) {
+            return Some((char::from_u32(unit).unwrap_or('\u{fffd}'), 7));
+        }
+        let low = rest.get(7..).and_then(|s| s.strip_prefix("\\U+")).and_then(hex4).filter(|lo| (0xDC00..0xE000).contains(lo));
+        return Some(match low {
+            Some(lo) => (char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (lo - 0xDC00)).unwrap_or('\u{fffd}'), 14),
+            None => ('\u{fffd}', 7),
+        });
+    }
+    let m = rest.strip_prefix("\\M+")?;
+    if m.get(..1).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())) && m.get(1..).and_then(hex4).is_some() {
+        let chars: Vec<char> = rest.chars().take(8).collect();
+        return Some((craft_dxf::mif_escape_at(&chars, 0).unwrap_or('\u{fffd}'), 8));
+    }
+    None
+}
+
+/// The items of formatted contents, and the markup after the last one. What each escape shows
+/// and hides is the shared tokenizer's (`craft_dxf::mtext_tokens`, read as `plain_mtext` reads
+/// it): a stack's argument is text, an argument code hides its argument to the `;`, the
+/// underline and overline codes hide nothing, and a code the tokenizer does not know is shown as
+/// a backslash followed by the text after it, which is read on as text.
+fn split_items(text: &str) -> (Vec<Item>, String) {
+    let mut items: Vec<Item> = Vec::new();
+    let mut markup = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '{' || c == '}' {
+            markup.push(c);
+            rest = &rest[1..];
+            continue;
+        }
+        if c == '\r' {
+            // `plain_mtext` drops a carriage return.
+            markup.push(c);
+            rest = &rest[1..];
+            continue;
+        }
+        if c != '\\' {
+            items.push(Item { markup: std::mem::take(&mut markup), ch: c, raw: c.to_string() });
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        if let Some((ch, len)) = unicode_escape(rest) {
+            items.push(Item { markup: std::mem::take(&mut markup), ch, raw: rest[..len].to_string() });
+            rest = &rest[len..];
+            continue;
+        }
+        match Tokens::new(rest, StackMode::Plain).next() {
+            // A trailing lone backslash is dropped by `plain_mtext`. The tokenizer returns no
+            // other token for a backslash that is followed by text, so the rest is this case too.
+            None | Some(Token::Char(_) | Token::OpenGroup | Token::CloseGroup) => {
+                markup.push(c);
+                rest = &rest[1..];
+            }
+            Some(Token::Stack(arg)) => {
+                // The argument runs to the `;`, or to the end: `end` is past it, `stop` past the `;`.
+                let end = "\\S".len() + arg.len();
+                let stop = end + usize::from(rest[end..].starts_with(';'));
+                // The stack shows its text with `^` and `#` as `/`, and `plain_mtext` drops the
+                // slashes at its end: those are markup, as are the bytes of the code itself.
+                let shown = arg.trim_end_matches(['^', '#', '/']).len();
+                markup.push_str("\\S");
+                // `plain_mtext` decodes `\U+` and `\M+` escapes before it tokenizes, so an escape in
+                // the argument is a character of the stack, and its bytes are what is written.
+                let body = &arg[..shown];
+                let mut at = 0;
+                while let Some(c) = body[at..].chars().next() {
+                    let (raw_ch, len) = unicode_escape(&body[at..]).unwrap_or((c, c.len_utf8()));
+                    let ch = if matches!(raw_ch, '^' | '#') { '/' } else { raw_ch };
+                    items.push(Item { markup: std::mem::take(&mut markup), ch, raw: body[at..at + len].to_string() });
+                    at += len;
+                }
+                markup.push_str(&arg[shown..]);
+                markup.push_str(&rest[end..stop]);
+                rest = &rest[stop..];
+            }
+            Some(Token::Argument(code, arg)) => {
+                let end = 1 + code.len_utf8() + arg.len();
+                let stop = end + usize::from(rest[end..].starts_with(';'));
+                markup.push_str(&rest[..stop]);
+                rest = &rest[stop..];
+            }
+            Some(Token::Control(code)) => {
+                let (ch, shown) = match code {
+                    'P' | 'N' => ('\n', true),
+                    '~' => (' ', true),
+                    '\\' | '{' | '}' => (code, true),
+                    _ => (code, false),
+                };
+                if shown {
+                    items.push(Item { markup: std::mem::take(&mut markup), ch, raw: rest[..2].to_string() });
+                } else {
+                    markup.push_str(&rest[..2]);
+                }
+                rest = &rest[2..];
+            }
+            // The code is shown as typed: the backslash is an item of its own, and the code is
+            // read on from the next loop as text (a sign after it is still a sign).
+            Some(Token::Unknown(_)) => {
+                items.push(Item { markup: std::mem::take(&mut markup), ch: '\\', raw: "\\".to_string() });
+                rest = &rest[1..];
+            }
+        }
+    }
+    (items, markup)
+}
+
+/// The units of the kept text, as `decode_controls` splits it: each `%%` code and each other
+/// character. A `%` starts a code only when two `%`s and a code character follow it in the kept
+/// text, so braces and format codes between them don't stop a code.
+fn units(items: &[Item]) -> Vec<Unit> {
+    let ch = |at: usize| items.get(at).map(|item| item.ch);
+    let mut units = Vec::with_capacity(items.len());
+    let mut i = 0;
+    while i < items.len() {
+        if ch(i) == Some('%') && ch(i + 1) == Some('%') && ch(i + 2).is_some_and(is_code_char) {
+            // A character code takes up to three digits in all.
+            let mut to = i + 3;
+            if ch(i + 2).is_some_and(|c| c.is_ascii_digit()) {
+                while to < i + 5 && ch(to).is_some_and(|c| c.is_ascii_digit()) {
+                    to += 1;
+                }
+            }
+            units.push(Unit::Code { from: i, to });
+            i = to;
+        } else {
+            units.push(Unit::Char { item: i });
+            i += 1;
+        }
+    }
+    units
+}
+
+/// The kept text as `decode_controls` reads it once the markup is gone, and where each unit starts
+/// in it.
+fn kept_text(items: &[Item], units: &[Unit]) -> (Vec<char>, Vec<usize>) {
+    let mut kept = Vec::with_capacity(items.len());
+    let mut starts = Vec::with_capacity(units.len());
+    for unit in units {
+        starts.push(kept.len());
+        match *unit {
+            Unit::Code { from, to } => kept.extend(items[from..to].iter().map(|item| item.ch)),
+            Unit::Char { item } => match items[item].ch {
+                '⌀' => kept.extend(['%', '%', 'c']),
+                c => kept.push(c),
+            },
+        }
+    }
+    (kept, starts)
+}
+
+/// Whether the `%` at `start` in the kept text starts a code: a second `%` and a code character
+/// follow it.
+fn starts_code(kept: &[char], start: usize) -> bool {
+    kept.get(start + 1) == Some(&'%') && kept.get(start + 2).copied().is_some_and(is_code_char)
+}
+
+/// Writes `item` with its markup: a typed sign as `%%c`, a `%` as `%%%` when `escape` (it would
+/// start a code), and anything else as it is.
+fn write_item(out: &mut String, item: &Item, escape: bool) {
+    out.push_str(&item.markup);
+    match item.ch {
+        '%' if escape => out.push_str("%%%"),
+        '⌀' => out.push_str("%%c"),
+        _ => out.push_str(&item.raw),
     }
 }
 

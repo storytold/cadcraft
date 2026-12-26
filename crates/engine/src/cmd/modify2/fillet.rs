@@ -119,7 +119,61 @@ pub(crate) fn fillet_curves(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p
     }
 }
 
-/// Fillet every corner between two straight segments of a polyline. Returns the count.
+/// The corner two straight segments run to past the arc between them: where the line from `a` to
+/// the arc's start `s` meets the line from the arc's end `e` to `b`. `None` when they are parallel
+/// or in line, or meet behind the arc (a slot's round end, a bump in a straight line, a loop).
+/// Within half a degree counts as parallel: the sides of a turned slot are never exactly so, and
+/// would meet far outside the drawing.
+fn corner_past_arc(a: Vec2, s: Vec2, e: Vec2, b: Vec2) -> Option<Vec2> {
+    let (d1, d2) = ((s - a).normalized(), (b - e).normalized());
+    if d1.cross(d2).abs() < 0.5_f64.to_radians().sin() {
+        return None;
+    }
+    let (x, _, _) = line_line_infinite(a, s, e, b)?;
+    let tol = 1e-9 * (1.0 + s.dist(e));
+    (x.is_finite() && (x - s).dot(d1) >= -tol && (e - x).dot(d2) >= -tol).then_some(x)
+}
+
+/// A corner of a polyline in [`fillet_polyline`]: a vertex, or the point an arc's straight
+/// neighbours run to with the arc taken out.
+struct PlineCorner {
+    p: Vec2,
+    /// The vertex, or the start of the arc and its end.
+    start: PolyVertex,
+    arc_end: Option<PolyVertex>,
+    /// The turn a fillet makes here; `None` leaves the corner as it is.
+    turn: Option<f64>,
+    /// How far from `p` the segments before and after it stop.
+    cut: (f64, f64),
+}
+
+impl PlineCorner {
+    /// Whether this is an arc's corner that a fillet, or radius 0, may still take.
+    fn takes_arc(&self) -> bool {
+        self.turn.is_some() && self.arc_end.is_some()
+    }
+
+    /// How far from `p` the segments stop when the corner is left as it is.
+    fn old_cut(&self) -> (f64, f64) {
+        self.arc_end.map_or((0.0, 0.0), |e| (self.p.dist(self.start.p), self.p.dist(e.p)))
+    }
+
+    /// The least room the corner can end up taking: an arc may yet stay or give way.
+    fn least_cut(&self) -> (f64, f64) {
+        let old = self.old_cut();
+        if self.takes_arc() { (self.cut.0.min(old.0), self.cut.1.min(old.1)) } else { self.cut }
+    }
+
+    /// Leave the corner as it is.
+    fn keep(&mut self) {
+        self.turn = None;
+        self.cut = self.old_cut();
+    }
+}
+
+/// Fillet every corner between two straight segments of a polyline. An arc between two straight
+/// segments that run on to a corner gives way to the new fillet, or to the corner itself with
+/// radius 0, as when the two segments are picked. Returns the count.
 pub(crate) fn fillet_polyline(s: &mut Session, h: Handle, r: f64) -> Result<usize> {
     if curves::is_locked(s, h) {
         return Err(other("The object is on a locked layer."));
@@ -132,65 +186,126 @@ pub(crate) fn fillet_polyline(s: &mut Session, h: Handle, r: f64) -> Result<usiz
         return Ok(0);
     }
     let at = |i: usize| vs.get(i % n).copied().unwrap_or_default();
-    // Distance cut back from each corner (0 = not filleted).
-    let mut cut = vec![0.0f64; n];
-    let mut turn = vec![0.0f64; n];
-    for (i, c) in cut.iter_mut().enumerate() {
-        if !pl.closed && (i == 0 || i + 1 == n) {
-            continue;
+    // Whether segment i, from vertex i to the next, is straight.
+    let straight = |i: usize| at(i).bulge.abs() <= 1e-12;
+    // The corner that takes the place of the arc from vertex i to the next.
+    let past_arc = |i: usize| {
+        let between = pl.closed || (i > 0 && i + 2 < n);
+        if !between || straight(i) || !straight(i + n - 1) || !straight(i + 1) {
+            return None;
         }
-        let prev = at(i + n - 1);
-        let cur = at(i);
-        let next = at(i + 1);
-        if prev.bulge.abs() > 1e-12 || cur.bulge.abs() > 1e-12 {
-            continue;
-        }
-        let u1 = (prev.p - cur.p).normalized();
-        let u2 = (next.p - cur.p).normalized();
-        if u1 == Vec2::ZERO || u2 == Vec2::ZERO {
-            continue;
-        }
-        let half = u1.dot(u2).clamp(-1.0, 1.0).acos() / 2.0;
-        if half < 1e-9 || (std::f64::consts::FRAC_PI_2 - half).abs() < 1e-9 {
-            continue;
-        }
-        *c = if r <= 1e-12 { 0.0 } else { r / half.tan() };
-        if let Some(t) = turn.get_mut(i) {
-            *t = (-u1).cross(u2).atan2((-u1).dot(u2));
-        }
+        corner_past_arc(at(i + n - 1).p, at(i).p, at(i + 1).p, at(i + 2).p)
+    };
+    let mut corners: Vec<PlineCorner> = Vec::with_capacity(n);
+    // An arc that closes the polyline takes the first vertex with it, so its corner comes first.
+    let wraps = past_arc(n - 1).is_some();
+    let (mut i, end) = if wraps { (n - 1, 2 * n - 1) } else { (0, n) };
+    while i < end {
+        let start = at(i);
+        let past = past_arc(i % n);
+        let arc_end = past.map(|_| at(i + 1));
+        // A vertex at the end of an arc that stays has nothing to fillet.
+        let turn = (arc_end.is_some() || (straight(i + n - 1) && straight(i))).then_some(0.0);
+        corners.push(PlineCorner { p: past.unwrap_or(start.p), start, arc_end, turn, cut: (0.0, 0.0) });
+        i += if arc_end.is_some() { 2 } else { 1 };
     }
-    // Drop fillets that do not fit their segments.
-    for i in 0..n {
-        let j = (i + 1) % n;
-        let seg = at(i).p.dist(at(j).p);
-        let (ci, cj) = (cut.get(i).copied().unwrap_or(0.0), cut.get(j).copied().unwrap_or(0.0));
-        if ci + cj > seg + 1e-9 {
-            if let Some(x) = cut.get_mut(i) {
-                *x = 0.0;
+    let m = corners.len();
+    let points: Vec<Vec2> = corners.iter().map(|c| c.p).collect();
+    let point = |i: usize| points.get(i % m).copied().unwrap_or_default();
+    for (i, c) in corners.iter_mut().enumerate() {
+        let u1 = (point(i + m - 1) - c.p).normalized();
+        let u2 = (point(i + 1) - c.p).normalized();
+        let half = u1.dot(u2).clamp(-1.0, 1.0).acos() / 2.0;
+        let open_end = !pl.closed && (i == 0 || i + 1 == m);
+        let no_corner = u1 == Vec2::ZERO || u2 == Vec2::ZERO || half < 1e-9 || (std::f64::consts::FRAC_PI_2 - half).abs() < 1e-9;
+        if c.turn.is_none() || open_end || no_corner {
+            c.keep();
+            continue;
+        }
+        let d = if r <= 1e-12 { 0.0 } else { r / half.tan() };
+        c.turn = Some((-u1).cross(u2).atan2((-u1).dot(u2)));
+        c.cut = (d, d);
+    }
+    // Drop fillets that do not fit their segments. First those that would take an arc's place, which
+    // spares the corner beside them; an arc that stays may leave its other neighbour less room than
+    // its fillet would have, so the segments beside it are looked at again. Then the corners left,
+    // beside the arcs that stay.
+    let segments = if pl.closed { m } else { m - 1 };
+    let room = |i: usize, after: f64, before: f64| after + before <= point(i).dist(point(i + 1)) + 1e-9;
+    let fits =
+        |corners: &[PlineCorner], i: usize| room(i, corners.get(i).map_or(0.0, |c| c.cut.1), corners.get((i + 1) % m).map_or(0.0, |c| c.cut.0));
+    // The segments before and after corner k.
+    let beside = |k: usize| [(k + m - 1) % m, k].into_iter().filter(move |&i| i < segments);
+    // An arc stays if its fillet does not fit even beside the least its neighbour can take. Looks at
+    // the segments in `queue`, and at those beside each arc that stays.
+    let settle = |corners: &mut [PlineCorner], queue: &mut Vec<usize>| {
+        while let Some(i) = queue.pop() {
+            let j = (i + 1) % m;
+            let (Some(a), Some(b)) = (corners.get(i), corners.get(j)) else { continue };
+            let stays = [(i, a.takes_arc() && !room(i, a.cut.1, b.least_cut().0)), (j, b.takes_arc() && !room(i, a.least_cut().1, b.cut.0))];
+            for (k, stay) in stays {
+                if let Some(c) = corners.get_mut(k).filter(|_| stay) {
+                    c.keep();
+                    queue.extend(beside(k));
+                }
             }
-            if let Some(x) = cut.get_mut(j) {
-                *x = 0.0;
+        }
+    };
+    let mut queue: Vec<usize> = (0..segments).collect();
+    settle(&mut corners, &mut queue);
+    // Then two arcs whose fillets do not fit together both stay, a pair at a time. Keeping arcs makes
+    // no new pair of this kind, so one pass finds them all.
+    for i in 0..segments {
+        let j = (i + 1) % m;
+        let takes_arc = |k: usize| corners.get(k).is_some_and(PlineCorner::takes_arc);
+        if fits(&corners, i) || !takes_arc(i) || !takes_arc(j) {
+            continue;
+        }
+        for k in [i, j] {
+            if let Some(c) = corners.get_mut(k) {
+                c.keep();
+                queue.extend(beside(k));
+            }
+        }
+        settle(&mut corners, &mut queue);
+    }
+    for i in 0..segments {
+        if fits(&corners, i) {
+            continue;
+        }
+        for k in [i, (i + 1) % m] {
+            if let Some(c) = corners.get_mut(k) {
+                c.keep();
             }
         }
     }
     let mut out: Vec<PolyVertex> = Vec::with_capacity(n * 2);
     let mut count = 0;
-    for i in 0..n {
-        let v = at(i);
-        let c = cut.get(i).copied().unwrap_or(0.0);
-        if c <= 1e-12 {
-            out.push(v);
-            continue;
+    for (i, c) in corners.iter().enumerate() {
+        let last = c.arc_end.unwrap_or(c.start);
+        match c.turn {
+            Some(turn) if r > 1e-12 => {
+                let t1 = c.p + (point(i + m - 1) - c.p).normalized() * c.cut.0;
+                let t2 = c.p + (point(i + 1) - c.p).normalized() * c.cut.1;
+                out.push(PolyVertex { p: t1, bulge: cadcraft_geom::arc_to_bulge(turn), ..c.start });
+                out.push(PolyVertex { p: t2, bulge: 0.0, ..last });
+                count += 1;
+            }
+            Some(_) => {
+                out.push(PolyVertex { p: c.p, ..last });
+                count += usize::from(c.arc_end.is_some());
+            }
+            None => {
+                out.push(c.start);
+                out.extend(c.arc_end);
+            }
         }
-        let prev = at(i + n - 1).p;
-        let next = at(i + 1).p;
-        let t1 = v.p + (prev - v.p).normalized() * c;
-        let t2 = v.p + (next - v.p).normalized() * c;
-        let b = cadcraft_geom::arc_to_bulge(turn.get(i).copied().unwrap_or(0.0));
-        out.push(PolyVertex { p: t1, bulge: b, ..v });
-        out.push(PolyVertex { p: t2, bulge: 0.0, ..v });
-        count += 1;
+    }
+    if wraps && (r > 1e-12 || corners.first().is_some_and(|c| c.turn.is_none())) {
+        // The closing arc stayed or became the fillet: the polyline starts at the end of it, as before.
+        out.rotate_left(1);
     }
     set_kind(s, h, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
+    crate::assoc::follow_step(s, &std::collections::HashMap::from([(h, pl.clone())]), false)?;
     Ok(count)
 }

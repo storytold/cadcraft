@@ -36,28 +36,16 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
         }
         "pdfimport" | "pdfi" => app
             .pick_then(Pick::Pdf, |app, path| {
-                let doc = app.session.state().ok().map(|s| s.uid);
-                PDF_PENDING.with(|pending| {
-                    *pending.borrow_mut() = Some(PdfImport {
-                        doc,
-                        path,
-                        page: 1,
-                        scale: 1.0,
-                        at: [0.0, 0.0],
-                        password: String::new(),
-                        text: true,
-                        fills: true,
-                        lineweights: true,
-                        focus_page: true,
-                        error: None,
-                    });
-                });
-                app.ui.dialog = Some("pdfimport".into());
+                import_pdf_window(app, path);
                 Ok(Value::Null)
             })
             .unwrap_or_else(|| no_picker(app, "PDFIMPORT", r#"pdfimport {"path": "plan.pdf", "page": 1}"#)),
         _ => app
             .pick_then(Pick::Save(format!("{stem}.svg")), |app, path| {
+                if cadcraft_doc::Format::from_path(&path) == Some(cadcraft_doc::Format::Svg) {
+                    export_svg_window(app, path);
+                    return Ok(Value::Null);
+                }
                 let params = version_params(&app.ui, &path);
                 app.run("export", params)
             })
@@ -83,6 +71,27 @@ struct PdfImport {
 
 thread_local! {
     static PDF_PENDING: std::cell::RefCell<Option<PdfImport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Open the Import PDF window for the file `path` and the active drawing.
+pub(crate) fn import_pdf_window(app: &mut CadApp, path: String) {
+    let doc = app.session.state().ok().map(|s| s.uid);
+    PDF_PENDING.with(|pending| {
+        *pending.borrow_mut() = Some(PdfImport {
+            doc,
+            path,
+            page: 1,
+            scale: 1.0,
+            at: [0.0, 0.0],
+            password: String::new(),
+            text: true,
+            fills: true,
+            lineweights: true,
+            focus_page: true,
+            error: None,
+        });
+    });
+    app.ui.dialog = Some("pdfimport".into());
 }
 
 /// Show page and content options before adding the selected PDF page to the drawing.
@@ -158,6 +167,89 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     if *open {
         PDF_PENDING.with(|pending| *pending.borrow_mut() = Some(state));
+    }
+}
+
+/// A chosen SVG file and how the drawing is written to it.
+struct SvgExport {
+    /// The drawing the window was opened for; it is the one written even if another is shown now.
+    doc: Option<u64>,
+    path: String,
+    true_size: bool,
+    transparent: bool,
+    focus: bool,
+    error: Option<String>,
+}
+
+thread_local! {
+    static SVG_PENDING: std::cell::RefCell<Option<SvgExport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Open the Export SVG window for the file `path` and the active drawing.
+fn export_svg_window(app: &mut CadApp, path: String) {
+    let doc = app.session.state().ok().map(|s| s.uid);
+    SVG_PENDING.with(|pending| {
+        *pending.borrow_mut() = Some(SvgExport { doc, path, true_size: false, transparent: false, focus: true, error: None });
+    });
+    app.ui.dialog = Some("exportsvg".into());
+}
+
+/// Ask how to write the chosen SVG file: a picture to look at, or one a cutter reads at its size.
+pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let Some(mut state) = SVG_PENDING.with(|pending| pending.borrow_mut().take()) else {
+        *open = false;
+        return;
+    };
+    let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (mut export, mut cancel) = (false, false);
+    egui::Window::new(crate::tl!("Export SVG")).id(egui::Id::unique("cc_svg_export")).open(open).collapsible(false).resizable(false).show(
+        ctx,
+        |ui| {
+            ui.label(&name);
+            ui.checkbox(&mut state.true_size, crate::tl!("True size for a laser cutter or CAM"));
+            ui.indent("cc_svg_true_size", |ui| {
+                ui.weak(crate::tl!("In millimetres, without a margin, and only the layers that plot."));
+            });
+            ui.checkbox(&mut state.transparent, crate::tl!("Transparent background"));
+            if let Some(error) = &state.error {
+                let t = crate::theme::Tokens::get();
+                let shown = ui.label(egui::RichText::new(crate::tf!("Export failed: {error}", error = error)).color(t.warn));
+                // Focus stays on the Export SVG button, so the failure is announced.
+                ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
+            }
+            ui.horizontal(|ui| {
+                let button = ui.button(crate::tl!("Export SVG"));
+                if state.focus {
+                    button.request_focus();
+                    state.focus = false;
+                }
+                export = button.clicked();
+                cancel = ui.button(crate::tl!("Cancel")).clicked();
+            });
+        },
+    );
+    if crate::framework::escape_pressed(ctx) {
+        cancel = true;
+    }
+    if export && !cancel {
+        let background = if state.transparent { "transparent" } else { "white" };
+        let params = json!({ "path": state.path, "trueSize": state.true_size, "background": background });
+        let index = state.doc.and_then(|uid| app.session.docs.iter().position(|d| d.uid == uid));
+        let result = match index {
+            None => Err(crate::tl!("The drawing this window was opened for is closed; nothing was exported.").to_string()),
+            Some(i) if i != app.session.active => app.run("document.switch", json!({ "index": i })).and_then(|_| app.run("export", params)),
+            Some(_) => app.run("export", params),
+        };
+        match result {
+            Ok(_) => *open = false,
+            Err(error) => state.error = Some(error),
+        }
+    }
+    if cancel {
+        *open = false;
+    }
+    if *open {
+        SVG_PENDING.with(|pending| *pending.borrow_mut() = Some(state));
     }
 }
 
@@ -309,14 +401,16 @@ const FROM_PLOT: &str = "cc_plot_preview_from_plot";
 /// Show the Plot dialog's settings as they plot (PLOT with the request's parameters, a PNG);
 /// Print... and Close return to the dialog.
 pub(crate) fn preview_plot(app: &mut CadApp, ctx: &egui::Context, request: PreviewRequest) {
-    PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), request));
+    let generation = PREVIEW_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), (generation, request)));
     app.ui.dialog = Some("preview".into());
 }
 
-/// The preview the Plot dialog asked for, if this preview is one.
+/// The Plot dialog's request, when the current preview is the one it asked for (one opened later
+/// by PREVIEW is not from the dialog).
 fn from_plot(ctx: &egui::Context) -> Option<PreviewRequest> {
-    ctx.data(|d| d.get_temp::<PreviewRequest>(egui::Id::unique(FROM_PLOT)))
+    let (generation, request) = ctx.data(|d| d.get_temp::<(u32, PreviewRequest)>(egui::Id::unique(FROM_PLOT)))?;
+    (generation == PREVIEW_GEN.load(Ordering::Relaxed)).then_some(request)
 }
 
 /// Whether a preview the Plot dialog asked for is of another drawing than the one shown now (the
@@ -541,7 +635,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         },
     };
     let (mut close, mut print) = (false, false);
-    let stale_request = stale(app, from_plot(ctx).as_ref());
+    let request = from_plot(ctx);
+    let stale_request = stale(app, request.as_ref());
+    let from_plot = request.map(|r| r.dialog);
+    let exports = from_plot == Some("exportpdf");
     // What to draw in detail after the window: the part and the sheet's width on screen.
     let mut want: Option<([f32; 4], f32)> = None;
     egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(true).default_size(vec2(900.0, 680.0)).show(ctx, |ui| {
@@ -661,7 +758,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            print = ui.add_enabled(!stale_request, egui::Button::new("Print...")).clicked();
+            let label = if exports { crate::tl!("Export to PDF...") } else { "Print..." };
+            print = ui.add_enabled(!stale_request, egui::Button::new(label)).clicked();
             close = ui.button("Close").clicked();
         });
     });
@@ -680,18 +778,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if close || print {
         *open = false;
     }
-    let from_plot = from_plot(ctx).is_some();
     if !*open {
         ctx.data_mut(|d| {
             d.remove::<Preview>(id);
-            d.remove::<PreviewRequest>(egui::Id::unique(FROM_PLOT));
+            d.remove::<(u32, PreviewRequest)>(egui::Id::unique(FROM_PLOT));
         });
     }
-    if from_plot && !*open {
+    if let Some(dialog) = from_plot
+        && !*open
+    {
         // Back to the Plot dialog with its settings; Print... plots them (the dialog checks they
         // are still its settings for the drawing shown).
         crate::managers::set_flag(ctx, crate::managers::PLOT_NOW, print && !stale_request);
-        app.ui.dialog = Some("plot".into());
+        app.ui.dialog = Some(dialog.into());
     } else if print {
         app.start("plot");
     }
@@ -1110,8 +1209,8 @@ mod tests {
         let (mut app, asked, _) = deferred_app();
         app.run("close", json!({ "index": 0 })).unwrap();
         assert!(app.session.state().is_err());
-        app.start("ui.saveas");
-        let r = app.run("ui.saveas", json!(null));
+        app.start("ui.saveas.pick");
+        let r = app.run("ui.saveas.pick", json!(null));
         assert!(asked.borrow().is_empty(), "no dialog");
         assert!(app.pending_pick.is_none());
         assert!(r.is_err() && app.status.is_some(), "{r:?} {:?}", app.status);
@@ -1148,6 +1247,7 @@ mod tests {
             info: "Model · A4".into(),
             sheet_mm: egui::vec2(297.0, 210.0),
             drawing: crate::managers::plot_drawing(&app),
+            dialog: "plot",
         };
         super::preview_plot(&mut app, &ctx, request);
         app.run("new", json!({})).unwrap();

@@ -1,17 +1,22 @@
 //! Binding external references: XREF Bind makes a loaded xref part of the host drawing (a normal
 //! block), XBIND copies single dependent symbols into it.
 //!
-//! A dependent symbol `xref|name` becomes `xref$0$name` (the first free number) when bound, or
-//! plain `name` with the Insert bind type (a host symbol of that name is then used instead). Names
-//! of nested xrefs (`xref|nested|name`) bind with every `|` written `$0$`.
+//! A dependent symbol `xref|name` becomes `xref$0$name` (the first free number; XBIND uses an
+//! equal definition it meets before that) when bound, or plain `name` with XREF Bind's Insert type
+//! (a host symbol of that name is then used instead). Names of nested xrefs (`xref|nested|name`)
+//! bind with every `|` written `$0$`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_doc::foreign::Foreign;
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, TextStyle, XrefStatus};
+use serde::Serialize;
+use serde_json::Value;
 
 use super::load::{Sym, has_prefix, rename_refs};
+use crate::cmd::{bad, blocks::roomtag};
 
 /// The xref a dependent name belongs to and the rest of the name (`xref|rest`).
 fn split(name: &str) -> Option<(&str, &str)> {
@@ -47,7 +52,12 @@ fn bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, insert: bool, blocks
     if insert {
         return rest;
     }
-    (0..10_000).map(|n| format!("{key}${n}${rest}")).find(|c| !taken_with(d, sym, c, blocks)).unwrap_or_else(|| format!("{key}$${rest}"))
+    first_free_bound_name(d, sym, key, &rest, blocks).unwrap_or_else(|| format!("{key}$${rest}"))
+}
+
+/// Find a free numbered name; `rest` has already had nested separators flattened.
+fn first_free_bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, blocks: Option<&HashSet<String>>) -> Option<String> {
+    (0..10_000).map(|n| format!("{key}${n}${rest}")).find(|c| !taken_with(d, sym, c, blocks))
 }
 
 /// Every table's symbol names, for one table at a time.
@@ -63,6 +73,26 @@ fn names(d: &Drawing, sym: Sym) -> Vec<String> {
     }
 }
 
+/// What the host's file keeps for dependent symbol `old` (xdata, extension dictionary, reactors)
+/// follows it to `new`. With `merge` the kept data of the host's own `new` stays and `old`'s goes;
+/// kept references to `old` name `new` either way.
+fn rename_kept(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
+    let kind = match sym {
+        Sym::Layer => "LAYER",
+        Sym::Linetype => "LTYPE",
+        Sym::Style => "STYLE",
+        Sym::DimStyle => "DIMSTYLE",
+        // A block's contents come from the referenced file on every load, so the host's data for
+        // it doesn't describe them; multileader and table styles aren't table records.
+        Sym::Block | Sym::MLeaderStyle | Sym::TableStyle => return,
+    };
+    let key = (kind.to_string(), old.trim().to_ascii_uppercase());
+    if merge && d.foreign.records.contains_key(&key) {
+        Arc::make_mut(&mut d.foreign).records.remove(&key);
+    }
+    Foreign::rename_shared(&mut d.foreign, &[kind], old, new);
+}
+
 /// Rename symbol `old` of table `sym` to `new`, or drop it (`merge`: `new` already exists, Insert type).
 fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     macro_rules! table {
@@ -74,6 +104,7 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
             }
         }};
     }
+    rename_kept(d, sym, old, new, merge);
     match sym {
         Sym::Layer => {
             table!(d.layers);
@@ -104,16 +135,31 @@ const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, 
 
 /// XREF Bind: xref `key` (loaded) becomes a normal block, its dependent symbols the host's.
 /// Returns the messages to show.
-pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<String>, String> {
-    let b = d.block(key).ok_or_else(|| format!("no xref \"{key}\""))?;
+pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Vec<String>> {
+    let b = d.block(key).ok_or_else(|| bad("-xref", format!("no xref \"{key}\"")))?;
     if b.xref_path.is_none() {
-        return Err(format!("\"{key}\" is not an xref"));
+        return Err(bad("-xref", format!("\"{key}\" is not an xref")));
     }
     if b.xref_status != XrefStatus::Loaded {
-        return Err(format!("xref \"{key}\" is not loaded"));
+        return Err(bad("-xref", format!("xref \"{key}\" is not loaded")));
     }
     let key = b.name.clone();
     let prefix = format!("{key}|");
+    if insert {
+        let destination = |name: &str| {
+            let rest = name.get(prefix.len()..).filter(|_| has_prefix(name, &prefix))?;
+            d.block(&bound_name(d, Sym::Block, &key, rest, true, None))
+        };
+        // Check the root and the dependent blocks that will survive the merge.
+        let copied = d.blocks.values().filter(|b| has_prefix(&b.name, &prefix) && destination(&b.name).is_none());
+        for e in std::iter::once(b).chain(copied).flat_map(|b| b.entities.iter()) {
+            if let EntityKind::Insert(ins) = &e.kind
+                && let (Some(saved), Some(current)) = (d.block(&ins.block), destination(&ins.block))
+            {
+                roomtag::check_reused_definition(d, e, saved, current).map_err(|why| bad("-xref", why))?;
+            }
+        }
+    }
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
@@ -154,6 +200,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
             l.linetype = n;
         }
     }
+    // The copies of the layers LAYERP and LAYUNISO keep name the linetypes too.
+    crate::cmd::layer::rename_linetypes_in_copies(d, |name| get(Sym::Linetype, name));
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;
@@ -164,16 +212,27 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
             t.text_style = n;
         }
     }
-    for name in bound_blocks {
-        if let Some(b) = d.blocks.get_mut(&name) {
+    for name in &bound_blocks {
+        if let Some(b) = d.blocks.get_mut(name) {
             let b = Arc::make_mut(b);
             let mut store = EntityStore::new();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
+                // Loaded objects keep source links for REFEDIT. Once bound they are host objects.
+                roomtag::cut(&mut e);
                 rename_refs(&mut e, &get);
                 store.push(e);
             }
             b.entities = store;
+            // An array can name a block none of its objects refers to: the source once every item is
+            // replaced, or the block of an item outside a smaller array. ARRAYEDIT brings them back.
+            if let Some(a) = &mut b.array {
+                for n in std::iter::once(&mut a.source).chain(a.replaced.iter_mut().map(|r| &mut r.block)) {
+                    if let Some(to) = get(Sym::Block, n) {
+                        *n = to;
+                    }
+                }
+            }
         }
     }
     if let Some(b) = d.blocks.get_mut(&key) {
@@ -182,18 +241,144 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
         b.xref_overlay = false;
         b.xref_status = XrefStatus::NotLoaded;
     }
+    roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
     notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
     Ok(notes)
 }
 
-/// XBIND: copy dependent symbol `name` (`xref|name`, of a loaded xref) into the host as
-/// `xref$0$name`, with the dependent symbols it uses (a layer's linetype, a style's text style, a
-/// block's contents). A symbol bound before is used again. Returns the bound name.
-pub(crate) fn xbind(d: &mut Drawing, sym: Sym, name: &str) -> Result<String, String> {
-    xbind_in(d, sym, name, 0)
+/// XBIND table records can reuse an occupied numbered name only when `same` finds the existing
+/// record and the new one equal, after dependencies have been bound. Use the existing spelling for
+/// the comparison.
+fn xbind_record<T: Named>(
+    table: &mut NamedList<T>,
+    key: &str,
+    rest: &str,
+    mut record: T,
+    set_name: impl Fn(&mut T, String),
+    same: impl Fn(&T, &T) -> bool,
+) -> Option<String> {
+    for n in 0..10_000 {
+        let candidate = format!("{key}${n}${rest}");
+        // Looked up through the table's index, which only a change (the push below) drops.
+        if let Some(existing) = table.by_name(&candidate) {
+            let actual = existing.name();
+            set_name(&mut record, actual.to_string());
+            if same(existing, &record) {
+                return Some(actual.to_string());
+            }
+        } else {
+            set_name(&mut record, candidate.clone());
+            table.push(record);
+            return Some(candidate);
+        }
+    }
+    None
 }
 
-fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<String, String> {
+/// `kind` without what it holds of other objects' handles: a bound copy's objects get new ones, and
+/// a save can drop them (a hatch whose boundary objects it can't name is no longer associative).
+fn without_handles(kind: &EntityKind) -> EntityKind {
+    let mut kind = kind.clone();
+    match &mut kind {
+        EntityKind::Hatch(h) => {
+            h.associative = false;
+            h.loops.iter_mut().for_each(|l| l.sources.clear());
+        }
+        EntityKind::Dimension(d) => d.assoc.clear(),
+        EntityKind::Viewport(v) => v.clip = None,
+        EntityKind::Unknown(u) => u.graphics.iter_mut().for_each(|g| g.handle = Handle::default()),
+        _ => {}
+    }
+    kind
+}
+
+/// Whether two records' or objects' data is equal, numbers within rounding: a save and reopen can
+/// change the last digits of a computed one (a spline's control points, an xline's direction, a
+/// text style's oblique angle, which DXF holds in degrees). With `zero_exact`, zero is only equal to
+/// zero: a table record's number is stored as it was set, and zero can mean "not set" (a dimension
+/// style's scale or tick size) where a tiny number is a real value.
+fn same_data(a: &Value, b: &Value, zero_exact: bool) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) if zero_exact && (x == 0.0 || y == 0.0) => x == y,
+            // Relative to the size only by a few dozen last digits: a wider margin takes a real
+            // move far from the origin for rounding.
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9_f64.max(64.0 * f64::EPSILON * x.abs().max(y.abs())),
+            _ => a == b,
+        },
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_data(a, b, zero_exact)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same_data(a, b, zero_exact))),
+        _ => a == b,
+    }
+}
+
+/// Whether two table records hold the same data ([`same_data`], zero only equal to zero).
+fn same_record<T: Serialize>(a: &T, b: &T) -> bool {
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if same_data(&a, &b, true))
+}
+
+/// [`same_record`] for text styles, whatever height was last used with each: it changes nothing
+/// drawn.
+fn same_text_style(existing: &TextStyle, record: &TextStyle) -> bool {
+    same_record(existing, &TextStyle { last_height: existing.last_height, ..record.clone() })
+}
+
+/// Whether two objects are the same apart from their handles, and apart from what a refresh does to
+/// a room label's dead link and area (a copy it sealed and showed #### matches a freshly bound one).
+fn same_object(a: &Entity, b: &Entity) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    roomtag::dead_alike(&mut a, &mut b);
+    let data = |e: &Entity| serde_json::to_value((&e.common, without_handles(&e.kind))).ok();
+    matches!((data(&a), data(&b)), (Some(a), Some(b)) if same_data(&a, &b, false))
+}
+
+/// Whether block `existing` is the definition made of `copy`'s properties and `objects`, whatever
+/// its name and its objects' handles.
+fn same_block(existing: &Block, copy: &Block, objects: &[Entity]) -> bool {
+    existing.xref_path.is_none()
+        && existing.base == copy.base
+        && existing.units == copy.units
+        && existing.explodable == copy.explodable
+        && existing.annotative == copy.annotative
+        && existing.scale_uniformly == copy.scale_uniformly
+        && existing.description == copy.description
+        && existing.array == copy.array
+        && existing.entities.len() == objects.len()
+        && existing.entities.iter().zip(objects).all(|(a, b)| same_object(a, b))
+}
+
+/// [`xbind_record`] for a block: `copy` is the definition without its `objects`, whose references
+/// already name the bound dependencies.
+fn xbind_block(d: &mut Drawing, key: &str, rest: &str, mut copy: Block, objects: Vec<Entity>) -> Option<String> {
+    for n in 0..10_000 {
+        let candidate = format!("{key}${n}${rest}");
+        if let Some(existing) = d.block(&candidate) {
+            if same_block(existing, &copy, &objects) {
+                return Some(existing.name.clone());
+            }
+            continue;
+        }
+        for mut e in objects {
+            e.handle = d.new_handle();
+            copy.entities.push(e);
+        }
+        copy.name = candidate.clone();
+        d.blocks.insert(candidate.clone(), Arc::new(copy));
+        return Some(candidate);
+    }
+    None
+}
+
+/// XBIND: copy the requested symbols and their dependencies into numbered local names. Each takes
+/// the first `xref$n$name` that is free or already holds an equal definition, so binding one again
+/// adds nothing while its copy and the numbers before it are unchanged and taken. Dependencies
+/// shared within a command are copied once.
+pub(crate) fn xbind(d: &mut Drawing, sym: Sym, names: &[String]) -> Result<Vec<String>, String> {
+    let mut copied = HashMap::new();
+    names.iter().map(|n| xbind_in(d, sym, n, 0, &mut copied)).collect()
+}
+
+fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut HashMap<(Sym, String), String>) -> Result<String, String> {
     if depth > MAX_BLOCK_DEPTH {
         return Err("blocks are nested too deeply".into());
     }
@@ -205,37 +390,34 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
     if !taken(d, sym, name) {
         return Err(format!("no symbol \"{name}\""));
     }
-    let new = format!("{key}$0${}", rest.replace('|', "$0$"));
-    if taken(d, sym, &new) {
-        return Ok(new);
+    let source = (sym, name.to_ascii_uppercase());
+    if let Some(new) = copied.get(&source) {
+        return Ok(new.clone());
     }
+    let rest = rest.replace('|', "$0$");
     let dep = |n: &str| n.contains('|');
-    match sym {
+    let new = match sym {
         Sym::Layer => {
             let Some(mut l) = d.layer(name).cloned() else { return Err(format!("no layer \"{name}\"")) };
             if dep(&l.linetype) {
-                l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1)?;
+                l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1, copied)?;
             }
-            l.name = new.clone();
-            d.layers.push(l);
+            xbind_record(&mut d.layers, key, &rest, l, |t, new| t.name = new, same_record)
         }
         Sym::Linetype => {
-            let Some(mut t) = d.linetype(name).cloned() else { return Err(format!("no linetype \"{name}\"")) };
-            t.name = new.clone();
-            d.linetypes.push(t);
+            let Some(t) = d.linetype(name).cloned() else { return Err(format!("no linetype \"{name}\"")) };
+            xbind_record(&mut d.linetypes, key, &rest, t, |t, new| t.name = new, same_record)
         }
         Sym::Style => {
-            let Some(mut t) = d.text_style(name).cloned() else { return Err(format!("no text style \"{name}\"")) };
-            t.name = new.clone();
-            d.text_styles.push(t);
+            let Some(t) = d.text_style(name).cloned() else { return Err(format!("no text style \"{name}\"")) };
+            xbind_record(&mut d.text_styles, key, &rest, t, |t, new| t.name = new, same_text_style)
         }
         Sym::DimStyle => {
             let Some(mut t) = d.dim_style(name).cloned() else { return Err(format!("no dimension style \"{name}\"")) };
             if dep(&t.text_style) {
-                t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1)?;
+                t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
-            t.name = new.clone();
-            d.dim_styles.push(t);
+            xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
         }
         Sym::Block => {
             let Some(b) = d.block(name).cloned() else { return Err(format!("no block \"{name}\"")) };
@@ -252,25 +434,33 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                let to = xbind_in(d, s, &n, depth + 1)?;
+                let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
             let get = |s: Sym, n: &str| map.get(&(s, n.to_ascii_uppercase())).cloned();
-            let mut nb = cadcraft_doc::Block::new(&new);
-            nb.base = b.base;
-            nb.description = b.description.clone();
-            nb.explodable = b.explodable;
-            nb.units = b.units;
-            for e in b.entities.iter() {
-                let mut e = (**e).clone();
-                e.handle = d.new_handle();
-                rename_refs(&mut e, &get);
-                nb.entities.push(e);
-            }
-            d.blocks.insert(new.clone(), Arc::new(nb));
+            // Named after its dependencies: another block can have the same flattened name, and
+            // only the renamed objects compare with an earlier copy.
+            let mut copy = Block::new(key);
+            copy.base = b.base;
+            copy.description = b.description.clone();
+            copy.explodable = b.explodable;
+            copy.units = b.units;
+            let objects = b
+                .entities
+                .iter()
+                .map(|e| {
+                    let mut e = (**e).clone();
+                    roomtag::cut(&mut e);
+                    rename_refs(&mut e, &get);
+                    e
+                })
+                .collect();
+            xbind_block(d, key, &rest, copy, objects)
         }
         Sym::MLeaderStyle | Sym::TableStyle => return Err("only blocks, dimension styles, layers, linetypes and text styles can be bound".into()),
     }
+    .ok_or_else(|| format!("no free local name for \"{name}\""))?;
+    copied.insert(source, new.clone());
     Ok(new)
 }
 
@@ -298,6 +488,72 @@ mod tests {
         d.ensure_layer("SITE|Defpoints");
         rename_symbol(&mut d, Sym::Layer, "SITE|Defpoints", "Defpoints", false);
         assert!(!d.layer("Defpoints").unwrap().plot);
+    }
+
+    #[test]
+    fn rounding_is_not_a_move_far_from_the_origin() {
+        let x = 1e12_f64;
+        assert!(same_data(&x.into(), &x.next_up().into(), false));
+        assert!(!same_data(&x.into(), &(x + 0.5).into(), false));
+    }
+
+    #[test]
+    fn a_record_number_is_not_zero_unless_it_is() {
+        let (zero, tiny): (Value, Value) = (0.0.into(), 1e-10.into());
+        assert!(!same_data(&zero, &tiny, true));
+        assert!(!same_data(&tiny, &zero, true));
+        assert!(same_data(&zero, &(-0.0).into(), true));
+        assert!(same_data(&tiny, &(1e-10 + 1e-20).into(), true));
+        // Computed numbers (an xline's direction) still match across the origin.
+        assert!(same_data(&zero, &tiny, false));
+        let (a, b) = (cadcraft_doc::DimStyle { scale: 0.0, ..Default::default() }, cadcraft_doc::DimStyle { scale: 1e-10, ..Default::default() });
+        assert!(!same_record(&a, &b));
+        assert!(same_record(&a, &a.clone()));
+    }
+
+    #[test]
+    fn a_sealed_room_label_is_the_copy_of_a_cut_one() {
+        let label = |own: &str, area: &str| {
+            let text = cadcraft_doc::Text {
+                insert: cadcraft_geom::Vec3::ZERO,
+                align_pt: None,
+                height: 1.0,
+                value: area.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            let field = cadcraft_doc::Attrib {
+                tag: "AREA".into(),
+                text,
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: Default::default(),
+                multiline: None,
+                modes: Default::default(),
+            };
+            let ins = cadcraft_doc::Insert { attribs: vec![field], ..Default::default() };
+            let mut e = Entity::new(Handle(5), EntityKind::Insert(ins));
+            let tag = |code, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+            cadcraft_doc::set_xdata_app(&mut e.common.xdata, "CADCRAFT_ROOMTAG", Some(&[tag(1005, "A"), tag(1000, own), tag(1000, "AREA")]));
+            e
+        };
+        // Cut once by the first bind, sealed by a refresh, cut once again by the second bind.
+        assert!(same_object(&label("-7", "20.00 m²"), &label("--7", "20.00 m²")));
+        // The refresh also shows #### in the first copy's area.
+        assert!(same_object(&label("--7", "####"), &label("-7", "20.00 m²")));
+        assert!(same_object(&label("-7", "20.00 m²"), &label("--7", "####")));
+        // A live link, another label's, or another area is not the same.
+        assert!(!same_object(&label("7", "20.00 m²"), &label("-7", "20.00 m²")));
+        assert!(!same_object(&label("7", "####"), &label("-7", "20.00 m²")));
+        assert!(!same_object(&label("-8", "20.00 m²"), &label("--7", "20.00 m²")));
+        assert!(!same_object(&label("--7", "30.00 m²"), &label("-7", "20.00 m²")));
     }
 
     #[test]

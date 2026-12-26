@@ -54,25 +54,49 @@ fn editing_a_block(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Commands that leave model space, which the Block Editor is: not available while it is open.
+/// Commands that leave model space, which the Block Editor is, or that link objects of the drawing:
+/// not available while it is open.
 const NOT_IN_EDITOR: &[&str] = &[
     "layout",
     "layout.new",
     "layout.delete",
     "layout.rename",
     "layout.copy",
+    "layout.template",
     "layout.set",
     "mview",
     "mview.polygonal",
     "mspace",
     "pspace",
     "chspace",
+    "roomtag",
 ];
 
-/// Why command `id` can't run now, when the Block Editor is open and it is one of [`NOT_IN_EDITOR`].
+/// Commands that only edit layouts or paper-space viewports: refused while editing a block
+/// definition (where BCLOSE puts the host's layouts back), allowed in `BEDIT <Current Drawing>`.
+const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "vpclip", "viewport.set", "vplayer"];
+
+fn editor_refusal(name: &str) -> String {
+    format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE).")
+}
+
+/// Why command `id` can't run now, when the Block Editor is open.
 pub(crate) fn refused_in_editor(s: &Session, id: &str) -> Option<String> {
-    let name = s.state().ok()?.block_editor()?;
-    NOT_IN_EDITOR.contains(&id).then(|| format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE)."))
+    let be = s.state().ok()?.block_edit.as_ref()?;
+    let refused = NOT_IN_EDITOR.contains(&id) || (!be.current && LAYOUT_EDIT_IN_BLOCK_DEF.contains(&id));
+    refused.then(|| editor_refusal(&be.name))
+}
+
+/// Why interactive command `id` can't start while the Block Editor is open.
+pub(crate) fn refused_interactive_in_editor(s: &Session, id: &str) -> Option<String> {
+    refused_in_editor(s, id).or_else(|| (id == "-pagesetup").then(|| refused_layout_edit_in_editor(s)).flatten())
+}
+
+/// Why a layout-changing action can't run while the Block Editor is editing a block definition
+/// (where BCLOSE puts the host's layouts back). `BEDIT <Current Drawing>` keeps layouts.
+pub(crate) fn refused_layout_edit_in_editor(s: &Session) -> Option<String> {
+    let be = s.state().ok()?.block_edit.as_ref()?;
+    (!be.current).then(|| editor_refusal(&be.name))
 }
 
 /// The block a block reference refers to.
@@ -86,7 +110,7 @@ pub(super) fn block_of(d: &Drawing, h: Handle) -> Option<String> {
 /// The dynamic block whose anonymous block `name` is (a dynamic block reference with values of
 /// its own shows one, `*U12`): its BLOCK_RECORD's `AcDbBlockRepBTag` xdata names the dynamic
 /// block's record. `None` for other blocks.
-fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
+pub(crate) fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
     if !name.starts_with('*') {
         return None;
     }
@@ -234,6 +258,9 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("bsaveas", "`name` is required"))?.trim().to_string();
     check_save_as(s, &name, bool_or(p, "replace", false))?;
     s.state_mut()?.save_block_editor(Some(&name))?;
+    // DIMCONTINUE and DIMBASELINE go on from the last dimension.
+    let last = s.last_dim.and_then(|h| Some(s.state().ok()?.block_edit.as_ref()?.handle_now(h)));
+    s.last_dim = last;
     let name = s.state()?.block_editor().unwrap_or_default().to_string();
     s.echo(format!("Block \"{name}\" saved; the Block Editor now edits it."));
     Ok(json!({ "block": name }))
@@ -243,10 +270,14 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
-    s.state_mut()?.close_block_editor(save)?;
+    let st = s.state_mut()?;
+    st.close_block_editor(save)?;
+    // The drawing is back: its room labels take the block's new sample at once.
+    let notes = super::roomtag::refresh(&mut st.doc).notes();
     if saved {
         s.echo(format!("Block \"{name}\" saved."));
     }
+    notes.into_iter().for_each(|n| s.echo(n));
     Ok(json!({ "block": name, "saved": saved }))
 }
 

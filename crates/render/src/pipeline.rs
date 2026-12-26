@@ -11,6 +11,9 @@ use super::{
 pub struct Options {
     /// Chord tolerance in world units (about half a pixel at the current zoom).
     pub tolerance: f64,
+    /// How many times flatter than `tolerance` a hatch's arcs may be sampled, in the order tried,
+    /// when its loops are otherwise too many to fill or to test for islands. Empty = never.
+    pub coarser_hatches: &'static [f64],
     /// Two pixels in world units: shorter dashes are continuous and filled font text uses
     /// screen-size detail. Zero keeps full detail (plots and image/vector exports).
     pub min_dash: f64,
@@ -29,6 +32,9 @@ pub struct Options {
     /// Plot style table to draw with. When `None`, [`build`] of a layout whose page setup has
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
+    /// Paper units per drawing unit when a layout is plotted at a scale (1 = full size, as on
+    /// screen). The layout's pens are drawn for it, so they keep their width on paper.
+    pub plot_scale: f64,
     /// The area being looked at (world units of the space being built), for on-screen builds:
     /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
     /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
@@ -46,6 +52,9 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Draw every XCLIP boundary's frame, whatever XCLIPFRAME says: picking selects a clipped
+    /// reference by its boundary also where the frame is hidden. Off by default.
+    pub clip_frames: bool,
     /// Model-space plot only: rotate the built points by this view twist (radians,
     /// counterclockwise) about `view_center`, as a model plot shows the saved view
     /// (DXF VPORT group 51). Zero (every other build) leaves the list in plan.
@@ -65,6 +74,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             tolerance: 0.001,
+            coarser_hatches: &[],
             min_dash: 0.0,
             text: true,
             linetypes: true,
@@ -72,11 +82,13 @@ impl Default for Options {
             lineweights: false,
             view_height: 0.0,
             plot_style_table: None,
+            plot_scale: 1.0,
             view: None,
             skip_viewport: None,
             transparency: false,
             on_screen: false,
             cancel: None,
+            clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
         }
@@ -122,7 +134,7 @@ fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> Di
 
 /// The layers frozen in a layout's paper-space viewport (id 1), which hide the layout's own
 /// objects; empty when the layout has no such viewport.
-fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
+pub(crate) fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
     store
         .iter()
         .find_map(|e| match &e.kind {
@@ -187,7 +199,8 @@ pub(crate) fn build_space_within(
         let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
-            build_parallel(&mut b, d, store);
+            build_parallel(&mut b, d, &store.iter().collect::<Vec<_>>());
+            b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
             return b.list;
         }
         let mut viewports = 0usize;
@@ -209,9 +222,12 @@ pub(crate) fn build_space_within(
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
-        pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
+        pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    if *space == Space::Model {
+        b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
+    }
     b.list
 }
 
@@ -284,12 +300,13 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 /// Build model space for the screen on all cores: the entities are split into chunks built
 /// side by side, then joined in drawing order, so the list is the same as a one-thread build.
 /// The canvas rebuilds the whole list at every 2x zoom step (in the background since zooming
-/// stopped blocking the UI) and after every edit; one core made both slow on real drawings. Plots, layouts and plot styles keep the one-thread
-/// path (they run once, and their pens and per-primitive layers are built along the way).
+/// stopped blocking the UI) and after an edit that reaches past the objects it changed (see
+/// [`crate::rebuild_changed`]); one core made both slow on real drawings. Plots, layouts and plot
+/// styles keep the one-thread path (they run once, and their pens and per-primitive layers are
+/// built along the way).
 #[cfg(not(target_arch = "wasm32"))]
-fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStore) {
+fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
-    let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
     let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
         (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
@@ -327,6 +344,50 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     b.list.verts.reserve(parts.iter().map(|p| p.verts.len()).sum::<usize>().min(b.max_points));
     b.list.tris.reserve(parts.iter().map(|p| p.tris.len()).sum::<usize>().min(b.max_points));
     b.join(parts);
+}
+
+/// Build `ents`, objects of model space, for the screen as [`build`] builds each of them, in the
+/// order given.
+pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>], opts: &Options) -> DisplayList {
+    let opts = &with_point_view(d, &Space::Model, opts);
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let loops = std::sync::OnceLock::new();
+    let fade = Fade::of(d);
+    let mut b = Builder {
+        list: DisplayList::default(),
+        opts,
+        plotting: false,
+        straight: false,
+        styles: None,
+        named: None,
+        shared_budget: None,
+        transparency: 0,
+        own_transparency: 0,
+        points: &points,
+        max_points: MAX_DISPLAY_POINTS,
+        prims: &prims,
+        max_prims: MAX_DISPLAY_PRIMS,
+        dashes: &dashes,
+        max_dashes: MAX_DASH_ELEMENTS,
+        loops: &loops,
+        fade: fade.as_ref(),
+        ole_keys: Default::default(),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let parallel = ents.len() >= 2 * PARALLEL_CHUNK;
+    #[cfg(target_arch = "wasm32")]
+    let parallel = false;
+    if parallel {
+        #[cfg(not(target_arch = "wasm32"))]
+        build_parallel(&mut b, d, ents);
+    } else {
+        for e in ents {
+            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+        }
+    }
+    b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
+    b.list
 }
 
 /// The plot style table a build draws with: the one in `opts`, else (on screen) the layout's
@@ -385,6 +446,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     win: Bounds2,
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
+    kept.builds += 1;
     build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
 }
 

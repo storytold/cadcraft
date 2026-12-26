@@ -10,6 +10,7 @@ use cadcraft_render::{DisplayList, Kind};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use crate::CadApp;
+use crate::gpu::Weights;
 use crate::theme::Tokens;
 
 mod area_fill;
@@ -37,7 +38,8 @@ use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
 use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
-use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
+pub(crate) use hover_details::path_len;
+use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
@@ -116,6 +118,8 @@ pub struct CanvasState {
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,
+    /// What `list` was built of, for bringing it up to date after an edit.
+    built_of: Option<list::BuiltOf>,
     /// A rebuild for a new view running on a worker thread (see [`rebuild`]); `list` is drawn
     /// meanwhile.
     job: Option<rebuild::Job>,
@@ -126,6 +130,8 @@ pub struct CanvasState {
     pub gpu: Option<crate::gpu::GpuTarget>,
     /// The wgpu device, for background rebuilds to create their buffers (see [`rebuild`]).
     pub gpu_device: Option<egui_wgpu::wgpu::Device>,
+    /// The renderer holding what was uploaded, to free it when no drawing is open.
+    pub(crate) gpu_renderer: Option<std::sync::Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>>,
     /// The mesh last handed to the GPU (see [`crate::gpu::CanvasCallback::key`]).
     mesh_key: Option<u64>,
     mesh_slot: crate::gpu::MeshSlot,
@@ -206,6 +212,9 @@ pub struct CanvasState {
     /// a resting pointer (trackpad scroll) moves the point, and a zoom about the pointer keeps the
     /// point but changes the pick aperture; either repicks.
     hover_world: Option<(Vec2, f64)>,
+    /// When the wheel (or a pinch) last zoomed, in egui's time: while the same point stays under
+    /// the pointer, what is there is picked again once the zoom rests ([`ZOOM_REST`]).
+    zoomed_at: Option<f64>,
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
@@ -257,9 +266,10 @@ impl CanvasState {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
     }
 
-    /// The details card for the object under the cursor: its title and (label, value) rows.
+    /// The details card for the object under the cursor: its title and (label, value) rows. `None`
+    /// until the cursor has rested on the object and the card is worked out.
     pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
-        self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
+        self.hover_details.as_ref().filter(|t| t.described).map(|t| (t.title.as_str(), t.rows.as_slice()))
     }
 
     /// Open the selection cycling list over `items` at `at`, as a click over them does.
@@ -293,6 +303,35 @@ impl CanvasState {
         }
     }
 
+    /// No drawing is open: let go of the last one, and of what was made to draw it, here and on
+    /// the GPU. Up to gigabytes, it stayed until another drawing was shown.
+    pub(crate) fn drawings_closed(&mut self) {
+        self.built_of = None;
+        self.job = None;
+        if self.list.take().is_none() {
+            return;
+        }
+        self.prim_index = PrimIndex::default();
+        self.infinite = Vec::new();
+        self.hl_infinite = Vec::new();
+        self.hover_hl_infinite = Vec::new();
+        self.vp.clear();
+        self.vp_sel.clear();
+        self.vp_hover.clear();
+        self.anno_others.clear();
+        self.hover_part.clear();
+        self.only.clear();
+        (self.mesh_key, self.drag_key, self.hl_key, self.hover_hl_key) = (None, None, None, None);
+        for slot in [&self.mesh_slot, &self.drag_slot, &self.hl_slot, &self.hover_hl_slot] {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = None;
+            }
+        }
+        if let Some(renderer) = &self.gpu_renderer {
+            crate::gpu::free_meshes(&mut renderer.write());
+        }
+    }
+
     /// Put a finished background build in place, with its GPU vertex data when it has some.
     fn install(&mut self, key: ListKey, window: Option<Bounds2>, built: rebuild::Built) {
         self.list_gen = self.list_gen.wrapping_add(1);
@@ -300,7 +339,7 @@ impl CanvasState {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
             }
-            self.mesh_key = Some(list_mesh_key(&key, self.list_gen, m.origin, m.bg, m.lwdisplay));
+            self.mesh_key = Some(list_mesh_key(self.list_gen, m.origin, m.bg, m.weights));
             self.mesh_origin = m.origin;
             self.mesh_ms = m.ms;
             self.infinite = m.infinite;
@@ -420,6 +459,7 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         let factor = app.session.wheel_zoom_factor(f64::from(wheel));
         let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
+        app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     if inside
@@ -427,6 +467,7 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         && let Some(at) = p.hover_pos
     {
         let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
+        app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
 }
 
@@ -504,6 +545,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     // The active viewport's contents, drawn apart from the layout's list, under its own objects.
     // `masked`: its outline is in the stencil buffer this frame.
     let mut masked = false;
+    let weights = weights(&app.session, xf_paper.scale);
     if let Some(only) = app.session.display_only() {
         // A command that shows only some objects while it runs (DVIEW's preview set): those,
         // in the view being changed (inside the active viewport, clipped to it).
@@ -520,18 +562,18 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                 active_vp.as_ref().zip(active_clip.as_ref()).map(|(vp, c)| c.polygon().iter().map(|q| vp.paper_to_model(*q)).collect::<Vec<_>>());
             app.canvas.only.update(st, &only, scale, outline.as_deref());
         }
-        draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, app.session.settings.lwdisplay);
+        draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, weights);
     } else {
         if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx()) {
             let gpu = app.canvas.gpu.is_some();
             let clipped = painter.with_clip_rect(f.on_screen.intersect(rect));
-            draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, app.session.settings.lwdisplay);
+            draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, weights);
             masked = gpu && f.outline.is_some();
         }
         if app.canvas.gpu.is_some() {
-            draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, app.session.settings.lwdisplay);
+            draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, weights);
         } else if let Some(list) = &app.canvas.list {
-            draw_list(painter, &xf_paper, list, bg, app.session.settings.lwdisplay);
+            draw_list(painter, &xf_paper, list, bg, weights);
         }
     }
     if let Some(vp) = &active_vp {
@@ -896,7 +938,11 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
             app.canvas.press = None;
-            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err() && active_viewport.is_some() {
+            // A viewport seen from below refuses the click and says why; the active one stays.
+            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err()
+                && active_viewport.is_some()
+                && app.session.viewport_at(pp).is_none()
+            {
                 let _ = app.run("pspace", serde_json::json!({}));
             }
             app.session.pending_window = None;
@@ -960,6 +1006,11 @@ fn update_canvas_cursor(
     (raw_world, dyn_frame)
 }
 
+/// How long after a wheel notch the pointer picks again what is under it, in seconds. A zoom about
+/// the pointer keeps the point under it and only shrinks or grows the aperture, while a pick at a
+/// new zoom may have to draw a large block again: one for each notch made zooming stutter.
+const ZOOM_REST: f64 = 0.12;
+
 fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option<Pos2>, raw_world: Option<Vec2>, scale: f64) {
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
@@ -983,12 +1034,20 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     };
     if inside && selecting && app.session.pending_window.is_none() {
         let view = raw_world.map(|w| (w, scale));
-        if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
+        // Still zooming: the highlight stays until the wheel rests, and a frame then picks again.
+        // Not once the view has panned, which brings another point under a resting pointer (a
+        // zoom about it keeps the point, to within rounding).
+        let rest = app.canvas.zoomed_at.map_or(0.0, |at| ZOOM_REST - (ui.input(|i| i.time) - at));
+        let same_point = raw_world.zip(app.canvas.hover_world).is_some_and(|(w, (was, _))| w.dist(was) * scale < 0.5);
+        let zooming = rest > 0.0 && rest <= ZOOM_REST && hover_pos == app.canvas.hover_at && same_point && !refrozen && !switched;
+        if zooming && view != app.canvas.hover_world {
+            ui.ctx().request_repaint_after_secs(rest as f32);
+        } else if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
+            app.canvas.hover = cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
             app.canvas.hover_world = view;
@@ -1104,6 +1163,8 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     if let Err(e) = done {
                         app.session.echo(e.to_string());
                     }
+                } else if p.may_clear(pos) {
+                    app.session.idle_release();
                 }
             }
         }
@@ -1166,7 +1227,8 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
 /// visible (#1701), and so do the menus painted on the canvas itself (see [`over_canvas_menu`]).
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
-    let full = ui.available_rect_before_wrap();
+    let area = ui.available_rect_before_wrap();
+    let full = crate::cmdline::dock(app, area);
     // Tiled model viewports (VPORTS): the current tile is the drawing area below; `draw_tiles`
     // draws the others.
     let tiles = tile_rects(app, full);
@@ -1482,6 +1544,7 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
 /// Returns whether the press opened a selection window.
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
     let had_window = app.session.pending_window.is_some();
+    let nested = app.session.suspended.is_some();
     let raw = xf.to_world(pos);
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
@@ -1497,10 +1560,12 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if let Err(e) = result {
             app.session.echo(e.to_string());
         }
-    } else if let Err(e) = app.session.idle_click(raw, mods.shift) {
+    } else if let Err(e) = app.session.idle_press(raw, mods.shift) {
         app.session.echo(e.to_string());
     }
-    !had_window && app.session.pending_window.is_some()
+    // A press that ends a transparent command brings back the window that was open before it.
+    let resumed = nested && app.session.suspended.is_none();
+    !had_window && !resumed && app.session.pending_window.is_some()
 }
 
 /// The selection rectangle to draw from its first corner to the cursor at `c`: that corner, and
@@ -1662,7 +1727,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             let transparency = app.session.settings.transparency_display;
             draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency);
             let list = rebuilt_preview(&st.doc, extra.iter(), scale);
-            draw_list(painter, &xf, &list, bg, false);
+            draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     } else if let (Some(c), true) = (cursor, app.session.prompting()) {
         let ents = app.session.preview(c);
@@ -1674,7 +1739,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
                 painter.add(Shape::mesh(mesh));
             }
             let list = rebuilt_preview(&st.doc, ents.iter(), scale);
-            draw_list(painter, &xf, &list, bg, false);
+            draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     }
     // After the reLative option of SCALE, grip SCALE or MOCORO's Scale, the factor prompt marks the

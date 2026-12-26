@@ -15,6 +15,8 @@ mod described;
 mod layer_menu_tests;
 /// The hatch pattern picker.
 pub mod patterns;
+/// The rows of one 3D polyline.
+mod polyline3d;
 /// The QuickCalc palette.
 pub mod quickcalc;
 
@@ -847,10 +849,21 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
 
 /// A drop-down of `items` showing `current`; returns the item clicked.
 fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    pick_menu_response(ui, current, items).0
+}
+
+/// [`pick_menu`] named "label: current" for assistive technology, for a row labelled `label`.
+fn pick_menu_named(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    let (picked, button) = pick_menu_response(ui, current, items);
+    button.accessible_name(format!("{}: {current}", crate::i18n::t(label)));
+    picked
+}
+
+fn pick_menu_response(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> (Option<String>, egui::Response) {
     // Names are the drawing's own; only the ByLayer/ByBlock keywords are translated.
     let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
     let mut out = None;
-    ui.menu_button(shown(current), |ui| {
+    let menu = ui.menu_button(shown(current), |ui| {
         // A drawing can have more layers or linetypes than fit on the screen (#3400).
         egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
             for it in items {
@@ -861,7 +874,17 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
             }
         });
     });
-    out
+    (out, menu.response)
+}
+
+/// The Closed row of several polylines: `closed` is "Yes", "No" or `*VARIES*`, untranslated so that a
+/// change of language does not show stale text.
+fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option<Value>) {
+    prop_row(ui, "Closed", |ui| {
+        if let Some(n) = pick_menu_named(ui, "Closed", crate::i18n::t(closed), ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
+            *set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
+        }
+    });
 }
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
@@ -1637,6 +1660,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                             set = Some(json!({ "handles": ids, "text": s }));
                         }
                     });
+                    prop_row(ui, "Text style", |ui| {
+                        let styles = d.text_styles.iter().map(|st| st.name.clone());
+                        if let Some(n) = pick_menu_named(ui, "Text style", &tx.style, styles) {
+                            set = Some(json!({ "handles": ids, "style": n }));
+                        }
+                    });
                     num(ui, "Text height", "height", len(tx.height), &mut set, &mut bad, ids);
                 }
             }
@@ -1654,6 +1683,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                         set = Some(json!({ "handles": ids, "closed": c }));
                     }
                 });
+            }
+            EntityKind::Polyline3d(pl) => {
+                let key = ui.scope_id().with(("poly3d", uid, e.handle));
+                polyline3d::rows(ui, pl, key, ids, &len, &mut set, &mut bad);
             }
             EntityKind::Hatch(hh) => {
                 prop_row(ui, "Pattern", |ui| {
@@ -1792,7 +1825,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 set = Some(json!({ "handles": ids, key: n }));
             }
         });
-    } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
+    } else if !drawn
+        && memo
+            .get("one type", || sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)))
+    {
         // Several objects of one type: the properties of one object, `*VARIES*` where they differ.
         // Edits apply to all of them; positions are shown but stay read-only, since typing one
         // would move every object to the same place.
@@ -1903,14 +1939,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 let closed = shared("poly.closed", &|k| {
                     if let EntityKind::LwPolyline(p) = k { Some(if p.closed { "Yes" } else { "No" }.to_string()) } else { None }
                 });
-                // Kept untranslated, so a change of language does not show stale text.
-                let closed = if closed == VARIES { closed } else { crate::i18n::t(&closed).to_string() };
-                prop_row(ui, "Closed", |ui| {
-                    if let Some(n) = pick_menu(ui, &closed, ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
-                        set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
-                    }
-                });
+                closed_menu(ui, &closed, ids, &mut set);
             }
+            EntityKind::Polyline3d(_) => polyline3d::shared_rows(ui, &shared, &lenx, ids, &mut set),
             EntityKind::Hatch(_) => {
                 let pattern = shared("hatch.pattern", &|k| if let EntityKind::Hatch(h) = k { Some(h.pattern.clone()) } else { None });
                 prop_row(ui, "Pattern", |ui| {
@@ -2066,6 +2097,53 @@ mod tests {
             output.textures_delta.clear();
         }
         texts
+    }
+
+    /// The Door fixture's `code value` lines as DXF pairs.
+    fn dxf(src: &str) -> String {
+        src.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (code, value) = l.split_once(' ').unwrap_or((l, ""));
+                format!("{code}\n{value}\n")
+            })
+            .collect()
+    }
+
+    /// An app whose drawing holds two references to the dynamic Door block, each changed so it
+    /// points at its own anonymous `*U…` block, as a real dynamic reference does.
+    fn app_with_two_door_references() -> CadApp {
+        let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n");
+        let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).expect("the Door fixture reads");
+        let mut s = Session::empty();
+        s.open_drawing(d, "door", None);
+        let handles: Vec<Value> = [[100.0, 0.0], [100.0, 0.0]]
+            .map(|at| s.execute("insert", &json!({ "name": "Door", "at": at })).expect("Door inserts")["handle"].clone())
+            .to_vec();
+        for h in &handles {
+            s.execute("blocks.reference.set", &json!({ "handle": h, "name": "Visibility1", "value": "Closed" })).expect("Visibility1 sets");
+        }
+        {
+            let block = |h: &Value| match &s.doc().unwrap().entity(cadcraft_doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap().kind {
+                EntityKind::Insert(i) => i.block.clone(),
+                _ => panic!("the handle is not an insert"),
+            };
+            assert!(handles.iter().all(|h| block(h).starts_with("*U")), "the changed references point at anonymous blocks");
+        }
+        s.execute("select", &json!({ "handles": handles })).expect("the references select");
+        CadApp::new(s, Services::default())
+    }
+
+    /// Several references to one dynamic block show its name, not the anonymous `*U…` blocks
+    /// they point at; that fix had no regression test.
+    #[test]
+    fn several_dynamic_block_references_show_the_block_name() {
+        let mut app = app_with_two_door_references();
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t == VARIES), "both references show the same name; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
     }
 
     /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the

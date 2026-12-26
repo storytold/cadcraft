@@ -37,6 +37,8 @@ libc = "0.2"
 chrono = { workspace = true, features = ["clock"] }
 
 [dev-dependencies]
+# Counts tag comparisons in the BURST test.
+cadcraft-doc = { workspace = true, features = ["tag-probe"] }
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }
 # Reading the pixels of a PREVIEW image in tests.

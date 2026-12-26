@@ -120,6 +120,9 @@ pub struct DisplayList {
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
     /// 50,000 periods) are not counted.
     pub undashed: usize,
+    /// Dash pattern elements a build for the screen of model space visited, of
+    /// [`crate::MAX_DASH_ELEMENTS`]; 0 for other lists.
+    pub dash_elements: usize,
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,
@@ -139,12 +142,19 @@ pub struct PlotText {
     pub bounds: Bounds2,
     /// The glyph; its origin and em axes are in world coordinates.
     pub glyph: cadcraft_fonts::TextGlyph,
+    /// The characters it shows after `glyph.ch`: a font can join a letter and its marks into one
+    /// glyph. At most [`PlotText::MAX_JOINED`]; empty for most glyphs. Boxed
+    /// to keep this struct small enough for a full list in the web build's 32-bit memory.
+    pub joined: Box<str>,
 }
 
 impl PlotText {
     pub const NONE: u32 = u32::MAX;
     /// [`PlotText::prim`] of a glyph cut by a viewport edge.
     pub const CLIPPED: u32 = u32::MAX - 1;
+    /// Most characters kept in [`PlotText::joined`], well above any real cluster: a PDF character
+    /// map entry holds at most 512 bytes of UTF-16.
+    pub const MAX_JOINED: usize = 100;
 }
 
 impl DPrim {
@@ -238,19 +248,28 @@ impl DisplayList {
         }
     }
     /// The boundary of a filled primitive ([`Kind::Tris`], [`Kind::Mask`]) as closed polylines,
-    /// for highlighting it; empty for other kinds.
+    /// for highlighting it (the bounding box of a very large one); empty for other kinds.
     pub fn fill_outlines(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
         match p.kind {
             Kind::Tris | Kind::Mask => outline::fill_outlines(self.points(p)),
             _ => Vec::new(),
         }
     }
-    /// [`DisplayList::fill_outlines`] inside `win`: what lies in `win` of the boundary of the
+    /// The boundary of a filled primitive as [`DisplayList::fill_outlines`] gives it, but the real one
+    /// of a very large fill too, for picking and selecting it. Only past 2 million triangle
+    /// vertices, as a very long wide polyline can have, is it still the bounding box.
+    pub fn fill_boundary(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => outline::fill_boundary(self.points(p)),
+            _ => Vec::new(),
+        }
+    }
+    /// [`DisplayList::fill_boundary`] inside `win`: what lies in `win` of the boundary of the
     /// region filled. Only the triangles whose box meets `win` are outlined: an edge in `win`
     /// belongs only to such triangles, so it is boundary here when it is in the whole outline,
     /// and the edges left by the others lie on them, outside `win`. A pick near a point outlines
     /// the part of a wide polyline of twenty thousand vertices around it, not all of it.
-    pub fn fill_outlines_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
+    pub fn fill_boundary_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
         match p.kind {
             Kind::Tris | Kind::Mask => {
                 let near: Vec<Vec2> = self
@@ -262,7 +281,7 @@ impl DisplayList {
                     .flatten()
                     .copied()
                     .collect();
-                outline::fill_outlines(&near)
+                outline::fill_boundary(&near)
             }
             _ => Vec::new(),
         }

@@ -711,6 +711,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     if let Some(pp) = paper {
         o.remove("paper");
+        // A layout's offset turns with the named media. Device dimensions alone are always portrait.
+        if layout.is_some() {
+            o.insert("devicePaper".into(), json!(pp.name));
+        }
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
         // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in

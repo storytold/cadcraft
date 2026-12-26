@@ -21,29 +21,48 @@ mod battman;
 mod dimstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
-/// The Text Style dialog (STYLE).
-mod textstyle;
+/// The scale rows of the Plot dialog and the Page Setup Manager.
+mod plot_scale;
+/// The Text Style dialog (STYLE) and dockable manager.
+pub(crate) mod textstyle;
+pub(crate) use textstyle::fonts as installed_fonts;
 
-/// Open the dialog for a typed or menu-invoked command. `None` if `id` has no dialog here or the
+/// Open a manager for a typed or menu-invoked command. `None` if `id` has no manager here or the
 /// call carries parameters.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !params.is_null() {
+    if !params.is_null() && id != "ui.panel.textstyles" {
         return None;
+    }
+    // Both the command and the Window menu raise the same native panel. Outside a drawing
+    // workspace, keep the ordinary dialog available, as STYLESMANAGER does.
+    if matches!(id, "style" | "st" | "ui.panel.textstyles") {
+        if app.ui.start_tab || app.opening.busy() || app.session.docs.is_empty() {
+            // Automation must not unexpectedly open the fallback dialog.
+            if !params.is_null() {
+                return Some(Err("Text Style Manager requires an active drawing workspace.".into()));
+            }
+            app.ui.dialog = Some("textstyle".into());
+            return Some(Ok(Value::Null));
+        }
+        if app.ui.dialog.as_deref() == Some("textstyle") {
+            app.ui.dialog = None;
+        }
+        return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"textStyles"})));
     }
     let dialog = match id {
         "battman" => "battman",
         "linetype" | "lt" | "ltype" => "linetype",
         "ddptype" | "ptype" => "ptype",
-        "style" | "st" => "textstyle",
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
         "mleaderstyle" | "mls" => "mleaderstyle",
         "pagesetup" => "pagesetup",
         "constraintsettings" | "csettings" => "csettings",
         "vports.named" => "namedvports",
-        "plot" | "print" => {
+        // Export to PDF offers the same settings before it asks for the file.
+        "plot" | "print" | "exportpdf" => {
             PLOT_GEN.fetch_add(1, Ordering::Relaxed);
-            "plot"
+            plot_dialog(id == "exportpdf")
         }
         _ => return None,
     };
@@ -64,7 +83,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "pagesetup" => page_setup(app, ctx, open),
         "csettings" => constraint_settings(app, ctx, open),
         "namedvports" => named_vports::dialog(app, ctx, open),
-        "plot" => plot(app, ctx, open),
+        "plot" | "exportpdf" => plot(app, ctx, open, name == "exportpdf"),
         _ => {
             *open = false;
             None
@@ -141,7 +160,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut pick_lin = false;
     egui::Window::new("Linetype Manager").open(open).default_size(vec2(520.0, 360.0)).resizable(true).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("ltmgr_load").selected_text("Load...").width(110.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("ltmgr_load").selected_text(crate::tl!("Load...")).width(110.0).show_ui(ui, |ui| {
                 if library.is_empty() {
                     ui.label("Every library linetype is loaded.");
                 } else if ui.selectable_label(false, "All").clicked() {
@@ -610,7 +629,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                 orientation: true,
                 areas: &["layout"],
                 fit: true,
-                scale: true,
+                scale: Some(unit_mm),
                 center: true,
                 lineweights: true,
                 plot_transparency: true,
@@ -743,13 +762,16 @@ pub(crate) fn rename_plot_style_table(ctx: &egui::Context, from: &str, to: &str)
 
 /// Which page-setup rows a dialog shows.
 struct PageRows {
+    /// The printer/plotter; Export to PDF has none.
     device: bool,
     paper: bool,
     orientation: bool,
     /// Plot area choices (`plotArea` values).
     areas: &'static [&'static str],
     fit: bool,
-    scale: bool,
+    /// Millimetres per paper unit of the scale, or `None` to hide its rows (a layout in the Plot
+    /// dialog plots at its page setup's scale).
+    scale: Option<f64>,
     center: bool,
     lineweights: bool,
     plot_transparency: bool,
@@ -843,16 +865,17 @@ enum PageRowLabels {
     PlotDialog,
 }
 
-/// The devices and plot style tables the page-setup rows offer.
+/// The devices, plot style tables and scales the page-setup rows offer.
 struct PageChoices {
     devices: std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>,
     styles: Vec<String>,
+    scales: Vec<cadcraft_doc::AnnoScale>,
 }
 
 impl PageChoices {
     /// The devices and plot style tables the page setup controls offer now.
     fn new(ctx: &egui::Context, d: &cadcraft_doc::Drawing) -> Self {
-        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d) }
+        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d), scales: plot_scale::offered(&d.scales) }
     }
 }
 
@@ -930,15 +953,6 @@ fn shown_label(name: &str) -> &str {
 /// A device as the device lists show it.
 fn device_name(dev: &cadcraft_doc::PlotterConfig) -> String {
     dev.name.clone()
-}
-
-/// A plot scale typed as a number (paper units per drawing unit) or a ratio such as `1:50`.
-fn parse_ratio(t: &str) -> Option<f64> {
-    let v = match t.trim().split_once([':', '/']) {
-        Some((a, b)) => a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?,
-        None => t.trim().trim_end_matches(['x', 'X']).parse().ok()?,
-    };
-    (v.is_finite() && v > 0.0).then_some(v)
 }
 
 /// The page-setup rows (device, paper, orientation, plot area, fit, scale, center, lineweights,
@@ -1132,16 +1146,10 @@ fn page_rows(
             ui.end_row();
         }
     }
-    if rows.scale {
-        let label = ui.label(crate::tl!("Scale"));
-        ui.add_enabled_ui(!page.scale_to_fit, |ui| {
-            if let Some(v) = expr_field(ui, salt.with("scale"), &fmt_num(page.scale), Some(label.id)).and_then(|t| parse_ratio(&t)) {
-                change = Some(("scale", json!(v)));
-            }
-        })
-        .response
-        .on_hover_text(crate::tl!("Paper units per drawing unit, or a ratio such as 1:50"));
-        ui.end_row();
+    if let Some(unit_mm) = rows.scale
+        && let Some(v) = plot_scale::rows(ui, salt, (page.scale, unit_mm), &choices.scales, !page.scale_to_fit, force)
+    {
+        change = Some(("scale", json!(v)));
     }
     if rows.center {
         ui.label("");
@@ -1283,6 +1291,12 @@ const PICKING_WINDOW: &str = "plot_picking_window";
 /// Set by Print... in a preview opened from the Plot dialog: plot as soon as the dialog is back.
 pub(crate) const PLOT_NOW: &str = "plot_now";
 
+/// The name in `ui.dialog` of the Plot dialog, or of Export to PDF, which is the same dialog for a
+/// PDF file.
+fn plot_dialog(export: bool) -> &'static str {
+    if export { "exportpdf" } else { "plot" }
+}
+
 /// "Window <": PLOTWINDOW picks the window, then the dialog comes back ([`plot_window_resume`]).
 /// A window an earlier PLOTWINDOW left is dropped, so a cancelled pick brings none back.
 fn pick_plot_window(app: &mut CadApp, ctx: &egui::Context) {
@@ -1298,12 +1312,13 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     set_temp(ctx, PICKING_WINDOW, false);
-    if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), temp::<PlotState>(ctx, "plot_state")) {
+    let state = temp::<PlotState>(ctx, "plot_state");
+    app.ui.dialog = Some(plot_dialog(state.as_ref().is_some_and(|st| st.export)).into());
+    if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), state) {
         (st.window, st.twist) = ([a.x, a.y, b.x, b.y], twist);
         st.page.plot_area = "window".into();
         set_temp(ctx, "plot_state", st);
     }
-    app.ui.dialog = Some("plot".into());
 }
 
 /// Set a flag the Plot dialog reads (see [`PLOT_NOW`]).
@@ -1328,9 +1343,11 @@ pub(crate) fn plot_drawing(app: &CadApp) -> PlotDrawing {
 }
 
 /// The Plot dialog's settings until OK.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PlotState {
     generation: u32,
+    /// Opened by Export to PDF: it asks for no printer and writes a PDF file.
+    export: bool,
     /// The drawing these settings are for: another drawing shown, or the Block Editor entered
     /// or left, starts over.
     drawing: PlotDrawing,
@@ -1364,6 +1381,7 @@ impl PlotState {
     fn new(generation: u32, target: String, page: cadcraft_doc::PageSetup, window: [f64; 4]) -> PlotState {
         PlotState {
             generation,
+            export: false,
             drawing: PlotDrawing::default(),
             sheets: vec![target.clone()],
             target,
@@ -1416,6 +1434,22 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
     page
 }
 
+/// [`plot_page`], and for Export to PDF as `exportpdf` alone plots it, on the sheet as it is: the
+/// layout's device, which the dialog does not show, has no say in the papers. The area is the saved
+/// window or extents, if any, and Fit to paper counts only for those, not for a whole sheet.
+fn start_page(d: &cadcraft_doc::Drawing, target: &str, export: bool) -> cadcraft_doc::PageSetup {
+    let mut page = plot_page(d, target);
+    if export && let Some(l) = d.layouts.iter().find(|l| l.name == target) {
+        let saved = cadcraft_render::paper::saved_plot(&l.page);
+        page.device.clear();
+        page.scale_to_fit = saved.fit;
+        if saved.window.is_some() || l.page.plot_area.eq_ignore_ascii_case("extents") {
+            page.plot_area = l.page.plot_area.to_ascii_lowercase();
+        }
+    }
+    page
+}
+
 /// Tick or untick `name` among the sheets to plot. `targets` lists every sheet in tab order, which
 /// is the order of the result. At least one sheet always stays.
 fn toggle_sheet(sheets: &mut Vec<String>, targets: &[String], name: &str, on: bool) {
@@ -1453,11 +1487,33 @@ fn sheets_params(sheets: &[String]) -> Value {
 }
 
 /// The sheet's own paper when `device` lists papers but not that one, so the plot is on
-/// `current` instead; `None` when the device has it, lists none, or the paper was chosen.
+/// `current` instead; `None` when the device has it, lists none, or the paper was chosen. A
+/// standard size counts as one paper under each of its names ("A4", "ISO A4 (210.00 x 297.00 MM)").
 fn paper_missing<'a>(device: Option<&cadcraft_doc::PlotterConfig>, own: &'a str, current: &str) -> Option<&'a str> {
+    let same = |a: &str, b: &str| {
+        let standard = |n: &str| cadcraft_render::paper_size(n).map(|p| p.name);
+        a.eq_ignore_ascii_case(b) || standard(a).is_some_and(|n| standard(b) == Some(n))
+    };
     let dev = device.filter(|dv| !dv.papers.is_empty())?;
-    let has = |name: &str| dev.papers.iter().any(|p| p.name.eq_ignore_ascii_case(name));
-    (!own.is_empty() && !own.eq_ignore_ascii_case(current) && !has(own) && has(current)).then_some(own)
+    let has = |name: &str| dev.papers.iter().any(|p| same(&p.name, name));
+    (!own.is_empty() && !same(own, current) && !has(own) && has(current)).then_some(own)
+}
+
+/// The `plot` parameters of the preview's image at `dpi`: with several sheets ticked those the
+/// shown sheet plots with (and the stamp, on the PDF they go to), else the dialog's settings.
+fn preview_params(st: &PlotState, dpi: f64) -> Value {
+    if st.sheets.len() < 2 {
+        return plot_params(st, Some(dpi));
+    }
+    let mut p = sheets_params(&[preview_target(st).to_string()]);
+    if let Some(o) = p.as_object_mut() {
+        o.insert("output".into(), json!("png"));
+        o.insert("resolution".into(), json!(dpi));
+        if st.stamp {
+            o.insert("stamp".into(), json!(stamp_template(None).replace("{device}", "CADCraft PDF")));
+        }
+    }
+    p
 }
 
 /// One line about a sheet's page setup for the summary shown with several sheets ticked.
@@ -1475,19 +1531,9 @@ fn preview_target(st: &PlotState) -> &str {
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
-    if preview_dpi.is_some() && st.sheets.len() > 1 {
-        let mut p = json!({ "layout": preview_target(st), "device": "None", "output": "png", "resolution": preview_dpi });
-        // The stamp OK sends with several sheets, on the PDF they go to.
-        if st.stamp
-            && let Some(o) = p.as_object_mut()
-        {
-            o.insert("stamp".into(), json!(stamp_template(None).replace("{device}", "CADCraft PDF")));
-        }
-        return p;
-    }
     let page = &st.page;
     let mut p = json!({
-        "layout": if preview_dpi.is_some() { preview_target(st) } else { &st.target },
+        "layout": st.target,
         "landscape": page.landscape,
         "fit": page.scale_to_fit,
         "lineweights": page.lineweights,
@@ -1538,7 +1584,11 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 }
             }
             if !page.scale_to_fit {
-                o.insert("scale".into(), json!(page.scale));
+                // The dialog's scale is in the paper's units. Only a paper plotted by its name keeps
+                // them: a device's and the preview's go by their size, in millimetres.
+                let by_name = !device && o.contains_key("paper");
+                let unit_mm = if by_name { 1.0 } else { cadcraft_render::paper::model_unit_mm(page) };
+                o.insert("scale".into(), json!(page.scale * unit_mm));
             }
             if page.plot_area == "window" {
                 let [x1, y1, x2, y2] = st.window;
@@ -1550,8 +1600,47 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
     p
 }
 
-/// The page setup values exposed by Plot for the selected layout; Model keeps only its plot style
-/// table.
+/// The parameters of Export to PDF for the dialog's settings (without the output path), or of its
+/// preview at `preview_dpi`. With nothing changed they make the PDF that `exportpdf` alone makes.
+fn export_params(d: &cadcraft_doc::Drawing, st: &PlotState, preview_dpi: Option<f64>) -> Value {
+    let mut p = plot_params(st, None);
+    if let Some(o) = p.as_object_mut() {
+        let own = start_page(d, &st.target, true);
+        // A table named to the plot is also kept in the drawing, so only one picked here is named.
+        let table = style_label(&st.page);
+        if table == style_label(&own) {
+            o.remove("plotStyleTable");
+        } else {
+            o.insert("plotStyleTable".into(), json!(table));
+        }
+        if st.target != "Model" {
+            // The sheet is still the layout's own, whose size can differ from that of the standard
+            // paper of its name.
+            let sheet = |p: &cadcraft_doc::PageSetup| (p.paper.clone(), p.width_mm, p.height_mm);
+            if sheet(&st.page) == sheet(&own) {
+                o.remove("paper");
+            }
+            // The margins as the dialog shows them: they turn with the sheet.
+            o.insert("margins".into(), json!(st.page.margins_mm));
+            // The layout's saved plot window and scale apply, unless Fit to paper is changed here.
+            if st.page.scale_to_fit == own.scale_to_fit {
+                o.remove("fit");
+            } else if !st.page.scale_to_fit {
+                // Files can store a scale of 0 beside Fit to paper.
+                let scale = Some(st.page.scale).filter(|s| s.is_finite() && *s > 0.0);
+                o.insert("scale".into(), json!(scale.unwrap_or(1.0)));
+            }
+        }
+        if let Some(dpi) = preview_dpi {
+            o.insert("output".into(), json!("png"));
+            o.insert("resolution".into(), json!(dpi));
+        }
+    }
+    p
+}
+
+/// The `pagesetup` parameters of the Plot dialog's Apply to Layout: Model remembers only its plot
+/// style table; a layout keeps the sheet as the dialog plots it.
 fn apply_params(st: &PlotState) -> Value {
     let page = &st.page;
     if st.target == "Model" {
@@ -1567,9 +1656,13 @@ fn apply_params(st: &PlotState) -> Value {
         "margins": page.margins_mm,
     });
     if let Some(o) = params.as_object_mut() {
-        // The device chosen here, then its paper; a sheet of the user's own size goes by its size
+        // The device chosen here, then its paper. One this computer doesn't have (the printer of
+        // whoever drew it) stays as the page setup has it, as `pagesetup` refuses its name. A sheet of the user's own size goes by its size
         // (with the margins above): no paper has its name.
-        o.insert("device".into(), json!(device_label(page)));
+        let device = device_label(page);
+        if device == "None" || cadcraft_engine::cmd::plotters::find_device(device).is_some() {
+            o.insert("device".into(), json!(device));
+        }
         if custom_sheet(page) {
             o.insert("width".into(), json!(page.width_mm));
             o.insert("height".into(), json!(page.height_mm));
@@ -1623,7 +1716,7 @@ const NO_ROWS: PageRows = PageRows {
     orientation: false,
     areas: &[],
     fit: false,
-    scale: false,
+    scale: None,
     center: false,
     lineweights: false,
     plot_transparency: false,
@@ -1654,11 +1747,16 @@ fn kept_plot_state(kept: Option<PlotState>, generation: u32, drawing: &PlotDrawi
     kept.filter(|s| s.generation == generation && s.drawing == *drawing)
 }
 
-fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
+/// The Plot dialog: what to plot, on which paper and at what scale; OK asks where to save the PDF
+/// (where the host has a file dialog) and runs `plot` with those settings. For Export to PDF
+/// (`export`) it offers no printer and runs `exportpdf`: no layout's page setup changes, and a plot
+/// style table picked there is kept in the drawing as `plot` keeps it.
+fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) -> Action {
     let t = Tokens::get();
     let drawing = plot_drawing(app);
+    let title = if export { crate::tl!("Export to PDF...").trim_end_matches(['.', '…']) } else { crate::tl!("Plot") };
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Plot", open);
+        no_drawing(ctx, title, open);
         return None;
     };
     let mut targets = vec!["Model".to_string()];
@@ -1667,11 +1765,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
     let active = app.session.layout_space().tab_name().to_string();
-    let kept = kept_plot_state(temp::<PlotState>(ctx, "plot_state"), generation, &drawing);
+    let kept = kept_plot_state(temp::<PlotState>(ctx, "plot_state"), generation, &drawing).filter(|s| s.export == export);
     // Print... in a preview opened from here plots the settings it showed: only while they are
     // still the dialog's (the same opening, the same drawing), never a drawing's own page setup.
-    let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true) && kept.is_some();
-    set_temp(ctx, PLOT_NOW, false);
+    if kept.is_none() {
+        set_temp(ctx, PLOT_NOW, false);
+    }
     let mut st = kept.unwrap_or_else(|| {
         let target = active.clone();
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
@@ -1682,12 +1781,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let t = cadcraft_engine::cmd::plotters::view_twist(&app.session);
         let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
         let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
-        let page = plot_page(d, &target);
-        PlotState { drawing: drawing.clone(), twist: t, ..PlotState::new(generation, target, page, [lo.x, lo.y, hi.x, hi.y]) }
+        let page = start_page(d, &target, export);
+        PlotState { export, drawing: drawing.clone(), twist: t, ..PlotState::new(generation, target, page, [lo.x, lo.y, hi.x, hi.y]) }
     });
+    let before = st.clone();
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &active) {
-        st.page = plot_page(d, &st.target);
+        st.page = start_page(d, &st.target, export);
     }
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1696,6 +1796,22 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // A system printer prints the plot; other devices write a file.
     let printer = device.as_ref().is_some_and(|dv| dv.system);
     let searching = cadcraft_engine::cmd::plotters::system_printers_pending();
+    // While the system printers are still being listed, a device the page names may turn out a
+    // printer (one not listed yet, or a user plotter a printer of the same name wins over): it
+    // is neither printed nor saved to a file until that is known. A built-in device or a printer
+    // already listed is known.
+    let named = st.page.device.trim();
+    let unresolved =
+        searching && !named.is_empty() && !named.eq_ignore_ascii_case("None") && !printer && !cadcraft_engine::cmd::plotters::is_builtin(named);
+    // Print... in a preview opened from here plots with these settings (once the device is known).
+    let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
+    set_temp(ctx, PLOT_NOW, ok && unresolved);
+    ok &= !unresolved;
+    // It plots the one sheet the preview showed, also with several ticked, and waits for the
+    // printers only while the dialog still holds what was shown.
+    let mut from_preview = ok;
+    // OK clicked in this frame, apart from a Print... that waited: it plots every ticked sheet.
+    let mut clicked = false;
     let (mut cancel, mut action, mut pick, mut preview, mut refresh) = (false, None, false, false, false);
     let mut menu = None;
     let viewport = ctx.content_rect();
@@ -1704,8 +1820,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // A new dialog, another sheet or another drawing starts without the text a size field held.
     let id = plot_salt(&st);
     let unit_mm = if model { 1.0 } else { cadcraft_render::paper::page_unit_mm(d, &st.page) };
-    egui::Window::new(crate::tf!("Plot - {layout}", layout = tab_label(&st.target)))
-        .id(egui::Id::unique("cc_plot_window"))
+    let title = if export { title.to_string() } else { crate::tf!("Plot - {layout}", layout = tab_label(&st.target)) };
+    egui::Window::new(title)
+        .id(egui::Id::unique("Plot"))
         .open(open)
         .collapsible(false)
         .pivot(egui::Align2::CENTER_CENTER)
@@ -1725,6 +1842,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     let right_width = available.x - spacing - left_width;
                     ui.allocate_ui_with_layout(vec2(left_width, available.y), egui::Layout::top_down(egui::Align::Min), |left| {
                         left.set_width(left_width);
+                        // The sheet whose tick was just clicked, or reached with Tab: its summary line is shown.
+                        let mut at = None;
                         plot_section(left, crate::tl!("Page setup"), |ui| {
                             egui::Grid::new("plot_layout_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                                 let caption = ui.label(crate::tl!("Layout"));
@@ -1734,7 +1853,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                             if ui.selectable_label(*n == st.target, tab_label(n)).clicked()
                                                 && (*n != st.target || st.sheets.len() > 1)
                                             {
-                                                st.page = plot_page(d, n);
+                                                st.page = start_page(d, n, export);
                                                 st.target = n.clone();
                                                 st.sheets = vec![n.clone()];
                                             }
@@ -1756,7 +1875,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                         {
                                             st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
                                             if let Some(first) = st.sheets.first().cloned() {
-                                                st.page = plot_page(d, &first);
+                                                st.page = start_page(d, &first, export);
                                                 st.target = first;
                                             }
                                         }
@@ -1767,11 +1886,18 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     egui::ScrollArea::vertical().id_salt("plot_sheets").max_height(120.0).auto_shrink([true, true]).show(ui, |ui| {
                                         for n in &targets {
                                             let mut on = st.sheets.contains(n);
-                                            if ui.checkbox(&mut on, tab_label(n)).changed() {
+                                            let tick = ui.checkbox(&mut on, tab_label(n));
+                                            if tick.changed() || tick.gained_focus() {
+                                                at = Some(n);
+                                            }
+                                            if tick.gained_focus() {
+                                                tick.scroll_to_me(None);
+                                            }
+                                            if tick.changed() {
                                                 toggle_sheet(&mut st.sheets, &targets, n, on);
                                                 // The target stays one of the ticked sheets: the dialog edits and previews it.
                                                 if sync_sheets(&mut st.sheets, &mut st.target, &targets, &active) {
-                                                    st.page = plot_page(d, &st.target);
+                                                    st.page = start_page(d, &st.target, export);
                                                 }
                                             }
                                         }
@@ -1787,17 +1913,22 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     ))
                                     .color(t.text_dim),
                                 );
-                                for n in &st.sheets {
-                                    ui.label(sheet_summary(d, n));
-                                }
+                                egui::ScrollArea::vertical().id_salt("plot_summary").max_height(120.0).show(ui, |ui| {
+                                    for n in &st.sheets {
+                                        let line = ui.label(sheet_summary(d, n));
+                                        if at == Some(n) {
+                                            line.scroll_to_me(None);
+                                        }
+                                    }
+                                });
                             });
                             return;
                         }
-                        plot_section(left, crate::tl!("Printer/plotter"), |ui| {
+                        plot_section(left, if export { crate::tl!("Sheet") } else { crate::tl!("Printer/plotter") }, |ui| {
                             ui.horizontal_top(|ui| {
                                 ui.vertical(|ui| {
                                     egui::Grid::new("plot_device_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                        let rows = PageRows { device: true, paper: true, unit_mm, ..NO_ROWS };
+                                        let rows = PageRows { device: !export, paper: true, unit_mm, ..NO_ROWS };
                                         if let Some((k, v)) = page_rows(ui, id, &st.page, &rows, &choices, None, false) {
                                             apply_page_change(&mut st.page, k, &v);
                                         }
@@ -1823,6 +1954,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                             );
                                             ui.end_row();
                                         }
+                                        // Export to PDF writes a PDF file: there is no device to describe.
+                                        if export {
+                                            return;
+                                        }
                                         ui.label(crate::tl!("Where"));
                                         ui.label(device_where(device.as_ref()));
                                         ui.end_row();
@@ -1835,6 +1970,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                         );
                                         ui.end_row();
                                     });
+                                    if export {
+                                        return;
+                                    }
                                     ui.horizontal(|ui| {
                                         if printer {
                                             ui.checkbox(&mut st.to_file, crate::tl!("Plot to file"))
@@ -1864,7 +2002,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
 
                         plot_section(left, crate::tl!("Plot area"), |ui| {
                             egui::Grid::new("plot_area_grid").num_columns(2).min_col_width(90.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                let rows = PageRows { areas: if model { MODEL_AREAS } else { &["layout"] }, ..NO_ROWS };
+                                let labels = if export { PageRowLabels::PageSetup } else { PageRowLabels::PlotDialog };
+                                let rows = PageRows { areas: if model { MODEL_AREAS } else { &["layout"] }, labels, ..NO_ROWS };
                                 if let Some((k, v)) = page_rows(ui, id, &st.page, &rows, &choices, None, false) {
                                     apply_page_change(&mut st.page, k, &v);
                                 }
@@ -1931,7 +2070,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             }
                             plot_section_filled(&mut cols[scale_col], crate::tl!("Plot scale"), row_h, |ui| {
                                 egui::Grid::new("plot_scale_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                    let rows = PageRows { fit: true, scale: model, ..NO_ROWS };
+                                    let rows = PageRows {
+                                        fit: true,
+                                        // Model has no page setup: its paper says whether the scale is in inches.
+                                        scale: model.then(|| cadcraft_render::paper::model_unit_mm(&st.page)),
+                                        ..NO_ROWS
+                                    };
                                     if let Some((k, v)) = page_rows(ui, id, &st.page, &rows, &choices, None, false) {
                                         apply_page_change(&mut st.page, k, &v);
                                     }
@@ -1972,7 +2116,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                         .on_disabled_hover_text(crate::tl!("SVG plots have no plot stamp; choose a PDF or PNG device"));
                                 });
                                 ui.end_row();
-                                if !several && !model {
+                                if !several && !model && !export {
                                     ui.label("");
                                     ui.checkbox(&mut st.save_to_layout, crate::tl!("Save changes to layout"))
                                         .on_hover_text(crate::tl!("OK also saves these settings in the layout's page setup"));
@@ -2002,8 +2146,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             // After the size rows, so text they dropped this pass no longer holds the buttons.
             let sized = !size_invalid(ctx, id, unit_mm);
             if !sized {
-                // A Print... from the preview is dropped once a size is wrong: correcting it asks
-                // for another Print or OK.
+                // A Print... from the preview is dropped once a size is wrong, also while the
+                // printers are still being listed: correcting it asks for another Print or OK.
+                set_temp(ctx, PLOT_NOW, false);
                 ok = false;
             }
             ui.horizontal(|ui| {
@@ -2011,28 +2156,41 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     .add_enabled(sized, egui::Button::new(crate::tl!("Preview")))
                     .on_hover_text(crate::tl!("The sheet as these settings plot it"))
                     .clicked();
-                // Model has no page setup of its own: it remembers only its plot style table.
-                let apply = ui.add_enabled(sized && st.sheets.len() < 2, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(if model {
-                    crate::tl!("Remember this plot style table for Model")
-                } else {
-                    crate::tl!("Save these settings in the layout's page setup")
-                });
-                if apply.clicked() {
-                    action = Some(("pagesetup", apply_params(&st)));
+                // Model has no page setup of its own: it remembers only its plot style table. Export to
+                // PDF keeps none: the papers it offers may not be the ones the layout's printer has.
+                if !export {
+                    let hover = if model {
+                        crate::tl!("Remember this plot style table for Model")
+                    } else {
+                        crate::tl!("Save these settings in the layout's page setup")
+                    };
+                    let one = sized && st.sheets.len() < 2;
+                    if ui.add_enabled(one, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(hover).clicked() {
+                        action = Some(("pagesetup", apply_params(&st)));
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel = ui.button(crate::tl!("Cancel")).clicked();
-                    ok |= ui
-                        .add_enabled(sized, egui::Button::new(crate::tl!("OK")))
-                        .on_disabled_hover_text(crate::tl!("Type a paper size first"))
-                        .clicked();
+                    let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
+                    clicked = ui.add_enabled(sized && !unresolved, egui::Button::new(crate::tl!("OK"))).on_disabled_hover_text(why).clicked();
+                    ok |= clicked;
                 });
             });
         });
     set_temp(ctx, "plot_state", st.clone());
+    // An OK clicked in this frame is the user's own: it plots what the dialog holds, every ticked
+    // sheet, whether or not a Print... waited with it.
+    if clicked {
+        from_preview = false;
+    }
+    if st != before {
+        // What the preview showed is gone: a waiting Print... plots nothing, but an OK click stays.
+        set_temp(ctx, PLOT_NOW, false);
+        ok &= !from_preview;
+    }
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
-        && plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::PlotDialog, "plot")
+        && plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::PlotDialog, plot_dialog(export))
     {
         return action;
     }
@@ -2058,15 +2216,22 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if ok {
+        // With several ticked, each sheet plots with its own page setup, also the one of a preview.
         let several = st.sheets.len() > 1;
-        let mut params = if several { sheets_params(&st.sheets) } else { plot_params(&st, None) };
+        let sheets = if from_preview { std::slice::from_ref(&st.target) } else { st.sheets.as_slice() };
+        let mut params = match app.session.doc() {
+            _ if several => sheets_params(sheets),
+            Ok(d) if export => export_params(d, &st, None),
+            _ => plot_params(&st, None),
+        };
+        let cmd = plot_dialog(export);
         if several
             && st.stamp
             && let Some(o) = params.as_object_mut()
         {
             o.insert("stamp".into(), json!(stamp_template(None)));
         }
-        let what = if several { crate::tf!("{n} sheets", n = st.sheets.len()) } else { st.target.clone() };
+        let what = if sheets.len() > 1 { crate::tf!("{n} sheets", n = sheets.len()) } else { st.target.clone() };
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
         // plotter of that name, say) asks for one. The file type follows that device too; a
@@ -2074,6 +2239,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
         let printer = !several && found.as_ref().is_some_and(|d| d.system);
         let ext = if several { "pdf" } else { found.as_ref().filter(|d| !d.system).map_or("pdf", |d| d.output.as_str()) };
+        // Also with one sheet left (a plot from the preview): a file name of an image format is
+        // refused, as it is for the several sheets, rather than plotted as that image.
+        if several && let Some(o) = params.as_object_mut() {
+            o.insert("output".into(), json!("pdf"));
+        }
         // "Plot to file" on a printer writes its PDF instead of printing, as a plot with a `path`
         // does: no job is sent.
         let printing = printer && !st.to_file;
@@ -2091,21 +2261,26 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         if !printing && app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), if several { "sheets" } else { st.target.as_str() });
+            let stem = stem.unwrap_or_else(|| "Drawing".into());
+            let suggested = if export {
+                format!("{stem}.{ext}")
+            } else {
+                format!("{stem}-{}.{ext}", if sheets.len() > 1 { "sheets" } else { st.target.as_str() })
+            };
             // Cancelling the file dialog keeps the Plot dialog open with its settings.
             let _ = app.pick_then(Pick::Save(suggested), move |app, path| {
                 let mut params = params;
                 if let Some(o) = params.as_object_mut() {
                     o.insert("path".into(), json!(path));
                 }
-                run_plot(app, params, job);
+                run_plot(app, cmd, params, job);
                 Ok(Value::Null)
             });
         } else if printer && !printing {
             // Without a file dialog a printer's plot has nowhere to go but the printer.
             app.session.echo(crate::tl!("There is no file dialog here: untick Plot to file to print."));
         } else {
-            run_plot(app, params, job);
+            run_plot(app, cmd, params, job);
         }
     }
     action
@@ -2119,16 +2294,17 @@ struct PlotRun {
     layout_setup: Option<Value>,
 }
 
-/// Plot with the Plot dialog's settings: it closes, and opens again when the plot fails.
-fn run_plot(app: &mut CadApp, params: Value, job: PlotRun) {
-    if app.ui.dialog.as_deref() == Some("plot") {
+/// Run `cmd` (`plot` or `exportpdf`, also the name of its dialog) with the Plot dialog's settings:
+/// it closes, and opens again when the plot fails.
+fn run_plot(app: &mut CadApp, cmd: &str, params: Value, job: PlotRun) {
+    if app.ui.dialog.as_deref() == Some(cmd) {
         app.ui.dialog = None;
     }
     if let Some(setup) = job.layout_setup {
         let _ = app.run("pagesetup", setup);
     }
     let what = job.what;
-    match app.run("plot", params) {
+    match app.run(cmd, params) {
         Ok(r) => {
             let job_id = r.get("job").and_then(Value::as_str).unwrap_or("?");
             let msg = match (r.get("path").and_then(Value::as_str), job.printer.as_deref()) {
@@ -2139,7 +2315,7 @@ fn run_plot(app: &mut CadApp, params: Value, job: PlotRun) {
             app.session.echo(msg);
         }
         // `run` already echoed the error; keep the dialog open to fix the settings.
-        Err(_) => app.ui.dialog = Some("plot".into()),
+        Err(_) => app.ui.dialog = Some(cmd.into()),
     }
 }
 
@@ -2169,6 +2345,8 @@ pub(crate) struct PreviewRequest {
     pub info: String,
     pub sheet_mm: egui::Vec2,
     pub drawing: PlotDrawing,
+    /// The dialog that asked for it (`plot` or `exportpdf`), which it goes back to.
+    pub dialog: &'static str,
 }
 
 /// A page's sheet in mm as it plots: long side across when landscape.
@@ -2182,19 +2360,29 @@ fn sheet_mm(page: &cadcraft_doc::PageSetup) -> egui::Vec2 {
 /// The preview of the Plot dialog's settings: with several sheets, the one shown (or the first)
 /// as its own page setup plots it, the sheet's size from that page setup.
 fn preview_request(app: &CadApp, st: &PlotState) -> PreviewRequest {
-    let mut preview = st.clone();
-    if st.sheets.len() > 1 {
-        preview.target = preview_target(st).to_string();
+    let dialog = plot_dialog(st.export);
+    let mut shown = st.clone();
+    let several = st.sheets.len() > 1;
+    if several {
+        shown.target = preview_target(st).to_string();
         if let Ok(doc) = app.session.doc() {
-            preview.page = plot_page(doc, &preview.target);
+            shown.page = plot_page(doc, &shown.target);
         }
     }
-    PreviewRequest {
-        params: plot_params(&preview, Some(preview_dpi(&preview.page))),
-        info: plot_caption(&preview),
-        sheet_mm: sheet_mm(&preview.page),
-        drawing: st.drawing.clone(),
+    let mut info = plot_caption(&shown);
+    if several {
+        info = if st.export {
+            crate::tf!("{sheet} (exports only this sheet)", sheet = info)
+        } else {
+            crate::tf!("{sheet} (prints only this sheet)", sheet = info)
+        };
     }
+    let dpi = preview_dpi(&shown.page);
+    let params = match app.session.doc() {
+        Ok(d) if st.export && !several => export_params(d, &shown, Some(dpi)),
+        _ => preview_params(&shown, dpi),
+    };
+    PreviewRequest { params, info, sheet_mm: sheet_mm(&shown.page), drawing: st.drawing.clone(), dialog }
 }
 
 /// The Plot Preview of the tab being shown: a PNG of its sheet as its page setup plots it (the
@@ -2209,6 +2397,7 @@ pub(crate) fn current_preview(app: &CadApp) -> Result<PreviewRequest, String> {
         info: plot_caption(&st),
         sheet_mm: sheet_mm(&st.page),
         drawing: plot_drawing(app),
+        dialog: plot_dialog(false),
     })
 }
 
@@ -2413,14 +2602,14 @@ mod plot_dialog_tests {
     fn several_sheets_preview_only_a_selected_sheet_with_its_saved_setup() {
         let mut st = state("Model");
         st.sheets = vec!["Layout1".into(), "Layout2".into()];
-        let params = plot_params(&st, Some(150.0));
-        assert_eq!(params["layout"], "Layout1");
+        let params = preview_params(&st, 150.0);
+        assert_eq!(params["layouts"], json!(["Layout1"]));
         assert!(params.get("width").is_none() && params.get("margins").is_none(), "inherit that sheet's setup as the final multi-sheet plot does");
         st.target = "Layout2".into();
-        assert_eq!(plot_params(&st, Some(150.0))["layout"], "Layout2");
+        assert_eq!(preview_params(&st, 150.0)["layouts"], json!(["Layout2"]));
         assert!(params.get("stamp").is_none());
         st.stamp = true;
-        let stamp = plot_params(&st, Some(150.0))["stamp"].as_str().unwrap().to_string();
+        let stamp = preview_params(&st, 150.0)["stamp"].as_str().unwrap().to_string();
         assert!(stamp.contains("CADCraft PDF") && stamp.contains("{paper}"), "the stamp OK sends, on the PDF: {stamp}");
     }
 
@@ -2487,6 +2676,10 @@ mod plot_dialog_tests {
         let with_a3 = cadcraft_doc::PlotterConfig { papers: vec![paper("A3"), paper("A4")], ..printer.clone() };
         assert_eq!(paper_missing(Some(&with_a3), "A3", "A4"), None, "A4 was chosen over the sheet's A3");
         assert_eq!(paper_missing(None, "A3", "A4"), None, "no device lists no papers");
+        // A printer names its papers its own way: they are the same sheets.
+        let long = "ISO A4 (210.00 x 297.00 MM)";
+        assert_eq!(paper_missing(Some(&printer), long, "Letter"), None, "the printer's A4 is that paper");
+        assert_eq!(paper_missing(Some(&printer), "A3", long), Some("A3"));
     }
 
     /// Where a plot goes: a system printer prints, a file device writes its kind of file.
@@ -2640,7 +2833,7 @@ mod plot_dialog_tests {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 900.0))), ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| {
                 let mut open = true;
-                plot(app, &ui.ctx().clone(), &mut open);
+                plot(app, &ui.ctx().clone(), &mut open, false);
             });
             out.textures_delta.clear();
         };
@@ -2692,6 +2885,79 @@ mod plot_dialog_tests {
         assert_eq!(temp::<PlotState>(&ctx, "plot_state").unwrap().window, [2.0, 3.0, 12.0, 9.0]);
     }
 
+    /// Export to PDF with nothing changed in its dialog makes the PDF that EXPORTPDF makes without
+    /// options (#3732): a layout keeps its saved window, scale and sheet, whatever its device.
+    #[test]
+    fn an_unchanged_export_is_the_page_as_set_up() {
+        use cadcraft_doc::Space;
+        let mut s = Session::new();
+        // Red, so a plot without the monochrome table is another one.
+        s.execute("layer.set", &json!({ "name": "0", "color": 1 })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [130, 70]] })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("line", &json!({ "points": [[1, 1], [6, 4]] })).unwrap();
+        s.execute("pagesetup", &json!({ "layout": "Layout1", "margins": [3, 5, 7, 11], "plotStyleTable": "monochrome.ctb" })).unwrap();
+        let plain = s.doc().unwrap().clone();
+        let page = plain.layout("Layout1").unwrap().page.clone();
+        let window = cadcraft_doc::PageSetup { plot_area: "window".into(), plot_window: [0.5, 0.5, 5.0, 3.0], ..page.clone() };
+        let pages = [
+            cadcraft_doc::PageSetup { scale: 0.5, ..page.clone() },
+            // Fit to paper means nothing for a whole sheet, so the dialog starts without it.
+            cadcraft_doc::PageSetup { scale_to_fit: true, ..page.clone() },
+            // A4 or ANSI A as a printer measures it.
+            cadcraft_doc::PageSetup { width_mm: page.width_mm + 0.4, ..page.clone() },
+            // A printer of another computer, with a paper of its own.
+            cadcraft_doc::PageSetup { device: "Far printer".into(), paper: "Plan (700 x 500)".into(), width_mm: 500.0, height_mm: 700.0, ..page },
+            cadcraft_doc::PageSetup { scale_to_fit: true, ..window.clone() },
+            cadcraft_doc::PageSetup { scale: 2.0, landscape: true, ..window },
+        ];
+        let plot = |d: &cadcraft_doc::Drawing, space: &Space, opts: &Value| cadcraft_io::plotter::plot(d, space, opts).unwrap();
+        let exported = |d: &cadcraft_doc::Drawing, target: &str, change: &dyn Fn(&mut PlotState)| {
+            let mut st = PlotState { export: true, page: start_page(d, target, true), ..state(target) };
+            change(&mut st);
+            let space = if target == "Model" { Space::Model } else { Space::Paper(target.into()) };
+            plot(d, &space, &export_params(d, &st, None))
+        };
+        for page in pages {
+            let mut d = plain.clone();
+            d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page = page.clone();
+            let own = plot(&d, &Space::Paper("Layout1".into()), &json!({}));
+            assert!(exported(&d, "Layout1", &|_| {}) == own, "{page:?}");
+            // What is changed there counts, also the scale and no plot style table.
+            assert!(exported(&d, "Layout1", &|st| st.page.scale_to_fit = !st.page.scale_to_fit) != own, "{page:?}");
+            assert!(exported(&d, "Layout1", &|st| st.page.plot_style_table = String::new()) != own, "{page:?}");
+        }
+        assert!(exported(&plain, "Model", &|_| {}) == plot(&plain, &Space::Model, &json!({})));
+        // 1:1 is an inch to a drawing unit on a sheet in inches (ANSI A), in the preview too.
+        let (one, png) = (json!({ "fit": false, "scale": 1.0 }), json!({ "fit": false, "scale": 1.0, "output": "png", "resolution": 50.0 }));
+        let to_scale = |st: &mut PlotState| (st.page.scale_to_fit, st.page.scale) = (false, 1.0);
+        assert!(exported(&plain, "Model", &to_scale) == plot(&plain, &Space::Model, &one));
+        let mut st = PlotState { export: true, page: start_page(&plain, "Model", true), ..state("Model") };
+        to_scale(&mut st);
+        assert!(plot(&plain, &Space::Model, &export_params(&plain, &st, Some(50.0))) == plot(&plain, &Space::Model, &png));
+        // A sheet turned in the dialog has its margins turned too, as one turned in the page setup.
+        // The margins place a window fitted to the paper.
+        let layout1 = Space::Paper("Layout1".into());
+        let fitted = |scale| {
+            let mut d = plain.clone();
+            let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            (page.plot_area, page.plot_window, page.scale_to_fit, page.scale) = ("window".into(), [0.5, 0.5, 5.0, 3.0], true, scale);
+            d
+        };
+        let (d, mut set_up) = (fitted(1.0), fitted(1.0));
+        let page = &mut set_up.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        let turned = json!(!page.landscape);
+        apply_page_change(page, "landscape", &turned);
+        assert_ne!(page.margins_mm, d.layout("Layout1").unwrap().page.margins_mm);
+        let turn = |st: &mut PlotState| apply_page_change(&mut st.page, "landscape", &turned);
+        assert!(exported(&d, "Layout1", &turn) == plot(&set_up, &layout1, &json!({})));
+        // A file can store no scale beside Fit to paper: unticked, that is 1:1.
+        let unfit = |st: &mut PlotState| st.page.scale_to_fit = false;
+        let mut st = PlotState { export: true, page: start_page(&fitted(0.0), "Layout1", true), ..state("Layout1") };
+        unfit(&mut st);
+        assert_eq!(export_params(&fitted(0.0), &st, None)["scale"], json!(1.0));
+    }
+
     /// A sheet of the user's own size (a road strip) plots on the layout's device by its size and
     /// margins, and Apply to Layout's settings keep it in the page setup.
     #[test]
@@ -2734,7 +3000,7 @@ mod plot_dialog_tests {
     fn plot_frame(app: &mut CadApp, ctx: &egui::Context) {
         let mut open = true;
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            plot(app, ui.ctx(), &mut open);
+            plot(app, ui.ctx(), &mut open, false);
         });
         out.textures_delta.clear();
     }
@@ -2760,6 +3026,86 @@ mod plot_dialog_tests {
         let log = app.session.log.len();
         plot_frame(&mut app, &ctx);
         assert!(app.session.log[log..].is_empty(), "nothing plotted: {:?}", &app.session.log[log..]);
+    }
+
+    /// Print... in the preview plots the sheet it showed, not every ticked one (#4514): the file the
+    /// dialog asks for is that sheet's.
+    #[test]
+    fn print_from_the_preview_plots_only_the_sheet_it_shows() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let name = asked.clone();
+        let pick = move |suggested: &str| {
+            *name.borrow_mut() = suggested.to_string();
+            None
+        };
+        let services = crate::Services { pick_save: Some(Box::new(pick)), ..Default::default() };
+        let mut app = CadApp::new(Session::new(), services);
+        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
+        // one afresh, which drops the Print....
+        loop {
+            let opened = PLOT_GEN.load(Ordering::Relaxed);
+            plot_frame(&mut app, &ctx);
+            let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+            (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
+            st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
+            // The image takes the sheet's saved setup too, its scale and margins among it.
+            let mut shown = preview_params(&st, 100.0);
+            shown.as_object_mut().unwrap().retain(|k, _| k != "output" && k != "resolution");
+            assert_eq!(shown, sheets_params(&["Layout1".into()]));
+            set_temp(&ctx, "plot_state", st);
+            set_flag(&ctx, PLOT_NOW, true);
+            plot_frame(&mut app, &ctx);
+            if PLOT_GEN.load(Ordering::Relaxed) == opened {
+                break;
+            }
+        }
+        assert!(asked.borrow().contains("Layout1"), "{asked:?}");
+        // A layout deleted since the preview showed it is not printed as another sheet.
+        asked.borrow_mut().clear();
+        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        (st.sheets, st.target) = (vec!["Deleted".into()], "Deleted".into());
+        set_temp(&ctx, "plot_state", st);
+        set_flag(&ctx, PLOT_NOW, true);
+        plot_frame(&mut app, &ctx);
+        assert_eq!(asked.borrow().as_str(), "");
+    }
+
+    /// However many sheets are ticked, the dialog and its buttons stay inside the window (#4904).
+    #[test]
+    fn many_ticked_sheets_leave_the_plot_dialog_inside_the_window() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        for n in 3..=40 {
+            app.run("layout.new", json!({ "name": format!("Layout{n}") })).unwrap();
+        }
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
+        // one afresh, with one sheet ticked.
+        let dialog = loop {
+            let opened = PLOT_GEN.load(Ordering::Relaxed);
+            let one = egui::Context::default();
+            crate::framework::install_headless(&one);
+            plot_frame(&mut app, &one);
+            let mut st = temp::<PlotState>(&one, "plot_state").unwrap();
+            st.sheets = (1..=40).map(|n| format!("Layout{n}")).collect();
+            st.target = "Layout1".into();
+            // Its first frame has them ticked, so it shows the list of sheets open.
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            set_temp(&ctx, "plot_state", st);
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    plot(&mut app, ui.ctx(), &mut true, false);
+                });
+                out.textures_delta.clear();
+            }
+            if PLOT_GEN.load(Ordering::Relaxed) == opened {
+                break ctx.memory(|m| m.area_rect(egui::Id::unique("Plot"))).unwrap();
+            }
+        };
+        assert!(dialog.top() >= window.top() && dialog.bottom() <= window.bottom(), "{dialog:?}");
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's
@@ -2817,6 +3163,27 @@ mod plot_dialog_tests {
             assert!((p["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{p}");
             assert_eq!(p["window"], json!([[a.x, a.y], [b.x, b.y]]));
         }
+    }
+
+    /// `1/4" = 1'-0"` on an inch sheet is a quarter of an inch per foot, whatever the plot goes to.
+    #[test]
+    fn an_inch_scale_is_the_same_on_paper_in_the_preview_and_on_a_device() {
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let mut st = state("Model");
+        for (k, v) in [("paper", json!("ANSI A")), ("scaleToFit", json!(false)), ("scale", json!(0.25 / 12.0))] {
+            apply_page_change(&mut st.page, k, &v);
+        }
+        let mm_per_foot = |p: &Value| {
+            let o = cadcraft_io::pdf::PdfOptions::from_json(p);
+            let page = cadcraft_io::pdf::page_for(&d, &cadcraft_doc::Space::Model, &o).unwrap();
+            o.scale.unwrap() * cadcraft_render::paper::page_unit_mm(&d, &page) * 12.0
+        };
+        let preview = plot_params(&st, Some(150.0));
+        for p in [&plot_params(&st, None), &preview] {
+            assert!((mm_per_foot(p) - 6.35).abs() < 1e-9, "{p}");
+        }
+        st.page.device = "CADCraft PDF".into();
+        assert_eq!(plot_params(&st, None)["scale"], preview["scale"], "a device's paper goes by its size too");
     }
 
     #[test]

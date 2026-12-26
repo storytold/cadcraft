@@ -155,6 +155,67 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
     st
 }
 
+/// Whether a table itself suppresses its title and its header row (groups 280 and 281 after its
+/// override flags, 93); `None`: as its table style says.
+pub(crate) type RowsOff = (Option<bool>, Option<bool>);
+
+/// [`RowsOff`] of an ACAD_TABLE's groups.
+pub(crate) fn rows_off(tags: &[Tag]) -> RowsOff {
+    let own = tags.iter().skip_while(|t| t.code != 100 || t.str() != "AcDbTable").take_while(|t| t.code != 171);
+    // The 280 before the flags is the version of the record.
+    let overrides: Vec<&Tag> = own.skip_while(|t| t.code != 93).collect();
+    let flag = |code: i32| overrides.iter().find(|t| t.code == code).map(|t| t.i64() != 0);
+    (flag(280), flag(281))
+}
+
+/// The cell style number of each row of a TABLECONTENT object: 1 title, 2 header, 3 data, others
+/// are cell styles of the user or none.
+pub(crate) fn content_row_styles(tags: &[Tag]) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut in_row = false;
+    for t in tags {
+        match t.code {
+            1 => in_row = t.str() == "TABLEROW_BEGIN",
+            90 if std::mem::take(&mut in_row) => out.push(t.i64()),
+            // The number comes right after the mark; a name or a text that reads the same has none.
+            _ => in_row = false,
+        }
+    }
+    out
+}
+
+/// Give a table of another program its title and header rows: from the cell style number of each
+/// row (`rows`, see [`content_row_styles`]) when the file has them, else the first row and the next
+/// one unless they are `suppressed`.
+pub(crate) fn set_row_kinds(t: &mut Table, rows: &[i64], suppressed: (bool, bool)) {
+    // A file that gives no row a cell style says nothing about them.
+    let known = rows.len() == t.row_heights.len() && rows.iter().any(|n| (1..=3).contains(n) || *n > 100);
+    let rows = if known { rows } else { &[] };
+    let kind = |row: usize| match rows.get(row) {
+        Some(1) => Some(CellStyle::TITLE),
+        Some(2) => Some(CellStyle::HEADER),
+        Some(3) => Some(CellStyle::DATA),
+        _ => None,
+    };
+    if let Some(first) = kind(0) {
+        t.title = first == CellStyle::TITLE;
+    }
+    t.header = match kind(usize::from(t.title)) {
+        Some(k) => k == CellStyle::HEADER,
+        // A cell style of the user, or no second row.
+        None if known => false,
+        // The reader takes a first row merged across the table for a title. Where that and the
+        // flags disagree, the header row is not known.
+        None => !suppressed.1 && t.title != suppressed.0,
+    };
+    let own: Vec<String> = (0..t.row_heights.len())
+        .map(|r| kind(r).filter(|k| *k != cadcraft_doc::positional_cell_style(r, t.title, t.header)).unwrap_or_default().to_string())
+        .collect();
+    if let Some(last) = own.iter().rposition(|s| !s.is_empty()) {
+        t.row_styles = own[..=last].to_vec();
+    }
+}
+
 /// The groups of one documented cell type of a TABLESTYLE, in file order.
 pub(crate) fn cell_type_tags(cs: &CellStyle, text_style: &str) -> Vec<Tag> {
     let mut out = vec![
