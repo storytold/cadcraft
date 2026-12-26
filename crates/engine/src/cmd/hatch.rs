@@ -1102,7 +1102,7 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
     };
     // Read once: new hatches don't change the order of the other objects.
     let space = s.space();
-    let order = DrawOrder::of(s.doc()?, &space);
+    let order = DrawOrder::of(s.doc()?, &space, s.viewport_frozen());
     let mut out = Vec::new();
     for loops in groups.into_iter().filter(|g| !g.is_empty()) {
         // Read before the hatch is made: one that is not associative keeps no sources.
@@ -1131,7 +1131,8 @@ struct DrawOrder {
 }
 
 impl DrawOrder {
-    fn of(d: &Drawing, space: &Space) -> Self {
+    /// `frozen`: the layers frozen in the active viewport ([`Session::viewport_frozen`]).
+    fn of(d: &Drawing, space: &Space, frozen: &[String]) -> Self {
         let mut order = Self { index: HashMap::new(), backdrops: Vec::new(), images: HashSet::new() };
         for (i, e) in d.space(space).into_iter().flat_map(|st| st.iter()).enumerate() {
             order.index.insert(e.handle, i);
@@ -1141,7 +1142,7 @@ impl DrawOrder {
                 EntityKind::Hatch(h) => h.solid || h.gradient.is_some() || h.background.is_some(),
                 _ => false,
             };
-            if hides && d.is_visible(e) {
+            if hides && candidate(d, frozen, None, e) {
                 order.backdrops.push((i, e.handle, entity_bounds(d, e, 0)));
             }
         }
@@ -1167,14 +1168,20 @@ impl DrawOrder {
 struct FillArea {
     loops: Vec<Vec<Vec2>>,
     bounds: Bounds2,
+    /// Overlaps up to this wide and high are a touch.
+    gap: Vec2,
 }
 
 impl FillArea {
     fn of(h: &Hatch) -> Self {
-        let segments = h.loops.iter().flat_map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.segments());
-        let bounds = segments.fold(Bounds2::EMPTY, |b, s| b.union(&s.bounds()));
-        let tol = 1e-4 * bounds.width().max(bounds.height());
-        Self { loops: cadcraft_render::hatch_fill_loops(h, tol), bounds }
+        let boxes: Vec<Bounds2> = h.loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.bounds()).collect();
+        let bounds = boxes.iter().fold(Bounds2::EMPTY, |b, l| b.union(l));
+        // By the smallest loop: next to a large or distant one, a small circle must stay round.
+        let least = |size: fn(&Bounds2) -> f64| boxes.iter().map(size).filter(|v| *v > 0.0).fold(f64::INFINITY, f64::min);
+        let or_zero = |v: f64| if v.is_finite() { v } else { 0.0 };
+        let tol = 1e-4 * or_zero(least(|b| b.width().max(b.height())));
+        let gap = Vec2::new(or_zero(least(Bounds2::width)), or_zero(least(Bounds2::height))) * 1e-6;
+        Self { loops: cadcraft_render::hatch_fill_loops(h, tol), bounds, gap }
     }
 
     /// Whether some of the box `b` is filled. A box that only touches the fill, such as that of the
@@ -1184,7 +1191,7 @@ impl FillArea {
             Vec2::new(b.min.x.max(self.bounds.min.x), b.min.y.max(self.bounds.min.y)),
             Vec2::new(b.max.x.min(self.bounds.max.x), b.max.y.min(self.bounds.max.y)),
         );
-        let gap = Vec2::new(self.bounds.width(), self.bounds.height()) * 1e-6;
+        let gap = self.gap;
         // Also false for a box that is empty or beside the fill.
         let overlap = max.x - min.x > gap.x && max.y - min.y > gap.y;
         if !overlap {

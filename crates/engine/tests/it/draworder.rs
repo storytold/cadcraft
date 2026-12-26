@@ -383,6 +383,37 @@ fn a_new_hatch_hides_no_label_over_a_backdrop_outside_its_fill() {
     }
 }
 
+/// The active viewport hides an image on a layer it freezes; another viewport shows it.
+#[test]
+fn a_new_hatch_made_in_a_viewport_passes_over_an_image_it_freezes() {
+    for freezes in [true, false] {
+        let mut s = Session::new();
+        let text = made(&mut s, "text", json!({ "at": [20, 25], "height": 5, "text": "R1" }))[0];
+        let img = image(&mut s, 0.0);
+        let boundary = rect(&mut s, [10, 10], [40, 40]);
+        s.execute("layer.new", &json!({ "name": "IMG" })).unwrap();
+        s.execute("properties.set", &json!({ "handles": [img.hex()], "layer": "IMG" })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        s.execute("vplayer", &json!({ "handles": [r["viewports"][0]], "freeze": ["IMG"] })).unwrap();
+        s.execute("mspace", &json!({ "handle": r["viewports"][usize::from(!freezes)] })).unwrap();
+        let hatch = made(&mut s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
+        let want = if freezes { [hatch, text, img, boundary] } else { [text, img, hatch, boundary] };
+        assert_eq!(order(&s), want, "freezes: {freezes}");
+    }
+}
+
+/// A small circle stays round beside a distant outline of the same hatch: the image under its top is found.
+#[test]
+fn a_new_hatch_of_a_small_and_a_distant_outline_goes_over_the_image_under_the_small_one() {
+    let mut s = Session::new();
+    let img = image(&mut s, 0.0);
+    let round = made(&mut s, "circle", json!({ "center": [50, -5], "radius": 10 }))[0];
+    let far = rect(&mut s, [200_000, 0], [200_100, 100]);
+    let hatch = made(&mut s, "hatch", json!({ "handles": hex(&[round, far]), "pattern": "SOLID" }))[0];
+    assert_eq!(order(&s), [img, hatch, round, far]);
+}
+
 /// A long, thin outline reaches over an image by its small height only.
 #[test]
 fn a_new_hatch_in_a_long_thin_outline_goes_over_the_image_under_it() {
