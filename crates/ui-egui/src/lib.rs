@@ -57,6 +57,8 @@ pub mod textdlg;
 pub mod xrefs;
 
 pub mod blocks_palette;
+// What is told once a picked drawing file is placed.
+pub mod placed;
 
 pub mod clipgrips;
 pub mod dyngrips;
@@ -322,6 +324,8 @@ struct PendingPick {
     /// The close prompt's Save is waiting for this dialog: its other answers wait too
     /// ([`closing`]).
     for_close: bool,
+    /// The session's count of commands when the dialog opened.
+    started: u64,
     then: PickDone,
 }
 
@@ -675,7 +679,7 @@ impl CadApp {
                     let _ = tx.send(path);
                 }),
             );
-            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, then });
+            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, started: self.session.commands_started, then });
             return Some(Ok(Value::Null));
         }
         let path = match &pick {
@@ -725,8 +729,8 @@ impl CadApp {
                 self.set_status("The file dialog could not be shown.");
             }
             Ok(Some(path)) => {
-                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = self.make_active(doc, &path).and_then(|()| then(self, path))
+                if let Some(PendingPick { doc, started, then, .. }) = self.pending_pick.take()
+                    && let Err(e) = self.make_active(doc, started, &path).and_then(|()| then(self, path))
                 {
                     self.set_status(e);
                 }
@@ -736,13 +740,21 @@ impl CadApp {
     }
 
     /// Make the drawing `uid` active again for the answer `path` of a dialog it asked for, or
-    /// refuse when it was closed meanwhile.
-    fn make_active(&mut self, uid: Option<u64>, path: &str) -> Result<(), String> {
+    /// refuse when it was closed meanwhile, or when a command started since (after `started`
+    /// commands) runs in another drawing: the switch would cancel it.
+    fn make_active(&mut self, uid: Option<u64>, started: u64, path: &str) -> Result<(), String> {
         let Some(uid) = uid else { return Ok(()) };
         let Some(i) = self.session.docs.iter().position(|d| d.uid == uid) else {
             return Err(format!("The drawing was closed before the file dialog answered; nothing was done with {path}."));
         };
         if self.session.active != i {
+            if self.session.prompting() && self.session.commands_started != started {
+                return Err(crate::tf!(
+                    "Another command started in another drawing while the file dialog was open; nothing was done with {path}.",
+                    path = path
+                )
+                .to_string());
+            }
             self.run("document.switch", json!({ "index": i }))?;
         }
         Ok(())
@@ -1431,6 +1443,10 @@ impl CadApp {
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);
         self.finish_pick(ctx);
+        // A placement a control request finished: no click brings a frame for it.
+        if i18n::with_language(self.language(), || placed::tick(self)) {
+            ctx.request_repaint();
+        }
         self.finish_opening();
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
@@ -1701,6 +1717,10 @@ impl CadApp {
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
+        // The click or key of this frame may have placed a picked drawing: the next one shows it.
+        if placed::tick(self) {
+            ui.ctx().request_repaint();
+        }
         // Last, so the edges' resize cursors win over the drawing area's.
         window_edges::show(ui.ctx());
         self.had_keyboard = framework::widget_has_keyboard(ui.ctx());

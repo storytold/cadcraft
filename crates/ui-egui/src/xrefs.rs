@@ -29,7 +29,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
                 // selected), and `cmdline` interprets command syntax, so a name like `'closeall`
                 // would run an engine command instead of naming the file (CWE-74).
                 let before = app.session.log_mark();
-                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                app.session.xattach_free_name = true;
+                let given = app.session.input(cadcraft_engine::Input::Text(path));
+                app.session.xattach_free_name = false;
+                given.map_err(|e| e.to_string())?;
                 // A file it can't attach leaves XATTACH asking for a file name to type. The file was
                 // picked in a dialog: end there and say why.
                 if !app.session.current_prompt().is_some_and(|p| p.accept.point) {
@@ -37,10 +40,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
                     app.session.cancel();
                     return Err(crate::blocks_palette::said(app, why.as_deref().unwrap_or(crate::tl!("The drawing could not be inserted."))));
                 }
-                // XATTACH names the reference after the file.
-                let stem = std::path::Path::new(&picked).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-                if crate::blocks_palette::place_by_corner(app, &stem) {
-                    app.set_status(crate::blocks_palette::far_message(&stem));
+                let Some(name) = app.session.attached_xref.clone() else { return Ok(Value::Null) };
+                crate::placed::watch(app, &name);
+                if let Some(base) = crate::blocks_palette::place_by_corner(app, &name) {
+                    app.set_status(crate::blocks_palette::far_message(&name, base));
                 }
                 Ok(Value::Null)
             })

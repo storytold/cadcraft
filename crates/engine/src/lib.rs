@@ -142,6 +142,11 @@ pub struct Session {
     /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
     /// whether it took new handles (it added to the drawing, and nothing took that back).
     pub last_finished: Option<(u64, bool)>,
+    /// XATTACH takes a free name (`plan_1`) for a file whose own is another block's, instead of
+    /// refusing it: the file was picked in a dialog, so there is nobody to type another path.
+    pub xattach_free_name: bool,
+    /// The name of the xref XATTACH or -XREF Attach attached last.
+    pub attached_xref: Option<String>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
     /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
@@ -314,6 +319,8 @@ impl Session {
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,
+            xattach_free_name: false,
+            attached_xref: None,
             in_script: false,
             program_input: false,
             suspended: None,

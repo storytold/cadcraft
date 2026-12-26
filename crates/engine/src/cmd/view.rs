@@ -205,6 +205,45 @@ pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool
     Ok(s.state()?.view() != v)
 }
 
+/// The least part of a box, along each side of the screen, that counts as seeing it.
+const SEEN_PART: f64 = 0.5;
+/// The least size on screen, against the view's, at which something can be told from a speck.
+const SEEN_SIZE: f64 = 0.02;
+
+impl Session {
+    /// Fit `b`, something just added to the drawing, when the view does not show it: it lies
+    /// mostly outside the view, or is a speck in it. Says whether the view moved. A layout
+    /// viewport's view is part of the drawing and is left alone.
+    pub fn bring_box_into_view(&mut self, b: Bounds2) -> Result<bool> {
+        let (w, h) = self.viewport_px;
+        let st = self.state()?;
+        if b.is_empty() || st.active_viewport().is_some() {
+            return Ok(false);
+        }
+        if b.width() <= 0.0 && b.height() <= 0.0 {
+            return bring_into_view(self, &[b]);
+        }
+        let v = st.view();
+        let (view_w, view_h) = (v.height * w / h.max(1.0), v.height);
+        let (center, bw, bh) = View::twisted_box(b, v.twist);
+        // The box's place on screen, from the middle of the view.
+        let off = (center - v.center).rotate(v.twist);
+        let part = |off: f64, size: f64, view: f64| {
+            let shown = (off + size / 2.0).min(view / 2.0) - (off - size / 2.0).max(-view / 2.0);
+            if size > 0.0 { shown / size } else { f64::from(u8::from(shown >= 0.0)) }
+        };
+        let seen = part(off.x, bw, view_w).min(part(off.y, bh, view_h)) >= SEEN_PART;
+        if seen && (bw / view_w).max(bh / view_h) >= SEEN_SIZE {
+            return Ok(false);
+        }
+        let padded = b.expand(b.width().max(b.height()) * 0.05);
+        if fit(self, padded)?.is_some() {
+            return Ok(false);
+        }
+        Ok(self.state()?.view() != v)
+    }
+}
+
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase();
     // The message a refused fit put on the command line, returned too (as `refused`, not

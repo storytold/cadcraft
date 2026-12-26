@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cadcraft_engine::Input;
-use cadcraft_engine::doc::{Block, BlockBoundsCache, Drawing, Entity, EntityKind, HatchLoop, Insert, MAX_BLOCK_DEPTH, extent_bounds_cached};
+use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, HatchLoop, Insert, MAX_BLOCK_DEPTH};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::render::{DisplayList, Kind, Options, build_entities};
 use egui::{Color32, Pos2, RichText, Sense, Stroke, vec2};
@@ -77,19 +77,20 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 pub(crate) const INSERT_DRAWING: &str = "ui.insert.drawing";
 
 /// Insert ▸ Drawing File... and the palette's "Insert a Drawing File..." button: pick a DWG or DXF
-/// file, then place it as a block named after the file, the insertion point picked on the
-/// drawing (scale 1, rotation 0). With parameters it never opens a dialog: `{path}` places that
+/// file, then place it as a block named after the file: the insertion point, scale and rotation are
+/// asked on the drawing, as DWG Reference... asks them. With parameters it never opens a dialog: `{path}` places that
 /// file.
 pub(crate) fn insert_drawing(app: &mut CadApp, params: &Value) -> Result<Value, String> {
-    if !params.is_null() {
-        return match params.get("path").and_then(Value::as_str) {
-            Some(path) => place_drawing(app, path),
-            None => Err("`path` is the DWG or DXF file to insert".into()),
-        };
+    let path = params.get("path").and_then(Value::as_str);
+    if path.is_none() && !params.is_null() {
+        return Err("`path` is the DWG or DXF file to insert".into());
     }
     // On the web a picked file is opened as a drawing of its own, never handed back here.
     if app.services.no_file_system {
         return Err(said(app, crate::tl!("There is no file system here: a drawing file can't be inserted. Open it and copy what you need instead.")));
+    }
+    if let Some(path) = path {
+        return place_drawing(app, path);
     }
     // A command started while an asynchronous file dialog was open is left running.
     let started = app.session.commands_started;
@@ -126,13 +127,14 @@ fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
         return Err(said(app, &crate::tf!("There is no drawing file at {path}.", path = path)));
     }
     app.status = None;
-    let Some(name) = insert(app, &item, &State::default(), false) else {
+    let Some(name) = insert(app, &item, &State { scale_on_screen: true, rotation_on_screen: true, ..State::default() }, false) else {
         // insert() put the reason in the status bar: it stays there and is the answer.
         let why = app.status.as_ref().map(|(why, _)| why.clone());
         return Err(why.unwrap_or_else(|| said(app, crate::tl!("The drawing could not be inserted."))));
     };
     // Enter or a right-click after this placement asks for the next file, not for a block name.
     app.canvas.drawing_insert = Some(app.session.commands_started);
+    crate::placed::watch(app, &name);
     let by_corner = place_by_corner(app, &name);
     let mut message = if existing {
         crate::tf!(
@@ -143,18 +145,20 @@ fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
         crate::tf!("Pick the insertion point of {name} on the drawing.", name = name.as_str())
     }
     .to_string();
-    if by_corner {
-        message = format!("{message} {}", far_message(&name));
+    if let Some(base) = by_corner {
+        message = format!("{message} {}", far_message(&name, base));
     }
     app.set_status(message.clone());
-    Ok(json!({ "block": name, "existing": existing, "byCorner": by_corner, "message": message }))
+    Ok(json!({ "block": name, "existing": existing, "byCorner": by_corner.is_some(), "message": message }))
 }
 
 /// What the status bar says when [`place_by_corner`] took the drawing's corner.
-pub(crate) fn far_message(name: &str) -> String {
+/// `base` is the block's base point, where INSERT leaves the drawing at its own coordinates.
+pub(crate) fn far_message(name: &str, base: Vec2) -> String {
     crate::tf!(
-        "{name} is drawn far from its base point, so its lower left corner goes where you click. To have it at its own coordinates, use INSERT with this name at 0,0 afterwards.",
-        name = name
+        "{name} is drawn far from its base point, so its lower left corner goes where you click. To have it at its own coordinates, use INSERT with this name at {base} afterwards.",
+        name = name,
+        base = format!("{},{}", base.x, base.y)
     )
     .to_string()
 }
@@ -162,25 +166,20 @@ pub(crate) fn far_message(name: &str) -> String {
 /// The running INSERT or XATTACH waits for the insertion point of block `name`. A drawing kept at
 /// survey coordinates lies far from its base point, so it would land that far from the click,
 /// out of sight. It is held by its lower left corner instead (INSERT's Basepoint option: the
-/// block's definition stays as the file has it). `true` when it was.
-pub(crate) fn place_by_corner(app: &mut CadApp, name: &str) -> bool {
-    let Some((base, corner)) = app.session.doc().ok().and_then(|d| far_corner(d, name)) else { return false };
-    let last = app.session.last_point;
-    if app.session.input(Input::Keyword("Basepoint".into())).is_err() {
-        return false;
-    }
+/// block's definition stays as the file has it). The block's base point when it was.
+pub(crate) fn place_by_corner(app: &mut CadApp, name: &str) -> Option<Vec2> {
+    let (base, corner) = app.session.doc().ok().and_then(|d| far_corner(d, name))?;
+    app.session.input(Input::Keyword("Basepoint".into())).ok()?;
     // Basepoint drops the block at the cursor and takes a point on it.
-    let done = app.session.input(Input::Point(app.session.cursor + (corner - base))).is_ok();
-    app.session.last_point = last;
-    done
+    let on_it = app.session.cursor + (corner - base);
+    app.session.keeping_last_point(|s| s.input(Input::Point(on_it))).ok().map(|()| base)
 }
 
 /// The base point and the lower left corner of block `name` when the base point is farther from
 /// its objects than they are large.
 fn far_corner(d: &Drawing, name: &str) -> Option<(Vec2, Vec2)> {
     let block = d.block(name)?;
-    let mut cache = BlockBoundsCache::default();
-    let b = block.entities.iter().filter(|e| d.in_extents(e)).fold(Bounds2::EMPTY, |b, e| b.union(&extent_bounds_cached(d, e, &mut cache)));
+    let b = crate::placed::main_bounds(d, block);
     if b.is_empty() {
         return None;
     }

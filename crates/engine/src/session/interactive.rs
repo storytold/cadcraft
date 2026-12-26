@@ -408,6 +408,15 @@ impl Session {
         self.last_point_z = (p, 0.0);
     }
 
+    /// Run `f`, whose points a person did not give, and put LASTPOINT back as it was, its Z
+    /// included.
+    pub fn keeping_last_point<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (point, z, vec, segment) = (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment);
+        let r = f(self);
+        (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment) = (point, z, vec, segment);
+        r
+    }
+
     /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
     pub fn last_point3(&self) -> Vec3 {
         let (p, z) = self.last_point_z;
