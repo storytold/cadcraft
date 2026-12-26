@@ -710,8 +710,47 @@ fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
         a.x = q.x;
         a.y = q.y;
     }
+    if m.similarity_scale().is_none() && stretch_text(t, m, mirror) {
+        return;
+    }
     t.height *= s;
     t.rotation = readable_rotation(t.rotation, rot, mirror);
+}
+
+/// Stretch text by a transform that scales its axes unevenly: the height is scaled across the
+/// baseline, the width factor along it, and the slant is what the text takes when it is stretched
+/// at an angle, so it is drawn as a block reference stretching it draws it. The mirroring part of
+/// the transform is left out, as [`transform_text`] does for even scales: all of it with `mirror`,
+/// else the part that leaves the drawing's X axis where it lands. False, with the text unchanged,
+/// when the stretch flattens it.
+fn stretch_text(t: &mut Text, m: &Mat3, mirror: bool) -> bool {
+    let linear = if !m.is_mirroring() {
+        *m
+    } else if mirror {
+        // The symmetric factor of the polar decomposition: the stretch without the reflection.
+        let det = m.det().abs();
+        let (xx, xy, yy) = (m.a * m.a + m.b * m.b, m.a * m.c + m.b * m.d, m.c * m.c + m.d * m.d);
+        let k = (xx + yy + 2.0 * det).sqrt();
+        Mat3 { a: (xx + det) / k, b: xy / k, c: xy / k, d: (yy + det) / k, e: 0.0, f: 0.0 }
+    } else {
+        Mat3 { c: -m.c, d: -m.d, ..*m }
+    };
+    let along = linear.apply_vec(Vec2::from_angle(t.rotation));
+    let up = linear.apply_vec(Vec2::from_angle(t.rotation + std::f64::consts::FRAC_PI_2));
+    let width = along.len();
+    let height = linear.det() / width;
+    // Backwards or upside-down text alone leans the other way in the drawing.
+    let lean = if t.backwards == t.upside_down { 1.0 } else { -1.0 };
+    let slant = (lean * up.dot(along) / width + width * t.oblique.tan()) / height;
+    let width_factor = t.width_factor * width / height;
+    if !(height > 0.0 && width_factor.is_finite() && slant.is_finite()) {
+        return false;
+    }
+    t.height *= height;
+    t.width_factor = width_factor;
+    t.oblique = slant.atan();
+    t.rotation = cadcraft_geom::norm_angle(along.angle());
+    true
 }
 
 /// The rotation of text after a transform that turns by `rot`. A mirroring transform leaves it as

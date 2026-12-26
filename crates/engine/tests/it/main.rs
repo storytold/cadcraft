@@ -23,6 +23,7 @@ mod attin_attout;
 mod attrib_modes;
 mod attrib_names;
 mod attrib_props;
+mod attribs_uneven_scale;
 mod attribute_tag_matching;
 mod attribute_tools;
 mod attribute_value_baseline;
