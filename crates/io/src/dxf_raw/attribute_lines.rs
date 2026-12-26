@@ -297,7 +297,7 @@ fn joined(tags: &[Tag]) -> Changes {
             whole.push((first, text));
         }
     }
-    let apart = apart(&recs, &found, &whole.iter().map(|(f, _)| (f.place, up(&f.stored.tag))).collect());
+    let apart = apart(&recs, &found, &whole.iter().map(|(f, _)| ((f.place, up(&f.stored.tag)), f.at)).collect());
     for (First { at, place, dictionary, keys, record, stored, others }, text) in whole {
         if block_of(&recs, place).is_some_and(|b| apart.contains(&(b, up(&stored.tag)))) {
             continue;
@@ -323,17 +323,25 @@ fn block_of(recs: &Recs, (_, holder): (bool, usize)) -> Option<String> {
 }
 
 /// The blocks and tags of attributes that stay lines in the definition or in a reference: that have
-/// lines there and are not in `joined`. ATTSYNC finds a reference's values by the tags of the
-/// definition, so the two are lines or one attribute together.
-fn apart(recs: &Recs, found: &Found, joined: &HashSet<((bool, usize), String)>) -> HashSet<(String, String)> {
+/// lines there and are not in `joined` (with their first line), or whose tag another attribute has.
+/// ATTSYNC finds a reference's values by the tags of the definition, so the two are lines or one
+/// attribute together, and no two have one tag.
+fn apart(recs: &Recs, found: &Found, joined: &HashMap<((bool, usize), String), usize>) -> HashSet<(String, String)> {
     let mut out = HashSet::new();
+    let tags: HashSet<&str> = joined.keys().map(|(_, tag)| tag.as_str()).collect();
     for &(at, place) in &found.attributes {
         let tag = recs.get(at).and_then(|r| tag_of(r.2)).unwrap_or_default();
+        if tags.contains(tag.as_str())
+            && joined.get(&(place, tag.clone())) != Some(&at)
+            && let Some(block) = block_of(recs, place)
+        {
+            out.insert((block, tag.clone()));
+        }
         if let Some((whole, number)) = tag.rsplit_once('_')
             // The lines are numbered with three digits: `ROOM_2` is an attribute of its own.
             && number.len() >= 3
             && number.bytes().all(|b| b.is_ascii_digit())
-            && !joined.contains(&(place, whole.to_string()))
+            && !joined.contains_key(&(place, whole.to_string()))
             && let Some(block) = block_of(recs, place)
         {
             out.insert((block, whole.to_string()));

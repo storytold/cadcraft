@@ -498,6 +498,21 @@ fn a_definition_and_its_references_are_joined_together() {
     }
 }
 
+/// With two attributes of one tag, ATTSYNC gave the one the other's text.
+#[test]
+fn lines_beside_an_attribute_with_their_tag_stay_lines() {
+    let own = |kind, handle, owner, text| dxf(&line(kind, handle, owner, "", "Label", text, 0.0));
+    let (definition, attribute) = (own("ATTDEF", "33", "1D", "DEFAULT"), own("ATTRIB", "46", "40", "UNIQUE"));
+    let with = |record: &str, end: &str| lines_file().replacen(end, &format!("{record}{end}"), 1);
+    let (in_block, in_reference) = (with(&definition, "0\nENDBLK\n"), with(&attribute, "0\nSEQEND\n"));
+    for (what, file) in [("the definition", in_block), ("the reference", in_reference)] {
+        let d = read(&file);
+        let defined: Vec<&str> = definitions(&d).iter().map(|a| a.tag.as_str()).collect();
+        assert_eq!(defined[..2], ["LABEL_001", "LABEL_002"], "{what}");
+        assert_eq!(texts(&d)[..2], [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7")], "{what}");
+    }
+}
+
 /// A program that does not know the record can rename a line; the record's tag is then the old one.
 #[test]
 fn a_renamed_first_line_keeps_its_tag() {
