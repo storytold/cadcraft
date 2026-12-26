@@ -1825,7 +1825,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 set = Some(json!({ "handles": ids, key: n }));
             }
         });
-    } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
+    } else if !drawn
+        && memo
+            .get("one type", || sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)))
+    {
         // Several objects of one type: the properties of one object, `*VARIES*` where they differ.
         // Edits apply to all of them; positions are shown but stay read-only, since typing one
         // would move every object to the same place.
