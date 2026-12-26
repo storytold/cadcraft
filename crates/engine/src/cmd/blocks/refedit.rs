@@ -1146,7 +1146,16 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                 {
                     wanted.push((Sym::Style, t.text_style.clone()));
                     wanted.extend(arrow_blocks(host, t, prefix));
-                    src.dim_styles.push(t.clone());
+                    let mut t = t.clone();
+                    // A style saved from an xref's dimension names the xref's linetypes.
+                    for l in load::dim_style_linetypes(&mut t) {
+                        if load::has_prefix(l, prefix) {
+                            l.drain(..prefix.len());
+                        } else {
+                            wanted.push((Sym::Linetype, l.clone()));
+                        }
+                    }
+                    src.dim_styles.push(t);
                 }
             }
             Sym::Block => {

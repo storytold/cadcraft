@@ -83,3 +83,30 @@ fn dimension_variables_follow_a_renamed_linetype() {
     assert_eq!(overrides.get("dimLinetype"), None, "the variable agrees with the style");
     assert_eq!(overrides.get("extLinetype1"), Some(&json!("TIRETS")));
 }
+
+/// Another program's file can define two linetypes whose names differ only in spaces: a rename
+/// follows the one it names and leaves the other's objects.
+#[test]
+fn a_rename_tells_linetypes_apart_by_their_spaces() {
+    for (from, kept) in [("Gap", " Gap "), (" Gap ", "Gap")] {
+        let mut s = Session::new();
+        run(&mut s, "linetype", json!({ "load": "DASHED" }));
+        let dim = run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] }))["handle"].clone();
+        let dim = cadcraft_doc::Handle::parse_hex(dim.as_str().unwrap()).unwrap();
+        let d = s.doc_mut().unwrap();
+        let dashed = d.linetype("DASHED").unwrap().clone();
+        for name in [from, kept] {
+            d.linetypes.push(cadcraft_doc::Linetype { name: name.into(), ..dashed.clone() });
+        }
+        d.modify_entity(dim, |e| {
+            e.common.linetype = kept.into();
+            let EntityKind::Dimension(dm) = &mut e.kind else { panic!("a dimension") };
+            dm.overrides = serde_json::Map::from_iter([("dimLinetype".into(), json!(from)), ("extLinetype1".into(), json!(kept))]);
+        })
+        .unwrap();
+        run(&mut s, "rename", json!({ "table": "linetype", "from": from, "to": "Third" }));
+        let d = s.doc().unwrap();
+        assert_eq!(d.entity(dim).unwrap().common.linetype, kept);
+        assert_eq!(named(&d.model), ["Third", kept], "renaming {from:?}");
+    }
+}

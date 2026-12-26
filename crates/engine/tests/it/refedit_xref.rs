@@ -1342,4 +1342,37 @@ fn xbind_takes_a_block_naming_a_linetype_its_file_lacks() {
     let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
     assert!(d.linetype("site|DASHED").is_none() && inside.iter().any(|n| n.contains("DASHED")), "{inside:?}");
     s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
+    let d = s.doc().unwrap();
+    let bound = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
+    // Never the bare name, which could find a linetype of the host.
+    assert_eq!(linetypes_named_inside(bound.entities.iter().map(|e| &**e)), inside);
+}
+
+/// A dimension style saved from an xref's dimension during REFEDIT goes into the xref's file with
+/// its linetypes: the file's own under their own names, and the host's brought along.
+#[test]
+fn a_style_saved_during_refedit_keeps_its_linetypes_in_the_xref() {
+    hooks();
+    let dir = folder("saveas-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.doc_mut().unwrap().dim_styles.iter_mut().for_each(|t| t.dim_linetype = "DASHED".into());
+    x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
+    s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    let new = back.dim_style("NEW").expect("the new style is in the file");
+    assert_eq!([&new.dim_linetype, &new.ext_linetype1], ["DASHED", "HIDDEN"]);
+    assert!(back.linetype("HIDDEN").is_some(), "the host's linetype came along");
 }

@@ -121,7 +121,7 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
 }
 
 /// The linetypes a dimension style names.
-pub(super) fn dim_style_linetypes(t: &mut cadcraft_doc::DimStyle) -> [&mut String; 3] {
+pub(crate) fn dim_style_linetypes(t: &mut cadcraft_doc::DimStyle) -> [&mut String; 3] {
     [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2]
 }
 
