@@ -65,7 +65,11 @@ impl SpaceMouse {
     }
 
     pub fn poll(&mut self, app: &mut CadApp, ctx: &egui::Context) {
-        let now = Instant::now();
+        self.poll_at(app, ctx, Instant::now());
+    }
+
+    /// [`Self::poll`] at the given moment, so tests do not depend on the wall clock.
+    fn poll_at(&mut self, app: &mut CadApp, ctx: &egui::Context, now: Instant) {
         let elapsed = now.saturating_duration_since(self.last_frame).as_secs_f64().min(0.05);
         self.last_frame = now;
         let Ok(mut shared) = self.shared.lock() else { return };
@@ -95,6 +99,7 @@ impl SpaceMouse {
             && !app.ui.start_tab
             && app.ui.dialog.is_none()
             && app.closing.is_none()
+            && !app.shows_modal()
             && app.canvas.rect.is_some()
             && !egui::Popup::is_any_open(ctx);
         // Pressed edges run their bindings (recalibrating even when navigation is not allowed).
@@ -108,7 +113,8 @@ impl SpaceMouse {
         self.forward_calibrate_request(app);
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
-            let moving = allowed && motion.active();
+            // A button bound above may just have raised a question.
+            let moving = allowed && !app.shows_modal() && motion.active();
             if moving {
                 if self.moving {
                     let settings = &app.spacemouse.settings;
@@ -279,6 +285,58 @@ fn read_device(device: &hidapi::HidDevice, shared: &Mutex<Shared>, stop: &Atomic
 #[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
+    use cadcraft_engine::{Session, autosave::Recoverable};
+    use cadcraft_ui_egui::Services;
+
+    /// A connected device whose cap is pushed sideways while the buttons in `pressed` go down,
+    /// seen by one poll of the app `prepare` set up. Returns whether the view moved and whether a
+    /// question is up afterwards, `None` if the test cannot be set up.
+    fn pushing_the_cap(pressed: u32, prepare: impl FnOnce(&mut CadApp) -> Option<()>) -> Option<(bool, bool)> {
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.session.new_drawing(false);
+        app.session.viewport_px = (800.0, 600.0);
+        app.canvas.rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app.ui.start_tab = false;
+        prepare(&mut app)?;
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { focused: true, ..Default::default() });
+        let before = app.session.state().ok()?.view().center;
+        // Motion counts only for a moment after its report, so the poll gets this same instant.
+        let now = Instant::now();
+        let motion = motion::Motion { pan: [1.0, 0.0], zoom: 0.0 };
+        let shared = Shared { status: Status::Connected, motion, pressed, last_report: Some(now), ..Shared::default() };
+        let mut mouse = SpaceMouse {
+            shared: Arc::new(Mutex::new(shared)),
+            stop: Arc::default(),
+            last_frame: now.checked_sub(Duration::from_millis(50))?,
+            moving: true,
+        };
+        mouse.poll_at(&mut app, &ctx, now);
+        let moved = app.session.state().ok()?.view().center != before;
+        ctx.end_pass().textures_delta.clear(); // no renderer here
+        Some((moved, app.shows_modal()))
+    }
+
+    #[test]
+    fn the_cap_does_not_move_the_drawing_behind_a_question() {
+        assert_eq!(pushing_the_cap(0, |_| Some(())), Some((true, false)), "it moves the view otherwise");
+        let behind_recovery = pushing_the_cap(0, |app| {
+            app.recovery.items = vec![Recoverable { path: "plan.sv$".into(), drawing: "Plan.dxf".into(), modified: 0, bytes: 0 }];
+            Some(())
+        });
+        assert_eq!(behind_recovery, Some((false, true)));
+    }
+
+    #[test]
+    fn a_button_that_raises_a_question_stops_the_cap_in_the_same_poll() {
+        // Button 1 closes a drawing with unsaved changes, so it asks first.
+        let pressed_close = pushing_the_cap(1, |app| {
+            app.run("circle", serde_json::json!({"center": [0, 0], "radius": 2})).ok()?;
+            app.spacemouse.settings.buttons.insert(1, bindings::Binding::new("close"));
+            Some(())
+        });
+        assert_eq!(pressed_close, Some((false, true)));
+    }
 
     fn connected_with_buttons(held: u32, pressed: u32) -> Mutex<Shared> {
         Mutex::new(Shared { status: Status::Connected, device: Some("SpaceNavigator".into()), held, pressed, ..Shared::default() })

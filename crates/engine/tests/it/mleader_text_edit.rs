@@ -122,3 +122,27 @@ fn a_text_too_long_for_the_editor_is_asked_for_at_the_command_line() {
     assert_eq!(text_of(&s), "short");
     s.cancel();
 }
+
+/// #2873: the text style is set as MTEXT's is, and undone and saved with the multileader.
+#[test]
+fn properties_change_a_multileaders_text_style() {
+    let style_of = |d: &cadcraft_engine::doc::Drawing| {
+        d.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.text.as_ref().map(|t| t.style.clone()) } else { None }).unwrap()
+    };
+    let mut s = Session::new();
+    s.execute("style", &json!({"name": "Notes"})).unwrap();
+    s.execute("style.current", &json!({"name": "Standard"})).unwrap();
+    let h = s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "example text"})).unwrap()["handle"].clone();
+
+    let r = s.execute("properties.set", &json!({"handles": [&h], "style": "notes"})).unwrap();
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(1), &json!([])));
+    assert_eq!(style_of(s.doc().unwrap()), "Notes", "the style's own spelling");
+
+    // 2007 DXF: older versions keep a multileader as a LEADER and an MTEXT.
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };
+    let reopened = cadcraft_io::read_dxf(&cadcraft_io::write_with(s.doc().unwrap(), "x.dxf", &opts).unwrap()).unwrap();
+    assert_eq!(style_of(&reopened), "Notes");
+
+    s.undo().unwrap();
+    assert_eq!(style_of(s.doc().unwrap()), "Standard");
+}

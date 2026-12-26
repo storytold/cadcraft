@@ -343,6 +343,7 @@
 	How to apply:	应用方式:
 	ID Point	点坐标
 	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏
@@ -657,6 +658,7 @@
 	Revision Cloud	修订云线
 	Revolve	旋转
 	Right	右
+	Room Label...	房间标签...
 	Rotate	旋转
 	Rotation	旋转
 	S	S
@@ -664,6 +666,7 @@
 	Save (⌘S)	保存 (⌘S)
 	Save As	另存为
 	Save As...	另存为...
+	Save As (file picker)	另存为（选择文件）
 	Save as New Style...	另存为新样式...
 	Save Layer State	保存图层状态
 	Save State	保存状态
@@ -939,6 +942,7 @@
 	Text Editor	文字编辑器
 	Text Height	文字高度
 	Text Style	文字样式
+	Text Style Manager	文字样式管理器
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代
@@ -1425,6 +1429,8 @@
 	Collect Multileaders	合并多重引线
 	Convert Text to Mtext	将文字转换为多行文字
 	Justify Text	文字对正
+	Number Text	文字编号
+	Change Text Case	更改文字大小写
 	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点
@@ -1557,3 +1563,4 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+	Layout from Template...	来自样板的布局...

@@ -28,7 +28,7 @@ fn a_modest_arc_svg_still_reads() {
 /// Repeated flattened arcs fail with a geometry-budget error before retaining excessive vertices.
 #[test]
 fn an_arc_heavy_svg_is_rejected_by_the_vertex_budget() {
-    // ~1000 arcs x up to 10_000 chords each would far exceed the 8M vertex budget.
-    let err = read(&arc_bomb(30000), "a.svg");
+    // Each arc flattens to more than 200 vertices here, so 40_000 of them exceed the 8M vertex budget.
+    let err = read(&arc_bomb(40000), "a.svg");
     assert!(err.unwrap_err().to_string().contains("SVG: too much generated geometry"));
 }

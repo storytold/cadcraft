@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["pe"])
             .params(
                 "{handle | handles, option: close|open|join|width|fit|spline|decurve|reverse|ltypegen|vertex, width?, handles2? (join), fuzz?, \
-                 action?: move|insert|straighten|break|width|regen, index?, index2? (straighten, break), to?, startWidth?, endWidth?, \
+                 joinType?: extend|add|both, action?: move|insert|straighten|break|width|regen, index?, index2? (straighten, break), to?, startWidth?, endWidth?, \
                  tangents?: [{index, angle (deg) | direction}] (fit), convert?: bool}",
             )
             .interactive(|_| Ok(Box::new(PeditM::default()))),
@@ -187,8 +187,8 @@ mod trimext;
 
 use align::{AlignM, run_align};
 use blend::{BlendM, run_blend};
-use fillet::trim_for_fillet;
 pub(crate) use fillet::{fillet_curves, fillet_polyline};
+use fillet::{touch_z, trim_for_fillet};
 pub(crate) use lengthen::LenMode;
 use lengthen::{LengthenM, run_lengthen};
 use ncopy::{NcopyM, run_ncopy};
