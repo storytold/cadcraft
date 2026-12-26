@@ -43,21 +43,34 @@ mod curves;
 mod dim;
 mod fill;
 mod layout;
+mod proxy;
 mod text;
 mod wipeout;
+mod xdata;
 
-pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, mtext_literal};
-pub use common::{Common, Handle, Lineweight, RawTag, Transparency};
+pub use xdata::{
+    MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
+    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
+};
+
+pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
+pub use common::{Common, Handle, IMAGE_LOCK_APP, IMAGE_LOCK_PAYLOAD, Lineweight, RawTag, Transparency, xdata_locks_position};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
 pub use dim::{AssocSnap, DimAssoc, DimBreak, DimKind, DimMarks, Dimension, Inspection, JoggedRadius, Leader, MLeader};
 pub use fill::{Gradient, Hatch, HatchLoop};
-pub use layout::{Image, Table, TableCell, Viewport};
-pub use text::{HAlign, MText, MTextColumnType, MTextColumns, Text, VAlign};
+pub use layout::{Image, KeptTable, Table, TableCell, Viewport, ViewportUcs};
+pub use proxy::{ProxyTables, TableOrder, proxy_entities};
+pub use text::{HAlign, MText, MTextBackground, MTextColumnType, MTextColumns, Text, VAlign};
 pub use wipeout::Wipeout;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unknown {
     pub dxf_type: String,
     pub tags: Vec<RawTag>,
+    /// What an ACAD_PROXY_ENTITY draws: its proxy graphics as read-only entities, made when the
+    /// drawing is read (the graphics refer to table rows by their place in the file). Drawn and
+    /// measured like block contents; saving writes `tags` unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphics: Vec<Entity>,
 }
 
 impl Unknown {
@@ -264,7 +277,10 @@ impl EntityKind {
             EntityKind::Image(i) => vec![Prim::Point(i.insert.xy())],
             EntityKind::Table(t) => vec![Prim::Point(t.insert.xy())],
             EntityKind::Tolerance(t) => vec![Prim::Point(t.insert.xy())],
-            EntityKind::Unknown(_) => Vec::new(),
+            // What its proxy graphics draw, so a proxy can be picked and snapped to. A filled
+            // shape's hatch is left out: its outline is drawn too, and the hatch's sides (72 for an
+            // ellipse) would offer snaps inside it.
+            EntityKind::Unknown(u) => u.graphics.iter().filter(|g| !matches!(g.kind, EntityKind::Hatch(_))).flat_map(|g| g.kind.prims()).collect(),
         }
     }
 
@@ -347,7 +363,10 @@ impl EntityKind {
             }
             EntityKind::Ray(r) | EntityKind::XLine(r) => {
                 t3(&mut r.base);
-                r.dir = m.apply_vec(r.dir.xy()).normalized().to3(0.0);
+                // A move keeps the direction as it is; otherwise its Z takes the scale, so the slope stays.
+                if (m.a, m.b, m.c, m.d) != (1.0, 0.0, 0.0, 1.0) {
+                    r.dir = m.apply_vec(r.dir.xy()).to3(r.dir.z * s).normalized();
+                }
             }
             EntityKind::Text(t) => transform_text(t, m, s, rot, mirror),
             EntityKind::AttDef(a) => {
@@ -361,7 +380,9 @@ impl EntityKind {
                 if let Some(c) = &mut t.columns {
                     c.scale(s);
                 }
-                t.rotation = cadcraft_geom::norm_angle(t.rotation + rot);
+                // Reflected, the text takes its mirrored direction, as the contents of a block do.
+                // MIRROR itself keeps the angle (`mirror_kind`).
+                t.rotation = reflected_rotation(t.rotation, rot, mirror);
             }
             EntityKind::Insert(i) => {
                 t3(&mut i.insert);
@@ -389,7 +410,9 @@ impl EntityKind {
                     t3(p);
                 }
                 if let DimKind::Linear { rotation } = &mut d.kind {
-                    *rotation = cadcraft_geom::norm_angle(*rotation + rot);
+                    // A mirror reflects the dimension line's direction about the mirror line:
+                    // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
+                    *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
@@ -406,6 +429,9 @@ impl EntityKind {
                     l.iter_mut().for_each(t3);
                 }
                 t3(&mut ml.landing);
+                // Scaled whole, as AutoCAD scales it: the arrowhead and dogleg with the text.
+                ml.arrow_size *= s;
+                ml.dogleg *= s;
                 if let Some(t) = &mut ml.text {
                     t3(&mut t.insert);
                     t.height *= s;
@@ -433,7 +459,26 @@ impl EntityKind {
                     }
                 }
                 h.scale *= s;
-                h.angle = cadcraft_geom::norm_angle(h.angle + rot);
+                // A rotation turns a direction; a mirror reflects it about the mirror line
+                // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
+                let turned = |a: f64| if mirror { rot - a } else { a + rot };
+                h.angle = cadcraft_geom::norm_angle(turned(h.angle));
+                // The gradient fill's direction is its own angle: it follows the hatch.
+                if let Some(g) = &mut h.gradient {
+                    g.angle = cadcraft_geom::norm_angle(turned(g.angle));
+                }
+                // A file-defined line family turns with the hatch by itself, as its angle and
+                // offset are kept from the hatch's. A mirror reflects each family in the hatch's
+                // own frame, then: its angle is negated, and the y part of its base point and
+                // offset with it, whatever the mirror line, as the hatch's angle carries the
+                // reflection of the frame.
+                if mirror {
+                    for l in &mut h.pattern_lines {
+                        l.angle = -l.angle;
+                        l.origin.1 = -l.origin.1;
+                        l.delta.1 = -l.delta.1;
+                    }
+                }
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),
@@ -473,12 +518,17 @@ impl EntityKind {
             EntityKind::Tolerance(t) => {
                 t3(&mut t.insert);
                 // Like text with MIRRTEXT = 0: a mirrored frame keeps reading left to right.
-                let a = if mirror { t.rotation() } else { t.rotation() + rot };
-                t.dir = Vec2::from_angle(cadcraft_geom::norm_angle(a)).to3(0.0);
+                t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
             EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
             EntityKind::Unknown(_) => {}
         }
+    }
+
+    /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as
+    /// its file tags (`Unknown`) is left as it is, except an OLE frame.
+    pub fn transforms(&self) -> bool {
+        !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
     }
 
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,
@@ -487,7 +537,13 @@ impl EntityKind {
     /// already scales (text and helix heights, an insert's Z scale) are left alone; splines,
     /// regions and wipeouts lie in the XY plane.
     pub fn scale_heights(&mut self, base_z: f64, f: f64) {
-        let scale = |h: &mut f64| *h = base_z + (*h - base_z) * f;
+        self.place_heights(base_z, f, base_z);
+    }
+
+    /// [`EntityKind::scale_heights`] with the height `base_z` landing at `at_z`: the heights of a
+    /// block's object where a reference to the block draws it.
+    pub fn place_heights(&mut self, base_z: f64, f: f64, at_z: f64) {
+        let scale = |h: &mut f64| *h = at_z + (*h - base_z) * f;
         let z = |p: &mut Vec3| scale(&mut p.z);
         let text_z = |t: &mut Text| {
             z(&mut t.insert);
@@ -607,7 +663,8 @@ impl EntityKind {
             EntityKind::Polyline3d(p) => p.points.iter().map(|q| q.xy()).collect(),
             EntityKind::Spline(s) => {
                 if s.fit.is_empty() {
-                    s.control.clone()
+                    // One grip per control vertex: a closed spline's repeats have none (#3566).
+                    s.control.iter().take(s.distinct_controls()).copied().collect()
                 } else {
                     s.fit.clone()
                 }
@@ -617,7 +674,7 @@ impl EntityKind {
             EntityKind::Text(t) => vec![t.justify_point()],
             EntityKind::MText(t) => vec![t.insert.xy()],
             EntityKind::AttDef(a) => vec![a.text.justify_point()],
-            EntityKind::Insert(i) => std::iter::once(i.insert.xy()).chain(i.attribs.iter().map(|a| a.text.justify_point())).collect(),
+            EntityKind::Insert(i) => std::iter::once(i.insert.xy()).chain(i.grip_attribs().map(|(_, a)| a.text.justify_point())).collect(),
             EntityKind::Dimension(d) => vec![d.p13.xy(), d.p14.xy(), d.defpt.xy(), d.text_mid.xy()],
             EntityKind::MLine(m) => m.points(),
             EntityKind::Leader(l) => l.vertices.iter().map(|v| v.xy()).collect(),
@@ -654,8 +711,19 @@ fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
         a.y = q.y;
     }
     t.height *= s;
-    // MIRRTEXT = 0 (the default): mirrored text keeps reading left to right.
-    t.rotation = cadcraft_geom::norm_angle(t.rotation + if mirror { 0.0 } else { rot });
+    t.rotation = readable_rotation(t.rotation, rot, mirror);
+}
+
+/// The rotation of text after a transform that turns by `rot`. A mirroring transform leaves it as
+/// it is, so mirrored text keeps reading left to right (MIRRTEXT 0): adding `rot` would turn it
+/// upside down about a vertical mirror line. TEXT and TOLERANCE follow this rule.
+fn readable_rotation(rotation: f64, rot: f64, mirror: bool) -> f64 {
+    cadcraft_geom::norm_angle(if mirror { rotation } else { rotation + rot })
+}
+
+/// The rotation of text that a mirroring transform reflects along with the rest.
+fn reflected_rotation(rotation: f64, rot: f64, mirror: bool) -> f64 {
+    cadcraft_geom::norm_angle(if mirror { rot - rotation } else { rotation + rot })
 }
 
 #[cfg(test)]

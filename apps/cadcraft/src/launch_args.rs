@@ -21,9 +21,16 @@ pub(crate) struct LaunchArgs {
     // allow_negative_numbers makes `--control -1` a bad value rather than a missing one.
     #[arg(long, value_name = "PORT", env = "CADCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
     pub(crate) control: Option<u16>,
+    /// Set profile variables at start (QNEWTEMPLATE, DIMLAYER, OSMODE… as OPTIONS lists them) from the
+    /// NAME=value lines of this text file, over the saved profile. A name left out is not touched
+    #[arg(long, value_name = "FILE")]
+    pub(crate) defaults: Option<PathBuf>,
     /// Open with the sample drawing
     #[arg(long)]
     pub(crate) sample: bool,
+    /// Open the files in a new window, even if CADCraft is already running (Windows)
+    #[arg(long)]
+    pub(crate) new_window: bool,
 }
 
 /// The command line. An empty or blank variable counts as unset.
@@ -81,7 +88,23 @@ mod tests {
         assert_eq!((parsed.control, parsed.sample), (Some(50494), true));
         assert_eq!(parsed.files, [PathBuf::from("a.dxf"), PathBuf::from("b.dwg")]);
         let parsed = parse_args(&[]).unwrap();
-        assert_eq!((parsed.control, parsed.sample, parsed.files.len()), (None, false, 0));
+        assert_eq!((parsed.control, parsed.sample, parsed.new_window, parsed.files.len()), (None, false, false, 0));
+        let parsed = parse_args(&["--new-window", "a.dwg"]).unwrap();
+        assert!(parsed.new_window);
+        assert_eq!(parsed.files, [PathBuf::from("a.dwg")]);
+    }
+
+    #[test]
+    fn defaults_names_a_file_and_keeps_the_files_to_open_apart() {
+        let parsed = parse_args(&["--defaults", r"\\server\share\office.defaults", "a.dwg"]).unwrap();
+        assert_eq!(parsed.defaults, Some(PathBuf::from(r"\\server\share\office.defaults")));
+        assert_eq!(parsed.files, [PathBuf::from("a.dwg")], "the file after the option is a drawing, not its value");
+        assert_eq!(parse_args(&["a.dwg"]).unwrap().defaults, None);
+        assert!(usage_error(&["--defaults"]).contains("a value is required for '--defaults <FILE>'"));
+        assert!(usage_error(&["--defaults", "--sample"]).contains("a value is required for '--defaults <FILE>'"));
+        assert!(usage_error(&["--defaults", "a", "--defaults", "b"]).contains("cannot be used multiple times"));
+        let help = parse_args(&["--help"]).err().unwrap().to_string();
+        assert!(help.contains("--defaults <FILE>") && help.contains("QNEWTEMPLATE"), "{help}");
     }
 
     #[test]

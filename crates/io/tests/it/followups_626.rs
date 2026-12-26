@@ -8,6 +8,7 @@ use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::{SaveOptions, Version};
 
 fn save(d: &Drawing, name: &str, v: Version) -> Vec<u8> {
+    cadcraft_io::dwg_worker::allow_in_process();
     cadcraft_io::write_with(d, name, &SaveOptions { version: Some(v), binary: false }).unwrap()
 }
 
@@ -45,6 +46,7 @@ fn mleader_drawing() -> (Drawing, MLeader) {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         }),
         style: "Standard".into(),
         arrow_size: 1.0,
@@ -67,11 +69,10 @@ fn multileader_before_2007_is_leader_and_mtext() {
         assert_eq!(count(&back, |k| matches!(k, EntityKind::MLeader(_))), 0);
         assert_eq!(count(&back, |k| matches!(k, EntityKind::Leader(_))), 2);
         assert_eq!(count(&back, |k| matches!(k, EntityKind::MText(t) if t.contents == "NOTE")), 1);
-        // The leader lines end at the landing.
-        assert!(back.model.iter().all(|e| match &e.kind {
-            EntityKind::Leader(l) => l.vertices.last() == Some(&Vec3::new(5.0, 4.0, 0.0)),
-            _ => true,
-        }));
+        // The leader lines meet at the landing, and the first one runs along it to the text.
+        let ends: Vec<Vec3> =
+            back.model.iter().filter_map(|e| if let EntityKind::Leader(l) = &e.kind { l.vertices.last().copied() } else { None }).collect();
+        assert_eq!(ends, [Vec3::new(5.75, 4.0, 0.0), Vec3::new(5.0, 4.0, 0.0)], "{v:?}");
     }
 }
 
@@ -136,12 +137,17 @@ fn newer_dimstyle_variables_are_table_groups_from_2004() {
     for v in [Version::R2004, Version::R2018] {
         let text = dxf(&d, v);
         let rec = dimstyle_record(&text, "Detail");
-        assert!(!rec.contains(&"DIMVARS"), "{v:?}: no DIMVARS xdata");
+        // Only the jog angle is also xdata (in radians), for older CADCraft versions that read group 50 as radians.
+        let at = rec.iter().position(|s| *s == "DIMVARS").expect("DIMVARS xdata");
+        let xdata = &rec[at..];
+        assert_eq!(xdata.iter().filter(|s| **s == "1070").count(), 1, "{v:?}: one DIMVARS entry");
+        let pos = xdata.windows(3).position(|w| w == ["1070", "50", "1040"]).expect("jog angle in the xdata");
+        assert!((xdata[pos + 3].parse::<f64>().unwrap() - 30f64.to_radians()).abs() < 1e-9, "{v:?}: xdata in radians");
         for code in ["49", "50", "90", "290", "345", "346", "347"] {
             assert!(rec.chunks(2).any(|p| p[0] == code), "{v:?}: group {code}");
         }
         let jog = rec.chunks(2).find(|p| p[0] == "50").unwrap()[1].parse::<f64>().unwrap();
-        assert!((jog - 30f64.to_radians()).abs() < 1e-9, "DIMJOGANG in radians: {jog}");
+        assert!((jog - 30.0).abs() < 1e-9, "{v:?}: DIMJOGANG in degrees: {jog}");
         let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
         assert_eq!(back.dim_style("Detail").unwrap(), &st, "{v:?}");
     }
@@ -172,6 +178,8 @@ fn code_page_is_kept_before_2007() {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();

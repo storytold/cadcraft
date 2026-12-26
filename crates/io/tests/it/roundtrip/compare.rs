@@ -1,5 +1,5 @@
 //! Shared preservation assertions for ordered entities, authored blocks and referenced tables.
-//! Every field of the explicitly supported entities is checked; converted angles alone allow
+//! Every field of the explicitly supported entities is checked; converted angles and interpolated spline controls allow
 //! floating-point roundoff, never wrapping or geometric approximation. Blocks are visited once
 //! as stored definitions, not recursively expanded, so cyclic references remain bounded.
 //! Header defaults, generated objects and other drawing collections are outside this slice.
@@ -12,8 +12,7 @@ fn equal<T: PartialEq + Debug>(expected: &T, actual: &T, context: &str, field: &
     assert_eq!(actual, expected, "{context}.{field}");
 }
 
-fn angle(expected: f64, actual: f64, context: &str, field: &str) {
-    // Two floating-point unit conversions, not a geometric approximation or angle wrapping.
+fn roundoff(expected: f64, actual: f64, context: &str, field: &str) {
     let tolerance = 8.0 * f64::EPSILON * expected.abs().max(1.0);
     assert!(
         expected.is_finite() && actual.is_finite() && (actual - expected).abs() <= tolerance,
@@ -29,6 +28,7 @@ pub(super) fn model(expected: &Drawing, actual: &Drawing, context: &str) {
         let Block {
             name,
             annotative,
+            scale_uniformly,
             base,
             entities: contents,
             description,
@@ -39,9 +39,12 @@ pub(super) fn model(expected: &Drawing, actual: &Drawing, context: &str) {
             explodable,
             units,
             array,
+            // Session state (when an xref was read), never in a file.
+            xref_stamp: _,
         } = block.as_ref();
         equal(name, &back.name, &path, "name");
         equal(annotative, &back.annotative, &path, "annotative");
+        equal(scale_uniformly, &back.scale_uniformly, &path, "scale_uniformly");
         equal(base, &back.base, &path, "base");
         equal(description, &back.description, &path, "description");
         equal(xref_overlay, &back.xref_overlay, &path, "xref_overlay");
@@ -140,7 +143,7 @@ fn linetype(expected: Option<&cadcraft_doc::Linetype>, actual: Option<&cadcraft_
         equal(shape, &b.shape, &path, "shape");
         equal(style, &b.style, &path, "style");
         equal(scale, &b.scale, &path, "scale");
-        angle(*rotation, b.rotation, &path, "rotation");
+        roundoff(*rotation, b.rotation, &path, "rotation");
         equal(offset, &b.offset, &path, "offset");
         equal(absolute, &b.absolute, &path, "absolute");
     }
@@ -163,8 +166,23 @@ fn entity(expected: &Entity, actual: &Entity, context: &str) {
         (EntityKind::Arc(Arc { center, radius, start, end }), EntityKind::Arc(b)) => {
             equal(center, &b.center, context, "arc.center");
             equal(radius, &b.radius, context, "arc.radius");
-            angle(*start, b.start, context, "arc.start");
-            angle(*end, b.end, context, "arc.end");
+            roundoff(*start, b.start, context, "arc.start");
+            roundoff(*end, b.end, context, "arc.end");
+        }
+        (EntityKind::Spline(a), EntityKind::Spline(b)) if !a.fit.is_empty() => {
+            // DWG stores the fit points. The decoder interpolates the cubic controls for DXF.
+            let cadcraft_geom::Spline { degree, knots, control, weights, fit, closed, fit_opts } = a;
+            equal(degree, &b.degree, context, "spline.degree");
+            equal(knots, &b.knots, context, "spline.knots");
+            equal(weights, &b.weights, context, "spline.weights");
+            equal(fit, &b.fit, context, "spline.fit");
+            equal(closed, &b.closed, context, "spline.closed");
+            equal(fit_opts, &b.fit_opts, context, "spline.fit_opts");
+            equal(&control.len(), &b.control.len(), context, "spline.control.len");
+            for (p, q) in control.iter().zip(&b.control) {
+                roundoff(p.x, q.x, context, "spline.control.x");
+                roundoff(p.y, q.y, context, "spline.control.y");
+            }
         }
         (EntityKind::MText(a), EntityKind::MText(b)) => mtext(a, b, context),
         (EntityKind::AttDef(a), EntityKind::AttDef(b)) => attrib(a, b, context),
@@ -200,8 +218,21 @@ fn entity(expected: &Entity, actual: &Entity, context: &str) {
 
 fn common(expected: &Common, actual: &Common, context: &str) {
     // No `..`: adding a field requires deciding its preservation contract here.
-    let Common { layer, color, linetype, lineweight, ltscale, transparency, visible, thickness, extrusion, plot_style, anno_scales, xdata } =
-        expected;
+    let Common {
+        layer,
+        color,
+        linetype,
+        lineweight,
+        ltscale,
+        transparency,
+        visible,
+        thickness,
+        extrusion,
+        plot_style,
+        anno_scales,
+        anno_moves,
+        xdata,
+    } = expected;
     equal(layer, &actual.layer, context, "layer");
     equal(color, &actual.color, context, "color");
     equal(linetype, &actual.linetype, context, "linetype");
@@ -213,35 +244,39 @@ fn common(expected: &Common, actual: &Common, context: &str) {
     equal(extrusion, &actual.extrusion, context, "extrusion");
     equal(plot_style, &actual.plot_style, context, "plot_style");
     equal(anno_scales, &actual.anno_scales, context, "anno_scales");
+    equal(anno_moves, &actual.anno_moves, context, "anno_moves");
     equal(xdata, &actual.xdata, context, "xdata");
 }
 
 fn text(expected: &Text, actual: &Text, context: &str) {
-    let Text { insert, align_pt, height, value, rotation, width_factor, oblique, style, halign, valign } = expected;
+    let Text { insert, align_pt, height, value, rotation, width_factor, oblique, style, halign, valign, backwards, upside_down } = expected;
     equal(insert, &actual.insert, context, "insert");
     equal(align_pt, &actual.align_pt, context, "align_pt");
     equal(height, &actual.height, context, "height");
     equal(value, &actual.value, context, "value");
-    angle(*rotation, actual.rotation, context, "rotation");
+    roundoff(*rotation, actual.rotation, context, "rotation");
     equal(width_factor, &actual.width_factor, context, "width_factor");
-    angle(*oblique, actual.oblique, context, "oblique");
+    roundoff(*oblique, actual.oblique, context, "oblique");
     equal(style, &actual.style, context, "style");
     equal(halign, &actual.halign, context, "halign");
     equal(valign, &actual.valign, context, "valign");
+    equal(backwards, &actual.backwards, context, "backwards");
+    equal(upside_down, &actual.upside_down, context, "upside_down");
 }
 
 fn mtext(expected: &MText, actual: &MText, context: &str) {
-    let MText { insert, height, width, attach, rotation, style, contents, line_spacing, line_spacing_exact, columns } = expected;
+    let MText { insert, height, width, attach, rotation, style, contents, line_spacing, line_spacing_exact, columns, background } = expected;
     equal(insert, &actual.insert, context, "mtext.insert");
     equal(height, &actual.height, context, "mtext.height");
     equal(width, &actual.width, context, "mtext.width");
     equal(attach, &actual.attach, context, "mtext.attach");
-    angle(*rotation, actual.rotation, context, "mtext.rotation");
+    roundoff(*rotation, actual.rotation, context, "mtext.rotation");
     equal(style, &actual.style, context, "mtext.style");
     equal(contents, &actual.contents, context, "mtext.contents");
     equal(line_spacing, &actual.line_spacing, context, "mtext.line_spacing");
     equal(line_spacing_exact, &actual.line_spacing_exact, context, "mtext.line_spacing_exact");
     equal(columns, &actual.columns, context, "mtext.columns");
+    equal(background, &actual.background, context, "mtext.background");
 }
 
 fn attrib(expected: &Attrib, actual: &Attrib, context: &str) {
@@ -267,7 +302,7 @@ fn insert(expected: &Insert, actual: &Insert, context: &str) {
     equal(block, &actual.block, context, "insert.block");
     equal(insert, &actual.insert, context, "insert.insert");
     equal(scale, &actual.scale, context, "insert.scale");
-    angle(*rotation, actual.rotation, context, "insert.rotation");
+    roundoff(*rotation, actual.rotation, context, "insert.rotation");
     equal(cols, &actual.cols, context, "insert.cols");
     equal(rows, &actual.rows, context, "insert.rows");
     equal(col_spacing, &actual.col_spacing, context, "insert.col_spacing");
@@ -368,8 +403,58 @@ fn comparison_rejects_block_and_attribute_dependency_losses() {
 
 #[test]
 fn angle_tolerance_does_not_hide_real_changes_or_nonfinite_values() {
-    angle(0.7, 0.7_f64.to_degrees().to_radians(), "self-test", "angle");
+    roundoff(0.7, 0.7_f64.to_degrees().to_radians(), "self-test", "angle");
     for actual in [0.700001, f64::NAN, f64::INFINITY] {
-        assert!(std::panic::catch_unwind(|| angle(0.7, actual, "self-test", "angle")).is_err());
+        assert!(std::panic::catch_unwind(|| roundoff(0.7, actual, "self-test", "angle")).is_err());
     }
+}
+
+/// Authored two-point text saves the dimensions of its measured span. Expectations come from
+/// shaping and geometry, independently of the save fitting helper; all field assertions remain.
+pub(super) fn authored_text_dimensions(d: &Drawing) -> Drawing {
+    fn fit(d: &Drawing, t: &mut Text) {
+        use cadcraft_doc::HAlign;
+        if !matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
+            return;
+        }
+        let Some(second) = t.align_pt else { return };
+        let distance = t.insert.xy().dist(second.xy());
+        if !distance.is_finite() || distance <= 1e-12 {
+            return;
+        }
+        t.rotation = t.insert.xy().angle_to(second.xy());
+        let style = d.text_style(&t.style).cloned().unwrap_or_default();
+        let font = cadcraft_render::style_font(&style);
+        let width = cadcraft_fonts::shape_line_dir(&font, &t.value, t.height, t.width_factor, t.oblique, Some(false)).width;
+        if width.is_finite() && width > 1e-12 {
+            if t.halign == HAlign::Aligned {
+                t.height *= distance / width;
+            } else {
+                t.width_factor *= distance / width;
+            }
+        }
+    }
+    fn store(d: &Drawing, entities: &mut EntityStore) {
+        for h in entities.handles() {
+            // Read-time measurements already have their own preservation contract.
+            if d.foreign.text_fits.contains_key(&h) {
+                continue;
+            }
+            entities.modify(h, |e| match &mut e.kind {
+                EntityKind::Text(t) => fit(d, t),
+                EntityKind::AttDef(a) => fit(d, &mut a.text),
+                EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| fit(d, &mut a.text)),
+                _ => {}
+            });
+        }
+    }
+    let mut expected = d.clone();
+    store(d, &mut expected.model);
+    for layout in &mut expected.layouts {
+        store(d, &mut layout.entities);
+    }
+    for block in expected.blocks.values_mut() {
+        store(d, &mut std::sync::Arc::make_mut(block).entities);
+    }
+    expected
 }

@@ -1,13 +1,8 @@
-//! Region booleans (UNION, SUBTRACT, INTERSECT) and MASSPROP.
-//!
-//! The booleans handle regions whose boundaries don't cross or touch: each loop then lies wholly
-//! inside or outside the other region, and the result keeps the loops that bound it (union: the
-//! loops outside the other region; subtract: the first region's loops outside the second and the
-//! second's inside the first; intersect: the loops inside the other region). Overlapping
-//! boundaries need curve splitting and report "not available yet".
+//! Exact 2D region booleans (UNION, SUBTRACT, INTERSECT) and analytical MASSPROP over
+//! line+arc boundaries.
 
 use cadcraft_doc::{EntityKind, Handle, HatchLoop, MAX_REGION_LOOPS, Region};
-use cadcraft_geom::{Line, Vec2, line_line, point_in_polygon};
+use cadcraft_geom::bool2d::{BoolError, BoolOp, boolean_regions};
 use serde_json::{Value, json};
 
 use super::super::machines::{SelOutcome, SelectPhase, SelectRun};
@@ -38,6 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Tools", "Inquiry", "Region/Mass Properties"])
             .params("{handles?} (regions) → properties of each, plus `selfCheck` (found/analyzed/skipped with reasons, caps, implausible values)")
             .noundo()
+            .report_only()
             .interactive(|_| Ok(Box::new(SelectRun::new("massprop", "MASSPROP")))),
     ]
 }
@@ -45,9 +41,6 @@ pub fn specs() -> Vec<CommandSpec> {
 fn other(m: impl Into<String>) -> EngineError {
     EngineError::Other(m.into())
 }
-
-/// Most segment pairs compared when checking two regions for crossing boundaries.
-const MAX_PAIRS: usize = 50_000_000;
 
 /// The regions among `hs` (others are left alone).
 fn regions(s: &Session, hs: &[Handle]) -> Result<Vec<(Handle, Region)>> {
@@ -61,44 +54,6 @@ fn regions(s: &Session, hs: &[Handle]) -> Result<Vec<(Handle, Region)>> {
         .collect())
 }
 
-/// Each loop of a region as points, with a chord tolerance for both regions' size.
-fn tess(r: &Region, tol: f64) -> Vec<Vec<Vec2>> {
-    r.tessellate(tol)
-}
-
-/// A point on a loop's boundary (its first edge's middle).
-fn probe(l: &[Vec2]) -> Option<Vec2> {
-    let n = l.len();
-    (0..n).find_map(|i| {
-        let (a, b) = (*l.get(i)?, *l.get((i + 1) % n)?);
-        (a.dist(b) > 1e-12).then(|| (a + b) * 0.5)
-    })
-}
-
-/// Whether two sets of loops have boundaries that cross, touch or overlap.
-fn boundaries_meet(a: &[Vec<Vec2>], b: &[Vec<Vec2>], tol: f64) -> Result<bool> {
-    let edges = |ls: &[Vec<Vec2>]| -> Vec<Line> {
-        ls.iter().flat_map(|l| (0..l.len()).filter_map(move |i| Some(Line::new(*l.get(i)?, *l.get((i + 1) % l.len())?)))).collect()
-    };
-    let (ea, eb) = (edges(a), edges(b));
-    if ea.len().saturating_mul(eb.len()) > MAX_PAIRS {
-        return Err(other("These regions are too complex to combine."));
-    }
-    for x in &ea {
-        for y in &eb {
-            if line_line(x, y).is_some() || x.dist(y.a) < tol || y.dist(x.a) < tol {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// Inside the area of loops `ls` (odd parity).
-fn inside(ls: &[Vec<Vec2>], p: Vec2) -> bool {
-    ls.iter().filter(|l| point_in_polygon(l, p)).count() % 2 == 1
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Union,
@@ -106,35 +61,31 @@ enum Op {
     Intersect,
 }
 
-/// `a` op `b` for regions whose boundaries don't meet; `None` when they do (overlapping
-/// regions are not available yet).
-fn combine(a: &Region, b: &Region, op: Op) -> Result<Option<Region>> {
-    let size = a.bounds().union(&b.bounds());
-    let tol = ((size.width() + size.height()) * 1e-6).max(1e-12);
-    let (ta, tb) = (tess(a, tol), tess(b, tol));
-    if boundaries_meet(&ta, &tb, tol * 10.0)? {
-        return Ok(None);
-    }
-    let keep = |loops: &[HatchLoop], pts: &[Vec<Vec2>], other: &[Vec<Vec2>], want_inside: bool| -> Vec<HatchLoop> {
-        loops.iter().zip(pts).filter(|(_, p)| probe(p).is_some_and(|q| inside(other, q) == want_inside)).map(|(l, _)| l.clone()).collect()
+/// Exact 2D boolean combination of two line+arc regions.
+fn combine(a: &Region, b: &Region, op: Op) -> Result<Region> {
+    let bool_op = match op {
+        Op::Union => BoolOp::Union,
+        Op::Subtract => BoolOp::Subtract,
+        Op::Intersect => BoolOp::Intersect,
     };
-    let mut loops = match op {
-        Op::Union => [keep(&a.loops, &ta, &tb, false), keep(&b.loops, &tb, &ta, false)].concat(),
-        Op::Subtract => [keep(&a.loops, &ta, &tb, false), keep(&b.loops, &tb, &ta, true)].concat(),
-        Op::Intersect => [keep(&a.loops, &ta, &tb, true), keep(&b.loops, &tb, &ta, true)].concat(),
-    };
-    if loops.len() > MAX_REGION_LOOPS {
+    let polys = boolean_regions(&a.polylines(), &b.polylines(), bool_op).map_err(|e| match e {
+        BoolError::TooComplex => other("These regions are too complex to combine."),
+        BoolError::NonFinite => other("Regions with non-finite coordinates can't be combined."),
+    })?;
+    if polys.len() > MAX_REGION_LOOPS {
         return Err(other("Too many loops."));
     }
-    loops.retain(|l| l.vertices.len() >= 2);
+    let loops: Vec<HatchLoop> = polys
+        .into_iter()
+        .filter(|p| p.vertices.len() >= 2)
+        .map(|p| HatchLoop { vertices: p.vertices, outer: true, boundary_flags: None, sources: Vec::new() })
+        .collect();
     let mut r = Region { loops };
     if !r.renest() {
         return Err(other("These regions are too complex to combine."));
     }
-    Ok(Some(r))
+    Ok(r)
 }
-
-const OVERLAP: &str = "Combining regions whose boundaries overlap is not available yet.";
 
 /// Replace the first region with `r` (or erase it when empty) and erase the others.
 fn apply(s: &mut Session, keep: Handle, r: Region, erase: &[Handle]) -> Result<()> {
@@ -155,7 +106,7 @@ fn fold(s: &mut Session, hs: &[Handle], op: Op) -> Result<Value> {
     let Some(((h0, first), rest)) = rs.split_first() else { return Err(other("Select at least one region.")) };
     let mut acc = first.clone();
     for (_, r) in rest {
-        acc = combine(&acc, r, op)?.ok_or_else(|| other(OVERLAP))?;
+        acc = combine(&acc, r, op)?;
     }
     let all: Vec<Handle> = rs.iter().map(|(h, _)| *h).collect();
     let empty = acc.loops.is_empty();
@@ -177,7 +128,10 @@ fn run_intersect(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn handles(p: &Value, key: &str) -> Result<Vec<Handle>> {
     let a = p.get(key).and_then(Value::as_array).ok_or_else(|| bad("subtract", format!("`{key}` (array of handles) is required")))?;
-    a.iter().map(|v| super::super::curves::handle_value(v).ok_or_else(|| bad("subtract", format!("`{key}`: {v} is not a handle")))).collect()
+    a.iter()
+        .map(|v| super::super::curves::handle_value(v).ok_or_else(|| bad("subtract", format!("`{key}`: {v} is not a handle"))))
+        .collect::<Result<Vec<_>>>()
+        .map(super::super::distinct)
 }
 
 fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value> {
@@ -185,13 +139,13 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
     let Some(((h0, first), rest)) = a.split_first() else { return Err(other("Select regions to subtract from.")) };
     let mut acc = first.clone();
     for (_, r) in rest {
-        acc = combine(&acc, r, Op::Union)?.ok_or_else(|| other(OVERLAP))?;
+        acc = combine(&acc, r, Op::Union)?;
     }
     for (h, r) in &b {
         if a.iter().any(|(x, _)| x == h) {
             return Err(other("A region can't be subtracted from itself."));
         }
-        acc = combine(&acc, r, Op::Subtract)?.ok_or_else(|| other(OVERLAP))?;
+        acc = combine(&acc, r, Op::Subtract)?;
     }
     let all: Vec<Handle> = a.iter().chain(&b).map(|(h, _)| *h).collect();
     let empty = acc.loops.is_empty();
@@ -275,6 +229,8 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let f = |v: f64| super::fmt_d(s, v);
+    // Moments of inertia are not lengths: a plain number in feet-and-inches units, as a volume is.
+    let moment = |v: f64| super::fmt_volume(s, v);
     let mut out = Vec::new();
     let mut lines = Vec::new();
     for (h, r) in &rs {
@@ -299,7 +255,7 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
         }));
         lines.push(format!(
             "----------------   REGIONS   ----------------\nArea:                    {}\nPerimeter:               {}\nBounding box:         X: {}  --  {}\n                      Y: {}  --  {}\nCentroid:             X: {}\n                      Y: {}\nMoments of inertia:   X: {}\n                      Y: {}\nProduct of inertia:  XY: {}\nRadii of gyration:    X: {}\n                      Y: {}\nPrincipal moments and X-Y directions about centroid:\n                      I: {} along [{:.4} {:.4}]\n                      J: {} along [{:.4} {:.4}]",
-            f(m.area),
+            super::fmt_area(s, m.area),
             f(m.perimeter),
             f(m.bounds.min.x),
             f(m.bounds.max.x),
@@ -307,15 +263,15 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
             f(m.bounds.max.y),
             f(c.x),
             f(c.y),
-            f(m.ixx),
-            f(m.iyy),
-            f(m.ixy),
+            moment(m.ixx),
+            moment(m.iyy),
+            moment(m.ixy),
             f(gyr(m.ixx)),
             f(gyr(m.iyy)),
-            f(i1),
+            moment(i1),
             ang.cos(),
             ang.sin(),
-            f(i2),
+            moment(i2),
             -ang.sin(),
             ang.cos(),
         ));

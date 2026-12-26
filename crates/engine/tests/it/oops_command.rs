@@ -115,7 +115,7 @@ fn the_delete_key_and_block_feed_oops_too() {
 
 #[test]
 fn an_object_an_undo_took_away_stays_away() {
-    // U past the line's creation: its handle is free again.
+    // U past the line's creation: the line is gone, and its handle is not given out again.
     let mut s = session();
     s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
     let x = handles(&s)[0];
@@ -125,12 +125,12 @@ fn an_object_an_undo_took_away_stays_away() {
     assert!(handles(&s).is_empty());
     assert_eq!(oops(&mut s), json!({ "restored": 0 }));
     assert!(handles(&s).is_empty());
-    // A new object takes the handle.
+    // A new object gets a handle of its own (#4010), and the line still stays away.
     s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
-    assert_eq!(handles(&s), [x]);
+    assert!(handles(&s).len() == 1 && !handles(&s).contains(&x));
     assert_eq!(oops(&mut s), json!({ "restored": 0 }));
-    assert!(matches!(s.doc().unwrap().entity(x).map(|e| &e.kind), Some(EntityKind::Circle(_))));
-    // A block's object takes the handle: one erased object of two, one of a block's two.
+    assert!(s.doc().unwrap().entity(x).is_none());
+    // Nor does a block's new object take the handle: one erased object of two, one of a block's two.
     for (erased, in_block) in [(2, 1), (1, 2)] {
         let mut s = session();
         for y in 0..erased {
@@ -147,10 +147,28 @@ fn an_object_an_undo_took_away_stays_away() {
             s.cmdline("(entmake '((0 . \"LINE\") (8 . \"0\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0)))").unwrap();
         }
         s.cmdline("(entmake '((0 . \"ENDBLK\")))").unwrap();
-        assert!(s.doc().unwrap().block("BX").is_some_and(|b| b.entities.contains(hs[0])), "{erased} {in_block}");
+        assert!(
+            s.doc().unwrap().block("BX").is_some_and(|b| b.entities.len() == in_block && !hs.iter().any(|h| b.entities.contains(*h))),
+            "{erased} {in_block}"
+        );
         assert_eq!(oops(&mut s), json!({ "restored": 0 }), "{erased} {in_block}");
         assert!(handles(&s).is_empty());
     }
+}
+
+#[test]
+fn an_object_redone_back_into_the_drawing_can_return() {
+    // U past the line's creation and REDO both steps: the erase OOPS undoes is the drawing's again.
+    let mut s = session();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let x = handles(&s)[0];
+    s.execute("erase", &json!({ "handles": [x.hex()] })).unwrap();
+    for step in ["u", "u", "redo", "redo"] {
+        s.execute(step, &json!({})).unwrap();
+    }
+    assert!(handles(&s).is_empty());
+    assert_eq!(oops(&mut s), json!({ "restored": 1 }));
+    assert_eq!(handles(&s), [x]);
 }
 
 #[test]

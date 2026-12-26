@@ -41,6 +41,75 @@ pub struct DImage {
     pub clips: Vec<Vec<Vec2>>,
     /// Fade towards the background, percent (0..=100).
     pub fade: u8,
+    /// Its brightness and contrast, applied to the pixels where they are drawn.
+    pub tone: Tone,
+    /// The image object itself, also inside a block or a viewport, where [`DPrim::handle`] is
+    /// another's or [`VIEWPORT_CONTENT`]: which one a preview of new settings applies to.
+    pub object: Handle,
+}
+
+/// An image's brightness and contrast, each 0..=100; 50 leaves the pixels as the file has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tone {
+    pub brightness: u8,
+    pub contrast: u8,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone { brightness: 50, contrast: 50 }
+    }
+}
+
+impl Tone {
+    /// What a value from 0 to 1 becomes, before it is held to that range: `slope` times it plus
+    /// `offset`.
+    fn line(self) -> (f64, f64) {
+        let shift = (f64::from(self.brightness.min(100)) - 50.0) / 100.0;
+        let slope = match self.contrast.min(100) {
+            100 => f64::from(u16::MAX),
+            c => (f64::from(c) / 100.0 * std::f64::consts::FRAC_PI_2).tan(),
+        };
+        (slope, (shift - 0.5) * slope + 0.5 + shift)
+    }
+
+    /// Whether it turns different values into the same darkest or lightest one. Then averaging
+    /// pixels before it is applied is not the same as after.
+    pub fn clips(self) -> bool {
+        let (slope, offset) = self.line();
+        // Within half a step of the 256 values it makes no difference.
+        const NEAR: f64 = 0.5 / 255.0;
+        offset < -NEAR || slope + offset > 1.0 + NEAR
+    }
+
+    /// The new value of each red, green or blue value; `None` when nothing changes.
+    ///
+    /// Contrast spreads the values from (or draws them to) the middle: 0 leaves one grey, 100
+    /// only the darkest and lightest value. Brightness moves them all: 0 is black, 100 white.
+    /// Half of it moves the value before the contrast is applied and half after, so a brighter
+    /// image keeps more light pixels at a high contrast and is a lighter grey at contrast 0.
+    pub fn table(self) -> Option<[u8; 256]> {
+        if self == Tone::default() {
+            return None;
+        }
+        let (slope, offset) = self.line();
+        let mut out = [0u8; 256];
+        for (v, o) in (0u8..=255).zip(out.iter_mut()) {
+            let x = f64::from(v) / 255.0 * slope + offset;
+            *o = (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+        Some(out)
+    }
+
+    /// `rgba` (four bytes to the pixel) with this tone; the opacity bytes stay.
+    pub fn apply(self, rgba: &mut [u8]) {
+        let Some(table) = self.table() else { return };
+        for px in rgba.as_chunks_mut::<4>().0 {
+            for v in &mut px[..3] {
+                *v = table[usize::from(*v)];
+            }
+        }
+    }
 }
 
 impl DImage {
@@ -79,7 +148,8 @@ pub struct DPrim {
     /// Lineweight in mm (0 = thinnest).
     pub lw: f32,
     /// Transparency in percent (0 = opaque, at most 90): the object's own, its layer's when
-    /// ByLayer, the block reference's when ByBlock. Always 0 unless [`Options::transparency`].
+    /// ByLayer, the block reference's when ByBlock, with [`Options::transparency`]; on an
+    /// [`Options::on_screen`] build, at least the locked-layer fade (LAYLOCKFADECTL). Otherwise 0.
     pub transparency: u8,
     pub kind: Kind,
     pub start: u32,
@@ -106,10 +176,22 @@ pub struct DisplayList {
     pub sheet: Option<Sheet>,
     /// Block contents expanded while building (see [`MAX_BLOCK_EXPANSION`]).
     pub expanded: usize,
-    /// The expansion budget was spent: block contents past it are not in the list. The screen,
-    /// plots and exports draw what is here; the CLI and the control channel report this, so an
-    /// output that leaves contents out is never silent (#1070).
+    /// The block-expansion budget, the point budget ([`crate::MAX_DISPLAY_POINTS`]) or the
+    /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
+    /// are not in the list; or a dashed run was drawn continuous past a dash limit
+    /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
+    /// the point budget ([`pen::apply`]). The screen,
+    /// plots and exports draw what is here; the control channel and the MCP render report this,
+    /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
+    /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
+    /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
+    /// 50,000 periods) are not counted.
+    pub undashed: usize,
+    /// Dash pattern elements a build for the screen of model space visited, of
+    /// [`crate::MAX_DASH_ELEMENTS`]; 0 for other lists.
+    pub dash_elements: usize,
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,
@@ -129,12 +211,19 @@ pub struct PlotText {
     pub bounds: Bounds2,
     /// The glyph; its origin and em axes are in world coordinates.
     pub glyph: cadcraft_fonts::TextGlyph,
+    /// The characters it shows after `glyph.ch`: a font can join a letter and its marks into one
+    /// glyph. At most [`PlotText::MAX_JOINED`]; empty for most glyphs. Boxed
+    /// to keep this struct small enough for a full list in the web build's 32-bit memory.
+    pub joined: Box<str>,
 }
 
 impl PlotText {
     pub const NONE: u32 = u32::MAX;
     /// [`PlotText::prim`] of a glyph cut by a viewport edge.
     pub const CLIPPED: u32 = u32::MAX - 1;
+    /// Most characters kept in [`PlotText::joined`], well above any real cluster: a PDF character
+    /// map entry holds at most 512 bytes of UTF-16.
+    pub const MAX_JOINED: usize = 100;
 }
 
 impl DPrim {
@@ -169,10 +258,41 @@ impl DisplayList {
         }
     }
     /// The boundary of a filled primitive ([`Kind::Tris`], [`Kind::Mask`]) as closed polylines,
-    /// for highlighting it; empty for other kinds.
+    /// for highlighting it (the bounding box of a very large one); empty for other kinds.
     pub fn fill_outlines(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
         match p.kind {
             Kind::Tris | Kind::Mask => outline::fill_outlines(self.points(p)),
+            _ => Vec::new(),
+        }
+    }
+    /// The boundary of a filled primitive as [`DisplayList::fill_outlines`] gives it, but the real one
+    /// of a very large fill too, for picking and selecting it. Only past 2 million triangle
+    /// vertices, as a very long wide polyline can have, is it still the bounding box.
+    pub fn fill_boundary(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => outline::fill_boundary(self.points(p)),
+            _ => Vec::new(),
+        }
+    }
+    /// [`DisplayList::fill_boundary`] inside `win`: what lies in `win` of the boundary of the
+    /// region filled. Only the triangles whose box meets `win` are outlined: an edge in `win`
+    /// belongs only to such triangles, so it is boundary here when it is in the whole outline,
+    /// and the edges left by the others lie on them, outside `win`. A pick near a point outlines
+    /// the part of a wide polyline of twenty thousand vertices around it, not all of it.
+    pub fn fill_boundary_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => {
+                let near: Vec<Vec2> = self
+                    .points(p)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|t| Bounds2::from_points(t.iter().copied()).intersects(win))
+                    .flatten()
+                    .copied()
+                    .collect();
+                outline::fill_boundary(&near)
+            }
             _ => Vec::new(),
         }
     }
@@ -207,4 +327,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.pens.extend(src.pens);
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
+    dst.truncated |= src.truncated;
+    dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

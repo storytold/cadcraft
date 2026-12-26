@@ -23,6 +23,7 @@ fn hatch(loops: Vec<HatchLoop>, associative: bool) -> Hatch {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: Vec::new(),
+        pixel_size: None,
     }
 }
 
@@ -41,8 +42,8 @@ fn source_boundary_objects_roundtrip() {
     let outer = poly(&mut d, square(0.0, 20.0));
     let island = poly(&mut d, square(5.0, 5.0));
     let loops = vec![
-        HatchLoop { vertices: square(0.0, 20.0), outer: true, sources: vec![outer] },
-        HatchLoop { vertices: square(5.0, 5.0), outer: false, sources: vec![island] },
+        HatchLoop { vertices: square(0.0, 20.0), outer: true, boundary_flags: None, sources: vec![outer] },
+        HatchLoop { vertices: square(5.0, 5.0), outer: false, boundary_flags: None, sources: vec![island] },
     ];
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(loops.clone(), true))).expect("add");
     // A non-associative hatch writes no sources; a source that is gone isn't written.
@@ -79,7 +80,7 @@ fn join(p: &[(i32, String)]) -> String {
 fn sources_after_spline_fit_data_and_hostile_counts() {
     let mut d = Drawing::new_imperial();
     let outer = poly(&mut d, square(0.0, 20.0));
-    let loops = vec![HatchLoop { vertices: square(0.0, 20.0), outer: true, sources: vec![outer] }];
+    let loops = vec![HatchLoop { vertices: square(0.0, 20.0), outer: true, boundary_flags: None, sources: vec![outer] }];
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(loops, true))).expect("add");
     let p = pairs(&write_dxf(&d));
     let start = p.iter().position(|(c, v)| *c == 0 && v == "HATCH").expect("HATCH");
@@ -95,8 +96,24 @@ fn sources_after_spline_fit_data_and_hostile_counts() {
     };
     let src = format!("97\n1\n330\n{}\n", outer.hex());
     // An edge boundary: one spline edge with two fit points.
-    let spline = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n96\n4\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n97\n2\n11\n0\n21\n0\n11\n0\n21\n20\n";
+    let spline = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n97\n2\n11\n0\n21\n0\n11\n0\n21\n20\n";
     assert_eq!(hatches(&with(spline, &src))[0].loops[0].sources, vec![outer]);
+    // No fit data: the 97 after the control points is the source count, not a fit
+    // count (pre-2010 files carry no fit block). Reading it as one loses the sources.
+    let spline_no_fit = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n";
+    assert_eq!(hatches(&with(spline_no_fit, &src))[0].loops[0].sources, vec![outer]);
+    // An explicit zero fit count on a non-final spline edge, followed by the next
+    // edge, is skipped by the next edge's seek_code(72) — not read as a zero
+    // source count that truncates the loop.
+    let spline_zero_fit = format!("{}97\n0\n72\n1\n10\n0\n20\n0\n11\n1\n21\n1\n", spline_no_fit.replacen("93\n1\n", "93\n2\n", 1));
+    assert_eq!(hatches(&with(&spline_zero_fit, &src))[0].loops[0].sources, vec![outer]);
+    // A zero fit count on the final spline edge, followed by the source count:
+    // the 97 0 reads as the (empty) fit block, and the sources still follow.
+    let spline_final_zero_fit = format!("{spline_no_fit}97\n0\n");
+    assert_eq!(hatches(&with(&spline_final_zero_fit, &src))[0].loops[0].sources, vec![outer]);
+    // Fit points followed by tangent groups, then the sources.
+    let spline_tangents = format!("{spline}41\n0\n42\n0\n41\n0\n42\n0\n");
+    assert_eq!(hatches(&with(&spline_tangents, &src))[0].loops[0].sources, vec![outer]);
     let poly_loop = join(&p[at..end]);
     // Hostile: a huge count, unparsable and zero handles; a negative count.
     let back = with(&poly_loop, "97\n999999999999\n330\nZZZ\n330\n0\n330\n1F\n");
@@ -120,17 +137,18 @@ fn record(p: &[(i32, String)], kind: &str, h: Handle) -> Vec<(i32, String)> {
 /// the fill along in AutoCAD (dynamic blocks).
 #[test]
 fn a_hatch_in_a_block_keeps_its_boundary_and_the_boundary_its_reactor() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_imperial();
     let mut b = Block::new("Tag");
     let outline = d.new_handle();
     let fill = d.new_handle();
     let k = EntityKind::LwPolyline(LwPolyline { vertices: square(0.0, 10.0), closed: true, const_width: 0.0, elevation: 0.0, plinegen: false });
     b.entities.push(Entity::new(outline, k));
-    let loops = vec![HatchLoop { vertices: square(0.0, 10.0), outer: true, sources: vec![outline] }];
+    let loops = vec![HatchLoop { vertices: square(0.0, 10.0), outer: true, boundary_flags: None, sources: vec![outline] }];
     b.entities.push(Entity::new(fill, EntityKind::Hatch(hatch(loops, true))));
     d.blocks.insert("Tag".into(), std::sync::Arc::new(b));
     // A model-space hatch whose source is in the block is not linked to it.
-    let stray = vec![HatchLoop { vertices: square(0.0, 10.0), outer: true, sources: vec![outline] }];
+    let stray = vec![HatchLoop { vertices: square(0.0, 10.0), outer: true, boundary_flags: None, sources: vec![outline] }];
     let other = d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(stray, true))).expect("add");
     let p = pairs(&write_dxf(&d));
     let poly = record(&p, "LWPOLYLINE", outline);

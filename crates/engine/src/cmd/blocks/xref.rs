@@ -9,9 +9,10 @@
 mod bind;
 pub(crate) mod load;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, XrefStatus};
+use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, Space, XrefStatus};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -34,7 +35,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("-xref", "External References", run_dash_xref)
             .alias(&["-xr"])
-            .params("{option: \"?\"|bind|detach|path|unload|reload|overlay|attach|type, names?: \"A,B*\" (default *), path? (path, attach, overlay), insert?: bool (bind: Insert type), overlay?: bool (type), at?, scale?, rotation? (attach)}")
+            .params("{option: \"?\"|bind|detach|path|unload|reload|overlay|attach|type, names?: \"A,B*\" (default *), exact?: bool (names are literal xref names, no wildcards or commas), path? (path, attach, overlay), insert?: bool (bind: Insert type), overlay?: bool (type), at?, scale?, rotation? (attach)}")
             .interactive(|_| Ok(Box::new(XrefM::new("-XREF", XStage::Option)))),
         CommandSpec::new("xbind", "Bind...", run_xbind)
             .menu(&["Modify", "Object", "External Reference", "Bind..."])
@@ -51,6 +52,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 
 /// Load the xrefs of drawing `i`, just opened (OPEN): the opened state counts as saved, and the
 /// view frames the drawing with them, unless the drawing opened on the view it was saved at.
+/// When the drawing with its xrefs is too large for a view, the view stays as OPEN left it and
+/// the command line says so, once: not again when OPEN already said it of the drawing alone.
 pub(crate) fn after_open(s: &mut Session, i: usize) {
     let px = s.viewport_px;
     let Some(st) = s.docs.get_mut(i) else { return };
@@ -58,22 +61,57 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     let path = st.path.clone();
+    // Fit in the frame of the saved twist, which open_drawing has restored.
+    let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.model_view().twist);
+    // open_drawing has already said so when the shown view was the refused Model fit.
+    let host_too_large = st.view_refused();
+    // Room labels corrected on opening are a change to save.
+    let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
     let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
-    st.saved = st.doc.clone();
+    if unchanged {
+        st.saved = st.doc.clone();
+    }
     let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-    if !ext.is_empty() && crate::view::saved_view(&st.doc).is_none() {
-        // Fit in the frame of the saved twist, which open_drawing has restored.
-        let twist = st.view().twist;
-        let (center, w, h) = crate::View::twisted_box(ext, twist);
-        st.set_view_quiet(crate::View { center, height: (h.max(w * px.1 / px.0.max(1.0)) * 1.1).max(1e-6), twist });
+    if refit && !ext.is_empty() {
+        // Extents too large for a view keep the view open_drawing chose.
+        match crate::view::open_fit(ext, twist, px) {
+            Some(v) => {
+                st.set_model_view_quiet(v);
+                st.open_fit_refused = false;
+            }
+            None => st.open_fit_refused = true,
+        }
+    }
+    // Said only when the view shown is the one refused: not for a layout's own fit.
+    let too_large = st.view_refused() && !host_too_large;
+    // A layout shown with no sheet view of its own was fitted before the xrefs came in: fit it
+    // again with them. One saved at a sheet view keeps it.
+    if let cadcraft_doc::Space::Paper(name) = st.space.clone()
+        && st.doc.layout(&name).is_some_and(|l| crate::view::sheet_view(l).is_none())
+    {
+        crate::cmd::view::fit_paper_view(st, px);
     }
     echo_all(s, &out);
+    if too_large {
+        s.echo(crate::view::OPEN_TOO_LARGE);
+    }
 }
 
 /// The file a reference saved as `path` in a drawing at `host` is read from, if there is one
 /// (xrefs and raster images look in the same places).
 pub(crate) fn find_file(path: &str, host: Option<&str>) -> Option<std::path::PathBuf> {
     load::find(path, host.map(std::path::Path::new), false).ok()
+}
+
+/// [`find_file`], searching folders for the name in other letter case only while `searches` lasts: a hostile drawing can
+/// name any number of files that are not there, each of them a whole folder to go through.
+pub(crate) fn find_file_within(path: &str, host: Option<&str>, searches: &mut usize) -> Option<std::path::PathBuf> {
+    let (files, _) = load::candidates(path, host.map(std::path::Path::new), false);
+    let spelled = files.into_iter().find(|p| crate::file_access::check_read(p).is_ok() && p.is_file());
+    spelled.or_else(|| {
+        *searches = searches.checked_sub(1)?;
+        find_file(path, host)
+    })
 }
 
 /// The open drawing's path (xref paths are relative to its folder).
@@ -124,6 +162,38 @@ fn describe(d: &Drawing, b: &Block, host: Option<&str>) -> Value {
         "references": refs,
         "objects": b.entities.len(),
     })
+}
+
+/// Whether xref `b` should show objects but has none: not found, not readable or never loaded. One
+/// unloaded on purpose is not missing. A nested xref is a plain `xref|name` block here: only the
+/// status of its failed load tells it from the other blocks (an overlay is not meant to load).
+fn is_missing(b: &Block) -> bool {
+    match b.xref_status {
+        XrefStatus::NotFound | XrefStatus::Unresolved => b.xref_path.is_some() || b.name.contains('|'),
+        XrefStatus::NotLoaded => b.xref_path.is_some() && !b.name.contains('|'),
+        XrefStatus::Loaded | XrefStatus::Unloaded => false,
+    }
+}
+
+/// The missing xrefs ([`is_missing`]) that `sheets` ("Model" or layout names) draw, directly or
+/// through other blocks and xrefs ([`cadcraft_render::plotted_blocks`]), each with the sheets it is
+/// missing from. A circular reference is not missing. Once its parent is bound, a nested xref is an
+/// ordinary block and is not listed.
+pub(crate) fn missing_on(d: &Drawing, sheets: &[String]) -> Vec<Value> {
+    if !d.blocks.values().any(|b| is_missing(b)) {
+        return Vec::new();
+    }
+    let mut found: BTreeMap<&str, (&Block, Vec<&str>)> = BTreeMap::new();
+    for sheet in sheets {
+        let space = if sheet == "Model" { Space::Model } else { Space::Paper(sheet.clone()) };
+        for b in cadcraft_render::plotted_blocks(d, &space).into_iter().filter(|b| is_missing(b)) {
+            let on = &mut found.entry(&b.name).or_insert_with(|| (b, Vec::new())).1;
+            if !on.contains(&sheet.as_str()) {
+                on.push(sheet);
+            }
+        }
+    }
+    found.into_iter().map(|(name, (b, on))| json!({ "name": name, "path": b.xref_path, "status": b.xref_status.label(), "sheets": on })).collect()
 }
 
 fn echo_all(s: &mut Session, out: &[Outcome]) {
@@ -201,6 +271,46 @@ fn run_xattach(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The xrefs a JSON call names (`names`, default all); an error when none match.
 fn named(s: &Session, cmd: &str, p: &Value) -> Result<Vec<String>> {
+    if p.get("exact").and_then(Value::as_bool) == Some(true) {
+        let lits: Vec<&str> = match p.get("names") {
+            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+            Some(Value::String(t)) => vec![t.as_str()],
+            _ => str_param(p, "name").into_iter().collect(),
+        };
+        let d = s.doc()?;
+        let mut names = Vec::new();
+        let mut selected = std::collections::HashSet::new();
+        // Symbol names are case-insensitive: two xrefs that differ only by case can't be loaded together.
+        let mut folded = std::collections::HashMap::new();
+        for literal in &lits {
+            if let Some(block) = xrefs(d).find(|block| block.name == *literal) {
+                if let Some(first) = folded.insert(block.name.to_ascii_lowercase(), block.name.clone()).filter(|f| *f != block.name) {
+                    return Err(bad(cmd, format!("xref names \"{first}\" and \"{}\" differ only by case", block.name)));
+                }
+                if selected.insert(block.name.clone()) {
+                    names.push(block.name.clone());
+                }
+                continue;
+            }
+            let normalized = literal.to_ascii_lowercase();
+            let mut matches = xrefs(d).filter(|block| block.name.to_ascii_lowercase() == normalized);
+            if let Some(block) = matches.next() {
+                if matches.next().is_some() {
+                    return Err(bad(cmd, format!("xref name \"{literal}\" is ambiguous ignoring case")));
+                }
+                if let Some(first) = folded.insert(block.name.to_ascii_lowercase(), block.name.clone()).filter(|f| *f != block.name) {
+                    return Err(bad(cmd, format!("xref names \"{first}\" and \"{}\" differ only by case", block.name)));
+                }
+                if selected.insert(block.name.clone()) {
+                    names.push(block.name.clone());
+                }
+            }
+        }
+        if names.is_empty() {
+            return Err(bad(cmd, format!("no xref named \"{}\"", lits.join(","))));
+        }
+        return Ok(names);
+    }
     let pattern = match p.get("names") {
         Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
         Some(Value::String(t)) => t.clone(),
@@ -221,6 +331,19 @@ fn run_xref(s: &mut Session, _p: &Value) -> Result<Value> {
         s.echo("No xrefs are attached.");
     }
     Ok(r)
+}
+
+/// An error when two of `names` (or, with `all`, one of them and any other attached xref) differ only
+/// by case: symbol names are case-insensitive, so such xrefs cannot be handled together, and the
+/// command must refuse before it changes anything.
+fn refuse_case_clash(d: &Drawing, cmd: &str, names: &[String], all: bool) -> Result<()> {
+    let others: Vec<&str> = if all { xrefs(d).map(|b| b.name.as_str()).collect() } else { names.iter().map(String::as_str).collect() };
+    for n in names {
+        if let Some(o) = others.iter().find(|o| *o != n && o.eq_ignore_ascii_case(n)) {
+            return Err(bad(cmd, format!("xref names \"{n}\" and \"{o}\" differ only by case")));
+        }
+    }
+    Ok(())
 }
 
 fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
@@ -252,11 +375,13 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "detach" | "d" => {
             let names = named(s, "-xref", p)?;
+            refuse_case_clash(s.doc()?, "-xref", &names, true)?;
             let mut erased = 0;
             for n in &names {
                 erased += load::detach(s.doc_mut()?, n);
                 s.echo(format!("Xref \"{n}\" detached."));
             }
+            crate::cmd::image::prune_pictures(s.doc_mut()?);
             s.set_selection(Vec::new());
             Ok(json!({ "detached": names, "erased": erased }))
         }
@@ -264,18 +389,21 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let names = named(s, "-xref", p)?;
             let insert = bool_or(p, "insert", false);
             let mut d = s.doc()?.clone();
+            let mut notes = Vec::new();
             for n in &names {
-                bind::bind(&mut d, n, insert).map_err(|e| bad("-xref", e))?;
+                notes.extend(bind::bind(&mut d, n, insert)?);
             }
             *s.doc_mut()? = d;
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
             }
+            notes.into_iter().for_each(|n| s.echo(n));
             Ok(json!({ "bound": names }))
         }
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("-xref", "`path` is required"))?.to_string();
             let names = named(s, "-xref", p)?;
+            refuse_case_clash(s.doc()?, "-xref", &names, false)?;
             let d = s.doc_mut()?;
             for n in &names {
                 if let Some(b) = d.blocks.get_mut(n) {
@@ -344,15 +472,13 @@ fn run_xbind(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("xbind", format!("no xref-dependent symbol matches \"{pattern}\"")));
     }
     let mut d = s.doc()?.clone();
-    let mut bound = Vec::new();
-    for n in &names {
-        bound.push(bind::xbind(&mut d, sym, n).map_err(|e| bad("xbind", e))?);
-    }
+    let bound = bind::xbind(&mut d, sym, &names).map_err(|e| bad("xbind", e))?;
     *s.doc_mut()? = d;
     s.echo(format!("{} symbol(s) bound.", bound.len()));
     Ok(json!({ "bound": bound }))
 }
 
+/// Open the file a selected reference points at, as its own drawing.
 fn run_xopen(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let name = match str_param(p, "name") {
@@ -374,6 +500,9 @@ fn run_xopen(s: &mut Session, p: &Value) -> Result<Value> {
     let file = load::find(&path, host.as_deref().map(std::path::Path::new), false).map_err(|m| match m {
         load::Missing::NotFound => bad("xopen", format!("{path}: file not found")),
         load::Missing::Refused(r) => bad("xopen", format!("{path}: not opened, {r}")),
+        load::Missing::OutsideRoots => {
+            bad("xopen", format!("{path}: not opened, automation path rejected: outside the read root (or the write root)"))
+        }
     })?;
     s.execute("open", &json!({ "path": file.to_string_lossy() }))
 }

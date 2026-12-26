@@ -1,7 +1,8 @@
-//! Wipeouts hide what is drawn before them and show their frame per WIPEOUTFRAME (issue #291).
+//! Wipeouts hide (or, when transparent, fade) what is drawn before them and show their frame per
+//! WIPEOUTFRAME (issue #291).
 
 use cadcraft_color::Rgb;
-use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space, Wipeout};
+use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space, Transparency, Wipeout};
 use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_render::raster::{RasterOptions, View, render};
 use cadcraft_render::{DisplayList, Kind, Options, build, build_plot};
@@ -57,6 +58,29 @@ fn wipeout_hides_what_is_drawn_before_it() {
     // Brought to front (drawn after the wipeout), the line shows on top.
     let (inside, _) = dark_pixels(&build(&drawing(true), &Space::Model, &Options::default()));
     assert!(inside > 0);
+}
+
+/// A transparent wipeout fades what is drawn before it instead of hiding it, as AutoCAD draws it
+/// (a 50 % wipeout is the usual way to half-tone part of a drawing); 0 % still hides it.
+#[test]
+fn transparent_wipeout_fades_what_is_drawn_before_it() {
+    // The line's pixel nearest the centre, on white paper: black where the line shows.
+    let centre = |percent: u8| {
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), line()).unwrap();
+        let common = Common { transparency: Transparency::Percent(percent), ..Common::default() };
+        d.add(&Space::Model, common, wipeout()).unwrap();
+        // Transparency drawn, as TRANSPARENCYDISPLAY (on by default) and plot transparency do.
+        let list = build(&d, &Space::Model, &Options { transparency: true, ..Options::default() });
+        let view = View { center: Vec2::new(5.0, 5.0), scale: 10.0, width: 120, height: 120 };
+        let o = RasterOptions { background: Rgb(255, 255, 255), antialias: false, ..Default::default() };
+        let pm = render(&list, &view, &o).unwrap();
+        // The diagonal crosses the centre: the darkest pixel around (60, 60) is the line's.
+        (58..=62u32).flat_map(|y| (58..=62u32).map(move |x| (x, y))).map(|(x, y)| pm.pixel(x, y).unwrap().red()).min().unwrap()
+    };
+    assert_eq!(centre(0), 255, "an opaque wipeout hides the line");
+    let faded = centre(50);
+    assert!((96..=160).contains(&faded), "a 50 % wipeout fades the line to grey, not {faded}");
 }
 
 #[test]

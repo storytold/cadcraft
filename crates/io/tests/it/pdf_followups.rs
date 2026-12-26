@@ -2,8 +2,8 @@
 //! plots draw plot style ends, joins and fills as PDF does, and hyperlinks a drawing file gives
 //! its entities (`PE_URL` extended data) become PDF link annotations.
 
-use cadcraft_doc::{Common, Drawing, EndStyle, EntityKind, Line, PlotStyle, PlotStyleTable, Space};
-use cadcraft_geom::Vec3;
+use cadcraft_doc::{Common, Drawing, EndStyle, EntityKind, Hatch, HatchLoop, Line, PlotStyle, PlotStyleTable, Space};
+use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_io::{plotter, read_dxf, write_dxf};
 use serde_json::{Value, json};
 
@@ -118,4 +118,92 @@ fn pe_url_hyperlinks_become_link_annotations() {
     let first = read.model.iter().next().unwrap().handle.hex();
     let own = uris(&pdf_doc(&read, json!({"links": [{"handle": first, "url": "https://example.org/own"}]})));
     assert!(own.contains(&"https://example.org/own".to_string()) && !own.contains(&"https://example.com/plan".to_string()), "{own:?}");
+}
+
+/// Only web and mail targets become links: a drawing's links to files, network shares, other
+/// protocols and relative targets are left out of the plot, and so is one given in the plot
+/// options. A web address written without a scheme links over https.
+#[test]
+fn pe_url_links_to_files_and_shares_are_left_out() {
+    let urls = [
+        "https://example.com/plan",
+        "mailto:office@example.com",
+        "www.example.com/site",
+        "file:///C:/plans/site.dwg",
+        "\\\\fileserver\\plans\\site.dwg",
+        "smb://fileserver/plans/site.dwg",
+        "otherapp://open?file=site.dwg",
+        "sheet2.pdf",
+    ];
+    let mut d = Drawing::new_metric();
+    let mut y = 0.0;
+    for _ in urls {
+        line(&mut d, (0.0, y), (100.0, y));
+        y += 20.0;
+    }
+    let text = with_pe_urls(&d, &urls);
+    assert_eq!(text.matches("PE_URL").count(), urls.len(), "the test drawing carries the links");
+    let read = read_dxf(text.as_bytes()).unwrap();
+    let mut pdf = uris(&pdf_doc(&read, json!({})));
+    pdf.sort();
+    assert_eq!(pdf, ["https://example.com/plan", "https://www.example.com/site", "mailto:office@example.com"], "only web and mail links");
+    // A file given in the plot options replaces the object's web link and is left out too.
+    let first = read.model.iter().next().unwrap().handle.hex();
+    let own = uris(&pdf_doc(&read, json!({"links": [{"handle": first, "url": "file:///C:/plans/site.dwg"}]})));
+    assert!(own.len() == 2 && own.iter().all(|u| !u.starts_with("file:")), "{own:?}");
+}
+
+/// A small arc plots smooth: its chords stay within a dot of a 2400 dpi plotter of the circle (#4615).
+#[test]
+fn a_small_circle_plots_without_flats() {
+    let mut d = Drawing::new_metric();
+    let r = 3.0;
+    let k = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: r });
+    d.add(&Space::Model, Common::default(), k).unwrap();
+    let doc = pdf_doc(&d, json!({"fit": false, "scale": 1.0}));
+    let mm = 72.0 / 25.4;
+    let pts: Vec<(f64, f64)> = crate::pdf_read::drawn(doc.content())
+        .iter()
+        .filter(|o| matches!(o.op.as_str(), "m" | "l"))
+        .map(|o| (o.nums[0] / mm, o.nums[1] / mm))
+        .collect();
+    let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+    let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+    assert!(pts.len() > 2 && (x1 - x0 - 2.0 * r).abs() < 0.1, "the circle at its size: {pts:?}");
+    let c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let dot = 25.4 / 2400.0;
+    for w in pts.windows(2) {
+        let mid = ((w[0].0 + w[1].0) / 2.0 - c.0, (w[0].1 + w[1].1) / 2.0 - c.1);
+        assert!(r - mid.0.hypot(mid.1) < dot, "a flat of {} mm", r - mid.0.hypot(mid.1));
+    }
+}
+
+/// A solid hatch of thousands of small discs is still filled: at the plot's own tolerance its arcs have
+/// more edges than a fill takes (#4615).
+#[test]
+fn a_hatch_of_thousands_of_discs_is_filled() {
+    let mut d = Drawing::new_metric();
+    let arc = |x: f64, y: f64| PolyVertex { bulge: 1.0, ..PolyVertex::new(Vec2::new(x, y)) };
+    let disc = |i: usize| {
+        let (x, y) = ((i % 80) as f64 * 7.0, (i / 80) as f64 * 7.0);
+        HatchLoop { vertices: vec![arc(x - 3.0, y), arc(x + 3.0, y)], outer: true, boundary_flags: None, sources: vec![] }
+    };
+    let hatch = Hatch {
+        origin: Vec2::ZERO,
+        pattern: "SOLID".into(),
+        solid: true,
+        loops: (0..4000).map(disc).collect(),
+        scale: 1.0,
+        angle: 0.0,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: None,
+        background: None,
+        pattern_lines: vec![],
+        pixel_size: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+    let doc = pdf_doc(&d, json!({"fit": false, "scale": 1.0, "paper": "A1"}));
+    assert!(crate::pdf_read::drawn(doc.content()).iter().any(|o| o.op.starts_with('f')), "nothing filled");
 }

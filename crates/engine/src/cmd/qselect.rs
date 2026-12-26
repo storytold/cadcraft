@@ -108,8 +108,9 @@ fn property(d: &Drawing, e: &Entity, name: &str) -> Option<Value> {
 
 /// Glob match, case-insensitive: `*` any run, `?` one character, `#` one digit.
 pub fn wildcard(pat: &str, text: &str) -> bool {
-    let p: Vec<char> = pat.to_lowercase().chars().take(1024).collect();
-    let t: Vec<char> = text.to_lowercase().chars().take(4096).collect();
+    // Only the characters that can match are lower-cased, so a huge text isn't copied whole.
+    let p: Vec<char> = pat.chars().take(1024).flat_map(char::to_lowercase).collect();
+    let t: Vec<char> = text.chars().take(4096).flat_map(char::to_lowercase).collect();
     // Iterative matcher with single back-track point (linear-ish, no recursion).
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
@@ -164,8 +165,19 @@ fn as_text(v: &Value) -> String {
     }
 }
 
-/// Does `prop` satisfy `op value`?
+/// Does `prop` satisfy `op value`? A colour value also equals its other spellings.
 pub fn compare(prop: &Value, op: Op, value: &Value) -> bool {
+    compare_as(prop, op, value, true)
+}
+
+/// A colour property's value equals its other spellings (`red` = `1`); another property's text
+/// is only text, so a layer named `1` is not one named `Red`.
+fn is_colour_property(name: &str) -> bool {
+    let n = norm(name);
+    n.contains("color") || n.contains("colour")
+}
+
+fn compare_as(prop: &Value, op: Op, value: &Value, colours: bool) -> bool {
     let num = matches!(prop, Value::Number(_)).then(|| as_num(prop)).flatten().zip(as_num(value));
     let ptxt = as_text(prop);
     let vtxt = as_text(value);
@@ -175,8 +187,17 @@ pub fn compare(prop: &Value, op: Op, value: &Value) -> bool {
             if ptxt.eq_ignore_ascii_case(vtxt.trim()) {
                 return true;
             }
-            // Colours: `red` = `1` = `Red`; `bylayer` = `ByLayer`.
-            match (Color::parse(&ptxt), Color::parse(vtxt.trim())) {
+            if !colours {
+                return false;
+            }
+            // Colours: `red` = `1` = `Red`; `bylayer` = `ByLayer`. No colour spelling is long, so a
+            // long text (a layer name from a file) isn't parsed, copied and split per entity.
+            const MAX_COLOR_TEXT: usize = 64;
+            let (pc, vc) = (ptxt.trim(), vtxt.trim());
+            if pc.len() > MAX_COLOR_TEXT || vc.len() > MAX_COLOR_TEXT {
+                return false;
+            }
+            match (Color::parse(pc), Color::parse(vc)) {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
             }
@@ -212,14 +233,24 @@ fn type_matches(e: &Entity, ty: Option<&str>) -> bool {
     }
 }
 
-/// The candidate objects: the whole edit space, or the current selection.
+/// The candidate objects: the whole edit space (without proxies and a layout's own viewport, which no selection takes in), or
+/// the current selection.
 fn candidates(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let apply = str_param(p, "applyTo").unwrap_or("drawing").to_ascii_lowercase();
     if apply.starts_with("sel") || apply == "current" {
         return Ok(s.selection());
     }
     let space = s.space();
-    Ok(s.doc()?.space(&space).map(|st| st.iter().take(MAX_SCAN).map(|e| e.handle).collect()).unwrap_or_default())
+    Ok(s.doc()?
+        .space(&space)
+        .map(|st| {
+            st.iter()
+                .take(MAX_SCAN)
+                .filter(|e| !crate::select::kept_as_read(&e.kind) && !crate::select::is_sheet_viewport(&space, e))
+                .map(|e| e.handle)
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 fn run_qselect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -259,7 +290,7 @@ fn run_qselect(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(pr) = &prop {
             let v = value.clone().unwrap_or(Value::String("*".into()));
             ok &= match property(d, e, pr) {
-                Some(pv) => compare(&pv, op.unwrap_or(Op::Eq), &v),
+                Some(pv) => compare_as(&pv, op.unwrap_or(Op::Eq), &v, is_colour_property(pr)),
                 // A property the object doesn't have never matches (`!=` included, like QSELECT).
                 None => false,
             };
@@ -273,7 +304,7 @@ fn run_qselect(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = match mode.as_str() {
         "exclude" => excluded,
         "append" => {
-            let mut cur = s.selection();
+            let mut cur = s.stored_selection();
             for h in matched {
                 if !cur.contains(&h) {
                     cur.push(h);
@@ -398,5 +429,28 @@ mod tests {
         assert!(!wildcard("a*d", "abc"));
         assert!(wildcard("*b*", "abc"));
         assert!(!wildcard(&"*a".repeat(500), &"b".repeat(4000)));
+    }
+}
+
+#[cfg(test)]
+mod long_text_tests {
+    use super::*;
+
+    /// A long string property is compared as text only, and a colour name still equals its index.
+    #[test]
+    fn long_values_skip_colour_parsing() {
+        let long = Value::String("x".repeat(100_000));
+        assert!(compare(&long, Op::Eq, &long));
+        assert!(!compare(&long, Op::Eq, &Value::String("red".into())));
+        assert!(compare(&Value::String("red".into()), Op::Eq, &Value::String("1".into())));
+    }
+
+    /// Padding is trimmed before the length limit, so a padded colour still matches.
+    #[test]
+    fn padded_colours_still_match() {
+        let padded = |c: &str| Value::String(format!("{}{c}{}", " ".repeat(100), " ".repeat(100)));
+        assert!(compare(&padded("red"), Op::Eq, &Value::String("1".into())));
+        assert!(compare(&Value::String("red".into()), Op::Eq, &padded("1")));
+        assert!(!compare(&padded("red"), Op::Ne, &padded("1")));
     }
 }

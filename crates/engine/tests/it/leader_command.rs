@@ -338,3 +338,65 @@ fn the_prompts_are_autocads_and_one_point_draws_nothing() {
     let s = run("", "(command \"_.LEADER\" '(0.0 0.0) \"\")");
     assert!(leaders(&s).is_empty() && mtexts(&s).is_empty());
 }
+
+/// A drawing whose current dimension style has an arrow size of 120 and whose header overrides it
+/// with `SETVAR DIMASZ 1.5`, as the other DIM* variables of [`session`] are overrides too.
+fn session_with_arrow_override() -> Session {
+    let mut s = session("");
+    for st in &mut s.doc_mut().unwrap().dim_styles {
+        st.arrow_size = 120.0;
+    }
+    s.execute("setvar", &json!({ "name": "DIMASZ", "value": 1.5 })).unwrap();
+    assert_eq!(s.doc().unwrap().dim_overrides().get("arrowSize"), Some(&json!(1.5)), "DIMASZ is a header override");
+    s
+}
+
+/// A new leader takes the drawing's DIM* overrides as a new dimension does, whichever command
+/// draws it: its hook line and its arrowhead are then the same DIMASZ long.
+#[test]
+fn a_new_leader_takes_the_headers_dimension_overrides() {
+    type Draw = fn(&mut Session);
+    let ways: [(&str, Draw); 4] = [
+        ("LEADER", |s| s.cmdline("(command \"_.LEADER\" '(0.0 0.0) '(20.0 15.0) '(35.0 30.0) \"\" \"ABC\" \"\")").unwrap()),
+        ("leader (JSON)", |s| drop(s.execute("leader", &json!({ "points": [[0, 0], [20, 15], [35, 30]], "text": "ABC" })).unwrap())),
+        ("QLEADER", |s| {
+            for t in ["QLEADER", "0,0", "20,15", "35,30", "0", "ABC", ""] {
+                s.cmdline(t).unwrap();
+            }
+        }),
+        ("qleader (JSON)", |s| drop(s.execute("qleader", &json!({ "points": [[0, 0], [20, 15], [35, 30]], "text": "ABC" })).unwrap())),
+    ];
+    for (way, draw) in ways {
+        let mut s = session_with_arrow_override();
+        draw(&mut s);
+        assert!(s.running.is_none(), "{way}: {}", s.prompt_text());
+        let l = leaders(&s).remove(0);
+        // The hook line is the overriding DIMASZ long…
+        assert!(same_points(&vertices(&l), &[[0.0, 0.0], [20.0, 15.0], [33.5, 30.0], [35.0, 30.0]]), "{way}: {l:?}");
+        // …and the leader holds the overrides, so its arrowhead is too.
+        assert_eq!(l.overrides, s.doc().unwrap().dim_overrides(), "{way}");
+        assert_eq!(l.overrides.get("arrowSize"), Some(&json!(1.5)), "{way}");
+        let d = s.doc().unwrap();
+        let drawn = d.dim_style(&l.style).unwrap().with_overrides(&l.overrides);
+        assert!(near(drawn.arrow_size, 1.5), "{way}: the arrowhead is drawn {} long", drawn.arrow_size);
+    }
+}
+
+/// The overrides a new leader took from the header are saved as one DSTYLE list on it, and a
+/// reopen reads them back.
+#[test]
+fn a_new_leaders_overrides_are_saved_as_one_dstyle_list() {
+    let mut s = session_with_arrow_override();
+    s.cmdline("(command \"_.LEADER\" '(0.0 0.0) '(20.0 15.0) '(35.0 30.0) \"\" \"ABC\" \"\")").unwrap();
+    let want = leaders(&s).remove(0).overrides;
+    assert_eq!(want.get("arrowSize"), Some(&json!(1.5)));
+    let bytes = cadcraft_io::write(s.doc().unwrap(), "out.dxf").unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert_eq!(text.lines().filter(|l| l.trim() == "DSTYLE").count(), 1, "one DSTYLE list in the drawing, the leader's");
+    let back = cadcraft_io::read(&bytes, "out.dxf").unwrap();
+    let l = back.model.iter().find_map(|e| if let EntityKind::Leader(l) = &e.kind { Some(l.clone()) } else { None }).unwrap();
+    assert_eq!(l.overrides.get("arrowSize"), Some(&json!(1.5)));
+    let was = s.doc().unwrap().dim_style(&l.style).unwrap().with_overrides(&want);
+    let now = back.dim_style(&l.style).unwrap().with_overrides(&l.overrides);
+    assert_eq!(now, was, "the leader draws the same after a save and reopen");
+}
