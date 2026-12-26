@@ -680,6 +680,7 @@ pub(crate) fn linetypes_in_copies(d: &cadcraft_doc::Drawing) -> impl Iterator<It
         .into_iter()
         .filter_map(move |key| serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")).ok())
         .flatten()
+        .filter(move |layer| d.layer(&layer.name).is_some())
         .map(|layer| layer.linetype)
 }
 

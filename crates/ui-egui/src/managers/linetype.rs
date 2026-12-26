@@ -10,7 +10,7 @@ const STATE: &str = "linetype_manager_panel";
 
 #[derive(Clone, Default)]
 struct State {
-    drawing: Option<u64>,
+    drawing: Option<(u64, u64)>,
     epoch: u64,
     global_draft: Option<String>,
     current_draft: Option<String>,
@@ -140,8 +140,10 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
             text_field(ui, crate::tl!("Dash pattern"), pattern, 4096);
             ui.label(crate::tl!("Comma-separated lengths: positive = dash, negative = gap, zero = dot."));
             let parsed = pattern_values(pattern);
-            let allowed =
-                exact_name(name.trim()) && !reserved(name.trim()) && drawing.linetype(name.trim()).is_none() && valid_description(description);
+            let allowed = exact_name(name.trim())
+                && !reserved(name.trim())
+                && drawing.linetypes.colliding(name.trim()).is_none()
+                && valid_description(description);
             if ui.add_enabled(allowed && parsed.is_some(), egui::Button::new(crate::tl!("Create"))).clicked()
                 && let Some(values) = parsed
             {
@@ -189,7 +191,7 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
                 && !reserved(target)
                 && target != original.name
                 && drawing.linetype(&original.name) == Some(&*original)
-                && (drawing.linetype(target).is_none() || target.eq_ignore_ascii_case(&original.name));
+                && drawing.linetypes.colliding_on_rename(&original.name, target).is_none();
             if ui.add_enabled(allowed, egui::Button::new(crate::tl!("Rename"))).clicked() {
                 action = Some(Action::new("linetype", json!({"rename":{"from":original.name,"to":target}})).select(target.into()).finish());
             }
@@ -214,9 +216,9 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
 }
 
 impl State {
-    fn activate(&mut self, uid: Option<u64>, current: String) {
-        if self.drawing != uid {
-            *self = Self { drawing: uid, epoch: self.epoch.wrapping_add(1), selected: current, ..Default::default() };
+    fn activate(&mut self, context: Option<(u64, u64)>, current: String) {
+        if self.drawing != context {
+            *self = Self { drawing: context, epoch: self.epoch.wrapping_add(1), selected: current, ..Default::default() };
         }
     }
 }
@@ -247,10 +249,16 @@ fn apply_actions(app: &mut CadApp, state: &mut State, actions: Vec<Action>) {
     }
 }
 
+/// Preserve the usual compact display, but never round a valid positive scale to zero.
+fn fmt_scale(value: f64) -> String {
+    let shown = super::fmt_num(value);
+    if value > 0.0 && shown == "0" { format!("{value:e}") } else { shown }
+}
+
 fn scale_field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, value: f64, label: &str, draft: &mut Option<String>) -> Option<Result<f64, ()>> {
     let label = ui.label(label);
     let id = ui.make_persistent_id(id);
-    crate::parametric::retained_expr_commit(ui, id, &super::fmt_num(value), Some(label.id), draft)
+    crate::parametric::retained_expr_commit(ui, id, &fmt_scale(value), Some(label.id), draft)
         .map(|text| text.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or(()))
 }
 
@@ -260,13 +268,13 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
         ui.label(crate::tl!("Open a drawing first."));
         return;
     };
-    let uid = app.session.state().ok().map(|s| s.uid);
+    let context = app.session.state().ok().map(|s| (s.uid, s.editor_epoch()));
     let current = drawing.header.str("CELTYPE", "ByLayer");
     let global = drawing.header.f64("LTSCALE", 1.0);
     let entity = drawing.header.f64("CELTSCALE", 1.0);
     let mut state: State = super::temp(&ctx, STATE).unwrap_or_default();
-    state.activate(uid, current.clone());
-    let scope = (uid, state.epoch);
+    state.activate(context, current.clone());
+    let scope = (context, state.epoch);
     let mut rows = vec![("ByLayer".to_string(), String::new()), ("ByBlock".to_string(), String::new())];
     rows.extend(
         drawing
@@ -428,17 +436,38 @@ mod tests {
     #[test]
     fn linetype_manager_discards_drafts_across_drawing_switches() {
         let mut state = State::default();
-        state.activate(Some(1), "ByLayer".into());
+        state.activate(Some((1, 0)), "ByLayer".into());
         state.global_draft = Some("9".into());
         state.current_draft = Some("5".into());
         state.editor = Some(Editor::New { name: "OLD".into(), description: String::new(), pattern: "1,-1".into() });
         let original_epoch = state.epoch;
-        state.activate(Some(2), "ByBlock".into());
+        state.activate(Some((2, 0)), "ByBlock".into());
         assert_eq!(state.selected, "ByBlock");
         assert!(state.global_draft.is_none() && state.current_draft.is_none() && state.editor.is_none());
-        state.activate(Some(1), "ByLayer".into());
+        state.activate(Some((1, 0)), "ByLayer".into());
         assert!(state.global_draft.is_none() && state.current_draft.is_none());
         assert_ne!(state.epoch, original_epoch);
+    }
+
+    #[test]
+    fn linetype_manager_discards_drafts_after_block_editor_context_changes() {
+        let mut state = State::default();
+        state.activate(Some((1, 0)), "ByLayer".into());
+        state.activate(Some((1, 1)), "ByLayer".into());
+        state.editor = Some(Editor::New { name: "BLOCK_ONLY".into(), description: String::new(), pattern: "1,-1".into() });
+        state.global_draft = Some("7".into());
+        let epoch = state.epoch;
+        state.activate(Some((1, 2)), "ByLayer".into());
+        assert!(state.editor.is_none() && state.global_draft.is_none());
+        assert_ne!(state.epoch, epoch);
+    }
+
+    #[test]
+    fn linetype_manager_small_positive_scale_stays_positive() {
+        for value in [0.00001, 0.000001, 1e-30] {
+            assert_eq!(fmt_scale(value).parse::<f64>().unwrap(), value);
+        }
+        assert_eq!(fmt_scale(1.25), "1.25");
     }
 
     #[test]

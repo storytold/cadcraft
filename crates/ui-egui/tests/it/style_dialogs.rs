@@ -29,6 +29,10 @@ fn menu_items_open_their_dialogs() {
     }
     app.ui.dialog = None;
     for command in ["linetype", "LT", "LTYPE"] {
+        if app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes) {
+            app.run("ui.dock", json!({"operation":"close","panel":"linetypes"})).unwrap();
+        }
+        assert!(!app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes));
         assert!(app.cmdline(command).is_none());
         assert!(app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes));
         assert!(app.ui.dialog.is_none());

@@ -258,9 +258,13 @@ fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     let layers = d.layers.iter().map(|l| l.linetype.clone());
     let dims = d.dim_styles.iter().flat_map(|t| [t.dim_linetype.clone(), t.ext_linetype1.clone(), t.ext_linetype2.clone()]);
     let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.clone()));
-    let saved_layers = d.layer_states.iter().flat_map(|s| s.layers.iter()).map(|l| l.linetype.clone());
+    // Restoring layers skips names no longer in the drawing, so orphaned snapshots cannot
+    // bring a linetype back. In particular PURGE All can free a layer and then its linetype.
+    let saved_layers = d.layer_states.iter().flat_map(|s| s.layers.iter()).filter(|l| d.layer(&l.name).is_some()).map(|l| l.linetype.clone());
     let copies = super::super::layer::linetypes_in_copies(d);
-    objects.chain(graphics).chain(inside).chain(layers).chain(saved_layers).chain(copies).chain(dims).chain(mlines)
+    let dim_vars = ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"].into_iter().map(|key| d.header.str(key, ""));
+    let plot_styles = d.plot_style_tables.iter().flat_map(|t| t.styles.iter()).filter_map(|style| style.linetype.clone());
+    objects.chain(graphics).chain(inside).chain(layers).chain(saved_layers).chain(copies).chain(dims).chain(mlines).chain(dim_vars).chain(plot_styles)
 }
 
 /// Names of the unused objects of a named kind, in table order. This is PURGE's scan; `USAGE`
@@ -282,6 +286,10 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
                 .collect()
         }
         Kind::Linetypes => {
+            // If the bounded entity scan is incomplete, no definition can be proved unused.
+            if !scan_reads_everything(d) {
+                return Vec::new();
+            }
             let used = lower(&mut linetypes_in_use(d));
             let cur = d.header.str("CELTYPE", "ByLayer");
             d.linetypes

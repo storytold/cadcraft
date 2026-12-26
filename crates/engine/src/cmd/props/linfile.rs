@@ -60,6 +60,12 @@ fn warn_missing_style(d: &Drawing, lt: &Linetype, out: &mut Loaded) {
     }
 }
 
+/// Whether reloading a definition changes anything besides the spelling of its name, which
+/// is retained. A missing definition always needs to be added.
+fn needs_put(d: &Drawing, lt: &Linetype, reload: bool) -> bool {
+    d.linetype(&lt.name).is_none_or(|old| reload && (old.description != lt.description || old.pattern != lt.pattern))
+}
+
 /// Put `lt` into `d`: added, or replacing the definition of the same name when `reload`.
 fn put(d: &mut Drawing, lt: Linetype, reload: bool, out: &mut Loaded) {
     warn_missing_style(d, &lt, out);
@@ -96,7 +102,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad("linetype", format!("linetype `{cur}` is not loaded")));
     }
-    if reload || found.iter().any(|lt| d.linetype(&lt.name).is_none()) {
+    if found.iter().any(|lt| needs_put(d, lt, reload)) {
         let d = s.doc_mut()?;
         for lt in found {
             put(d, lt, reload, &mut out);
@@ -105,7 +111,11 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         for lt in &found {
             warn_missing_style(d, lt, &mut out);
             if let Some(old) = d.linetype(&lt.name) {
-                out.kept.push(old.name.clone());
+                if reload {
+                    out.reloaded.push(old.name.clone());
+                } else {
+                    out.kept.push(old.name.clone());
+                }
             }
         }
     }
@@ -190,12 +200,11 @@ impl DashLinetype {
         if found.is_empty() {
             s.echo(format!("No linetype matching {} in {path}.", self.names));
         }
-        let d = s.doc_mut()?;
         for lt in found {
-            if d.linetype(&lt.name).is_some() {
+            if s.doc()?.linetype(&lt.name).is_some() {
                 self.reloads.push(lt);
             } else {
-                put(d, lt, false, &mut out);
+                put(s.doc_mut()?, lt, false, &mut out);
             }
         }
         for w in out.warnings.drain(..) {
@@ -264,9 +273,13 @@ impl Interactive for DashLinetype {
                 if let Some(lt) = self.reloads.pop() {
                     let name = lt.name.clone();
                     if yes {
-                        let mut out = Loaded::default();
-                        put(s.doc_mut()?, lt, true, &mut out);
-                        s.echo(format!("Linetype {name} reloaded."));
+                        if needs_put(s.doc()?, &lt, true) {
+                            let mut out = Loaded::default();
+                            put(s.doc_mut()?, lt, true, &mut out);
+                            s.echo(format!("Linetype {name} reloaded."));
+                        } else {
+                            s.echo(format!("Linetype {name} unchanged."));
+                        }
                     }
                 }
                 if self.reloads.is_empty() {

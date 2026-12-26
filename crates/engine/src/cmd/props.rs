@@ -389,6 +389,9 @@ fn define_linetype(s: &mut Session, p: &Value) -> Result<Value> {
         if replace {
             return Err(bad("linetype", "linetype no longer exists"));
         }
+        if let Some(existing) = s.doc()?.linetypes.colliding(name) {
+            return Err(bad("linetype", format!("linetype `{}` already exists", existing.name)));
+        }
         let pattern = pattern.ok_or_else(|| bad("linetype", "pattern is required"))?;
         cadcraft_doc::Linetype::simple(name, description.unwrap_or_default(), &pattern)
     };
@@ -1261,12 +1264,12 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             if ["ByBlock", "ByLayer", "Continuous"].iter().any(|n| from.eq_ignore_ascii_case(n)) {
                 return Err(bad("rename", format!("the {from} linetype cannot be renamed")));
             }
+            let old = d.linetype(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             if ["ByBlock", "ByLayer", "Continuous"].iter().any(|n| to.eq_ignore_ascii_case(n))
-                || (d.linetype(&to).is_some() && !to.eq_ignore_ascii_case(&from))
+                || d.linetypes.colliding_on_rename(&old.name, &to).is_some()
             {
                 return Err(bad("rename", format!("a linetype `{to}` already exists")));
             }
-            let old = d.linetype(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             if old.name == to {
                 return ok();
             }
@@ -1423,6 +1426,75 @@ mod tests {
         s.execute("linetype", &json!({"text":"*DASHED,Other\nA,1,-1\n"})).unwrap();
         assert!(s.redo().unwrap().is_some());
         assert!(s.doc().unwrap().linetype("REDO_ME").is_some());
+    }
+
+    #[test]
+    fn linetype_manager_purge_ignores_deleted_layers_in_saved_copies() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+        s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED"})).unwrap();
+        s.execute("layerstate.save", &json!({"name":"S"})).unwrap();
+        s.execute("layer.current", &json!({"name":"GUIDE"})).unwrap();
+        s.execute("layer.current", &json!({"name":"0"})).unwrap();
+        assert!(s.execute("linetype", &json!({"delete":"DASHED"})).is_err());
+        s.execute("purge", &json!({"type":"all"})).unwrap();
+        assert!(s.doc().unwrap().layer("GUIDE").is_none());
+        assert!(s.doc().unwrap().linetype("DASHED").is_none());
+    }
+
+    #[test]
+    fn linetype_manager_protects_dimension_variables_and_plot_styles() {
+        let mut s = Session::new();
+        for (var, name) in [("DIMLTYPE", "CUSTOM_DIM"), ("DIMLTEX1", "CUSTOM_EXT1"), ("DIMLTEX2", "CUSTOM_EXT2")] {
+            s.execute("linetype", &json!({"define":{"name":name,"pattern":[2,-1]}})).unwrap();
+            s.execute("setvar", &json!({"name":var,"value":name})).unwrap();
+        }
+        s.execute("linetype", &json!({"define":{"name":"CUSTOM_PLOT","pattern":[2,-1]}})).unwrap();
+        s.doc_mut().unwrap().plot_style_tables.push(cadcraft_doc::PlotStyleTable::named(
+            "Custom.stb",
+            "",
+            vec![cadcraft_doc::PlotStyle { name: "Special".into(), linetype: Some("CUSTOM_PLOT".into()), ..Default::default() }],
+        ));
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_PLOT"] {
+            let before = s.doc().unwrap().clone();
+            assert!(s.execute("linetype", &json!({"delete":name})).is_err());
+            assert!(s.execute("linetype", &json!({"rename":{"from":name,"to":"FREE"}})).is_err());
+            assert_eq!(s.doc().unwrap(), &before);
+        }
+        s.execute("purge", &json!({"type":"linetypes"})).unwrap();
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_PLOT"] {
+            assert!(s.doc().unwrap().linetype(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn linetype_manager_rejects_unicode_name_collisions_without_losing_redo() {
+        let mut s = Session::new();
+        for name in ["Étage", "CUSTOM", "REDO_ME"] {
+            s.execute("linetype", &json!({"define":{"name":name,"pattern":[2,-1]}})).unwrap();
+        }
+        s.undo().unwrap();
+        let before = s.doc().unwrap().clone();
+        assert!(s.execute("linetype", &json!({"define":{"name":"étage","pattern":[2,-1]}})).is_err());
+        assert!(s.execute("linetype", &json!({"rename":{"from":"CUSTOM","to":"étage"}})).is_err());
+        assert_eq!(s.doc().unwrap(), &before);
+        assert!(s.redo().unwrap().is_some());
+        s.execute("linetype", &json!({"rename":{"from":"Étage","to":"étage"}})).unwrap();
+        assert!(s.doc().unwrap().linetype("étage").is_some());
+    }
+
+    #[test]
+    fn linetype_manager_unchanged_reload_keeps_redo() {
+        let mut s = Session::new();
+        let text = "*CUSTOM,Custom\nA,2,-1\n";
+        s.execute("linetype", &json!({"text":text})).unwrap();
+        s.execute("linetype", &json!({"define":{"name":"REDO_ME","pattern":[2,-1]}})).unwrap();
+        s.undo().unwrap();
+        let before = s.doc().unwrap().clone();
+        let result = s.execute("linetype", &json!({"text":text,"reload":true})).unwrap();
+        assert_eq!(result["reloaded"], json!(["CUSTOM"]));
+        assert_eq!(s.doc().unwrap(), &before);
+        assert!(s.redo().unwrap().is_some());
     }
 
     #[test]
