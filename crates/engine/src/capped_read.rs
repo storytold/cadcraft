@@ -8,11 +8,32 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
 use cadcraft_doc::read_control::{ReadControl, ReadStage};
+
+/// Open the regular file at `path` for reading, without blocking on a special file.
+///
+/// The open is non-blocking on Unix, so a FIFO with no writer does not wait for one, and anything
+/// that is not a regular file is refused. Callers that only need to know a drawing can be read use
+/// this; [`read_capped`] reads through it.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(file)
+}
 
 /// Read at most `max` bytes from the regular file at `path`.
 ///
@@ -28,25 +49,14 @@ const CHUNK: usize = 8 << 20;
 /// [`read_capped`] in chunks, reporting the bytes read of the file's length to `control` and
 /// stopping with [`io::ErrorKind::Interrupted`] once it is cancelled.
 pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::Result<Vec<u8>> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
-    }
+    let file = open_regular(path)?;
     // Read one byte past the limit so we can tell "exactly max" from "too big" without trusting
     // the metadata length (which a device may misreport).
     let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
     // The length is only for the progress shown and the room reserved; the limit is checked on
     // the bytes read.
-    let length = meta.len();
+    let length = file.metadata()?.len();
     // Room for the file as its metadata gives it (up to the limit), so reading it doesn't grow the
     // buffer by doubling to as much as twice the file (a 164 MB drawing took a 256 MB buffer);
     // a wrong length only costs the growth it saves.
