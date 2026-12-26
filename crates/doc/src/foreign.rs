@@ -142,6 +142,11 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// The `$ACADVER` of the file when it held multileaders. An R2000 or 2004 file can hold them,
+    /// and one that did is saved with them ([`Foreign::version`] is only there with kept data, and
+    /// SAVEAS changes the drawing's own `$ACADVER`). `None` for a file that names no version, and
+    /// for a drawing made here.
+    pub mleaders: Option<String>,
     /// The visual styles in the older layout ([`old_visual_style`]) came from a file before 2013,
     /// though `version` is a later one: the drawing was opened from an autosave, which says so
     /// (#4870).

@@ -173,6 +173,8 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     d.mline_styles = src.mline_styles.clone();
     d.scales = src.scales.clone();
     d.blocks = src.blocks.clone();
+    // Written in the source's version, so its multileaders are too.
+    std::sync::Arc::make_mut(&mut d.foreign).mleaders = src.foreign.mleaders.clone();
     d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::ZERO));
     // The copied blocks keep their objects' handles, so the new ones start above them.
     let kept: Vec<Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.handle)).collect();
