@@ -14,7 +14,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+pub static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn harness(app: CadApp, render: bool) -> Harness<'static, CadApp> {
     let builder = Harness::builder().with_size(egui::vec2(900.0, 700.0));

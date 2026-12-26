@@ -201,6 +201,21 @@ fn the_new_drawing_looks_like_the_layout() {
     }
 }
 
+/// A viewport that looks at the model from below shows it mirrored, its texts, patterns and
+/// dimensions too.
+#[test]
+fn a_view_from_below_stays_mirrored() {
+    let dir = TempDir::new("exportlayout");
+    for (file, twist) in [("below.dwg", 0.0), ("below.dxf", 0.4)] {
+        let mut s = session();
+        objects(&mut s);
+        let h = viewport(&mut s, [0.5, 0.5], [10.4, 7.6], [20.0, 15.0], 0.2);
+        look(&mut s, h, |vp| (vp.from_below, vp.twist) = (true, twist));
+        let (_, new) = export(&mut s, &dir, file);
+        assert_same_picture(s.doc().unwrap(), &new);
+    }
+}
+
 /// Dashes measure the same on the sheet at any viewport scale with PSLTSCALE on, and are as long
 /// as the viewport shows them with it off, in blocks too.
 #[test]

@@ -66,6 +66,13 @@ impl Placing {
         self.scale
     }
 
+    /// The angle the view is turned by on the sheet. Mirrored, the model's X axis points the other
+    /// way, which is not a turn.
+    fn rotation(&self) -> f64 {
+        let r = self.m.rotation();
+        if self.m.is_mirroring() { cadcraft_geom::norm_angle(r + std::f64::consts::PI) } else { r }
+    }
+
     /// Whether the view is turned on the sheet.
     fn turned(&self) -> bool {
         self.m.rotation().abs() > 1e-9
@@ -106,22 +113,27 @@ impl Placing {
             }
             return Ok(Some(e));
         }
+        // Text that matches the layout's orientation is level on the sheet.
+        if e.common.matches_layout_orientation() {
+            let level = if self.m.is_mirroring() { self.rotation() } else { -self.rotation() };
+            match &mut e.kind {
+                EntityKind::Text(t) => t.rotation = level,
+                EntityKind::MText(t) => t.rotation = level,
+                _ => {}
+            }
+        }
         if depth == 0
-            && let Some(at) = self.whole(d, &e.kind)
+            && let Some(at) = self.whole(d, &e)
         {
+            // Its picture goes along as this view shows it.
+            if matches!(e.kind, EntityKind::Dimension(_)) {
+                view.parts(d, made, &mut e, depth)?;
+            }
             return self.scaled(made, e, at).map(Some);
         }
         // Text takes the height it is drawn at (a style's fixed height) before it is scaled.
         if matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Insert(_) | EntityKind::MLeader(_)) {
             e = d.anno_scaled(&e, 1.0);
-        }
-        // Text that matches the layout's orientation is level on the sheet.
-        if e.common.matches_layout_orientation() {
-            match &mut e.kind {
-                EntityKind::Text(t) => t.rotation = -self.m.rotation(),
-                EntityKind::MText(t) => t.rotation = -self.m.rotation(),
-                _ => {}
-            }
         }
         e.common.thickness *= self.scale;
         e.common.ltscale *= if matches!(e.kind, EntityKind::Insert(_)) { self.dashes_inside } else { self.dashes };
@@ -189,9 +201,27 @@ impl Placing {
     /// viewport's scale, because it has no size of its own to change: a feature control frame
     /// (its size is its style's), a point drawn at a fixed size, an OLE object that can't turn,
     /// and in a turned view a table (it has no angle), an ordinate dimension (it measures along the
-    /// axes) and a multileader with a short line to its text or block (it is drawn level).
-    fn whole(&self, d: &Drawing, k: &EntityKind) -> Option<Vec3> {
-        match k {
+    /// axes) and a multileader with a short line to its text or block (it is drawn level). In a
+    /// view from below, which shows the model mirrored, so does all that would stay readable or
+    /// keep the direction of its pattern.
+    fn whole(&self, d: &Drawing, e: &Entity) -> Option<Vec3> {
+        if self.m.is_mirroring() {
+            match &e.kind {
+                EntityKind::Insert(i) if !i.attribs.is_empty() => return Some(i.insert),
+                EntityKind::Text(_)
+                | EntityKind::MText(_)
+                | EntityKind::AttDef(_)
+                | EntityKind::Dimension(_)
+                | EntityKind::MLeader(_)
+                | EntityKind::Table(_)
+                | EntityKind::Hatch(_) => {
+                    let b = cadcraft_doc::entity_bounds(d, e, 0);
+                    return Some(if b.is_empty() { Vec3::ZERO } else { b.min.to3(0.0) });
+                }
+                _ => {}
+            }
+        }
+        match &e.kind {
             EntityKind::Tolerance(t) => Some(t.insert),
             EntityKind::Table(t) => self.turned().then_some(t.insert),
             EntityKind::Dimension(dm) => (matches!(dm.kind, DimKind::Ordinate { .. }) && self.turned()).then_some(dm.p13),
@@ -208,8 +238,8 @@ impl Placing {
     /// The reference that shows block `block`, whose base point is `base` in the space viewed.
     fn reference(&self, block: String, base: Vec3) -> EntityKind {
         let at = self.m.apply(base.xy()).to3(base.z * self.scale);
-        let scale = Vec3::new(self.scale, self.scale, self.scale);
-        EntityKind::Insert(Insert { block, insert: at, scale, rotation: self.m.rotation(), ..Default::default() })
+        let x = if self.m.is_mirroring() { -self.scale } else { self.scale };
+        EntityKind::Insert(Insert { block, insert: at, scale: Vec3::new(x, self.scale, self.scale), rotation: self.rotation(), ..Default::default() })
     }
 
     /// `e` in a block drawn at the viewport's scale. Points share one block: a drawing can have
