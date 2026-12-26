@@ -33,6 +33,109 @@ pub(super) fn styled_dimension(
     dim::geometry_with_style(dm, style, d.header.f64("DIMSCALE", 1.0), &font, paper, fill_glyphs)
 }
 
+/// The definition top-level object `e` draws from when it is a dimension drawn from its
+/// definition whose text can stand past the document's box ([`cadcraft_doc::entity_bounds`]),
+/// which has room only beside the definition points: a linear or aligned one that may move its
+/// text off the dimension line (DIMTMOVE 1 and 2, #2513), and any whose text style fixes the
+/// height of its text, as those of Revit exports do: that box has room for the height, not for a
+/// long text beside a short dimension. `shown` gives `e` as it draws at the view's annotation
+/// scale, asked only for a dimension without a block or an annotative one (which draws from its
+/// definition, whatever block it keeps). `None` for any other object; a dimension drawn from its
+/// block is measured by the block. Selection measures what these draw, and a viewport does not
+/// cull them by their box.
+pub fn dimension_past_its_box(d: &Drawing, e: &Entity, shown: impl FnOnce() -> EntityKind) -> Option<cadcraft_doc::Dimension> {
+    let from_block = |dm: &cadcraft_doc::Dimension| dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let EntityKind::Dimension(stored) = &e.kind else { return None };
+    if from_block(stored) && !cadcraft_doc::is_annotative(e) {
+        return None;
+    }
+    let EntityKind::Dimension(dm) = shown() else { return None };
+    if from_block(&dm) {
+        return None;
+    }
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    let straight = matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned);
+    let moves = straight && !dm.user_text_pos && style.text_move != 0;
+    if !moves && d.text_style(&style.text_style).is_none_or(|t| t.height <= 0.0) {
+        return None;
+    }
+    Some(dm)
+}
+
+/// The room the dimensions of block definitions take past the boxes the document gives them
+/// ([`dimension_room`]), measured so far: by nesting depth and space (a negative DIMLFAC scales
+/// the text in paper space only), the box in block coordinates of each block. Use one only while
+/// the drawing it measured is unchanged.
+#[derive(Default)]
+pub struct DimensionRoom {
+    blocks: std::collections::HashMap<(usize, bool), std::collections::HashMap<String, cadcraft_geom::Bounds2>>,
+}
+
+/// The box of what the dimensions in the block of reference `ins`, and in the blocks nested in it,
+/// draw where the document's box can miss it, in the coordinates `ins` is placed in: those
+/// [`dimension_past_its_box`] names, a dimension drawn from its definition whose text can stand
+/// past the room beside its definition points, which is all the box of a block holds of it
+/// ([`cadcraft_doc::entity_bounds`]). The text of a short dimension at the height its text style
+/// fixes stands past that room. Each copy of an array is placed as the document's box places it
+/// (its four corner copies). What a reference's clip keeps is inside its boundary, which its box
+/// holds, so a clipped reference adds nothing; neither does a dimension that is hidden itself or
+/// on a layer of its own that is off or frozen. `paper`: whether the reference is in paper space.
+/// `room` keeps the box of each block measured, so each is measured once.
+pub fn dimension_room(d: &Drawing, ins: &cadcraft_doc::Insert, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
+    reference_room(d, ins, 0, paper, room)
+}
+
+/// [`dimension_room`] of `ins` at nesting depth `depth`.
+fn reference_room(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
+    use cadcraft_geom::Bounds2;
+    if depth >= cadcraft_doc::MAX_BLOCK_DEPTH || ins.clip.as_ref().is_some_and(|c| c.active() && !c.inverted) {
+        return Bounds2::EMPTY;
+    }
+    let Some(blk) = d.block(&ins.block) else { return Bounds2::EMPTY };
+    let inner = block_room(d, blk, depth, paper, room);
+    if inner.is_empty() {
+        return Bounds2::EMPTY;
+    }
+    let m = ins.transform(blk.base.xy());
+    let one = Bounds2::from_points(inner.corners().map(|c| m.apply(c)));
+    let (rows, cols) = ins.array_size();
+    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+    [(0, 0), (0, last_col), (last_row, 0), (last_row, last_col)].into_iter().fold(Bounds2::EMPTY, |b, (r, c)| {
+        let off = ins.copy_offset(r, c);
+        b.union(&Bounds2 { min: one.min + off, max: one.max + off })
+    })
+}
+
+/// The room of the dimensions of block `blk` (drawn `depth` blocks down) and of the references
+/// nested in it, in block coordinates ([`dimension_room`]).
+fn block_room(d: &Drawing, blk: &cadcraft_doc::Block, depth: usize, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
+    use cadcraft_geom::Bounds2;
+    if let Some(b) = room.blocks.get(&(depth, paper)).and_then(|m| m.get(blk.name.as_str())) {
+        return *b;
+    }
+    // A block that leads back to itself is measured again one level down, until the depth runs
+    // out: once per depth, however many references lead there.
+    let mut b = Bounds2::EMPTY;
+    for be in blk.entities.iter() {
+        match &be.kind {
+            EntityKind::Dimension(_) => {
+                let hidden = !be.common.visible || (be.common.layer != "0" && d.layer(&be.common.layer).is_some_and(|l| !l.visible()));
+                // In a block a dimension draws as it is stored: only a top-level one is scaled
+                // for annotation.
+                if let Some(dm) = (!hidden).then(|| dimension_past_its_box(d, be, || be.kind.clone())).flatten() {
+                    let g = dimension_in_space(d, &dm, paper);
+                    let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).flatten();
+                    b = b.union(&Bounds2::from_points(drawn.copied().filter(|p| p.is_finite())));
+                }
+            }
+            EntityKind::Insert(nested) => b = b.union(&reference_room(d, nested, depth + 1, paper, room)),
+            _ => {}
+        }
+    }
+    room.blocks.entry((depth, paper)).or_default().insert(blk.name.clone(), b);
+    b
+}
+
 /// Whether the object `ctx` draws (or the block reference it is part of) is in paper space.
 pub(crate) fn in_paper(ctx: &Ctx) -> bool {
     ctx.d.space_of(ctx.top).is_some_and(|s| s.is_paper())
