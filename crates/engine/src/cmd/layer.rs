@@ -269,6 +269,9 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
     if p.get("frozen").and_then(Value::as_bool) == Some(true) && old.eq_ignore_ascii_case(&cur) {
         return Err(bad("layer.set", "cannot freeze the current layer"));
     }
+    // A new name alone is no change for LAYERP, which leaves names as they are; nor is the plotting
+    // that a layer renamed to Defpoints loses, as LAYERP can't give it back.
+    let changes_settings = *layer != updated;
     if let Some(nn) = &new_name {
         if old == "0" || old.eq_ignore_ascii_case("Defpoints") {
             return Err(bad("layer.set", "cannot rename layer 0 or Defpoints"));
@@ -287,8 +290,6 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
             updated.plot = false;
         }
     }
-    // A new name alone is no change for LAYERP, which leaves names as they are.
-    let changes_settings = *layer != updated;
     if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && !changes_settings {
         return ok();
     }

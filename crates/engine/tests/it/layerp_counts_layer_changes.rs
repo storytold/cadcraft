@@ -53,6 +53,16 @@ fn a_new_name_is_no_change_of_its_own() {
 }
 
 #[test]
+fn a_layer_renamed_to_defpoints_is_no_change_either() {
+    let mut s = drawing();
+    s.doc_mut().unwrap().layers.retain(|l| l.name != "Defpoints");
+    s.execute("layer.set", &json!({ "name": "A", "color": 3 })).unwrap();
+    s.execute("layer.set", &json!({ "name": "B", "newName": "Defpoints" })).unwrap();
+    s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(look(&s, "A"), (RED, true));
+}
+
+#[test]
 fn a_restored_layer_state_is_one_change_and_one_already_applied_is_none() {
     let mut s = drawing();
     s.execute("layerstate.save", &json!({ "name": "S" })).unwrap();
