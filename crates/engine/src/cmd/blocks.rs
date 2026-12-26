@@ -355,7 +355,27 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let blk = with_drawn_heights(s.doc()?, &blk);
     s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
+}
+
+/// `blk` with every attribute definition its file stored without a height at the height it is drawn
+/// at (its style's), so that a reference's scales apply to its attribute's.
+fn with_drawn_heights(d: &Drawing, blk: &Arc<Block>) -> Arc<Block> {
+    let mut out = blk.clone();
+    for e in blk.entities.iter() {
+        if let EntityKind::AttDef(a) = &e.kind {
+            let height = d.text_height(&a.text);
+            if height != a.text.height {
+                Arc::make_mut(&mut out).entities.modify(e.handle, |e| {
+                    if let EntityKind::AttDef(a) = &mut e.kind {
+                        a.text.height = height;
+                    }
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The reference [`insert_scaled`] adds.

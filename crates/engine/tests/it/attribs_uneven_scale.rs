@@ -83,3 +83,130 @@ fn an_attribute_without_a_height_stays_visible() {
     let top = list.prims.iter().flat_map(|p| list.points(p)).map(|p| p.y).fold(0.0, f64::max);
     assert!(top > 0.01, "drawn {top} high");
 }
+
+fn last(s: &Session) -> String {
+    s.doc().unwrap().model.iter().last().unwrap().handle.hex()
+}
+
+/// The strokes of the drawing.
+fn drawn(s: &Session) -> Vec<Vec2> {
+    let list = cadcraft_render::build(s.doc().unwrap(), &Space::Model, &cadcraft_render::Options::default());
+    list.prims.iter().flat_map(|p| list.points(p).to_vec()).collect()
+}
+
+fn size(pts: &[Vec2]) -> Vec2 {
+    let b = cadcraft_geom::Bounds2::from_points(pts.iter().copied());
+    b.max - b.min
+}
+
+/// A 1 x 2 array of `make`'s object, mirrored about a line at `angle` and then stretched.
+fn mirrored_stretched_array(angle: f64, make: &dyn Fn(&mut Session)) -> (Session, String) {
+    let mut s = Session::new();
+    make(&mut s);
+    let h = last(&s);
+    let array = json!({"handles": [h], "rows": 1, "cols": 2, "colSpacing": 30, "rowSpacing": 30, "base": [0, 0], "associative": true});
+    s.execute("arrayrect", &array).unwrap();
+    let (h, to) = (last(&s), Vec2::from_angle(angle.to_radians()));
+    s.execute("mirror", &json!({"handles": [h], "p1": [0, 0], "p2": [to.x, to.y], "erase": true})).unwrap();
+    let h = last(&s);
+    s.execute("scale", &json!({"handles": [h], "x": 3, "y": 1, "base": [0, 0]})).unwrap();
+    (s, h)
+}
+
+fn text(s: &mut Session) {
+    s.execute("text", &json!({"at": [1, 1], "height": 2, "rotation": 20, "text": "HELP"})).unwrap();
+}
+
+fn tagged(s: &mut Session) {
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [1, 1], "height": 2, "rotation": 20})).unwrap();
+    let h = last(s);
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [0, 0]})).unwrap();
+}
+
+#[test]
+fn closing_a_mirrored_stretched_arrays_source_unedited_changes_nothing() {
+    for angle in [45.0, 90.0] {
+        for make in [&text as &dyn Fn(&mut Session), &tagged] {
+            let (mut s, h) = mirrored_stretched_array(angle, make);
+            let before = drawn(&s);
+            for _ in 0..2 {
+                s.execute("arrayedit", &json!({"handle": h, "source": {}})).unwrap();
+                s.execute("arrayclose", &json!({"save": true})).unwrap();
+            }
+            let after = drawn(&s);
+            assert_eq!(after.len(), before.len());
+            for (a, b) in after.iter().zip(&before) {
+                assert!(a.near(*b, 1e-6), "mirrored about {angle}: {a:?} is not {b:?}");
+            }
+        }
+    }
+}
+
+/// The array draws the replacement mirrored, at the size the text has in the drawing.
+#[test]
+fn a_replacement_in_a_mirrored_stretched_array_keeps_its_size() {
+    let replacement = json!({"at": [200, 200], "height": 2, "text": "HELP"});
+    let mut alone = Session::new();
+    alone.execute("text", &replacement).unwrap();
+    let own = size(&drawn(&alone));
+
+    let (mut s, h) = mirrored_stretched_array(45.0, &text);
+    s.execute("text", &replacement).unwrap();
+    let t = last(&s);
+    let replace = json!({"handles": [t], "base": [200, 200], "items": [[0, 0, 0]]});
+    s.execute("arrayedit", &json!({"handle": h, "cols": 1})).unwrap();
+    s.execute("arrayedit", &json!({"handle": h, "replace": replace})).unwrap();
+    s.execute("erase", &json!({"handles": [t]})).unwrap();
+    let shown = size(&drawn(&s));
+    // Mirrored about the diagonal's stretch, a horizontal text can stand on end.
+    let sides = |v: Vec2| (v.x.min(v.y), v.x.max(v.y));
+    let (own, shown) = (sides(own), sides(shown));
+    assert!((own.0 - shown.0).abs() < 1e-6 && (own.1 - shown.1).abs() < 1e-6, "{shown:?} is not {own:?}");
+}
+
+/// A definition without a height is drawn in its style's, and the reference's scales apply to that.
+#[test]
+fn an_attribute_without_a_height_takes_its_references_scales() {
+    let pts = |constant: bool, sync: bool| {
+        let mut s = Session::new();
+        s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2, "constant": constant})).unwrap();
+        let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::AttDef(a) = &mut e.kind else { panic!("not a definition") };
+                a.text.height = 1e-9;
+            })
+            .unwrap();
+        s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h.hex()], "keep": "delete"})).unwrap();
+        s.execute("insert", &json!({"name": "B", "at": [0, 0], "scale": [1, 0.5]})).unwrap();
+        if sync {
+            s.execute("attsync", &json!({"name": "B"})).unwrap();
+        }
+        size(&drawn(&s))
+    };
+    let expected = pts(true, false);
+    for sync in [false, true] {
+        assert!(pts(false, sync).near(expected, 1e-6), "ATTSYNC {sync}: {:?} is not {expected:?}", pts(false, sync));
+    }
+}
+
+#[test]
+fn scale_in_properties_evens_out_the_attributes() {
+    let reference = |scale: Value| json!({"name": "B", "at": [5, 5], "scale": scale, "rotation": 25});
+    let build = |scale: Value| {
+        let mut s = Session::new();
+        s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [4, 3], "height": 2, "rotation": 35})).unwrap();
+        let h = last(&s);
+        s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
+        s.execute("insert", &reference(scale)).unwrap();
+        s
+    };
+    let mut s = build(json!([3, 1]));
+    let h = last(&s);
+    s.execute("properties.set", &json!({"handles": [h], "scale": 2})).unwrap();
+    for (a, b) in drawn(&s).iter().zip(&drawn(&build(json!([2, 2])))) {
+        assert!(a.near(*b, 1e-6), "{a:?} is not {b:?}");
+    }
+}

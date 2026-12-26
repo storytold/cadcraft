@@ -1104,9 +1104,19 @@ fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
         used.insert("rotation");
     }
     if let Some(x) = c.num("scale").filter(|x| *x != 0.0) {
-        // A new positive scale carries the attached attribute text with it, like SCALE about the insertion point.
-        if x > 0.0 && i.scale.x > 0.0 {
-            let m = cadcraft_geom::Mat3::scale_about(i.insert.xy(), x / i.scale.x);
+        // A new positive scale carries the attached attribute text with it, each axis by its own change.
+        if x > 0.0 && i.scale.x > 0.0 && i.scale.y != 0.0 {
+            use cadcraft_geom::Mat3;
+            let at = i.insert.xy();
+            let m = if i.scale.x == i.scale.y {
+                Mat3::scale_about(at, x / i.scale.x)
+            } else {
+                Mat3::translate(at)
+                    .then_before(Mat3::rotate(i.rotation))
+                    .then_before(Mat3::scale(x / i.scale.x, x / i.scale.y))
+                    .then_before(Mat3::rotate(-i.rotation))
+                    .then_before(Mat3::translate(-at))
+            };
             for a in &mut i.attribs {
                 let mut k = EntityKind::Text(a.text.clone());
                 k.transform(&m);

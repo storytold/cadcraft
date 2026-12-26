@@ -252,6 +252,7 @@ fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Val
 /// [`conflicts`] there were, which are echoed too.
 pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Value>)> {
     let (key, blk) = entry(s, name)?;
+    let blk = super::with_drawn_heights(s.doc()?, &blk);
     let defs = attdefs(&blk);
     super::roomtag::check_sync_tags(s.doc()?, &key, &defs, None, "attsync")?;
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
