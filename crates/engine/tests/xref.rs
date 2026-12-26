@@ -285,6 +285,32 @@ fn detaching_an_xref_keeps_the_references_of_a_block_named_alike() {
     assert!(!d.blocks.contains_key("site") && d.blocks.contains_key("SITE"));
 }
 
+/// Of two xrefs whose names differ only by case one shows at a time: reloading or unloading the other
+/// by its own name leaves the blocks of the one that shows, until that one is unloaded.
+#[test]
+fn an_xref_named_alike_does_not_take_the_blocks_of_the_loaded_one() {
+    hooks();
+    let dir = folder("alike-reload");
+    save(&site(), &dir.join("site.dxf"));
+    let mut other = site();
+    Arc::make_mut(other.blocks.get_mut("Tree").unwrap()).base = Vec3::new(7.0, 0.0, 0.0);
+    save(&other, &dir.join("other.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&[("SITE", "site.dxf"), ("site", "other.dxf")]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let tree = |s: &Session| s.doc().unwrap().block("SITE|Tree").map(|b| b.base.x);
+    assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (2, 0, Some(0.0)), "{:?}", s.log);
+    for option in ["reload", "unload"] {
+        s.execute("-xref", &json!({ "option": option, "names": "site", "exact": true })).unwrap();
+        assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (2, 0, Some(0.0)), "{option}");
+    }
+    assert!(s.log.iter().any(|m| m.contains("\"site\" not loaded: it differs only by case from \"SITE\"")), "{:?}", s.log);
+    s.execute("-xref", &json!({ "option": "unload", "names": "SITE", "exact": true })).unwrap();
+    s.execute("-xref", &json!({ "option": "reload", "names": "site", "exact": true })).unwrap();
+    assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (0, 2, Some(7.0)), "{:?}", s.log);
+}
+
 /// An xref can have two xrefs whose names differ only by case. Only the first loads, as in the host,
 /// and it keeps the blocks it brought.
 #[test]

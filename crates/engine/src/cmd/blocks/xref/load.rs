@@ -467,23 +467,29 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
     out
 }
 
+/// Another xref whose name differs from `key` only by case and that shows its objects: the blocks
+/// under the name they share are the ones it brought.
+fn shown_alike(d: &Drawing, key: &str) -> Option<String> {
+    let key = d.block(key).map_or(key, |b| b.name.as_str());
+    let mut alike = d.blocks.values().filter(|b| b.xref_path.is_some() && b.name != key && b.name.eq_ignore_ascii_case(key));
+    alike.find(|b| !b.entities.is_empty()).map(|b| b.name.clone())
+}
+
 fn import_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, cx: &mut Ctx) -> Vec<Outcome> {
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
     let pictures = crate::cmd::image::loaded_in(d, names);
     let out = names
         .iter()
-        .flat_map(|n| match seen.entry(n.to_ascii_lowercase()) {
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(n.as_str());
-                load_with(d, n, host, chosen, cx)
+        .flat_map(|n| {
+            let earlier = seen.get(&n.to_ascii_lowercase()).cloned().or_else(|| shown_alike(d, n));
+            if let Some(o) = earlier {
+                // Reported, not silent: the skipped xref keeps its status and is not loaded here.
+                let detail = format!("xref \"{n}\" not loaded: it differs only by case from \"{o}\"");
+                return vec![Outcome { name: String::new(), status: XrefStatus::Unresolved, detail }];
             }
-            // Reported, not silent: the skipped xref keeps its status and is not loaded here.
-            std::collections::hash_map::Entry::Occupied(o) => vec![Outcome {
-                name: String::new(),
-                status: XrefStatus::Unresolved,
-                detail: format!("xref \"{n}\" not loaded: it differs only by case from \"{}\"", o.get()),
-            }],
+            seen.insert(n.to_ascii_lowercase(), n.clone());
+            load_with(d, n, host, chosen, cx)
         })
         .collect();
     crate::cmd::image::let_go(d, pictures);
@@ -722,10 +728,12 @@ fn set_status(d: &mut Drawing, key: &str, status: XrefStatus) {
 }
 
 /// Empty xref `key`: its objects and the blocks it brought go (its other symbols stay, with any
-/// changes made to them, until it is detached).
+/// changes made to them, until it is detached). Blocks that an xref named alike shows stay.
 pub(crate) fn clear(d: &mut Drawing, key: &str) {
-    let prefix = format!("{key}|");
-    d.blocks.retain(|n, _| !has_prefix(n, &prefix));
+    if shown_alike(d, key).is_none() {
+        let prefix = format!("{key}|");
+        d.blocks.retain(|n, _| !has_prefix(n, &prefix));
+    }
     if let Some(b) = d.blocks.get_mut(key)
         && !b.entities.is_empty()
     {
