@@ -361,6 +361,7 @@ fn a_wrapped_mtext_box_holds_the_lines_made_by_wrapping() {
         ("indent out of range", format!("\\pxr3;\\pxr99999;{note}")),
         ("cleared stops", format!("\\pxt50;A\\P\\pxtz;{}", note.replace(' ', "\t"))),
         ("a stop past the column", format!("\\pxt2,70;{}", "A\t".repeat(12))),
+        ("an indent after a stop that can't be read", format!("\\pxt2,-,r3;{}", "A ".repeat(12))),
     ];
     let mut failures = Vec::new();
     for (name, s) in &inputs {
@@ -391,6 +392,9 @@ fn a_wrapped_mtext_box_holds_tall_words_that_wrap_later_than_counted() {
         r"\A2;\S1^g; l",
         r"a a a a a a a a {\H6x;Bg} a a a",
         r"a a a a a a a a\P{\H6x;\OBg}\Pa a a a a a a a",
+        r"A A {\H10x;\W0.1;A} {\H10x;\W0.1;A} A A A A {\H10x;\W0.1;A} {\H10x;\W0.1;A} A A",
+        r"A A\PA A {\H10x;\W0.1;A} {\H8x;\W0.1;A} A A A {\H4x;\W0.2;A} {\H10x;\W0.1;A} {\H10x;\W0.1;A} A A",
+        "b {\\H20x;A}\t",
     ];
     let mut failures = Vec::new();
     for s in inputs {
@@ -403,6 +407,15 @@ fn a_wrapped_mtext_box_holds_tall_words_that_wrap_later_than_counted() {
         }
     }
     assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A tab past the column starts an empty line, as tall as the text before the tab and not as the
+/// tallest of the paragraph.
+#[test]
+fn an_empty_line_after_a_tab_adds_little_to_a_wrapped_mtext_box() {
+    let height = |s: &str| the_box(&mtext(s, 1.0, 1, 1.0, false, 1.0)).height();
+    let (plain, tabbed) = (height(r"{\H100x;A}b"), height("{\\H100x;A}b\t"));
+    assert!(tabbed - plain < 10.0, "{plain} without the tab, {tabbed} with it");
 }
 
 /// Lines break only between words, so a word wider than its column is drawn past it: to the side, or

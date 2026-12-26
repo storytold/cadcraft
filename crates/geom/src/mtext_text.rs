@@ -228,7 +228,9 @@ impl Paragraph {
             let rest = chars.as_str();
             match key {
                 'c' | 'r' | 'd' if in_tabs => self.add_stop(parsed(rest), kept),
-                '0'..='9' | '.' | '-' if in_tabs => self.add_stop(parsed(item), kept),
+                '0'..='9' if in_tabs => self.add_stop(parsed(item), kept),
+                // One of these that is no number ends the list of stops.
+                '.' | '-' if in_tabs && parsed(item).is_some() => self.add_stop(parsed(item), kept),
                 't' => {
                     in_tabs = true;
                     if kept {
@@ -344,9 +346,9 @@ struct Wrap {
     stops: Rc<[f64]>,
     /// Where the next word or tab starts; `None` at the start of a paragraph.
     at: Option<f64>,
-    /// Whether the open line has a word, and how tall its words are.
+    /// Whether the open line has a word, and how tall its tallest two words are.
     begun: bool,
-    tallest: f64,
+    tallest: [f64; 2],
     /// The gap that the width of the last word counts after its last character.
     gap: f64,
     /// The open word: the space before it, its width and its height.
@@ -373,8 +375,8 @@ impl Wrap {
         *self = Wrap { column, shapes, indents, stops, ..Wrap::default() };
     }
 
-    /// Start the next line of the paragraph, and give the height of the one it follows.
-    fn break_line(&mut self) -> f64 {
+    /// Start the next line of the paragraph, and give the tallest two words of the one it follows.
+    fn break_line(&mut self) -> [f64; 2] {
         self.at = Some(self.indents.left);
         self.begun = false;
         std::mem::take(&mut self.tallest)
@@ -382,19 +384,21 @@ impl Wrap {
 
     /// Put the open word on the line, or on a new one when it does not fit; then the line before is
     /// given back.
-    fn place_word(&mut self) -> Option<f64> {
+    fn place_word(&mut self) -> Option<[f64; 2]> {
         let fits = self.start() + self.space + self.word <= self.room();
         let full = (self.begun && !fits).then(|| self.break_line());
         let space = std::mem::take(&mut self.space);
         self.at = Some(self.start() + if full.is_some() { 0.0 } else { space } + std::mem::take(&mut self.word));
         self.begun = true;
-        self.tallest = self.tallest.max(std::mem::take(&mut self.word_tallest));
+        let word = std::mem::take(&mut self.word_tallest);
+        let [first, second] = self.tallest;
+        self.tallest = [first.max(word), second.max(first.min(word))];
         full
     }
 
     /// Move on to the next tab stop, or every `interval` past the last one. A tab past the column
     /// ends a line that has a word; then that line is given back.
-    fn place_tab(&mut self, interval: f64) -> Option<f64> {
+    fn place_tab(&mut self, interval: f64) -> Option<[f64; 2]> {
         self.space = 0.0;
         let from = self.start();
         let left = self.indents.left;
@@ -443,6 +447,10 @@ struct Lines {
     above: usize,
     /// The height of the first line.
     first: f64,
+    /// The tallest two words of each line of the open paragraph that was wrapped off, and their
+    /// heights as counted.
+    words: Vec<f64>,
+    counted: f64,
     /// Whether the open line has a gap between two words.
     gap: bool,
     attached: bool,
@@ -476,7 +484,7 @@ impl Lines {
         if self.wrap.column > 0.0
             && let Some(tallest) = self.wrap.place_word()
         {
-            self.lay(tallest);
+            self.lay_wrapped(tallest);
         }
     }
 
@@ -496,10 +504,30 @@ impl Lines {
         self.lines += 1;
     }
 
-    /// Stack the last line of a paragraph, `own` high, and note how far the paragraph's ink reaches.
-    fn lay_paragraph(&mut self, own: f64) {
+    /// Stack a line of a paragraph that wraps, by its tallest two words.
+    fn lay_wrapped(&mut self, words: [f64; 2]) {
+        self.lay(words[0]);
+        self.words.extend(words);
+        self.counted += words[0];
+    }
+
+    /// How much taller the lines of the open paragraph, which wraps, can be than counted, all
+    /// together. The drawn words are no wider than counted, so the words of a counted line are on
+    /// at most two drawn lines, and there are no more drawn lines than counted ones: together they
+    /// are at most as tall as that many of the tallest two words of each line.
+    fn regrouped(&mut self) -> f64 {
+        let mut words = std::mem::take(&mut self.words);
+        words.sort_unstable_by(|a, b| b.total_cmp(a));
+        let lines = words.len() / 2;
+        (words.iter().take(lines).sum::<f64>() - std::mem::take(&mut self.counted)).max(0.0)
+    }
+
+    /// Stack the last line of a paragraph, whose tallest two words are `last`, and note how far the
+    /// paragraph's ink reaches.
+    fn lay_paragraph(&mut self, last: [f64; 2]) {
         let before = self.above;
-        self.lay(own);
+        let own = last[0];
+        self.lay_wrapped(last);
         self.above = self.lines;
         let wrapped = self.lines - before > 1;
         let tallest = self.tallest.max(own);
@@ -510,8 +538,15 @@ impl Lines {
             (0, true) => tallest.min(self.pitch(tallest)),
             _ => self.pitch(tallest),
         };
-        if before == 0 && wrapped {
-            self.total += (tallest - self.first).max(0.0);
+        let regrouped = self.regrouped();
+        if wrapped {
+            // What a line's own height adds to its pitch.
+            let share = if self.exact { 0.0 } else { self.pitch(1.0) };
+            self.total += share * regrouped;
+            if before == 0 {
+                // The first line, which can be the tallest, takes its whole height.
+                self.total += (1.0 - share).max(0.0) * (tallest - self.first).max(0.0);
+            }
         }
         self.least += step;
         self.fall -= step;
@@ -569,7 +604,10 @@ impl Lines {
     /// A tab: past the last tab stop it moves the text on by up to a whole default interval. A line
     /// can't wrap before its first word, so tabs there carry the word along, past the column too.
     fn tab(&mut self, height: f64) {
+        let last = self.last;
         self.word_char(None, height, 0.0);
+        // An empty line after the tab takes the height of the text before it.
+        self.last = last;
         let interval = self.base * DEFAULT_TAB;
         self.width += interval;
         if !self.end_word() {
@@ -578,7 +616,7 @@ impl Lines {
         if self.wrap.column > 0.0
             && let Some(tallest) = self.wrap.place_tab(interval)
         {
-            self.lay(tallest);
+            self.lay_wrapped(tallest);
         }
     }
 
@@ -630,14 +668,14 @@ impl Lines {
         self.last = height;
         self.end_word();
         // The lines wrapped off already left the height of the last one.
-        let own = if self.wrap.begun {
+        let last = if self.wrap.begun {
             self.wrap.tallest
-        } else if self.tallest > 0.0 {
-            self.tallest
+        } else if self.tallest > 0.0 && self.lines == self.above {
+            [self.tallest, 0.0]
         } else {
-            height
+            [height, 0.0]
         };
-        self.lay_paragraph(own);
+        self.lay_paragraph(last);
         if self.tallest > 0.0 {
             self.place(align);
         }
@@ -693,6 +731,8 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         lines: 0,
         above: 0,
         first: 0.0,
+        words: Vec::new(),
+        counted: 0.0,
         gap: false,
         attached: false,
         placed: None,
