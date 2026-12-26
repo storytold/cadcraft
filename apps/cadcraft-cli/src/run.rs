@@ -817,7 +817,9 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
         if let Some((index, spec)) = binding {
             kept.bind(spec, &returned, of).map_err(|e| entry_error(index, e))?;
         }
-        if let Some(h) = returned.last() {
+        if !only_reports(&id)
+            && let Some(h) = returned.last()
+        {
             kept.last = Some((*h, of));
         }
     }

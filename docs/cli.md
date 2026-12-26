@@ -86,7 +86,8 @@ Only the drawings, `--save` and `--export` paths are made absolute. A path insid
 own settings and fonts: `--config-dir`, `--fontalt` and `--fontfallback` apply to headless runs
 only.
 
-`--sample`, `--window`, `--view` and `--background` are headless only. As for `mcp --connect`,
+`--sample`, `--window`, `--view` and `--background` are headless only, and so is the warning about
+an empty SVG. As for `mcp --connect`,
 `CADCRAFT_CONTROL_PORT` is not read: a variable must not turn a headless run into edits of the
 open drawing.
 
