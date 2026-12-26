@@ -42,7 +42,8 @@ impl Raster {
         Some(Raster { width, height, rgba, opaque, jpeg: Mutex::new(None) })
     }
     /// These pixels with the JPEG file they were decoded from, for output that can hold a JPEG as it is.
-    /// The caller answers for the two showing the same picture.
+    /// The caller answers for the two showing the same picture, and for the file holding nothing that must not go into
+    /// that output, such as a photo's position.
     pub fn with_jpeg(mut self, jpeg: Vec<u8>) -> Raster {
         self.jpeg = Mutex::new(Some(jpeg.into()));
         self
