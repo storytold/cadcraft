@@ -28,7 +28,9 @@ mod viewport;
 mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
-use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
+use cursor::{
+    aperture_box_shown, crosshair_spot, draw_aperture_box, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor,
+};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
@@ -719,10 +721,19 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let view = frame.view;
     // Acquired tracking points and the polar / tracking paths under the cursor.
     if app.canvas.cursor.is_some() {
-        draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, app.session.input_ucs().rotation());
+        draw_tracking(
+            painter,
+            &xf,
+            &app.session.tracking.acquired,
+            app.canvas.track.as_ref(),
+            view.height * 4.0,
+            app.session.input_ucs().rotation(),
+            app.session.settings.autotrack_tooltip,
+        );
     }
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
-        draw_snap_marker(painter, xf.to_screen(hit.point), &hit);
+        let s = &app.session.settings;
+        draw_snap_marker(painter, xf.to_screen(hit.point), &hit, s.autosnap_marker, s.autosnap_tooltip);
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
@@ -759,6 +770,11 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             let (at, ink) = crosshair_spot(app, &xf, hp, paper_rect, &t, surround);
             let picking = app.session.picking_objects() && app.session.pending_window.is_none();
             draw_crosshair(app, painter, rect, at, picking, ink);
+            // Around the pointer, which the snap search measures from, not the crosshair the
+            // magnet holds on the snap point: the box shows how far the search reaches.
+            if aperture_box_shown(app) {
+                draw_aperture_box(painter, hp, app.session.settings.aperture, ink);
+            }
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);
             }
