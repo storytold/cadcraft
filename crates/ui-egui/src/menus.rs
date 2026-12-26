@@ -697,18 +697,25 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // Typed or from a menu (no parameters): ARRAYRECT and ARRAYPOLAR start the real command and
         // open the Array window on it. ARRAY and -ARRAY stay on the command line, and JSON calls
         // keep the JSON form.
-        "arrayrect" if params.is_null() => {
+        "arrayrect" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Rectangular);
             Ok(Value::Null)
         }
-        "arraypolar" if params.is_null() => {
+        "arraypolar" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
             Ok(Value::Null)
         }
         // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
         // window on it (edit mode: only Exit). JSON calls keep the JSON form.
-        "arrayedit" if params.is_null() => {
+        "arrayedit" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open_edit(app);
+            Ok(Value::Null)
+        }
+        // Typed or from a menu (no parameters): IMAGEADJUST starts the command and opens the Adjust
+        // Image window on it. -IMAGEADJUST stays on the command line, and JSON calls keep the JSON
+        // form.
+        "imageadjust" | "iad" if params.is_null() && app.session.state().is_ok() => {
+            crate::imagedlg::open(app);
             Ok(Value::Null)
         }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.

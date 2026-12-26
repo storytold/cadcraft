@@ -110,3 +110,27 @@ fn viewports_and_clip_boundaries_cut_an_image() {
     assert_eq!(sizes, [(12, 3), (40, 20), (12, 3), (40, 20)]);
     assert_eq!(s.matches("<g ").count(), s.matches("</g>").count());
 }
+
+/// Images of one file at different brightness and contrast are each written as adjusted, and those
+/// set alike share one picture.
+#[test]
+fn each_image_has_its_own_brightness_and_contrast() {
+    let mut d = drawing(|_| {});
+    for (brightness, contrast) in [(80, 50), (80, 50), (50, 90)] {
+        let of = drawing(|i| (i.brightness, i.contrast) = (brightness, contrast));
+        let image = of.model.iter().next().unwrap().kind.clone();
+        d.add(&Space::Model, Common::default(), image).unwrap();
+    }
+    let s = svg::export(&d, &Space::Model);
+    let pictures: Vec<Vec<u8>> = attrs(&s, "image", "href")
+        .iter()
+        .map(|href| {
+            let png = craft_mime::base64::STANDARD.decode(href.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+            craft_image_codecs::decode(&png).unwrap().to_rgba8().to_vec()
+        })
+        .collect();
+    assert_eq!(pictures.len(), 3, "as attached, brighter (shared by two) and more contrast");
+    assert!(pictures[0] != pictures[1] && pictures[1] != pictures[2] && pictures[0] != pictures[2]);
+    let used = attrs(&s, "use", "href");
+    assert!(used.len() == 4 && used[1] == used[2] && used[0] != used[1] && used[3] != used[1], "{used:?}");
+}

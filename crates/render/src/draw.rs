@@ -279,7 +279,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Wipeout(w) => draw_wipeout(b, ctx, w, rgb, lw),
-        EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw),
+        EntityKind::Image(i) => draw_image(b, ctx, e.handle, i, rgb, lw),
         EntityKind::Table(t) => table(b, ctx, t, rgb, lw),
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
@@ -582,13 +582,13 @@ fn draw_unknown(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Unknow
                 pixel_size: Vec2::new(1.0, 1.0),
                 resolution_units: 0,
             };
-            b.image(ctx, rgb, &image, r);
+            b.image(ctx, rgb, e.handle, &image, r);
         }
         b.polyline(ctx, rgb, lw, &q);
     }
 }
 
-fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw: f32) {
+fn draw_image(b: &mut Builder, ctx: &Ctx, h: Handle, i: &cadcraft_doc::Image, rgb: Ink, lw: f32) {
     let o = i.insert.xy();
     let u = i.u.xy() * i.size.x;
     let v = i.v.xy() * i.size.y;
@@ -596,7 +596,7 @@ fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw:
     let show_image = i.display & 1 != 0;
     let raster = if show_image { ctx.d.rasters.get(&i.path) } else { None };
     if let Some(r) = raster {
-        b.image(ctx, rgb, i, r);
+        b.image(ctx, rgb, h, i, r);
     }
     // The frame per IMAGEFRAME, as WIPEOUTFRAME and XCLIPFRAME: 0 = none, 1 = shown and plotted,
     // 2 = shown but not plotted. The pixels, placement and clip boundary are the same in every
