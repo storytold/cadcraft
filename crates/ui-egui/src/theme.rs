@@ -437,14 +437,18 @@ fn finish_font_stack(
 
     // The Chinese interfaces draw Han with the installed Chinese face, not the embedded Japanese
     // ones: egui only asks the on-demand loader for a character no face of the chain has, and the
-    // Japanese faces have almost all of them. It goes ahead of the first embedded face that draws
-    // Han, so the Latin faces before them still draw Latin.
+    // Japanese faces have most of them. It goes ahead of the first embedded face that draws Han, so
+    // the Latin faces before them still draw Latin. Without an embedded Han face nothing is
+    // inserted: the loader then supplies the Han characters itself.
     if language.starts_with("zh")
-        && let Some(data) = installed_han
+        && let Some(mut data) = installed_han
     {
+        // Like the loader's faces: Han sits on the Latin baseline.
+        data.tweak.set_baseline_fallback(true);
         for family in [&proportional, &monospace] {
-            let at = stack.chain(family).iter().position(|name| embedded_han.contains(name)).unwrap_or(usize::MAX);
-            stack.insert(family, at, "system-han", data.clone());
+            if let Some(at) = stack.chain(family).iter().position(|name| embedded_han.contains(name)) {
+                stack.insert(family, at, "system-han", data.clone());
+            }
         }
     }
     // Append cross-family fallbacks for shortcut symbols (⇧) and Greek (Δ).
@@ -1937,7 +1941,7 @@ mod tests {
     /// With craft-fonts embedded, the Japanese faces also draw Han. A Chinese interface must still
     /// draw its Han characters with the installed Chinese face, as it did before the on-demand
     /// loader (#3886): the loader only supplies characters no face of the stack has, and the
-    /// Japanese faces have almost all of them.
+    /// Japanese faces have most of them.
     #[test]
     fn an_installed_chinese_font_precedes_embedded_japanese_faces() {
         // Every language and family is checked, so a failure reports all of them.
@@ -1970,6 +1974,20 @@ mod tests {
                     assert_eq!(first_face_for(&with, &family, c), expected, "{language} {family:?} U+{:04X}", c as u32);
                 }
             }
+        }
+    }
+
+    /// With no embedded face that draws Han (a build without craft-fonts), the installed face is not
+    /// added to the chain: the on-demand loader supplies the Han characters.
+    #[test]
+    fn no_installed_face_is_added_when_no_embedded_face_draws_han() {
+        let japanese: &'static [u8] = Box::leak(han_font("BIZ UDPGothic").into_boxed_slice());
+        let embedded = craft_ui::fonts::EmbeddedFace::new("BIZ UDPGothic", "Regular", &["Jpan", "Latn"], japanese);
+        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).craft_faces(&[embedded]).ui_language("zh").stack();
+        let installed = Some(egui::FontData::from_owned(han_font("Installed Chinese")));
+        let stack = super::finish_font_stack(stack, "zh", installed, &[]);
+        for family in [craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()] {
+            assert!(!stack.chain(&family).iter().any(|name| name == "system-han"));
         }
     }
 }
