@@ -74,7 +74,8 @@ fn offset_of_a_closed_polyline_picked_beyond_its_first_corner_goes_outside() {
         let p = handle(&s.execute("pline", &json!({"vertices": [[10, 0], [0, 10], [0, 0]], "closed": true})).unwrap());
         let o = offset_poly(&mut s, p, side);
         let max_x = o.iter().fold(f64::MIN, |m, v| m.max(v.x));
-        assert_eq!(max_x > 10.0, outside, "pick {side:?}: copy reaches x = {max_x}");
+        let moved = if outside { max_x > 10.0 } else { max_x < 10.0 };
+        assert!(moved, "pick {side:?}: copy reaches x = {max_x}");
     }
 }
 
@@ -86,7 +87,8 @@ fn offset_of_a_spline_goes_to_the_picked_side() {
         let sp = handle(&s.execute("spline", &json!({"fit": [[0, 10], [0, 0], [10, 0], [10, 10]]})).unwrap());
         let o = offset_spline(&mut s, sp, side);
         let start = o.fit.first().copied().unwrap_or(o.control[0]);
-        assert_eq!(start.x < 0.0, outside, "pick {side:?}: copy starts at {start:?}");
+        let moved = if outside { start.x < 0.0 } else { start.x > 0.0 };
+        assert!(moved, "pick {side:?}: copy starts at {start:?}");
     }
 }
 
