@@ -16,6 +16,10 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   APPLOAD loaded is found again by its name, also on the web where there is no file system.
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
+- **A shortcut for a command.** Tools ▸ Customize ▸ Keyboard Shortcuts... lists the commands the
+  drawing's LISP defines and gives them keys (JSON: `ui.shortcuts {"set": {"c:name": "F4"}}`). The
+  shortcut is kept with the preferences; in a drawing that does not define the command, the key only
+  says so. To have it in every drawing, load the file at startup.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
   variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
   closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
