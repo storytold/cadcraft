@@ -490,6 +490,10 @@ pub struct CadApp {
     pub attdef: attdefdlg::State,
 }
 
+fn translate_command_text(language: &str, source: &'static str) -> &'static str {
+    i18n::tr(language, source)
+}
+
 /// The numeric keypad's decimal key types a point at the command line, whatever the system's
 /// language: with a German (or any decimal-comma) layout it sends a comma, and a comma separates
 /// coordinates here (`10,20`), so `2,5` typed on the keypad would be a point instead of a number.
@@ -939,6 +943,7 @@ impl CadApp {
 
     /// Apply a menu bar / tool bar change MENUBAR or TOOLBAR asked for, and report the bars shown.
     fn sync_bars(&mut self) {
+        self.session.set_command_translation(self.language(), translate_command_text);
         let b = std::mem::take(&mut self.session.bars_request);
         if let Some(on) = b.menubar {
             self.ui.in_window_menu = on;
@@ -1412,6 +1417,7 @@ impl CadApp {
     /// pass index is zero. `current_pass_index() == 0` is therefore the frame guard: true on the
     /// first pass and every hidden tick, false on later passes.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        self.session.set_command_translation(self.language(), translate_command_text);
         file_provider_app::tick(self);
         // Consume-based queues: each item is handled once, whichever callback delivers it. A
         // reply arriving during a later pass is never starved until the next frame.

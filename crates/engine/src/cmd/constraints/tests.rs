@@ -347,3 +347,15 @@ fn settings_bars_checkbox_clears_exceptions() {
     assert!(s.doc().unwrap().parametric.settings.bar_exceptions.is_empty());
     assert!(bar(&s, &a) && bar(&s, &b));
 }
+
+#[test]
+fn autoconstrain_partial_feedback_uses_the_hosts_catalog() {
+    let mut session = Session::empty();
+    let english = super::autoconstrain_message(&session, 1, 2, true);
+    assert!(english.contains("run AUTOCONSTRAIN on fewer objects"));
+    session.set_command_translation("xx", |language, source| {
+        if language == "xx" && source.starts_with("stopped early:") { "Translated partial result" } else { source }
+    });
+    assert!(super::autoconstrain_message(&session, 1, 2, true).ends_with("Translated partial result"));
+    assert_eq!(super::autoconstrain_message(&session, 1, 2, false), "1 constraint(s) applied to 2 object(s)");
+}

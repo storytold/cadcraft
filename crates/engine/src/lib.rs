@@ -108,6 +108,8 @@ pub enum Origin {
     Program,
 }
 
+type CommandTranslation = fn(&str, &'static str) -> &'static str;
+
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
@@ -164,6 +166,7 @@ pub struct Session {
     /// The command history. It is trimmed from the front when it grows long, so to find the lines
     /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
+    command_translation: Option<(&'static str, CommandTranslation)>,
     /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
     echoed: u64,
     /// The message of the first input a running command refused ([`Session::take_refusal`]).
@@ -321,6 +324,7 @@ impl Session {
             cal_answer: None,
             space_switches: 0,
             log: Vec::new(),
+            command_translation: None,
             echoed: 0,
             refusal: None,
             refusals: 0,
@@ -442,6 +446,15 @@ impl Session {
             let mut seen = std::collections::HashSet::new();
             st.selection = sel.into_iter().filter(|h| seen.insert(*h)).collect();
         }
+    }
+
+    /// Use the host's catalog for command feedback. Headless sessions default to English.
+    pub fn set_command_translation(&mut self, language: &'static str, translate: fn(&str, &'static str) -> &'static str) {
+        self.command_translation = Some((language, translate));
+    }
+
+    pub(crate) fn command_text(&self, source: &'static str) -> &'static str {
+        self.command_translation.map_or(source, |(language, translate)| translate(language, source))
     }
 
     /// Message on the command line history.
