@@ -655,9 +655,16 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     let filter_id = egui::Id::unique("par_filter");
     let mut filter = ctx.data_mut(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
     let mut action: Option<Value> = None;
-    // The name being renamed in place: (old name, text typed so far).
+    // Text being typed belongs to this drawing, not to a parameter of the same name in another.
+    let uid = app.session.state().map_or(0, |st| st.uid);
+    // The name being renamed in place: (old name, text typed so far), kept with its drawing.
     let rename_id = egui::Id::unique("par_rename");
-    let mut renaming = ctx.data_mut(|d| d.get_temp::<(String, String)>(rename_id));
+    let kept = ctx.data_mut(|d| d.get_temp::<(u64, (String, String))>(rename_id));
+    if kept.as_ref().is_some_and(|(of, _)| *of != uid) {
+        // The next rename opens its editor anew.
+        ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(rename_id.with("te")));
+    }
+    let mut renaming = kept.filter(|(of, _)| *of == uid).map(|(_, r)| r);
     egui::Window::new(crate::tl!("Parameters Manager"))
         .id(egui::Id::unique("Parameters Manager"))
         .open(open)
@@ -706,7 +713,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                                 }
                                 name_label = Some(label.id);
                             }
-                            let id = egui::Id::unique(("par_expr", &r.name));
+                            let id = egui::Id::unique(("par_expr", uid, &r.name));
                             if let Some(v) = expr_field(ui, id, &r.expr, name_label) {
                                 action = Some(json!({ "name": r.name, "expr": v }));
                             }
@@ -736,9 +743,9 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     ctx.data_mut(|d| {
         d.insert_temp(filter_id, filter);
         if let Some(r) = renaming {
-            d.insert_temp(rename_id, r);
+            d.insert_temp(rename_id, (uid, r));
         } else {
-            d.remove_temp::<(String, String)>(rename_id);
+            d.remove_temp::<(u64, (String, String))>(rename_id);
         }
     });
     if let Some(p) = action {
