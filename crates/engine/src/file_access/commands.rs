@@ -418,6 +418,7 @@ pub const NO_FILES: &[&str] = &[
     "thickness",
     "limits",
     "style",
+    "-style",
     "style.list",
     "style.rename",
     "style.delete",
