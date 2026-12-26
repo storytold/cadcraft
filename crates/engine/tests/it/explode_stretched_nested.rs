@@ -157,3 +157,61 @@ fn a_stretched_array_with_too_many_pieces_explodes_into_its_items() {
     s.execute("explode", &json!({"handles": [h]})).unwrap();
     assert_eq!(s.doc().unwrap().model.len(), 300);
 }
+
+/// Skewed references on both sides of a wipeout stay behind and in front of it.
+#[test]
+fn skewed_references_keep_their_draw_order() {
+    let mut s = doors(&[35.0]);
+    let leaf = json!({"name": "Leaf", "at": [5, 5], "rotation": 35});
+    let mut held = vec![s.execute("insert", &leaf).unwrap()["handle"].clone()];
+    s.execute("wipeout", &json!({"points": [[-20, -20], [20, -20], [20, 20], [-20, 20]]})).unwrap();
+    held.push(json!(s.doc().unwrap().model.iter().last().unwrap().handle.hex()));
+    held.push(s.execute("insert", &leaf).unwrap()["handle"].clone());
+    define(&mut s, "Covered", &held);
+    let h = s.execute("insert", &json!({"name": "Covered", "at": [0, 0], "scale": [2, 1]})).unwrap()["handle"].clone();
+    s.execute("explode", &json!({"handles": [h]})).unwrap();
+    let kinds: Vec<bool> = s.doc().unwrap().model.iter().map(|e| matches!(e.kind, EntityKind::Insert(_))).collect();
+    assert_eq!(kinds, [true, false, true]);
+}
+
+/// Two references to one array, the first out of plan: only the second has its rows' heights, so
+/// they can't share what they keep.
+#[test]
+fn arrays_in_and_out_of_plan_keep_their_own_heights() {
+    let heights = |both: bool| {
+        let mut s = doors(&[45.0]);
+        let mut held = vec![s.execute("insert", &json!({"name": "Leaf", "at": [3, 0], "rotation": 45})).unwrap()["handle"].clone()];
+        s.execute("line", &json!({"points": [[1, 0], [4, 2]]})).unwrap();
+        held.push(json!(s.doc().unwrap().model.iter().last().unwrap().handle.hex()));
+        let array = json!({"handles": held, "rows": 2, "cols": 1, "rowSpacing": 20, "colSpacing": 20, "rowElevation": 10, "base": [0, 0], "associative": true});
+        s.execute("arrayrect", &array).unwrap();
+        let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+        s.execute("scale", &json!({"handles": [h.hex()], "x": 2, "y": 1, "base": [0, 0]})).unwrap();
+        let mut hs = vec![json!(h.hex())];
+        if both {
+            let kind = s.doc().unwrap().entity(h).unwrap().kind.clone();
+            let down = s.add_entity(kind).unwrap();
+            s.doc_mut().unwrap().modify_entity(down, |e| e.common.extrusion.z = -1.0).unwrap();
+            hs.insert(0, json!(down.hex()));
+        }
+        let r = s.execute("explode", &json!({"handles": hs})).unwrap();
+        let made = r["handles"].as_array().unwrap();
+        let d = s.doc().unwrap();
+        let mut z = Vec::new();
+        for h in &made[made.len() - 4..] {
+            if let EntityKind::Insert(i) = &d.entity(Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap().kind {
+                z.extend(
+                    d.block(&i.block)
+                        .unwrap()
+                        .entities
+                        .iter()
+                        .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.insert.z) } else { None }),
+                );
+            }
+        }
+        z
+    };
+    let alone = heights(false);
+    assert!(alone.len() == 2 && alone[0] != alone[1], "{alone:?}");
+    assert_eq!(heights(true), alone);
+}

@@ -96,8 +96,9 @@ pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piec
     }
 }
 
-/// The blocks [`keep_skewed`] made, by the block they are from and the handles they hold.
-pub(crate) type SkewedBlocks = HashMap<(String, Vec<Handle>), String>;
+/// The blocks [`keep_skewed`] made, by what they hold: the block it is from, whether the reference
+/// was in plan (an array's items have their heights only then), and the objects' places in it.
+pub(crate) type SkewedBlocks = HashMap<(String, bool, std::ops::Range<usize>), String>;
 
 /// Whether `m` skews block object `be`, a nested block reference: it stretches it at an angle to its
 /// axes, which no block reference can hold.
@@ -126,37 +127,55 @@ fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     !objects.is_empty() && objects.iter().all(|be| is_skewed(be, &m))
 }
 
-/// Give the reference that EXPLODE leaves of `exploded` among its `parts` (see
-/// [`explode_block_ref`]) a block of its own, holding the nested references that `exploded` skews.
-/// `made` has the blocks made so far, for references to one block to share. Returns whether there
-/// was such a reference.
+/// Give the references that EXPLODE leaves of `exploded` among its `parts` (see
+/// [`explode_block_ref`]) blocks of their own, each holding a run of the nested references that
+/// `exploded` skews. `made` has the blocks made so far, for references to one block to share.
+/// Returns whether there was such a reference.
 pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts: &mut [Entity], made: &mut SkewedBlocks) -> bool {
-    let Some(rest) = parts.iter_mut().find(|p| p.handle == exploded) else { return false };
-    let EntityKind::Insert(ins) = &rest.kind else { return false };
-    let Some(from) = d.block(&ins.block) else { return false };
+    let mut left = parts.iter_mut().filter(|p| p.handle == exploded).peekable();
+    let Some(first) = left.peek() else { return false };
+    let EntityKind::Insert(ins) = &first.kind else { return false };
+    let Some(from) = d.block(&ins.block).cloned() else { return false };
     let m = ins.transform(from.base.xy());
-    let mut held: Vec<Entity> = block_objects(d, rest, from).into_iter().filter(|be| is_skewed(be, &m)).map(Cow::into_owned).collect();
-    let key = (ins.block.to_lowercase(), held.iter().map(|e| e.handle).collect());
-    let name = if let Some(name) = made.get(&key) {
-        name.clone()
-    } else {
-        let name = d.anonymous_block_name("*E");
-        let mut blk = cadcraft_doc::Block { base: from.base, units: from.units, ..cadcraft_doc::Block::new(&name) };
-        crate::cmd::blocks::renumber(d, &mut held);
-        held.into_iter().for_each(|e| blk.entities.push(e));
-        d.blocks.insert(name.clone(), std::sync::Arc::new(blk));
-        made.insert(key, name.clone());
-        name
-    };
-    if let EntityKind::Insert(ins) = &mut rest.kind {
-        ins.block = name;
+    let in_plan = crate::snap::plan_z(&first.common, ins, (0.0, 1.0)).is_some();
+    let objects = block_objects(d, first, &from);
+    let mut at = 0;
+    let mut number = 1;
+    for (i, rest) in left.enumerate() {
+        let start = at + objects.iter().skip(at).take_while(|be| !is_skewed(be, &m)).count();
+        at = start + objects.iter().skip(start).take_while(|be| is_skewed(be, &m)).count();
+        let EntityKind::Insert(ins) = &mut rest.kind else { continue };
+        let key = (ins.block.to_lowercase(), in_plan, start..at);
+        ins.block = if let Some(name) = made.get(&key) {
+            name.clone()
+        } else {
+            let name = loop {
+                let name = format!("*E{number}");
+                number += 1;
+                if d.block(&name).is_none() {
+                    break name;
+                }
+            };
+            let mut held: Vec<Entity> = objects.iter().take(at).skip(start).map(|be| (**be).clone()).collect();
+            let mut blk = cadcraft_doc::Block { base: from.base, units: from.units, ..cadcraft_doc::Block::new(&name) };
+            crate::cmd::blocks::renumber(d, &mut held);
+            held.into_iter().for_each(|e| blk.entities.push(e));
+            d.blocks.insert(name.clone(), std::sync::Arc::new(blk));
+            made.insert(key, name.clone());
+            name
+        };
+        // One piece has the handle of the reference; the others stand for no object of their own.
+        if i > 0 {
+            rest.handle = Handle(0);
+        }
     }
     true
 }
 
 /// The pieces of a block reference. The nested references it skews can't be pieces of their own:
-/// one piece stands for all of them, a copy of the reference with its handle, which
-/// [`keep_skewed`] gives a block with only them. `None` when there would be no other piece.
+/// one piece stands for each run of them (what is drawn between two runs can hide the first and be
+/// hidden by the second), a copy of the reference with its handle, which [`keep_skewed`] gives a
+/// block with only them. `None` when there would be no other piece.
 fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::Insert) -> Option<Vec<Entity>> {
     let array = d.array_params(e).is_some();
     // A MINSERT grid stays whole, as in AutoCAD 2024 (see `explode`).
@@ -179,6 +198,7 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
             }
             continue;
         }
+        kept = false;
         let mut pieces = stretched.then(|| stretched_pieces(&be, &m)).flatten().unwrap_or_else(|| {
             let mut ne = (*be).clone();
             ne.kind.transform(&m);
@@ -564,7 +584,7 @@ fn explode_in(
         }
     }
     for _ in 0..kept {
-        s.echo("Nested block references that the uneven scale skews were kept together in one reference.");
+        s.echo("Nested block references that the uneven scale skews were kept together in unnamed blocks.");
     }
     s.set_selection(Vec::new());
     Ok(out)
