@@ -45,7 +45,7 @@
 	Add	إضافة
 	Add Current Scale	إضافة مقياس الرسم الحالي
 	Add Leader	إضافة خط إشارة
-	Add Vertex	إضافة رأس
+	Add Vertex	إضافة نقطة
 	Add/Delete Scales...	إضافة/حذف مقاييس الرسم...
 	Additional angles	زوايا إضافية
 	Align	محاذاة
@@ -181,7 +181,7 @@
 	Contents	المحتويات
 	Continue	متابعة
 	Contributors	المساهمون
-	Control Vertices	رؤوس التحكم
+	Control Vertices	نقاط التحكم
 	Convert	تحويل
 	Convert to Arc	تحويل إلى قوس
 	Convert to Line	تحويل إلى خط
@@ -302,7 +302,7 @@
 	Enter Top, Zero or Bottom.	أدخل Top أو Zero أو Bottom.
 	Enter a fit data option	أدخل خيار بيانات الملاءمة
 	Enter a pattern name	أدخل اسم النقش
-	Enter a vertex editing option	أدخل خيار تحرير الرؤوس
+	Enter a vertex editing option	أدخل خيار تحرير النقاط
 	Enter an option	أدخل خياراً
 	Enter angle of xline	أدخل زاوية الخط الإرشادي
 	Enter angle of xline (0)	أدخل زاوية الخط الإرشادي (0)
@@ -782,7 +782,7 @@
 	Reload All	إعادة تحميل الكل
 	Remove	إزالة
 	Remove Leader	إزالة خط الإشارة
-	Remove Vertex	إزالة رأس
+	Remove Vertex	إزالة نقطة
 	Remove the viewport override	إزالة تجاوز نافذة العرض
 	Rename Dimension Style	إعادة تسمية نمط الأبعاد
 	Rename Layer	إعادة تسمية طبقة
@@ -1011,10 +1011,10 @@
 	Specify length of chord	حدد طول الوتر
 	Specify length of segment	حدد طول القطعة
 	Specify line width for rectangles	حدد عرض الخط للمستطيلات
-	Specify location for new vertex	حدد موضعاً لرأس جديد
+	Specify location for new vertex	حدد موضع النقطة الجديدة
 	Specify minimum length of arc	حدد الطول الأدنى للقوس
 	Specify new end point	حدد نقطة النهاية الجديدة
-	Specify new location for marked vertex	حدد الموضع الجديد للرأس المميز
+	Specify new location for marked vertex	حدد الموضع الجديد للنقطة المميزة
 	Specify new width for all segments	حدد عرضاً جديداً لكل القطع
 	Specify next point	حدد النقطة التالية
 	Specify offset distance	حدد مسافة الإزاحة
@@ -1085,7 +1085,7 @@
 	Status	الحالة
 	Status Bar	شريط الحالة
 	Stretch	تمطيط
-	Stretch Vertex	تمطيط رأس
+	Stretch Vertex	تمطيط نقطة
 	Style: Standard	النمط: Standard
 	Subtract	طرح
 	Sweep	كنس
@@ -1538,7 +1538,7 @@ menu	View	عرض
 	Above text	فوق النص
 	Add a boundary to enable OK: use {pick} or {select}.	لتفعيل زر «موافق»، أضف حدوداً باستخدام «{pick}» أو «{select}».
 	Add line family	إضافة مجموعة خطوط
-	Add vertex	إضافة رأس
+	Add vertex	إضافة نقطة
 	Alias files (PGP)	ملفات الأسماء المختصرة (PGP)
 	Aliases are saved in your CADCraft profile and survive restarts.	تُحفظ الأسماء المختصرة في ملف تعريف CADCraft وتبقى بعد إعادة التشغيل.
 	Align below previous attribute definition	محاذاة تحت تعريف السمة السابق
@@ -1715,8 +1715,8 @@ menu	View	عرض
 	Edit Attributes	تحرير السمات
 	Edit Mode	وضع التحرير
 	Edit Reference	تحرير المرجع
-	Edit Selected Vertices	تحرير الرؤوس المحددة
-	Edit Selected Vertices...	تحرير الرؤوس المحددة...
+	Edit Selected Vertices	تحرير نقاط الخطوط المحددة
+	Edit Selected Vertices...	تحرير نقاط الخطوط المحددة...
 	Edit attributes one at a time?	هل تريد تحرير كل سمة على حدة؟
 	Edit only attributes visible on screen?	هل تريد تحرير السمات الظاهرة على الشاشة فقط؟
 	Edit path for which xref(s)	أدخل المراجع الخارجية لتحرير مسارها
@@ -2243,7 +2243,7 @@ menu	View	عرض
 	Remove Style Overrides	إزالة تجاوزات النمط
 	Remove from Working Set	إزالة من مجموعة العمل
 	Remove objects	إزالة العناصر
-	Remove vertex	إزالة رأس
+	Remove vertex	إزالة نقطة
 	Rename	إعادة تسمية
 	Rename Drawing Objects...	إعادة تسمية عناصر الرسم...
 	Rename {name}	إعادة تسمية {name}
@@ -2348,7 +2348,7 @@ menu	View	عرض
 	Select item in array	اختر عنصراً في المصفوفة
 	Select jog to remove	اختر التعرج لإزالته
 	Select mline	اختر خطاً متعدداً
-	Select more vertices or press Enter to move them	اختر المزيد من الرؤوس أو اضغط Enter لنقلها
+	Select more vertices or press Enter to move them	اختر المزيد من النقاط أو اضغط Enter لنقلها
 	Select multileader to align to or [Options]	اختر خط إشارة متعدداً للمحاذاة معه أو [Options]
 	Select nested objects to copy or	اختر عناصر متداخلة لنسخها أو
 	Select nesting level	اختر مستوى التداخل
@@ -2445,7 +2445,7 @@ menu	View	عرض
 	Specify direction (first point)	حدد الاتجاه (النقطة الأولى)
 	Specify direction (second point)	حدد الاتجاه (النقطة الثانية)
 	Specify direction of chord for arc	حدد اتجاه وتر القوس
-	Specify direction of vertex tangent	حدد اتجاه مماس الرأس
+	Specify direction of vertex tangent	حدد اتجاه المماس عند النقطة
 	Specify displacement	حدد الإزاحة
 	Specify displacement base point	حدد نقطة أساس الإزاحة
 	Specify displacement destination	حدد وجهة الإزاحة
@@ -2459,7 +2459,7 @@ menu	View	عرض
 	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	حدد الركن الأول من منطقة النموذج التي ستُعرض في التخطيط، أو اضغط ENTER لعرض الرسم كله
 	Specify first corner of the model area to show in the viewport	حدد الركن الأول من منطقة النموذج التي ستُعرض في نافذة العرض
 	Specify first corner of the unit cell	حدد الركن الأول لخلية الوحدة
-	Specify first corner of vertex window	حدد الركن الأول لنافذة الرؤوس
+	Specify first corner of vertex window	حدد الركن الأول لنافذة النقاط
 	Specify first endpoint of text baseline	حدد نقطة النهاية الأولى لخط أساس النص
 	Specify first fence point	حدد نقطة السياج الأولى
 	Specify first leader point,	حدد النقطة الأولى لخط الإشارة،
@@ -2512,13 +2512,13 @@ menu	View	عرض
 	Specify new rotation angle	حدد زاوية التدوير الجديدة
 	Specify new text insertion point	حدد نقطة الإدراج الجديدة للنص
 	Specify new thickness	حدد السماكة الجديدة
-	Specify new vertex point	حدد نقطة الرأس الجديدة
+	Specify new vertex point	حدد النقطة الجديدة
 	Specify next fence point	حدد نقطة السياج التالية
 	Specify number of columns	حدد عدد الأعمدة
 	Specify obliquing angle	حدد زاوية الميل
 	Specify offset distance or	حدد مسافة الإزاحة أو
 	Specify on-screen	تحديد على الشاشة
-	Specify opposite corner of vertex window	حدد الركن المقابل لنافذة الرؤوس
+	Specify opposite corner of vertex window	حدد الركن المقابل لنافذة النقاط
 	Specify origin of UCS	حدد نقطة أصل UCS
 	Specify other corner	حدد الركن الآخر
 	Specify paper text height	حدد ارتفاع النص على الورق
@@ -2574,7 +2574,7 @@ menu	View	عرض
 	Specify total width	حدد العرض الكلي
 	Specify upper right corner	حدد الركن الأيمن العلوي
 	Specify upper right corner of window	حدد الركن الأيمن العلوي للنافذة
-	Specify vertex to add or remove	حدد رأساً لإضافته أو إزالته
+	Specify vertex to add or remove	حدد نقطة لإضافتها أو إزالتها
 	Specify view twist angle	حدد زاوية التفاف العرض
 	Specify width	حدد العرض
 	Specify width factor	حدد معامل العرض
