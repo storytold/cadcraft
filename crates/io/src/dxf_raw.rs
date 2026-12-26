@@ -25,6 +25,8 @@ use craft_dxf::{SectionRef, Tag, Version};
 use crate::dxf_read::mtext_dxf;
 use crate::dxf_write::{GENERIC_APPLICATION, class_application};
 
+pub(crate) mod attribute_lines;
+
 /// Named object dictionary entries CADCraft writes itself from its model (plus every key that
 /// starts with `CADCRAFT`): they are read into the model, not kept raw. A change that starts
 /// modelling another entry adds it here. (An entry the writer writes is also never written
@@ -3038,9 +3040,7 @@ fn add_appids(out: &mut Vec<Tag>, kept: &[String]) {
         return;
     }
     // New handles above the seed, which is then moved past them.
-    let mut fresh = Fresh::new(out);
-    // An arbitrary handle saved as read ([`Map::group`]) names no record: these must not take its number.
-    fresh.used.extend(out.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0));
+    let mut fresh = Fresh::beside_arbitrary(out);
     let mut add = Vec::new();
     for app in &missing {
         add.extend([
@@ -3111,6 +3111,13 @@ impl Fresh {
             tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).collect();
         let above = used.iter().max().map_or(0, |h| h.checked_add(1).unwrap_or(cadcraft_doc::HANDLE_LIMIT));
         Fresh { next: seed(tags).max(above), used }
+    }
+    /// New handles for records added to a finished file. An arbitrary handle saved as read
+    /// ([`Map::group`]) names no record: these must not take its number.
+    fn beside_arbitrary(tags: &[Tag]) -> Self {
+        let mut fresh = Fresh::new(tags);
+        fresh.used.extend(tags.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0));
+        fresh
     }
     /// The next free handle. Each handle skipped is one a record holds, so the walk is bounded
     /// by their count (and handle 0, which means "none").

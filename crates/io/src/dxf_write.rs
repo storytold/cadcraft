@@ -231,6 +231,8 @@ fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
     capitalize_lookup_marker(&mut tags);
+    // Not for the DWG bridge either: its writer takes a multiline attribute whole.
+    crate::dxf_raw::attribute_lines::split_into_lines(&mut tags, d, version);
     (tags, kept)
 }
 

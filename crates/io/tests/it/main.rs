@@ -11,6 +11,7 @@ mod assoc_dependency_prune;
 mod attdef_insert_dwg;
 mod attrib_modes;
 mod attrib_props;
+mod attribute_lines;
 mod block_expansion;
 mod closed_spline;
 mod codepages;
