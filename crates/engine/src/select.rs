@@ -889,8 +889,9 @@ mod hit_geom_cache {
             _ => generation_for(d, frozen),
         }
     }
-    /// [`get`] for a caller that reads no more than `need`: an entry kept with less doesn't serve,
-    /// and more is built (and as much of it kept as fits, in place of that entry).
+    /// The geometry of `e` for a caller that reads no more than `need`: the entry kept, or what
+    /// `build` gives. An entry kept with less doesn't serve, and more is built (and as much of it
+    /// kept as fits, in place of that entry).
     pub(super) fn get_with(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], need: Part, build: impl FnOnce() -> Hit) -> Arc<Hit> {
         let here = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len());
         let generation = generation_in_scope(d, frozen);
@@ -1172,6 +1173,8 @@ impl TextBoxes {
         let single = self.single.iter().filter(move |o| reaches(&Bounds2::from_points(o.iter().copied()))).cloned();
         let copies = self.arrays.iter().flat_map(move |a| {
             let (cols, rows) = win.map_or((0..a.size.0, 0..a.size.1), |w| a.copies_near(&w));
+            // With no column in reach no copy comes out, and the limit below would not count the rows.
+            let rows = if cols.is_empty() { 0..0 } else { rows };
             rows.flat_map(move |r| cols.clone().map(move |c| (a, a.offset(c, r))))
         });
         let arrays = copies
