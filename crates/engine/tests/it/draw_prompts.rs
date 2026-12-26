@@ -222,6 +222,82 @@ fn line_continuation_ends_when_the_space_changes() {
     assert_eq!(drawn_lines(&s).len(), 1);
 }
 
+/// A command that takes one object or point after another goes on in the space shown, once it is done
+/// with those of the other space (#5072).
+#[test]
+fn a_command_between_two_steps_goes_on_when_the_space_changes() {
+    let paper = cadcraft_doc::Space::Paper("Layout1".into());
+    // What is done on the Model tab, then on the layout; each space has the same two lines.
+    for (model, layout) in [
+        ("LENGTHEN DE 1 9,0", "9,0\n"),
+        ("TRIM 9,0", "9,0\n"),
+        ("OFFSET 1 5,0 5,1", "5,0 5,1\n"),
+        ("FILLET R 1 M 3,0 8,-3", "3,0 8,-3\n"),
+        ("XLINE O 1 5,0 5,1", "5,0 5,1\n"),
+        ("DONUT 1 2 1,1", "1,1\n"),
+        // Undo takes the only point back.
+        ("LINE 1,1 U", "1,1 2,2\n"),
+        ("PLINE 1,1 U", "1,1 2,2\n"),
+    ] {
+        let mut s = Session::new();
+        s.script("LINE 0,0 10,0\n\nLINE 8,-5 8,5\n\n").unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        s.script("LINE 0,0 10,0\n\nLINE 8,-5 8,5\n\n").unwrap();
+        let on_paper = |s: &Session| s.doc().unwrap().space(&paper).unwrap().iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+        let before = on_paper(&s);
+        s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+        s.script(&format!("{model}\n")).unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        s.script(layout).unwrap();
+        assert!(s.running.is_some(), "{model}: goes on");
+        assert_ne!(on_paper(&s), before, "{model}: worked on the layout");
+    }
+
+    // LENGTHEN's dynamic mode keeps the object it asks a new end for.
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\nLENGTHEN\n\n9,0\n").unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    s.script("20,0\n").unwrap();
+    assert!(s.running.is_none());
+
+    // TEXTEDIT, one text on each tab.
+    let mut s = Session::new();
+    s.execute("text", &serde_json::json!({ "at": [0, 0], "height": 1, "text": "MODEL" })).unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    s.execute("text", &serde_json::json!({ "at": [0, 0], "height": 1, "text": "SHEET" })).unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+    s.script("TEXTEDIT 0.4,0.5\nONE\n").unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    s.script("0.4,0.5\nTWO\n\n").unwrap();
+    let texts: Vec<_> = [&cadcraft_doc::Space::Model, &paper]
+        .into_iter()
+        .flat_map(|sp| s.doc().unwrap().space(sp).unwrap().iter().map(|e| e.kind.clone()).collect::<Vec<_>>())
+        .filter_map(|k| if let EntityKind::Text(t) = k { Some(t.value) } else { None })
+        .collect();
+    assert_eq!(texts, ["ONE", "TWO"]);
+}
+
+/// A command left in the Block Editor ends without touching the Undo and Redo of the drawing.
+#[test]
+fn a_command_left_in_the_block_editor_keeps_the_drawings_undo() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    s.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" })).unwrap();
+    s.script("CIRCLE 50,50 1\n").unwrap();
+    s.execute("undo", &serde_json::json!({})).unwrap();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+    let before = lines(&s);
+    s.execute("bedit", &serde_json::json!({ "name": "B" })).unwrap();
+    s.script("CIRCLE 5,5\n").unwrap();
+    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+    s.script("10\n").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(lines(&s), before);
+    s.execute("redo", &serde_json::json!({})).unwrap();
+    assert_eq!(lines(&s).len(), before.len() + 1, "the circle undone before comes back");
+}
+
 /// A command given a point on the Model tab ends at its next input on a layout: nothing is drawn or
 /// moved by a point of the other space (#5072). Going back to the Model tab first, it carries on.
 #[test]
@@ -242,6 +318,10 @@ fn a_command_with_a_point_ends_when_the_space_changes() {
         ("LINE TK 5,5", "50,50\n"),
         ("LINE TK 5,5", "\n"),
         ("LINE TT 5,5", "50,50\n"),
+        ("LINE TT 5,5", "\n"),
+        // An angle override measured from the point does not move it to this space.
+        ("LINE 5,5", "<0\n50,50\n"),
+        ("CIRCLE 5,5", "<0\n10\n"),
     ] {
         let mut s = Session::new();
         s.script("LINE 0,0 10,0\n\n").unwrap();
@@ -250,6 +330,7 @@ fn a_command_with_a_point_ends_when_the_space_changes() {
         let model: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
         show(&mut s, "Layout1");
         assert!(s.preview(cadcraft_geom::Vec2::new(50.0, 50.0)).is_empty(), "{begun}: a preview from the other space");
+        assert!(s.drag(cadcraft_geom::Vec2::new(50.0, 50.0)).is_none(), "{begun}: dragged from the other space");
         s.script(next).unwrap();
         assert!(s.running.is_none(), "{begun}: ends");
         assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), 0, "{begun}: drew on the layout");

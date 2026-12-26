@@ -68,6 +68,10 @@ impl Interactive for Guarded {
         })
     }
 
+    fn holds_point(&self) -> bool {
+        self.broken.get().is_some() || catch_unwind(AssertUnwindSafe(|| self.inner.holds_point())).unwrap_or(true)
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }

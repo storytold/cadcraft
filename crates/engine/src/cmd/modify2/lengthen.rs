@@ -190,6 +190,9 @@ pub(super) struct LengthenM {
 }
 
 impl Interactive for LengthenM {
+    fn holds_point(&self) -> bool {
+        matches!(self.phase, LPhase::DynEnd(..))
+    }
     fn name(&self) -> &'static str {
         "LENGTHEN"
     }

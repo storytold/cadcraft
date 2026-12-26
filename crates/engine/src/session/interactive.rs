@@ -752,9 +752,8 @@ impl Session {
         match step {
             Ok(Step::Continue) => {
                 // A command that changes the space itself knows what its points mean there.
-                if point || run.points_in.is_some() {
-                    run.points_in = self.points_in();
-                }
+                let held = (point || run.points_in.is_some()) && run.machine.holds_point();
+                run.points_in = if held { self.points_in() } else { None };
                 self.running = Some(run);
                 Ok(())
             }
@@ -836,6 +835,16 @@ impl Session {
             let mut kept = run.selection_before.clone();
             kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
             st.selection = kept;
+        }
+        // The Block Editor was opened or closed meanwhile: the drawing shown is not the one the
+        // command changed, and has its own Undo and Redo.
+        let shown = self.state().map(|st| (st.uid, st.editor_epoch)).ok();
+        if cancelled && run.points_in.as_ref().is_some_and(|p| shown.is_some_and(|(uid, epoch)| p.0 == uid && p.1 != epoch)) {
+            self.pending_window = None;
+            if host {
+                self.lisp_rebase();
+            }
+            return;
         }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
@@ -1162,7 +1171,7 @@ impl Session {
     /// What the running command will change wherever the cursor is, with each part's properties
     /// ([`Interactive::highlight_all`]: TRIM's Fence and Crossing). `None`: nothing of the kind.
     pub fn highlight_all(&self, cursor: Vec2) -> Option<Vec<Entity>> {
-        let parts = self.running.as_ref()?.machine.highlight_all(self, cursor)?;
+        let parts = self.running.as_ref().filter(|_| !self.points_left_behind())?.machine.highlight_all(self, cursor)?;
         let d = self.doc().ok()?;
         Some(parts.into_iter().filter_map(|(h, k)| Some(Entity { handle: h, common: d.entity(h)?.common.clone(), kind: k })).collect())
     }
@@ -1177,7 +1186,7 @@ impl Session {
     /// The active command's preview as a transform of existing objects (see
     /// [`Interactive::drag`]), with its extra rubber-band geometry as entities.
     pub fn drag(&self, cursor: Vec2) -> Option<(Drag, Vec<Entity>)> {
-        let r = self.running.as_ref()?;
+        let r = self.running.as_ref().filter(|_| !self.points_left_behind())?;
         let d = r.machine.drag(self, cursor)?;
         let common = self.current_common();
         let extra = d.extra.iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k.clone() }).collect();

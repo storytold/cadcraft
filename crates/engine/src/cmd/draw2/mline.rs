@@ -762,6 +762,9 @@ struct MleditM {
 }
 
 impl Interactive for MleditM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         "MLEDIT"
     }

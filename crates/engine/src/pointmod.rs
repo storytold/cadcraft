@@ -273,7 +273,7 @@ impl Session {
             }
             self.point_mods.push(f);
             // An angle override is measured from a point it already has.
-            if f.has_point() {
+            if f.has_point() && !self.points_left_behind() {
                 self.note_point_space();
             }
             return Some(Ok(()));
@@ -317,6 +317,11 @@ impl Session {
     /// An input while modifiers are pending, and what took it: 0 for the command, or how many modifiers were pending
     /// up to the one that kept it. `None` when nothing did, or when it went on as an input of its own.
     pub(crate) fn modifier_input(&mut self, input: Input) -> (Result<()>, Option<usize>) {
+        // The points the modifiers wait with lie in another space: the command ends (#5072).
+        if input != Input::Cancel && self.points_left_behind() {
+            self.point_mods.clear();
+            return (self.feed(Some(input)), Some(0));
+        }
         // An angle override only constrains a point: anything else goes to the prompt below it.
         if let Some(Frame::Angle { .. }) = self.point_mods.last()
             && !matches!(input, Input::Point(_) | Input::Deferred(_))

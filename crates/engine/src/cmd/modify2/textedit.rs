@@ -153,6 +153,9 @@ pub(super) struct TextEditM {
 }
 
 impl Interactive for TextEditM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "TEXTEDIT"
     }

@@ -54,6 +54,9 @@ pub(super) struct PointM {
 }
 
 impl Interactive for PointM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "POINT"
     }
@@ -126,6 +129,9 @@ pub(super) struct DonutM {
 }
 
 impl Interactive for DonutM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "DONUT"
     }

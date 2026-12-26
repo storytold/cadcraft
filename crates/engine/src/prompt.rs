@@ -392,6 +392,13 @@ pub trait Interactive: Send {
         false
     }
 
+    /// Whether the command keeps a point, or an object picked by one, for a later input: it then ends
+    /// when the space changes ([`crate::Running::points_in`]). A command that asks again after each
+    /// step says `false` between them, so that it goes on in the space shown.
+    fn holds_point(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
