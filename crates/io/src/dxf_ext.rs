@@ -765,7 +765,7 @@ pub(crate) fn read_set_dim_colors(tags: &[Tag]) -> Vec<&'static str> {
 /// [`Drawing::dim_overrides`]: cadcraft_doc::Drawing::dim_overrides
 pub(crate) fn drop_rounded_dim_colors(d: &mut cadcraft_doc::Drawing, set: &HashMap<String, Vec<&'static str>>) {
     let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")) else { return };
-    let set = set.get(&style.name.to_uppercase());
+    let set = set.get(&style.name.to_ascii_uppercase());
     let Ok(style) = serde_json::to_value(style) else { return };
     for (var, field) in cadcraft_doc::DIMVARS {
         if set.is_some_and(|s| s.contains(field)) {

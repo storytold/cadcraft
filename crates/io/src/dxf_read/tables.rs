@@ -299,7 +299,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                     }
                 }
                 crate::dxf_ext::restore_true_colors(tg, &mut fields);
-                rx.set_dim_colors.entry(name.to_uppercase()).or_insert_with(|| crate::dxf_ext::read_set_dim_colors(tg));
+                rx.set_dim_colors.insert(name.to_ascii_uppercase(), crate::dxf_ext::read_set_dim_colors(tg));
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
                 dim_style_names.put(&mut d.dim_styles, &name, st);

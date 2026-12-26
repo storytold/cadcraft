@@ -91,19 +91,25 @@ fn true_colours_of_dimensions_survive_two_saves() {
 }
 
 /// A colour set for new dimensions stays, also when it is the index the style's own true colour is
-/// written as.
+/// written as, and when an earlier style has the name with another case of a letter outside ASCII.
 #[test]
 fn an_override_with_the_index_of_the_true_colour_stays() {
-    let mut d = drawing();
-    d.header.set_i64("DIMCLRD", i64::from(LINE.to_aci()));
-    let set = d.dim_overrides().get("dimLineColor").cloned();
-    assert!(set.is_some());
-    for (file, version) in files() {
-        let mut back = d.clone();
-        for _ in 0..2 {
-            back = read(&write_with(&back, file, &SaveOptions { version: Some(version), binary: false }).unwrap(), file).unwrap();
-            assert_eq!(back.dim_overrides().get("dimLineColor"), set.as_ref(), "{file} {version:?}");
-            assert_eq!(back.dim_style("Site").unwrap().dim_line_color, LINE, "{file} {version:?}");
+    for (name, other) in [("Site", "Plan"), ("ZOÉ", "Zoé")] {
+        let mut d = drawing();
+        d.dim_styles.retain(|s| s.name != "Site");
+        d.dim_styles.push(DimStyle { name: other.into(), ..DimStyle::default() });
+        d.dim_styles.push(DimStyle { name: name.into(), ..style() });
+        d.header.set_str("DIMSTYLE", name);
+        d.header.set_i64("DIMCLRD", i64::from(LINE.to_aci()));
+        let set = d.dim_overrides().get("dimLineColor").cloned();
+        assert!(set.is_some());
+        for (file, version) in files() {
+            let mut back = d.clone();
+            for _ in 0..2 {
+                back = read(&write_with(&back, file, &SaveOptions { version: Some(version), binary: false }).unwrap(), file).unwrap();
+                assert_eq!(back.dim_overrides().get("dimLineColor"), set.as_ref(), "{name} {file} {version:?}");
+                assert_eq!(back.dim_style(name).unwrap().dim_line_color, LINE, "{name} {file} {version:?}");
+            }
         }
     }
 }
