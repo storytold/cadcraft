@@ -427,6 +427,15 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
         let foreign = Arc::make_mut(&mut d.foreign);
         foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
+        foreign.forget_fields();
+        // The text the field was loaded with, so that an edit made before or after this still
+        // tells it from a field that shows.
+        if let Some(loaded) = src.foreign.text_values.get(&old) {
+            foreign.text_values.insert(e.handle, loaded.clone());
+        }
+        if let Some(contents) = src.foreign.attdef_contents.get(&old) {
+            foreign.attdef_contents.insert(e.handle, contents.clone());
+        }
     }
     match &mut e.kind {
         EntityKind::Insert(i) => {
@@ -1010,5 +1019,28 @@ mod tests {
         assert!(d.linetypes.iter().any(|l| l.name == "Kept"));
         assert!(!d.dim_styles.iter().any(|st| st.name == "Spare"));
         assert!(!d.linetypes.iter().any(|l| l.name == "Left"));
+    }
+
+    /// The source's field baseline comes along as it is: a definition edited since its file was
+    /// loaded stays edited. No file read makes such a source, so this calls [`adopt`].
+    #[test]
+    fn an_adopted_definition_keeps_the_baseline_of_an_edited_one() {
+        use cadcraft_doc::{Common, Space};
+        let mut src = Drawing::new_imperial();
+        let def: cadcraft_doc::Attrib = serde_json::from_value(json!({
+            "tag": "NUMBER",
+            "text": { "insert": [0, 0, 0], "height": 2.0, "value": "TEMPLATE", "style": "Standard" },
+        }))
+        .unwrap();
+        let old = src.add(&Space::Model, Common::default(), EntityKind::AttDef(def)).unwrap();
+        let root = src.new_handle();
+        Arc::make_mut(&mut src.foreign).entities.entry(old).or_default().xdict = Some(root);
+        Arc::make_mut(&mut src.foreign).text_values.insert(old, "MODEL".into());
+        Arc::make_mut(&mut src.foreign).attdef_contents.insert(old, r"{\C1;MODEL}".into());
+        let e = src.entity(old).unwrap().clone();
+        let mut d = Drawing::new_imperial();
+        let copy = adopt(&mut d, &src, &e, &Renames::default());
+        assert_eq!(d.foreign.text_values.get(&copy.handle).map(String::as_str), Some("MODEL"));
+        assert_eq!(d.foreign.attdef_contents.get(&copy.handle).map(AsRef::as_ref), Some(r"{\C1;MODEL}"));
     }
 }

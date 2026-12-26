@@ -103,6 +103,7 @@ impl PartialEq for HandleFloor {
 
 /// File data CADCraft doesn't model, kept for saving (#528).
 pub mod dynblock;
+pub mod field;
 pub mod foreign;
 /// The cancel flag and progress a host shares with a file read on another thread (#3830).
 pub mod read_control;
@@ -640,7 +641,7 @@ impl Drawing {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
         // measured contents instead of measuring the definition again.
-        let mut cache = BlockBoundsCache::default();
+        let mut cache = BlockBoundsCache::on_tab(space.tab_name());
         if let Some(store) = self.space(space) {
             for e in store.iter() {
                 if self.in_extents(e) && !Self::is_sheet_viewport(space, e) {

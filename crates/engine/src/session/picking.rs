@@ -41,14 +41,14 @@ impl Session {
     /// corners, so it takes what the box takes; at any other twist it is a turned rectangle.
     pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
         let crossing = self.window_is_crossing(corner, p);
-        let (space, frozen) = (self.space(), self.viewport_frozen());
+        let (space, sight) = (self.space(), self.sight());
         let twist = self.state().map_or(0.0, |st| st.view().twist);
         // The rounding a twist set as an angle in degrees carries.
         let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
         Ok(if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
-            select::select_window_in(&*self.pick_doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+            select::select_window_in(&*self.pick_doc()?, &space, sight, Bounds2::new(corner, p), crossing)
         } else {
-            select::select_turned_window_in(&*self.pick_doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            select::select_turned_window_in(&*self.pick_doc()?, &space, sight, &self.window_corners(corner, p), crossing)
         })
     }
 
@@ -99,7 +99,7 @@ impl Session {
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
+        match select::pick_in(&*self.pick_doc()?, &space, self.sight(), p, ap) {
             Some(h) => self.idle_pick(h, shift),
             None => {
                 self.pending_window = Some(PendingWindow { corner: p, during_command: false });
@@ -153,7 +153,7 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        self.pick_doc().map(|d| select::pick_all_in(&d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
+        self.pick_doc().map(|d| select::pick_all_in(&d, &self.space(), self.sight(), p, ap)).unwrap_or_default()
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping
@@ -231,8 +231,8 @@ impl Session {
             return Ok((d.space_of(h).as_ref() == Some(space)).then_some(h));
         }
         // The viewport shows model space only: its frozen layers hide nothing on the sheet.
-        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in(&*self.pick_doc()?, space, frozen, p, aperture))
+        let view = if *space == Space::Model { self.sight() } else { select::Sight::default() };
+        Ok(select::pick_in(&*self.pick_doc()?, space, view, p, aperture))
     }
 }
 

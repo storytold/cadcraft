@@ -56,6 +56,7 @@ mod dynblock_scale_polar;
 mod dynblock_visibility_position;
 mod entity_props_roundtrip;
 mod exhausted_handseed;
+mod field_ctab;
 mod followups_626;
 mod groups_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]

@@ -153,6 +153,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             transparency,
             on_screen: true,
             cancel: None,
+            tab: None,
             clip_frames: false,
             view_twist: 0.0,
             view_center: cadcraft_geom::Vec2::ZERO,
@@ -320,14 +321,27 @@ impl VpHighlight {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
+            (
+                st.uid,
+                st.revision,
+                std::sync::Arc::as_ptr(&st.doc) as usize,
+                tolerance.to_bits(),
+                handles,
+                frozen,
+                st.space.tab_name(),
+                super::list::font_generation(),
+            )
                 .hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
             let ents = handles.iter().filter_map(|h| st.doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
-            self.list =
-                cadcraft_render::build_entities_in_viewport(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
+            self.list = cadcraft_render::build_entities_in_viewport(
+                &st.doc,
+                ents,
+                &cadcraft_render::Options { tolerance, tab: Some(st.space.tab_name().to_string()), ..Default::default() },
+                frozen,
+            );
             self.key = Some(key);
             self.list_gen = self.list_gen.wrapping_add(1);
         }
@@ -388,7 +402,7 @@ impl HoverPart {
         }
         self.key = Some(key);
         let ents = session.highlight_all(c).or_else(|| hover.and_then(|h| session.highlight(h, c)));
-        self.list = ents.map(|ents| super::list::rebuilt_preview(&st.doc, ents.iter(), scale));
+        self.list = ents.map(|ents| super::list::rebuilt_preview(&st.doc, st.space.tab_name(), ents.iter(), scale));
         self.list_gen = self.list_gen.wrapping_add(1);
     }
 }

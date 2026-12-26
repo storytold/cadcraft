@@ -426,6 +426,11 @@ impl Session {
     pub fn viewport_frozen(&self) -> &[String] {
         self.state().map(DocState::viewport_frozen).unwrap_or_default()
     }
+    /// What a pick or selection in [`Session::space`] sees: the layers frozen in the active MSPACE
+    /// viewport and the displayed tab, which the viewport draws the texts' CTAB fields with.
+    pub fn sight(&self) -> select::Sight<'_> {
+        self.state().map(DocState::sight).unwrap_or_default()
+    }
     /// The tab being displayed: Model or a layout, regardless of MSPACE.
     pub fn layout_space(&self) -> Space {
         self.state().map(|s| s.space.clone()).unwrap_or_default()

@@ -527,7 +527,7 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
     let mut boxes = Vec::new();
     // One block-bounds cache for each drawing, so a block many differing entities refer to is
     // measured once, not once per entity.
-    let (mut cur_cache, mut other_cache) = (BlockBoundsCache::default(), BlockBoundsCache::default());
+    let (mut cur_cache, mut other_cache) = (BlockBoundsCache::on_tab(space.tab_name()), BlockBoundsCache::on_tab(space.tab_name()));
     fn bound<'a>(boxes: &mut Vec<Bounds2>, d: &'a Drawing, h: Handle, cache: &mut BlockBoundsCache<'a>) {
         if let Some(b) = d.entity(h).map(|e| entity_bounds_cached(d, e, 0, cache)).filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite())
         {

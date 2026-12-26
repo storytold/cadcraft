@@ -218,6 +218,8 @@ pub struct CanvasState {
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
+    /// The layout tab the hovered object was picked on (the texts' CTAB fields read on it).
+    hover_tab: Option<String>,
     /// The drawing (`DocState::uid`) and its revision `hover` was picked in: another drawing made
     /// active (a keyboard switch) or an edit (undo, a typed MOVE) while the pointer rests repicks,
     /// so `hover` never names another drawing's object or one that is no longer under it.
@@ -1037,8 +1039,9 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     // What the cursor is over also depends on the layers frozen in the active viewport, and those
     // can change while the pointer rests (VPLAYER, undo, another viewport made the active one).
     let refrozen = match app.session.state() {
-        Ok(st) if st.viewport_frozen() != app.canvas.hover_frozen.as_slice() => {
+        Ok(st) if st.viewport_frozen() != app.canvas.hover_frozen.as_slice() || st.sight().tab != app.canvas.hover_tab.as_deref() => {
             app.canvas.hover_frozen = st.viewport_frozen().to_vec();
+            app.canvas.hover_tab = st.sight().tab.map(str::to_string);
             true
         }
         _ => false,
@@ -1066,7 +1069,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         {
             let filter = app.session.settings.previewfilter;
             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), w, ap)
+            app.canvas.hover = cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.sight(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
             app.canvas.hover_world = view;
@@ -1746,8 +1749,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         if let Ok(st) = app.session.state() {
             let serial = app.session.clipboard_source.as_ref().map_or(0, |c| c.serial);
             let transparency = app.session.settings.transparency_display;
-            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency);
-            let list = rebuilt_preview(&st.doc, extra.iter(), scale);
+            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, st.space.tab_name(), &drag, (&app.session.clipboard, serial), bg, transparency);
+            let list = rebuilt_preview(&st.doc, st.space.tab_name(), extra.iter(), scale);
             draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     } else if let (Some(c), true) = (cursor, app.session.prompting()) {
@@ -1759,7 +1762,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             if let Some(mesh) = area_preview_fill(app.session.active_command_id(), &ents, &xf, &mut app.canvas.area_preview_cache) {
                 painter.add(Shape::mesh(mesh));
             }
-            let list = rebuilt_preview(&st.doc, ents.iter(), scale);
+            let list = rebuilt_preview(&st.doc, st.space.tab_name(), ents.iter(), scale);
             draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     }

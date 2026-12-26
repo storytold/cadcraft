@@ -52,6 +52,10 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The tab name CTAB fields show (`Model`, or the layout's name). Set by the builds of a
+    /// space for the space they draw, block references and viewport contents included; `None`
+    /// (loose entities) leaves a field's cached text.
+    pub tab: Option<String>,
     /// Draw every XCLIP boundary's frame, whatever XCLIPFRAME says: picking selects a clipped
     /// reference by its boundary also where the frame is hidden. Off by default.
     pub clip_frames: bool,
@@ -88,6 +92,7 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            tab: None,
             clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
@@ -162,10 +167,12 @@ pub(crate) fn build_space_within(
     // For a sheet plot without a supplied view height, size the layout's own relative
     // POINTs from the sheet rather than from the extents of its contents. The separate
     // options leave the model geometry inside floating viewports on its own sizing path.
-    let paper_point_opts = sheet
-        .filter(|_| plotting && !(opts.view_height.is_finite() && opts.view_height > 0.0))
-        .map(|sheet| Options { view_height: sheet.size.y * 0.5, ..opts.clone() });
-    let opts = &with_point_view(d, space, opts);
+    let paper_point_opts = sheet.filter(|_| plotting && !(opts.view_height.is_finite() && opts.view_height > 0.0)).map(|sheet| Options {
+        view_height: sheet.size.y * 0.5,
+        tab: Some(space.tab_name().to_string()),
+        ..opts.clone()
+    });
+    let opts = &with_space_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
@@ -403,8 +410,17 @@ pub(crate) fn style_table(d: &Drawing, space: &Space, opts: &Options, plotting: 
     })
 }
 
-/// `opts` with a view height for relative point sizes: the extents height when none is given
-/// and points draw as figures sized relative to the view.
+/// `opts` for drawing `space`: the tab CTAB fields show (always the space's own), and a view
+/// height for relative point sizes (the extents height when none is given and points draw as
+/// figures sized relative to the view).
+pub(crate) fn with_space_view(d: &Drawing, space: &Space, opts: &Options) -> Options {
+    let mut o = with_point_view(d, space, opts);
+    o.tab = Some(space.tab_name().to_string());
+    o
+}
+
+/// `opts` with a view height for relative point sizes (the extents height of `space` when none is
+/// given and points draw as figures sized relative to the view). The tab is the caller's.
 pub(crate) fn with_point_view(d: &Drawing, space: &Space, opts: &Options) -> Options {
     let mut o = opts.clone();
     let relative = d.header.f64("PDSIZE", 0.0) <= 0.0 && point::sized(d.header.i64("PDMODE", 0));

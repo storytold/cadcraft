@@ -578,6 +578,8 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             f.records.entry(key).or_insert(x);
         }
     }
+    // After every link is in: fields are looked up through them.
+    keep_text_values(&mut f, d);
     keep_placements(&mut f, d);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
@@ -708,6 +710,121 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
+/// What each text whose field has no cached text read as at load, the empty
+/// text too: the field shows only while its text still reads so
+/// ([`cadcraft_doc::field::TextField::loaded`]), and an edited text is saved without it. The code expansion limit
+/// does not apply to literal values already read from the file.
+fn keep_text_values(f: &mut Foreign, d: &Drawing) {
+    let mut values = Vec::new();
+    for e in all_entities(d) {
+        // A constant attribute definition is drawn as the text it holds, with its own field.
+        let value = match &e.kind {
+            EntityKind::Text(t) => &t.value,
+            EntityKind::MText(t) => &t.contents,
+            EntityKind::AttDef(a) => &a.text.value,
+            _ => continue,
+        };
+        if f.text_field_uncached(e.handle) {
+            values.push((e.handle, value.clone()));
+            if let EntityKind::AttDef(a) = &e.kind
+                && let Some(contents) = embedded_contents(a)
+            {
+                f.attdef_contents.insert(e.handle, contents.into());
+            }
+        }
+    }
+    f.text_values.extend(values);
+    let mut values = Vec::new();
+    for_each_attrib(d, |insert, a, nth| {
+        if f.attrib_field_uncached(insert, &a.tag, nth) {
+            let key = cadcraft_doc::field::attrib_key(insert, &a.tag, nth);
+            if let Some(contents) = embedded_contents(a) {
+                f.attrib_contents.insert(key.clone(), contents.into());
+            }
+            values.push((key, a.text.value.clone()));
+        }
+    });
+    f.attrib_values.extend(values);
+}
+
+fn embedded_contents(a: &cadcraft_doc::Attrib) -> Option<&str> {
+    Some(&a.multiline.as_ref()?.mtext.contents)
+}
+
+/// Each attribute and its place among those with the same tag in its reference.
+fn for_each_attrib(d: &Drawing, mut f: impl FnMut(Handle, &cadcraft_doc::Attrib, usize)) {
+    for e in all_entities(d) {
+        let EntityKind::Insert(ins) = &e.kind else { continue };
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for a in &ins.attribs {
+            let n = seen.entry(up(a.tag.trim())).or_insert(0);
+            f(e.handle, a, *n);
+            *n += 1;
+        }
+    }
+}
+
+/// The foreign data without the fields of the texts edited since load that have no cached text:
+/// such a text is written as plain text, which is what an edited field becomes. `None` when there
+/// is nothing to take out (the usual case), so nothing is copied.
+fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
+    if f.text_values.is_empty() && f.attrib_values.is_empty() {
+        return None;
+    }
+    let edited: Vec<Handle> = all_entities(d)
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) if f.text_values.get(&e.handle).is_some_and(|v| *v != t.value) => Some(e.handle),
+            // Leave recognized non-CTAB expressions alone. A field omitted from
+            // the expansion cache can fit again after another field is removed.
+            EntityKind::MText(t)
+                if f.text_values.get(&e.handle).is_some_and(|v| *v != t.contents)
+                    && f.text_field(e.handle).is_none_or(|field| field.text_on("").is_some()) =>
+            {
+                Some(e.handle)
+            }
+            EntityKind::AttDef(a)
+                if f.text_values.get(&e.handle).is_some_and(|v| *v != a.text.value)
+                    || (f.attdef_contents.get(&e.handle).is_some_and(|raw| Some(raw.as_ref()) != embedded_contents(a))
+                        && f.text_field(e.handle).is_none_or(|field| field.text_on("").is_some())) =>
+            {
+                Some(e.handle)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut attribs = Vec::new();
+    let mut written = HashSet::new();
+    for_each_attrib(d, |insert, a, nth| {
+        let key = cadcraft_doc::field::attrib_key(insert, &a.tag, nth);
+        if f.attrib_values.get(&key).is_some_and(|v| *v != a.text.value)
+            || (f.attrib_contents.get(&key).is_some_and(|raw| Some(raw.as_ref()) != embedded_contents(a))
+                && f.attrib_field(insert, &a.tag, nth).is_none_or(|field| field.text_on("").is_some()))
+        {
+            attribs.push((insert, a.tag.clone(), nth));
+        }
+        written.insert(key);
+    });
+    if edited.is_empty() && attribs.is_empty() {
+        return None;
+    }
+    let mut owned = f.clone();
+    let held = all_entities(d).flat_map(|e| kept_groups(e).map(move |t| (e.handle, t)));
+    let live: HashSet<Handle> = all_entities(d).map(|e| e.handle).collect();
+    owned.drop_fields(&edited, &attribs, held, Some(cadcraft_doc::field::Written { entities: &live, attribs: &written }));
+    Some(owned)
+}
+
+/// The groups an entity keeps as the file had them, which may link kept objects.
+fn kept_groups(e: &Entity) -> impl Iterator<Item = &RawTag> {
+    let own: &[RawTag] = match &e.kind {
+        EntityKind::Unknown(u) => &u.tags,
+        EntityKind::Table(t) => t.kept.as_ref().map_or(&[], |k| &k.groups),
+        EntityKind::Viewport(v) => &v.extra,
+        _ => &[],
+    };
+    e.common.xdata.iter().chain(own)
+}
+
 /// Block references whose extension dictionaries are kept (their annotation scale contexts), as
 /// read: where the reference and its attributes were.
 fn keep_placements(f: &mut Foreign, d: &Drawing) {
@@ -805,7 +922,11 @@ fn retained_objects(
                     continue;
                 }
                 if is_xdict(current) {
-                    break entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
+                    // The last named entry can disappear while a nested extension dictionary
+                    // still carries data. An owner pointer alone can also belong to a stale child.
+                    let nested = header.xdict.as_ref().and_then(|h| by_handle.get(h)).and_then(|&i| objects.get(i));
+                    break nested.is_some_and(|(kind, _, child)| is_dictionary(kind) && head(child).owner.as_ref() == Some(&handle))
+                        || entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
                 }
                 break self::handle(&owner).and_then(|owner| entities.get(&owner)) == Some(&true);
             };
@@ -2282,7 +2403,9 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let layout_src = renames.layout;
     // The named page setups go into the dictionary the file had, when they changed.
     let patched = crate::dxf_write::page_setups_foreign(d);
-    let f = patched.as_ref().unwrap_or(d.foreign.as_ref());
+    let base = patched.as_ref().unwrap_or(d.foreign.as_ref());
+    let edited = without_edited_fields(d, base);
+    let f = edited.as_ref().unwrap_or(base);
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {

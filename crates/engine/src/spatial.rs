@@ -57,10 +57,10 @@ fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
 }
 
 impl ChunkIx {
-    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
+    fn build(d: &Drawing, key: usize, tab: &str, items: &[Arc<Entity>]) -> ChunkIx {
         let mut infinite = Vec::new();
         // One block-bounds cache for the chunk: references to the same block measure it once.
-        let mut cache = BlockBoundsCache::default();
+        let mut cache = BlockBoundsCache::on_tab(tab);
         let bounds = items
             .iter()
             .enumerate()
@@ -87,6 +87,8 @@ impl ChunkIx {
 /// drawing where all of it is the same.
 #[derive(Clone)]
 struct Context {
+    /// The tab the space is shown on: a text with a CTAB field takes the room of that name.
+    tab: String,
     blocks: BTreeMap<String, Arc<Block>>,
     dim_styles: Vec<DimStyle>,
     dimscale: f64,
@@ -110,8 +112,9 @@ struct Context {
 }
 
 impl Context {
-    fn of(d: &Drawing) -> Context {
+    fn of(d: &Drawing, tab: &str) -> Context {
         Context {
+            tab: tab.to_string(),
             blocks: (*d.blocks).clone(),
             dim_styles: d.dim_styles.to_vec(),
             dimscale: d.header.f64("DIMSCALE", 1.0),
@@ -126,8 +129,9 @@ impl Context {
     }
 
     /// Whether `d` has this context.
-    fn is_of(&self, d: &Drawing) -> bool {
-        self.blocks.len() == d.blocks.len()
+    fn is_of(&self, d: &Drawing, tab: &str) -> bool {
+        self.tab == tab
+            && self.blocks.len() == d.blocks.len()
             && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
             && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
             && self.attmode == d.header.i64("ATTMODE", 1)
@@ -194,15 +198,15 @@ fn patch_tree(tree: &RTree<Item>, removed: impl Iterator<Item = Item>, inserted:
 impl SpatialIndex {
     /// Build an index over a store (no caching).
     pub fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-        Self::build_from(d, store, None)
+        Self::build_from(d, store, "Model", None)
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text styles, fonts — is the same).
-    fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text styles, fonts, tab — is the same).
+    fn build_from(d: &Drawing, store: &EntityStore, tab: &str, prev: Option<&SpatialIndex>) -> SpatialIndex {
         // Taken before measuring: a font found meanwhile makes the index stale.
-        let context = Context::of(d);
-        let prev = prev.filter(|p| p.context.is_of(d));
+        let context = Context::of(d, tab);
+        let prev = prev.filter(|p| p.context.is_of(d, tab));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
         let mut chunks = Vec::new();
@@ -216,7 +220,7 @@ impl SpatialIndex {
                     c.clone()
                 }
                 _ => {
-                    let c = Arc::new(ChunkIx::build(d, key, items));
+                    let c = Arc::new(ChunkIx::build(d, key, tab, items));
                     fresh.push(c.clone());
                     c
                 }
@@ -236,8 +240,8 @@ impl SpatialIndex {
         SpatialIndex { store: store.clone(), context, chunks, offsets, tree, infinite, len: offset as usize }
     }
 
-    fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
-        self.store.same_as(store) && self.context.is_of(d)
+    fn matches(&self, d: &Drawing, store: &EntityStore, tab: &str) -> bool {
+        self.store.same_as(store) && self.context.is_of(d, tab)
     }
 
     pub fn len(&self) -> usize {
@@ -386,26 +390,33 @@ static CACHE: Mutex<Vec<Arc<SpatialIndex>>> = Mutex::new(Vec::new());
 /// The cached index for a space, building it when the space changed. `None` when the space
 /// doesn't exist or is small enough to scan directly.
 pub fn index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
+    index_on(d, space, space.tab_name())
+}
+
+/// [`index`] with the boxes of the texts as they read on the tab named `tab`: model space
+/// seen through a layout viewport reads on that layout's tab.
+pub fn index_on(d: &Drawing, space: &Space, tab: &str) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
     if store.len() < MIN_INDEXED {
         return None;
     }
-    Some(index_store(d, store))
+    Some(index_store(d, store, tab))
 }
 
 /// The cached index for a store regardless of its size.
-pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
-    if let Some(ix) = cached(d, store) {
+pub fn index_store(d: &Drawing, store: &EntityStore, tab: &str) -> Arc<SpatialIndex> {
+    let tab = bounds_tab(d, tab);
+    if let Some(ix) = cached(d, store, tab) {
         return ix;
     }
     // Being built in the background since the drawing was opened ([`warm`]): wait for that build
     // rather than run a second one beside it. Looked up again even when none is under way: one may
     // have ended since the first look.
-    wait_for_build(d, store);
-    if let Some(ix) = cached(d, store) {
+    wait_for_build(d, store, tab);
+    if let Some(ix) = cached(d, store, tab) {
         return ix;
     }
-    let ix = Arc::new(build(d, store));
+    let ix = Arc::new(build(d, store, tab));
     keep(ix.clone());
     ix
 }
@@ -414,13 +425,21 @@ pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
 /// to index.
 pub fn cached_index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
-    (store.len() >= MIN_INDEXED).then(|| cached(d, store)).flatten()
+    (store.len() >= MIN_INDEXED).then(|| cached(d, store, bounds_tab(d, space.tab_name()))).flatten()
+}
+
+/// The tab an index measured on `tab` is built and cached for: bounds depend on the tab only
+/// where a `CTAB` field can show its name, so every other drawing has one index for all tabs, the
+/// one [`warm`] builds.
+fn bounds_tab<'a>(d: &Drawing, tab: &'a str) -> &'a str {
+    let model = Space::Model.tab_name();
+    if tab != model && d.foreign.has_ctab_fields() { tab } else { model }
 }
 
 /// The cached index of `store` in `d`, made the most recent.
-fn cached(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
+fn cached(d: &Drawing, store: &EntityStore, tab: &str) -> Option<Arc<SpatialIndex>> {
     let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pos = cache.iter().position(|ix| ix.matches(d, store))?;
+    let pos = cache.iter().position(|ix| ix.matches(d, store, tab))?;
     let ix = cache.remove(pos);
     cache.push(ix.clone());
     Some(ix)
@@ -430,9 +449,9 @@ fn cached(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
 /// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. The very last
 /// one may measure at another annotation scale ([`crate::DocState::pick_doc`]). Built outside the lock so other
 /// threads aren't blocked.
-fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d)).cloned();
-    SpatialIndex::build_from(d, store, prev.as_deref())
+fn build(d: &Drawing, store: &EntityStore, tab: &str) -> SpatialIndex {
+    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d, tab)).cloned();
+    SpatialIndex::build_from(d, store, tab, prev.as_deref())
 }
 
 /// Keeps `ix` as the most recent index, dropping the oldest past [`CACHE_SIZE`].
@@ -466,10 +485,10 @@ static BUILDING: Mutex<Vec<Building>> = Mutex::new(Vec::new());
 
 /// Waits for the background build of the index of `store` in `d`, when one is under way: its
 /// index is then in the cache, unless it failed.
-fn wait_for_build(d: &Drawing, store: &EntityStore) {
+fn wait_for_build(d: &Drawing, store: &EntityStore, tab: &str) {
     let ended = {
         let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        building.iter().find(|b| b.store.same_as(store) && b.context.is_of(d)).map(|b| b.ended.clone())
+        building.iter().find(|b| b.store.same_as(store) && b.context.is_of(d, tab)).map(|b| b.ended.clone())
     };
     if let Some(ended) = ended {
         let mut done = ended.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -501,6 +520,7 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<
         }
     }
     let store = &d.model;
+    let tab = Space::Model.tab_name();
     if store.len() < MIN_INDEXED {
         return None;
     }
@@ -508,21 +528,21 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<
     {
         let cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.iter().any(|ix| ix.matches(d, store)) || building.iter().any(|b| b.store.same_as(store) && b.context.is_of(d)) {
+        if cache.iter().any(|ix| ix.matches(d, store, tab)) || building.iter().any(|b| b.store.same_as(store) && b.context.is_of(d, tab)) {
             return None;
         }
         // A build of this store in another context is out of date: the drawing changed since it
         // started (XREFs or pictures loaded), so no drawing can use its index. Forgotten, its
         // thread drops the index instead of keeping it in a cache slot.
         building.retain(|b| !b.store.same_as(store));
-        building.push(Building { store: store.clone(), context: Context::of(d), ended: ended.clone() });
+        building.push(Building { store: store.clone(), context: Context::of(d, tab), ended: ended.clone() });
     }
     // Dropped with the closure when no thread starts: the first query then builds, as before.
     let finish = Finish(ended);
     let d = d.clone();
     let run = move || {
         let finish = finish;
-        let ix = Arc::new(build(&d, &d.model));
+        let ix = Arc::new(build(&d, &d.model, Space::Model.tab_name()));
         drop(d);
         let kept = Arc::downgrade(&ix);
         {
@@ -568,6 +588,7 @@ pub fn clear_cache() {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::select::Sight;
     use crate::{select, snap};
     use cadcraft_doc::{Common, Insert, Text};
     use cadcraft_geom::{PolyVertex, Vec2, Vec3};
@@ -722,8 +743,8 @@ mod tests {
             for k in 0..400 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5][k % 3];
-                let a = select::pick_with(&d, &Space::Model, &ix, &[], p, ap);
-                let b = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
+                let a = select::pick_with(&d, &Space::Model, &ix, Sight::default(), p, ap);
+                let b = select::pick_with(&d, &Space::Model, &None, Sight::default(), p, ap);
                 assert_eq!(a, b, "seed {seed} p {p:?} ap {ap}");
                 hits += usize::from(a.is_some());
             }
@@ -779,9 +800,9 @@ mod tests {
             for k in 0..240 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5, 30.0][k % 4];
-                let want = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
+                let want = select::pick_with(&d, &Space::Model, &None, Sight::default(), p, ap);
                 for (sorted_max, budget) in [(0, 0), (0, 1), (0, 50), (0, usize::MAX), (3, 7), (1024, 4096), (usize::MAX, 0)] {
-                    let got = select::pick_scanning(&d, &Space::Model, &ix, &[], p, ap, sorted_max, budget);
+                    let got = select::pick_scanning(&d, &Space::Model, &ix, Sight::default(), p, ap, sorted_max, budget);
                     assert_eq!(got, want, "p {p:?} ap {ap} sorted_max {sorted_max} budget {budget}");
                 }
                 hits += usize::from(want.is_some());
@@ -808,11 +829,15 @@ mod tests {
         let query = Bounds2::new(p, p).expand(2.0 * ap);
         assert!(matches!(ix.as_ref().unwrap().query_at_most(&query, true, 1024), Some(None)), "test needs more than 1024 candidates");
         let frozen = ["frozen".to_string()];
-        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), Some(topmost));
-        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &frozen, p, ap), Some(shown), "topmost-first read");
-        assert_eq!(select::pick_with(&d, &Space::Model, &None, &frozen, p, ap), Some(shown), "no index");
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, Sight::default(), p, ap), Some(topmost));
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, Sight::from(frozen.as_slice()), p, ap), Some(shown), "topmost-first read");
+        assert_eq!(select::pick_with(&d, &Space::Model, &None, Sight::from(frozen.as_slice()), p, ap), Some(shown), "no index");
         for budget in [0, 1, 3, 9] {
-            assert_eq!(select::pick_scanning(&d, &Space::Model, &ix, &frozen, p, ap, 1024, budget), Some(shown), "below the floor, budget {budget}");
+            assert_eq!(
+                select::pick_scanning(&d, &Space::Model, &ix, Sight::from(frozen.as_slice()), p, ap, 1024, budget),
+                Some(shown),
+                "below the floor, budget {budget}"
+            );
         }
     }
 
@@ -827,14 +852,14 @@ mod tests {
                 let b = a + Vec2::new(r.r(-40.0, 40.0), r.r(-40.0, 40.0));
                 let bx = Bounds2::new(a, b);
                 for crossing in [false, true] {
-                    let x = select::select_window_with(&d, &Space::Model, &ix, &[], bx, crossing);
-                    let y = select::select_window_with(&d, &Space::Model, &None, &[], bx, crossing);
+                    let x = select::select_window_with(&d, &Space::Model, &ix, Sight::default(), bx, crossing);
+                    let y = select::select_window_with(&d, &Space::Model, &None, Sight::default(), bx, crossing);
                     assert_eq!(x, y, "seed {seed} box {bx:?} crossing {crossing}");
                 }
                 let fence: Vec<Vec2> = (0..(2 + k % 3)).map(|_| Vec2::new(r.r(0.0, 100.0), r.r(0.0, 100.0))).collect();
                 assert_eq!(
-                    select::select_fence_with(&d, &Space::Model, &ix, &[], &fence),
-                    select::select_fence_with(&d, &Space::Model, &None, &[], &fence)
+                    select::select_fence_with(&d, &Space::Model, &ix, Sight::default(), &fence),
+                    select::select_fence_with(&d, &Space::Model, &None, Sight::default(), &fence)
                 );
             }
         }
@@ -870,12 +895,15 @@ mod tests {
         for (p, ap) in
             [(Vec2::new(f64::NAN, 1.0), 1.0), (Vec2::new(1.0, 1.0), f64::NAN), (Vec2::new(f64::INFINITY, 0.0), 1.0), (Vec2::new(50.0, 50.0), 1e300)]
         {
-            assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), select::pick_with(&d, &Space::Model, &None, &[], p, ap));
+            assert_eq!(
+                select::pick_with(&d, &Space::Model, &ix, Sight::default(), p, ap),
+                select::pick_with(&d, &Space::Model, &None, Sight::default(), p, ap)
+            );
         }
         let bx = Bounds2 { min: Vec2::new(f64::NEG_INFINITY, 0.0), max: Vec2::new(f64::INFINITY, 50.0) };
         assert_eq!(
-            select::select_window_with(&d, &Space::Model, &ix, &[], bx, true),
-            select::select_window_with(&d, &Space::Model, &None, &[], bx, true)
+            select::select_window_with(&d, &Space::Model, &ix, Sight::default(), bx, true),
+            select::select_window_with(&d, &Space::Model, &None, Sight::default(), bx, true)
         );
     }
 
@@ -906,6 +934,23 @@ mod tests {
             .push(Entity::new(cadcraft_doc::Handle(2_000_000), EntityKind::Circle(cadcraft_doc::Circle { center: v3(0.0, 0.0), radius: 50.0 })));
         d.blocks.insert("B".into(), Arc::new(blk));
         assert!(!Arc::ptr_eq(&before, &index(&d, &Space::Model).unwrap()));
+    }
+
+    /// Without a `CTAB` field the bounds are the same on every tab: a lookup on a layout's tab (a
+    /// pick through its viewport) takes the Model index, the one [`warm`] builds. With one, each
+    /// tab has its own.
+    #[test]
+    fn a_tab_gets_its_own_index_only_with_ctab_fields() {
+        let mut d = drawing(17, MIN_INDEXED + 20);
+        let model = index_on(&d, &Space::Model, "Model").unwrap();
+        assert!(Arc::ptr_eq(&model, &index_on(&d, &Space::Model, "Sheet 1").unwrap()), "a second index was built");
+        Arc::make_mut(&mut d.foreign).objects.push(cadcraft_doc::foreign::ForeignObject {
+            handle: cadcraft_doc::Handle(3_000_000),
+            kind: "FIELD".into(),
+            tags: vec![cadcraft_doc::RawTag { code: 2, value: "\\AcVar CTAB".into() }],
+        });
+        let model = index_on(&d, &Space::Model, "Model").unwrap();
+        assert!(!Arc::ptr_eq(&model, &index_on(&d, &Space::Model, "Sheet 1").unwrap()), "a tab's index was not its own");
     }
 
     /// Hiding a layer used inside a block shrinks its inserts' bounds without touching the
@@ -944,8 +989,8 @@ mod tests {
         assert!(select::select_window(&d, &Space::Model, small, false).is_empty());
 
         d.layer_mut("HID").unwrap().on = false;
-        assert!(!shown.matches(&d, &d.model));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&shown));
+        assert!(!shown.matches(&d, &d.model, "Model"));
+        let reused = SpatialIndex::build_from(&d, &d.model, "Model", Some(&shown));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -980,8 +1025,8 @@ mod tests {
         d.header.set_f64("TEXTSIZE", 1.0);
         let small = SpatialIndex::build(&d, &d.model);
         d.header.set_f64("TEXTSIZE", 10.0);
-        assert!(!small.matches(&d, &d.model));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&small));
+        assert!(!small.matches(&d, &d.model, "Model"));
+        let reused = SpatialIndex::build_from(&d, &d.model, "Model", Some(&small));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -1042,8 +1087,8 @@ mod tests {
         let hidden = SpatialIndex::build(&d, &d.model);
 
         d.header.set_i64("ATTMODE", 1);
-        assert!(!hidden.matches(&d, &d.model));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&hidden));
+        assert!(!hidden.matches(&d, &d.model, "Model"));
+        let reused = SpatialIndex::build_from(&d, &d.model, "Model", Some(&hidden));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -1089,7 +1134,7 @@ mod tests {
                     d.modify_entity(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(Vec2::new(dx, dy)))).unwrap();
                 }
             }
-            let inc = SpatialIndex::build_from(&d, &d.model, Some(&prev));
+            let inc = SpatialIndex::build_from(&d, &d.model, "Model", Some(&prev));
             let fresh = SpatialIndex::build(&d, &d.model);
             assert_eq!(inc.len(), fresh.len());
             for _ in 0..20 {
@@ -1114,16 +1159,16 @@ mod tests {
         let bare = drawing(5, 20);
         let mut loaded = bare.clone();
         loaded.blocks.insert("XREF".into(), Arc::new(Block::new("XREF")));
-        assert!(Context::of(&bare).is_of(&bare) && !Context::of(&bare).is_of(&loaded));
+        assert!(Context::of(&bare, "Model").is_of(&bare, "Model") && !Context::of(&bare, "Model").is_of(&loaded, "Model"));
         let ended = Arc::new(Ended::default());
         BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Building {
             store: bare.model.clone(),
-            context: Context::of(&bare),
+            context: Context::of(&bare, "Model"),
             ended: ended.clone(),
         });
         let (done, returned) = std::sync::mpsc::channel();
         let query = std::thread::spawn(move || {
-            wait_for_build(&loaded, &loaded.model);
+            wait_for_build(&loaded, &loaded.model, "Model");
             let _ = done.send(());
         });
         let waited_for_it = returned.recv_timeout(std::time::Duration::from_secs(10)).is_err();

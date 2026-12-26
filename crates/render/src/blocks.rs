@@ -366,14 +366,29 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
         // In plots each attribute is on its own layer (that of the reference when it follows the
         // reference): what the reference drew before them is the reference's.
         claim_layer(b, ctx, || common_layer(ctx, &e.common));
+        // The attributes seen so far per tag: the file keeps an attribute's field by it.
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for a in &ins.attribs {
+            let n = seen.entry(a.tag.trim().to_ascii_uppercase()).or_insert(0);
+            let nth = *n;
+            *n += 1;
             // Hidden by a visibility state: hidden whatever ATTDISP says, as its definition is.
             if !attribute_shown(a.invisible, attmode) || a.modes.hidden {
                 continue;
             }
+            // A CTAB field (a title block's sheet name) shows the tab being drawn, until the
+            // attribute is edited.
+            let field = b.opts.tab.as_deref().and_then(|tab| Some((ctx.d.foreign.attrib_field(e.handle, &a.tag, nth)?, tab)));
             // A multiline attribute is drawn as its multiline text.
-            let multiline = a.multiline_text();
-            let sh = if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, &a.text.value).0) } else { None };
+            let mut multiline = a.multiline_text();
+            if let (Some(m), Some((f, tab))) = (&mut multiline, &field)
+                && let Some(c) = f.in_contents(&m.contents, tab)
+            {
+                m.contents = c;
+            }
+            let shown_value = field.as_ref().and_then(|(f, tab)| f.text_for(&a.text.value, tab));
+            let sh =
+                if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, shown_value.as_deref().unwrap_or(&a.text.value)).0) } else { None };
             // Properties of the attribute's definition (as AutoCAD copies them to the attribute
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
             // layer 0 from the definition = the reference's layer.

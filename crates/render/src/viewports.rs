@@ -2,7 +2,7 @@ use super::display::{DImage, DPrim, DisplayList, Kind, NO_LAYER, PlotText, VIEWP
 use super::draw::entity;
 #[cfg(not(target_arch = "wasm32"))]
 use super::pipeline::PARALLEL_CHUNK;
-use super::pipeline::{Options, style_table, top_ctx, with_point_view};
+use super::pipeline::{Options, style_table, top_ctx, with_space_view};
 use super::{
     Bounds2, Builder, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
     MAX_DISPLAY_PRIMS, Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
@@ -73,7 +73,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
     if !viewport_shown(d, e, vp) || area.is_empty() || !(area.min.is_finite() && area.max.is_finite()) {
         return DisplayList::default();
     }
-    let opts = &with_point_view(d, space, opts);
+    let opts = &with_space_view(d, space, opts);
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
@@ -136,6 +136,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     let cull_win = if Bounds2::from_points(win.corners().map(|c| xf.apply(c))).contains_box(&area) { win } else { Bounds2::EMPTY };
     // Whether any linetype of the drawing is decorated: the same for every chunk of the build.
     let decorated = d.linetypes.iter().any(crate::decorated);
+    let tab = b.opts.tab.as_deref();
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
@@ -203,7 +204,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                         ole_keys: Default::default(),
                     };
                     // Each thread culls to the same window with block bounds of its own.
-                    let cull = Cull::with(d, cull_win, &xf, decorated);
+                    let cull = viewport_cull(d, cull_win, &xf, decorated, tab);
                     let c = content_ctx(d, vp, xf, lt_factor, &cull);
                     for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
                         entity(&mut part, &c, me);
@@ -214,7 +215,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
             sub.join(parts);
         }
     } else {
-        let cull = Cull::with(d, cull_win, &xf, decorated);
+        let cull = viewport_cull(d, cull_win, &xf, decorated, tab);
         let c = content_ctx(d, vp, xf, lt_factor, &cull);
         for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
             entity(&mut sub, &c, me);
@@ -250,6 +251,24 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
 /// viewport's layer overrides, linetype factor `lt_factor`, block contents culled by `cull`.
 fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_factor: f64, cull: &'a Cull<'a>) -> Ctx<'a> {
     Ctx { lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
+}
+
+fn viewport_cull<'a>(d: &'a Drawing, win: Bounds2, xf: &Mat3, decorated: bool, tab: Option<&str>) -> Cull<'a> {
+    let mut cull = Cull::with(d, win, xf, decorated);
+    // Measure the same layout name that the viewport draws, even for model-space text.
+    if let Some(tab) = tab {
+        *cull.blocks.get_mut() = cadcraft_doc::BlockBoundsCache::on_tab(tab);
+    }
+    cull
+}
+
+#[test]
+fn viewport_cull_keeps_the_tail_of_a_long_ctab_label() {
+    let (d, e) = crate::tests::text_with_field("\\AcVar ctab");
+    let win = Bounds2::new(Vec2::new(20.0, 0.5), Vec2::new(21.0, 1.5));
+    let xf = Mat3::IDENTITY;
+    assert!(!seen(&viewport_cull(&d, win, &xf, false, None), &e, &win));
+    assert!(seen(&viewport_cull(&d, win, &xf, false, Some("A very long layout name on this sheet")), &e, &win));
 }
 
 /// Whether model-space object `me` may show in model window `win` (`cull` measures it): never

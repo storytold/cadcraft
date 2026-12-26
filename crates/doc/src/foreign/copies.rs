@@ -36,6 +36,11 @@ fn attribute_of_copy(key: &ForeignKey, copies: &BTreeMap<Handle, Handle>) -> Opt
     Some((key.0.clone(), format!("{}/{rest}", to.hex())))
 }
 
+fn copy_attribute_baselines<T: Clone>(entries: &mut BTreeMap<ForeignKey, T>, copies: &BTreeMap<Handle, Handle>) {
+    let added: Vec<_> = entries.iter().filter_map(|(key, value)| Some((attribute_of_copy(key, copies)?, value.clone()))).collect();
+    entries.extend(added);
+}
+
 impl Foreign {
     /// Keep for the copies of objects (`copies`: an object of this drawing to its copy in it) what
     /// is kept for the objects themselves: colour book colours and other properties, texts and
@@ -58,7 +63,16 @@ impl Foreign {
         self.copy_dictionaries(&roots, copies, fresh);
         self.entities.extend(entities.iter().map(|(to, x)| (*to, copied(x, copies))).filter(|(_, x)| !x.is_empty()));
         self.records.extend(attribs.iter().map(|(key, x)| (key.clone(), copied(x, copies))));
+        // Keep the values as read, even if the editor has since changed what the field displays.
+        copy_attribute_baselines(&mut self.attrib_values, copies);
+        copy_attribute_baselines(&mut self.attrib_contents, copies);
         for (from, to) in &*copies {
+            if let Some(value) = self.text_values.get(from).cloned() {
+                self.text_values.insert(*to, value);
+            }
+            if let Some(contents) = self.attdef_contents.get(from).cloned() {
+                self.attdef_contents.insert(*to, contents);
+            }
             if let Some(fits) = self.text_fits.get(from).cloned() {
                 self.text_fits.insert(*to, fits);
             }
@@ -175,6 +189,34 @@ mod tests {
         let owners: Vec<_> = records.iter().filter_map(|r| data_store_owner(r)).map(|t| t.value.as_str()).collect();
         assert_eq!(owners, ["11", "21"]);
         assert_eq!(value(records[2], 310), ["ACIS"]);
+    }
+
+    #[test]
+    fn copied_multiline_fields_keep_the_loaded_values_and_occurrences() {
+        let mut f = Foreign::default();
+        let key = |h| crate::field::attrib_key(h, "T", 1);
+        f.text_values.insert(Handle(1), "MODEL".into());
+        f.attdef_contents.insert(Handle(1), "{MODEL}".into());
+        f.attrib_values.insert(key(Handle(2)), "Sheet".into());
+        f.attrib_contents.insert(key(Handle(2)), "{Sheet}".into());
+
+        let mut copies = BTreeMap::from([(Handle(1), Handle(10)), (Handle(2), Handle(11))]);
+        let mut next = 12;
+        f.keep_for_copies(&mut copies, || {
+            next += 1;
+            Handle(next)
+        });
+        assert_eq!(next, 12);
+
+        for def in [Handle(1), Handle(10)] {
+            assert_eq!(f.text_values[&def], "MODEL");
+            assert_eq!(&*f.attdef_contents[&def], "{MODEL}");
+        }
+        for h in [Handle(2), Handle(11)] {
+            assert_eq!(f.attrib_values[&key(h)], "Sheet");
+            assert_eq!(&*f.attrib_contents[&key(h)], "{Sheet}");
+            assert!(!f.attrib_values.contains_key(&crate::field::attrib_key(h, "T", 0)));
+        }
     }
 
     /// However many objects a dictionary owns, its copy owns copies of them.

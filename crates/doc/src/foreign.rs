@@ -123,6 +123,17 @@ pub struct Foreign {
     pub dictionary: Vec<(String, Handle)>,
     /// Extras of entities, by handle.
     pub entities: BTreeMap<Handle, ForeignExtra>,
+    /// What a text whose field has no cached text read as when the file was loaded (the empty text
+    /// too), by entity handle ([`crate::field::TextField::loaded`]). Session data: not saved, and
+    /// not part of [`Foreign::is_empty`].
+    pub text_values: BTreeMap<Handle, String>,
+    /// [`Foreign::text_values`] for attributes, by the key of the attribute's record
+    /// ([`crate::field::attrib_key`]). Session data too.
+    pub attrib_values: BTreeMap<ForeignKey, String>,
+    /// Original embedded MTEXT for uncached ATTDEF and ATTRIB fields. Their plain
+    /// values above do not include formatting. Session data only.
+    pub attdef_contents: BTreeMap<Handle, std::sync::Arc<str>>,
+    pub attrib_contents: BTreeMap<ForeignKey, std::sync::Arc<str>>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
@@ -158,6 +169,164 @@ pub struct Foreign {
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+    /// Where each of [`Foreign::objects`] is by handle, built on the first field lookup
+    /// ([`crate::field`]) and rebuilt when the list's shape (count, first and last handle)
+    /// changes; a stale entry is checked against the object, so a hit never misleads. A miss is
+    /// answered from the map without rebuilding, so a mid-list replacement at the same count
+    /// with the same first and last handles is not noticed until the shape changes.
+    pub object_index: ObjectIndex,
+}
+
+/// A lazily built handle to position map of [`Foreign::objects`], with what it was built for:
+/// the object count and the first and last handles. It is rebuilt when that no longer fits
+/// the objects (the count or an end changed) or a slot no longer holds its handle; never part of
+/// equality, and a clone starts empty.
+#[derive(Debug, Default)]
+pub struct ObjectIndex {
+    built: std::sync::Mutex<Option<IndexBuilt>>,
+    /// How many times the map was built (for tests).
+    builds: std::sync::atomic::AtomicUsize,
+    /// Whether a field names `CTAB`, with the shape of the objects it was found for.
+    ctab: std::sync::Mutex<Option<(Shape, bool)>>,
+    /// How many times the `CTAB` flag was worked out (for tests).
+    ctab_scans: std::sync::atomic::AtomicUsize,
+    /// The fields worked out so far ([`crate::field`]), with the shape of the objects they were
+    /// read from.
+    fields: std::sync::Mutex<Option<(Shape, crate::field::FieldCache)>>,
+    /// How many field codes were read into that (for tests).
+    field_reads: std::sync::atomic::AtomicUsize,
+    /// How many fields had their children's texts put in (for tests).
+    field_expansions: std::sync::atomic::AtomicUsize,
+    /// The dictionary groups and holders looked through to drop edited fields (for tests).
+    save_work: std::sync::atomic::AtomicUsize,
+}
+
+type Shape = (usize, Option<Handle>, Option<Handle>);
+
+#[derive(Debug)]
+struct IndexBuilt {
+    shape: Shape,
+    map: std::collections::HashMap<Handle, usize>,
+}
+
+fn shape(objects: &[ForeignObject]) -> Shape {
+    (objects.len(), objects.first().map(|o| o.handle), objects.last().map(|o| o.handle))
+}
+
+impl Clone for ObjectIndex {
+    fn clone(&self) -> Self {
+        ObjectIndex::default()
+    }
+}
+
+impl ObjectIndex {
+    /// The position of `h` in `objects`, from the map (rebuilt when stale), or `None` when no
+    /// object has the handle. A handle the map lacks is a cheap `None` while the objects still
+    /// have the shape the map was built for, so a dangling reference does not rebuild the map on
+    /// every lookup; an object replaced in the middle at an unchanged count is not noticed by a
+    /// miss, but is by a stale slot or a changed end.
+    pub(crate) fn position(&self, objects: &[ForeignObject], h: Handle) -> Option<usize> {
+        // A poisoned lock only means another thread panicked mid-lookup: the map is rebuilt below
+        // when it does not fit the objects, so its content is safe to use.
+        let mut guard = self.built.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = shape(objects);
+        if let Some(b) = guard.as_ref().filter(|b| b.shape == now) {
+            match b.map.get(&h) {
+                Some(&i) if objects.get(i).is_some_and(|o| o.handle == h) => return Some(i),
+                None => return None,
+                // A slot that moved: the objects were reordered; rebuilt below.
+                Some(_) => {}
+            }
+        }
+        let mut map = std::collections::HashMap::with_capacity(objects.len());
+        for (i, o) in objects.iter().enumerate() {
+            map.entry(o.handle).or_insert(i);
+        }
+        self.builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let i = map.get(&h).copied();
+        *guard = Some(IndexBuilt { shape: now, map });
+        i
+    }
+
+    /// Whether a field of `objects` names `CTAB`, as `scan` works it out: kept while the objects
+    /// keep the shape it was worked out for (the count and the first and last handle), so it is
+    /// not worked out again at every lookup.
+    pub(crate) fn ctab(&self, objects: &[ForeignObject], scan: impl FnOnce() -> bool) -> bool {
+        // A poisoned lock only means another thread panicked: the flag is worked out again below
+        // when it does not fit the objects.
+        let mut guard = self.ctab.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = shape(objects);
+        if let Some((_, has)) = guard.as_ref().filter(|(at, _)| *at == now) {
+            return *has;
+        }
+        self.ctab_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let has = scan();
+        *guard = Some((now, has));
+        has
+    }
+
+    /// `look` with the fields of `objects` worked out so far, which are kept while the objects
+    /// keep their shape (or until [`ObjectIndex::forget_fields`]): a field that many texts link
+    /// is read once, not at every lookup of every text.
+    pub(crate) fn fields<T>(&self, objects: &[ForeignObject], look: impl FnOnce(&mut crate::field::FieldCache) -> T) -> T {
+        // A poisoned lock only means another thread panicked: every entry is complete when it is
+        // put in, so what is there is safe to use.
+        let mut guard = self.fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = shape(objects);
+        if guard.as_ref().is_some_and(|(at, _)| *at != now) {
+            *guard = None;
+        }
+        look(&mut guard.get_or_insert_with(|| (now, Default::default())).1)
+    }
+
+    /// Forgets the fields worked out so far, after objects were changed in place.
+    pub(crate) fn forget_fields(&self) {
+        *self.fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn count_field_read(&self) {
+        self.field_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn count_field_expansion(&self) {
+        self.field_expansions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many fields had their children's texts put in.
+    pub fn field_expansions(&self) -> usize {
+        self.field_expansions.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn count_save_work(&self, n: usize) {
+        self.save_work.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The dictionary groups and holders [`Foreign::drop_fields`] has looked through.
+    pub fn save_work(&self) -> usize {
+        self.save_work.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The bytes of the strings and handles kept for those fields (for tests).
+    pub fn field_cache_bytes(&self) -> usize {
+        let guard = self.fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().map_or(0, |(_, cache)| cache.bytes())
+    }
+
+    /// How many field codes were read for [`Foreign::text_field`] and [`Foreign::attrib_field`].
+    pub fn field_reads(&self) -> usize {
+        self.field_reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many times [`ObjectIndex::ctab`] worked the flag out.
+    pub fn ctab_scans(&self) -> usize {
+        self.ctab_scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for ObjectIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
@@ -202,6 +371,12 @@ impl Foreign {
             && self.appids.is_empty()
     }
 
+    /// Forgets the fields worked out so far. Call after changing which extension dictionary an
+    /// entity or a record links: which fields fit the budget depends on all the links.
+    pub fn forget_fields(&self) {
+        self.object_index.forget_fields();
+    }
+
     /// Re-key what is kept for the record named `from` under each of `kinds` (e.g. `["LAYER"]`, or
     /// `["BLOCK_RECORD", "BLOCK", "ENDBLK"]` for a block) to the name `to`, after a rename: its
     /// extras ([`Foreign::records`]) and the roles of its file handles ([`Foreign::targets`]), so
@@ -221,6 +396,7 @@ impl Foreign {
             }
             self.targets.values_mut().filter(|k| **k == old).for_each(|k| *k = new.clone());
         }
+        self.forget_fields();
     }
 
     /// Whether anything is kept for the record named `from` under one of `kinds`: what
@@ -774,6 +950,24 @@ mod tests {
             assert_eq!(last.style_source(Handle(0x90)).version.as_deref(), version);
             assert_eq!(last.style_source(Handle(0x40)).version.as_deref(), Some("AC1027"), "the drawing's own style");
         }
+    }
+
+    #[test]
+    fn dangling_lookups_do_not_each_rebuild_the_index() {
+        let mut f = Foreign::default();
+        for n in 1..=50 {
+            f.objects.push(ForeignObject { handle: Handle(n), kind: "DICTIONARY".into(), tags: Vec::new() });
+        }
+        for n in 100..400 {
+            assert_eq!(f.object_index.position(&f.objects, Handle(n)), None);
+        }
+        assert_eq!(f.object_index.position(&f.objects, Handle(7)), Some(6));
+        assert_eq!(f.object_index.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // An object replaced at the same count (an end changed) is found after one rebuild.
+        f.objects.remove(0);
+        f.objects.push(ForeignObject { handle: Handle(900), kind: "DICTIONARY".into(), tags: Vec::new() });
+        assert_eq!(f.object_index.position(&f.objects, Handle(900)), Some(49));
+        assert_eq!(f.object_index.builds.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     #[test]

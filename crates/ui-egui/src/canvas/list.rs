@@ -55,8 +55,14 @@ pub(super) fn preview_options(scale: f64) -> cadcraft_render::Options {
 /// command's rubber band and rebuilt copies of existing objects. They carry CLAYER's properties,
 /// not the objects', so they are drawn opaque (the GPU drag of the objects themselves keeps their
 /// transparency, see [`draw_drag_gpu`]).
-pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>, scale: f64) -> DisplayList {
-    cadcraft_render::build_entities(doc, ents, &preview_options(scale))
+/// `tab` is the displayed tab: the name CTAB fields in the objects show.
+pub(super) fn rebuilt_preview<'a>(
+    doc: &cadcraft_doc::Drawing,
+    tab: &str,
+    ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>,
+    scale: f64,
+) -> DisplayList {
+    cadcraft_render::build_entities(doc, ents, &cadcraft_render::Options { tab: Some(tab.to_string()), ..preview_options(scale) })
 }
 
 /// How lineweights show where one drawing unit is `points_per_unit` screen points (LWDISPLAY). On
@@ -179,6 +185,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         on_screen: true,
         skip_viewport: split,
         cancel: None,
+        tab: None,
         clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
@@ -283,9 +290,11 @@ impl AnnoOthers {
         if self.key != key {
             let others = session.selection_anno_others();
             self.list = match session.state() {
-                Ok(st) if !others.is_empty() => {
-                    cadcraft_render::build_entities(&st.doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
-                }
+                Ok(st) if !others.is_empty() => cadcraft_render::build_entities(
+                    &st.doc,
+                    others.iter(),
+                    &cadcraft_render::Options { tolerance, tab: Some(st.space.tab_name().to_string()), ..Default::default() },
+                ),
                 _ => DisplayList::default(),
             };
             self.key = key;
@@ -332,7 +341,7 @@ impl OnlyList {
         };
         if self.key != Some(key) {
             let ents = only.handles.iter().filter_map(|h| st.doc.entity(*h)).map(|e| e.as_ref()).chain(only.extra.iter());
-            let list = rebuilt_preview(&st.doc, ents, 2f64.powi(-band));
+            let list = rebuilt_preview(&st.doc, st.space.tab_name(), ents, 2f64.powi(-band));
             self.list = match outline.and_then(cadcraft_render::clip::PolyClip::new) {
                 Some(c) => cadcraft_render::clip_list(&list, &c),
                 None => list,

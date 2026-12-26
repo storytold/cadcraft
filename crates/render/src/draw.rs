@@ -13,6 +13,12 @@ use super::{
 };
 use cadcraft_geom::Segment;
 
+/// The field behind a text entity, only looked up while drawing a space (`opts.tab` is set).
+fn field_of(b: &Builder, ctx: &Ctx, e: &Entity) -> Option<cadcraft_doc::field::TextField> {
+    b.opts.tab.as_ref()?;
+    ctx.d.foreign.text_field(e.handle)
+}
+
 /// The layer an object with properties `c` is drawn on, as an index in the layer table: layer 0
 /// inside a block is the block reference's layer.
 pub(crate) fn common_layer(ctx: &Ctx, c: &cadcraft_doc::Common) -> u32 {
@@ -189,7 +195,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             } else {
                 t
             };
-            let (sh, _) = place_text_entity(ctx.d, t, &t.value);
+            // A CTAB field shows the tab being drawn, not the one the file was saved on (until the text
+            // is edited).
+            let value = field_of(b, ctx, e).and_then(|f| f.text_for(&t.value, b.opts.tab.as_deref()?));
+            let value = value.as_deref().unwrap_or(&t.value);
+            let (sh, _) = place_text_entity(ctx.d, t, value);
             b.shaped(ctx, rgb, lw, &sh);
         }
         EntityKind::AttDef(a) => {
@@ -200,8 +210,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             if !b.opts.text {
                 return;
             }
-            if e.common.matches_layout_orientation() && t.rotation != 0.0 {
-                mtext(b, ctx, &e.common.layer, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }, rgb, lw);
+            let shown = field_of(b, ctx, e).and_then(|f| f.in_contents(&t.contents, b.opts.tab.as_deref()?));
+            let contents = shown.as_deref().unwrap_or(&t.contents);
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+            if shown.is_some() || rotation != t.rotation {
+                mtext(b, ctx, &e.common.layer, &cadcraft_doc::MText { rotation, contents: contents.to_string(), ..t.clone() }, rgb, lw);
             } else {
                 mtext(b, ctx, &e.common.layer, t, rgb, lw);
             }

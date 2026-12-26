@@ -39,7 +39,7 @@ pub(super) fn attsync_spec() -> CommandSpec {
     CommandSpec::new("attsync", "Synchronize Attributes", run_attsync)
         .menu(&["Modify", "Object", "Attribute", "Synchronize Attributes"])
         .params(
-            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that carry a tag the block defines more than once with different values: the first value is kept, the others are dropped; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
+            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that lose a distinct value because a tag occurs more often than its definitions: matching occurrences are kept in order; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
         )
         .interactive(|_| Ok(Box::new(AttsyncM::default())))
 }
@@ -104,11 +104,21 @@ impl Interactive for AttdispM {
 /// shown as defined, keeping the values of attributes whose tag (any case) is still defined.
 /// Properties set on single attributes (layer, colour, …) go back to the definitions', as in AutoCAD.
 pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib> {
+    synced_with_fields(blk, defs, ins, |_, _| false)
+}
+
+fn synced_with_fields(blk: &Block, defs: &[&Attrib], ins: &Insert, keep_contents: impl Fn(&str, usize) -> bool) -> Vec<Attrib> {
     let m = ins.transform(blk.base.xy());
     // The reference's attributes by tag, gathered once for all the definitions (#1923).
-    let carried = ins.attribs_by_tag();
+    // DXF fields belong to an occurrence of a tag. Copying the first value to every
+    // occurrence would make the writer mistake a sync for an explicit text edit.
+    let mut carried = std::collections::BTreeMap::new();
+    for a in &ins.attribs {
+        let (values, _) = carried.entry(TagKey(&a.tag)).or_insert_with(|| (Vec::new(), 0usize));
+        values.push(a);
+    }
     #[cfg(test)]
-    let carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
+    let mut carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
     defs.iter()
         .map(|ad| {
             let mut k = EntityKind::Text(ad.text.clone());
@@ -117,7 +127,21 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
             let key = TagKey(&ad.tag);
             #[cfg(test)]
             let key = tests::MeasuredTag(key);
-            t.value = carried.get(&key).map_or_else(|| ad.text.value.clone(), |a| a.text.value.clone());
+            let mut multiline = ad.multiline.as_ref().map(|ml| ml.transformed(&m));
+            if let Some((values, next)) = carried.get_mut(&key) {
+                // A new definition without a matching occurrence still inherits the first value.
+                let old = values.get(*next).copied().unwrap_or(values[0]);
+                t.value.clone_from(&old.text.value);
+                // Refresh placement from the definition without turning a field into a literal on save.
+                if *next < values.len()
+                    && let (Some(src), Some(dst)) = (&old.multiline, &mut multiline)
+                    && keep_contents(&old.tag, *next)
+                {
+                    dst.mtext.contents.clone_from(&src.mtext.contents);
+                    dst.read_as.clone_from(&src.read_as);
+                }
+                *next += 1;
+            }
             Attrib {
                 tag: ad.tag.clone(),
                 text: t,
@@ -125,7 +149,7 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
                 constant: false,
                 prompt: String::new(),
                 props: Default::default(),
-                multiline: ad.multiline.as_ref().map(|ml| ml.transformed(&m)),
+                multiline,
                 modes: ad.modes.for_reference(),
             }
         })
@@ -219,15 +243,28 @@ pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
         .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
 }
 
-/// The tags of `defs` that `ins` carries more than once with different values, of which
-/// [`synced`] keeps only the first.
+/// Report a tag once if an excess occurrence loses a value absent from the retained occurrences.
 fn conflicting_tags(defs: &[&Attrib], ins: &Insert) -> Vec<String> {
-    let kept = ins.attribs_by_tag();
-    if kept.len() == ins.attribs.len() {
+    if ins.attribs_by_tag().len() == ins.attribs.len() {
         return Vec::new();
     }
-    let differs = |a: &&Attrib| kept.get(&TagKey(&a.tag)).is_some_and(|k| k.text.value != a.text.value);
-    let mut tags: BTreeSet<TagKey<'_>> = ins.attribs.iter().filter(differs).map(|a| TagKey(&a.tag)).collect();
+    let mut slots = std::collections::BTreeMap::new();
+    for ad in defs {
+        let (remaining, _) = slots.entry(TagKey(&ad.tag)).or_insert_with(|| (0usize, BTreeSet::new()));
+        *remaining += 1;
+    }
+    let mut tags = BTreeSet::new();
+    for a in &ins.attribs {
+        let tag = TagKey(&a.tag);
+        if let Some((remaining, kept)) = slots.get_mut(&tag) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                kept.insert(a.text.value.as_str());
+            } else if !kept.contains(a.text.value.as_str()) {
+                tags.insert(tag);
+            }
+        }
+    }
     defs.iter().filter(|ad| tags.remove(&TagKey(&ad.tag))).map(|ad| ad.tag.clone()).collect()
 }
 
@@ -257,10 +294,13 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
     let lost = conflicts(s.doc()?, &key, &defs);
     let d = s.doc_mut()?;
+    let foreign = Arc::clone(&d.foreign);
     let n = update_reference_entities(d, &key, |e| {
         super::roomtag::prepare_field_sync(e);
         if let EntityKind::Insert(ins) = &mut e.kind {
-            ins.attribs = synced(&blk, &defs, ins);
+            ins.attribs = synced_with_fields(&blk, &defs, ins, |tag, nth| {
+                !foreign.attrib_contents.is_empty() && foreign.attrib_contents.contains_key(&cadcraft_doc::field::attrib_key(e.handle, tag, nth))
+            });
             super::roomtag::complete_field_sync(e);
         }
     });
@@ -268,7 +308,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
     s.state_mut()?.expire_names();
     if !lost.is_empty() {
         s.echo(format!(
-            "Different values for one tag, only the first kept, in {} reference{}: {}",
+            "Excess attributes with distinct values dropped in {} reference{}: {}",
             lost.len(),
             if lost.len() == 1 { "" } else { "s" },
             super::attin::listed(&lost, "; ")

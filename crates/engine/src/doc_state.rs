@@ -284,6 +284,15 @@ impl DocState {
             None => &[],
         }
     }
+    /// What a pick or selection in [`DocState::edit_space`] sees ([`crate::select::Sight`]): the
+    /// layers frozen in the active MSPACE viewport, and the layout tab that viewport draws the
+    /// texts' CTAB fields with (the model space it shows is read on that tab, not on Model).
+    pub fn sight(&self) -> crate::select::Sight<'_> {
+        match self.active_viewport_ref() {
+            Some((_, v)) => crate::select::Sight { frozen: &v.frozen_layers, tab: Some(self.space.tab_name()) },
+            None => crate::select::Sight::default(),
+        }
+    }
     /// Whether `e` is a model-space object the active MSPACE viewport does not draw: it is on a
     /// layer frozen in that viewport ([`DocState::viewport_frozen`]). Objects on the sheet are not
     /// drawn through the viewport, so its frozen layers do not hide them.

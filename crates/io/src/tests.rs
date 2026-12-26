@@ -912,6 +912,342 @@ fn svg_duplicate_attributes_are_not_rescanned() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
 }
 
+/// A TEXT with a field whose child is the field itself (a compound field with a self reference).
+const HOSTILE_FIELD: &str = "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nD1\n3\nACAD_FIELD\n350\nD2\n\
+0\nDICTIONARY\n5\nD2\n3\nTEXT\n350\nF1\n\
+0\nFIELD\n5\nF1\n2\n%<\\_FldIdx 0>%%<\\_FldIdx 0>%%<\\_FldIdx 0>%\n90\n1\n360\nF1\n97\n0\n301\n\n\
+0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nTEXT\n5\nA1\n102\n{ACAD_XDICTIONARY\n360\nD1\n102\n}\n1\nx\n40\n1\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n";
+
+/// `texts` texts with one field of 64 children that all name the same long child: through one
+/// extension dictionary (`shared`), or each through its own to one field dictionary.
+fn linked_field_file(texts: usize, shared: bool) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nD2\n330\n1000\n3\nTEXT\n360\nF1\n");
+    for i in 0..if shared { 1 } else { texts } {
+        let _ = write!(s, "0\nDICTIONARY\n5\n{:X}\n330\n{:X}\n3\nACAD_FIELD\n360\nD2\n", 0x1000 + i, 0x9000 + i);
+    }
+    let _ = write!(s, "0\nFIELD\n5\nF1\n330\nD2\n2\n%<\\_FldIdx 0>%\n90\n64\n{}97\n0\n301\n\n", "360\nF2\n".repeat(64));
+    let _ = write!(s, "0\nFIELD\n5\nF2\n330\nF1\n2\n\\AcVar ctab \\f {}\n90\n0\n97\n0\n301\nMODEL\n0\nENDSEC\n", "x".repeat(65_000));
+    s.push_str("0\nSECTION\n2\nENTITIES\n");
+    for i in 0..texts {
+        let dictionary = 0x1000 + if shared { 0 } else { i };
+        let _ = write!(s, "0\nTEXT\n5\n{:X}\n102\n{{ACAD_XDICTIONARY\n360\n{dictionary:X}\n102\n}}\n1\nMODEL\n40\n1\n10\n0\n20\n0\n", 0x9000 + i);
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s
+}
+
+/// A file can link one long field from any number of texts: it is read once, not for each.
+#[test]
+fn a_field_many_texts_link_is_read_once() {
+    for shared in [true, false] {
+        let reads = |texts: usize| {
+            let d = read(linked_field_file(texts, shared).as_bytes(), "x.dxf").unwrap();
+            let fields = d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count();
+            assert_eq!(fields, texts, "every text has the field (shared: {shared})");
+            d.foreign.object_index.field_reads()
+        };
+        assert_eq!(reads(200), reads(2), "the reads do not grow with the texts (shared: {shared})");
+    }
+}
+
+/// `parents` texts, each with its own extension dictionary, field dictionary and compound field,
+/// all naming the same long child.
+fn many_parent_fields_file(parents: usize) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("0\nSECTION\n2\nOBJECTS\n");
+    for i in 0..parents {
+        let (x, d, f, t) = (0x1000 + i, 0x3000 + i, 0x5000 + i, 0x9000 + i);
+        let _ = write!(s, "0\nDICTIONARY\n5\n{x:X}\n330\n{t:X}\n3\nACAD_FIELD\n360\n{d:X}\n");
+        let _ = write!(s, "0\nDICTIONARY\n5\n{d:X}\n330\n{x:X}\n3\nTEXT\n360\n{f:X}\n");
+        let _ = write!(s, "0\nFIELD\n5\n{f:X}\n330\n{d:X}\n2\n%<\\_FldIdx 0>%\n90\n1\n360\nF2\n97\n0\n301\n\n");
+    }
+    let _ = write!(s, "0\nFIELD\n5\nF2\n330\n5000\n2\n\\AcVar ctab \\f {}\n90\n0\n97\n0\n301\nMODEL\n0\nENDSEC\n", "x".repeat(65_000));
+    s.push_str("0\nSECTION\n2\nENTITIES\n");
+    for i in 0..parents {
+        let (x, t) = (0x1000 + i, 0x9000 + i);
+        let _ = write!(s, "0\nTEXT\n5\n{t:X}\n102\n{{ACAD_XDICTIONARY\n360\n{x:X}\n102\n}}\n1\nMODEL\n40\n1\n10\n0\n20\n0\n");
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s
+}
+
+/// Fields that share a code and children are put together once between them, not at every
+/// lookup.
+#[test]
+fn many_fields_over_one_child_are_expanded_a_bounded_number_of_times() {
+    let expansions = |parents: usize, passes: usize| {
+        let d = read(many_parent_fields_file(parents).as_bytes(), "x.dxf").unwrap();
+        for _ in 0..passes {
+            let fields = d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count();
+            assert_eq!(fields, parents);
+        }
+        d.foreign.object_index.field_expansions()
+    };
+    assert_eq!(expansions(2, 1), 1, "one code over one child");
+    assert_eq!(expansions(2, 3), 1, "a lookup again expands nothing");
+    assert_eq!(expansions(200, 3), 1, "the expansions do not grow with the fields");
+}
+
+/// Fields that differ can each name one long child: they are put together only as far as the
+/// file is long for, once, and the rest show their text as stored.
+#[test]
+fn differing_fields_over_one_long_child_are_expanded_within_a_budget() {
+    let looked = |parents: usize| {
+        let file = differing_fields_file(parents, |i| format!("{i} "));
+        let d = read(file.as_bytes(), "x.dxf").unwrap();
+        let lookup = || d.model.iter().filter_map(|e| d.foreign.text_field(e.handle)).map(|f| f.code.len()).sum::<usize>();
+        let first = lookup();
+        let expansions = d.foreign.object_index.field_expansions();
+        assert_eq!(lookup(), first);
+        assert_eq!(d.foreign.object_index.field_expansions(), expansions, "{parents}: a lookup again expands nothing");
+        (expansions, first)
+    };
+    let (few, many) = (looked(200), looked(400));
+    assert!(few.0 > 1 && few.0 < 200, "some are expanded, not all: {}", few.0);
+    assert!(many.0 <= few.0 + 1, "twice the fields expand no more: {} {}", few.0, many.0);
+    assert!(many.1 < 2 * few.1, "nor do the codes handed out grow by a child each: {} {}", few.1, many.1);
+}
+
+/// [`many_parent_fields_file`] with field `i`'s code prefixed by `prefix(i)`.
+fn differing_fields_file(parents: usize, prefix: impl Fn(usize) -> String) -> String {
+    let mut file = many_parent_fields_file(parents);
+    for i in 0..parents {
+        let (d, f) = (0x3000 + i, 0x5000 + i);
+        file = file.replacen(&format!("5\n{f:X}\n330\n{d:X}\n2\n"), &format!("5\n{f:X}\n330\n{d:X}\n2\n{}", prefix(i)), 1);
+    }
+    file
+}
+
+/// Which fields fit in the budget does not depend on which were looked up first.
+#[test]
+fn fields_over_the_budget_do_not_depend_on_the_order_of_lookups() {
+    // Fields 100 and 102 are alike; 101, between them, only adds to the bytes of the file.
+    let mut file = differing_fields_file(103, |i| if i == 100 || i == 102 { "A ".into() } else { format!("{i} ") });
+    let childless = format!("101 {}\n90\n0\n", "y".repeat(65_000));
+    file = file.replacen("101 %<\\_FldIdx 0>%\n90\n1\n360\nF2\n", &childless, 1);
+    let d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    assert_eq!(texts.len(), 103);
+    let looked = |order: &[usize]| {
+        // A copy has worked out nothing yet.
+        let foreign = (*d.foreign).clone();
+        let mut codes = vec![None; texts.len()];
+        for &i in order {
+            codes[i] = foreign.text_field(texts[i]).map(|f| (f.code.len(), f.cached));
+        }
+        codes
+    };
+    let forward = looked(&(0..103).collect::<Vec<_>>());
+    let backward = looked(&(0..103).rev().collect::<Vec<_>>());
+    assert_eq!(forward[100], forward[102], "alike fields show alike");
+    assert!(forward == backward);
+    assert!(forward[0].is_some() && forward[99].is_none(), "the budget runs out");
+}
+
+/// A field left out for the budget, or whose code is too long, that has a cached text (here its
+/// child's) keeps its field when its text is edited, as a field that can be read does: the edit
+/// shows.
+#[test]
+fn an_edited_text_of_a_field_over_the_budget_is_saved_like_one_of_a_field_too_long() {
+    // Field 100's code passes the limit by itself.
+    let mut file = differing_fields_file(101, |i| format!("{i} "));
+    let long = format!("3\n{0}\n2\n{0}100 ", "z".repeat(40_000));
+    file = file.replacen("2\n100 ", &long, 1);
+    let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    let (over, too_long) = (texts[99], texts[100]);
+    let shown = [over, too_long].map(|h| d.foreign.text_field(h).is_some());
+    for h in [over, too_long] {
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.value = "HELLO".into();
+            }
+        })
+        .unwrap();
+    }
+    let again = read(crate::write_dxf(&d).as_bytes(), "x.dxf").unwrap();
+    let kept = |h| again.foreign.entities.get(&h).is_some_and(|x| x.xdict.is_some());
+    assert_eq!((kept(over), kept(too_long)), (true, true));
+    for h in [over, too_long] {
+        assert!(matches!(again.entity(h).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO"));
+    }
+    assert_eq!(shown, [false, false], "neither is a field we can read");
+}
+
+/// A field left out for the budget may fit once the fields are worked out again: an edit of its
+/// text still shows.
+#[test]
+fn an_edit_over_the_budget_still_shows_once_the_field_fits() {
+    // No text of the child's own: only what the text read as at load tells an edit.
+    let file = differing_fields_file(101, |i| format!("{i} ")).replacen("301\nMODEL\n0\nENDSEC", "301\n\n0\nENDSEC", 1);
+    let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    let over = texts[99];
+    assert!(d.foreign.text_field(over).is_none());
+    d.modify_entity(over, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            t.value = "HELLO".into();
+        }
+    })
+    .unwrap();
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    for &h in &texts[..60] {
+        foreign.drop_text_field(h);
+    }
+    let field = d.foreign.text_field(over).expect("it fits now");
+    assert_eq!(field.text_for("HELLO", "Model"), None);
+    assert!(field.text_for("MODEL", "Model").is_some(), "unedited, it is evaluated");
+}
+
+/// An edited MTEXT saved while its field is over budget must not acquire a
+/// fresh baseline when earlier fields are removed and the cache is rebuilt.
+#[test]
+fn over_budget_mtext_keeps_the_edit_on_reopen_and_rebuild() {
+    let file = differing_fields_file(101, |i| format!("{i} ")).replacen("301\nMODEL\n0\nENDSEC", "301\n\n0\nENDSEC", 1).replacen(
+        "0\nTEXT\n5\n9063\n",
+        "0\nMTEXT\n5\n9063\n",
+        1,
+    );
+    let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    let over = texts[99];
+    assert!(d.foreign.text_field_uncached(over));
+    assert!(d.foreign.text_field(over).is_none());
+    d.modify_entity(over, |e| {
+        if let EntityKind::MText(m) = &mut e.kind {
+            m.contents = "HELLO".into();
+        }
+    })
+    .unwrap();
+    let free_budget = |f: &mut cadcraft_doc::foreign::Foreign| f.drop_fields(&texts[1..61], &[], [], None);
+    let mut control = (*d.foreign).clone();
+    free_budget(&mut control);
+    let field = control.text_field(over).expect("the field now fits");
+    assert!(field.in_contents("MODEL", "Model").is_some());
+    assert!(field.in_contents("HELLO", "Model").is_none());
+
+    let mut again = read(crate::write_dxf(&d).as_bytes(), "x.dxf").unwrap();
+    assert!(matches!(&again.entity(over).unwrap().kind, EntityKind::MText(m) if m.contents == "HELLO"));
+    free_budget(std::sync::Arc::make_mut(&mut again.foreign));
+    assert!(again.foreign.text_field(over).is_none());
+    let reopened = read(crate::write_dxf(&again).as_bytes(), "x.dxf").unwrap();
+    assert!(reopened.foreign.text_field(over).is_none());
+    assert!(matches!(&reopened.entity(over).unwrap().kind, EntityKind::MText(m) if m.contents == "HELLO"));
+}
+
+/// Every field a linked one reaches counts for the budget, so a file that fits it exactly still
+/// does.
+#[test]
+fn a_file_at_the_limit_of_the_budget_still_fits() {
+    let fit = |parents: usize| {
+        let d = read(differing_fields_file(parents, |i| format!("{i} ")).as_bytes(), "x.dxf").unwrap();
+        d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count()
+    };
+    // As many as fit when every field's bytes count: fewer do if a child's own are left out.
+    assert_eq!(fit(68), 68);
+}
+
+/// The fields that fit as a file is loaded are those that fit when they are worked out again:
+/// every link is in by the first lookup, those of table records too.
+#[test]
+fn fields_that_fit_at_load_are_those_that_fit_on_a_rebuild() {
+    // A layer links a long field that comes first in handle order.
+    let layer = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n5\n20\n102\n{ACAD_XDICTIONARY\n360\n700\n102\n}\n2\n0\n70\n0\n62\n7\n6\nContinuous\n0\nENDTAB\n0\nENDSEC\n";
+    let objects = "0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n700\n330\n20\n3\nACAD_FIELD\n360\n701\n0\nDICTIONARY\n5\n701\n330\n700\n3\nTEXT\n360\n100\n\
+0\nFIELD\n5\n100\n330\n701\n2\nlayer %<\\_FldIdx 0>%\n90\n1\n360\nF2\n97\n0\n301\n\n";
+    let file = differing_fields_file(103, |i| format!("{i} ")).replacen("0\nSECTION\n2\nOBJECTS\n", objects, 1);
+    let d = read(format!("{layer}{file}").as_bytes(), "x.dxf").unwrap();
+    assert!(d.foreign.records.get(&("LAYER".to_string(), "0".to_string())).is_some_and(|x| x.xdict.is_some()), "the layer's link is kept");
+    let fit = |f: &cadcraft_doc::foreign::Foreign| d.model.iter().map(|e| f.text_field(e.handle).is_some()).collect::<Vec<_>>();
+    // A copy has worked out nothing yet.
+    let rebuilt = fit(&(*d.foreign).clone());
+    assert_eq!(fit(&d.foreign), rebuilt);
+    assert!(rebuilt.contains(&true) && rebuilt.contains(&false), "the budget runs out");
+}
+
+/// An edit of an attribute's text drops its field on save only when the field has no cached text,
+/// whether or not the field can be read.
+#[test]
+fn an_edited_attribute_keeps_a_field_that_has_a_cached_text() {
+    let code = "\\AcVar ctab \\f \"%tc1\"".to_string();
+    let long = format!("\\AcVar ctab \\f {}", "x".repeat(70_000));
+    for (code, cached, kept) in [(&code, "MODEL", true), (&code, "", false), (&long, "MODEL", true), (&long, "", false)] {
+        let file = format!(
+            "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nC\n330\n0\n\
+0\nDICTIONARY\n5\nD1\n330\n2B0\n3\nACAD_FIELD\n360\nD2\n\
+0\nDICTIONARY\n5\nD2\n330\nD1\n3\nTEXT\n360\nF1\n\
+0\nFIELD\n5\nF1\n330\nD2\n2\n%<\\_FldIdx 0>%\n90\n1\n360\nF2\n97\n0\n301\n\n\
+0\nFIELD\n5\nF2\n330\nF1\n2\n{code}\n90\n0\n97\n0\n301\n{cached}\n\
+0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n5\n40\n66\n1\n2\nX\n10\n0\n20\n0\n\
+0\nATTRIB\n5\n2B0\n102\n{{ACAD_XDICTIONARY\n360\nD1\n102\n}}\n330\n40\n10\n0\n20\n0\n40\n1\n1\nMODEL\n2\nT\n70\n0\n\
+0\nSEQEND\n5\n2B1\n330\n40\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+        let h = d.model.iter().next().unwrap().handle;
+        d.modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && let Some(a) = i.attribs.first_mut()
+            {
+                a.text.value = "HELLO".into();
+            }
+        })
+        .unwrap();
+        let again = read(crate::write_dxf(&d).as_bytes(), "x.dxf").unwrap();
+        let fields = again.foreign.objects.iter().filter(|o| o.kind == "FIELD").count();
+        assert_eq!(fields > 0, kept, "cached {cached:?}, code of {} bytes", code.len());
+        assert!(matches!(again.model.iter().next().map(|e| &e.kind), Some(EntityKind::Insert(i)) if i.attribs[0].text.value == "HELLO"));
+    }
+}
+
+/// Fields no text links, as those of table cells, still add their bytes to the budget.
+#[test]
+fn unlinked_fields_add_to_the_budget() {
+    use std::fmt::Write as _;
+    let linked = differing_fields_file(80, |i| format!("{i} "));
+    let mut unlinked = String::from("0\nSECTION\n2\nOBJECTS\n");
+    for i in 0..10 {
+        let _ = write!(unlinked, "0\nFIELD\n5\n{:X}\n330\n3000\n2\n{i} {}\n90\n0\n97\n0\n301\n\n", 0x100 + i, "y".repeat(65_000));
+    }
+    let fit = |file: &str| {
+        let d = read(file.as_bytes(), "x.dxf").unwrap();
+        d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count()
+    };
+    assert!(fit(&linked) < 80, "the linked fields alone do not make room for all of them");
+    assert_eq!(fit(&linked.replacen("0\nSECTION\n2\nOBJECTS\n", &unlinked, 1)), 80);
+}
+
+/// Fields no text links take nothing from the budget.
+#[test]
+fn orphan_fields_do_not_use_up_the_budget() {
+    use std::fmt::Write as _;
+    let mut orphans = String::from("0\nSECTION\n2\nOBJECTS\n");
+    for i in 0..100 {
+        let _ = write!(orphans, "0\nFIELD\n5\n{:X}\n330\n3000\n2\n{i} %<\\_FldIdx 0>%\n90\n1\n360\nF2\n97\n0\n301\n\n", 0x100 + i);
+    }
+    let file = many_parent_fields_file(1).replacen("0\nSECTION\n2\nOBJECTS\n", &orphans, 1);
+    let d = read(file.as_bytes(), "x.dxf").unwrap();
+    assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 102, "the orphans are kept");
+    let text = d.model.iter().next().unwrap().handle;
+    assert!(d.foreign.text_field(text).is_some());
+}
+
+/// Many small fields can name one long child: what is kept of them must not be a copy of the
+/// child's text for each.
+#[test]
+fn many_fields_over_one_child_do_not_keep_a_copy_each() {
+    let kept = |parents: usize| {
+        let d = read(many_parent_fields_file(parents).as_bytes(), "x.dxf").unwrap();
+        let fields = d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some_and(|f| f.code.len() > 65_000)).count();
+        assert_eq!(fields, parents, "every text has the field with its child's code");
+        d.foreign.object_index.field_cache_bytes()
+    };
+    assert!(kept(200) < 2 * kept(2), "the kept bytes do not grow with the fields");
+}
+
 #[test]
 fn hostile_dxf_does_not_panic() {
     for t in [
@@ -920,6 +1256,10 @@ fn hostile_dxf_does_not_panic() {
         "0\nSECTION\n2\nENTITIES\n0\nINSERT\n66\n1\n2\nX\n0\nATTRIB\n0\nENDSEC\n",
         "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nA\n0\nINSERT\n2\nA\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nA\n0\nENDSEC\n0\nEOF\n",
         "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n42\n5\n20\n1\n0\nENDSEC\n0\nEOF\n",
+        // A text whose field names itself as its own child, and a dictionary chain that loops.
+        HOSTILE_FIELD,
+        &linked_field_file(64, true),
+        &many_parent_fields_file(64),
     ] {
         if let Ok(d) = read(t.as_bytes(), "x.dxf") {
             let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
