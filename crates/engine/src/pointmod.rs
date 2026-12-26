@@ -218,6 +218,24 @@ impl Session {
         }
     }
 
+    /// The last point of the TK run that asks for its next one.
+    pub(crate) fn tracking_run_from(&self) -> Option<Vec2> {
+        match self.point_mods.last() {
+            Some(Frame::Track { last, .. }) if self.running.is_some() => *last,
+            _ => None,
+        }
+    }
+
+    /// The step a click at `cursor` adds to the TK run, from its last point to the next one, also
+    /// while an object snap override (`END`) waits for that point.
+    pub fn tracking_run(&self, cursor: Vec2) -> Option<(Vec2, Vec2)> {
+        self.running.as_ref()?;
+        match self.point_mods.iter().rev().find(|f| !matches!(f, Frame::Snap { .. }))? {
+            Frame::Track { last: Some(from), .. } => Some((*from, crate::snap::ortho_at(*from, cursor, self.drafting_settings().ucs_angle))),
+            _ => None,
+        }
+    }
+
     /// The modifier `t` names at `prompt`, if any.
     fn parse_modifier(&self, prompt: &Prompt, t: &str) -> Option<Frame> {
         // The command's keywords come first (`cen` is ZOOM's or ARC's Center, `ext` ZOOM's

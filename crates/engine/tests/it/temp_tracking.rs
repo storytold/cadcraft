@@ -3,10 +3,10 @@
 //! segment and Extension on elliptical arcs and splines, all driven without the UI.
 
 use cadcraft_doc::EntityKind;
-use cadcraft_engine::Session;
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::snap;
 use cadcraft_engine::snap::tracking::{Acquired, CursorQuery, DWELL, PathKind, PathShape};
+use cadcraft_engine::{Input, Session};
 use serde_json::json;
 
 fn v(x: f64, y: f64) -> Vec2 {
@@ -89,6 +89,35 @@ fn tk_runs_orthogonal_tracking_points_until_enter() {
     assert!(s.prompt_text().ends_with("Specify next point or [Undo]:"), "{}", s.prompt_text());
     let (a, b) = last_line(&s);
     assert!(near(a, 0.0, 0.0) && near(b, 15.0, 5.0), "{a:?} {b:?}");
+}
+
+#[test]
+fn the_cursor_at_tk_is_where_a_click_carries_the_run() {
+    for ucs in ["", "ucs z 30"] {
+        // Off the axes, near a polar ray, and at the end of a line off the run's axis.
+        for (raw, snaps) in [(v(17.0, 3.0), false), (v(11.0, 9.0), false), (v(18.0, 0.05), false), (v(20.02, 5.03), true)] {
+            let mut s = Session::new();
+            s.script("LINE 20,5 30,9\n\n").unwrap();
+            if !ucs.is_empty() {
+                s.cmdline(ucs).unwrap();
+            }
+            setvar(&mut s, "OSMODE", json!(1));
+            s.execute("polar", &json!({ "on": true })).unwrap();
+            s.cmdline("line *0,0 tk *10,0").unwrap();
+            let from = v(10.0, 0.0);
+            let q = CursorQuery { base: Some(from), deferred: false, corner: false, aperture: 0.5, tol: 0.1, now: 100.0, shift: false };
+            let shown = s.snap_cursor(raw, &q);
+            assert_eq!(shown.snap.is_some(), snaps, "{ucs} {raw:?}");
+            assert!(shown.track.is_none(), "no polar ray to the edge of the screen: {ucs} {raw:?}");
+            let (start, end) = s.tracking_run(shown.point).unwrap();
+            assert!(start == from && end.near(shown.point, 1e-9), "the guide ends at the cursor: {ucs} {raw:?}");
+            match shown.snap {
+                Some(hit) => s.input_snapped(hit).unwrap(),
+                None => s.input(Input::Point(raw)).unwrap(),
+            }
+            assert!(shown.point.near(s.last_point, 1e-9), "{ucs} {raw:?}: shown {:?}, clicked {:?}", shown.point, s.last_point);
+        }
+    }
 }
 
 #[test]
