@@ -8,8 +8,10 @@
 //! another copy running at the same time doesn't offer its files. The system drops the lock the
 //! moment a process ends, however it ended, so a relaunch after a crash can offer recovery at once.
 //! Where locks aren't available, and for lock files of older versions, a file not refreshed for
-//! [`STALE_LOCK_SECS`] counts as stopped. SAVEFILEPATH may be a folder other programs use too, so
-//! only names built from an instance id ([`is_instance_id`]) are ever read as ours or deleted.
+//! [`STALE_LOCK_SECS`] counts as stopped. An app that recovers such a file first renames it to a
+//! name of its own ([`Autosaver::claim`]), so the file always belongs to the app that uses it and
+//! no other app offers it. SAVEFILEPATH may be a folder other programs use too, so only names built
+//! from an instance id ([`is_instance_id`]) are ever read as ours or deleted.
 //!
 //! [`Autosaver::plan`] decides what to write and delete (no I/O, so it is testable); on the desktop
 //! [`Autosaver::tick`] carries it out, writing on a background thread. SAVETIME and SAVEFILEPATH
@@ -196,9 +198,9 @@ impl Autosaver {
         }
     }
 
-    /// Take over an existing autosave file for drawing `uid` (a drawing opened from Drawing
-    /// Recovery, whose current state it holds): later autosaves overwrite it, and it is deleted
-    /// once the drawing is saved or closed.
+    /// Use the claimed autosave file `path` ([`Autosaver::claim`]) for drawing `uid` (a drawing
+    /// opened from Drawing Recovery, whose current state it holds): later autosaves overwrite it,
+    /// and it is deleted once the drawing is saved or closed.
     pub fn adopt(&mut self, s: &Session, uid: u64, path: &str) {
         let st = s.docs.iter().find(|d| d.uid == uid);
         let (written, host) = (st.map(|d| Arc::downgrade(&d.doc)), st.map(|d| Arc::downgrade(d.drawing())));
@@ -316,8 +318,8 @@ mod native {
     use crate::cmd::file::RecoveryWrite;
 
     use super::{
-        Autosaver, Drawing, HEARTBEAT_SECS, HashMap, Job, LOCK_HELD, Recoverable, STALE_LOCK_SECS, Session, is_instance_id, parse_file_name,
-        parse_lock_name, savefilepath, savetime,
+        Autosaver, Drawing, HEARTBEAT_SECS, HashMap, Job, LOCK_HELD, Recoverable, STALE_LOCK_SECS, Session, file_name, is_instance_id,
+        parse_file_name, parse_lock_name, savefilepath, savetime,
     };
 
     /// A new instance id: the process id and the start time.
@@ -385,6 +387,45 @@ mod native {
         }
         out.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.path.cmp(&b.path)));
         out
+    }
+
+    /// Whether the autosave file at `path` is still there and still belongs to an app that is no
+    /// longer running. A Drawing Recovery list can be older than another window's Open or Discard,
+    /// so this is asked again when the user acts on it.
+    pub fn left_behind(path: &str) -> bool {
+        let path = Path::new(path);
+        let Some(dir) = path.parent() else { return false };
+        let instance = path.file_name().and_then(std::ffi::OsStr::to_str).and_then(parse_file_name).map(|(_, instance, _)| instance);
+        // Only a file that is gone counts as gone: one that can't be looked at now is still there.
+        let there = std::fs::metadata(path).map_or_else(|e| e.kind() != std::io::ErrorKind::NotFound, |m| m.is_file());
+        instance.is_some_and(|i| !owner_alive(dir, i)) && there
+    }
+
+    /// Give a file taken with [`Autosaver::claim`] its old name `path` back, so it is offered again,
+    /// and return the name it has now. Its first owner may only have looked stopped and have written
+    /// `path` anew since: that newer file is never replaced (`AlreadyExists`), and the claimed one
+    /// keeps its name.
+    pub fn give_back(claimed: &str, path: &str) -> std::io::Result<String> {
+        // A rename would replace the file; a link can't.
+        match std::fs::hard_link(claimed, path) {
+            Ok(()) => std::fs::remove_file(claimed).map(|()| path.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+            Err(_) => give_back_renamed(claimed, path),
+        }
+    }
+
+    /// [`give_back`] on a disk without hard links: the file gets a new name of its first owner's.
+    /// The file itself is renamed, so it keeps its permissions and is whole at every moment.
+    pub(super) fn give_back_renamed(claimed: &str, path: &str) -> std::io::Result<String> {
+        let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let old = Path::new(path);
+        let (title, instance, _) = old.file_name().and_then(std::ffi::OsStr::to_str).and_then(parse_file_name).ok_or_else(invalid)?;
+        // The time in place of a drawing uid: those count up from 1, so the owner writes no such name.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_err(std::io::Error::other)?;
+        let uid = u64::try_from(now.as_nanos()).map_err(std::io::Error::other)?;
+        let new = old.with_file_name(file_name(title, instance, uid));
+        std::fs::rename(claimed, &new)?;
+        Ok(new.to_string_lossy().to_string())
     }
 
     /// Delete a recovery file the user discarded (or that was recovered and then saved), and lock
@@ -460,6 +501,28 @@ mod native {
     }
 
     impl Autosaver {
+        /// Make the file at `path`, left behind by an app that stopped, this app's own before it is
+        /// read, and return its new path. Only then can no other window offer or delete it.
+        ///
+        /// It is renamed in its folder, so there is no moment without the file: two windows can't
+        /// both get it, and after a crash at any point it is offered again. This app's lock comes
+        /// first, or the new name would look like that of a stopped app. The error is `NotFound`
+        /// when the file is gone or in use by another window.
+        pub fn claim(&mut self, path: &str) -> std::io::Result<String> {
+            let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+            if !left_behind(path) {
+                return Err(gone());
+            }
+            let old = Path::new(path);
+            let (title, _, _) = old.file_name().and_then(std::ffi::OsStr::to_str).and_then(parse_file_name).ok_or_else(gone)?;
+            let dir = old.parent().ok_or_else(gone)?;
+            self.refresh_lock(&lock_path(dir, &self.instance))?;
+            // A new uid, because renaming replaces a file that has the name already.
+            let new = dir.join(file_name(title, &self.instance, crate::doc_state::fresh_uid()));
+            std::fs::rename(old, &new)?;
+            Ok(new.to_string_lossy().to_string())
+        }
+
         /// Autosave what is due (writing in the background) and delete files no longer needed.
         /// Returns how long until the next autosave or drawing-lock heartbeat is due, so the host
         /// can wake up for it.
@@ -502,6 +565,23 @@ mod native {
             self.last_beat = None;
             self.heartbeat(&savefilepath(), now);
             writes
+        }
+
+        /// Autosave drawing `uid` right away as [`Autosaver::save_now`] does, wait for its file, and
+        /// return whether it now has a recovery copy no other window can take: written (never when
+        /// SAVETIME is 0) and marked as this running app's.
+        pub fn protect(&mut self, s: &Session, uid: u64) -> bool {
+            self.save_now(s);
+            let (own, others) = std::mem::take(&mut self.running).into_iter().partition::<Vec<_>, _>(|(id, _)| *id == uid);
+            self.running = others;
+            for (uid, h) in own {
+                self.settle(uid, h);
+            }
+            let Some(file) = self.docs.get(&uid).and_then(|t| t.file.clone()) else { return false };
+            let Some(dir) = Path::new(&file).parent() else { return false };
+            // A lock that can't be renewed looks fresh only for a while (a folder in its place).
+            let marked = self.refresh_lock(&lock_path(dir, &self.instance)).is_ok();
+            marked && !self.failed.contains_key(&uid) && Path::new(&file).is_file() && !left_behind(&file)
         }
 
         /// Whether a background write hasn't finished yet. Its file can exist before it finishes
@@ -707,6 +787,34 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_given_back_never_replaces_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-give-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (claimed, old) = (dir.join("Plan.dxf_2-a_1.sv$"), dir.join("Plan.dxf_1-a_3.sv$"));
+        let (from, to) = (claimed.to_string_lossy(), old.to_string_lossy());
+        std::fs::write(&claimed, b"older").unwrap();
+        // The first owner was only asleep and saved again meanwhile.
+        std::fs::write(&old, b"newer").unwrap();
+        assert_eq!(give_back(&from, &to).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&claimed).unwrap()), (b"newer".to_vec(), b"older".to_vec()));
+
+        // A disk without hard links: both files are the first owner's, under two names.
+        let renamed = give_back_renamed(&from, &to).unwrap();
+        assert_eq!((std::fs::read(&old).unwrap(), std::fs::read(&renamed).unwrap()), (b"newer".to_vec(), b"older".to_vec()));
+        assert!(!claimed.exists() && left_behind(&renamed));
+        let offered: Vec<_> = recoverable(&dir, "2-a").into_iter().map(|r| (r.path, r.drawing)).collect();
+        assert!(offered.contains(&(renamed.clone(), "Plan.dxf".to_string())), "{offered:?}");
+
+        std::fs::rename(&renamed, &claimed).unwrap();
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(give_back(&from, &to).unwrap(), to);
+        assert_eq!(std::fs::read(&old).unwrap(), b"older");
+        assert!(!claimed.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_name_fits_255_bytes_for_multibyte_titles() {

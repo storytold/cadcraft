@@ -108,6 +108,11 @@ impl Clone for ViewportDoc {
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// A document uid no other drawing of this process has or gets.
+pub(crate) fn fresh_uid() -> u64 {
+    NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl DocState {
     pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
         // A document opened from a copy of another (a comparison, a recovered copy) is a drawing
@@ -133,7 +138,7 @@ impl DocState {
             mspace: None,
             views: Vec::new(),
             view_history: Vec::new(),
-            uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            uid: fresh_uid(),
             binary_dxf: false,
             block_edit: None,
             disk: None,
