@@ -865,7 +865,7 @@ impl Session {
         let scale_xy = self.hatch_scale_xy.take();
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
-        cmd::groups::after_command(self, before);
+        cmd::groups::after_command(self, before, uid);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
         cmd::blocks::roomtag::after_command(self, before, uid);
