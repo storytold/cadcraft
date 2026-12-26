@@ -313,7 +313,7 @@ impl CanvasState {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
             }
-            self.mesh_key = Some(list_mesh_key(&key, self.list_gen, m.origin, m.bg, m.weights));
+            self.mesh_key = Some(list_mesh_key(self.list_gen, m.origin, m.bg, m.weights));
             self.mesh_origin = m.origin;
             self.mesh_ms = m.ms;
             self.infinite = m.infinite;

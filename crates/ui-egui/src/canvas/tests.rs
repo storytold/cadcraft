@@ -1107,6 +1107,13 @@ fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
     app.run("layer.set", serde_json::json!({ "name": "0", "color": 3 })).unwrap();
     painted_text(&mut app, &ctx, pos2(700.0, 450.0));
     whole(&app);
+    // Another current layer changes nothing on the canvas, so the vertex data stays too.
+    let built = app.canvas.list_gen;
+    app.run("layer.new", serde_json::json!({ "name": "Walls" })).unwrap();
+    app.run("layer.current", serde_json::json!({ "name": "Walls" })).unwrap();
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    assert_eq!(app.canvas.list_gen, built);
+    whole(&app);
 }
 
 /// REGEN and REGENALL build everything again, also when no object changed: a list cut at the block

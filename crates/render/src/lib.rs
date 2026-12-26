@@ -1040,6 +1040,7 @@ mod display;
 mod draw;
 mod pipeline;
 mod props;
+mod relayered;
 mod text_entity;
 mod update;
 mod viewports;
@@ -1053,7 +1054,7 @@ pub use pipeline::{
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
-pub use update::rebuild_changed;
+pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
 pub use viewports::{clip_list, viewport_clip, viewport_content};
 
