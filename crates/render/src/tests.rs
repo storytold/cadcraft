@@ -533,6 +533,7 @@ fn vp(center: Vec2, w: f64, h: f64, view_center: Vec2, view_height: f64, id: u32
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     }
@@ -579,6 +580,24 @@ fn layout_viewport_frozen_layer_and_id1() {
     d.layer_mut("0").unwrap().plot = false;
     assert!(build_plot(&d, &Space::Model, &Options::default()).prims.is_empty());
     assert!(!build(&d, &Space::Model, &Options::default()).prims.is_empty());
+}
+
+/// AutoCAD keeps dynamic dimensional constraints on its internal layer
+/// `*LayerNameForDynamicConstraint`: they are drawn on screen and left out of a plot, as the
+/// objects beside them on other layers are not.
+#[test]
+fn dynamic_constraints_are_drawn_on_screen_and_not_plotted() {
+    let mut d = Drawing::new_imperial();
+    d.ensure_layer("*LayerNameForDynamicConstraint");
+    let line = |a: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, a, 0.0), b: Vec3::new(10.0, a, 0.0) });
+    d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    let on = Common { layer: "*LayerNameForDynamicConstraint".into(), ..Default::default() };
+    let c = d.add(&Space::Model, on, line(5.0)).unwrap();
+    let screen = build(&d, &Space::Model, &Options::default());
+    let plot = build_plot(&d, &Space::Model, &Options::default());
+    assert!(screen.prims.iter().any(|p| p.handle == c), "drawn on screen");
+    assert!(plot.prims.iter().all(|p| p.handle != c), "left out of the plot");
+    assert!(!plot.prims.is_empty(), "the other objects still plot");
 }
 
 #[test]
@@ -1757,10 +1776,10 @@ fn ring(rx: f64, ry: f64, points: usize, clockwise: bool) -> Vec<(i16, i16)> {
         .collect()
 }
 
-/// A TrueType font whose only glyph, "O", is a 128-point ring: the flattened outline a real font's
+/// A TrueType font whose "O" and "0" share a 128-point ring: the outline a real font's
 /// curve gives, at the same scale, with plenty of detail to simplify. It is built in code so the
 /// level-of-detail test needs no installed font and no font file in the repository (#651).
-fn fixture_font() -> &'static str {
+pub(crate) fn fixture_font() -> &'static str {
     const NAME: &str = "cadcraft-render-lod.ttf";
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| cadcraft_fonts::ttf::register(NAME, fixture_font_bytes()));
@@ -1768,13 +1787,14 @@ fn fixture_font() -> &'static str {
 }
 
 fn fixture_font_bytes() -> Vec<u8> {
+    let outer = ring(500.0, 350.0, 128, false);
     sfnt::bytes(&sfnt::Sfnt {
-        // Glyph 1 is "O": a 128-point ring, its counter a second, oppositely wound contour.
-        glyphs: &[sfnt::notdef(), sfnt::glyph(&[ring(500.0, 350.0, 128, false), ring(250.0, 150.0, 128, true)])],
-        cmap: &[(0x4F, 0x4F, 1 - 0x4F)], // "O" → glyph 1
-        advance: 1000,                   // one em wide
+        // The zero has an oppositely wound hole. The dot repeats its outer contour.
+        glyphs: &[sfnt::notdef(), sfnt::glyph(&[outer.clone(), ring(250.0, 150.0, 128, true)]), sfnt::glyph(&[outer.clone(), outer])],
+        cmap: &[(0x30, 0x30, 1 - 0x30), (0x4F, 0x4F, 1 - 0x4F), (0x25CF, 0x25CF, 2 - 0x25CF)],
+        advance: 1000, // one em wide
         lsb: 0,
-        metrics: 2,                 // hmtx matches the two metrics hhea declares
+        metrics: 3,
         fs_type: 0,                 // any use
         ink_box: [0, 0, 1000, 700], // the ring's box; the 700-unit cap height is the unit scale
         family: None,
@@ -1919,6 +1939,53 @@ fn mtext_inline_bylayer_takes_the_layer_colour() {
     let colours: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
     assert!(colours.contains(&Rgb(255, 0, 0)), "ByLayer run in the layer's red: {colours:?}");
     assert!(colours.contains(&Rgb(0, 0, 255)), "plain run in the object's blue: {colours:?}");
+}
+
+/// Colours typed in a dimension's text show while it is edited as they do in its saved `*D` block
+/// (#4970), for stroke fonts and for the filled glyphs of outline fonts, on screen and in a plot.
+#[test]
+fn a_dimension_draws_the_colours_typed_in_its_text() {
+    let magenta = Color::Index(6);
+    let drawing = |font: &str, text: &str| {
+        let mut d = Drawing::new_imperial();
+        d.layers.push(cadcraft_doc::Layer { name: "Yellow".into(), color: Color::Index(2), ..Default::default() });
+        d.text_styles.iter_mut().for_each(|s| s.font = font.into());
+        for s in d.dim_styles.iter_mut() {
+            (s.dim_line_color, s.ext_line_color, s.text_color) = (magenta, magenta, Color::Index(4));
+        }
+        let EntityKind::Dimension(dm) = dimension_of_p() else { panic!("a dimension") };
+        (d, cadcraft_doc::Dimension { text: text.into(), block: None, ..dm })
+    };
+    // The text's colour and points, in drawing order: all that isn't magenta.
+    let drawn = |mut d: Drawing, dm: cadcraft_doc::Dimension, plot: bool| {
+        d.add(&Space::Model, Common { layer: "Yellow".into(), ..Common::default() }, EntityKind::Dimension(dm)).unwrap();
+        let l = if plot { build_plot(&d, &Space::Model, &Options::default()) } else { build(&d, &Space::Model, &Options::default()) };
+        let text: Vec<(Rgb, Vec<Vec2>)> = l.prims.iter().filter(|p| p.color != Rgb(255, 0, 255)).map(|p| (p.color, l.points(p).to_vec())).collect();
+        (text, l.texts.len())
+    };
+    // Red, the style's cyan, a true colour (green) and the layer's yellow.
+    let text = "{\\C1;OO}O{\\c65280;O}{\\C256;O}";
+    for (font, plot) in [("CADCraft Stroke", false), (fixture_font(), false), (fixture_font(), true)] {
+        let (d, dm) = drawing(font, text);
+        let live = drawn(d.clone(), dm.clone(), plot);
+        let mut colours: Vec<Rgb> = live.0.iter().map(|(c, _)| *c).collect();
+        colours.dedup();
+        assert_eq!(colours, [Rgb(255, 0, 0), Rgb(0, 255, 255), Rgb(0, 255, 0), Rgb(255, 255, 0)], "{font}");
+
+        let mut saved = d;
+        let mut blk = cadcraft_doc::Block::new("*D1");
+        for (e, i) in dim_block_entities(&saved, &dm, "Yellow", false).into_iter().zip(1..) {
+            blk.entities.push(block_entity(i, e.common, e.kind));
+        }
+        saved.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+        let reopened = drawn(saved, cadcraft_doc::Dimension { block: Some("*D1".into()), ..dm }, plot);
+        assert!(live == reopened, "{font}, plot {plot}: drawn as in the block");
+    }
+    // The part below the dimension line has colours of its own.
+    let (d, dm) = drawing("CADCraft Stroke", "{\\C1;O}\\X{\\C5;O}");
+    let (text, _) = drawn(d, dm, false);
+    let low = |colour: Rgb| text.iter().filter(|(c, _)| *c == colour).flat_map(|(_, p)| p).map(|p| p.y).fold(f64::INFINITY, f64::min);
+    assert!(low(Rgb(0, 0, 255)) < 1.0 && low(Rgb(255, 0, 0)) > 1.0 && low(Rgb(255, 0, 0)).is_finite(), "red above the line, blue below");
 }
 
 fn bylayer_run_mtext() -> EntityKind {

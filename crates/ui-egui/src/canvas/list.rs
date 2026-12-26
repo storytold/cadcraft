@@ -179,6 +179,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         lineweights: lwdisplay,
         view_height: st.paper_view().height,
         plot_style_table: None,
+        plot_scale: 1.0,
         view: build_window(views),
         transparency: app.session.settings.transparency_display,
         on_screen: true,
@@ -245,14 +246,18 @@ fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key:
     }
     let t0 = crate::now_ms();
     let view_height = st.paper_view().height;
-    if !cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height) {
+    let updated = cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height);
+    if updated == cadcraft_render::Updated::No {
         return;
     }
     built.doc = st.doc.clone();
     c.key = to;
     // A build started before the edit is of the drawing as it was.
     c.job = None;
-    c.list_gen = c.list_gen.wrapping_add(1);
+    // With the list as it was (another layer made current, say), so is its vertex data.
+    if updated == cadcraft_render::Updated::Yes {
+        c.list_gen = c.list_gen.wrapping_add(1);
+    }
     c.build_ms = crate::now_ms() - t0;
 }
 
@@ -266,6 +271,11 @@ pub(super) struct AnnoOthers {
 }
 
 impl AnnoOthers {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
     pub(super) fn update(&mut self, session: &cadcraft_engine::Session, sel: &[Handle], scale: f64) -> &DisplayList {
         let tolerance = viewport_highlight_tolerance(scale);
         let key = session.state().ok().map(|st| {
@@ -313,6 +323,11 @@ pub(super) struct OnlyList {
 }
 
 impl OnlyList {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
     /// `outline`: a clipped viewport's outline (model units) the preview is clipped to.
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, only: &cadcraft_engine::DisplayOnly, scale: f64, outline: Option<&[Vec2]>) {
         let band = (1.0 / scale.max(1e-300)).log2().floor() as i32;

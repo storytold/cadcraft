@@ -17,12 +17,13 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{
-    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, old_visual_style, proxy_has_string_stream,
+    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_string_stream,
 };
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
 
 use crate::dxf_read::mtext_dxf;
+use crate::dxf_write::{GENERIC_APPLICATION, class_application};
 
 /// Named object dictionary entries CADCraft writes itself from its model (plus every key that
 /// starts with `CADCRAFT`): they are read into the model, not kept raw. A change that starts
@@ -2384,7 +2385,8 @@ pub(crate) struct FinishOpts<'a> {
     pub modern: bool,
     pub target_modern: bool,
     pub strings: bool,
-    /// Whether the text may hold visual styles in the layout from before 2013 ([`old_visual_style`]).
+    /// Whether the text may hold visual styles in the older layout that came from a file before 2013
+    /// ([`crate::dxf_write::from_older_file`]).
     pub old_visual_styles: bool,
     pub bridge: bool,
     /// Whether an MTEXT gets columns from a column definition in its `ACAD` xdata: the DWG writer
@@ -2542,7 +2544,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             let groups: Vec<(i32, &str)> = o.tags.iter().map(|r| (r.code, r.value.as_str())).collect();
             no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
         };
-        let refused = |o: &ForeignObject| !old_visual_styles && old_visual_style(o);
+        let refused = |o: &ForeignObject| !old_visual_styles && crate::dxf_write::from_older_file(f, o);
         for o in f.objects.iter().filter(|o| (is_proxy(&o.kind) && dropped(o)) || refused(o)) {
             alive_memo.insert(o.handle.hex(), false);
         }
@@ -2623,7 +2625,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         if r.kind == "BLOCK" {
             block = up(&val(b, 2).unwrap_or_default());
         }
-        if source_class_record(f, r, &recs, tags, &class_names, &mut out) {
+        if source_class_record(f, r, &recs, tags, &class_names, bridge, &mut out) {
             continue;
         }
         if r.kind == "ENDSEC" && r.sec == "OBJECTS" {
@@ -2754,16 +2756,35 @@ fn proxy_class_number(f: &Foreign, numbers: &HashMap<String, i64>, old: Option<i
     }
 }
 
+/// Puts a source CLASS record into `out` as read, except that a class naming the generic
+/// application gets the one a new record of its type names (#4449, #4450).
+fn push_source_class(class: &[RawTag], bridge: bool, out: &mut Vec<Tag>) {
+    let name = class.iter().find(|t| t.code == 1).map(|t| up(&t.value)).unwrap_or_default();
+    let application = class_application(&name, bridge);
+    out.push(Tag::s(0, "CLASS"));
+    out.extend(class.iter().map(|t| match application {
+        Some(application) if t.code == 3 && t.value.trim().eq_ignore_ascii_case(GENERIC_APPLICATION) => Tag::s(3, application),
+        _ => tag(t),
+    }));
+}
+
 /// Source classes precede decoder-owned classes so proxy positions stay stable.
-fn source_class_record(f: &Foreign, record: &Rec, recs: &[Rec], tags: &[Tag], class_names: &HashSet<String>, out: &mut Vec<Tag>) -> bool {
+fn source_class_record(
+    f: &Foreign,
+    record: &Rec,
+    recs: &[Rec],
+    tags: &[Tag],
+    class_names: &HashSet<String>,
+    bridge: bool,
+    out: &mut Vec<Tag>,
+) -> bool {
     if record.sec != "CLASSES" {
         return false;
     }
     if !f.complete_class_table {
         if record.kind == "ENDSEC" {
             for class in f.classes.iter().filter(|c| c.iter().find(|t| t.code == 1).is_some_and(|n| !class_names.contains(&up(&n.value)))) {
-                out.push(Tag::s(0, "CLASS"));
-                out.extend(class.iter().map(tag));
+                push_source_class(class, bridge, out);
             }
         }
         return false;
@@ -2775,8 +2796,7 @@ fn source_class_record(f: &Foreign, record: &Rec, recs: &[Rec], tags: &[Tag], cl
         return false;
     }
     for class in &f.classes {
-        out.push(Tag::s(0, "CLASS"));
-        out.extend(class.iter().map(tag));
+        push_source_class(class, bridge, out);
     }
     let source_names: HashSet<_> = f.classes.iter().filter_map(|c| c.iter().find(|t| t.code == 1)).map(|t| up(&t.value)).collect();
     for class in recs.iter().filter(|r| r.sec == "CLASSES" && r.kind == "CLASS") {

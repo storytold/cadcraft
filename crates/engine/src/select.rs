@@ -85,7 +85,6 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
         | EntityKind::Dimension(_)
         | EntityKind::AttDef(_)
         | EntityKind::Table(_)
-        | EntityKind::Tolerance(_)
         | EntityKind::MLeader(_)
         | EntityKind::Image(_)
         | EntityKind::Unknown(_)
@@ -107,6 +106,7 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
                 None => vec![vec![c[0], c[1], c[2], c[3], c[0]]],
             }
         }
+        EntityKind::Tolerance(t) => frame_lines(cadcraft_render::tolerance_in(d, t)),
         // An OLE object's frame is drawn, so it is picked on its outline (the corners the extents and
         // the renderer use); a frame with no width or height is drawn as a line, so it is picked as
         // one. It stays out of prims(), which TRIM, object snap and the dimension commands read.
@@ -295,7 +295,9 @@ fn object_weight(e: &Entity) -> usize {
         EntityKind::Polyline3d(p) => p.points.len(),
         EntityKind::Spline(s) => 8 * s.control.len().max(s.fit.len()),
         EntityKind::Text(t) => 30 * t.value.len().max(1),
-        EntityKind::MText(_) | EntityKind::AttDef(_) => 300,
+        EntityKind::MText(t) => 30 * t.contents.len().max(10),
+        EntityKind::AttDef(_) => 300,
+        EntityKind::Tolerance(t) => 30 * t.text.len().max(10),
         EntityKind::Hatch(h) => {
             let boundary: usize = h.loops.iter().map(|l| l.vertices.len()).sum();
             if h.solid {
@@ -326,6 +328,12 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
     fn add(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, left: &mut usize) -> bool {
         if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
             return false;
+        }
+        for a in &ins.attribs {
+            *left = left.saturating_sub(30 * a.text.value.len().max(1));
+            if *left == 0 {
+                return true;
+            }
         }
         let Some(blk) = d.block(&ins.block) else { return false };
         if blk.entities.is_empty() {
@@ -1109,6 +1117,14 @@ pub(crate) fn entity_distance_within(d: &Drawing, e: &Entity, p: Vec2, tol: f64,
 /// entity ([`hit_polylines_in`]). A distance over `reach` may come back as any larger value (a
 /// pick only asks whether the object is within its aperture).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64, reach: f64) -> f64 {
+    // A tolerance frame is hit on its lines and inside its cells.
+    if let EntityKind::Tolerance(t) = &e.kind {
+        let g = cadcraft_render::tolerance_in(d, t);
+        if g.rows.iter().any(|r| point_in_polygon(r, p)) {
+            return 0.0;
+        }
+        return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+    }
     // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
     // not the document's box, which reaches past the letters.
     let drawn = drawn_text_box(d, e, view.tab());
@@ -1125,8 +1141,7 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
     } else {
         hit_polylines_in(d, e, view, tol).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
     };
-    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
-        || matches!(e.kind, EntityKind::Tolerance(_));
+    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_));
     let inside = match &drawn {
         Some(outline) => point_in_polygon(outline, p),
         None => filled && view.entity_bounds(d, e).contains(p),
@@ -1239,6 +1254,45 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
     work.out
 }
 
+/// The first attribute definition of each tag in `block`, by its properties.
+pub(crate) fn attribute_definitions(block: Option<&std::sync::Arc<cadcraft_doc::Block>>) -> AttributeDefinitions<'_> {
+    let mut definitions = std::collections::BTreeMap::new();
+    for part in block.into_iter().flat_map(|b| b.entities.iter()) {
+        if let EntityKind::AttDef(definition) = &part.kind {
+            definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
+        }
+    }
+    definitions
+}
+pub(crate) type AttributeDefinitions<'a> = std::collections::BTreeMap<cadcraft_doc::TagKey<'a>, &'a cadcraft_doc::Common>;
+
+/// Whether the attribute `a` of a block reference is drawn under `attmode` (ATTMODE), its block's
+/// definitions being `definitions`. `layer` is the layer the reference draws on and `outer` is
+/// what layer 0 means where the reference is; `frozen` are the layers frozen in the viewport.
+pub(crate) fn attribute_drawn(
+    d: &Drawing,
+    a: &cadcraft_doc::Attrib,
+    definitions: &AttributeDefinitions<'_>,
+    (layer, outer): (&str, &str),
+    attmode: i64,
+    frozen: &[String],
+) -> bool {
+    let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
+    // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
+    // attribute stays on layer 0 where the reference is.
+    let layer = match a.props.layer.as_deref() {
+        Some("0") => outer,
+        Some(own) => own,
+        None => definition.map(|common| common.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer),
+    };
+    // As the renderer draws it: an attribute a dynamic block's visibility state hides with
+    // its definition is not drawn, so it is not picked either.
+    cadcraft_render::attribute_shown(a.invisible, attmode)
+        && !a.modes.hidden
+        && definition.is_none_or(|common| common.visible)
+        && crate::snap::layer_drawn(d, layer, frozen)
+}
+
 /// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
 /// placed in drawing coordinates by `to` (the placement of the references it is nested in). Each
 /// box is placed once, straight into drawing coordinates, so running out of work later never
@@ -1262,12 +1316,7 @@ fn reference_text_outlines<'a>(
     // The attributes ATTDISP shows, as the renderer draws them.
     let attmode = d.header.i64("ATTMODE", 1);
     let block = d.block(&ins.block);
-    let mut definitions = std::collections::BTreeMap::new();
-    for part in block.into_iter().flat_map(|b| b.entities.iter()) {
-        if let EntityKind::AttDef(definition) = &part.kind {
-            definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
-        }
-    }
+    let definitions = attribute_definitions(block);
     // The attributes seen so far per tag: the file keeps an attribute's field by it.
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for a in &ins.attribs {
@@ -1277,21 +1326,7 @@ fn reference_text_outlines<'a>(
         let n = seen.entry(a.tag.trim().to_ascii_uppercase()).or_insert(0);
         let nth = *n;
         *n += 1;
-        let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
-        // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
-        // attribute stays on layer 0 where the reference is.
-        let layer = match a.props.layer.as_deref() {
-            Some("0") => outer,
-            Some(own) => own,
-            None => definition.map(|common| common.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer),
-        };
-        // As the renderer draws it: an attribute a dynamic block's visibility state hides with
-        // its definition is not drawn, so it is not picked either.
-        let shown = cadcraft_render::attribute_shown(a.invisible, attmode)
-            && !a.modes.hidden
-            && definition.is_none_or(|common| common.visible)
-            && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
-            && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
+        let shown = attribute_drawn(d, a, &definitions, (layer, outer), attmode, view.frozen());
         let field = view.tab().filter(|_| shown).and_then(|tab| Some((d.foreign.attrib_field(handle, &a.tag, nth)?, tab)));
         if let Some(o) = shown.then(|| shown_attribute_box(d, a, field)).flatten() {
             work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
@@ -1310,7 +1345,7 @@ fn reference_text_outlines<'a>(
         if depth > 0 && !work.take() {
             break;
         }
-        if view.leaves_out(be) || !part_drawn(d, layer, be) {
+        if !crate::snap::drawn_inside(d, be, layer, view.frozen()) {
             continue;
         }
         match &be.kind {
@@ -1526,7 +1561,60 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: 
     store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
 }
 
-/// Whether a selection can take `e`: the drawing shows it ([`Drawing::is_visible`]), it is not
+/// Whether the drawing shows `e`: it is visible ([`Drawing::is_visible`]), or it is a block
+/// reference on a layer that is off whose block has something on a layer of its own that is on,
+/// which the renderer still draws. `frozen` are the layers frozen in the viewport looked through;
+/// whether the layer of `e` itself is one of them is the caller's to check.
+pub(crate) fn shown(d: &Drawing, e: &Entity, frozen: &[String]) -> bool {
+    Shown::new(d, frozen).shows(e)
+}
+
+/// Answers [`shown`] and [`selectable`] for the many objects of one query. A layer of furniture
+/// turned off can hold thousands of references to a large block: its objects are gone through
+/// once for each layer the references are on, not once for each reference.
+pub(crate) struct Shown<'a> {
+    d: &'a Drawing,
+    frozen: &'a [String],
+    /// Whether anything of a block itself is drawn, by the block, the layer of its reference and
+    /// the tags of the reference's attributes (which take the place of the block's constant ones).
+    blocks: std::cell::RefCell<std::collections::HashMap<(String, String, Vec<String>), bool>>,
+    definitions: std::cell::RefCell<std::collections::HashMap<String, AttributeDefinitions<'a>>>,
+}
+
+impl<'a> Shown<'a> {
+    pub(crate) fn new(d: &'a Drawing, frozen: &'a [String]) -> Self {
+        Shown { d, frozen, blocks: Default::default(), definitions: Default::default() }
+    }
+    /// [`shown`].
+    pub(crate) fn shows(&self, e: &Entity) -> bool {
+        self.d.is_visible(e) || matches!(&e.kind, EntityKind::Insert(ins) if self.d.in_extents(e) && self.draws(&e.common.layer, ins))
+    }
+    /// Whether the block reference `ins`, on `layer`, draws anything: an object of its block or of
+    /// one nested in it, or an attribute.
+    fn draws(&self, layer: &str, ins: &cadcraft_doc::Insert) -> bool {
+        let (d, frozen) = (self.d, self.frozen);
+        let key = (ins.block.clone(), layer.to_string(), ins.attribs.iter().map(|a| a.tag.clone()).collect());
+        let of_block = || crate::snap::block_draws(d, ins, layer, frozen, 0, &mut { crate::snap::MAX_BLOCK_LEAVES });
+        if *self.blocks.borrow_mut().entry(key).or_insert_with(of_block) {
+            return true;
+        }
+        if ins.attribs.is_empty() {
+            return false;
+        }
+        let mut definitions = self.definitions.borrow_mut();
+        let definitions = definitions.entry(ins.block.clone()).or_insert_with(|| attribute_definitions(d.block(&ins.block)));
+        crate::snap::attributes_draw(d, ins, definitions, (layer, "0"), frozen)
+    }
+    /// [`selectable`] in `space`.
+    pub(crate) fn selectable(&self, space: &Space, e: &Entity) -> bool {
+        !on_frozen_layer(self.frozen, e)
+            && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
+            && !is_sheet_viewport(space, e)
+            && self.shows(e)
+    }
+}
+
+/// Whether a selection can take `e`: the drawing shows it ([`shown`]), it is not
 /// on one of the layers in `frozen`, the layers frozen in the layout viewport the selection is
 /// made through ([`crate::DocState::viewport_frozen`]; empty anywhere else), and commands can
 /// edit it. A viewport shows model space, so `frozen` goes with a selection in model space only.
@@ -1534,10 +1622,7 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: 
 /// another record CADCraft keeps as it was read) is drawn and snapped to, but never
 /// selected: commands can't edit it, and saving writes its record as it was read.
 pub(crate) fn selectable(d: &Drawing, space: &Space, e: &Entity, frozen: &[String]) -> bool {
-    d.is_visible(e)
-        && !on_frozen_layer(frozen, e)
-        && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
-        && !is_sheet_viewport(space, e)
+    Shown::new(d, frozen).selectable(space, e)
 }
 
 /// Whether `e` is a layout's own paper-space viewport (id 1, [`cadcraft_doc::Viewport::is_sheet`]): the
@@ -1695,10 +1780,24 @@ fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
 
+/// The lines a feature control frame draws around its cells; a frame with no text is the point it
+/// stands at.
+fn frame_lines(g: cadcraft_doc::GdtLayout) -> Vec<Vec<Vec2>> {
+    if g.rows.is_empty() {
+        return vec![closed(g.bounds.corners())];
+    }
+    g.frame.into_iter().filter_map(|p| if let cadcraft_doc::GdtPrim::Line(l) = p { Some(l) } else { None }).collect()
+}
+
 /// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
-/// including a multileader's text content. Use the same bounds for a scan and for the spatial
-/// index.
+/// including a multileader's text content. A tolerance frame's are measured with its font: the
+/// document's box ([`entity_bounds`]) only estimates the width of its text. Use the same bounds for
+/// a scan and for the spatial index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    if let EntityKind::Tolerance(t) = &e.kind {
+        let frame = cadcraft_render::tolerance_in(d, t).bounds;
+        return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
+    }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
@@ -1770,6 +1869,54 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// holds these. A selection that only has to touch the text tests the box alone.
 fn drawn_text(d: &Drawing, e: &Entity, tab: Option<&str>) -> Option<Vec<Vec<Vec2>>> {
     drawn_text_placed(d, e, tab).map(|(strokes, _, _)| strokes)
+}
+
+/// Whether the block reference `ins` carries attributes or draws text or a tolerance frame
+/// (directly or in a nested block, including inside a proxy's graphics).
+fn insert_has_text_or_tolerance(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
+    fn walk(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, seen: &mut std::collections::HashSet<String>) -> bool {
+        if !ins.attribs.is_empty() {
+            return true;
+        }
+        if depth >= cadcraft_doc::MAX_BLOCK_DEPTH || !seen.insert(ins.block.to_ascii_uppercase()) {
+            return false;
+        }
+        let Some(blk) = d.block(&ins.block) else { return false };
+        blk.entities.iter().any(|be| has_part(d, be, depth, seen))
+    }
+    fn has_part(d: &Drawing, be: &Entity, depth: usize, seen: &mut std::collections::HashSet<String>) -> bool {
+        match &be.kind {
+            EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Tolerance(_) => true,
+            EntityKind::Insert(inner) => walk(d, inner, depth + 1, seen),
+            EntityKind::Unknown(u) => u.graphics.iter().any(|g| has_part(d, g, depth, seen)),
+            _ => false,
+        }
+    }
+    walk(d, ins, 0, &mut std::collections::HashSet::new())
+}
+
+/// Drawn finite polylines for an entity whose document box ([`entity_bounds`]) can overestimate
+/// what is actually drawn: top-level text, tolerance frames, and block references holding them.
+/// Heavy references are skipped so hostile arrays or deep block trees stay bounded.
+fn window_drawn_polylines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, tol: f64) -> Option<Vec<Vec<Vec2>>> {
+    if let Some(strokes) = drawn_text(d, e, view.tab()) {
+        return Some(strokes);
+    }
+    let polys = match &e.kind {
+        EntityKind::Tolerance(_) if object_weight(e) < HEAVY => {
+            let list = cadcraft_render::build_entities(
+                d,
+                std::iter::once(e),
+                &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+            );
+            insert_polylines(&list).finite_vecs()
+        }
+        EntityKind::Insert(ins) if insert_has_text_or_tolerance(d, ins) && !heavy(d, ins) => {
+            insert_lines(d, e, tol, view.frozen(), view.tab()).polys.finite_vecs()
+        }
+        _ => return None,
+    };
+    (!polys.is_empty() && polys.iter().any(|pl| !pl.is_empty()) && polys.iter().flatten().all(|p| p.is_finite())).then_some(polys)
 }
 
 /// The box a click picks a top-level TEXT or ATTDEF in: around what it draws ([`drawn_text`]) and
@@ -1934,9 +2081,10 @@ pub(crate) fn pick_scanning(
     // candidate, from whichever of the readings below asks.
     let view = std::cell::RefCell::new(ViewportBounds::new(frozen).on_tab(sight.tab_of(space)));
     let _cache = hit_geom_cache::scope(d, frozen);
+    let shown = Shown::new(d, frozen);
     let hit = |e: &Entity, known: Option<Bounds2>| {
         let view = &mut *view.borrow_mut();
-        selectable(d, space, e, frozen)
+        shown.selectable(space, e)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
             && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture) <= aperture
     };
@@ -1989,9 +2137,10 @@ pub fn pick_all_in<'a>(d: &Drawing, space: &Space, view: impl Into<Sight<'a>>, p
     let Some(cands) = candidates(d, space, &ix, &probe.expand(aperture), true, true) else { return Vec::new() };
     let mut view = ViewportBounds::new(frozen).on_tab(sight.tab_of(space));
     let _cache = hit_geom_cache::scope(d, frozen);
+    let shown = Shown::new(d, frozen);
     cands
         .filter(|(e, known)| {
-            selectable(d, space, e, frozen)
+            shown.selectable(space, e)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
                 && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
         })
@@ -2045,8 +2194,9 @@ pub(crate) fn select_window_with(
     let tol = window_tol(&bx);
     let _cache = hit_geom_cache::scope(d, frozen);
     let mut view = ViewportBounds::new(frozen).on_tab(sight.tab_of(space));
+    let shown = Shown::new(d, frozen);
     cands
-        .filter(|(e, known)| selectable(d, space, e, frozen) && in_window_in(d, e, *known, &mut view, &bx, crossing, tol))
+        .filter(|(e, known)| shown.selectable(space, e) && in_window_in(d, e, *known, &mut view, &bx, crossing, tol))
         .map(|(e, _)| e.handle)
         .collect()
 }
@@ -2078,12 +2228,15 @@ fn in_window_in<'a>(
     if !infinite && bx.contains_box(&eb) {
         return true;
     }
-    // A window also holds a text whose box it doesn't hold when it holds what the text draws
-    // ([`drawn_text`], #3731). Only a text whose box reaches into the window is shaped.
+    // A window also holds a text, tolerance frame, or block reference holding them whose box it
+    // doesn't hold when it holds what is actually drawn ([`window_drawn_polylines`], #3731, #4950).
     if !crossing {
         return !infinite
             && eb.intersects(bx)
-            && drawn_text(d, e, view.tab()).is_some_and(|strokes| bx.contains_box(&Bounds2::from_points(strokes.into_iter().flatten())));
+            && window_drawn_polylines(d, e, view, tol).is_some_and(|polys| {
+                let b = Bounds2::from_points(polys.into_iter().flatten());
+                !b.is_empty() && bx.contains_box(&b)
+            });
     }
     if !infinite && !outline_in(d, e, view, eb).intersects(bx) {
         return false;
@@ -2307,10 +2460,11 @@ fn fence_hits_with(
     let Some(cands) = candidates(d, space, ix, &probe, true, false) else { return Vec::new() };
     let _cache = hit_geom_cache::scope(d, frozen);
     let mut view = ViewportBounds::new(frozen).on_tab(sight.tab_of(space));
+    let shown = Shown::new(d, frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
         // Infinite objects have no useful bounds; like window selection, test their geometry directly.
-        if !selectable(d, space, e, frozen) || (!is_infinite(e) && !touch_box_in(d, e, known, &mut view).intersects(&probe)) {
+        if !shown.selectable(space, e) || (!is_infinite(e) && !touch_box_in(d, e, known, &mut view).intersects(&probe)) {
             continue;
         }
         let polys = selection_polylines(d, e, &mut view, tol);
@@ -2368,10 +2522,11 @@ fn polygon_hits(d: &Drawing, space: &Space, sight: Sight<'_>, poly: &[Vec2], cro
         poly.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?))).chain(poly.last().map(|l| Line::new(*l, *first))).collect();
     let _cache = hit_geom_cache::scope(d, frozen);
     let mut view = ViewportBounds::new(frozen).on_tab(sight.tab_of(space));
+    let shown = Shown::new(d, frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
         let infinite = is_infinite(e);
-        if !selectable(d, space, e, frozen) || (infinite && !crossing) {
+        if !shown.selectable(space, e) || (infinite && !crossing) {
             continue;
         }
         let eb = if crossing { touch_box_in(d, e, known, &mut view) } else { bounds_in(d, e, known, &mut view) };
@@ -2394,10 +2549,10 @@ fn polygon_hits(d: &Drawing, space: &Space, sight: Sight<'_>, poly: &[Vec2], cro
         let mut hit = boxed
             && (test(&selection_polylines_of(d, e, &mut view, tol, turned_window && !crossing))
                 || (crossing && eb.contains_box(&pb) && wholly_inside(d, e, &mut view, tol, poly)));
-        // A window polygon also holds a text whose box it doesn't hold when it holds what the text
-        // draws ([`drawn_text`], #3731).
-        if !hit && !crossing && eb.intersects(&pb) {
-            hit = drawn_text(d, e, view.tab()).is_some_and(|strokes| test(&strokes));
+        // A window polygon also holds a text, tolerance frame, or block reference holding them
+        // whose box it doesn't hold when it holds what is actually drawn (#3731, #4950).
+        if !hit && !crossing && eb.intersects(&probe) {
+            hit = window_drawn_polylines(d, e, &view, tol).is_some_and(|polys| test(&polys));
         }
         if !hit && turned_window && crossing {
             hit = turned_window_inside(d, e, &eb, &pb, poly)
@@ -2421,7 +2576,8 @@ pub fn select_group(d: &Drawing, space: &Space, name: &str) -> Option<Vec<Handle
 pub fn select_group_in(d: &Drawing, space: &Space, frozen: &[String], name: &str) -> Option<Vec<Handle>> {
     let g = d.groups.iter().find(|g| g.name.eq_ignore_ascii_case(name.trim()))?;
     let store = d.space(space)?;
-    Some(g.members.iter().copied().filter(|h| store.get(*h).is_some_and(|e| selectable(d, space, e, frozen))).collect())
+    let shown = Shown::new(d, frozen);
+    Some(g.members.iter().copied().filter(|h| store.get(*h).is_some_and(|e| shown.selectable(space, e))).collect())
 }
 
 /// A selection mode typed at "Select objects", collecting its points before it selects.

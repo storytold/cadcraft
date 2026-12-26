@@ -155,6 +155,7 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
@@ -213,7 +214,8 @@ impl DocState {
     pub fn edit_space(&self) -> Space {
         if self.active_viewport().is_some() { Space::Model } else { self.space.clone() }
     }
-    /// The active MSPACE viewport, if it still exists in the current layout.
+    /// The active MSPACE viewport, if it still exists in the current layout. Never one that shows
+    /// the model from below: a [`View`] can't be mirrored, so nothing is edited through it.
     pub fn active_viewport(&self) -> Option<(Handle, cadcraft_doc::Viewport)> {
         self.active_viewport_ref().map(|(h, v)| (h, v.clone()))
     }
@@ -222,7 +224,7 @@ impl DocState {
         let h = self.mspace?;
         let e = self.doc.space(&self.space)?.get(h)?;
         match &e.kind {
-            cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some((h, v)),
+            cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 && !v.from_below => Some((h, v)),
             _ => None,
         }
     }
@@ -297,11 +299,12 @@ impl DocState {
     pub fn hidden_in_viewport(&self, e: &cadcraft_doc::Entity) -> bool {
         crate::select::on_frozen_layer(self.viewport_frozen(), e) && self.doc.model.contains(e.handle)
     }
-    /// Whether the view being edited shows `e`: the drawing shows it ([`Drawing::is_visible`]),
+    /// Whether the view being edited shows `e`: the drawing shows it (`crate::select::shown`),
     /// and the active MSPACE viewport, if there is one, draws it
     /// ([`DocState::hidden_in_viewport`]).
     pub fn shows(&self, e: &cadcraft_doc::Entity) -> bool {
-        self.doc.is_visible(e) && !self.hidden_in_viewport(e)
+        let frozen = if self.doc.model.contains(e.handle) { self.viewport_frozen() } else { &[] };
+        !self.hidden_in_viewport(e) && crate::select::shown(&self.doc, e, frozen)
     }
     /// `handles` without the objects the active MSPACE viewport does not draw
     /// ([`DocState::hidden_in_viewport`]): a set of objects made earlier (the selection, the

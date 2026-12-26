@@ -358,6 +358,7 @@ fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, columns: &[Strin
             .clamp(1, 80);
         *w = chars as f64 * st.text_height * 0.9 + 2.0 * st.margin + st.text_height;
     }
+    crate::cmd::table::fit_all_rows(s.doc()?, &mut t);
     Ok(s.add_entity(EntityKind::Table(t))?.hex())
 }
 
@@ -572,6 +573,8 @@ impl Interactive for ExtractM {
             }
             Stage::Title => {
                 match &i {
+                    // `<none>` is the shown default: typed, it means no title.
+                    Input::Text(t) if t.trim().eq_ignore_ascii_case("none") => self.title = None,
                     Input::Text(t) if !t.trim().is_empty() => self.title = Some(t.trim().to_string()),
                     Input::Text(_) | Input::Enter => {}
                     _ => return Ok(Step::Continue),
