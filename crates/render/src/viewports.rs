@@ -244,15 +244,15 @@ fn contents(
                         if opts.cancelled() {
                             break;
                         }
+                        if by_entity && blank_pick_in_area(d, me, anno_view, &xf, &area) {
+                            picks.push(me.handle);
+                        }
                         if seen(&cull, me, &win) {
                             let before = part.list.prims.len();
                             entity(&mut part, &c, me);
                             if by_entity {
                                 for p in &mut part.list.prims[before..] {
                                     p.handle = me.handle;
-                                }
-                                if blank_pick_in_area(d, me, anno_view, &xf, &area) {
-                                    picks.push(me.handle);
                                 }
                             }
                         }
@@ -273,15 +273,15 @@ fn contents(
             if b.opts.cancelled() {
                 return Vec::new();
             }
+            if by_entity && blank_pick_in_area(d, me, anno_view, &xf, &area) {
+                pick_handles.push(me.handle);
+            }
             if seen(&cull, me, &win) {
                 let before = sub.list.prims.len();
                 entity(&mut sub, &c, me);
                 if by_entity {
                     for p in &mut sub.list.prims[before..] {
                         p.handle = me.handle;
-                    }
-                    if blank_pick_in_area(d, me, anno_view, &xf, &area) {
-                        pick_handles.push(me.handle);
                     }
                 }
             }
@@ -319,6 +319,9 @@ fn contents(
 /// picking keeps its width-by-height frame (#2810), so its handle must travel with the installed
 /// content list.
 fn blank_pick_in_area(d: &Drawing, me: &Entity, anno_view: f64, xf: &Mat3, area: &Bounds2) -> bool {
+    if !matches!(me.kind, EntityKind::MText(_) | EntityKind::MLeader(_)) {
+        return false;
+    }
     let Some(frame) = d.blank_mtext_box_in(me, Some(anno_view)) else { return false };
     Bounds2::from_points(frame.corners().map(|p| xf.apply(p))).intersects(area)
 }

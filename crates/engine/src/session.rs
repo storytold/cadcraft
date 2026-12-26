@@ -34,6 +34,11 @@ impl Session {
         std::mem::replace(&mut self.screen_pointer, active)
     }
 
+    /// Whether the input being processed came from a canvas pointer.
+    pub(crate) fn screen_pointer_input(&self) -> bool {
+        self.screen_pointer
+    }
+
     /// The installed pick filter while processing screen-pointer input; explicit input is free.
     fn screen_pick_filter(&self) -> Option<&super::ViewPickFilter> {
         if self.screen_pointer { self.view_pick_filter.as_deref() } else { None }
@@ -42,7 +47,7 @@ impl Session {
     /// Pick the topmost object in `space` at `p` shown by the active viewport's installed
     /// geometry (the canvas's pointer hover and cycling queries).
     pub fn pick_shown(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
-        let d = self.pick_doc()?;
+        let d = self.pick_doc_for_screen(true)?;
         let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
         Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.view_pick_filter.as_deref()))
     }

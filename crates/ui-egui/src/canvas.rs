@@ -1401,6 +1401,31 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// The annotation view (drawing units per paper unit) of the active viewport projection embedded
+/// in the installed layout list, when that list draws the active viewport (a clipped viewport
+/// without a stencil buffer). Screen hit testing uses this while a quiet zoom awaits its rebuild.
+fn installed_anno_view(app: &CadApp, active_vp: Option<&cadcraft_doc::Viewport>) -> Option<f64> {
+    active_vp?;
+    if app.session.display_only().is_some() || app.canvas.list.is_none() {
+        return None;
+    }
+    let st = app.session.state().ok()?;
+    if app.canvas.key.0 != st.uid {
+        return None;
+    }
+    let h = st.mspace?;
+    let (_, vp) = app.canvas.embedded_vps.iter().find(|(sh, _)| *sh == h)?;
+    let view = vp.view_height / vp.height;
+    (view.is_finite() && view > 0.0).then_some(view)
+}
+
+/// Report the interaction projection the canvas is showing to the session for screen hit testing.
+fn report_view_projection(app: &mut CadApp, scale: f64, active_vp: Option<&cadcraft_doc::Viewport>) {
+    let anno = installed_anno_view(app, active_vp);
+    app.session.set_view_scale(scale);
+    app.session.set_view_anno_view(anno);
+}
+
 /// The transform the canvas shows and interacts with this frame. The active viewport embedded
 /// in the layout list is drawn with the projection that list was built for, which can lag a quiet
 /// view change while its rebuild runs in the background; picks, snaps, grips and highlights follow
@@ -1483,7 +1508,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     };
     let xf = interaction_xf(app, xf, &xf_paper, active_vp.as_ref());
     let scale = xf.scale;
-    app.session.set_view_scale(scale);
+    report_view_projection(app, scale, active_vp.as_ref());
     app.canvas.xf = Some(xf);
     discard_uncovered_selection(app);
     // A clipped active viewport's outline (picks and its heavy border follow it).
@@ -1882,7 +1907,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     let projection_changed = adopted.center != xf.center || adopted.scale != xf.scale || adopted.twist != xf.twist;
     let xf = adopted;
     let scale = xf.scale;
-    app.session.set_view_scale(scale);
+    report_view_projection(app, scale, active_vp.as_ref());
     app.canvas.xf = Some(xf);
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
     let surround = crate::theme::SHEET_SURROUND;

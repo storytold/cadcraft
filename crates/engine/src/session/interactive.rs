@@ -666,15 +666,20 @@ impl Session {
         }
         match input {
             Input::Point(p) => {
+                mode.screen |= self.screen_pointer;
                 if mode.push(p) {
-                    return Ok(mode.select_in(&*self.pick_doc()?, &self.space(), self.viewport_frozen()).map(Input::Pick));
+                    let d = self.pick_doc_for_screen(mode.screen)?;
+                    return Ok(mode.select_in(&d, &self.space(), self.viewport_frozen()).map(Input::Pick));
                 }
             }
             Input::Keyword(k) if k == "Undo" => {
                 mode.pts.pop();
             }
             // Enter ends a fence or polygon; with too few points the mode is dropped.
-            Input::Enter => return Ok(mode.select_in(&*self.pick_doc()?, &self.space(), self.viewport_frozen()).map(Input::Pick)),
+            Input::Enter => {
+                let d = self.pick_doc_for_screen(mode.screen)?;
+                return Ok(mode.select_in(&d, &self.space(), self.viewport_frozen()).map(Input::Pick));
+            }
             Input::Cancel | Input::Pick(_) => return Ok(Some(input)),
             _ => self.echo("Invalid point."),
         }

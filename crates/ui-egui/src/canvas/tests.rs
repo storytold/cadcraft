@@ -816,6 +816,71 @@ fn clipped_viewport_layout() -> (CadApp, egui::Context, Handle) {
     (app, ctx, line)
 }
 
+/// A layout with a clipped active viewport drawn in the layout list (no stencil buffer) at
+/// `view_height`, showing an annotative blank MTEXT at model (10, 0) supporting scale `supported`.
+/// With ANNOALLVISIBLE 0 it is hidden at any other scale. Returns the app, context and MTEXT.
+fn annotative_clipped_viewport(supported: &str, view_height: f64) -> (CadApp, egui::Context, Handle) {
+    use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, MText, Space, Viewport};
+    use cadcraft_engine::geom::Vec3;
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("ANNOALLVISIBLE", 0);
+    let scale = d.anno_scale(supported).cloned().expect("a default annotation scale");
+    let note = d
+        .add(
+            &Space::Model,
+            Common { anno_scales: vec![scale], ..Default::default() },
+            EntityKind::MText(MText {
+                insert: Vec3::new(10.0, 0.0, 0.0),
+                height: 0.5,
+                width: 1.0,
+                attach: 1,
+                rotation: 0.0,
+                style: "Standard".into(),
+                contents: "   ".into(),
+                line_spacing: 1.0,
+                line_spacing_exact: false,
+                columns: None,
+                background: None,
+            }),
+        )
+        .unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let clip = d.add(&paper, Common::default(), EntityKind::Circle(Circle { center: Vec3::new(5.0, 4.0, 0.0), radius: 2.9 })).unwrap();
+    d.add(
+        &paper,
+        Common::default(),
+        EntityKind::Viewport(Viewport {
+            center: Vec3::new(5.0, 4.0, 0.0),
+            width: 8.0,
+            height: 6.0,
+            view_center: Vec2::new(10.0, 0.0),
+            view_height,
+            id: 2,
+            locked: false,
+            frozen_layers: Vec::new(),
+            layer_colors: Vec::new(),
+            clip: Some(clip),
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            from_below: false,
+            extra: Vec::new(),
+            twist: 0.0,
+        }),
+    )
+    .unwrap();
+    let mut session = cadcraft_engine::Session::empty();
+    session.open_drawing(d, "annotative clipped view", None);
+    session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    session.execute("view.set", &serde_json::json!({ "center": [5, 4], "height": 10 })).unwrap();
+    session.execute("mspace", &serde_json::json!({})).unwrap();
+    let mut app = CadApp::new(session, crate::Services::default());
+    app.canvas.zoom_pending = false;
+    (app, ctx, note)
+}
+
 /// Run one layout frame with the given pointer events.
 fn layout_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
     let mut raw = egui::RawInput {
@@ -1052,7 +1117,7 @@ fn an_uncovered_typed_selection_footprint_is_dropped_before_enter() {
     ] {
         let (mut app, ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
         app.session.start("select").unwrap();
-        app.session.select_mode = Some(SelectMode { kind, pts });
+        app.session.select_mode = Some(SelectMode { kind, pts, screen: false });
         layout_frame(
             &mut app,
             &ctx,
@@ -1077,6 +1142,7 @@ fn an_implied_window_whose_corner_became_undrawn_is_dropped() {
     let covered = cadcraft_engine::select::SelectMode {
         kind: cadcraft_engine::select::SelectKind::Fence,
         pts: vec![Vec2::new(-40.0, -5.0), Vec2::new(-40.0, 5.0)],
+        screen: false,
     };
     app.session.select_mode = Some(covered.clone());
     discard_uncovered_selection(&mut app);
@@ -1084,6 +1150,7 @@ fn an_implied_window_whose_corner_became_undrawn_is_dropped() {
     let uncovered = cadcraft_engine::select::SelectMode {
         kind: cadcraft_engine::select::SelectKind::Fence,
         pts: vec![Vec2::new(-57.5, -5.0), Vec2::new(-57.5, 5.0)],
+        screen: false,
     };
     app.session.select_mode = Some(uncovered);
     discard_uncovered_selection(&mut app);
@@ -1395,6 +1462,7 @@ fn an_offscreen_selection_corner_is_not_dropped_by_coverage() {
     let offscreen = cadcraft_engine::select::SelectMode {
         kind: cadcraft_engine::select::SelectKind::Fence,
         pts: vec![Vec2::new(1000.0, 1000.0), Vec2::new(-1000.0, -1000.0)],
+        screen: false,
     };
     app.session.select_mode = Some(offscreen.clone());
     discard_uncovered_selection(&mut app);
@@ -1576,6 +1644,78 @@ fn a_stale_clipped_viewport_hover_uses_the_installed_projection_scale() {
     let pointer = xf.to_screen(Vec2::new(10.0, -6.0 / xf.scale));
     press_at(&mut app, &xf, &ctx, pointer, egui::Modifiers::NONE);
     assert!(app.session.selection().is_empty(), "a covered press picked with the stored view's larger aperture: {:?}", app.session.selection());
+}
+
+/// A clipped viewport held in the layout list while its background rebuild is pending picks an
+/// annotative object at the annotation scale of the installed projection, not the newer stored
+/// viewport scale: an object visible only at the installed scale remains pickable.
+#[test]
+fn a_stale_clipped_viewport_picks_annotative_objects_at_its_installed_scale() {
+    let (mut app, ctx, note) = annotative_clipped_viewport("1:50", 300.0);
+    layout_frame(&mut app, &ctx, Vec::new());
+    assert!(!app.canvas.building(), "the initial clipped layout list builds synchronously");
+    let at = app.canvas.xf.expect("the initial installed projection").to_screen(Vec2::new(30.0, -10.0));
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { height: v.height * 5.0, ..v });
+    }
+    layout_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    assert_eq!(app.canvas.hover, Some(note), "hover missed an annotation visible at the installed 1:50 scale");
+    let xf = app.canvas.xf.expect("the installed projection");
+    press_at(&mut app, &xf, &ctx, at, egui::Modifiers::NONE);
+    assert_eq!(app.session.selection(), vec![note], "the click missed an annotation visible at the installed 1:50 scale");
+}
+
+/// An annotative object visible only at the newer stored scale is not in the installed layout
+/// list yet, so a click that maps through the installed projection must not pick it.
+#[test]
+fn a_stale_clipped_viewport_does_not_pick_annotative_objects_only_at_the_live_scale() {
+    let (mut app, ctx, _note) = annotative_clipped_viewport("1:10", 300.0);
+    layout_frame(&mut app, &ctx, Vec::new());
+    assert!(!app.canvas.building(), "the initial clipped layout list builds synchronously");
+    let at = app.canvas.xf.expect("the initial installed projection").to_screen(Vec2::new(15.0, -2.5));
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { height: v.height / 5.0, ..v });
+    }
+    layout_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    assert_eq!(app.canvas.hover, None, "hover picked an annotation absent from the installed 1:50 list");
+    let xf = app.canvas.xf.expect("the installed projection");
+    press_at(&mut app, &xf, &ctx, at, egui::Modifiers::NONE);
+    assert!(app.session.selection().is_empty(), "the click picked an annotation absent from the installed 1:50 list: {:?}", app.session.selection());
+    assert!(app.session.pending_window.is_some(), "the empty click opened an idle selection window");
+}
+
+/// Fence points clicked on screen are completed by Enter outside the screen-pointer scope, but
+/// the fence still hits an annotation at the installed 1:50 annotation scale, not the live scale.
+#[test]
+fn a_stale_clipped_viewport_fence_enter_uses_the_installed_annotation_scale() {
+    let (mut app, ctx, note) = annotative_clipped_viewport("1:50", 300.0);
+    layout_frame(&mut app, &ctx, Vec::new());
+    assert!(!app.canvas.building(), "the initial clipped layout list builds synchronously");
+    let old_xf = app.canvas.xf.expect("the initial installed projection");
+    let a = old_xf.to_screen(Vec2::new(0.0, 10.0));
+    let b = old_xf.to_screen(Vec2::new(70.0, -30.0));
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { height: v.height * 5.0, ..v });
+    }
+    layout_frame(&mut app, &ctx, Vec::new());
+    let xf = app.canvas.xf.expect("the installed projection");
+    app.session.start("erase").unwrap();
+    app.session.cmdline("f").unwrap();
+    assert!(app.session.select_mode.is_some(), "F starts a fence");
+    press_at(&mut app, &xf, &ctx, a, egui::Modifiers::NONE);
+    press_at(&mut app, &xf, &ctx, b, egui::Modifiers::NONE);
+    assert_eq!(app.session.select_mode.as_ref().map(|m| m.pts.len()), Some(2), "two screen-clicked fence points");
+    app.session.input(Input::Enter).unwrap();
+    assert!(app.session.select_mode.is_none(), "Enter completes the fence");
+    app.session.input(Input::Enter).unwrap();
+    assert!(app.session.running.is_none(), "ERASE finished: {}", app.session.prompt_text());
+    assert!(app.session.doc().unwrap().entity(note).is_none(), "the fence missed an annotation visible only at the installed 1:50 scale");
 }
 
 /// A quiet pan back to the installed view of a clipped viewport (no stencil buffer) cancels the

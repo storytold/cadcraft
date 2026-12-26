@@ -1035,12 +1035,21 @@ struct PickCoverage {
 
 impl PickCoverage {
     /// Build the convex coverage quad from its four corners; `None` when degenerate or non-finite.
+    /// Orientation is measured after normalizing local corner coordinates, so tiny valid coverage
+    /// stays usable while collapsed or sliver quads are rejected.
     fn new(mut corners: [Vec2; 4]) -> Option<Self> {
         if !corners.iter().all(|c| c.is_finite()) {
             return None;
         }
-        let area = cadcraft_geom::shoelace(&corners);
-        if !area.is_finite() || area.abs() <= 1e-18 {
+        let origin = corners[0];
+        let local = corners.map(|c| c - origin);
+        let scale = local.iter().map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let normalized = local.map(|p| p / scale);
+        let area = cadcraft_geom::shoelace(&normalized);
+        if !area.is_finite() || area.abs() <= 1e-12 {
             return None;
         }
         if area < 0.0 {
@@ -1056,7 +1065,7 @@ impl PickCoverage {
         }
         (0..4).all(|i| {
             let (a, b) = (self.corners[i], self.corners[(i + 1) % 4]);
-            let tol = 1e-12 * (b - a).len().max(1.0);
+            let tol = 1e-12 * (b - a).len();
             Line::new(a, b).side(p) >= -tol
         })
     }
@@ -1075,7 +1084,7 @@ impl PickCoverage {
             let den = (eb - ea).cross(d);
             let scale = (eb - ea).len() * d.len();
             if den.abs() <= 1e-15 * scale {
-                if num < -1e-12 * (eb - ea).len().max(1.0) {
+                if num < -1e-12 * (eb - ea).len() {
                     return None;
                 }
                 continue;
@@ -2526,6 +2535,9 @@ pub(crate) const MAX_MODE_POINTS: usize = 10_000;
 pub struct SelectMode {
     pub kind: SelectKind,
     pub pts: Vec<Vec2>,
+    /// Whether any point came from a screen click: completing a fence or polygon uses the installed
+    /// viewport annotation context while its layout list lags a scale change.
+    pub screen: bool,
 }
 
 impl SelectMode {
@@ -2541,7 +2553,7 @@ impl SelectMode {
             "g" | "group" => SelectKind::Group,
             _ => return None,
         };
-        Some(SelectMode { kind, pts: Vec::new() })
+        Some(SelectMode { kind, pts: Vec::new(), screen: false })
     }
     fn is_box(&self) -> bool {
         matches!(self.kind, SelectKind::Window | SelectKind::Crossing | SelectKind::Box)
@@ -2594,6 +2606,32 @@ mod tests {
     use super::*;
     use cadcraft_doc::{Common, Hatch, HatchLoop, Image, Raster, RayLine};
     use cadcraft_geom::Vec3;
+
+    /// Tiny but valid installed coverage remains usable, while truly collapsed coverage is rejected.
+    #[test]
+    fn filtered_picks_accept_tiny_coverage_and_reject_collapsed_coverage() {
+        let mut d = Drawing::new_metric();
+        let side = 1e-9;
+        let line =
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(side, 0.0, 0.0) })).unwrap();
+        let handles: HashSet<Handle> = [line].into_iter().collect();
+        let filter = |corners: [Vec2; 4]| ViewPickFilter { handles: std::sync::Arc::new(handles.clone()), coverage: Some(corners) };
+        let tiny = filter([Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)]);
+        let at = Vec2::new(0.0, 0.0);
+        assert_eq!(pick_in_filter(&d, &Space::Model, &[], at, side / 2.0, Some(&tiny)), Some(line));
+        assert_eq!(pick_all_in_filter(&d, &Space::Model, &[], at, side / 2.0, Some(&tiny)), vec![line]);
+        let tiny_quad =
+            PickCoverage::new([Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)]).expect("tiny quad");
+        assert!(!tiny_quad.contains(Vec2::new(1e-6, 1e-6)), "the tiny quad's tolerance is not an absolute world distance");
+        let collapsed = filter([Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(2.0 * side, 0.0), Vec2::new(3.0 * side, 0.0)]);
+        assert_eq!(pick_in_filter(&d, &Space::Model, &[], at, side / 2.0, Some(&collapsed)), None);
+        assert!(pick_all_in_filter(&d, &Space::Model, &[], at, side / 2.0, Some(&collapsed)).is_empty());
+        let sliver = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1e-13), Vec2::new(0.0, 1e-13)];
+        assert!(PickCoverage::new(sliver).is_none(), "a normalized-area sliver is rejected");
+        let sliver_filter = filter(sliver);
+        assert_eq!(pick_in_filter(&d, &Space::Model, &[], at, side / 2.0, Some(&sliver_filter)), None);
+        assert!(pick_all_in_filter(&d, &Space::Model, &[], at, side / 2.0, Some(&sliver_filter)).is_empty());
+    }
 
     fn fence_hits(kind: EntityKind, fence: [(f64, f64); 2]) -> usize {
         let mut d = Drawing::new_metric();

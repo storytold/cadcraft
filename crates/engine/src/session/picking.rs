@@ -225,7 +225,7 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        let Some(d) = self.pick_doc().ok() else { return Vec::new() };
+        let Some(d) = self.pick_doc_for_screen(true).ok() else { return Vec::new() };
         select::pick_all_in_filter(&d, &self.space(), self.viewport_frozen(), p, ap, self.view_pick_filter.as_deref())
     }
 

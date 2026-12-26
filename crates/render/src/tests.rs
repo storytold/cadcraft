@@ -773,6 +773,42 @@ fn viewport_content_with_handles_keeps_covered_blank_mtext_pick_frames() {
     assert!(content.list.prims.iter().all(|p| p.handle != inside), "the blank MTEXT drew no primitive");
 }
 
+/// A multileader whose blank MTEXT frame reaches into the built area is retained even when the
+/// reference's own drawn bounds (its leader and text insertion point) sit outside the cull window.
+#[test]
+fn viewport_content_with_handles_keeps_blank_mleader_frames_outside_drawn_bounds() {
+    use cadcraft_doc::{MLeader, MText, Space};
+    let mut d = layout_with_viewport(vp(Vec2::new(5.0, 4.0), 8.0, 6.0, Vec2::new(10.0, 0.0), 40.0, 2));
+    let leader = EntityKind::MLeader(MLeader {
+        leaders: vec![vec![Vec3::new(-200.0, 0.0, 0.0), Vec3::new(-200.0, 10.0, 0.0)]],
+        landing: Vec3::new(-200.0, 10.0, 0.0),
+        dogleg: 0.0,
+        style: "Standard".into(),
+        arrow_size: 0.18,
+        spline: false,
+        text: Some(MText {
+            insert: Vec3::new(-100.0, 0.0, 0.0),
+            height: 2.0,
+            width: 1000.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "   ".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+        block: None,
+    });
+    let h = d.add(&Space::Model, Common::default(), leader).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let vp_h = d.space(&paper).unwrap().iter().find(|e| matches!(e.kind, EntityKind::Viewport(_))).unwrap().handle;
+    let area = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+    let content = viewport_content_with_handles(&d, &paper, vp_h, area, &Options::default());
+    assert!(content.pick_handles.contains(&h), "the covered blank multileader frame is kept");
+}
+
 #[test]
 fn viewport_contents_built_on_all_cores_match_one_thread() {
     // Enough model objects for the parallel path; plots build on one thread.

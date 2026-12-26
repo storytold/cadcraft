@@ -250,6 +250,12 @@ pub struct Session {
     /// The drawing, space, active viewport and stored view [`Session::view_scale`] was reported
     /// for; a scripted view change or switch makes picking fall back to the stored view.
     view_scale_view: Option<(u64, Space, Option<Handle>, View)>,
+    /// Drawing units per paper unit of the viewport projection the canvas displays, for screen hit
+    /// testing while an embedded layout viewport lags a scale change; `None` follows the stored viewport.
+    view_anno_view: Option<f64>,
+    /// The drawing, space, active viewport and stored view [`Session::view_anno_view`] was reported
+    /// for; a view change without a canvas frame makes hit testing fall back to the stored viewport.
+    view_anno_view_state: Option<(u64, Space, Option<Handle>, View)>,
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
     /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
@@ -380,6 +386,8 @@ impl Session {
             viewport_px: (1200.0, 800.0),
             view_scale: None,
             view_scale_view: None,
+            view_anno_view: None,
+            view_anno_view_state: None,
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
             paste_expects: None,
@@ -449,9 +457,31 @@ impl Session {
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
     }
-    /// The drawing to pick and select in ([`DocState::pick_doc`]).
+    /// The drawing to pick and select in ([`DocState::pick_doc`]). Screen-pointer input uses the
+    /// annotation view of the installed viewport projection while an embedded layout list lags a
+    /// scale change; explicit, scripted and programmatic input uses the stored viewport.
     pub fn pick_doc(&self) -> Result<Arc<Drawing>> {
-        Ok(self.state()?.pick_doc())
+        self.pick_doc_for_screen(false)
+    }
+
+    /// The drawing to hit-test in for screen input (or explicit input when `screen` is false and
+    /// no screen pointer is being processed): screen input uses the annotation view of the
+    /// projection the canvas displays while an embedded viewport awaits its scale rebuild.
+    pub(crate) fn pick_doc_for_screen(&self, screen: bool) -> Result<Arc<Drawing>> {
+        let st = self.state()?;
+        let installed = (screen || self.screen_pointer)
+            .then(|| {
+                let view = self.view_anno_view?;
+                if self.in_script || self.program_input {
+                    return None;
+                }
+                self.view_anno_view_state
+                    .as_ref()
+                    .filter(|(uid, space, mspace, stored)| st.uid == *uid && st.space == *space && st.mspace == *mspace && st.view() == *stored)?;
+                Some(view)
+            })
+            .flatten();
+        Ok(st.pick_doc_at(installed))
     }
     /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
@@ -621,6 +651,20 @@ impl Session {
         } else {
             self.view_scale = None;
             self.view_scale_view = None;
+        }
+    }
+
+    /// Record the annotation view of the viewport projection the canvas displays for the current
+    /// stored view (drawing units per paper unit), or `None` to follow the stored viewport. Screen
+    /// hit testing uses it while an embedded layout viewport awaits its scale rebuild; changing the
+    /// stored view, space or viewport without a canvas frame falls back to the stored viewport.
+    pub fn set_view_anno_view(&mut self, view: Option<f64>) {
+        if let Some(view) = view.filter(|v| v.is_finite() && *v > 0.0) {
+            self.view_anno_view = Some(view);
+            self.view_anno_view_state = self.state().ok().map(|st| (st.uid, st.space.clone(), st.mspace, st.view()));
+        } else {
+            self.view_anno_view = None;
+            self.view_anno_view_state = None;
         }
     }
 
