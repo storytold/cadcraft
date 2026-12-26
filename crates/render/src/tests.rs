@@ -2286,6 +2286,22 @@ fn hatch_pattern_only_inside_the_view() {
     let inner = Bounds2::new(Vec2::new(0.2, 0.2), Vec2::new(1.8, 1.8));
     let (a, b) = (length_inside(&full, &inner), length_inside(&part, &inner));
     assert!(a > 1.0 && (a - b).abs() < 1e-9, "{a} vs {b}");
+    // A view too large to be mapped back into a block at half size still shows the pattern.
+    let d = {
+        let mut d = cadcraft_doc::Drawing::new_imperial();
+        let mut b = cadcraft_doc::Block::new("B");
+        b.entities.push(cadcraft_doc::Entity::new(
+            cadcraft_doc::Handle(1_000_000),
+            EntityKind::Hatch(pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 40.0, 40.0))),
+        ));
+        d.blocks.insert("B".into(), std::sync::Arc::new(b));
+        let half = cadcraft_doc::Insert { block: "B".into(), scale: cadcraft_geom::Vec3::new(0.5, 0.5, 0.5), ..Default::default() };
+        d.add(&Space::Model, Default::default(), EntityKind::Insert(half)).unwrap();
+        d
+    };
+    let huge = Bounds2::new(Vec2::new(-1e308, 0.0), Vec2::new(10.0, 10.0));
+    let shown = build(&d, &Space::Model, &Options { view: Some(huge), ..Default::default() });
+    assert!(length_inside(&shown, &inner) > 1.0, "the pattern in a huge view");
 }
 
 /// Total length of a display list's polylines inside an axis-aligned box (Liang–Barsky).
