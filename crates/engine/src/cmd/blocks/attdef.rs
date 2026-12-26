@@ -70,7 +70,7 @@ impl AttdefSpec {
         let style = d.text_style(&self.style);
         let tag = self.tag.to_ascii_uppercase();
         let Some(end) = self.end else {
-            self.end = Some(baseline_end(style, &tag, self.height, self.width_factor, self.at, self.rotation));
+            self.end = Some(baseline_end(style, &tag, self.height, (self.width_factor, self.oblique), self.at, self.rotation));
             return Ok(());
         };
         let len = self.at.dist(end);
@@ -78,7 +78,7 @@ impl AttdefSpec {
             return Err(bad("attdef", "the baseline's two endpoints must differ"));
         }
         self.rotation = self.at.angle_to(end);
-        let w = styled_width(style, &tag, self.height, self.width_factor);
+        let w = styled_width(style, &tag, self.height, self.width_factor, self.oblique);
         if w.is_finite() && w > 1e-9 {
             if self.justify.0 == HAlign::Aligned {
                 self.height *= len / w;

@@ -270,6 +270,11 @@ fn save_question(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
             });
         });
+    // Closing the question (⌘W) is its Cancel: back to the list.
+    if !*open {
+        *open = true;
+        answer = Some(None);
+    }
     let Some(answer) = answer else { return };
     app.bedit.ask_save = false;
     if let Some(save) = answer

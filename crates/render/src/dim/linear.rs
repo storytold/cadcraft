@@ -1,5 +1,6 @@
 use super::text::linear_text;
 use super::{DimConfig, DimGeometry, DimKind, LineRole, Vec2, ext_line, readable, split_below};
+use cadcraft_geom::{Line, line_line};
 
 struct LinearDimState {
     p1: Vec2,
@@ -33,12 +34,123 @@ struct LinearDimState {
     text_mid: Vec2,
 }
 
-pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
+pub(super) struct LinearPlacement {
+    origin: Vec2,
+    direction: Vec2,
+    offset: Vec2,
+}
+
+pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) -> LinearPlacement {
     let mut state = prepare_linear(config, g, *text_mid_out);
     g.text_moved_off_line = position_linear_text(config, &mut state);
     draw_linear_lines(config, g, &state);
     *text_angle_out = state.angle;
     *text_mid_out = state.text_mid;
+    // The feet can coincide. Keep the direction chosen by prepare_linear even then.
+    LinearPlacement { origin: state.f1, direction: state.u, offset: state.offset }
+}
+
+// The renderer fills a glyph by nonzero winding. Overlapping components can
+// wind twice in the same direction, while a counter winds the other way.
+fn in_glyph(glyph: &[Vec<Vec2>], p: Vec2) -> bool {
+    let mut winding = 0;
+    for ring in glyph {
+        let Some(mut a) = ring.last().copied() else { continue };
+        for &b in ring {
+            if a.y <= p.y && b.y > p.y && (b - a).cross(p - a) > 0.0 {
+                winding += 1;
+            } else if b.y <= p.y && a.y > p.y && (b - a).cross(p - a) < 0.0 {
+                winding -= 1;
+            }
+            a = b;
+        }
+    }
+    winding != 0
+}
+
+/// Test the visible line after suppression and DIMBREAK. A tolerance can extend
+/// past the measured box, and a line between paragraphs can miss both rows.
+pub(super) fn clear_placed_text(
+    config: &DimConfig<'_>,
+    g: &mut DimGeometry,
+    mid: &mut Vec2,
+    angle: f64,
+    placement: LinearPlacement,
+    layout: &cadcraft_fonts::MTextLayout,
+    fill_glyphs: bool,
+) {
+    use cadcraft_geom::Bounds2;
+
+    let LinearPlacement { origin: a, direction: u, offset: automatic } = placement;
+    let n = u.perp();
+    let height = (*mid - a).dot(n);
+    let st = config.style;
+    let mask = layout.bounds.expand(config.gap);
+    let visible = |p| st.text_fill == 0 || !mask.contains(p);
+    let axis = Vec2::from_angle(angle);
+    let crossed = |at: Vec2| {
+        let local = |p: Vec2| Vec2::new((p - at).dot(axis), (p - at).dot(axis.perp()));
+        let mut hits = Bounds2::EMPTY;
+        for line in g.lines_of(LineRole::Dim) {
+            let [start, end] = line.as_slice() else { continue };
+            if line.iter().any(|p| (*p - a).dot(n).abs() > 1e-3 * g.text_height) {
+                continue;
+            }
+            let segment = Line::new(local(*start), local(*end));
+            let tolerance = 1e-9 * g.text_height * segment.len();
+            let crosses = |edge: &[Vec2]| {
+                let stroke = Line::new(edge[0], edge[1]);
+                if let Some(p) = line_line(&segment, &stroke) {
+                    return visible(p);
+                }
+                // Parallel strokes can share a length. Clip the overlap to the
+                // finite segment. The rectangular mask can hide either end.
+                if segment.side(stroke.a).abs() > tolerance || segment.side(stroke.b).abs() > tolerance {
+                    return false;
+                }
+                let (s, t) = (segment.param_of(stroke.a), segment.param_of(stroke.b));
+                let (lo, hi) = (s.min(t).max(0.0), s.max(t).min(1.0));
+                hi > lo && (visible(segment.at(lo)) || visible(segment.at(hi)))
+            };
+            for path in &layout.strokes {
+                if path.windows(2).any(crosses) {
+                    hits = hits.union(&Bounds2::from_points(path.iter().copied()));
+                }
+            }
+            // A short segment can lie entirely in ink without crossing an edge.
+            if !fill_glyphs {
+                continue;
+            }
+            for glyph in layout.pieces.iter().flat_map(|piece| &piece.shaped.glyphs) {
+                let in_ink = |p| visible(p) && in_glyph(glyph, p);
+                if in_ink(segment.a) || in_ink(segment.b) {
+                    hits = hits.union(&Bounds2::from_points(glyph.iter().flatten().copied()));
+                }
+            }
+        }
+        hits
+    };
+    let mut hits = crossed(*mid);
+    if !hits.is_empty() && st.text_above == 1 && st.text_move != 1 {
+        *mid += automatic - n * height;
+        hits = crossed(*mid);
+    }
+    if hits.is_empty() {
+        return;
+    }
+    // Include the rest of each crossed row, even a sign or decimal point
+    // the line misses. A wider paragraph above or below needs no gap.
+    let mut row = hits;
+    for path in &layout.strokes {
+        let bounds = Bounds2::from_points(path.iter().copied());
+        if bounds.min.y <= hits.max.y && bounds.max.y >= hits.min.y {
+            row = row.union(&bounds);
+        }
+    }
+    let center = *mid + row.center().rotate(angle);
+    if let Some((lo, hi)) = super::line_in_box(a, u, center, axis, row.width() + 2.0 * config.gap, row.height() + 2.0 * config.gap) {
+        g.cut_axis(a, u, lo, hi);
+    }
 }
 
 fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -> LinearDimState {
