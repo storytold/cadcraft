@@ -348,3 +348,93 @@ fn a_sheet_viewport_added_by_a_save_goes_ahead_of_the_objects_of_the_layout() {
     let last = layout.entities.iter().last().expect("the layout has entities");
     assert!(matches!(last.kind, EntityKind::Line(_)), "the last object is the drawing's own, not the sheet: {:?}", last.kind);
 }
+
+/// The file `back` opened in a session of its own, as OPEN does.
+fn reopened(back: Drawing) -> Session {
+    let mut s = Session::empty();
+    s.open_drawing(back, "t.dxf", None);
+    s
+}
+
+/// Read as saved from the Model tab, saved on a layout tab: opened again it shows that tab at the
+/// view it was saved showing, whether the layout had a sheet viewport (B) or not (A).
+#[test]
+fn reopened_it_shows_the_layout_at_the_view_it_was_saved_showing() {
+    for tab in ["A", "B"] {
+        let mut d = drawing();
+        d.header.set_i64("TILEMODE", 1);
+        let view = View { center: Vec2::new(30.0, 20.0), height: 24.0, twist: 0.0 };
+        let (_, back) = saved(d, tab, view, None);
+        let s = reopened(back);
+        let state = s.state().unwrap();
+        assert_eq!(state.space, Space::Paper(tab.into()), "{tab}");
+        let shown = state.view();
+        assert_eq!((shown.center, shown.height), (view.center, view.height), "{tab}");
+    }
+}
+
+/// `drawing()` with a proxy entity on layout A. A proxy is written only together with its class, so
+/// it comes from a DXF holding both, and is then moved from model space to the layout.
+fn with_a_proxy_on_a() -> Drawing {
+    let written = String::from_utf8(cadcraft_io::write(&drawing(), "t.dxf").unwrap()).unwrap();
+    let lines: Vec<&str> = written.lines().map(str::trim).collect();
+    let mut pairs: Vec<(&str, &str)> = lines.as_chunks::<2>().0.iter().map(|&[code, value]| (code, value)).collect();
+    let class = [("0", "CLASS"), ("1", "WIDGETX"), ("2", "AcDbWidgetX"), ("3", "ObjectDBX Classes"), ("90", "4095"), ("280", "0"), ("281", "1")];
+    let classes = pairs.iter().position(|p| *p == ("2", "CLASSES")).unwrap() + 1;
+    pairs.splice(classes..classes, class);
+    // Model space's block record owns the objects of model space.
+    let name = pairs
+        .iter()
+        .enumerate()
+        .position(|(i, p)| *p == ("2", "*Model_Space") && pairs[..i].iter().rev().find(|q| q.0 == "0").is_some_and(|q| q.1 == "BLOCK_RECORD"));
+    let record = pairs[..name.unwrap()].iter().rposition(|p| p.0 == "0").unwrap();
+    let owner = pairs[record..].iter().find(|p| p.0 == "5").unwrap().1;
+    let proxy = [
+        ("0", "ACAD_PROXY_ENTITY"),
+        ("5", "FFF0"),
+        ("330", owner),
+        ("100", "AcDbEntity"),
+        ("8", "0"),
+        ("100", "AcDbProxyEntity"),
+        ("90", "498"),
+        ("91", "500"),
+        ("162", "0"),
+        ("161", "16"),
+        ("310", "AABB"),
+    ];
+    let entities = pairs.iter().position(|p| *p == ("2", "ENTITIES")).unwrap() + 1;
+    pairs.splice(entities..entities, proxy);
+    let text: String = pairs.iter().map(|(code, value)| format!("{code}\n{value}\n")).collect();
+    let mut d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Unknown(_))).expect("the proxy was read").handle;
+    let e = d.remove_entity(h).unwrap();
+    d.add(&Space::Paper("A".into()), e.common.clone(), e.kind.clone()).unwrap();
+    d
+}
+
+/// The Last selection on a reopened layout takes its newest object, never the sheet viewport the
+/// save wrote: on a layout that holds nothing, or only a proxy (which no selection takes), it takes
+/// nothing. The layout holding a line shows that the same steps do take an object.
+#[test]
+fn last_on_a_reopened_layout_does_not_take_the_sheet_viewport() {
+    let a = Space::Paper("A".into());
+    let mut with_a_line = drawing();
+    let line = EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(4.0, 2.0, 0.0) });
+    with_a_line.add(&a, Common::default(), line).unwrap();
+    for (what, d, had, taken) in [("empty", drawing(), 0, 0), ("a proxy", with_a_proxy_on_a(), 1, 0), ("a line", with_a_line, 1, 1)] {
+        let view = View { center: Vec2::new(5.0, 6.0), height: 8.0, twist: 0.0 };
+        let (_, back) = saved(d, "A", view, None);
+        assert!(sheet(&back, "A").is_some(), "{what}: a sheet viewport was written");
+        let mut s = reopened(back);
+        assert_eq!(s.state().unwrap().space, a, "{what}");
+        let held = s.doc().unwrap().space(&a).map_or(0, |e| e.iter().count());
+        assert_eq!(held, had + 1, "{what}: the sheet viewport and the layout's own object");
+        s.start("stretch").unwrap();
+        s.cmdline("l").unwrap();
+        let picked = s.selection();
+        assert_eq!(picked.len(), taken, "{what}: {picked:?}");
+        for h in picked {
+            assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Line(_)), "{what}");
+        }
+    }
+}
