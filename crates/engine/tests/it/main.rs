@@ -12,6 +12,7 @@ mod array_commands;
 mod array_counts;
 mod array_key_point;
 mod array_live;
+mod array_xref_bind;
 mod assoc_array;
 mod attdef_command;
 mod attdef_justify_style;
