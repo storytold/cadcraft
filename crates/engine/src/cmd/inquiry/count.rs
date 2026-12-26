@@ -443,17 +443,22 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     // That is an estimate from the table style. Measure what is drawn, in the style of its cell, and
     // widen where it needs more, so that each text stays on one line.
     let d = s.doc()?;
-    for mut tx in cadcraft_render::table_geometry(d, &table).texts.into_iter().filter(|tx| tx.row > 0) {
+    let ts = st.cell_style(CellStyle::TITLE);
+    let mut title = text_col_width(TITLE.chars().count(), ts.text_height, ts.margin_h);
+    for mut tx in cadcraft_render::table_geometry(d, &table).texts {
         tx.wrap_width = 0.0;
         let b = cadcraft_render::layout_table_text(d, &tx).bounds;
         let margin = st.cell_style(table.cell_style_name(tx.row, tx.col)).margin_h;
-        if let Some(w) = table.col_widths.get_mut(tx.col) {
-            *w = w.max(b.max.x - b.min.x + 2.0 * margin + tx.height);
+        let needed = b.max.x - b.min.x + 2.0 * margin + tx.height;
+        // The first row is the title, over all columns.
+        if tx.row == 0 {
+            title = title.max(needed);
+        } else if let Some(w) = table.col_widths.get_mut(tx.col) {
+            *w = w.max(needed);
         }
     }
     // Short names leave less room than the title needs: the columns share what is missing.
-    let ts = st.cell_style(CellStyle::TITLE);
-    let missing = text_col_width(TITLE.chars().count(), ts.text_height, ts.margin_h) - table.col_widths.iter().sum::<f64>();
+    let missing = title - table.col_widths.iter().sum::<f64>();
     if missing > 0.0 {
         let share = missing / table.col_widths.len() as f64;
         table.col_widths.iter_mut().for_each(|w| *w += share);

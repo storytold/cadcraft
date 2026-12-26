@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, CellStyle, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Space};
+use cadcraft_engine::doc::{Block, CellStyle, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Space, TextStyle};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -192,6 +192,19 @@ fn counttable_columns_fit_the_header_and_data_styles() {
             assert_counttable_fits(&format!("{style}, height x {height}, margin x {margin}"), drawing, "TRAFFIC CONE");
         }
     }
+}
+
+/// The title can have a text style of its own, with wider letters than the estimate allows for.
+#[test]
+fn counttable_columns_fit_a_wide_title() {
+    let mut drawing = Drawing::new_metric();
+    let wide = TextStyle { name: "WIDE".into(), width_factor: 2.0, ..drawing.text_styles[0].clone() };
+    drawing.text_styles.push(wide);
+    for st in &mut drawing.table_styles {
+        let cs = st.cell_style(CellStyle::TITLE);
+        st.set_cell_style(CellStyle { text_style: "WIDE".into(), ..cs });
+    }
+    assert_counttable_fits("wide title", drawing, "A");
 }
 
 /// Self-referencing blocks and a ten-way fan-out twenty levels deep finish at once and never
