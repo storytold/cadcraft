@@ -725,27 +725,41 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
         };
         if value.len() <= cadcraft_doc::field::MAX_CODE && f.text_field_uncached(e.handle) {
             values.push((e.handle, value.clone()));
+            if let EntityKind::AttDef(a) = &e.kind
+                && let Some(contents) = embedded_contents(a)
+            {
+                f.attdef_contents.insert(e.handle, contents.into());
+            }
         }
     }
     f.text_values.extend(values);
     let mut values = Vec::new();
-    for_each_attrib(d, |insert, tag, nth, value| {
-        if value.len() <= cadcraft_doc::field::MAX_CODE && f.attrib_field_uncached(insert, tag, nth) {
-            values.push((cadcraft_doc::field::attrib_key(insert, tag, nth), value.to_string()));
+    for_each_attrib(d, |insert, a, nth| {
+        if a.text.value.len() <= cadcraft_doc::field::MAX_CODE && f.attrib_field_uncached(insert, &a.tag, nth) {
+            let key = cadcraft_doc::field::attrib_key(insert, &a.tag, nth);
+            if let Some(contents) = embedded_contents(a) {
+                f.attrib_contents.insert(key.clone(), contents.into());
+            }
+            values.push((key, a.text.value.clone()));
         }
     });
     f.attrib_values.extend(values);
 }
 
-/// Each attribute of each block reference: the reference, the tag, the attribute's place among
-/// the reference's attributes with that tag, and its value.
-fn for_each_attrib(d: &Drawing, mut f: impl FnMut(Handle, &str, usize, &str)) {
+/// Keep the same baseline size limit for formatted contents and plain values.
+fn embedded_contents(a: &cadcraft_doc::Attrib) -> Option<&str> {
+    let contents = &a.multiline.as_ref()?.mtext.contents;
+    (contents.len() <= cadcraft_doc::field::MAX_CODE).then_some(contents)
+}
+
+/// Each attribute and its place among those with the same tag in its reference.
+fn for_each_attrib(d: &Drawing, mut f: impl FnMut(Handle, &cadcraft_doc::Attrib, usize)) {
     for e in all_entities(d) {
         let EntityKind::Insert(ins) = &e.kind else { continue };
         let mut seen: HashMap<String, usize> = HashMap::new();
         for a in &ins.attribs {
             let n = seen.entry(up(a.tag.trim())).or_insert(0);
-            f(e.handle, &a.tag, *n, &a.text.value);
+            f(e.handle, a, *n);
             *n += 1;
         }
     }
@@ -768,16 +782,25 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
             {
                 Some(e.handle)
             }
-            EntityKind::AttDef(a) if f.text_values.get(&e.handle).is_some_and(|v| *v != a.text.value) => Some(e.handle),
+            EntityKind::AttDef(a)
+                if f.text_values.get(&e.handle).is_some_and(|v| *v != a.text.value)
+                    || (f.attdef_contents.get(&e.handle).is_some_and(|raw| Some(raw.as_ref()) != embedded_contents(a))
+                        && f.text_field(e.handle)?.text_on("").is_some()) =>
+            {
+                Some(e.handle)
+            }
             _ => None,
         })
         .collect();
     let mut attribs = Vec::new();
     let mut written = HashSet::new();
-    for_each_attrib(d, |insert, tag, nth, value| {
-        let key = cadcraft_doc::field::attrib_key(insert, tag, nth);
-        if f.attrib_values.get(&key).is_some_and(|v| v != value) {
-            attribs.push((insert, tag.to_string(), nth));
+    for_each_attrib(d, |insert, a, nth| {
+        let key = cadcraft_doc::field::attrib_key(insert, &a.tag, nth);
+        if f.attrib_values.get(&key).is_some_and(|v| *v != a.text.value)
+            || (f.attrib_contents.get(&key).is_some_and(|raw| Some(raw.as_ref()) != embedded_contents(a))
+                && f.attrib_field(insert, &a.tag, nth).and_then(|field| field.text_on("")).is_some())
+        {
+            attribs.push((insert, a.tag.clone(), nth));
         }
         written.insert(key);
     });

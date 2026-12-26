@@ -212,10 +212,8 @@ fn an_edit_of_an_empty_uncached_field_text_stays() {
     assert!(matches!(&again.entity(ah).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO"));
 }
 
-fn mtext_sheet(contents: &str, code: Option<&str>) -> Drawing {
-    let mut d = Drawing::new_metric();
-    d.layouts.push(Layout::new("S1", 10));
-    let m = cadcraft_doc::MText {
+fn mtext(contents: &str) -> cadcraft_doc::MText {
+    cadcraft_doc::MText {
         insert: Vec3::new(10.0, 20.0, 0.0),
         height: 2.5,
         width: 50.0,
@@ -227,8 +225,13 @@ fn mtext_sheet(contents: &str, code: Option<&str>) -> Drawing {
         line_spacing_exact: false,
         columns: None,
         background: None,
-    };
-    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::MText(m)).unwrap();
+    }
+}
+
+fn mtext_sheet(contents: &str, code: Option<&str>) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::MText(mtext(contents))).unwrap();
     if let Some(code) = code {
         let dict = field_objects(&mut d, h, code, "");
         Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
@@ -1365,6 +1368,92 @@ fn an_edit_to_an_uncached_constant_attribute_field_is_kept() {
     assert_eq!(shown(&loaded, "REV A"), None, "the edit shows");
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&loaded).as_bytes()).unwrap();
     assert!(again.foreign.text_field(def_of(&again)).is_none(), "saved as plain text");
+}
+
+fn change_multiline(d: &mut Drawing, constant: bool, change: impl Fn(&mut cadcraft_doc::Attrib)) {
+    if constant {
+        let block = Arc::make_mut(d.blocks.get_mut("TB").unwrap());
+        let h = block.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+        assert!(block.entities.modify(h, |e| {
+            if let EntityKind::AttDef(a) = &mut e.kind {
+                change(a);
+            }
+        }));
+    } else {
+        let h = d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+        d.modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                change(&mut i.attribs[0]);
+            }
+        })
+        .unwrap();
+    }
+}
+
+fn multiline_file(d: &Drawing) -> String {
+    let options = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false };
+    let file = String::from_utf8(cadcraft_io::write_with(d, "sheet.dxf", &options).unwrap()).unwrap();
+    assert!(file.contains("Embedded Object"));
+    file
+}
+
+fn multiline_sheet(constant: bool, value: &str, field: bool) -> Drawing {
+    let mut d = if constant {
+        let (mut d, _) = constant_field_reference(false);
+        if field {
+            let h = d.blocks["TB"].entities.iter().next().unwrap().handle;
+            let dict = field_objects(&mut d, h, CODE, "");
+            Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        }
+        d
+    } else {
+        let (mut d, _, _) = attribute_sheet(0);
+        if !field {
+            d.foreign = Arc::default();
+        }
+        d
+    };
+    change_multiline(&mut d, constant, |a| {
+        a.text.value = value.into();
+        a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext: mtext(&format!(r"{{\C1;{value}}}")), read_as: value.into() });
+    });
+    let file = multiline_file(&d);
+    let file = if field && !constant { owned_by_the_attribute(&file) } else { file };
+    cadcraft_io::read_dxf(file.as_bytes()).unwrap()
+}
+
+#[test]
+fn formatted_multiline_fields_on_attributes() {
+    check_formatted_field(false);
+}
+
+#[test]
+fn formatted_multiline_fields_on_constant_definitions() {
+    check_formatted_field(true);
+}
+
+fn check_formatted_field(constant: bool) {
+    let tab = if constant { LONG_SHEET } else { "S1" };
+    let d = multiline_sheet(constant, "MODEL", true);
+    assert!(fields_left(&d) > 0);
+    assert_eq!(drawn(&d, tab), drawn(&multiline_sheet(constant, tab, false), tab), "constant={constant}");
+    for edit_value in [false, true] {
+        let edit = |a: &mut cadcraft_doc::Attrib| {
+            if edit_value {
+                a.text.value = "REV A".into();
+            } else {
+                a.multiline.as_mut().unwrap().mtext.contents = r"{\C2;REV B}".into();
+            }
+        };
+        let mut edited = d.clone();
+        change_multiline(&mut edited, constant, edit);
+        let mut control = multiline_sheet(constant, "MODEL", false);
+        change_multiline(&mut control, constant, edit);
+        assert_eq!(drawn(&edited, tab), drawn(&control, tab));
+        let again = cadcraft_io::read_dxf(multiline_file(&edited).as_bytes()).unwrap();
+        assert_eq!(fields_left(&again), 0);
+        assert_eq!(drawn(&again, tab), drawn(&control, tab));
+    }
 }
 
 /// Block boxes measured for one tab are not used for the next.

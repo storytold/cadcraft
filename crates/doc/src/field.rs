@@ -431,6 +431,9 @@ pub struct TextField {
     /// own: the field shows only while the text still has it (an empty text counts). `None` when
     /// it is not known.
     pub loaded: Option<String>,
+    /// Embedded MTEXT as read for a multiline attribute or definition. Its
+    /// plain value in `loaded` still governs edits to the attribute value.
+    pub loaded_contents: Option<Arc<str>>,
 }
 
 impl Foreign {
@@ -480,6 +483,7 @@ impl Foreign {
     pub fn text_field(&self, entity: Handle) -> Option<TextField> {
         let mut field = self.field_in(self.entities.get(&entity)?.xdict?)?;
         field.loaded = self.text_values.get(&entity).cloned();
+        field.loaded_contents = self.attdef_contents.get(&entity).cloned();
         Some(field)
     }
 
@@ -790,6 +794,7 @@ impl Foreign {
         let key = attrib_key(insert, tag, nth);
         let mut field = self.field_in(self.records.get(&key)?.xdict?)?;
         field.loaded = self.attrib_values.get(&key).cloned();
+        field.loaded_contents = self.attrib_contents.get(&key).cloned();
         Some(field)
     }
 
@@ -892,7 +897,7 @@ impl Foreign {
             if let Some(cached) = cached
                 && !code.is_empty()
             {
-                made.insert(h, Some(TextField { code, cached, loaded: None }));
+                made.insert(h, Some(TextField { code, cached, loaded: None, loaded_contents: None }));
             }
         }
         made
@@ -1146,7 +1151,7 @@ impl TextField {
         let shown = self.text_on(&tab)?;
         let visible;
         let anchor = if self.cached.is_empty() {
-            if self.loaded.as_deref() != Some(contents) {
+            if self.loaded_contents.as_deref().or(self.loaded.as_deref()) != Some(contents) {
                 return None;
             }
             if contents.is_empty() {
@@ -1220,7 +1225,7 @@ mod tests {
     use super::{TextField, expand_marks};
 
     fn field(code: &str, cached: &str) -> TextField {
-        TextField { code: code.into(), cached: cached.into(), loaded: None }
+        TextField { code: code.into(), cached: cached.into(), loaded: None, loaded_contents: None }
     }
 
     #[test]
@@ -1248,7 +1253,7 @@ mod tests {
 
     #[test]
     fn an_uncached_field_is_evaluated_only_while_the_text_is_as_loaded() {
-        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: "".into(), loaded: Some(String::new()) };
+        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: "".into(), loaded: Some(String::new()), loaded_contents: None };
         assert_eq!(f.text_for("", "S1").as_deref(), Some("S1"));
         assert_eq!(f.text_for("HELLO", "S1"), None);
         let g = TextField { loaded: Some("old".into()), ..f };

@@ -404,6 +404,9 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
         if let Some(loaded) = src.foreign.text_values.get(&old) {
             foreign.text_values.insert(e.handle, loaded.clone());
         }
+        if let Some(contents) = src.foreign.attdef_contents.get(&old) {
+            foreign.attdef_contents.insert(e.handle, contents.clone());
+        }
     }
     match &mut e.kind {
         EntityKind::Insert(i) => {
@@ -913,9 +916,11 @@ mod tests {
         let root = src.new_handle();
         Arc::make_mut(&mut src.foreign).entities.entry(old).or_default().xdict = Some(root);
         Arc::make_mut(&mut src.foreign).text_values.insert(old, "MODEL".into());
+        Arc::make_mut(&mut src.foreign).attdef_contents.insert(old, r"{\C1;MODEL}".into());
         let e = src.entity(old).unwrap().clone();
         let mut d = Drawing::new_imperial();
         let copy = adopt(&mut d, &src, &e, &Renames::default());
         assert_eq!(d.foreign.text_values.get(&copy.handle).map(String::as_str), Some("MODEL"));
+        assert_eq!(d.foreign.attdef_contents.get(&copy.handle).map(AsRef::as_ref), Some(r"{\C1;MODEL}"));
     }
 }

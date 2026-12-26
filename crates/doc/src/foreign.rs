@@ -118,6 +118,10 @@ pub struct Foreign {
     /// [`Foreign::text_values`] for attributes, by the key of the attribute's record
     /// ([`crate::field::attrib_key`]). Session data too.
     pub attrib_values: BTreeMap<ForeignKey, String>,
+    /// Original embedded MTEXT for uncached ATTDEF and ATTRIB fields. Their plain
+    /// values above do not include formatting. Session data only.
+    pub attdef_contents: BTreeMap<Handle, std::sync::Arc<str>>,
+    pub attrib_contents: BTreeMap<ForeignKey, std::sync::Arc<str>>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
