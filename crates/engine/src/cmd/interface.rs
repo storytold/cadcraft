@@ -42,7 +42,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{value?: 0|1} (1 shows the in-window menu bar, 0 hides it; without it, reports it)")
             .enabled(always)
             .noundo()
-            .interactive(|s| Ok(Box::new(MenubarM { current: s.bars_shown.menubar }))),
+            .interactive(|_| Ok(Box::new(MenubarM))),
         CommandSpec::new("toolbar", "Tool Bar", run_toolbar)
             .alias(&["-toolbar"])
             .params("{show?: bool} (without it, reports it)")
@@ -92,22 +92,21 @@ fn run_restore(s: &mut Session, _: &Value) -> Result<Value> {
     s.bars_shown = InterfaceBars::default();
     s.bars_request = BarsRequest { restore: true, ..BarsRequest::default() };
     Ok(json!({
-        "restored": true,
-        "message": "Interface restored: the menu bar, bars, panels and Tool Sets are back to their defaults.\nThe drawing, undo history, keyboard shortcuts, aliases, profiles and other options are unchanged.",
+        "requested": true,
+        "message": "Restore requested: the window's menu bar, bars, panels and Tool Sets go back to their defaults.\nThe drawing, undo history, keyboard shortcuts, aliases, profiles and other options are unchanged.",
     }))
 }
 
 /// Typed MENUBAR: "Enter new value for MENUBAR <1>:".
-struct MenubarM {
-    current: bool,
-}
+struct MenubarM;
 
 impl Interactive for MenubarM {
     fn name(&self) -> &'static str {
         "MENUBAR"
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Enter new value for MENUBAR", Accept::NUMBER).default(u8::from(self.current).to_string())
+    fn prompt(&self, s: &Session) -> Prompt {
+        // Read when asked: the window may apply a pending restore after the command starts.
+        Prompt::new("Enter new value for MENUBAR", Accept::NUMBER).default(u8::from(s.bars_shown.menubar).to_string())
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
@@ -167,7 +166,9 @@ mod tests {
         s.execute("toolbar", &json!({"show": false})).unwrap();
         let drawing = s.doc().unwrap().clone();
         let out = s.execute("restoreinterface", &json!({})).unwrap();
-        assert_eq!(out["restored"], true);
+        // The engine has no window: it reports the request, not a restore.
+        assert_eq!(out["requested"], true);
+        assert!(out.get("restored").is_none());
         assert!(out["message"].as_str().is_some_and(|m| m.contains("unchanged")));
         assert_eq!(s.bars_shown, InterfaceBars::default());
         // The hidden bars' own requests are gone: the restore is the last word.

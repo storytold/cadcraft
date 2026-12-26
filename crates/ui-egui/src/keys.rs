@@ -96,6 +96,10 @@ pub fn format(m: Modifiers, k: Key) -> String {
 /// Esc, Delete, Backspace, the arrows), the clipboard keys, Cmd+Q and Cmd+Shift+F12 (restore the
 /// interface) never are.
 pub fn allowed(s: &KeyboardShortcut) -> bool {
+    allowed_on(s, cfg!(target_os = "macos"))
+}
+
+fn allowed_on(s: &KeyboardShortcut, mac: bool) -> bool {
     let k = s.logical_key;
     let never =
         [Key::Space, Key::Enter, Key::Tab, Key::Escape, Key::Delete, Key::Backspace, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight];
@@ -106,7 +110,9 @@ pub fn allowed(s: &KeyboardShortcut) -> bool {
     let command = m.command || m.ctrl || m.mac_cmd;
     // Cmd+C, X and V arrive as clipboard events whatever else is held (Shift+Cmd+C is Copy with
     // Base Point, Shift+Cmd+V Paste as Block).
-    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt || k == Key::F12 && m.shift && !m.alt);
+    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt)
+        // The restore chord needs the command modifier, which on macOS is Cmd and not Control.
+        || k == Key::F12 && m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl && !mac);
     let alone_ok = matches!(k, Key::PageUp | Key::PageDown | Key::Home | Key::End) || k.name().starts_with('F') && k.name().len() > 1;
     !reserved && (command || m.alt || alone_ok)
 }
@@ -711,9 +717,15 @@ mod tests {
 
     #[test]
     fn the_restore_key_is_reserved() {
-        for taken in ["Cmd+Shift+F12", "Ctrl+Shift+F12"] {
-            assert!(!allowed(&key(taken)), "{taken}");
+        for mac in [false, true] {
+            assert!(!allowed_on(&key("Cmd+Shift+F12"), mac), "mac: {mac}");
+            assert!(!allowed_on(&key("Cmd+Ctrl+Shift+F12"), mac), "mac: {mac}");
         }
+        // Outside macOS Ctrl is the command key; on macOS Control+Shift+F12 is another key press,
+        // which restores nothing and stays the user's.
+        assert!(!allowed_on(&key("Ctrl+Shift+F12"), false));
+        assert!(allowed_on(&key("Ctrl+Shift+F12"), true));
+        assert_eq!(allowed(&key("Ctrl+Shift+F12")), cfg!(target_os = "macos"));
         for free in ["Cmd+F12", "Shift+Cmd+F11", "Alt+F12"] {
             assert!(allowed(&key(free)), "{free}");
         }

@@ -141,7 +141,7 @@ fn the_key_brings_everything_back_and_leaves_the_rest() {
     assert_eq!(preferences(h.state()), before);
     assert_eq!(h.state().profile_json(), profile);
     assert_eq!(h.state().session.doc().unwrap(), &drawing);
-    assert!(h.state().session.log.iter().any(|l| l.starts_with("Interface restored")), "{:?}", h.state().session.log);
+    assert!(h.state().session.log.iter().any(|l| l.starts_with("Restore requested")), "{:?}", h.state().session.log);
     // Undo still reaches the lines drawn before: the restore added no step and dropped none.
     h.state_mut().run("u", json!({})).unwrap();
     assert_eq!(entities(h.state()), 1);
@@ -210,7 +210,7 @@ fn typed_and_automated_runs_restore_and_say_what_they_did() {
     let (req, _pending) = ControlRequest::new("engine.execute", json!({"command": "restoreinterface"}));
     let Outcome::Done(reply) = cadcraft_ui_egui::control::handle(h.state_mut(), &ctx, &req) else { panic!("no reply") };
     let text = reply.to_string();
-    assert!(text.contains("Interface restored") && text.contains("unchanged"), "{text}");
+    assert!(text.contains("Restore requested") && text.contains("unchanged"), "{text}");
     assert_restored(h.state());
 }
 
@@ -247,6 +247,50 @@ fn the_chord_with_alt_stays_the_users_to_assign() {
     h.run_steps(4);
     assert!(!h.state().ui.show_toolbar);
     assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("circle"));
+}
+
+/// The dedicated key leaves the chord with Alt alone, so the shortcut table must too: nobody gave
+/// it a command here, and a press must not restore anything.
+#[test]
+fn the_chord_with_alt_and_no_command_restores_nothing() {
+    let mut h = harness();
+    hide_everything(&mut h);
+    let before = preferences(h.state());
+    let log = h.state().session.log.len();
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT, Key::F12);
+    h.run_steps(4);
+    assert!(!h.state().ui.show_toolbar && !h.state().ui.show_status_bar);
+    assert_eq!(preferences(h.state()), before);
+    assert_eq!(h.state().session.log.len(), log, "{:?}", h.state().session.log);
+}
+
+/// A script starts MENUBAR before the window has applied the restore: the default the prompt shows
+/// is the bar the window ends up with (hidden, where the platform has its own menu bar).
+#[test]
+fn menubar_started_right_after_a_restore_offers_the_bar_the_window_shows() {
+    let mut h = harness();
+    h.state_mut().set_native_menus(true);
+    h.state_mut().ui.in_window_menu = false;
+    h.run_steps(2);
+    h.state_mut().session.script("restoreinterface\nmenubar").unwrap();
+    h.run_steps(3);
+    assert!(!h.state().ui.in_window_menu);
+    let prompt = h.state().session.current_prompt().expect("MENUBAR is prompting");
+    assert_eq!(prompt.default.as_deref(), Some("0"));
+}
+
+/// Palettes opened on request are not part of the default arrangement, so restoring closes them.
+/// The list is the dock's own, so a palette added later is covered.
+#[test]
+fn the_key_closes_every_palette_opened_on_request() {
+    let mut h = harness();
+    for panel in docking::Panel::ON_DEMAND {
+        h.state_mut().run("ui.dock", json!({"operation": "open", "panel": panel})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().ui.docking.layout().contains(panel), "{panel:?} opened");
+    }
+    press(&mut h);
+    assert_restored(h.state());
 }
 
 #[test]

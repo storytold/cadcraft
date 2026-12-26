@@ -1382,6 +1382,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
+            // The restore chord was taken above with its exact modifiers. egui would also match it
+            // here with Alt held, which is a chord that stays free.
+            if id == "restoreinterface" && *s == restore_shortcut() {
+                continue;
+            }
             if i.consume_shortcut(s)
                 && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock"))
                 && !(command_line_paste && crate::clipboard::paste_id(id).is_some())
