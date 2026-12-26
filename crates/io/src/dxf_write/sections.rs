@@ -1677,7 +1677,7 @@ fn table_block_definitions(
             tn += 1;
             let brh = w.h();
             cx.tables.insert(e.handle, (name.clone(), brh.clone()));
-            let block = match cx.kept_table(d, t, &e.common.layer) {
+            let block = match cx.kept_table(d, e, t) {
                 // Copies of a table share what was kept, so the entities get handles of their own.
                 Some(k) => k
                     .block

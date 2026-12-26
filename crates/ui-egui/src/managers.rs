@@ -21,6 +21,8 @@ mod battman;
 mod dimstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
+/// The scale rows of the Plot dialog and the Page Setup Manager.
+mod plot_scale;
 /// The Text Style dialog (STYLE) and dockable manager.
 pub(crate) mod textstyle;
 pub(crate) use textstyle::fonts as installed_fonts;
@@ -616,7 +618,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             let rows = PageRows {
                 device: true,
                 areas: LAYOUT_AREAS,
-                scale: true,
+                scale: Some(unit_mm),
                 center: true,
                 paper_mm: Some(unit_mm == 1.0),
                 unit_mm,
@@ -789,7 +791,9 @@ struct PageRows {
     device: bool,
     /// Plot area choices (`plotArea` values).
     areas: &'static [&'static str],
-    scale: bool,
+    /// Millimetres per paper unit of the scale, or `None` to hide its rows (a layout in the Plot
+    /// dialog plots at its page setup's scale).
+    scale: Option<f64>,
     center: bool,
     /// Effective paper units (`Some(true)` = millimetres, `Some(false)` = inches) for the layout's
     /// page setup, or `None` to hide the row (the Plot dialog).
@@ -895,15 +899,16 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
     out
 }
 
-/// The devices and plot style tables the page-setup rows offer.
+/// The devices, plot style tables and scales the page-setup rows offer.
 struct PageChoices {
     devices: std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>,
     styles: Vec<String>,
+    scales: Vec<cadcraft_doc::AnnoScale>,
 }
 
 impl PageChoices {
     fn new(ctx: &egui::Context, d: &cadcraft_doc::Drawing) -> Self {
-        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d) }
+        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d), scales: plot_scale::offered(&d.scales) }
     }
 }
 
@@ -978,15 +983,6 @@ fn area_label(a: &str) -> &str {
         "window" => crate::tl!("Window"),
         _ => a,
     }
-}
-
-/// A plot scale typed as a number (paper units per drawing unit) or a ratio such as `1:50`.
-fn parse_ratio(t: &str) -> Option<f64> {
-    let v = match t.trim().split_once([':', '/']) {
-        Some((a, b)) => a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?,
-        None => t.trim().trim_end_matches(['x', 'X']).parse().ok()?,
-    };
-    (v.is_finite() && v > 0.0).then_some(v)
 }
 
 /// The page-setup rows (device, paper, orientation, plot area, fit, scale, center, lineweights,
@@ -1168,16 +1164,10 @@ fn page_rows(
             ui.end_row();
         }
     }
-    if rows.scale {
-        let label = ui.label(crate::tl!("Scale"));
-        ui.add_enabled_ui(!page.scale_to_fit, |ui| {
-            if let Some(v) = expr_field(ui, salt.with("scale"), &fmt_num(page.scale), Some(label.id)).and_then(|t| parse_ratio(&t)) {
-                change = Some(("scale", json!(v)));
-            }
-        })
-        .response
-        .on_hover_text(crate::tl!("Paper units per drawing unit, or a ratio such as 1:50"));
-        ui.end_row();
+    if let Some(unit_mm) = rows.scale
+        && let Some(v) = plot_scale::rows(ui, salt, (page.scale, unit_mm), &choices.scales, !page.scale_to_fit, force)
+    {
+        change = Some(("scale", json!(v)));
     }
     if rows.center {
         ui.label("");
@@ -1586,9 +1576,6 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
             }
         }
-        if !page.scale_to_fit {
-            o.insert("scale".into(), json!(page.scale));
-        }
         if st.target == "Model" {
             if output != "svg" {
                 o.insert("center".into(), json!(st.center));
@@ -1596,7 +1583,17 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                     o.insert("offset".into(), json!(st.offset_mm));
                 }
             }
+            if !page.scale_to_fit {
+                // The dialog's scale is in the paper's units. Only a paper plotted by its name keeps
+                // them: a device's and the preview's go by their size, in millimetres.
+                let by_name = !device && o.contains_key("paper");
+                let unit_mm = if by_name { 1.0 } else { cadcraft_render::paper::model_unit_mm(page) };
+                o.insert("scale".into(), json!(page.scale * unit_mm));
+            }
         } else {
+            if !page.scale_to_fit {
+                o.insert("scale".into(), json!(page.scale));
+            }
             o.insert("center".into(), json!(page.center));
         }
     }
@@ -1868,12 +1865,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             ui.horizontal_top(|ui| {
                 egui::Grid::new("plot_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     let rows = if model {
-                        PageRows { device: !export, areas: MODEL_AREAS, scale: true, center: false, paper_mm: None, unit_mm: 1.0, svg: false }
+                        // Model has no page setup: its paper says whether the scale is in inches.
+                        let scale = Some(cadcraft_render::paper::model_unit_mm(&st.page));
+                        PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0, svg: false }
                     } else {
                         PageRows {
                             device: !export,
                             areas: LAYOUT_AREAS,
-                            scale: true,
+                            scale: Some(unit_mm),
                             center: true,
                             paper_mm: None,
                             unit_mm,
@@ -2411,7 +2410,7 @@ mod plot_dialog_tests {
 
     #[test]
     fn svg_layout_offers_only_its_sheet_or_window_area() {
-        let rows = |svg| PageRows { device: true, areas: LAYOUT_AREAS, scale: true, center: true, paper_mm: None, unit_mm: 1.0, svg };
+        let rows = |svg| PageRows { device: true, areas: LAYOUT_AREAS, scale: Some(1.0), center: true, paper_mm: None, unit_mm: 1.0, svg };
         let mut page = cadcraft_doc::PageSetup { plot_area: "window".into(), ..Default::default() };
         // The stored area stays listed so it can be changed back, but extents and display are not offered.
         assert_eq!(rows(true).area_choices(&page), vec!["layout", "window"]);
@@ -3001,6 +3000,27 @@ mod plot_dialog_tests {
             assert!((p["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{p}");
             assert_eq!(p["window"], json!([[a.x, a.y], [b.x, b.y]]));
         }
+    }
+
+    /// `1/4" = 1'-0"` on an inch sheet is a quarter of an inch per foot, whatever the plot goes to.
+    #[test]
+    fn an_inch_scale_is_the_same_on_paper_in_the_preview_and_on_a_device() {
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let mut st = state("Model");
+        for (k, v) in [("paper", json!("ANSI A")), ("scaleToFit", json!(false)), ("scale", json!(0.25 / 12.0))] {
+            apply_page_change(&mut st.page, k, &v);
+        }
+        let mm_per_foot = |p: &Value| {
+            let o = cadcraft_io::pdf::PdfOptions::from_json(p);
+            let page = cadcraft_io::pdf::page_for(&d, &cadcraft_doc::Space::Model, &o).unwrap();
+            o.scale.unwrap() * cadcraft_render::paper::page_unit_mm(&d, &page) * 12.0
+        };
+        let preview = plot_params(&st, Some(150.0));
+        for p in [&plot_params(&st, None), &preview] {
+            assert!((mm_per_foot(p) - 6.35).abs() < 1e-9, "{p}");
+        }
+        st.page.device = "CADCraft PDF".into();
+        assert_eq!(plot_params(&st, None)["scale"], preview["scale"], "a device's paper goes by its size too");
     }
 
     #[test]
