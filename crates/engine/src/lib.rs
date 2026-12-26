@@ -64,7 +64,7 @@ pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
-pub use cmd::{LayerWalk, WalkLayer};
+pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
@@ -128,8 +128,8 @@ pub struct Session {
     /// routine that waits for an answer while one starts does not take Repeat back at its end.
     person_starts: u64,
     /// The command the latest of those starts ran: Repeat goes back to it when a routine that
-    /// waited meanwhile ends.
-    person_last: Option<String>,
+    /// waited meanwhile ends. With its number in `commands_started`.
+    person_last: Option<(String, u64)>,
     /// The LISP command `last_command` names and the drawing that defines it: another drawing's
     /// routine of that name is not what Repeat runs ([`Session::repeat_command`]).
     repeat_lisp: Option<(String, u64)>,
@@ -172,6 +172,9 @@ pub struct Session {
     /// How many inputs a running command has refused, whoever gave them ([`Session::refuse`]).
     refusals: u64,
     pub last_command: Option<String>,
+    /// The number in `commands_started` of the start that set `last_command`: a command that was refused is counted
+    /// there too, but Enter does not repeat it.
+    pub last_command_number: u64,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
@@ -326,6 +329,7 @@ impl Session {
             refusal: None,
             refusals: 0,
             last_command: None,
+            last_command_number: 0,
             last_paste_table: None,
             last_paste_image: None,
             last_point: Vec2::ZERO,

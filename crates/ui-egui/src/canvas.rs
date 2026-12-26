@@ -42,7 +42,7 @@ pub(crate) use hover_details::path_len;
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -934,6 +934,14 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         if active_viewport.is_none() && edit_text_at(app, pp) {
             return None;
         }
+        // The same for an image on the sheet: the Adjust Image window.
+        if active_viewport.is_none()
+            && app.session.running.is_none()
+            && let Some(h) = image_at(app, pp, scale)
+        {
+            crate::imagedlg::open_on(app, h);
+            return Some(true);
+        }
         if !in_active {
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
@@ -973,6 +981,17 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
         hatch_dialog = true;
+    }
+    // Double-click an image (no command running) to adjust it in the Adjust Image window; the
+    // click is used up, as for an array.
+    if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = image_at(app, xf.to_world(hp), scale)
+    {
+        crate::imagedlg::open_on(app, h);
+        return Some(true);
     }
     // Double-click an array (no command running) to edit it in the live Array window. The click is
     // used up: it must not also start a grip edit on the array's grips below.
@@ -1243,6 +1262,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.zoom_pending = false;
         let _ = app.session.fit_on_first_frame();
     }
+    // A running IMAGEADJUST shows on its images before it is kept.
+    images::set_preview(ui.ctx(), app.session.image_adjust());
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);

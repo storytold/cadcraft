@@ -77,9 +77,9 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
+        self.last_command_number = self.commands_started;
         if self.command_origin == Origin::Person {
-            self.person_starts = self.person_starts.wrapping_add(1);
-            self.person_last = Some(id.to_string());
+            self.count_person_start(id);
         }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
@@ -178,7 +178,7 @@ impl Session {
         // Not a routine's own input, nor the lines of a script it started.
         if self.lisp_running() && !self.program_input && !self.in_script {
             let newer = self.lisp_person_starts().is_some_and(|starts| starts != self.person_starts);
-            return self.person_last.as_deref().filter(|_| newer);
+            return self.person_last.as_ref().filter(|_| newer).map(|(name, _)| name.as_str());
         }
         let last = self.last_command.as_deref()?;
         match &self.repeat_lisp {
@@ -197,6 +197,15 @@ impl Session {
         }
     }
 
+    /// The number in `commands_started` of the start that [`Session::repeat_command`] names.
+    pub fn repeat_command_number(&self) -> u64 {
+        // While a routine runs its own input or a script it started, as in `repeat_command`.
+        if self.lisp_running() && !self.program_input && !self.in_script {
+            return self.person_last.as_ref().map_or(self.last_command_number, |(_, number)| *number);
+        }
+        self.last_command_number
+    }
+
     /// Run the LISP-defined command `lower` (`f` is its `c:` function) as a command start.
     fn start_lisp_command(&mut self, lower: &str, f: crate::lisp::value::Value) -> Result<()> {
         self.commands_started = self.commands_started.wrapping_add(1);
@@ -204,6 +213,7 @@ impl Session {
             self.cancel();
         }
         self.last_command = Some(lower.to_string());
+        self.last_command_number = self.commands_started;
         self.repeat_lisp = self.state().ok().map(|s| (lower.to_string(), s.uid));
         self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
         // Enter repeats this command, not the last one the routine ran itself.
@@ -223,7 +233,7 @@ impl Session {
     /// A command a person started: a routine that waits leaves Repeat on it.
     fn count_person_start(&mut self, id: &str) {
         self.person_starts = self.person_starts.wrapping_add(1);
-        self.person_last = Some(id.to_string());
+        self.person_last = Some((id.to_string(), self.last_command_number));
     }
 
     /// [`Session::start`] with the command's origin recorded for its whole life.
@@ -315,6 +325,7 @@ impl Session {
             self.echo(format!(">>{}", spec.id.to_ascii_uppercase()));
         } else {
             self.last_command = Some(spec.id.to_string());
+            self.last_command_number = self.commands_started;
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
         }
         match spec.interactive {
@@ -1171,6 +1182,35 @@ impl Session {
         let extra = d.extra.iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k.clone() }).collect();
         Some((d, extra))
     }
+    /// The running IMAGEADJUST ([`Interactive::image_adjust`]), also while a transparent command
+    /// (`'ZOOM`) holds it up.
+    pub fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        let mut a = [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.image_adjust())?;
+        // Another command can change the images meanwhile (a transparent one, the control channel).
+        a.shared = crate::ImageSettings::common(self, &a.images).unwrap_or_default();
+        Some(a)
+    }
+
+    /// Change what the running IMAGEADJUST has set; nothing without one.
+    pub fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        // As in the array window: the value the frames are working out comes first.
+        self.lisp_settle_answer();
+        if let Some(r) = self.running.as_mut() {
+            r.machine.set_image_adjust(set);
+        }
+    }
+
+    /// Finish the running IMAGEADJUST and keep its values: `Ok(true)` when the command ended,
+    /// `Ok(false)` when there is none or it is still asking for images.
+    pub fn commit_image_adjust(&mut self) -> Result<bool> {
+        self.lisp_settle_answer();
+        if !self.running.as_ref().and_then(|r| r.machine.image_adjust()).is_some_and(|a| !a.images.is_empty()) {
+            return Ok(false);
+        }
+        self.feed(Some(Input::Keyword("eXit".into())))?;
+        Ok(self.running.is_none())
+    }
+
     /// The live parameters of the running array command ([`Interactive::array_live`]).
     pub fn array_live(&self) -> Option<crate::ArrayLive> {
         let r = self.running.as_ref()?;

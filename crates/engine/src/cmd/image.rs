@@ -1,5 +1,5 @@
-//! Raster images (IMAGEATTACH, IMAGE). An IMAGE entity names its file; the pixels are decoded
-//! when the drawing opens or the image is attached and kept with the open drawing
+//! Raster images (IMAGEATTACH, IMAGE, IMAGEADJUST). An IMAGE entity names its file; the pixels
+//! are decoded when the drawing opens or the image is attached and kept with the open drawing
 //! ([`Drawing::rasters`]), never in the file. An image whose file can't be found or read stays in
 //! the drawing as a crossed-out frame.
 
@@ -11,6 +11,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
+pub(crate) mod adjust;
 mod paste;
 
 use super::blocks::xref::load::Outcome;
@@ -48,6 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
              path, pixels: [w, h], size: [w, h]}",
         ),
         paste::spec(),
+        adjust::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")

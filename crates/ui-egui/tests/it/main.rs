@@ -38,6 +38,7 @@ mod hatch_ok_hint;
 mod hidden_command_line;
 mod hidden_object_grips;
 mod hover_highlight_gpu;
+mod image_adjust_window;
 mod insert_attrib_dialog;
 mod instant_modals;
 mod keyboard_zoom;

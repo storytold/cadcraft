@@ -41,6 +41,75 @@ pub struct DImage {
     pub clips: Vec<Vec<Vec2>>,
     /// Fade towards the background, percent (0..=100).
     pub fade: u8,
+    /// Its brightness and contrast, applied to the pixels where they are drawn.
+    pub tone: Tone,
+    /// The image object itself, also inside a block or a viewport, where [`DPrim::handle`] is
+    /// another's or [`VIEWPORT_CONTENT`]: which one a preview of new settings applies to.
+    pub object: Handle,
+}
+
+/// An image's brightness and contrast, each 0..=100; 50 leaves the pixels as the file has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tone {
+    pub brightness: u8,
+    pub contrast: u8,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone { brightness: 50, contrast: 50 }
+    }
+}
+
+impl Tone {
+    /// What a value from 0 to 1 becomes, before it is held to that range: `slope` times it plus
+    /// `offset`.
+    fn line(self) -> (f64, f64) {
+        let shift = (f64::from(self.brightness.min(100)) - 50.0) / 100.0;
+        let slope = match self.contrast.min(100) {
+            100 => f64::from(u16::MAX),
+            c => (f64::from(c) / 100.0 * std::f64::consts::FRAC_PI_2).tan(),
+        };
+        (slope, (shift - 0.5) * slope + 0.5 + shift)
+    }
+
+    /// Whether it turns different values into the same darkest or lightest one. Then averaging
+    /// pixels before it is applied is not the same as after.
+    pub fn clips(self) -> bool {
+        let (slope, offset) = self.line();
+        // Within half a step of the 256 values it makes no difference.
+        const NEAR: f64 = 0.5 / 255.0;
+        offset < -NEAR || slope + offset > 1.0 + NEAR
+    }
+
+    /// The new value of each red, green or blue value; `None` when nothing changes.
+    ///
+    /// Contrast spreads the values from (or draws them to) the middle: 0 leaves one grey, 100
+    /// only the darkest and lightest value. Brightness moves them all: 0 is black, 100 white.
+    /// Half of it moves the value before the contrast is applied and half after, so a brighter
+    /// image keeps more light pixels at a high contrast and is a lighter grey at contrast 0.
+    pub fn table(self) -> Option<[u8; 256]> {
+        if self == Tone::default() {
+            return None;
+        }
+        let (slope, offset) = self.line();
+        let mut out = [0u8; 256];
+        for (v, o) in (0u8..=255).zip(out.iter_mut()) {
+            let x = f64::from(v) / 255.0 * slope + offset;
+            *o = (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+        Some(out)
+    }
+
+    /// `rgba` (four bytes to the pixel) with this tone; the opacity bytes stay.
+    pub fn apply(self, rgba: &mut [u8]) {
+        let Some(table) = self.table() else { return };
+        for px in rgba.as_chunks_mut::<4>().0 {
+            for v in &mut px[..3] {
+                *v = table[usize::from(*v)];
+            }
+        }
+    }
 }
 
 impl DImage {
