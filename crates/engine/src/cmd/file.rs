@@ -654,6 +654,13 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     Ok(opened(s, i, true))
 }
 
+/// Whether a drawing read from `bytes` has the file `path` as its own, which QSAVE writes again. A
+/// file that isn't a drawing (an SVG, or a PDF whatever its name) was imported: the drawing has no
+/// file yet, and QSAVE asks where to save instead of writing over the original.
+pub fn keeps_file(path: &str, bytes: &[u8]) -> bool {
+    is_drawing_file(path) && !super::exchange::is_pdf(bytes)
+}
+
 /// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
     read_bytes_with(bytes, name, path, None)
@@ -680,9 +687,7 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
         return Err(bad("open", OPEN_CANCELLED));
     }
     control.stage(ReadStage::Finishing);
-    // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
-    // asks where to save instead of exporting over the original.
-    let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));
+    let path = path.filter(|p| keeps_file(p, bytes));
     // The SHX fonts its text styles name are looked for beside the drawing too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
@@ -1652,7 +1657,7 @@ pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
 }
 
 /// Whether `path` is saved as a drawing (DXF, DWG) rather than exported as an image.
-pub fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
+fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path).is_some_and(Format::is_drawing)
 }
 

@@ -193,7 +193,7 @@ pub fn set_pdf_import(hook: PdfImportHook) {
     let _ = PDF_IMPORT.set(hook);
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub(super) fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 

@@ -1356,10 +1356,10 @@ impl CadApp {
 
     /// [`Self::open_bytes`] for a drawing whose file the host stores under `name` (on the web, the
     /// page embedding the app): that is the drawing's own file, so Save writes it again instead of
-    /// asking for a name as for a drawing that has none.
+    /// asking for a name as for a drawing that has none, or that was imported from a PDF.
     pub fn open_host_bytes(&mut self, name: &str, bytes: &[u8]) {
         if let Some(i) = self.open_contents(name, bytes)
-            && cadcraft_engine::cmd::file::is_drawing_file(name)
+            && cadcraft_engine::cmd::file::keeps_file(name, bytes)
             && let Some(doc) = self.session.docs.get_mut(i)
         {
             doc.path = Some(name.to_string());
