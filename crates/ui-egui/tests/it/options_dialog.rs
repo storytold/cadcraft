@@ -295,6 +295,57 @@ fn the_visual_effect_choices_set_their_variables() {
     }
 }
 
+/// Options ▸ User Preferences: the wheel zoom speed and direction apply at once, stay after Close,
+/// come back after a restart and go back to the defaults with Reset.
+#[test]
+fn zoom_settings_on_user_preferences_apply_at_once_and_survive_a_restart() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut a = app();
+    let usual = a.session.wheel_zoom_factor(40.0);
+    a.ui.dialog = Some("options:preferences".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(3);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::SpinButton, "Mouse wheel zoom speed").accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(20.0)),
+    }));
+    h.run_steps(2);
+    let slower = h.state().session.wheel_zoom_factor(40.0);
+    assert!(slower > 1.0 && slower < usual, "a smaller step: {slower}");
+    h.get_by_label("Reverse wheel zoom direction").click();
+    h.run_steps(2);
+    let chosen = h.state().session.wheel_zoom_factor(40.0);
+    assert!(chosen < 1.0, "reversed: {chosen}");
+
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.wheel_zoom_factor(40.0), chosen, "Close keeps the change");
+
+    let mut b = app();
+    b.load_profile(&h.state().profile_json());
+    assert_eq!(b.session.wheel_zoom_factor(40.0), chosen, "after a restart");
+
+    h.state_mut().ui.dialog = Some("options:profiles".into());
+    h.run_steps(3);
+    h.get_by_label("Reset to Defaults").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.wheel_zoom_factor(40.0), usual);
+}
+
 #[test]
 fn reset_brings_back_hidden_menu_bar_toolbar_and_status_bar() {
     // #1240: with the in-window menu bar, the toolbar and the status bar hidden, OPTIONS ▸ Reset
