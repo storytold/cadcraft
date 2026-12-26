@@ -1,0 +1,99 @@
+//! RENAME of a block that dimensions and leaders use as an arrowhead: every place naming it
+//! follows, and the saved drawing still has the arrowhead.
+
+use std::sync::Arc;
+
+use cadcraft_doc::{Block, DimStyle, Drawing, EntityKind, Leader, Space, XrefStatus};
+use cadcraft_engine::Session;
+use cadcraft_engine::geom::Vec3;
+use serde_json::{Value, json};
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    s.execute(cmd, &p).unwrap_or_else(|e| panic!("{cmd}: {e}"))
+}
+
+/// A drawing with block PIN, and a dimension and a leader that override their arrowhead with it.
+fn pinned() -> Session {
+    let mut s = Session::new();
+    run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }));
+    let circle = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    run(&mut s, "-block", json!({ "name": "PIN", "base": [0, 0], "handles": [circle] }));
+    let dim = run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] }))["handle"].clone();
+    run(&mut s, "dimoverride", json!({ "handles": [dim], "DIMBLK": "PIN" }));
+    let leader = Leader {
+        vertices: vec![Vec3::ZERO, Vec3::new(5.0, 5.0, 0.0)],
+        style: "Standard".into(),
+        overrides: serde_json::Map::from_iter([("leaderArrowBlock".into(), json!("PIN"))]),
+        arrow: true,
+        spline: false,
+    };
+    s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Leader(leader)).unwrap();
+    s
+}
+
+/// The arrowheads the dimensions and leaders of `es` override.
+fn arrows(es: &cadcraft_doc::EntityStore) -> Vec<String> {
+    es.iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Dimension(d) => d.overrides.get("arrowBlock"),
+            EntityKind::Leader(l) => l.overrides.get("leaderArrowBlock"),
+            _ => None,
+        })
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn a_renamed_block_stays_the_arrowhead_of_dimensions_and_leaders() {
+    let mut s = pinned();
+    // The same objects inside a block definition too.
+    let all: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    run(&mut s, "copy", json!({ "handles": all, "from": [0, 0], "to": [0, 100] }));
+    run(&mut s, "-block", json!({ "name": "GROUPED", "base": [0, 0], "handles": all }));
+    run(&mut s, "insert", json!({ "name": "GROUPED", "at": [0, 0] }));
+    s.doc_mut().unwrap().dim_styles.push(DimStyle { name: "PINNED".into(), leader_arrow_block: "PIN".into(), ..Default::default() });
+
+    run(&mut s, "rename", json!({ "table": "block", "from": "PIN", "to": "MARK" }));
+
+    let saved = cadcraft_io::write_dxf(s.doc().unwrap());
+    let reopened: Drawing = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    for d in [s.doc().unwrap(), &reopened] {
+        for es in [&d.model, &d.block("GROUPED").unwrap().entities] {
+            assert_eq!(arrows(es), ["MARK"; 2], "the dimension's and the leader's override");
+        }
+        assert_eq!(d.dim_style("PINNED").unwrap().leader_arrow_block, "MARK");
+    }
+}
+
+/// The dimension variables follow with the current style, so new dimensions take on no override.
+#[test]
+fn dimension_variables_follow_a_renamed_arrowhead() {
+    let mut s = pinned();
+    let d = s.doc_mut().unwrap();
+    d.header.set_str("DIMSTYLE", "Standard");
+    let st = d.dim_styles.by_name_mut("Standard").unwrap();
+    st.arrow_block = "PIN".into();
+    st.leader_arrow_block = "PIN".into();
+    d.header.set_str("DIMBLK", "PIN");
+    d.header.set_str("DIMLDRBLK", "PIN");
+    run(&mut s, "rename", json!({ "table": "block", "from": "PIN", "to": "MARK" }));
+    let overrides = s.doc().unwrap().dim_overrides();
+    assert_eq!((overrides.get("arrowBlock"), overrides.get("leaderArrowBlock")), (None, None));
+}
+
+/// An arrowhead named inside an xref is a block of the xref's own file: renaming this drawing's
+/// block of that name leaves it, or REFCLOSE would write a name the file doesn't have.
+#[test]
+fn an_xrefs_arrowheads_keep_their_name() {
+    let mut s = pinned();
+    let d = s.doc_mut().unwrap();
+    let mut site = Block::new("site");
+    site.entities = d.model.clone();
+    site.xref_path = Some("site.dxf".into());
+    site.xref_status = XrefStatus::Loaded;
+    d.blocks.insert("site".into(), Arc::new(site));
+    run(&mut s, "rename", json!({ "table": "block", "from": "PIN", "to": "MARK" }));
+    let d = s.doc().unwrap();
+    assert_eq!(arrows(&d.block("site").unwrap().entities), ["PIN"; 2]);
+    assert_eq!(arrows(&d.model), ["MARK"; 2]);
+}

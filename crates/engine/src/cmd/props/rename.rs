@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::super::bad;
 use crate::cmd::blocks::block_entry;
+use crate::cmd::blocks::purge::{is_arrow_override, leader_override_arrows, override_arrows, override_name};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -56,7 +57,8 @@ fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mu
 }
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
-/// included), associative arrays, INSNAME and dimension-style arrowheads follow.
+/// included), associative arrays, INSNAME and the arrowheads of dimension styles, dimensions,
+/// leaders and the dimension variables follow.
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
@@ -97,6 +99,25 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         _ => {}
     };
     repoint(d, &uses, &fix)?;
+    let uses = |e: &Entity| match &e.kind {
+        EntityKind::Dimension(dm) => override_arrows(dm).any(|n| belongs(&n)),
+        EntityKind::Leader(l) => leader_override_arrows(l).any(|n| belongs(&n)),
+        _ => false,
+    };
+    let fix = |e: &mut Entity| {
+        let overrides = match &mut e.kind {
+            EntityKind::Dimension(dm) => &mut dm.overrides,
+            EntityKind::Leader(l) => &mut l.overrides,
+            _ => return,
+        };
+        for (_, v) in overrides.iter_mut().filter(|(k, _)| is_arrow_override(k)) {
+            if override_name(v).is_some_and(|n| belongs(&n)) {
+                *v = json!(to);
+            }
+        }
+    };
+    // Not in an xref: a name there can be a block of the xref's own file.
+    repoint_entities_in(d, &uses, &fix, true)?;
     for b in d.blocks.values_mut() {
         let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));
         if b.array.as_ref().is_some_and(named)
@@ -115,11 +136,13 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     {
         r.block.clone_from(&to);
     }
-    if belongs(&d.header.str("INSNAME", "")) {
-        d.header.set_str("INSNAME", &to);
+    for var in ["INSNAME", "DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
+        if belongs(d.header.str(var, "").trim()) {
+            d.header.set_str(var, &to);
+        }
     }
     for ds in &mut d.dim_styles {
-        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
+        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2, &mut ds.leader_arrow_block] {
             if belongs(a) {
                 *a = to.clone();
             }

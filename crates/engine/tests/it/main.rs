@@ -250,6 +250,7 @@ mod rectang_polygon_order;
 mod refedit;
 mod refedit_xref;
 mod region;
+mod rename_block_arrows;
 mod rename_cmdline;
 mod rename_keeps_extras;
 mod rename_material_plotstyle;
