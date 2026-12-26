@@ -99,7 +99,7 @@ page over `postMessage`, with plain window messages that carry a `type`:
 |---|---|---|
 | `cadcraft:ready` | app → page | `version`, `appVersion`: the app is listening; send a drawing now |
 | `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open. SAVE then writes the drawing back under this `name`; one sent without a `name`, or imported (SVG, PDF), has no file yet |
-| `cadcraft:save` | app → page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). `saveAs: true` means a new file that the drawing keeps from now on (SAVEAS, or the first save of a drawing without a file): don't replace an existing file of that name without asking. `false` means the drawing's own file, or an export, which has its own name. The page stores it and reports failures itself. |
+| `cadcraft:save` | app → page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). `saveAs: true` means a new file that the drawing keeps from now on (SAVEAS, or the first save of a drawing without a file): don't replace an existing file of that name without asking. `false` means the drawing's own file, or an export, which has its own name. The page stores it and reports failures itself: the app counts the file as saved once the message is sent, and there is no answer to tell it otherwise. So after a `saveAs: true` that the page didn't store (the user declined, or storing failed), the next SAVE comes with that same `name` and `saveAs: false`; ask again before replacing a file |
 | `cadcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
 | `cadcraft:failed` | app → page | `error`: the app couldn't start, or a file couldn't be opened that the page sent with `cadcraft:open` or that was picked or dropped in the app: a drawing (DXF, DWG or SVG), a PDF, an SHX font, or a file of any other type. One message per failure, except that the files past the picker's 64-file limit share one. Not posted: a LISP file (`.lsp`) that fails to load, because it is loaded rather than opened (the error shows on the command line, and in the status bar when the file is refused; one too large or that couldn't be read is still posted), and `OPEN` in JSON form (`open {...}`), with the error on the command line only. Typing `OPEN` shows the picker and ignores a file name typed after it |
 
@@ -133,11 +133,16 @@ canvas.addEventListener("cadcraft:ready", () => {
     detail: { name: "plan.dxf", bytes: drawingBytes }, // ArrayBuffer or Uint8Array
   }));
 });
+// Names of new files not stored yet: the app isn't told when you decline one, and its next SAVE
+// comes under the same name with `saveAs: false`.
+const unconfirmed = new Set();
 // Every file the app would otherwise download (SAVE, SAVEAS, exports) arrives here.
-canvas.addEventListener("cadcraft:save", (event) => {
+canvas.addEventListener("cadcraft:save", async (event) => {
   const { name, saveAs, bytes } = event.detail; // bytes is an ArrayBuffer
-  if (saveAs) {
-    storeNewFile(name, bytes); // ask before replacing a file of that name
+  if (saveAs || unconfirmed.has(name)) {
+    unconfirmed.add(name);
+    // Asks before replacing a file of that name; true once the file is stored.
+    if (await storeNewFile(name, bytes)) unconfirmed.delete(name);
   } else {
     storeFile(name, bytes);
   }
