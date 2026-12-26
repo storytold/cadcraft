@@ -799,7 +799,10 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     {
         // Under the automation roots, the lock beside a file outside them is not looked at.
         crate::file_access::check_read(&path).map_err(|e| bad("whohas", e))?;
-        let holder = crate::drawlock::holder(std::path::Path::new(&path));
+        // A lock that can't be read may be another app's, also one it is just making: an error, not
+        // "nobody has it open".
+        let holder = crate::drawlock::fresh(std::path::Path::new(&path))
+            .map_err(|e| bad("whohas", format!("the lock of {} can't be read, so who has it open isn't known; try again ({e})", file_name(&path))))?;
         let msg = match &holder {
             Some(h) => format!("{} is open by {}.", file_name(&path), h.describe()),
             None => format!("Nobody has {} open (no current lock).", file_name(&path)),

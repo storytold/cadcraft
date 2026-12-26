@@ -122,7 +122,7 @@ mod native {
     }
 
     /// [`holder`], with an error when there is a lock that can't be read: it may be another app's.
-    fn fresh(drawing: &Path) -> std::io::Result<Option<Holder>> {
+    pub(crate) fn fresh(drawing: &Path) -> std::io::Result<Option<Holder>> {
         let lock = lock_path(drawing);
         let gone = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
         let meta = match std::fs::metadata(&lock) {
@@ -462,6 +462,9 @@ mod native {
             // Root reads it all the same.
             if std::fs::read(&lock).is_err() {
                 assert!(claim(&file, &me("2-b")).is_err());
+                // WHOHAS doesn't say that nobody has the drawing open.
+                let asked = Session::new().execute("whohas", &serde_json::json!({ "path": file.to_string_lossy() }));
+                assert!(asked.is_err_and(|e| e.to_string().contains("can't be read")));
             }
             #[cfg(windows)]
             drop(block);
