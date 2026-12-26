@@ -368,10 +368,21 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
+/// For a command that removes layers, which takes a name only as the drawing spells it: without
+/// its edge spaces `name` can be another layer's, and a request sent twice would remove both.
+/// `Some(why)` when `name` has edge spaces, no layer has it and one has it without them.
+pub(super) fn spaced_name_miss(d: &cadcraft_doc::Drawing, name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    (trimmed != name && d.layer(name).is_none() && d.layer(trimmed).is_some())
+        .then(|| format!("no layer `{name}`; the drawing has `{trimmed}`: name it without the spaces"))
+}
+
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    if let Some(why) = spaced_name_miss(s.doc()?, &name) {
+        return Err(bad("layer.delete", why));
+    }
     let d = s.doc_mut()?;
-    let name = d.new_layer_name(&name).to_string();
     if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }

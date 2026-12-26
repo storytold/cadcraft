@@ -279,9 +279,6 @@ fn the_name_given_to_layer_new_still_finds_the_layer() {
     s.execute("layer.set", &json!({ "name": "DEMO ", "color": 1 })).unwrap();
     s.execute("layer.current", &json!({ "name": "DEMO " })).unwrap();
     assert_eq!(s.doc().unwrap().header.str("CLAYER", ""), "DEMO");
-    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
-    s.execute("layer.delete", &json!({ "name": "DEMO " })).unwrap();
-    assert!(s.doc().unwrap().layer("DEMO").is_none());
 }
 
 #[test]
@@ -366,16 +363,57 @@ fn ending_a_block_definition_does_not_bring_a_spaced_layer_back() {
     assert_eq!(members, ["DEMO"]);
 }
 
-/// LAYDEL and LAYMRG take the exact name first, then the one without the spaces: a script that
-/// made "DEMO " and got "DEMO" goes on using "DEMO ".
+/// A blank name is only good for a layer the drawing holds: one that has gone when the definition
+/// ends isn't made again, and the block isn't added.
 #[test]
-fn merging_and_deleting_find_the_layer_a_spaced_name_made() {
-    for (cmd, params) in [("laydel", json!({ "names": ["DEMO "] })), ("laymrg", json!({ "from": ["DEMO "], "to": "0" }))] {
+fn ending_a_block_definition_does_not_bring_a_blank_layer_back() {
+    codec();
+    let mut s = Session::new();
+    // As a file's layer comes in, under its own name.
+    s.doc_mut().unwrap().ensure_layer("  ");
+    let begin = r#"(entmake '((0 . "BLOCK") (2 . "BL") (70 . 0) (10 0 0 0)))
+        (entmake '((0 . "LINE") (8 . "  ") (10 0 0 0) (11 5 0 0)))"#;
+    s.execute("lisp", &json!({ "code": begin })).unwrap();
+    s.doc_mut().unwrap().layers.retain(|l| l.name != "  ");
+    s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "ENDBLK")))"# })).unwrap();
+    assert!(!layers(&s).iter().any(|n| n.trim().is_empty()), "{:?}", layers(&s));
+    assert!(s.doc().unwrap().block("BL").is_none());
+}
+
+/// A command that removes layers takes a name only as the drawing spells it: a request for "DEMO "
+/// sent twice must not remove "DEMO " and then "DEMO".
+#[test]
+fn a_removal_sent_twice_does_not_reach_the_trimmed_name() {
+    for (cmd, params) in
+        [("laydel", json!({ "names": ["DEMO "] })), ("laymrg", json!({ "from": ["DEMO "], "to": "0" })), ("layer.delete", json!({ "name": "DEMO " }))]
+    {
         let mut s = Session::new();
-        s.execute("layer.new", &json!({ "name": "DEMO " })).unwrap();
+        let d = s.doc_mut().unwrap();
+        d.ensure_layer("DEMO ");
+        d.ensure_layer("DEMO");
         s.execute(cmd, &params).unwrap();
-        assert!(s.doc().unwrap().layer("DEMO").is_none(), "{cmd}: {:?}", layers(&s));
+        let again = s.execute(cmd, &params).expect_err(cmd).to_string();
+        assert!(again.contains("name it without the spaces"), "{cmd}: {again}");
+        let left = layers(&s);
+        assert!(left.iter().any(|n| n == "DEMO") && !left.iter().any(|n| n == "DEMO "), "{cmd}: {left:?}");
     }
+}
+
+/// A list's layer is kept as written while its block is being defined: the drawing's layer of
+/// that exact name at ENDBLK is the one the member goes on.
+#[test]
+fn a_block_member_keeps_the_layer_name_it_was_listed_with_until_the_block_ends() {
+    codec();
+    let mut s = Session::new();
+    s.doc_mut().unwrap().ensure_layer("DEMO");
+    let begin = r#"(entmake '((0 . "BLOCK") (2 . "BL") (70 . 0) (10 0 0 0)))
+        (entmake '((0 . "LINE") (8 . "DEMO ") (10 0 0 0) (11 5 0 0)))"#;
+    s.execute("lisp", &json!({ "code": begin })).unwrap();
+    // As a file's layer comes in, under its own name.
+    s.doc_mut().unwrap().ensure_layer("DEMO ");
+    s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "ENDBLK")))"# })).unwrap();
+    let members: Vec<String> = s.doc().unwrap().block("BL").unwrap().entities.iter().map(|e| e.common.layer.clone()).collect();
+    assert_eq!(members, ["DEMO "]);
 }
 
 #[test]
@@ -401,4 +439,18 @@ fn a_spaced_name_typed_at_the_name_prompt_takes_the_spaced_layer() {
     s.cmdline("y").unwrap();
     assert_eq!(object_layers(&s), ["DEMO"]);
     assert!(!layers(&s).iter().any(|n| n == "DEMO "), "{:?}", layers(&s));
+}
+
+/// The layer `properties.set` would make is the trimmed one, so that is the name checked against
+/// layers that differ only in letter case. The plain lookup ignores the case of ASCII letters
+/// only, so the pair here differs in an `é`.
+#[test]
+fn a_spaced_name_in_another_case_does_not_make_a_second_layer() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "démo" })).unwrap();
+    let h = line(&mut s);
+    let before = layers(&s);
+    let e = s.execute("properties.set", &json!({ "handles": [h], "layer": "DÉMO " })).unwrap_err().to_string();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(layers(&s), before);
 }

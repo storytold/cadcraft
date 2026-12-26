@@ -10,6 +10,7 @@ use cadcraft_doc::{Drawing, EntityKind, EntityStore, Handle};
 use serde_json::{Value, json};
 
 use super::super::{bad, find_command, str_param};
+use super::spaced_name_miss;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Layers whose names carry `|` belong to an attached xref and are managed by it.
@@ -54,6 +55,9 @@ fn source_refusal(d: &Drawing, name: &str, delete: bool) -> Option<String> {
 fn resolve_sources(d: &Drawing, cmd: &str, names: &[String], delete: bool) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
+        if let Some(why) = spaced_name_miss(d, n) {
+            return Err(bad(cmd, why));
+        }
         // A layer a file names with edge spaces is that layer, not the one without them.
         let l = d.layer(d.new_layer_name(n)).ok_or_else(|| bad(cmd, format!("no layer `{}`", n.trim())))?;
         if let Some(why) = source_refusal(d, &l.name, delete) {
@@ -321,7 +325,8 @@ impl LayerRemove {
     fn apply(&self, s: &mut Session) -> Result<Step> {
         let spec = find_command(self.id()).ok_or_else(|| EngineError::UnknownCommand(self.id().into()))?;
         // A layer chosen before the question was answered may be gone by now. The JSON body would
-        // then take its name without the edge spaces, which can be another layer.
+        // then refuse a source, or take the target without its edge spaces, which can be another
+        // layer.
         let d = s.doc()?;
         let gone = self.sources.iter().chain(&self.target).find(|n| n.trim() != n.as_str() && d.layer(n).is_none());
         if let Some(gone) = gone {

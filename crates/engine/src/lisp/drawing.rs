@@ -973,10 +973,6 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
         // A type the reader only carries through (an unknown or invalid name) isn't made.
         Some((_, cadcraft_doc::EntityKind::Unknown(_))) | None => Err(LispError::new(format!("bad DXF group: {kind} can't be made from this list"))),
         Some((mut common, k)) => {
-            // A layer the drawing lacks is named without edge spaces, as LAYER names one.
-            if let Ok(d) = ctx.s.doc() {
-                common.layer = d.new_layer_name(&common.layer).to_string();
-            }
             if let Some(apps) = &xdata {
                 for (app, groups) in apps {
                     // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model; on
@@ -1013,7 +1009,7 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
-    let (_, common, mut kind, _) = match entity_from_list(ctx, list) {
+    let (_, mut common, mut kind, _) = match entity_from_list(ctx, list) {
         Ok(x) if usable_layer(ctx, &x.1.layer) => x,
         _ => return Ok(Flow::Value(Value::Nil)),
     };
@@ -1040,7 +1036,9 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let space = ctx.s.space();
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
-    // A layer entmake names that doesn't exist yet is created.
+    // A layer entmake names that doesn't exist yet is created, named without edge spaces as
+    // LAYER names one. (A member of a block being defined keeps its name until ENDBLK.)
+    common.layer = d.new_layer_name(&common.layer).to_string();
     d.ensure_layer(&common.layer);
     match d.add(&space, common, kind) {
         Ok(_) => {
@@ -1217,8 +1215,9 @@ fn begin_block(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
 const MAX_PENDING_BLOCK_ENTITIES: usize = 1_000_000;
 
 /// `entmake` of an ENDBLK list: add the block begun to the drawing (redefining one of the same
-/// name) and return its name, generated for an anonymous block. nil without one begun, or when
-/// its entities reference the block itself.
+/// name) and return its name, generated for an anonymous block. nil without one begun, when its
+/// entities reference the block itself, or when one is on a layer of a blank name that the drawing
+/// no longer has.
 fn end_block(ctx: &mut Ctx<'_>) -> Value {
     let Some((mut b, ents)) = ctx.env.pending_block.take() else { return Value::Nil };
     let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
@@ -1243,6 +1242,11 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     }
     if let Some(why) = crate::cmd::blocks::roomtag::invalid_redefinition(d, &b.name, ents.iter()) {
         ctx.s.echo(why);
+        return Value::Nil;
+    }
+    // A blank layer name is only good for a layer the drawing still holds. Before the loop, so
+    // that a refused definition makes no layer.
+    if ents.iter().any(|e| e.common.layer.trim().is_empty() && d.layer(&e.common.layer).is_none()) {
         return Value::Nil;
     }
     for mut e in ents {
@@ -1429,6 +1433,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    common.layer = d.new_layer_name(&common.layer).to_string();
     d.ensure_layer(&common.layer);
     let ok = d
         .modify_entity(h, |e| {
