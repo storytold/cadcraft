@@ -109,7 +109,7 @@ impl CadApp {
                     None
                 }
             };
-            let r = self.run("recover", open(claimed.as_deref().unwrap_or(path)));
+            let mut r = self.run("recover", open(claimed.as_deref().unwrap_or(path)));
             let uid = r.as_ref().ok().and_then(|r| r.get("uid")).and_then(Value::as_u64);
             match (claimed, uid, &mut self.autosave) {
                 (Some(claimed), Some(uid), Some(saver)) => saver.adopt(&self.session, uid, &claimed),
@@ -118,9 +118,19 @@ impl CadApp {
                     Ok(now) => self.recovery.items.iter_mut().filter(|item| item.path == path).for_each(|item| item.path.clone_from(&now)),
                     Err(e) => log::warn!("autosave: can't give {claimed} its old name back: {e}"),
                 },
-                // The file stays another app's, so the drawing gets one of its own now.
-                (None, Some(_), Some(saver)) => {
-                    saver.save_now(&self.session);
+                // The file stays another app's, so the drawing gets one of its own now, if it can.
+                (None, Some(uid), Some(saver)) => {
+                    if !saver.protect(&self.session, uid) {
+                        let warning = unprotected();
+                        self.session.echo(warning.clone());
+                        self.set_status(warning.clone());
+                        if let Ok(Value::Object(r)) = &mut r {
+                            match r.get_mut("warnings").and_then(Value::as_array_mut) {
+                                Some(list) => list.push(json!(warning)),
+                                None => _ = r.insert("warnings".into(), json!([warning])),
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -246,6 +256,12 @@ impl CadApp {
 #[cfg(not(target_arch = "wasm32"))]
 fn taken() -> String {
     crate::tl!("Another CADCraft window has already opened or discarded this drawing.").to_string()
+}
+
+/// What a recovered drawing without a recovery copy of its own is opened with.
+#[cfg(not(target_arch = "wasm32"))]
+fn unprotected() -> String {
+    crate::tl!("This recovered drawing has no new recovery copy: changes would be lost if CADCraft stopped. Save it now with Save As.").to_string()
 }
 
 /// `secs` since 1970 as `YYYY-MM-DD HH:MM` (UTC). Past chrono's year 262143 range the proleptic

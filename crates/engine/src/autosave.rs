@@ -567,6 +567,20 @@ mod native {
             writes
         }
 
+        /// Autosave drawing `uid` right away as [`Autosaver::save_now`] does, wait for its file, and
+        /// return whether it now has a recovery copy no other window can take: written (never when
+        /// SAVETIME is 0) and marked as this running app's.
+        pub fn protect(&mut self, s: &Session, uid: u64) -> bool {
+            self.save_now(s);
+            let (own, others) = std::mem::take(&mut self.running).into_iter().partition::<Vec<_>, _>(|(id, _)| *id == uid);
+            self.running = others;
+            for (uid, h) in own {
+                self.settle(uid, h);
+            }
+            let file = self.docs.get(&uid).and_then(|t| t.file.as_deref());
+            !self.failed.contains_key(&uid) && file.is_some_and(|f| Path::new(f).is_file() && !left_behind(f))
+        }
+
         /// Whether a background write hasn't finished yet. Its file can exist before it finishes
         /// (the folder is synced after the rename), and until [`Autosaver::reap`] takes it in, the
         /// drawing is left out of planning.

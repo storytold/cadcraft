@@ -116,6 +116,45 @@ fn a_drawing_whose_file_cannot_be_taken_over_gets_one_of_its_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Without a recovery copy of its own the drawing opens with a warning, in the window and in the
+/// command's result; the file left behind stays, and SAVETIME 0 still writes nothing.
+#[test]
+fn a_recovered_drawing_without_a_new_copy_opens_with_a_warning() {
+    let (_turn, dir) = folder("unprotected");
+    let left = dir.join("Plan.dxf_1-a_3.sv$");
+    std::fs::write(&left, b"0\nEOF\n").unwrap();
+    // No lock file can be made while a folder holds its name, so the file can't be claimed.
+    let block_lock = |instance: &str| std::fs::create_dir(dir.join(format!("{instance}.lock"))).unwrap();
+    let minutes = autosave::savetime();
+
+    autosave::set_savetime(0);
+    block_lock("2-a");
+    let mut off = window(&dir, "2-a");
+    let listed_file = json!({ "action": "open", "path": off.recovery.items[0].path });
+    let by_command = off.run("drawingrecovery", listed_file);
+    let mut by_list = window(&dir, "2-a");
+    let opened = by_list.recover_item(0);
+    autosave::set_savetime(minutes);
+    opened.unwrap();
+    let result = by_command.unwrap();
+    let warning = result["warnings"].as_array().and_then(|w| w.last()?.as_str()).expect("a warning in the result");
+    let shown = |app: &CadApp| app.status.as_ref().map(|(text, _)| text.clone());
+    assert_eq!([shown(&off), shown(&by_list)], [Some(warning.to_string()), Some(warning.to_string())]);
+    assert!(off.autosave.as_ref().unwrap().files().is_empty() && left.exists(), "autosave stays off, the file stays");
+
+    // Autosave is on, but its folder can't be made: a file holds the name.
+    block_lock("3-b");
+    let mut full = window(&dir, "3-b");
+    std::fs::write(dir.join("file"), b"").unwrap();
+    autosave::set_savefilepath(&dir.join("file").to_string_lossy());
+    let opened = full.recover_item(0);
+    autosave::set_savefilepath(&dir.to_string_lossy());
+    opened.unwrap();
+    assert_eq!(shown(&full).as_deref(), Some(warning));
+    assert!(left.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn recovery_list_opens_copies_and_discards_files() {
     let (_turn, dir) = folder("ui");
