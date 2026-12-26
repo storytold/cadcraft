@@ -1941,57 +1941,60 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         return action;
     }
     if ok {
-        // With several ticked, each sheet plots with its own page setup, also the one of a preview.
-        let several = st.sheets.len() > 1;
-        let sheets = if from_preview { std::slice::from_ref(&st.target) } else { st.sheets.as_slice() };
-        let mut params = match app.session.doc() {
-            _ if several => sheets_params(sheets),
-            Ok(d) if export => export_params(d, &st, None),
-            _ => plot_params(&st, None),
-        };
-        let cmd = plot_dialog(export);
-        let what = if sheets.len() > 1 { crate::tf!("{n} sheets", n = sheets.len()) } else { st.target.clone() };
-        // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
-        // printer listed since prints rather than asking for a file, and one gone since (a user
-        // plotter of that name, say) asks for one. The file type follows that device too.
-        // Several sheets always make a PDF file; Export to PDF names no device (Model's saved
-        // device, a PNG or a printer, has no say in an export), so it does too.
-        let found = if export { None } else { cadcraft_engine::cmd::plotters::find_device(&st.page.device) };
-        let printer = !several && found.as_ref().is_some_and(|d| d.system);
-        let ext = if several || export { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
-        // Also with one sheet left (a plot from the preview): a file name of an image format is
-        // refused, as it is for the several sheets, rather than plotted as that image.
-        if several && let Some(o) = params.as_object_mut() {
-            o.insert("output".into(), json!("pdf"));
-        }
-        if printer {
-            if let Some(o) = params.as_object_mut() {
-                o.insert("copies".into(), json!(st.copies.max(1)));
-            }
-            run_plot(app, cmd, params, &what);
-        } else if app.services.pick_save.is_some() {
-            let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
-            let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            let stem = stem.unwrap_or_else(|| "Drawing".into());
-            let suggested = if export {
-                format!("{stem}.{ext}")
-            } else {
-                format!("{stem}-{}.{ext}", if sheets.len() > 1 { "sheets" } else { st.target.as_str() })
-            };
-            // Cancelling the file dialog keeps the Plot dialog open with its settings.
-            let _ = app.pick_then(Pick::Save(suggested), move |app, path| {
-                let mut params = params;
-                if let Some(o) = params.as_object_mut() {
-                    o.insert("path".into(), json!(path));
-                }
-                run_plot(app, cmd, params, &what);
-                Ok(Value::Null)
-            });
-        } else {
-            run_plot(app, cmd, params, &what);
-        }
+        plot_now(app, &st, export, from_preview);
     }
     action
+}
+
+/// Plot what the dialog holds: OK clicked there, or Print... in a preview it opened (`from_preview`
+/// plots only the sheet that preview showed, also with several ticked). With several ticked,
+/// each sheet plots with its own page setup.
+fn plot_now(app: &mut CadApp, st: &PlotState, export: bool, from_preview: bool) {
+    let several = st.sheets.len() > 1;
+    let sheets = if from_preview { std::slice::from_ref(&st.target) } else { st.sheets.as_slice() };
+    let mut params = match app.session.doc() {
+        _ if several => sheets_params(sheets),
+        Ok(d) if export => export_params(d, st, None),
+        _ => plot_params(st, None),
+    };
+    let cmd = plot_dialog(export);
+    let what = if sheets.len() > 1 { crate::tf!("{n} sheets", n = sheets.len()) } else { st.target.clone() };
+    // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
+    // printer listed since prints rather than asking for a file, and one gone since (a user
+    // plotter of that name, say) asks for one. The file type follows that device too.
+    // Several sheets always make a PDF file; Export to PDF names no device (Model's saved
+    // device, a PNG or a printer, has no say in an export), so it does too.
+    let found = if export { None } else { cadcraft_engine::cmd::plotters::find_device(&st.page.device) };
+    let printer = !several && found.as_ref().is_some_and(|d| d.system);
+    let ext = if several || export { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
+    // Also with one sheet left (a plot from the preview): a file name of an image format is
+    // refused, as it is for the several sheets, rather than plotted as that image.
+    if several && let Some(o) = params.as_object_mut() {
+        o.insert("output".into(), json!("pdf"));
+    }
+    if printer {
+        if let Some(o) = params.as_object_mut() {
+            o.insert("copies".into(), json!(st.copies.max(1)));
+        }
+        run_plot(app, cmd, params, &what);
+    } else if app.services.pick_save.is_some() {
+        let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
+        let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
+        let stem = stem.unwrap_or_else(|| "Drawing".into());
+        let suggested =
+            if export { format!("{stem}.{ext}") } else { format!("{stem}-{}.{ext}", if sheets.len() > 1 { "sheets" } else { st.target.as_str() }) };
+        // Cancelling the file dialog keeps the Plot dialog open with its settings.
+        let _ = app.pick_then(Pick::Save(suggested), move |app, path| {
+            let mut params = params;
+            if let Some(o) = params.as_object_mut() {
+                o.insert("path".into(), json!(path));
+            }
+            run_plot(app, cmd, params, &what);
+            Ok(Value::Null)
+        });
+    } else {
+        run_plot(app, cmd, params, &what);
+    }
 }
 
 /// Run `cmd` (`plot` or `exportpdf`, also the name of its dialog) with the Plot dialog's settings:
