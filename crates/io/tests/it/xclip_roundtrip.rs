@@ -174,7 +174,8 @@ fn hostile_spatial_filters_do_not_panic() {
 }
 
 /// Verifies that a `SPATIAL_FILTER` with a non-identity boundary transform matrix is preserved
-/// across DXF and DWG round-trips (R2004, R2010, R2018), while a sheared filter stays foreign.
+/// across DXF and DWG round-trips (R2004, R2010, R2018), and that a sheared one clips to the
+/// slanted outline (#4826).
 #[test]
 fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
     let mut d = Drawing::new_metric();
@@ -224,16 +225,40 @@ fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
         same(&clips(&dwg_back), &clips(&loaded));
     }
 
-    // Index 13 = Matrix 2 row 0, col 1 (shear term c). A sheared filter cannot be represented
-    // losslessly as a planar 2D clip and must remain in `foreign.objects` untouched.
+    // Index 13 = Matrix 2 row 0, col 1 (shear term c).
     lines[g40_indices[13]] = "0.5".to_string();
     let sheared_dxf = lines.join("\r\n") + "\r\n";
-    let sheared_loaded = read(sheared_dxf.as_bytes(), "a.dxf").unwrap();
-    assert!(clips(&sheared_loaded)[0].is_none(), "sheared filter must not be converted into a lossy clip");
-    assert!(
-        sheared_loaded.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("SPATIAL_FILTER")),
-        "sheared SPATIAL_FILTER must be preserved in foreign objects"
-    );
+    let from_dxf = read(sheared_dxf.as_bytes(), "a.dxf").unwrap();
+    let from_dwg = read(&craft_dwg::dxf_to_dwg_as(sheared_dxf.as_bytes(), "AC1032").unwrap(), "a.dwg").unwrap();
+    // The file's rectangle: the clip's corners on the reference at (150, 0).
+    let (low, high) = (Vec2::new(170.0, 20.0), Vec2::new(230.0, 80.0));
+    let to_boundary = |p: Vec2| Vec2::new(p.x + 0.5 * p.y + 10.0, p.y + 5.0);
+    let outline = [low, Vec2::new(high.x, low.y), high, Vec2::new(low.x, high.y)];
+    // Without the clip's frame, which reaches past what the clip leaves of the block.
+    let visible = |d: &Drawing| {
+        let mut d = d.clone();
+        d.header.set_i64("XCLIPFRAME", 0);
+        cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default()).bounds
+    };
+    for d in [&from_dxf, &from_dwg] {
+        let clip = clips(d)[0].clone().expect("a sheared filter clips");
+        assert_eq!(clip.points.len(), outline.len());
+        for (p, q) in clip.points.iter().zip(outline) {
+            assert!(to_boundary(Vec2::new(p.x + 150.0, p.y)).near(q, 1e-9), "{p:?}");
+        }
+        // The block's diagonal, from (150, 0) to (250, 100), shows only inside the outline: from
+        // its lower side y = 15 to its slanted side x = 220 - y / 2.
+        let shown = visible(d);
+        assert!(shown.min.near(Vec2::new(165.0, 15.0), 1e-6), "{shown:?}");
+        assert!(shown.max.near(Vec2::new(590.0 / 3.0, 140.0 / 3.0), 1e-6), "{shown:?}");
+        for name in ["resaved.dxf", "resaved.dwg"] {
+            for v in [Version::R2004, Version::R2010, Version::R2018] {
+                let back = read(&save(d, name, v), name).unwrap();
+                same(&clips(&back), &clips(d));
+                assert!(visible(&back).min.near(shown.min, 1e-6) && visible(&back).max.near(shown.max, 1e-6), "{name}");
+            }
+        }
+    }
 }
 
 /// Verifies that rotated `INSERT` references with uniform, non-uniform, and mirrored scales
