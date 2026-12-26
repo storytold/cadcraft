@@ -28,6 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layer.new", "New Layer", run_new).params("{name, color?, linetype?, lineweight? (mm), current?: bool}"),
         CommandSpec::new("layer.set", "Set Layer Properties", run_set)
             .params("{name, on?, frozen?, locked?, plot? (never true for Defpoints), color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
+        CommandSpec::new("layer.setmany", "Set Layer Properties", run_set_many).params("{names, properties}"),
         CommandSpec::new("layer.current", "Make Current", run_current)
             .menu(&["Format", "Layer Tools", "Make Current"])
             .alias(&["clayer"])
@@ -126,7 +127,7 @@ fn run_list(s: &mut Session, _p: &Value) -> Result<Value> {
 pub fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
     let mut set = std::collections::HashSet::new();
     let ents = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
-    for e in ents.take(5_000_000) {
+    for e in ents {
         if !set.contains(&e.common.layer.to_ascii_lowercase()) {
             set.insert(e.common.layer.to_ascii_lowercase());
         }
@@ -246,6 +247,61 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+fn run_set_many(s: &mut Session, p: &Value) -> Result<Value> {
+    let names = p.get("names").and_then(Value::as_array).ok_or_else(|| bad("layer.setmany", "names required"))?;
+    let props = p.get("properties").filter(|v| v.is_object()).ok_or_else(|| bad("layer.setmany", "properties required"))?;
+    if props.get("newName").is_some() || names.is_empty() {
+        return Err(bad("layer.setmany", "invalid grouped edit"));
+    }
+    let d = s.doc()?;
+    let cur = d.header.str("CLAYER", "0");
+    for key in ["on", "frozen", "locked", "plot", "newVpFreeze"] {
+        if props.get(key).is_some_and(|v| !v.is_boolean()) {
+            return Err(bad("layer.setmany", format!("invalid {key}")));
+        }
+    }
+    for key in ["plotStyle", "linetype", "description"] {
+        if props.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(bad("layer.setmany", format!("invalid {key}")));
+        }
+    }
+    if props.get("transparency").is_some_and(|v| v.as_u64().is_none()) {
+        return Err(bad("layer.setmany", "invalid transparency"));
+    }
+    let lt = loaded_linetype(d, "layer.setmany", props)?;
+    let mut updates = Vec::new();
+    let mut skipped_plot = false;
+    let mut non_plot_props = props.clone();
+    if let Some(map) = non_plot_props.as_object_mut() {
+        map.remove("plot");
+    }
+    for name in names {
+        let name = name.as_str().ok_or_else(|| bad("layer.setmany", "invalid name"))?;
+        let mut l = d.layer(name).or_else(|| d.layer(name.trim())).cloned().ok_or_else(|| bad("layer.setmany", "unknown layer"))?;
+        let skip_plot = Layer::never_plots(&l.name) && props.get("plot").and_then(Value::as_bool) == Some(true);
+        skipped_plot |= skip_plot;
+        apply(&mut l, if skip_plot { &non_plot_props } else { props })?;
+        if let Some(lt) = &lt {
+            l.linetype.clone_from(lt);
+        }
+        if props.get("frozen").and_then(Value::as_bool) == Some(true) && l.name.eq_ignore_ascii_case(&cur) {
+            return Err(bad("layer.setmany", "cannot freeze the current layer"));
+        }
+        if d.layer(&l.name).is_some_and(|old| *old != l) {
+            updates.push(l);
+        }
+    }
+    if !updates.is_empty() {
+        let d = s.doc_mut()?;
+        for l in updates {
+            if let Some(dst) = d.layer_mut(&l.name) {
+                *dst = l;
+            }
+        }
+    }
+    if skipped_plot { Ok(json!({"message": NEVER_PLOTS})) } else { ok() }
+}
+
 fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.set", "`name` is required"))?.to_string();
     let new_name = str_param(p, "newName").map(str::to_string);
@@ -362,14 +418,22 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
-    let d = s.doc_mut()?;
+    let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?;
+    let d = s.doc()?;
+    if d.refedit.is_some() || s.state()?.block_edit.as_ref().is_some_and(|b| !b.current) {
+        return Err(bad("layer.delete", "finish REFEDIT or the Block Editor before deleting layers"));
+    }
+    let name = d.layer(name).or_else(|| d.layer(name.trim())).ok_or_else(|| bad("layer.delete", "unknown layer"))?.name.clone();
     if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
+    }
+    if merge::xref_layer(&name) {
+        return Err(bad("layer.delete", "cannot delete an xref-dependent layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
+    let d = s.doc_mut()?;
     d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
     ok()

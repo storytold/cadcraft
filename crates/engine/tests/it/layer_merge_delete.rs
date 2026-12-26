@@ -117,6 +117,39 @@ fn laymrg_refusals() {
 }
 
 #[test]
+fn laymrg_respects_exact_layer_names_and_rejects_oversized_lists() {
+    let mut s = Session::new();
+    for name in ["Source", " Source ", "Target", " Target "] {
+        s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new(name));
+    }
+    line_on(&mut s, " Source ", 0.0);
+    line_on(&mut s, "Source", 1.0);
+    let r = s.execute("laymrg", &json!({"from":[" Source "],"to":" Target "})).unwrap();
+    assert_eq!(r["into"], " Target ");
+    assert!(s.doc().unwrap().layer(" Source ").is_none());
+    assert_eq!(count(&s, "Source"), 1);
+    assert_eq!(count(&s, " Target "), 1);
+    assert_eq!(count(&s, "Target"), 0);
+    let before = s.doc().unwrap().clone();
+    assert!(s.execute("laymrg", &json!({"from":vec!["Source"; 10_001],"to":"Target"})).is_err());
+    assert_eq!(s.doc().unwrap(), &before);
+}
+
+#[test]
+fn laymrg_refuses_to_transfer_layers_during_refedit() {
+    let mut s = drawing();
+    let reference = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("refedit", &json!({"handle":reference})).unwrap();
+    let before = s.doc().unwrap().clone();
+    let err = s.execute("laymrg", &json!({"from":["A"],"to":"B"})).unwrap_err();
+    assert!(err.to_string().contains("REFEDIT"), "{err}");
+    assert_eq!(s.doc().unwrap(), &before);
+    s.execute("refclose", &json!({"option":"discard"})).unwrap();
+    assert!(s.doc().unwrap().layer("A").is_some());
+    assert!(s.execute("laymrg", &json!({"from":["A"],"to":"B"})).is_ok());
+}
+
+#[test]
 fn laydel_deletes_the_layer_and_its_objects() {
     let mut s = drawing();
     let undo = s.state().unwrap().undo.len();
@@ -171,4 +204,95 @@ fn renaming_a_layer_repoints_viewport_lists() {
     assert_eq!(viewport_lists(&s), vec![(vec!["Murs".to_string(), "C".to_string()], vec!["Cloisons".to_string()])]);
     s.undo().unwrap();
     assert_eq!(viewport_lists(&s), vec![(vec!["Murs".to_string(), "C".to_string()], vec!["B".to_string()])], "undo brings the old name back");
+}
+
+#[test]
+fn grouped_layer_edits_reject_invalid_types_atomically() {
+    let mut s = drawing();
+    for properties in [json!({"locked": true, "frozen": "true"}), json!({"locked": true, "linetype": 5})] {
+        let undo = s.state().unwrap().undo.len();
+        assert!(s.execute("layer.setmany", &json!({"names": ["A", "B"], "properties": properties})).is_err());
+        assert!(!s.doc().unwrap().layer("A").unwrap().locked);
+        assert!(!s.doc().unwrap().layer("B").unwrap().locked);
+        assert_eq!(s.state().unwrap().undo.len(), undo);
+    }
+    s.execute("layer.setmany", &json!({"names": ["A", "B"], "properties": {"locked": true}})).unwrap();
+    assert!(s.doc().unwrap().layer("A").unwrap().locked);
+    assert!(s.doc().unwrap().layer("B").unwrap().locked);
+}
+
+#[test]
+fn laymrg_transfers_mleader_attribute_layers() {
+    let mut s = drawing();
+    s.execute("mleader", &json!({"points": [[0, 0], [10, 5]], "block": "Part"})).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    let mut attrib: cadcraft_engine::doc::Attrib = serde_json::from_value(json!({
+        "tag": "A", "text": {"insert": cadcraft_engine::geom::Vec3::ZERO, "height": 1.0, "value": "1"}
+    }))
+    .unwrap();
+    attrib.props.layer = Some("A".into());
+    assert!(s.doc_mut().unwrap().model.modify(h, |e| {
+        let EntityKind::MLeader(m) = &mut e.kind else { panic!("expected multileader") };
+        m.block.as_mut().unwrap().attribs.push(attrib);
+    }));
+    s.execute("laymrg", &json!({"from": ["A"], "to": "B"})).unwrap();
+    assert!(s.doc().unwrap().layer("A").is_none());
+    let e = s.doc().unwrap().model.iter().find(|e| e.handle == h).unwrap();
+    let EntityKind::MLeader(m) = &e.kind else { panic!("expected multileader") };
+    assert_eq!(m.block.as_ref().unwrap().attribs.last().unwrap().props.layer.as_deref(), Some("B"));
+}
+
+#[test]
+fn grouped_edits_allow_unrelated_changes_to_a_frozen_current_layer() {
+    let mut s = drawing();
+    s.execute("layer.current", &json!({"name": "A"})).unwrap();
+    s.doc_mut().unwrap().layer_mut("A").unwrap().frozen = true;
+    s.execute("layer.setmany", &json!({"names": ["A", "B"], "properties": {"locked": true}})).unwrap();
+    assert!(s.doc().unwrap().layer("A").unwrap().locked);
+    assert!(s.doc().unwrap().layer("B").unwrap().locked);
+    assert!(s.doc().unwrap().layer("A").unwrap().frozen);
+    assert!(s.execute("layer.setmany", &json!({"names": ["B", "A"], "properties": {"frozen": true}})).is_err());
+    assert!(!s.doc().unwrap().layer("B").unwrap().frozen);
+}
+
+#[test]
+fn layer_transfer_and_empty_delete_refuse_named_block_editing() {
+    let mut s = drawing();
+    s.execute("bedit", &json!({"name":"Part"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    let undo = s.state().unwrap().undo.len();
+    for (command, params) in [("laymrg", json!({"from":["A"],"to":"B"})), ("layer.delete", json!({"name":"C"}))] {
+        let err = s.execute(command, &params).unwrap_err();
+        assert!(err.to_string().contains("Block Editor"), "{err}");
+    }
+    assert_eq!(s.doc().unwrap(), &before);
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+}
+
+#[test]
+fn grouped_plot_enable_skips_only_defpoints() {
+    let mut s = drawing();
+    assert!(s.doc().unwrap().layer("Defpoints").is_some());
+    s.execute("layer.set", &json!({"name":"A","plot":false})).unwrap();
+    let before = s.state().unwrap().undo.len();
+    let output = s.execute("layer.setmany", &json!({"names":["Defpoints","A"],"properties":{"plot":true,"locked":true}})).unwrap();
+    assert!(output["message"].as_str().unwrap().contains("Defpoints"));
+    assert!(s.doc().unwrap().layer("A").unwrap().plot);
+    assert!(!s.doc().unwrap().layer("Defpoints").unwrap().plot);
+    assert!(s.doc().unwrap().layer("Defpoints").unwrap().locked);
+    assert_eq!(s.state().unwrap().undo.len(), before + 1);
+    s.undo().unwrap();
+    assert!(!s.doc().unwrap().layer("A").unwrap().plot);
+    assert!(!s.doc().unwrap().layer("Defpoints").unwrap().locked);
+}
+
+#[test]
+fn grouped_edit_prefers_exact_layer_names_before_trimming() {
+    let mut s = drawing();
+    s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new(" A "));
+    s.execute("layer.setmany", &json!({"names":[" A "," B "],"properties":{"locked":true}})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.layer(" A ").unwrap().locked);
+    assert!(!d.layer("A").unwrap().locked);
+    assert!(d.layer("B").unwrap().locked);
 }

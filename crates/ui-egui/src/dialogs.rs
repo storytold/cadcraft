@@ -54,7 +54,12 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     match d.as_str() {
         "spacemouse" => crate::spacemouse::dialog(app, ctx, &mut open),
         "language" => language(app, ctx, &mut open),
-        "layers" => crate::layers::dialog(app, ctx, &mut open),
+        "layers" => {
+            open = false;
+            if let Err(error) = crate::docking::command(app, false, &json!({"operation":"open", "panel":"layerManager"})) {
+                app.set_status(error);
+            }
+        }
         "qselect" => crate::quick::qselect_dialog(app, ctx, &mut open),
         "parameters" => crate::parametric::parameters_dialog(app, ctx, &mut open),
         "dsettings" => dsettings(app, ctx, &mut open),

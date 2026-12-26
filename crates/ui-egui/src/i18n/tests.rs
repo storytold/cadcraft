@@ -619,6 +619,16 @@ fn live_switch_translates_the_shell_without_mutating_drawing_or_automation() {
     assert_eq!(crate::menus::tree(&app).first().unwrap().0, "File");
 }
 
+// Dock titles are supplied separately from the painted panel body.
+fn assert_layer_manager_render(app: &CadApp, text: &str, heading: &str) {
+    let panel = crate::docking::Panel::LayerManager;
+    assert_eq!(panel.id(), "layerManager");
+    assert_eq!(app.dock.test_panel_label(panel), Some(heading));
+    for source in ["Search for layer", "All Used Layers"] {
+        assert!(text.contains(tr(app.language(), source)), "{}: {source}: {text}", app.language());
+    }
+}
+
 #[test]
 fn dialogs_render_in_every_language_and_keep_their_source_ids() {
     for language in translated() {
@@ -635,13 +645,23 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
         ] {
             let mut app = CadApp::new(Session::new(), Services::default());
             app.ui.interface_language = Preference::parse(language.code).unwrap();
-            app.ui.dialog = Some(dialog.into());
+            if dialog == "layers" {
+                app.run("layer", serde_json::Value::Null).unwrap();
+            } else {
+                app.ui.dialog = Some(dialog.into());
+            }
             let ctx = egui::Context::default();
             crate::framework::install_headless(&ctx);
             app.logic(&ctx);
             let text = render(&mut app, &ctx);
-            assert!(text.contains(tr(app.language(), heading)), "{}: {dialog}: {text}", language.code);
-            assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+            if dialog == "layers" {
+                assert_layer_manager_render(&app, &text, tr(app.language(), heading));
+                assert!(app.ui.docking.layout().contains(&crate::docking::Panel::LayerManager));
+                assert!(app.ui.dialog.is_none());
+            } else {
+                assert!(text.contains(tr(app.language(), heading)), "{}: {dialog}: {text}", language.code);
+                assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+            }
         }
     }
 }
@@ -1205,13 +1225,23 @@ fn finnish_dialogs_render_with_stable_ids() {
     ] {
         let mut app = CadApp::new(Session::new(), Services::default());
         app.ui.interface_language = Preference::Finnish;
-        app.ui.dialog = Some(dialog.into());
+        if dialog == "layers" {
+            app.run("layer", serde_json::Value::Null).unwrap();
+        } else {
+            app.ui.dialog = Some(dialog.into());
+        }
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         app.logic(&ctx);
         let text = render(&mut app, &ctx);
-        assert!(text.contains(heading), "{dialog}: {text}");
-        assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+        if dialog == "layers" {
+            assert_layer_manager_render(&app, &text, heading);
+            assert!(app.ui.docking.layout().contains(&crate::docking::Panel::LayerManager));
+            assert!(app.ui.dialog.is_none());
+        } else {
+            assert!(text.contains(heading), "{dialog}: {text}");
+            assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+        }
     }
 }
 

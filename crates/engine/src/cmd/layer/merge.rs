@@ -54,7 +54,8 @@ fn source_refusal(d: &Drawing, name: &str, delete: bool) -> Option<String> {
 fn resolve_sources(d: &Drawing, cmd: &str, names: &[String], delete: bool) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        let l = d.layer(n.trim()).ok_or_else(|| bad(cmd, format!("no layer `{}`", n.trim())))?;
+        // Prefer the exact table name; typed names have historically allowed surrounding spaces.
+        let l = d.layer(n).or_else(|| d.layer(n.trim())).ok_or_else(|| bad(cmd, format!("no layer `{n}`")))?;
         if let Some(why) = source_refusal(d, &l.name, delete) {
             return Err(bad(cmd, why));
         }
@@ -78,11 +79,16 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, mut f: impl FnMut(&mut
     }
     for block in d.blocks.values_mut() {
         // Copy-on-write: only definitions that use the layers are touched.
-        if block.xref_path.is_none() && on_layers(&block.entities, set).next().is_some() {
+        if block.xref_path.is_none() && block.entities.iter().any(|e| references_layer(e, set)) {
             n += f(&mut std::sync::Arc::make_mut(block).entities);
         }
     }
     n
+}
+
+fn references_layer(e: &cadcraft_doc::Entity, set: &HashSet<String>) -> bool {
+    set.contains(&e.common.layer.to_ascii_lowercase())
+        || super::super::blocks::object_attribs(e).iter().any(|a| a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())))
 }
 
 fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Iterator<Item = Handle> + 'a {
@@ -155,9 +161,22 @@ fn lower_set(names: &[String]) -> HashSet<String> {
 /// `laymrg {from: [names] | name, to}`: move every object on the `from` layers to `to`, then
 /// delete the `from` layers. Merging away the current layer makes the target current.
 pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
-    let to = str_param(p, "to").map(str::trim).ok_or_else(|| bad("laymrg", "`to` is required"))?;
+    let to = str_param(p, "to").ok_or_else(|| bad("laymrg", "`to` is required"))?;
     let d = s.doc()?;
-    let target = d.layer(to).ok_or_else(|| bad("laymrg", format!("no layer `{to}`")))?.name.clone();
+    // A layer merge changes every local definition and deletes table records. REFEDIT also
+    // holds snapshots of released objects which a merge cannot rewrite safely.
+    if d.refedit.is_some() {
+        return Err(bad("laymrg", "finish REFEDIT before merging layers"));
+    }
+    if s.state()?.block_edit.as_ref().is_some_and(|b| !b.current) {
+        return Err(bad("laymrg", "finish the Block Editor before merging layers"));
+    }
+    if let Some(a) = p.get("from").and_then(Value::as_array)
+        && (a.len() > 10_000 || a.iter().any(|n| !n.is_string()))
+    {
+        return Err(bad("laymrg", "`from` must contain at most 10000 layer names"));
+    }
+    let target = d.layer(to).or_else(|| d.layer(to.trim())).ok_or_else(|| bad("laymrg", format!("no layer `{to}`")))?.name.clone();
     if xref_layer(&target) {
         return Err(bad("laymrg", format!("cannot merge into xref-dependent layer \"{target}\"")));
     }
@@ -168,9 +187,25 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let set = lower_set(&sources);
     let d = s.doc_mut()?;
     let moved = for_each_store(d, &set, |store| {
-        let hs: Vec<Handle> = on_layers(store, &set).collect();
+        let hs: Vec<Handle> = store.iter().filter(|e| references_layer(e, &set)).map(|e| e.handle).collect();
         for h in &hs {
-            store.modify(*h, |e| e.common.layer = target.clone());
+            store.modify(*h, |e| {
+                if set.contains(&e.common.layer.to_ascii_lowercase()) {
+                    e.common.layer.clone_from(&target);
+                }
+                let insert = match &mut e.kind {
+                    EntityKind::Insert(i) => Some(i),
+                    EntityKind::MLeader(m) => m.block.as_mut(),
+                    _ => None,
+                };
+                if let Some(i) = insert {
+                    for a in &mut i.attribs {
+                        if a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())) {
+                            a.props.layer = Some(target.clone());
+                        }
+                    }
+                }
+            });
         }
         hs.len()
     });
