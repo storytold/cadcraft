@@ -299,13 +299,74 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
-/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
+/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements. Before 2007 the texts of extended data fit it too.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
+    if dwg < Version::R2007 {
+        cut_long_xdata(&mut tags, &code_page(d, Version::R2000));
+    }
     bridge_markers(&mut tags);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
+
+/// Most bytes a DWG before 2007 holds in one text of extended data: its length is one byte, and a
+/// longer text would make the application's whole record unreadable.
+const DWG_MAX_XDATA_TEXT: usize = 255;
+
+/// Cut the extended data texts of `tags` that take more than [`DWG_MAX_XDATA_TEXT`] bytes in
+/// `code_page` (seven for a character it lacks), between characters. For each, what it belongs to:
+/// the object, by its name or handle, and the application.
+fn cut_long_xdata(tags: &mut [Tag], code_page: &str) -> Vec<String> {
+    let len = |text: &str| craft_dxf::write_ascii_in_page(&[Tag::s(1000, text)], code_page).len();
+    let empty = len("");
+    let mut cut = Vec::new();
+    let (mut kind, mut name, mut handle, mut app) = (String::new(), None, None, None);
+    for tag in tags {
+        match tag.code {
+            0 => (kind, name, handle, app) = (tag.str().trim().to_string(), None, None, None),
+            // An XRECORD has groups from 1000 too, without an application and with a longer limit.
+            1001 => app = Some(tag.str().to_string()),
+            code if code < 1000 => {
+                app = None;
+                match code {
+                    2 if name.is_none() => name = Some(tag.str().to_string()),
+                    5 | 105 if handle.is_none() => handle = Some(tag.str().to_string()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let Some(app) = app.as_deref().filter(|_| tag.code == 1000) else { continue };
+        let craft_dxf::Value::Str(text) = &mut tag.value else { continue };
+        // A character takes at most two escapes of seven bytes, so most texts need no measuring.
+        if text.len() * 14 <= DWG_MAX_XDATA_TEXT || len(text) - empty <= DWG_MAX_XDATA_TEXT {
+            continue;
+        }
+        let mut used = 0;
+        let end = text.char_indices().find_map(|(at, c)| {
+            used += len(c.encode_utf8(&mut [0; 4])) - empty;
+            (used > DWG_MAX_XDATA_TEXT).then_some(at)
+        });
+        let Some(end) = end else { continue };
+        text.truncate(end);
+        // Only a table record's group 2 is its own name.
+        let named = name.as_deref().filter(|n| !n.is_empty() && NAMED_RECORDS.contains(&kind.as_str()));
+        let object = named.map_or_else(|| format!("{kind} {}", handle.as_deref().unwrap_or_default()), |n| format!("{kind} \"{n}\""));
+        cut.push(if app.eq_ignore_ascii_case(dxf_ext::LAYER_DESCRIPTION_APP) && kind == "LAYER" {
+            format!("the description of {object}")
+        } else {
+            format!("a text of {app} on {object}")
+        });
+    }
+    cut
+}
+
+/// The symbol table records, whose group 2 is their name.
+const NAMED_RECORDS: [&str; 8] = ["LAYER", "LTYPE", "STYLE", "DIMSTYLE", "VIEW", "UCS", "APPID", "BLOCK_RECORD"];
+
+/// Most cut texts a note names; the rest are counted.
+const NAMED_CUTS: usize = 5;
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
 /// Hosts use this before saving and when reporting saves through their byte-only I/O hooks.
@@ -361,22 +422,36 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     fixed
 }
 
-/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
-/// more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
-pub fn dwg_notes(d: &Drawing) -> Vec<String> {
+/// What a DWG of `version` keeps of `d` only in part, as notes for the user: one counting the
+/// linetypes with more dash elements than a DWG counts, which it saves with their first
+/// [`DWG_MAX_LINETYPE_ELEMENTS`], and before 2007 one naming the extended data texts cut to what
+/// the file can hold. Empty when the DWG keeps them all whole.
+pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
-    if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
+    let short_texts = version < Version::R2007;
+    if !short_texts && d.linetypes.iter().all(|l| l.pattern.len() <= max) {
         return Vec::new();
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
-    match cut {
+    // them) and what extended data, so it does the counting.
+    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    let mut notes = match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
+    };
+    let texts = if short_texts { cut_long_xdata(&mut tags, &code_page(d, Version::R2000)) } else { Vec::new() };
+    if !texts.is_empty() {
+        let named = texts.iter().take(NAMED_CUTS).map(String::as_str).collect::<Vec<_>>().join("; ");
+        let more = match texts.len().saturating_sub(NAMED_CUTS) {
+            0 => String::new(),
+            n => format!("; and {n} more"),
+        };
+        notes.push(format!(
+            "DWG: shortened in the file, as a DWG before 2007 holds at most {DWG_MAX_XDATA_TEXT} bytes of each: {named}{more}. The open drawing keeps them whole; save as 2007 or later to keep them in the file."
+        ));
     }
+    notes
 }
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.

@@ -125,6 +125,29 @@ fn legacy_visualstyles_are_reported_where_the_file_leaves_them_out() {
     }
 }
 
+/// A layer description longer than a DWG before 2007 holds is shortened in that file only, and the
+/// save says whose; the version asked for decides, not the drawing's own.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_save_names_the_description_it_shortens() {
+    use cadcraft_engine::doc::Layer;
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("long-text-notes");
+    let mut d = Drawing::new_metric();
+    let text = "x".repeat(300);
+    d.layers.push(Layer { description: text.clone(), ..Layer::new("WALLS") });
+    let mut s = Session::empty();
+    s.open_drawing(d, "walls.dxf", None);
+    for (version, noted) in [("2004", true), ("2018", false)] {
+        let n = s.log.len();
+        let r = s.execute("saveas", &json!({ "path": dir.path_str("out.dwg"), "version": version })).unwrap();
+        assert_eq!(r["warnings"].to_string().contains("WALLS"), noted, "{version}: {r}");
+        assert_eq!(s.log[n..].iter().any(|l| l.contains("WALLS")), noted, "{version}: {:?}", &s.log[n..]);
+        assert!(s.doc().unwrap().layers.iter().any(|l| l.description == text), "{version}: the open drawing changed");
+    }
+}
+
 /// A linetype with more dash elements than a DWG counts is saved with its first 255, and each
 /// way of writing a DWG says so in one note (#1923, F-05); a DXF keeps it whole and says nothing.
 #[test]
