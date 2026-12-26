@@ -143,6 +143,52 @@ fn arc_continue_from_last_picked_end_of_three_point_arc() {
     }
 }
 
+#[test]
+fn arc_continuation_after_a_typed_angle_or_chord_uses_the_geometric_end() {
+    // Both end with LASTPOINT at the start. A negative chord selects the major CCW arc.
+    for (draw, y, x) in [("ARC C 0,0 5,0 A 90", 5.0, -3.0), ("arc.csl 0,0 5,0 -7.0710678118654755", -5.0, 3.0)] {
+        let mut s = Session::new();
+        s.cmdline(draw).unwrap();
+        s.script("LINE\n\n3\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+        assert!(near(l.a.xy(), 0.0, y) && near(l.b.xy(), x, y), "{draw}: {l:?}");
+    }
+}
+
+#[test]
+fn arc_continuation_keeps_clockwise_direction_after_an_unrelated_point() {
+    let mut s = Session::new();
+    s.cmdline("arc 0,0 1,1 2,0").unwrap();
+    s.cmdline("point 8,9").unwrap();
+    s.script("ARC\n\n3,-1\n").unwrap();
+    let a = as_arc(&last(&s));
+    assert!(near(a.center, 3.0, 0.0) && (a.sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "{a:?}");
+}
+
+#[test]
+fn arc_continuation_json_keeps_the_direction_of_each_clockwise_arc() {
+    let mut s = Session::new();
+    s.execute("arc.sca", &json!({"center": [0, 0], "start": [5, 0], "angle": -90})).unwrap();
+    s.execute("arc.continue", &json!({"end": [-5, 0]})).unwrap();
+    let a = as_arc(&last(&s));
+    assert!(near(a.end_point(), 0.0, -5.0) && near(a.start_point(), -5.0, 0.0), "{a:?}");
+    s.cmdline("point 8,9").unwrap();
+    s.script("LINE\n\n2\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), -5.0, 0.0) && near(l.b.xy(), -5.0, 2.0), "{l:?}");
+}
+
+#[test]
+fn arc_continuation_after_undo_uses_the_earlier_arcs_direction() {
+    let mut s = Session::new();
+    s.execute("arc", &json!({"p1": [0, 0], "p2": [1, 1], "p3": [2, 0]})).unwrap();
+    s.cmdline("arc 10,0 11,1 12,0").unwrap();
+    s.undo().unwrap();
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 2.0, 0.0) && near(l.b.xy(), 2.0, -3.0), "{l:?}");
+}
+
 // ---------------- CIRCLE ----------------
 
 #[test]

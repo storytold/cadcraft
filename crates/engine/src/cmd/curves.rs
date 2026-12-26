@@ -143,6 +143,21 @@ pub fn arc_ser(st: Vec2, en: Vec2, radius: f64) -> Option<Arc> {
     finite_arc(Arc::new(c, r, c.angle_to(st), c.angle_to(en)))
 }
 
+/// The end lies to the right of the start tangent (or the first chord of a three-point arc).
+pub(super) fn clockwise_turn(start: Vec2, dir: Vec2, end: Vec2) -> bool {
+    dir.cross(end - start) < 0.0
+}
+
+/// Keep ARC's drawing direction with the object, independently of LASTPOINT (which can
+/// still be the start after a typed angle or chord length, or belong to another command).
+pub(super) fn add_drawn_arc(s: &mut Session, kind: EntityKind, clockwise: bool) -> Result<Handle> {
+    let h = s.add_entity(kind)?;
+    if clockwise {
+        s.state_mut()?.clockwise_arcs.insert(h);
+    }
+    Ok(h)
+}
+
 /// Where the last line, arc or open polyline ended ([`last_curve_end`]).
 #[derive(Clone, Copy)]
 pub struct CurveEnd {
@@ -165,9 +180,8 @@ pub fn last_drawn_end(s: &Session) -> Option<CurveEnd> {
 }
 
 fn last_end(s: &Session, vertical: bool) -> Option<CurveEnd> {
-    let d = s.doc().ok()?;
-    let space = s.space();
-    let store = d.space(&space)?;
+    let state = s.try_state()?;
+    let store = state.doc.space(&s.space())?;
     for e in store.iter().collect::<Vec<_>>().into_iter().rev() {
         match &e.kind {
             EntityKind::Line(l) => {
@@ -178,11 +192,9 @@ fn last_end(s: &Session, vertical: bool) -> Option<CurveEnd> {
             }
             EntityKind::Arc(a) => {
                 let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
-                // Arcs are stored CCW: one drawn clockwise ended on its start point, so continue
-                // from the last picked point (LASTPOINT), leaving it in the drawing direction.
+                // A clockwise arc ended on the stored start, with the opposite tangent.
                 let end = |p: Vec2, dir: Vec2| Some(CurveEnd { at: p.to3(a.center.z), dir, arc: true });
-                let tol = 1e-9 * g.radius.max(1.0);
-                if g.start_point().near(s.last_point, tol) && !g.end_point().near(s.last_point, tol) {
+                if state.clockwise_arcs.contains(&e.handle) {
                     return end(g.start_point(), -Vec2::from_angle(g.start).perp());
                 }
                 return end(g.end_point(), Vec2::from_angle(g.end).perp());
