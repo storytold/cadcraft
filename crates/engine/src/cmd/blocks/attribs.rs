@@ -39,7 +39,7 @@ pub(super) fn attsync_spec() -> CommandSpec {
     CommandSpec::new("attsync", "Synchronize Attributes", run_attsync)
         .menu(&["Modify", "Object", "Attribute", "Synchronize Attributes"])
         .params(
-            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that carry a tag the block defines more than once with different values: the first value is kept, the others are dropped; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
+            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that lose a distinct value because a tag occurs more often than its definitions: matching occurrences are kept in order; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
         )
         .interactive(|_| Ok(Box::new(AttsyncM::default())))
 }
@@ -229,15 +229,28 @@ pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
         .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
 }
 
-/// The tags of `defs` that `ins` carries more than once with different values, of which
-/// [`synced`] keeps only the first.
+/// Report a tag once if an excess occurrence loses a value absent from the retained occurrences.
 fn conflicting_tags(defs: &[&Attrib], ins: &Insert) -> Vec<String> {
-    let kept = ins.attribs_by_tag();
-    if kept.len() == ins.attribs.len() {
+    if ins.attribs_by_tag().len() == ins.attribs.len() {
         return Vec::new();
     }
-    let differs = |a: &&Attrib| kept.get(&TagKey(&a.tag)).is_some_and(|k| k.text.value != a.text.value);
-    let mut tags: BTreeSet<TagKey<'_>> = ins.attribs.iter().filter(differs).map(|a| TagKey(&a.tag)).collect();
+    let mut slots = std::collections::BTreeMap::new();
+    for ad in defs {
+        let (remaining, _) = slots.entry(TagKey(&ad.tag)).or_insert_with(|| (0usize, BTreeSet::new()));
+        *remaining += 1;
+    }
+    let mut tags = BTreeSet::new();
+    for a in &ins.attribs {
+        let tag = TagKey(&a.tag);
+        if let Some((remaining, kept)) = slots.get_mut(&tag) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                kept.insert(a.text.value.as_str());
+            } else if !kept.contains(a.text.value.as_str()) {
+                tags.insert(tag);
+            }
+        }
+    }
     defs.iter().filter(|ad| tags.remove(&TagKey(&ad.tag))).map(|ad| ad.tag.clone()).collect()
 }
 
@@ -278,7 +291,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
     s.state_mut()?.expire_names();
     if !lost.is_empty() {
         s.echo(format!(
-            "Different values for one tag, only the first kept, in {} reference{}: {}",
+            "Excess attributes with distinct values dropped in {} reference{}: {}",
             lost.len(),
             if lost.len() == 1 { "" } else { "s" },
             super::attin::listed(&lost, "; ")

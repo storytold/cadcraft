@@ -120,7 +120,27 @@ fn attsync_keeps_repeated_tags_in_occurrence_order() {
         }
     })
     .unwrap();
-    s.execute("attsync", &json!({"name": "B"})).unwrap();
+    for check in [true, false] {
+        let r = s.execute("attsync", &json!({"name": "B", "check": check})).unwrap();
+        assert!(r.get("conflicts").is_none());
+    }
     let a = attribs(&s, h);
     assert_eq!(a.iter().map(|a| a.text.value.as_str()).collect::<Vec<_>>(), ["v", "MODEL"]);
+
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(ins) = &mut e.kind {
+                let mut extra = ins.attribs[1].clone();
+                extra.tag = "t".into();
+                extra.text.value = "extra".into();
+                ins.attribs.push(extra);
+            }
+        })
+        .unwrap();
+    for check in [true, false] {
+        let r = s.execute("attsync", &json!({"name": "B", "check": check})).unwrap();
+        assert_eq!(r["conflicts"], json!([{"reference": h.hex(), "tags": ["T"]}]));
+    }
+    assert_eq!(attribs(&s, h).len(), 2);
 }

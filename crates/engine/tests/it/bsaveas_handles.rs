@@ -382,3 +382,21 @@ fn saving_the_edited_block_under_another_spelling_is_no_copy() {
     run(&mut s, "bclose", json!({ "save": true }));
     assert_eq!(handles(s.doc().unwrap(), "DOOR"), of_door);
 }
+
+#[test]
+fn copied_uncached_field_respects_edits_to_the_loaded_text() {
+    let door = DOOR.replace("|0 ENDBLK", "|0 TEXT|5 60|102 {ACAD_XDICTIONARY|360 70|102 }|100 AcDbEntity|8 0|100 AcDbText|10 0.0|20 0.0|30 0.0|40 1.0|1 MODEL|100 AcDbText|0 ENDBLK")
+        .replace("|0 ENDSEC|0 EOF|", "|0 DICTIONARY|5 70|330 60|100 AcDbDictionary|3 ACAD_FIELD|360 71\
+        |0 DICTIONARY|5 71|330 70|100 AcDbDictionary|3 TEXT|360 72\
+        |0 FIELD|5 72|330 71|1 AcVar|2 %<\\AcVar ctab>%|0 ENDSEC|0 EOF|");
+    let mut s = editing(&door);
+    run(&mut s, "bsaveas", json!({"name":"GATE"}));
+    run(&mut s, "bclose", json!({"save":false}));
+    let d = s.doc().unwrap();
+    for name in ["DOOR", "GATE"] {
+        let text = d.block(name).unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::Text(_))).unwrap();
+        let field = d.foreign.text_field(text.handle).unwrap();
+        assert_eq!(field.text_for("MODEL", "SHEET").as_deref(), Some("SHEET"));
+        assert_eq!(field.text_for("HELLO", "SHEET"), None);
+    }
+}
