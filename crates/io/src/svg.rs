@@ -225,16 +225,16 @@ fn by_layer<'a>(list: &cadcraft_render::DisplayList, layers: &'a [cadcraft_doc::
 /// Whether the primitives written in `order` have one that covers others (a fill, an image, a
 /// mask) on the other side of some of them than in the drawing. Letters don't count: they hide
 /// next to nothing, and nearly every drawing has them.
-fn covers_moved(list: &cadcraft_render::DisplayList, order: impl DoubleEndedIterator<Item = usize> + Clone) -> bool {
+fn covers_moved(list: &cadcraft_render::DisplayList, order: &[usize]) -> bool {
     let letters: std::collections::HashSet<usize> = list.texts.iter().map(|t| t.prim as usize).collect();
     let covers =
         |i: usize| list.prims.get(i).is_some_and(|p| matches!(p.kind, Kind::Tris | Kind::Mask | Kind::Image { .. })) && !letters.contains(&i);
     // One drawn later stands before it, or one drawn earlier after it.
     let (mut latest, mut earliest) = (0, usize::MAX);
-    order.clone().any(|i| {
+    order.iter().any(|&i| {
         latest = latest.max(i);
         latest > i && covers(i)
-    }) || order.rev().any(|i| {
+    }) || order.iter().rev().any(|&i| {
         earliest = earliest.min(i);
         earliest < i && covers(i)
     })
@@ -308,13 +308,14 @@ fn render_list(
     let mut pictures = Pictures::default();
     // Without layer groups: everything as one run, in drawing order.
     let groups = layers.map_or_else(|| vec![("0", (0..list.prims.len()).collect())], |layers| by_layer(list, layers));
-    let covers_moved = covers_moved(list, groups.iter().flat_map(|(_, prims)| prims.iter().copied()));
     let mut written = 0;
+    // The primitives that wrote an element, in the order of the file.
+    let mut drawn = Vec::new();
     for (name, prims) in &groups {
         // A layer's elements are written apart first: one with none, such as a construction line
         // that misses the picture, gets no group.
         let page = layers.is_some().then(|| std::mem::replace(&mut writer, SvgWriter::fragment()));
-        for p in prims.iter().filter_map(|i| list.prims.get(*i)) {
+        for (i, p) in prims.iter().filter_map(|i| Some((*i, list.prims.get(*i)?))) {
             let before = writer.len();
             let c = p.display_rgb(white).hex();
             let op = opacity(p);
@@ -406,6 +407,9 @@ fn render_list(
                     }
                 }
             }
+            if layers.is_some() && writer.len() > before {
+                drawn.push(i);
+            }
             if p.kind != Kind::Mask {
                 geometry_bytes += writer.len() - before;
             }
@@ -426,7 +430,7 @@ fn render_list(
         writer.close();
     }
     writer.close();
-    Output { svg: writer.finish(), undashed: list.undashed, has_geometry, covers_moved }
+    Output { svg: writer.finish(), undashed: list.undashed, has_geometry, covers_moved: covers_moved(list, &drawn) }
 }
 
 /// The raster images written so far. The pixels of one drawn several times (through several
@@ -725,10 +729,13 @@ mod tests {
                     EntityKind::Solid(cadcraft_doc::Solid {
                         corners: [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0)],
                     })
+                } else if *layer == "outside" {
+                    EntityKind::XLine(cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) })
                 } else {
                     EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(20.0, 20.0, 0.0) })
                 };
-                d.add(&Space::Model, Common { layer: (*layer).into(), ..Common::default() }, kind).unwrap();
+                let layer = if *layer == "outside" { "Cut" } else { layer };
+                d.add(&Space::Model, Common { layer: layer.into(), ..Common::default() }, kind).unwrap();
             }
             let o = SvgOptions { layer_groups: true, ..SvgOptions::default() };
             render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().covers_moved
@@ -737,5 +744,6 @@ mod tests {
         assert!(moved(&["Fill", "Cut", "Fill"]), "under a line it covered");
         assert!(!moved(&["Cut", "Fill"]));
         assert!(!moved(&["Cut", "Fold", "Cut"]), "lines cover nothing");
+        assert!(!moved(&["Cut", "Fill", "outside"]), "a line outside the picture is not written");
     }
 }
