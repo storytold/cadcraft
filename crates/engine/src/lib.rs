@@ -159,6 +159,8 @@ pub struct Session {
     echoed: u64,
     /// The message of the first input a running command refused ([`Session::take_refusal`]).
     refusal: Option<String>,
+    /// How many inputs a running command has refused, whoever gave them ([`Session::refuse`]).
+    refusals: u64,
     pub last_command: Option<String>,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
@@ -309,6 +311,7 @@ impl Session {
             log: Vec::new(),
             echoed: 0,
             refusal: None,
+            refusals: 0,
             last_command: None,
             last_paste_table: None,
             last_paste_image: None,
@@ -443,6 +446,7 @@ impl Session {
     /// Report an input the running command does not take; the command keeps asking.
     pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
         let m = msg.into();
+        self.refusals = self.refusals.wrapping_add(1);
         // What a LISP routine feeds a command itself is not an input of the person or client.
         if !self.program_input {
             self.refusal.get_or_insert_with(|| m.clone());
