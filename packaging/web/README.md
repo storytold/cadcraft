@@ -135,7 +135,8 @@ canvas.addEventListener("cadcraft:ready", () => {
 });
 // New files not stored yet, by name, with the latest request for each. The app isn't told when you
 // decline one: it counts the drawing as saved, and its next SAVE comes under the same name with
-// `saveAs: false`. Delete a name here when the user gives that file up.
+// `saveAs: false`. When the user gives that file up, delete its name here and call
+// `updateLeaveGuard()`.
 const unstored = new Map();
 let dirty = false;
 const updateLeaveGuard = () => warnBeforeLeaving(dirty || unstored.size > 0);
