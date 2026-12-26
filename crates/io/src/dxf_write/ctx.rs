@@ -156,7 +156,7 @@ impl Ctx {
     /// Annotative object `e` as its groups are written: at its default annotation scale (`None`:
     /// not written with contexts, as it is).
     pub(super) fn at_default(&self, e: &Entity) -> Option<Entity> {
-        self.anno.objs.get(&e.handle).map(|o| crate::dxf_anno::at_scale(e, crate::dxf_anno::default_factor(o)))
+        self.anno.objs.get(&e.handle).map(|o| crate::dxf_anno::at_default(e, o))
     }
     /// A native MULTILEADER's groups after its `AcDbMLeader` marker.
     pub(super) fn mleader_tags(&self, d: &Drawing, m: &MLeader) -> Vec<Tag> {

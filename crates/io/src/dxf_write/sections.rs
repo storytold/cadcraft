@@ -1430,7 +1430,7 @@ fn annotative_dimension_blocks(
     let (scales, default) = crate::dxf_anno::scales(d, e);
     let mut names = Vec::new();
     for s in &scales {
-        let at = crate::dxf_anno::at_scale(e, s.factor());
+        let at = crate::dxf_anno::at_scale(e, s.factor(), e.common.moved_at(&s.name));
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
         let ents = dim_block_entities(d, sdm, &e.common.layer, in_paper(d, e));
         let name = fresh_dim_name(d, n, taken);

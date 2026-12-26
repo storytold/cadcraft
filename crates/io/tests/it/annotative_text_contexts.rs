@@ -1258,3 +1258,61 @@ fn an_annotative_object_keeps_the_data_of_other_applications() {
         assert_eq!(contexts_of(&text, "30").len(), contexts);
     }
 }
+
+/// `d` read back from a DXF and, where there is one, from a DWG.
+fn saved_and_read(d: &Drawing) -> Vec<Drawing> {
+    let mut out = vec![cadcraft_io::read_dxf(save(d).as_bytes()).unwrap()];
+    #[cfg(not(target_arch = "wasm32"))]
+    out.push(cadcraft_io::read(&save_dwg(d, cadcraft_io::Version::R2018), "x.dwg").unwrap());
+    out
+}
+
+/// Aligned text has the height that fits it between its two points at every scale, so saving it
+/// at one of them doesn't make it smaller, however often.
+#[test]
+fn annotative_aligned_text_keeps_its_height_through_saves() {
+    let mut d = made();
+    let h = d.model.iter().next().unwrap().handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            t.halign = HAlign::Aligned;
+            t.align_pt = Some(Vec3::new(20.0, 0.0, 0.0));
+        }
+    })
+    .unwrap();
+    let height = |d: &Drawing| {
+        let EntityKind::Text(t) = &d.entity(h).unwrap().kind else { panic!("text") };
+        t.height
+    };
+    for first in saved_and_read(&d) {
+        for again in saved_and_read(&first) {
+            let (a, b) = (height(&first), height(&again));
+            // Between points 20 apart its size is not 50 times the one on paper, nor a 50th.
+            assert!((a - b).abs() < 1e-6 * a && a > 1.0, "{a} then {b}");
+        }
+    }
+}
+
+/// Two scales of one ratio are two places: text moved at the one is not moved at the other after
+/// a save.
+#[test]
+fn an_offset_stays_with_its_scale_when_another_has_its_ratio() {
+    let mut d = made();
+    let alt = AnnoScale::new("Alt", 1.0, 1.0);
+    d.scales.push(alt.clone());
+    let hs: Vec<Handle> = d.model.iter().map(|e| e.handle).collect();
+    for h in &hs {
+        d.modify_entity(*h, |e| {
+            e.common.anno_scales.push(alt.clone());
+            e.common.move_at("1:1", cadcraft_geom::Vec2::new(3.0, 4.0));
+        })
+        .unwrap();
+    }
+    for back in saved_and_read(&d) {
+        for h in &hs {
+            let c = &back.entity(*h).unwrap().common;
+            assert!(c.supports_scale("Alt") && c.moved_at("Alt").len() < 1e-6, "{h:?}: {:?}", c.anno_moves);
+            assert!(c.moved_at("1:1").dist(cadcraft_geom::Vec2::new(3.0, 4.0)) < 1e-6, "{h:?}: {:?}", c.anno_moves);
+        }
+    }
+}

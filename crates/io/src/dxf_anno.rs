@@ -97,22 +97,31 @@ fn by_alignment(t: &Text) -> bool {
 
 /// `e` at annotation scale `f`, as its groups are written there: sizes scaled (see
 /// [`cadcraft_doc::anno_scaled`]) and justified text's start point moved with its size about its
-/// alignment point. A dimension's definition gets that scale (DIMSCALE). The object's offset at
-/// that scale moves it there.
-pub(crate) fn at_scale(e: &Entity, f: f64) -> Entity {
+/// alignment point. A dimension's definition gets that scale (DIMSCALE). `by` moves it there: its
+/// offset at that scale, by the scale's name, as two scales can have one ratio.
+pub(crate) fn at_scale(e: &Entity, f: f64, by: cadcraft_geom::Vec2) -> Entity {
     let mut out = shared_at_scale(e, f);
-    cadcraft_doc::shift_position(&mut out.kind, e.common.moved_at_factor(f));
+    cadcraft_doc::shift_position(&mut out.kind, by);
     out
+}
+
+/// Whether `t` has the size that fits it between its two points, the same at every scale.
+fn sized_by_points(t: &Text) -> bool {
+    t.halign == HAlign::Aligned && t.align_pt.is_some()
 }
 
 /// [`at_scale`] at the object's shared position (without its offset there).
 fn shared_at_scale(e: &Entity, f: f64) -> Entity {
     let mut out = cadcraft_doc::anno_scaled(e, f);
-    if let (EntityKind::Text(t), EntityKind::Text(paper)) = (&mut out.kind, &e.kind)
-        && by_alignment(paper)
-        && let Some(a) = paper.align_pt
-    {
-        t.insert = a + (paper.insert - a) * f;
+    if let (EntityKind::Text(t), EntityKind::Text(paper)) = (&mut out.kind, &e.kind) {
+        if by_alignment(paper)
+            && let Some(a) = paper.align_pt
+        {
+            t.insert = a + (paper.insert - a) * f;
+        }
+        if sized_by_points(paper) {
+            t.height = paper.height;
+        }
     }
     out
 }
@@ -186,6 +195,8 @@ pub(crate) struct Context {
     handle: String,
     scale: String,
     factor: f64,
+    /// The object's offset at the scale.
+    by: cadcraft_geom::Vec2,
     default: bool,
     /// A dimension's `*D` block at this scale.
     block: Option<String>,
@@ -254,7 +265,7 @@ pub(crate) fn plan_one(
     for (i, s) in scales.iter().enumerate() {
         let Some(scale) = scale_handle(&s.name) else { continue };
         let block = blocks.and_then(|b| b.get(i)).cloned();
-        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), default: i == default, block });
+        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), by: e.common.moved_at(&s.name), default: i == default, block });
     }
     if contexts.is_empty() {
         return None;
@@ -276,6 +287,12 @@ pub(crate) fn plan_one(
 /// The factor `e` is written at (its default context's).
 pub(crate) fn default_factor(o: &Obj) -> f64 {
     o.contexts.iter().find(|c| c.default).map_or(1.0, |c| c.factor)
+}
+
+/// `e` as its own groups are written: at the scale of its default context.
+pub(crate) fn at_default(e: &Entity, o: &Obj) -> Entity {
+    let by = o.contexts.iter().find(|c| c.default).map_or(cadcraft_geom::Vec2::ZERO, |c| c.by);
+    at_scale(e, default_factor(o), by)
 }
 
 /// `AcadAnnotative` xdata marking an annotative object.
@@ -338,7 +355,7 @@ pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, bridge: bool, mleader: &
         out.push(Tag::i(290, i64::from(c.default)));
         out.push(Tag::s(100, "AcDbAnnotScaleObjectContextData"));
         out.push(Tag::s(340, c.scale.clone()));
-        context_groups(&mut out, d, &at_scale(e, c.factor), c, bridge, mleader);
+        context_groups(&mut out, d, &at_scale(e, c.factor, c.by), c, bridge, mleader);
     }
     out
 }
@@ -619,7 +636,9 @@ fn to_paper(e: &mut Entity, f: f64) {
             {
                 t.insert = a + (t.insert - a) * inv;
             }
-            t.height *= inv;
+            if !sized_by_points(t) {
+                t.height *= inv;
+            }
         }
         EntityKind::MText(t) => {
             t.height *= inv;
