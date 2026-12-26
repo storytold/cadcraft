@@ -154,7 +154,40 @@ fn a_jpeg_of_other_colours_is_read_but_not_kept() {
         }
     }
     assert!(decode(&named).unwrap().jpeg().is_none());
+    // Also when an Adobe header calls them YCbCr: the names decide the pixels, a PDF reader may go by the header.
+    let adobe = |file: &[u8]| with_segment(file, 0xee, b"Adobe\0\x64\0\0\0\0\x01");
+    assert!(decode(&adobe(&file)).unwrap().jpeg().is_some());
+    let r = decode(&adobe(&named)).unwrap();
+    assert_eq!(r.rgba(), decode(&named).unwrap().rgba());
+    assert!(r.jpeg().is_none());
     assert!(decode(&bytes(SIPS_PNG)).unwrap().jpeg().is_none());
+}
+
+/// `file` without its segments of `marker`.
+fn without_segments(file: &[u8], marker: u8) -> Vec<u8> {
+    let (mut out, mut at) = (file[..2].to_vec(), 2);
+    while file[at + 1] != 0xda {
+        let end = at + 2 + usize::from(u16::from_be_bytes([file[at + 2], file[at + 3]]));
+        if file[at + 1] != marker {
+            out.extend(&file[at..end]);
+        }
+        at = end;
+    }
+    [out, file[at..].to_vec()].concat()
+}
+
+/// A frame of Motion JPEG video leaves out the standard Huffman tables. `decode` knows them, a PDF reader need not.
+#[test]
+fn a_jpeg_without_its_huffman_tables_is_read_but_not_kept() {
+    // This file's tables are the standard ones.
+    let file = bytes(SIPS_JPEG);
+    let whole = decode(&file).unwrap();
+    let frame = with_segment(&without_segments(&file, 0xc4), 0xe0, b"AVI1\0\0\0\0\0\0\0\0\0\0");
+    let r = decode(&frame).unwrap();
+    assert_eq!(r.rgba(), whole.rgba());
+    assert!(whole.jpeg().is_some() && r.jpeg().is_none());
+    // A frame that does bring its tables is kept.
+    assert!(decode(&with_segment(&file, 0xe0, b"AVI1\0\0\0\0\0\0\0\0\0\0")).unwrap().jpeg().is_some());
 }
 
 /// An uncompressed RGB TIFF of one strip, laid out by hand: header, pixels, then the directory.

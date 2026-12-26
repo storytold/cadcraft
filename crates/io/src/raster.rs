@@ -71,11 +71,15 @@ pub fn decode(bytes: &[u8]) -> Result<Raster> {
 /// position among it), colour profiles, comments, thumbnails and anything after the picture are left out, and the
 /// headers that say how the colours are stored are written anew.
 /// `None` for a file a PDF reader could show differently from [`decode`]: other than 8-bit Huffman baseline,
-/// extended or progressive, other than grey or YCbCr, or not of `size`; also for one of more than `most` bytes.
+/// extended or progressive, other than grey or YCbCr, not of `size`, or without a Huffman table it uses (Motion
+/// JPEG frames leave them out); also for one of more than `most` bytes.
 fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len().min(most));
     out.extend_from_slice(bytes.get(..2).filter(|b| *b == [0xff, 0xd8])?);
     let (mut at, mut jfif, mut adobe, mut frame) = (2usize, false, None, None);
+    // The Huffman tables defined so far, by class (0 for DC, 1 for AC) and number as in the file.
+    let mut tables = Vec::new();
+    let mut progressive = false;
     loop {
         if *bytes.get(at)? != 0xff {
             return None;
@@ -117,11 +121,31 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
                     return None;
                 }
                 frame = Some(ids);
+                progressive = marker == 0xc2;
                 out.extend_from_slice(segment);
             }
-            // Quantisation and Huffman tables, and the restart interval.
-            0xdb | 0xc4 | 0xdd => out.extend_from_slice(segment),
+            0xc4 => {
+                // Each table: its class and number, how many codes there are of each of 16 lengths, and their values.
+                let mut rest = body;
+                while let Some((&[id, ref counts @ ..], values)) = rest.split_first_chunk::<17>() {
+                    rest = values.get(counts.iter().map(|n| usize::from(*n)).sum()..)?;
+                    tables.push(id);
+                }
+                out.extend_from_slice(segment);
+            }
+            // Quantisation tables and the restart interval.
+            0xdb | 0xdd => out.extend_from_slice(segment),
             0xda => {
+                let (&n, scan) = body.split_first()?;
+                let (parts, rest) = scan.split_at_checked(2 * usize::from(n))?;
+                let &[first, last, bits] = rest else { return None };
+                // A progressive scan holds DC or AC values; one that refines DC values has no codes.
+                let dc = !progressive || (first == 0 && bits >> 4 == 0);
+                let ac = !progressive || last > 0;
+                let known = |[_, t]: &[u8; 2]| (!dc || tables.contains(&(t >> 4))) && (!ac || tables.contains(&(0x10 | (t & 0xf))));
+                if !parts.as_chunks::<2>().0.iter().all(known) {
+                    return None;
+                }
                 out.extend_from_slice(segment);
                 // The scan's data runs to the next marker other than a restart; ff 00 is a data byte.
                 let data = bytes.get(at..)?;
@@ -137,7 +161,8 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>> {
     }
     let plain = match (frame?.as_slice(), adobe) {
         ([_], _) => true,
-        ([_, _, _], Some(transform)) => transform == 1,
+        // `decode` goes by names of R, G and B whatever the Adobe header says.
+        (ids @ [_, _, _], Some(transform)) => transform == 1 && ids != b"RGB",
         // Some readers go by component names of R, G and B, others by the JFIF header.
         (ids @ [_, _, _], None) => ids == [1, 2, 3] || (jfif && ids != b"RGB"),
         _ => false,
