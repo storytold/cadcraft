@@ -34,7 +34,7 @@ use super::{closed_loop, gap_tolerance, object_polys};
 /// Upper bound on the source objects of one loop that are traced (hostile files).
 const MAX_SOURCES: usize = 4096;
 /// Upper bound on new associative hatches checked against their objects in one command (bulk
-/// paste); the ones beyond it stop being associative.
+/// paste); the ones beyond it stop being associative, and a message says how many.
 pub(crate) const MAX_NEW_CHECKED: usize = 1000;
 
 /// The xdata application that keeps, one name per group 1000, the layers whose block parts an
@@ -676,9 +676,9 @@ pub(crate) fn refill_scaled(after: &mut Arc<Drawing>, before: &Drawing, scale: &
 fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>, pass: Pass) -> Vec<String> {
     let mut changes: Vec<(Handle, Followed)> = Vec::new();
     let mut notes = Vec::new();
+    let mut checked = 0;
     {
         let d: &Drawing = after;
-        let mut checked = 0;
         for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
             for e in store.iter() {
                 let EntityKind::Hatch(h) = &e.kind else { continue };
@@ -704,6 +704,13 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                 }
             }
         }
+    }
+    // The hatches past the limit were not checked, so they were unlinked: say so once.
+    if checked > MAX_NEW_CHECKED {
+        notes.push(format!(
+            "{} new associative hatches past the first {MAX_NEW_CHECKED} in one command are no longer associative.",
+            checked - MAX_NEW_CHECKED
+        ));
     }
     if changes.is_empty() {
         return notes;

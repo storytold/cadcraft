@@ -21,6 +21,7 @@ pub(crate) fn reverse_kind(k: &EntityKind) -> Option<EntityKind> {
 
 fn reverse(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     let mut n = 0;
+    let mut was = std::collections::HashMap::new();
     for h in hs {
         if curves::is_locked(s, *h) {
             continue;
@@ -29,8 +30,12 @@ fn reverse(s: &mut Session, hs: &[Handle]) -> Result<usize> {
         if let Some(k) = reverse_kind(&e.kind) {
             set_kind(s, *h, k)?;
             n += 1;
+            if let EntityKind::LwPolyline(p) = e.kind {
+                was.insert(*h, p);
+            }
         }
     }
+    crate::assoc::follow_step(s, &was, true)?;
     Ok(n)
 }
 
@@ -120,6 +125,23 @@ pub(crate) fn flatten_kind(k: &mut EntityKind) {
 }
 
 fn flatten(s: &mut Session, hs: &[Handle]) -> Result<usize> {
+    // Flattening zeroes an image's Z placement, which is a direct placement edit: a locked image
+    // it would move refuses the whole edit before anything changes. An image already flat keeps
+    // its placement, so it does not refuse the edit.
+    let mut moving = Vec::new();
+    {
+        let doc = s.doc()?;
+        for h in hs {
+            let Some(e) = doc.entity(*h) else { continue };
+            if let EntityKind::Image(i) = &e.kind
+                && e.common.image_position_locked()
+                && (i.insert.z != 0.0 || i.u.z != 0.0 || i.v.z != 0.0)
+            {
+                moving.push(*h);
+            }
+        }
+    }
+    crate::image_lock::refuse_moved(s, &moving, false)?;
     let mut n = 0;
     for h in hs {
         if curves::is_locked(s, *h) {
@@ -160,6 +182,9 @@ fn viewport_of(s: &Session, layout: &str, vp: Option<Handle>) -> Option<cadcraft
 }
 
 fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>) -> Result<(usize, Space, Space)> {
+    // A direct change of space (with the viewport's transform) is a placement edit: a locked
+    // image refuses the whole move, so nothing selected changes and no history is recorded.
+    crate::image_lock::refuse_moved(s, hs, false)?;
     let from = s.space();
     let (target, layout) = match (&from, to) {
         (Space::Model, t) => {

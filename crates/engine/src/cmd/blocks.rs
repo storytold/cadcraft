@@ -26,7 +26,9 @@ mod description;
 mod dyngrip;
 mod extract;
 pub(crate) mod refedit;
+pub(crate) mod roomtag;
 mod wblock;
+pub(crate) use wblock::renumber;
 mod xclip;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -46,6 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["i", "-insert", "ddinsert"])
             .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
+        roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
             .params("{references?: bool (default true; counting reads every object)} → {blocks: [{name, description, references?}], truncated} (the app opens the Blocks palette instead)")
             .enabled(has_doc)
@@ -217,7 +220,16 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     let d = s.doc()?;
     let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
     let name = name.as_str();
-    let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
+    // Converting or deleting moves the selection into the definition, so a directly selected
+    // locked picture would leave its space while still locked. Retain only copies, which the
+    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if keep != Keep::Retain {
+        let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
+        if !locked.is_empty() {
+            return Err(crate::image_lock::refusal(&locked));
+        }
+    }
+    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
     }
@@ -227,12 +239,15 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
+    if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
+        return Err(bad("block", why));
+    }
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
-    for mut e in ents {
-        e.handle = doc.new_handle();
+    renumber(doc, &mut ents);
+    for e in ents {
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));
@@ -793,7 +808,7 @@ impl Interactive for WblockPickM {
     }
 }
 
-mod insert_file;
+pub(in crate::cmd) mod insert_file;
 pub(crate) mod library;
 pub(crate) mod xref;
 
@@ -903,6 +918,8 @@ impl AttAsk {
 
 #[derive(Default)]
 struct InsertM {
+    /// Collect insertion answers for ROOMTAG, which places the reference and its link together.
+    collect_only: bool,
     stage: InsStage,
     name: Option<String>,
     at: Option<Vec2>,
@@ -966,6 +983,9 @@ impl InsertM {
             }
             self.stage = InsStage::Verify;
             return Ok(Step::Continue);
+        }
+        if self.stage == InsStage::Attribs && self.asked >= self.attdefs.len() && self.collect_only {
+            return Ok(Step::Done);
         }
         if self.stage == InsStage::Attribs
             && self.asked >= self.attdefs.len()
@@ -1065,7 +1085,7 @@ impl InsertM {
     /// definition comes before the insertion point and stays when INSERT is then cancelled, as in
     /// AutoCAD 2027.
     fn choose_file(&mut self, s: &mut Session, f: &insert_file::FileRef) -> Result<()> {
-        match f.define(s) {
+        match f.define(s, self.explode) {
             // The removed links, if any, are told on the command line.
             Ok((name, _)) => self.choose(s, &name),
             Err(e) => {
@@ -1197,6 +1217,9 @@ impl Interactive for InsertM {
             InsStage::BasePoint => Prompt::new("Specify base point", Accept::POINT),
             // Exploded, after the insertion point, it takes a number only.
             InsStage::PresetScale if self.at.is_some() => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
+            InsStage::PresetScale if self.collect_only => {
+                Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default(self.scale.map_or(1.0, |v| v.x).to_string())
+            }
             InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default("1"),
             InsStage::PresetAxis(i) => {
                 Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::POINT_OR_NUMBER).default("1")
@@ -1317,6 +1340,10 @@ impl Interactive for InsertM {
                         Ok(Step::Continue)
                     }
                     Input::Text(t) => self.preset_scale(s, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter if self.collect_only => {
+                        self.stage = InsStage::Point;
+                        Ok(Step::Continue)
+                    }
                     Input::Enter => self.preset_scale(s, 1.0),
                     _ => Err(EngineError::Other(TWO_POINTS.into())),
                 };

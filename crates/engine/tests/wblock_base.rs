@@ -1,5 +1,5 @@
-//! WBLOCK writes the drawing with its base point at the origin (INSBASE 0,0,0), for selected
-//! objects and for a block, where `base` overrides the block's own base point.
+//! WBLOCK writes the drawing with its base point at the origin in X and Y (INSBASE 0,0), for
+//! selected objects and for a block, where `base` overrides the block's own base point.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};

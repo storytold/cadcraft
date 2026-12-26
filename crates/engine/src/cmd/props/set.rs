@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
-    Transparency, VAlign, Viewport,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText,
+    Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -153,14 +153,15 @@ impl Prepared {
                         EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
                         _ => continue,
                     };
-                    // The text as this call leaves it: its contents, style, height, width factor
-                    // and rotation, where the call sets them too.
+                    // The text as this call leaves it: its contents, style, height, width factor,
+                    // obliquing angle and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
+                    let oblique = num("oblique").filter(|x| x.abs() <= 85.0).map_or(t.oblique, f64::to_radians);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor, oblique);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
@@ -258,8 +259,9 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
-/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
+/// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
+/// ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -269,7 +271,7 @@ pub(in crate::cmd) struct LeftOut {
 impl LeftOut {
     /// `hs` without the objects that can't be edited, each object once, and how many those were. A
     /// handle that names no object is an error, before anything changes.
-    fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+    pub(in crate::cmd) fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
@@ -338,6 +340,18 @@ impl LeftOut {
     /// `changed` objects, and a `message` saying so when any were: after the command's own
     /// message, when `r` has one.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
+        let note = self.note(changed);
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if let Some(note) = note {
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain([note]).collect::<Vec<_>>().join(" ")));
+        }
+    }
+
+    /// What to say about the objects left out by a command that changed `changed` objects; nothing
+    /// when none were.
+    pub(in crate::cmd) fn note(&self, changed: usize) -> Option<String> {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -352,12 +366,7 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let Some(o) = r.as_object_mut() else { return };
-        o.insert("locked".into(), json!(self.locked + self.outside));
-        if !notes.is_empty() {
-            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
-            o.insert("message".into(), json!(said.into_iter().chain(notes).collect::<Vec<_>>().join(" ")));
-        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
@@ -434,6 +443,14 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                         h.hex(),
                         e.kind.dxf_name()
                     ),
+                ));
+            }
+            // The position lock is a picture's own xdata; only the lock command changes it.
+            // A call that gives the same lock data back is an ordinary rewrite and stays allowed.
+            if crate::image_lock::xdata_changes_lock(e, changes.iter().map(|(app, groups)| (app.as_str(), groups.as_deref()))) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the image position is locked; change it only with IMAGEPOSITIONLOCK, not through xdata", h.hex()),
                 ));
             }
             // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
@@ -534,6 +551,13 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
+    if let Some(l) = str_param(p, "layer") {
+        let d = s.doc()?;
+        if let Some(other) = d.layers.colliding(l).filter(|_| d.layer(l).is_none()) {
+            return Err(bad("properties.set", format!("layer `{}` already exists", other.name)));
+        }
+    }
+    let before = s.state()?.doc.clone();
     let d = s.doc_mut()?;
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
@@ -569,6 +593,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                         took.insert("closed");
                     }
                 }
+                EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
                 EntityKind::Insert(i) => insert(i, &c, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
@@ -582,6 +607,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
+    }
+    if changed == 0 {
+        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
+        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+        s.state_mut()?.doc = before;
     }
     let ignored: Vec<&str> = p
         .as_object()
@@ -603,6 +633,24 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     if let Some(vh) = c.viewport_scale.and_then(|scale| view_height_at(v, scale)) {
         v.view_height = vh;
         used.insert("scale");
+    }
+}
+
+/// A 3D polyline's closing side, and the coordinates of its vertex number `vertex`, counted from 0
+/// as `vertexedit` counts them (#4005). A coordinate not given stays exactly as it is stored.
+fn polyline3d(pl: &mut Polyline3d, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(closed) = c.p.get("closed").and_then(Value::as_bool) {
+        pl.closed = closed;
+        used.insert("closed");
+    }
+    let index = c.p.get("vertex").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let Some(v) = index.and_then(|i| pl.points.get_mut(i)) else { return };
+    for (key, at) in [("vertexX", &mut v.x), ("vertexY", &mut v.y), ("vertexZ", &mut v.z)] {
+        if let Some(x) = c.num(key) {
+            *at = x;
+            used.insert(key);
+            used.insert("vertex");
+        }
     }
 }
 
@@ -653,7 +701,7 @@ fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
 }
 
 /// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
-/// text: its contents (#1081) and height.
+/// text: its contents (#1081), style and height.
 fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
     // The attached text and block move with the landing's end. A length whose move would overflow
     // is not applied, so it is reported as ignored rather than leaving the content behind.
@@ -689,6 +737,10 @@ fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: 
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
         used.insert("text");
+    }
+    if let Some(st) = &c.text_style {
+        t.style.clone_from(st);
+        used.insert("style");
     }
     if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
         t.height = x;
