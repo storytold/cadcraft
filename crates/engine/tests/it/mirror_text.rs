@@ -295,3 +295,92 @@ fn a_grip_mirror_of_a_dynamic_column_mtext_lands_where_mirror_does() {
     s.cmdline("10,100").unwrap();
     assert_same_box(landed(&s, &source), want, "hot grip commit");
 }
+
+/// A width of three paper units covers three drawing units at 1:1 and 150 at 1:50 (#5109).
+fn annotative_mtext(s: &mut Session, justify: &str) -> String {
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let h = handle(&s.execute("mtext", &json!({ "at": [0, 0], "text": "A", "height": 0.25, "width": 3, "justify": justify })).unwrap());
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    h
+}
+
+fn shown(s: &Session, h: &str, factor: f64) -> MText {
+    let d = s.doc().unwrap();
+    let e = d.model.iter().find(|e| e.handle.hex() == h).unwrap();
+    let EntityKind::MText(t) = d.anno_shown_in(e, Some(factor)) else { panic!("expected MTEXT") };
+    t
+}
+
+#[test]
+fn mirror_fits_the_annotative_mtext_box_at_each_scale() {
+    for (justify, side) in [("TL", -1.0), ("TC", 0.0), ("TR", 1.0)] {
+        let mut s = Session::new();
+        let source = annotative_mtext(&mut s, justify);
+        let copy = mirrored(&mut s, &source, [10, 0], [10, 100]);
+        let back = mirrored(&mut s, &copy, [10, 0], [10, 100]);
+        for f in [1.0, 50.0] {
+            let original = shown(&s, &source, f);
+            assert!((original.width - 3.0 * f).abs() < 1e-9);
+            let reflected = shown(&s, &copy, f);
+            let want = 20.0 - original.insert.x + side * original.width;
+            assert!((reflected.insert.x - want).abs() < 1e-9, "{justify} at 1:{f}: want {want}, got {}", reflected.insert.x);
+            assert!((shown(&s, &back, f).insert.x - original.insert.x).abs() < 1e-9, "mirroring twice at 1:{f}");
+        }
+    }
+}
+
+fn moved_at_fifty(s: &mut Session, justify: &str) -> (String, cadcraft_doc::Handle, MText) {
+    let h = annotative_mtext(s, justify);
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    s.execute("grip.move", &json!({ "handle": h, "index": 0, "to": [5, 0] })).unwrap();
+    let before = shown(s, &h, 50.0);
+    let id = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    (h, id, before)
+}
+
+fn check_preview(preview: &[cadcraft_doc::Entity], after: &MText) {
+    let Some(t) = preview.iter().find_map(|e| match &e.kind {
+        EntityKind::MText(t) => Some(t),
+        _ => None,
+    }) else {
+        panic!("expected an MTEXT preview")
+    };
+    assert!(t.insert.xy().dist(after.insert.xy()) < 1e-9 && (t.width - after.width).abs() < 1e-9);
+}
+
+#[test]
+fn grip_mirror_shows_and_places_the_moved_annotative_mtext_box() {
+    let mut s = Session::new();
+    let (h, id, before) = moved_at_fifty(&mut s, "TL");
+    s.start_grip_edit(&[(id, 0)]).unwrap();
+    for _ in 0..4 {
+        s.cmdline("").unwrap();
+    }
+    assert!(s.prompt_text().contains("MIRROR"), "{}", s.prompt_text());
+    let preview = s.preview(cadcraft_geom::Vec2::new(5.0, 100.0));
+    let want = before.insert.x - before.width;
+    s.cmdline("5,100").unwrap();
+    let after = shown(&s, &h, 50.0);
+    assert!((after.insert.x - want).abs() < 1e-9, "grip mirror at 1:50: want {want}, got {}", after.insert.x);
+    check_preview(&preview, &after);
+    s.execute("undo", &json!({})).unwrap();
+    assert!((shown(&s, &h, 50.0).insert.x - before.insert.x).abs() < 1e-9);
+}
+
+#[test]
+fn typed_mirror_previews_the_annotative_mtext_box_at_the_view_scale() {
+    let mut s = Session::new();
+    let (h, id, before) = moved_at_fifty(&mut s, "TR");
+    s.set_selection(vec![id]);
+    s.cmdline("MIRROR 10,0").unwrap();
+    let cursor = cadcraft_geom::Vec2::new(10.0, 100.0);
+    let preview = s.preview(cursor);
+    let (_, drag) = s.drag(cursor).unwrap();
+    s.cmdline("10,100").unwrap();
+    s.cmdline("Y").unwrap();
+    let after = shown(&s, &h, 50.0);
+    let want = 20.0 - before.insert.x + before.width;
+    assert!((after.insert.x - want).abs() < 1e-9, "typed mirror at 1:50: want {want}, got {}", after.insert.x);
+    check_preview(&preview, &after);
+    check_preview(&drag, &after);
+}
