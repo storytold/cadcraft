@@ -259,6 +259,10 @@ fn apparent_intersection_where_extensions_meet() {
     assert_eq!(t.object, Some("Apparent Intersection"));
     // Its extension alone doesn't pull the cursor.
     assert!(at(&mut s, v(30.0, 0.05), None).track.is_none());
+    // Ortho keeps it, as it keeps an object snap.
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    let r = at(&mut s, v(20.1, 0.1), Some(v(10.0, 5.0)));
+    assert!(r.point.near(v(20.0, 0.0), 1e-9), "{r:?}");
 }
 
 #[test]
@@ -465,4 +469,15 @@ fn ortho_stops_at_a_crossing_of_a_path_beside_the_nearest_one() {
     // Also where no path is close enough to slide on.
     let r = s.snap_cursor(v(10.35, -0.35), &CursorQuery { tol: 0.01, ..q });
     assert!(r.point.near(v(10.3, 0.0), 1e-9), "{r:?}");
+}
+
+/// A path that crosses the ortho direction at the base point does not hold the cursor there.
+#[test]
+fn ortho_does_not_stop_at_the_base_point() {
+    let base = v(10.0, 5.0);
+    let mut s = session(mode::END);
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    s.tracking.toggle(Acquired::Point { at: v(10.0, 0.0), name: "Endpoint", ext: None });
+    let r = at(&mut s, v(9.7, 5.05), Some(base));
+    assert!(r.point.near(v(9.7, 5.0), 1e-9) && r.track.is_none(), "{r:?}");
 }

@@ -784,7 +784,7 @@ pub fn polar_snap(t: &Track, step: f64) -> Option<Track> {
 }
 
 /// Where one of `paths` crosses `along`, nearest to the cursor `p` and within the aperture; not at
-/// the point the path comes from.
+/// the point either of them comes from.
 fn crossing_of(paths: &[Path], along: Path, p: Vec2, q: &CursorQuery) -> Option<Track> {
     let mut best: Option<Track> = None;
     for path in paths {
@@ -793,6 +793,7 @@ fn crossing_of(paths: &[Path], along: Path, p: Vec2, q: &CursorQuery) -> Option<
                 if x.is_finite()
                     && x.dist(p) <= q.aperture
                     && x.dist(path.from) > q.tol
+                    && x.dist(along.from) > q.tol
                     && along.shape.contains(x)
                     && path.shape.holds(&seg, x)
                     && best.as_ref().is_none_or(|b| x.dist(p) < b.point.dist(p))
@@ -904,7 +905,7 @@ impl crate::Session {
             && track.as_ref().is_none_or(|t| {
                 // Only rounding: at map coordinates a path a millimetre beside the direction is another one.
                 let rounding = 16.0 * f64::EPSILON * (1.0 + t.point.len() + base.len());
-                (t.object.is_none() || t.paths.len() == 1) && dir.cross(t.point - base).abs() > rounding
+                (t.object.is_none() || t.paths.iter().all(Path::slides)) && dir.cross(t.point - base).abs() > rounding
             })
         {
             let along = Path { shape: PathShape::Ray { origin: base, dir }, kind: PathKind::Alignment, from: base, name: "Ortho" };
