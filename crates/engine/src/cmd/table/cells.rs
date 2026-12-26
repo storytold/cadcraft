@@ -441,6 +441,9 @@ struct TableEditM {
 }
 
 impl Interactive for TableEditM {
+    fn holds_point(&self) -> bool {
+        self.cell.is_some()
+    }
     fn name(&self) -> &'static str {
         "TABLEDIT"
     }
@@ -579,6 +582,9 @@ impl ExportM {
 }
 
 impl Interactive for ExportM {
+    fn holds_point(&self) -> bool {
+        self.table.is_some()
+    }
     fn name(&self) -> &'static str {
         "TABLEEXPORT"
     }

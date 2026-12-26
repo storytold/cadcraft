@@ -13,6 +13,9 @@ pub struct Running {
     pub selection_before: Vec<Handle>,
     /// The drawing this command started in. An edit in another drawing is not this command's step.
     pub doc_uid: u64,
+    /// The drawing that document showed then ([`crate::DocState::shown_drawing`]): its own or the
+    /// Block Editor's.
+    pub(crate) drawing: u64,
     /// Where the points given to this command lie, once it has one. They mean nothing in another
     /// space, so the command ends at its next input there (#5072).
     pub points_in: Option<PointsIn>,

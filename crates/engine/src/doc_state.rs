@@ -42,6 +42,9 @@ pub struct DocState {
     /// How many times the Block Editor was opened or closed: each puts another drawing on show in
     /// this document, so a point given before it was given in another drawing.
     pub(crate) editor_epoch: u64,
+    /// Which drawing this document shows: 0 for its own, another number for each opening of the
+    /// Block Editor. BCLOSE brings back the number with the drawing.
+    pub(crate) shown_drawing: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -128,6 +131,7 @@ impl DocState {
             regens: 0,
             names_epoch: 0,
             editor_epoch: 0,
+            shown_drawing: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,

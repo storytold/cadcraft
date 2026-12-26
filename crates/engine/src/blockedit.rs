@@ -355,6 +355,7 @@ impl DocState {
         self.view_history.clear();
         self.block_edit = Some(be);
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.shown_drawing = self.editor_epoch;
         self.revision += 1;
         // The editor's drawing is another drawing with the host's handles: a name given in the
         // host must not resolve in it (BCLOSE ends the editor's names the same way, #1660).
@@ -467,6 +468,7 @@ impl DocState {
         self.views = host.views;
         self.view_history = host.view_history;
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.shown_drawing = host.shown_drawing;
         self.revision += 1;
         // The editor's drawing shares the host's handles: a name given in it must never resolve
         // to a host record (or the other way round) after the drawing comes back.

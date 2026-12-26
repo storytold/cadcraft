@@ -804,6 +804,14 @@ impl Session {
         }
     }
 
+    /// The space change ended the running command, `nested` when it ran inside another. A routine
+    /// paused for an input of it stops, as with Esc: its next forms count on that command.
+    pub(crate) fn lisp_paused_command_ended(&mut self, nested: bool) {
+        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause)) && (!nested || r.pause_nested)) {
+            self.lisp_abort("Function cancelled");
+        }
+    }
+
     /// Whether the routine waits for text that takes the whole line a script gives it, spaces
     /// included: `getstring` with its first argument non-nil, or `getfiled` (a file name may have
     /// spaces) except while it asks whether to replace a file (Yes/No). The same holds for a CAD

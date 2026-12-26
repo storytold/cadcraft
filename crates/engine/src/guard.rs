@@ -354,8 +354,17 @@ pub(crate) mod tests {
         let st = s.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        s.running =
-            Some(Running { id: "panictest".into(), machine, before, started, selection_before, doc_uid: st.uid, points_in: None, mods_in: None });
+        s.running = Some(Running {
+            id: "panictest".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing,
+            points_in: None,
+            mods_in: None,
+        });
         s.feed(None)
     }
 

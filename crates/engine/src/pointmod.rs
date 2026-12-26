@@ -303,9 +303,14 @@ impl Session {
                 return None;
             }
             if let Some(d) = crate::units::parse_distance(t) {
-                self.point_mods.pop();
                 let to = self.input_target();
-                let (r, taken) = self.give_modifier_point(base + dir * d);
+                // The override counts as a point of its space only while it waits, so this comes before it is taken.
+                let (r, taken) = if self.points_left_behind() {
+                    (self.end_left_behind(), Some(0))
+                } else {
+                    self.point_mods.pop();
+                    self.give_modifier_point(base + dir * d)
+                };
                 // This is no `Session::input`, which lets a routine paused for the point carry on.
                 self.lisp_after_command_input(to, taken);
                 return Some(r);

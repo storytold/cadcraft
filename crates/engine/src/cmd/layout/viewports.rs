@@ -625,6 +625,9 @@ impl MviewM {
 }
 
 impl Interactive for MviewM {
+    fn holds_point(&self) -> bool {
+        !matches!(self.stage, Stage::Object)
+    }
     fn name(&self) -> &'static str {
         "MVIEW"
     }
@@ -865,6 +868,9 @@ pub(super) struct VpclipM {
 }
 
 impl Interactive for VpclipM {
+    fn holds_point(&self) -> bool {
+        !matches!(self.stage, ClipStage::Viewport)
+    }
     fn name(&self) -> &'static str {
         "VPCLIP"
     }

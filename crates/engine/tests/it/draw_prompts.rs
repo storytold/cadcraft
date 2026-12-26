@@ -329,6 +329,105 @@ fn a_command_with_a_selected_object_ends_when_the_space_changes() {
     }
 }
 
+/// The viewport and table commands go on too, once a pick was used or found nothing.
+#[test]
+fn a_viewport_or_table_command_that_keeps_no_pick_goes_on_when_the_space_changes() {
+    let show = |s: &mut Session, name: &str| s.execute("layout.set", &serde_json::json!({ "name": name })).unwrap();
+    let frozen = |s: &Session, name: &str| {
+        let d = s.doc().unwrap();
+        let sheet = d.space(&cadcraft_doc::Space::Paper(name.into())).unwrap();
+        sheet.iter().any(|e| matches!(&e.kind, EntityKind::Viewport(v) if !v.frozen_layers.is_empty()))
+    };
+    let mut s = Session::new();
+    s.execute("layer.new", &serde_json::json!({ "name": "Hidden" })).unwrap();
+    for name in ["Layout2", "Layout1"] {
+        show(&mut s, name);
+        s.execute("mview", &serde_json::json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    }
+    s.script("VPLAYER F Hidden S 50,50\n\n").unwrap();
+    assert!(frozen(&s, "Layout1") && !frozen(&s, "Layout2"));
+    show(&mut s, "Layout2");
+    s.script("F Hidden S 50,50\n\n").unwrap();
+    assert!(s.running.is_some() && frozen(&s, "Layout2"), "VPLAYER goes on");
+    // A viewport picked and not used yet belongs to its layout.
+    s.script("T Hidden S 50,50\n").unwrap();
+    show(&mut s, "Layout1");
+    s.script("\n").unwrap();
+    assert!(s.running.is_none() && frozen(&s, "Layout1") && frozen(&s, "Layout2"), "VPLAYER ends");
+
+    for begun in ["TABLEDIT 900,900\n", "TABLEEXPORT 900,900\n", "VPCLIP 900,900\n", "MVIEW O 900,900\n"] {
+        show(&mut s, "Layout1");
+        s.script(begun).unwrap();
+        show(&mut s, "Layout2");
+        s.script("901,901\n").unwrap();
+        assert!(s.running.is_some(), "{begun}: goes on");
+        s.cancel();
+    }
+}
+
+/// The Block Editor opened and closed while LINE waits brings LINE's drawing back: it goes on, and
+/// what it drew is its own undo step.
+#[test]
+fn a_command_goes_on_after_the_block_editor_closes_on_its_drawing() {
+    for (next, drawn) in [("20,0\n\n", 3), ("", 2)] {
+        let mut s = Session::new();
+        s.script("LINE 0,5 10,5\n\n").unwrap();
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        s.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" })).unwrap();
+        s.script("LINE 0,0 10,0\n").unwrap();
+        s.execute("bedit", &serde_json::json!({ "name": "B" })).unwrap();
+        s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+        s.script(next).unwrap();
+        s.cancel();
+        assert_eq!(drawn_lines(&s).len(), drawn);
+        s.execute("undo", &serde_json::json!({})).unwrap();
+        assert_eq!(drawn_lines(&s).len(), 1, "Undo takes back what LINE drew");
+        assert!(s.doc().unwrap().block("B").is_some(), "and nothing older");
+    }
+}
+
+/// A selection made in the Block Editor is not put back in the drawing behind it, which has the
+/// same handles.
+#[test]
+fn a_command_left_in_the_block_editor_does_not_select_in_the_drawing() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.execute("bedit", &serde_json::json!({ "name": "<Current Drawing>" })).unwrap();
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.script("CIRCLE 5,5\n").unwrap();
+    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+    s.script("10\n").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().model.iter().any(|e| e.handle == h));
+    assert!(s.state().unwrap().selection.is_empty());
+}
+
+/// A routine paused for a point stops when the space change ends its command, as with Esc. One that
+/// ends a transparent command of the user's leaves the routine waiting.
+#[test]
+fn a_paused_routine_stops_when_the_space_change_ends_its_command() {
+    use cadcraft_engine::lisp::value::Value;
+    let layout = serde_json::json!({ "name": "Layout1" });
+    let mut s = Session::new();
+    s.cmdline("(progn (command \"_.LINE\" pause pause \"\") (setq after 1))").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.execute("layout.set", &layout).unwrap();
+    s.cmdline("5,5").unwrap();
+    assert!(s.running.is_none());
+    assert!(matches!(s.lisp_var("after"), Value::Nil), "the forms after the command did not run");
+
+    let mut s = Session::new();
+    s.cmdline("(progn (command \"_.LINE\" pause \"5,5\" \"\") (setq after 1))").unwrap();
+    s.script("'ZOOM W 0,0\n").unwrap();
+    s.execute("layout.set", &layout).unwrap();
+    s.cmdline("9,9").unwrap();
+    assert!(s.running.as_ref().is_some_and(|r| r.id == "line"), "ZOOM ended, LINE waits");
+    s.cmdline("1,1").unwrap();
+    assert!(s.running.is_none());
+    assert!(!matches!(s.lisp_var("after"), Value::Nil), "the routine went on");
+}
+
 /// A command left in the Block Editor ends without touching the Undo and Redo of the drawing.
 #[test]
 fn a_command_left_in_the_block_editor_keeps_the_drawings_undo() {
@@ -376,6 +475,8 @@ fn a_command_with_a_point_ends_when_the_space_changes() {
         // An angle override measured from the point does not move it to this space.
         ("LINE 5,5", "<0\n50,50\n"),
         ("CIRCLE 5,5", "<0\n10\n"),
+        // Nor is a distance measured from it here.
+        ("LINE <0", "5\n"),
     ] {
         let mut s = Session::new();
         s.script("LINE 0,0 10,0\n\n").unwrap();

@@ -93,6 +93,7 @@ impl Session {
             started,
             selection_before,
             doc_uid: st.uid,
+            drawing: st.shown_drawing,
             points_in: None,
             mods_in: None,
         });
@@ -337,13 +338,22 @@ impl Session {
                 let before = st.doc.clone();
                 let started = before.clone();
                 let selection_before = st.selection.clone();
-                let doc_uid = st.uid;
+                let (doc_uid, drawing) = (st.uid, st.shown_drawing);
                 if nested {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input();
                 }
-                self.running =
-                    Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid, points_in: None, mods_in: None });
+                self.running = Some(Running {
+                    id: spec.id.to_string(),
+                    machine,
+                    before,
+                    started,
+                    selection_before,
+                    doc_uid,
+                    drawing,
+                    points_in: None,
+                    mods_in: None,
+                });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -684,7 +694,7 @@ impl Session {
     /// The coordinates a point given now is in.
     fn points_in(&self) -> Option<crate::running::PointsIn> {
         let st = self.state().ok()?;
-        Some((st.uid, st.editor_epoch, st.edit_space()))
+        Some((st.uid, st.shown_drawing, st.edit_space()))
     }
 
     /// Whether the running command has points from another space of the drawing shown: the layout
@@ -712,7 +722,10 @@ impl Session {
     pub(crate) fn end_left_behind(&mut self) -> Result<()> {
         self.point_mods.clear();
         self.echo("The space changed since the last point was given; the command ended.");
-        self.feed(Some(Input::Cancel))
+        let nested = self.suspended.is_some();
+        let r = self.feed(Some(Input::Cancel));
+        self.lisp_paused_command_ended(nested);
+        r
     }
 
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
@@ -858,7 +871,13 @@ impl Session {
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
         // changed the space, so only objects in the space the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
-        if cancelled && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+        // The Block Editor's drawing and the one behind it share handles, so a selection of the one
+        // is not put back in the other.
+        let left = self.docs.iter().any(|d| d.uid == run.doc_uid && d.shown_drawing != run.drawing);
+        if cancelled
+            && !left
+            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+        {
             let space = st.edit_space();
             let mut kept = run.selection_before.clone();
             kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
@@ -866,9 +885,7 @@ impl Session {
         }
         // The Block Editor was opened or closed meanwhile: the drawing shown is not the one the
         // command changed, and has its own Undo and Redo.
-        let shown = self.state().map(|st| (st.uid, st.editor_epoch)).ok();
-        let left = |p: &crate::running::PointsIn| shown.is_some_and(|(uid, epoch)| p.0 == uid && p.1 != epoch);
-        if cancelled && run.points_in.iter().chain(&run.mods_in).any(left) {
+        if cancelled && left {
             self.pending_window = None;
             if host {
                 self.lisp_rebase();
