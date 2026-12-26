@@ -207,9 +207,10 @@ fn render_list(
         writer.tag("g").attr("clip-path", "url(#twist-window)").open();
     }
     // Count only what the primitive loop writes. The page and clip are not drawing
-    // geometry, and some primitives (such as images) write no SVG element. A wipeout's
-    // white mask alone leaves the page looking blank, so masks don't count either.
+    // geometry, and some primitives (such as a picture without area) write no SVG element. A
+    // wipeout's white mask alone leaves the page looking blank, so masks don't count either.
     let mut geometry_bytes = 0;
+    let mut pictures = Pictures::default();
     for p in &list.prims {
         let before = writer.len();
         let c = p.display_rgb(white).hex();
@@ -253,7 +254,11 @@ fn render_list(
                 }
                 tag.attr("d", path).empty();
             }
-            Kind::Image { .. } => {}
+            Kind::Image { index } => {
+                if let Some(img) = list.images.get(index as usize) {
+                    pictures.draw(&mut writer, img, img.opacity(p.alpha()), |q| [tx(q.x), ty(q.y)], dp);
+                }
+            }
             Kind::Point => {
                 if let Some(q) = pts.first() {
                     let mut tag =
@@ -301,6 +306,90 @@ fn render_list(
     }
     writer.close();
     Output { svg: writer.finish(), undashed: list.undashed, has_geometry }
+}
+
+/// The raster images written so far. The pixels of one drawn several times (through several
+/// viewports, say) are in the file once.
+#[derive(Default)]
+struct Pictures {
+    /// Address of the pixels, for the id `picture-N`.
+    written: Vec<*const cadcraft_doc::Raster>,
+    clips: usize,
+}
+
+impl Pictures {
+    /// Draw `img`, cut to its clip outlines, `at` being where a drawing point goes on the page.
+    fn draw(
+        &mut self,
+        writer: &mut craft_svg::write::SvgWriter,
+        img: &cadcraft_render::DImage,
+        opacity: f32,
+        at: impl Fn(cadcraft_geom::Vec2) -> [f64; 2],
+        dp: usize,
+    ) {
+        use craft_svg::write::num;
+        let [o, r, _, d] = img.corners().map(&at);
+        // Nothing of a picture without area shows, nor of one cut to an outline without area.
+        let area = (r[0] - o[0]) * (d[1] - o[1]) - (r[1] - o[1]) * (d[0] - o[0]);
+        if !area.is_finite() || area == 0.0 || !img.clips.iter().all(|c| encloses(c.iter().map(|q| at(*q)))) {
+            return;
+        }
+        // Nor of one that its outlines leave nothing of, or that is faded away.
+        let shown = img.clips.iter().fold(Bounds2::from_points(img.corners()), |b, c| {
+            let c = Bounds2::from_points(c.iter().copied());
+            Bounds2 { min: b.min.max(c.min), max: b.max.min(c.max) }
+        });
+        if opacity <= 0.0 || shown.min.x >= shown.max.x || shown.min.y >= shown.max.y {
+            return;
+        }
+        let key = std::sync::Arc::as_ptr(&img.raster);
+        let id = match self.written.iter().position(|k| *k == key) {
+            Some(id) => id,
+            None => {
+                let Some(png) = crate::pdf::encode_png(&img.raster) else { return };
+                writer.tag("defs").open();
+                // One unit wide and high; each use of it sets the size.
+                writer
+                    .tag("image")
+                    .attr("id", format!("picture-{}", self.written.len()))
+                    .attr("width", "1")
+                    .attr("height", "1")
+                    .attr("preserveAspectRatio", "none")
+                    .attr("href", format!("data:image/png;base64,{}", craft_mime::base64::STANDARD.encode(png)))
+                    .empty();
+                writer.close();
+                self.written.push(key);
+                self.written.len() - 1
+            }
+        };
+        // Each outline narrows the ones around it.
+        for outline in &img.clips {
+            let clip = format!("picture-clip-{}", self.clips);
+            self.clips += 1;
+            let points = craft_svg::drawing_write::points(outline.iter().map(|q| at(*q)), dp);
+            writer.tag("clipPath").attr("id", &clip).open();
+            writer.tag("polygon").attr("clip-rule", "evenodd").attr("points", points).empty();
+            writer.close();
+            writer.tag("g").attr("clip-path", format!("url(#{clip})")).open();
+        }
+        let m = [r[0] - o[0], r[1] - o[1], d[0] - o[0], d[1] - o[1], o[0], o[1]].map(|v| num(v, dp).to_string()).join(" ");
+        let mut tag = writer.tag("use").attr("href", format!("#picture-{id}")).attr("transform", format!("matrix({m})"));
+        if opacity < 1.0 {
+            tag = tag.attr("opacity", format!("{opacity:.2}"));
+        }
+        tag.empty();
+        for _ in &img.clips {
+            writer.close();
+        }
+    }
+}
+
+/// Whether an outline can have something inside it: its points are finite and not all on one line.
+fn encloses(outline: impl Iterator<Item = [f64; 2]>) -> bool {
+    let points: Vec<[f64; 2]> = outline.collect();
+    let Some(a) = points.first() else { return false };
+    let Some(b) = points.iter().find(|p| *p != a) else { return false };
+    points.iter().all(|p| p.iter().all(|v| v.is_finite())) && points.iter().any(|p| (b[0] - a[0]) * (p[1] - a[1]) != (b[1] - a[1]) * (p[0] - a[0]))
 }
 
 #[cfg(test)]
