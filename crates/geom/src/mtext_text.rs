@@ -1,5 +1,7 @@
 //! MTEXT inline-format helpers shared by the crates above the geometry layer.
 
+use std::rc::Rc;
+
 /// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
 /// fullwidth forms): drawn in a square cell, like a big font's characters.
 pub fn is_wide(c: char) -> bool {
@@ -150,9 +152,13 @@ const MAX_FORMATS: usize = 100_000;
 /// default, and one for each `\p` code until the list is full.
 const MAX_STATES: usize = 10_000;
 
-/// The room a space takes between two words where a line is wrapped, in text heights: the stroke
-/// font's, less the gap that [`wrap_advance`] already leaves after a word's last character.
-const SPACE_ADVANCE: f64 = 4.8 / 6.0;
+/// The most tab stops the renderer keeps for a paragraph.
+const MAX_TABS: usize = 64;
+
+/// The room between two words where a line is wrapped, in text heights: the stroke font's space with
+/// the gap after the last character before it, a gap [`wrap_advance`] counts to that character.
+const SPACE_ADVANCE: f64 = 6.4 / 6.0;
+const CHAR_GAP: f64 = 1.6 / 6.0;
 
 /// How far a character moves a line on where it is wrapped, in text heights: at least as far as the
 /// stroke font moves it (`char_advance` in `cadcraft-fonts`; its `stroke_bounds` test compares the two),
@@ -195,6 +201,8 @@ struct Paragraph {
     align: Align,
     codes: usize,
     open: Indents,
+    /// The tab stops of the open paragraph, ascending.
+    stops: Vec<f64>,
 }
 
 /// The indents of one paragraph: of its first line, against `left`, and of its sides.
@@ -207,9 +215,9 @@ struct Indents {
 
 impl Paragraph {
     fn read(&mut self, argument: &str) {
-        let signed = |v: &str| v.trim().parse::<f64>().ok().filter(|v| v.abs() <= MAX_UNITS).unwrap_or(0.0);
-        let units = |v: &str| signed(v).max(0.0);
-        // The renderer keeps the alignment it has once its list of property sets is full.
+        let parsed = |v: &str| if v.trim() == "*" { Some(0.0) } else { v.trim().parse::<f64>().ok().filter(|v| v.abs() <= MAX_UNITS) };
+        let units = |v: &str| parsed(v).unwrap_or(0.0).max(0.0);
+        // The renderer keeps the properties it has once its list of property sets is full.
         let kept = self.codes + 1 < MAX_STATES;
         self.codes = self.codes.saturating_add(1);
         let argument = argument.trim();
@@ -219,19 +227,33 @@ impl Paragraph {
             let Some(key) = chars.next() else { continue };
             let rest = chars.as_str();
             match key {
-                'c' | 'r' | 'd' if in_tabs => self.tab = self.tab.max(units(rest)),
-                '0'..='9' | '.' | '-' if in_tabs => self.tab = self.tab.max(units(item)),
+                'c' | 'r' | 'd' if in_tabs => self.add_stop(parsed(rest), kept),
+                '0'..='9' | '.' | '-' if in_tabs => self.add_stop(parsed(item), kept),
                 't' => {
                     in_tabs = true;
-                    self.tab = self.tab.max(units(rest.trim().trim_start_matches(['c', 'r', 'd'])));
+                    if kept {
+                        self.stops.clear();
+                    }
+                    let rest = rest.trim();
+                    if rest != "*" {
+                        self.add_stop(parsed(rest.trim_start_matches(['c', 'r', 'd'])), kept);
+                    }
                 }
                 _ => {
                     in_tabs = false;
                     match key {
-                        'i' => (self.first, self.open.first) = (self.first.max(units(rest)), signed(rest)),
-                        'l' => (self.left, self.open.left) = (self.left.max(units(rest)), units(rest)),
-                        'r' => (self.right, self.open.right) = (self.right.max(units(rest)), units(rest)),
-                        'q' if kept => {
+                        'i' => self.first = self.first.max(units(rest)),
+                        'l' => self.left = self.left.max(units(rest)),
+                        'r' => self.right = self.right.max(units(rest)),
+                        _ => {}
+                    }
+                    match key {
+                        _ if !kept => {}
+                        // A value that can't be read leaves the one before.
+                        'i' => self.open.first = parsed(rest).unwrap_or(self.open.first),
+                        'l' => self.open.left = parsed(rest).unwrap_or(self.open.left).max(0.0),
+                        'r' => self.open.right = parsed(rest).unwrap_or(self.open.right).max(0.0),
+                        'q' => {
                             self.align = match rest.chars().next() {
                                 Some('l') => Align::Left,
                                 Some('c') => Align::Centre,
@@ -249,10 +271,42 @@ impl Paragraph {
         }
     }
 
+    fn add_stop(&mut self, stop: Option<f64>, kept: bool) {
+        let Some(stop) = stop.filter(|v| *v >= 0.0) else { return };
+        self.tab = self.tab.max(stop);
+        if kept && self.stops.len() < MAX_TABS {
+            self.stops.insert(self.stops.partition_point(|at| *at < stop), stop);
+        }
+    }
+
     /// How far the indents and tab stops can push a line's end.
     fn offset(&self) -> f64 {
         (self.left + self.first).max(self.tab) + self.right
     }
+}
+
+/// The indents and tab stops of a paragraph.
+type Shape = (Indents, Rc<[f64]>);
+
+/// The shape of every paragraph of `s`, whose codes are unescaped. A `\p` code counts for its whole
+/// paragraph, the text before it too, so the shapes are known before the lines are wrapped.
+fn paragraph_shapes(s: &str) -> std::vec::IntoIter<Shape> {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    let mut paragraph = Paragraph::default();
+    let mut open: Shape = Shape::default();
+    let mut shapes = Vec::new();
+    for token in Tokens::new(s, StackMode::Plain) {
+        match token {
+            Token::Control('P' | 'N') | Token::Char('\n') | Token::Unknown('\n') => shapes.push(open.clone()),
+            Token::Argument('p', argument) => {
+                paragraph.read(argument);
+                open = (paragraph.open, paragraph.stops.as_slice().into());
+            }
+            _ => {}
+        }
+    }
+    shapes.push(open);
+    shapes.into_iter()
 }
 
 /// The inline format the walker tracks, saved at `{` and restored at `}`.
@@ -284,20 +338,21 @@ impl Format {
 struct Wrap {
     /// The wrap width; 0 for none.
     column: f64,
+    /// The shapes of the paragraphs after the open one, and its own.
+    shapes: std::vec::IntoIter<Shape>,
     indents: Indents,
-    /// The furthest tab stop.
-    stop: f64,
+    stops: Rc<[f64]>,
     /// Where the next word or tab starts; `None` at the start of a paragraph.
     at: Option<f64>,
-    /// Whether the open line has a word, and how tall its words are and how far their stacks sink.
+    /// Whether the open line has a word, and how tall its words are.
     begun: bool,
     tallest: f64,
-    sink: f64,
-    /// The open word: the space before it, its width, its height, and how far its stacks sink.
+    /// The gap that the width of the last word counts after its last character.
+    gap: f64,
+    /// The open word: the space before it, its width and its height.
     space: f64,
     word: f64,
     word_tallest: f64,
-    word_sink: f64,
 }
 
 impl Wrap {
@@ -310,38 +365,42 @@ impl Wrap {
         self.at.unwrap_or((self.indents.left + self.indents.first).max(0.0))
     }
 
-    /// Start the next line of the paragraph, and give the height and the sink of the one it follows.
-    fn break_line(&mut self) -> (f64, f64) {
+    /// Start the next paragraph.
+    fn next_paragraph(&mut self) {
+        let column = self.column;
+        let mut shapes = std::mem::take(&mut self.shapes);
+        let (indents, stops) = shapes.next().unwrap_or_default();
+        *self = Wrap { column, shapes, indents, stops, ..Wrap::default() };
+    }
+
+    /// Start the next line of the paragraph, and give the height of the one it follows.
+    fn break_line(&mut self) -> f64 {
         self.at = Some(self.indents.left);
         self.begun = false;
-        (std::mem::take(&mut self.tallest), std::mem::take(&mut self.sink))
+        std::mem::take(&mut self.tallest)
     }
 
     /// Put the open word on the line, or on a new one when it does not fit; then the line before is
     /// given back.
-    fn place_word(&mut self) -> Option<(f64, f64)> {
+    fn place_word(&mut self) -> Option<f64> {
         let fits = self.start() + self.space + self.word <= self.room();
         let full = (self.begun && !fits).then(|| self.break_line());
         let space = std::mem::take(&mut self.space);
         self.at = Some(self.start() + if full.is_some() { 0.0 } else { space } + std::mem::take(&mut self.word));
         self.begun = true;
         self.tallest = self.tallest.max(std::mem::take(&mut self.word_tallest));
-        self.sink = self.sink.max(std::mem::take(&mut self.word_sink));
         full
     }
 
-    /// Move on to the next tab stop, every `interval` past the furthest one. A tab past the column
+    /// Move on to the next tab stop, or every `interval` past the last one. A tab past the column
     /// ends a line that has a word; then that line is given back.
-    fn place_tab(&mut self, interval: f64) -> Option<(f64, f64)> {
+    fn place_tab(&mut self, interval: f64) -> Option<f64> {
         self.space = 0.0;
         let from = self.start();
-        let to = if from < self.stop {
-            self.stop
-        } else if from < self.indents.left {
-            self.indents.left
-        } else {
-            ((from / interval).floor() + 1.0) * interval
-        };
+        let left = self.indents.left;
+        let hang = (from < left).then_some(left);
+        let stop = self.stops.iter().copied().find(|stop| *stop > from);
+        let to = stop.into_iter().chain(hang).reduce(f64::min).unwrap_or_else(|| ((from / interval).floor() + 1.0) * interval);
         if self.begun && to > self.room() {
             return Some(self.break_line());
         }
@@ -363,20 +422,27 @@ struct Lines {
     widest_word: f64,
     /// Whether the open word has a character or a stack yet.
     in_word: bool,
-    /// Tallest drawn run of the open line; 0 until it has drawn something.
+    /// Tallest drawn run of the open paragraph; 0 until it has drawn something.
     tallest: f64,
-    /// How far the open line's stacks reach below its baseline; 0 without any.
+    /// How far the open paragraph's stacks reach below their baseline; 0 without any.
     sink: f64,
     /// The height and width factor, multiplied, of the space a following word is preceded by, once the line has a drawn run or a
     /// space after one.
     pending_space: Option<f64>,
     /// Height of the format at the latest drawn run, space or line break: the height an undrawn line takes.
     last: f64,
+    /// The height of the lines so far, and the least it is when the text wraps to fewer lines than
+    /// counted: the widths [`Wrap`] goes by are not less than the drawn ones.
     total: f64,
+    least: f64,
+    /// How far ink reaches above the top of the block, and below the last baseline so far.
     rise: f64,
-    /// The deepest reach of a drawn line's ink below the top of the block.
-    deepest: f64,
+    fall: f64,
     lines: usize,
+    /// The lines above the open paragraph.
+    above: usize,
+    /// The height of the first line.
+    first: f64,
     /// Whether the open line has a gap between two words.
     gap: bool,
     attached: bool,
@@ -408,26 +474,50 @@ impl Lines {
     /// Put the open word on the open line, or wrap the line before it.
     fn wrap_word(&mut self) {
         if self.wrap.column > 0.0
-            && let Some((tallest, sink)) = self.wrap.place_word()
+            && let Some(tallest) = self.wrap.place_word()
         {
-            self.lay(tallest, Some(sink));
+            self.lay(tallest);
         }
     }
 
-    /// Stack a line, `own` high, under those before it. One that draws something has a `sink`.
-    fn lay(&mut self, own: f64, sink: Option<f64>) {
-        self.total += if self.lines == 0 {
-            own
-        } else if self.exact {
-            self.base * 5.0 / 3.0 * self.spacing
+    /// How far below the line before it the baseline of a line `own` high is.
+    fn pitch(&self, own: f64) -> f64 {
+        (if self.exact { self.base } else { own }) * 5.0 / 3.0 * self.spacing
+    }
+
+    /// Stack a line, `own` high, under those before it.
+    fn lay(&mut self, own: f64) {
+        if self.lines == 0 {
+            self.first = own;
+            self.total = own;
         } else {
-            own * 5.0 / 3.0 * self.spacing
-        };
+            self.total += self.pitch(own);
+        }
         self.lines += 1;
-        // This line's baseline is `total` below the top; its glyphs can reach above its height.
-        if let Some(sink) = sink {
-            self.rise = self.rise.max(own * GLYPH_REACH - self.total);
-            self.deepest = self.deepest.max(self.total + (own * DESCENT).max(sink));
+    }
+
+    /// Stack the last line of a paragraph, `own` high, and note how far the paragraph's ink reaches.
+    fn lay_paragraph(&mut self, own: f64) {
+        let before = self.above;
+        self.lay(own);
+        self.above = self.lines;
+        let wrapped = self.lines - before > 1;
+        let tallest = self.tallest.max(own);
+        // At least one line, the one with the tallest word. It can be the first of the text, which
+        // takes its whole height.
+        let step = match (before, wrapped) {
+            (0, false) => own,
+            (0, true) => tallest.min(self.pitch(tallest)),
+            _ => self.pitch(tallest),
+        };
+        if before == 0 && wrapped {
+            self.total += (tallest - self.first).max(0.0);
+        }
+        self.least += step;
+        self.fall -= step;
+        if self.tallest > 0.0 {
+            self.rise = self.rise.max(tallest * GLYPH_REACH - self.least);
+            self.fall = self.fall.max((tallest * DESCENT).max(self.sink));
         }
     }
 
@@ -438,11 +528,12 @@ impl Lines {
             if self.tallest > 0.0 {
                 self.width += space * self.advance;
                 self.gap = true;
-                self.wrap.space = space * SPACE_ADVANCE;
+                self.wrap.space = (space * SPACE_ADVANCE - self.wrap.gap).max(0.0);
             }
         }
         self.widen(height * factor * self.advance);
         self.wrap.word += height * factor * c.and_then(wrap_advance).unwrap_or(self.advance);
+        self.wrap.gap = height * factor * CHAR_GAP;
         self.wrap.word_tallest = self.wrap.word_tallest.max(height);
         self.tallest = self.tallest.max(height);
         self.last = height;
@@ -459,7 +550,10 @@ impl Lines {
     /// A character other than a space or a tab.
     fn drawn_char(&mut self, c: char, format: Format) {
         // A word with Thai text, which breaks between its words too, wraps where it is too wide.
-        if self.wrap.word > self.wrap.room() - self.wrap.indents.left && matches!(c, '\u{e00}'..='\u{e7f}') {
+        if matches!(c, '\u{e00}'..='\u{e7f}')
+            && self.wrap.word > 0.0
+            && self.wrap.word + format.height * format.spread() * self.advance > self.wrap.room() - self.wrap.indents.left
+        {
             self.wrap_word();
         }
         self.word_char(Some(c), format.height, format.spread());
@@ -482,9 +576,9 @@ impl Lines {
             self.word += interval;
         }
         if self.wrap.column > 0.0
-            && let Some((tallest, sink)) = self.wrap.place_tab(interval)
+            && let Some(tallest) = self.wrap.place_tab(interval)
         {
-            self.lay(tallest, Some(sink));
+            self.lay(tallest);
         }
     }
 
@@ -499,12 +593,11 @@ impl Lines {
             };
         self.widen(mark);
         self.wrap.word += mark;
+        self.wrap.gap = 0.0;
         self.in_word = true;
         self.lines_drawn |= separator != '^';
         self.ink(format);
-        let sink = format.height * stack_sink(separator, format.valign);
-        self.sink = self.sink.max(sink);
-        self.wrap.word_sink = self.wrap.word_sink.max(sink);
+        self.sink = self.sink.max(format.height * stack_sink(separator, format.valign));
     }
 
     /// A space: a row of them is one space, and none at a line start is drawn.
@@ -537,18 +630,22 @@ impl Lines {
         self.last = height;
         self.end_word();
         // The lines wrapped off already left the height of the last one.
-        let (tallest, sink) = if self.wrap.begun { (self.wrap.tallest, self.wrap.sink) } else { (self.tallest, self.sink) };
-        if self.tallest > 0.0 {
-            self.lay(tallest, Some(sink));
-            self.place(align);
+        let own = if self.wrap.begun {
+            self.wrap.tallest
+        } else if self.tallest > 0.0 {
+            self.tallest
         } else {
-            self.lay(height, None);
+            height
+        };
+        self.lay_paragraph(own);
+        if self.tallest > 0.0 {
+            self.place(align);
         }
         self.widest = self.widest.max(self.width);
         (self.width, self.tallest, self.pending_space) = (0.0, 0.0, None);
         (self.sink, self.gap) = (0.0, false);
         (self.word, self.in_word) = (0.0, false);
-        self.wrap = Wrap { column: self.wrap.column, indents: self.wrap.indents, stop: self.wrap.stop, ..Wrap::default() };
+        self.wrap.next_paragraph();
     }
 }
 
@@ -590,19 +687,29 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         pending_space: None,
         last: base,
         total: 0.0,
+        least: 0.0,
         rise: 0.0,
-        deepest: 0.0,
+        fall: 0.0,
         lines: 0,
+        above: 0,
+        first: 0.0,
         gap: false,
         attached: false,
         placed: None,
         lean_left: 0.0,
         lean_right: 0.0,
         lines_drawn: false,
-        wrap: Wrap { column, ..Wrap::default() },
+        wrap: Wrap::default(),
     };
     let s = craft_dxf::mtext::unescape_codes(s);
     let s = s.as_ref();
+    if column.is_finite() && column > 0.0 {
+        lines.wrap.column = column;
+        if s.contains("\\p") {
+            lines.wrap.shapes = paragraph_shapes(s);
+            lines.wrap.next_paragraph();
+        }
+    }
     let mut out = String::with_capacity(s.len());
     // The text-reading rules of the renderer: a line feed ends the line, a space is a space, a
     // carriage return is dropped and anything else is drawn.
@@ -631,10 +738,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
             }
             Token::Control(c @ ('L' | 'l')) => next = Some(Format { underline: c == 'L', ..format }),
             Token::Control(c @ ('O' | 'o')) => next = Some(Format { overline: c == 'O', ..format }),
-            Token::Argument('p', argument) => {
-                paragraph.read(argument);
-                (lines.wrap.indents, lines.wrap.stop) = (paragraph.open, paragraph.tab);
-            }
+            Token::Argument('p', argument) => paragraph.read(argument),
             Token::Stack(raw) => {
                 let stack: String = raw.chars().map(|c| if matches!(c, '^' | '#') { '/' } else { c }).collect();
                 if out.chars().last().is_some_and(|c| c.is_ascii_digit()) && stack.starts_with(|c: char| c.is_ascii_digit()) {
@@ -736,7 +840,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         word: lines.widest_word,
         height: lines.total,
         rise: lines.rise,
-        fall: (lines.deepest - lines.total).max(0.0),
+        fall: lines.fall.max(0.0),
         offset: paragraph.offset(),
         lean_left: lines.lean_left,
         lean_right: lines.lean_right,

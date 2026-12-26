@@ -354,6 +354,13 @@ fn a_wrapped_mtext_box_holds_the_lines_made_by_wrapping() {
         ("stacks", r"\S1/2; ".repeat(20)),
         ("last word sinks", format!(r"{note} \S1/g;")),
         ("many widest letters", "mmm mm mmmm ".repeat(8)),
+        ("bare slashes", r"\S/; ".repeat(40)),
+        ("tracked stacks", format!("\\T3;{}", r"\S1/2; ".repeat(40))),
+        ("narrow words", r"{\W0.1;A} ".repeat(30)),
+        ("indent given last", format!("{note} \\pxr3;")),
+        ("indent out of range", format!("\\pxr3;\\pxr99999;{note}")),
+        ("cleared stops", format!("\\pxt50;A\\P\\pxtz;{}", note.replace(' ', "\t"))),
+        ("a stop past the column", format!("\\pxt2,70;{}", "A\t".repeat(12))),
     ];
     let mut failures = Vec::new();
     for (name, s) in &inputs {
@@ -366,6 +373,31 @@ fn a_wrapped_mtext_box_holds_the_lines_made_by_wrapping() {
                     if layout.height() > 5.0 && b.height() > 1.8 * layout.height() {
                         failures.push(format!("{} width {width}\n    box height {} against {}", describe(name, &t), b.height(), layout.height()));
                     }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Where the words nearly fill the column, the box may count a break the text does not have: tall or
+/// deep words then share a line, or come sooner, than it counts.
+#[test]
+fn a_wrapped_mtext_box_holds_tall_words_that_wrap_later_than_counted() {
+    let inputs = [
+        r"a {\H10x;B}",
+        r"a {\H3x;\OA}",
+        r"{\H3x;g} l",
+        r"\A2;\S1^g; l",
+        r"a a a a a a a a {\H6x;Bg} a a a",
+        r"a a a a a a a a\P{\H6x;\OBg}\Pa a a a a a a a",
+    ];
+    let mut failures = Vec::new();
+    for s in inputs {
+        for width in (2..60).map(|w| f64::from(w) / 4.0) {
+            for attach in [1, 4, 7] {
+                for (spacing, exact) in [(1.0, false), (1.0, true), (0.25, false), (0.25, true)] {
+                    check_contains("tall", &mtext(s, 1.0, attach, spacing, exact, width), &mut failures);
                 }
             }
         }
