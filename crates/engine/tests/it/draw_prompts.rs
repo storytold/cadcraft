@@ -238,6 +238,9 @@ fn a_command_between_two_steps_goes_on_when_the_space_changes() {
         // Undo takes the only point back.
         ("LINE 1,1 U", "1,1 2,2\n"),
         ("PLINE 1,1 U", "1,1 2,2\n"),
+        ("3DPOLY 1,1 U", "1,1 2,2\n"),
+        // Enter drops the modifier with the point it kept.
+        ("LINE M2P 5,5\n", "1,1 2,2\n"),
     ] {
         let mut s = Session::new();
         s.script("LINE 0,0 10,0\n\nLINE 8,-5 8,5\n\n").unwrap();
@@ -277,25 +280,76 @@ fn a_command_between_two_steps_goes_on_when_the_space_changes() {
     assert_eq!(texts, ["ONE", "TWO"]);
 }
 
+/// A command that draws only when it ends goes on in the space shown too, once it keeps no point.
+#[test]
+fn a_command_that_draws_at_its_end_goes_on_when_the_space_changes() {
+    let paper = cadcraft_doc::Space::Paper("Layout1".into());
+    for (model, layout) in [("MLINE 1,1 U", "1,1 2,2 3,3\n\n"), ("BOUNDARY 5,5", "5,5\n\n")] {
+        let mut s = Session::new();
+        s.script("RECTANG 0,0 10,10\n").unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        s.script("RECTANG 0,0 10,10\n").unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+        s.script(&format!("{model}\n")).unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        s.script(layout).unwrap();
+        assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), 2, "{model}: drew on the layout");
+    }
+}
+
+/// An object selected before the command, or at its prompt, is not worked on by a point of another
+/// space.
+#[test]
+fn a_command_with_a_selected_object_ends_when_the_space_changes() {
+    let dim = |s: &mut Session| s.script("DIMLINEAR 0,0 10,0 5,5\n").unwrap();
+    let line = |s: &mut Session| s.script("LINE 0,0 10,0\n\n").unwrap();
+    for (draw, preselect, begun, next) in
+        [(&line as &dyn Fn(&mut Session), true, "OFFSET 1\n", "5,5\n"), (&dim, true, "DIMTEDIT\n", "9,9\n"), (&dim, false, "DIMTEDIT L\n", "9,9\n")]
+    {
+        let mut s = Session::new();
+        draw(&mut s);
+        if preselect {
+            let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+            s.set_selection(vec![h]);
+        }
+        let objects = |s: &Session| -> Vec<_> {
+            let d = s.doc().unwrap();
+            d.space(&cadcraft_doc::Space::Model)
+                .into_iter()
+                .chain(d.space(&cadcraft_doc::Space::Paper("Layout1".into())))
+                .flat_map(|e| e.iter().map(|e| e.kind.clone()))
+                .collect()
+        };
+        s.script(begun).unwrap();
+        let before = objects(&s);
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        s.script(next).unwrap();
+        assert!(s.running.is_none(), "{begun}: ends");
+        assert_eq!(objects(&s), before, "{begun}: changed or added an object");
+    }
+}
+
 /// A command left in the Block Editor ends without touching the Undo and Redo of the drawing.
 #[test]
 fn a_command_left_in_the_block_editor_keeps_the_drawings_undo() {
-    let mut s = Session::new();
-    s.script("LINE 0,0 10,0\n\n").unwrap();
-    let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
-    s.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" })).unwrap();
-    s.script("CIRCLE 50,50 1\n").unwrap();
-    s.execute("undo", &serde_json::json!({})).unwrap();
-    let lines = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
-    let before = lines(&s);
-    s.execute("bedit", &serde_json::json!({ "name": "B" })).unwrap();
-    s.script("CIRCLE 5,5\n").unwrap();
-    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
-    s.script("10\n").unwrap();
-    assert!(s.running.is_none());
-    assert_eq!(lines(&s), before);
-    s.execute("redo", &serde_json::json!({})).unwrap();
-    assert_eq!(lines(&s).len(), before.len() + 1, "the circle undone before comes back");
+    for (begun, next) in [("CIRCLE 5,5\n", "10\n"), ("LINE M2P 5,5\n", "10,10\n")] {
+        let mut s = Session::new();
+        s.script("LINE 0,0 10,0\n\n").unwrap();
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        s.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" })).unwrap();
+        s.script("CIRCLE 50,50 1\n").unwrap();
+        s.execute("undo", &serde_json::json!({})).unwrap();
+        let lines = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+        let before = lines(&s);
+        s.execute("bedit", &serde_json::json!({ "name": "B" })).unwrap();
+        s.script(begun).unwrap();
+        s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+        s.script(next).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(lines(&s), before);
+        s.execute("redo", &serde_json::json!({})).unwrap();
+        assert_eq!(lines(&s).len(), before.len() + 1, "the circle undone before comes back");
+    }
 }
 
 /// A command given a point on the Model tab ends at its next input on a layout: nothing is drawn or

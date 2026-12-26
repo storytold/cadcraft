@@ -1603,6 +1603,9 @@ impl Default for BoundaryM {
 }
 
 impl Interactive for BoundaryM {
+    fn holds_point(&self) -> bool {
+        self.boundary_set.is_some() || matches!(self.asking, Some(BoundaryAsk::SelectSet))
+    }
     fn name(&self) -> &'static str {
         if self.region { "REGION" } else { "BOUNDARY" }
     }

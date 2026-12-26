@@ -274,7 +274,7 @@ impl Session {
             self.point_mods.push(f);
             // An angle override is measured from a point it already has.
             if f.has_point() && !self.points_left_behind() {
-                self.note_point_space();
+                self.note_modifier_space();
             }
             return Some(Ok(()));
         }
@@ -319,8 +319,7 @@ impl Session {
     pub(crate) fn modifier_input(&mut self, input: Input) -> (Result<()>, Option<usize>) {
         // The points the modifiers wait with lie in another space: the command ends (#5072).
         if input != Input::Cancel && self.points_left_behind() {
-            self.point_mods.clear();
-            return (self.feed(Some(input)), Some(0));
+            return (self.end_left_behind(), Some(0));
         }
         // An angle override only constrains a point: anything else goes to the prompt below it.
         if let Some(Frame::Angle { .. }) = self.point_mods.last()
@@ -366,8 +365,7 @@ impl Session {
     fn give_modifier_point(&mut self, p: Vec2) -> (Result<()>, Option<usize>) {
         // The points the modifiers wait with lie in another space: the command ends (#5072).
         if self.points_left_behind() {
-            self.point_mods.clear();
-            return (self.feed(Some(Input::Point(p))), Some(0));
+            return (self.end_left_behind(), Some(0));
         }
         // The frames below may give the point another Z (a snap's, a midpoint's); the next
         // point starts from the Z it comes with.
@@ -375,7 +373,7 @@ impl Session {
         let result = match self.modifier_point_frames(p) {
             Ok(Took::Command(p)) => (self.feed(Some(Input::Point(p))), Some(0)),
             Ok(Took::Modifier(depth)) => {
-                self.note_point_space();
+                self.note_modifier_space();
                 (Ok(()), Some(depth))
             }
             Ok(Took::Nothing) => (Ok(()), None),

@@ -237,6 +237,9 @@ impl RevcloudM {
 }
 
 impl Interactive for RevcloudM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty() || self.picked.is_some()
+    }
     fn name(&self) -> &'static str {
         "REVCLOUD"
     }

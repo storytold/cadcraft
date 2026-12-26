@@ -399,6 +399,12 @@ pub trait Interactive: Send {
         true
     }
 
+    /// Whether the command keeps the one object it was given by a selection, made before it started or
+    /// at its prompt, for a point asked for next. That point must be in the object's space.
+    fn holds_object(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;

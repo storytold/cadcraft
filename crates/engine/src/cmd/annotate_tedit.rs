@@ -35,6 +35,9 @@ impl TEditM {
 }
 
 impl Interactive for TEditM {
+    fn holds_object(&self) -> bool {
+        self.dim.is_some()
+    }
     fn name(&self) -> &'static str {
         "DIMTEDIT"
     }

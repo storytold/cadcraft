@@ -121,6 +121,9 @@ impl MlineM {
 }
 
 impl Interactive for MlineM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "MLINE"
     }

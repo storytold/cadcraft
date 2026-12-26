@@ -382,6 +382,11 @@ impl Tracker {
         }
     }
 
+    /// Whether a temporary tracking point waits for the command's point.
+    pub(crate) fn has_temporary(&self) -> bool {
+        self.acquired.iter().any(|a| matches!(a, Acquired::Temporary { .. }))
+    }
+
     /// Release the temporary tracking points (the command took a point).
     pub fn release_temporary(&mut self) {
         self.acquired.retain(|a| !matches!(a, Acquired::Temporary { .. }));

@@ -48,6 +48,9 @@ impl Poly3dM {
 }
 
 impl Interactive for Poly3dM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "3DPOLY"
     }
@@ -293,6 +296,9 @@ pub(in crate::cmd) struct SplineCvM {
 }
 
 impl Interactive for SplineCvM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "SPLINE"
     }

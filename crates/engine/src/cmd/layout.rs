@@ -509,7 +509,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The points of a waiting command are still in this layout.
     for run in [&mut s.running, &mut s.suspended].into_iter().flatten() {
-        if let Some(points_in) = run.points_in.as_mut().filter(|p| p.0 == uid && p.2 == old) {
+        for points_in in [&mut run.points_in, &mut run.mods_in].into_iter().flatten().filter(|p| p.0 == uid && p.2 == old) {
             points_in.2 = new.clone();
         }
     }

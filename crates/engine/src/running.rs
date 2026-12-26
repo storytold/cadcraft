@@ -16,6 +16,9 @@ pub struct Running {
     /// Where the points given to this command lie, once it has one. They mean nothing in another
     /// space, so the command ends at its next input there (#5072).
     pub points_in: Option<PointsIn>,
+    /// Where the points kept by point modifiers (`M2P`, `TT`) lie. It counts only while one of them
+    /// waits: dropped, it leaves the command as it was.
+    pub mods_in: Option<PointsIn>,
 }
 
 /// The coordinates a point is in: the document, the drawing the Block Editor shows in it, and the

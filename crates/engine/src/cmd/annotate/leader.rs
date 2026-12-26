@@ -61,6 +61,9 @@ pub(super) enum Annotation {
 }
 
 impl Interactive for LeaderM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "LEADER"
     }
