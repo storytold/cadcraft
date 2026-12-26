@@ -39,6 +39,7 @@ mod hidden_command_line;
 mod hidden_object_grips;
 mod hover_highlight_gpu;
 mod insert_attrib_dialog;
+mod insert_drawing_file;
 mod instant_modals;
 mod keyboard_zoom;
 mod layer_list_keys;
