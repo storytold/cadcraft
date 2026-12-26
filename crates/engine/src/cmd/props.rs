@@ -228,7 +228,10 @@ fn parse_transparency(v: &Value) -> Option<Transparency> {
 
 fn run_color(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("color").and_then(parse_color).ok_or_else(|| bad("color", "`color` is required"))?;
-    set_current_color(s.doc_mut()?, c);
+    // Taking the drawing to change it adds an Undo step, so an unchanged colour is left alone.
+    if !stores_current_color(s.doc()?, c) {
+        set_current_color(s.doc_mut()?, c);
+    }
     ok()
 }
 
@@ -244,6 +247,10 @@ pub(crate) fn set_current_color_value(s: &mut Session, v: &Value) -> Option<()> 
         Value::Number(n) => n.as_i64().and_then(|i| Color::parse(&i.to_string())),
         _ => None,
     }?;
+    // Taking the drawing to change it adds an Undo step, so an unchanged colour is left alone.
+    if s.doc().is_ok_and(|d| stores_current_color(d, c)) {
+        return Some(());
+    }
     let d = match s.doc_mut() {
         Ok(d) => d,
         Err(e) => {
@@ -272,16 +279,30 @@ pub(crate) fn current_color_value(d: &cadcraft_doc::Drawing) -> String {
 /// A true colour keeps its RGB in CECOLOR_RGB (which wins for new objects); any other colour must
 /// clear a stale one.
 fn set_current_color(d: &mut cadcraft_doc::Drawing, c: Color) {
-    match c {
-        Color::True(rgb) => {
-            d.header.set_i64("CECOLOR", i64::from(cadcraft_color::nearest_aci(rgb)));
-            d.header.set_i64("CECOLOR_RGB", i64::from(rgb.to_u32()));
-        }
-        other => {
-            d.header.set_i64("CECOLOR", i64::from(other.to_aci()));
+    let (aci, rgb) = color_header(c);
+    d.header.set_i64("CECOLOR", aci);
+    match rgb {
+        Some(rgb) => d.header.set_i64("CECOLOR_RGB", rgb),
+        None => {
             d.header.vars.remove("CECOLOR_RGB");
         }
     }
+}
+
+/// The CECOLOR index and CECOLOR_RGB value colour `c` is stored as (no CECOLOR_RGB for an index,
+/// ByLayer or ByBlock).
+fn color_header(c: Color) -> (i64, Option<i64>) {
+    match c {
+        Color::True(rgb) => (i64::from(cadcraft_color::nearest_aci(rgb)), Some(i64::from(rgb.to_u32()))),
+        other => (i64::from(other.to_aci()), None),
+    }
+}
+
+/// Whether the drawing already stores `c` as the current colour.
+fn stores_current_color(d: &cadcraft_doc::Drawing, c: Color) -> bool {
+    use cadcraft_doc::HVal;
+    let (aci, rgb) = color_header(c);
+    d.header.get("CECOLOR") == Some(&HVal::Int(aci)) && d.header.get("CECOLOR_RGB") == rgb.map(HVal::Int).as_ref()
 }
 
 mod linfile;
@@ -323,7 +344,7 @@ fn run_lweight(s: &mut Session, p: &Value) -> Result<Value> {
         Some("default") => -3,
         _ => (v.as_f64().ok_or_else(|| bad("lweight", "bad lineweight"))? * 100.0).round().clamp(0.0, 211.0) as i64,
     };
-    s.doc_mut()?.header.set_i64("CELWEIGHT", code);
+    crate::sysvars::set_header_if_changed(s, "CELWEIGHT", cadcraft_doc::HVal::Int(code))?;
     ok()
 }
 
@@ -332,7 +353,7 @@ fn run_ltscale(s: &mut Session, p: &Value) -> Result<Value> {
     if v <= 0.0 {
         return Err(bad("ltscale", "scale must be positive"));
     }
-    s.doc_mut()?.header.set_f64("LTSCALE", v);
+    crate::sysvars::set_header_if_changed(s, "LTSCALE", cadcraft_doc::HVal::Real(v))?;
     Ok(json!({ "message": "Regenerating model." }))
 }
 
@@ -381,7 +402,7 @@ fn run_thickness(s: &mut Session, p: &Value) -> Result<Value> {
     if !thickness_in_range(t) {
         return Err(bad("thickness", "thickness is out of range (-1e12 to 1e12)"));
     }
-    s.doc_mut()?.header.set_f64("THICKNESS", t);
+    crate::sysvars::set_header_if_changed(s, "THICKNESS", cadcraft_doc::HVal::Real(t))?;
     Ok(json!({ "thickness": t }))
 }
 
@@ -423,13 +444,12 @@ impl Interactive for ThicknessM {
 pub(crate) const UNIT_RANGES: [(&str, i64, i64); 5] = [("lunits", 1, 5), ("luprec", 0, 8), ("aunits", 0, 4), ("auprec", 0, 8), ("insunits", 0, 24)];
 
 fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     for (k, lo, hi) in UNIT_RANGES {
         if let Some(v) = p.get(k).and_then(Value::as_i64) {
-            d.header.set_i64(&k.to_ascii_uppercase(), v.clamp(lo, hi));
+            crate::sysvars::set_header_if_changed(s, &k.to_ascii_uppercase(), cadcraft_doc::HVal::Int(v.clamp(lo, hi)))?;
         }
     }
-    let h = &d.header;
+    let h = &s.doc()?.header;
     Ok(
         json!({ "lunits": h.i64("LUNITS", 2), "luprec": h.i64("LUPREC", 4), "aunits": h.i64("AUNITS", 0), "auprec": h.i64("AUPREC", 0), "insunits": h.i64("INSUNITS", 1) }),
     )
@@ -623,9 +643,14 @@ fn run_style_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_style_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.current", "`name` is required"))?;
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let n = d.text_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("style.current", format!("no text style `{name}`")))?;
-    d.header.set_str("TEXTSTYLE", &n);
+    // Taking the drawing to change it adds an Undo step, so a style already current is left alone,
+    // also when a file or SETVAR spells its name with other case.
+    let current = d.header.get("TEXTSTYLE").and_then(|v| v.as_str()).and_then(|c| d.text_style(c));
+    if current.is_none_or(|c| c.name != n) {
+        s.doc_mut()?.header.set_str("TEXTSTYLE", &n);
+    }
     ok()
 }
 
@@ -818,8 +843,16 @@ fn run_dimstyle_list(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_dimstyle_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("dimstyle.current", "`name` is required"))?;
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let n = d.dim_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("dimstyle.current", format!("no dimension style `{name}`")))?;
+    // Choosing the style that is already current changes nothing; taking write access would add
+    // an empty Undo step. The header's spelling may differ, so compare the styles they name, and
+    // keep the sync when a header DIM* variable differs from the style.
+    let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
+    if current.is_some_and(|st| st.name == n.as_str()) && !d.dim_vars_need_sync() {
+        return Ok(dimstyles_json(d));
+    }
+    let d = s.doc_mut()?;
     d.header.set_str("DIMSTYLE", &n);
     d.sync_dim_vars();
     Ok(dimstyles_json(d))
@@ -1042,7 +1075,34 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Whether choosing or editing this table style would change the drawing. Choosing the current
+/// style with its values already stored changes nothing; taking write access would add an empty
+/// Undo step.
+fn tablestyle_would_change(d: &cadcraft_doc::Drawing, p: &Value) -> bool {
+    let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return false };
+    let Some(idx) = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) else { return true };
+    if p.get("cellStyle").is_some_and(Value::is_object) {
+        return true;
+    }
+    let st = &d.table_styles[idx];
+    let changes_height = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0).is_some_and(|h| h != st.text_height);
+    let changes_margin = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0).is_some_and(|m| m != st.margin);
+    let changes_title = p.get("title").and_then(Value::as_bool).is_some_and(|b| b != st.title);
+    let changes_header = p.get("header").and_then(Value::as_bool).is_some_and(|b| b != st.header);
+    if changes_height || changes_margin || changes_title || changes_header {
+        return true;
+    }
+    bool_or(p, "current", true) && d.table_styles.position_by_name(&d.header.str("CTABLESTYLE", "Standard")) != Some(idx)
+}
+
+fn tablestyles_json(d: &cadcraft_doc::Drawing) -> Value {
+    json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) })
+}
+
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
+    if !tablestyle_would_change(s.doc()?, p) {
+        return Ok(tablestyles_json(s.doc()?));
+    }
     let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
         let idx = match d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -1071,10 +1131,42 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
             d.header.set_str("CTABLESTYLE", name);
         }
     }
-    Ok(json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) }))
+    Ok(tablestyles_json(d))
+}
+
+/// Whether choosing or editing this multileader style would change the drawing.
+fn mleaderstyle_would_change(d: &cadcraft_doc::Drawing, p: &Value) -> bool {
+    let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return false };
+    let Some(idx) = d.mleader_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) else { return true };
+    let st = &d.mleader_styles[idx];
+    let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0);
+    if num("arrowSize").is_some_and(|v| v != st.arrow_size) {
+        return true;
+    }
+    if num("textHeight").filter(|v| *v > 0.0).is_some_and(|v| v != st.text_height) {
+        return true;
+    }
+    if num("landingGap").is_some_and(|v| v != st.landing_gap) || num("dogleg").is_some_and(|v| v != st.dogleg) {
+        return true;
+    }
+    if str_param(p, "textStyle").is_some_and(|t| t != st.text_style.as_str()) {
+        return true;
+    }
+    if p.get("annotative").and_then(Value::as_bool).is_some_and(|a| a != st.annotative) {
+        return true;
+    }
+    bool_or(p, "current", true)
+        && d.mleader_styles.iter().position(|t| t.name.eq_ignore_ascii_case(&d.header.str("CMLEADERSTYLE", "Standard"))) != Some(idx)
+}
+
+fn mleaderstyles_json(d: &cadcraft_doc::Drawing) -> Value {
+    json!({ "current": d.header.str("CMLEADERSTYLE", "Standard"), "styles": serde_json::to_value(&d.mleader_styles).unwrap_or(Value::Null) })
 }
 
 fn run_mleaderstyle(s: &mut Session, p: &Value) -> Result<Value> {
+    if !mleaderstyle_would_change(s.doc()?, p) {
+        return Ok(mleaderstyles_json(s.doc()?));
+    }
     let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
         let idx = match d.mleader_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -1109,7 +1201,7 @@ fn run_mleaderstyle(s: &mut Session, p: &Value) -> Result<Value> {
             d.header.set_str("CMLEADERSTYLE", name);
         }
     }
-    Ok(json!({ "current": d.header.str("CMLEADERSTYLE", "Standard"), "styles": serde_json::to_value(&d.mleader_styles).unwrap_or(Value::Null) }))
+    Ok(mleaderstyles_json(d))
 }
 
 fn run_ptype(s: &mut Session, p: &Value) -> Result<Value> {
