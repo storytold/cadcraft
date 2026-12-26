@@ -22,7 +22,7 @@ fn harness(path: &std::path::Path) -> Harness<'static, CadApp> {
                 ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
                 ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
             };
-            let options = cadcraft_io::svg::SvgOptions { background, true_size: o.true_size };
+            let options = cadcraft_io::svg::SvgOptions { background, true_size: o.true_size, layer_groups: o.layer_groups };
             cadcraft_io::write_framed_noted_with_svg(d, name, None, options).map_err(|e| e.to_string())
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
@@ -77,6 +77,8 @@ fn a_failed_export_keeps_the_window_and_its_choices() {
     let mut h = harness(&path);
     h.get_by_role_and_label(Role::CheckBox, "True size for a laser cutter or CAM").click();
     h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "One group for each layer").click();
+    h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Export SVG").click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("Export failed").is_some());
@@ -88,4 +90,5 @@ fn a_failed_export_keeps_the_window_and_its_choices() {
     let svg = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(svg.contains("mm\""), "the second try still asks for the true size: {svg}");
+    assert!(svg.contains("inkscape:label=\"0\""), "and for the layer groups: {svg}");
 }

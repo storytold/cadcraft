@@ -252,7 +252,7 @@ pub fn write_framed_noted_with_background(
     window: Option<Bounds2>,
     background: svg::SvgBackground,
 ) -> Result<(Vec<u8>, Vec<String>)> {
-    write_framed_noted_with_svg(d, name, window, svg::SvgOptions { background, true_size: None })
+    write_framed_noted_with_svg(d, name, window, svg::SvgOptions { background, ..svg::SvgOptions::default() })
 }
 
 /// Like [`write_framed_noted`], with the options of an SVG output. Other formats ignore them.
@@ -280,11 +280,16 @@ pub fn write_framed_noted_with_svg(
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
             let output = match options.true_size {
-                Some(mm) => svg::render_true_size(d, &Space::Model, window, true, options.background, mm)?,
+                Some(mm) => svg::render_true_size(d, &Space::Model, window, options, mm)?,
                 None => svg::render(d, &Space::Model, window, true, options.background),
             };
             if !d.model.is_empty() && !output.has_geometry {
                 notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
+            }
+            if output.regrouped_masks {
+                notes.push(
+                    "The objects are grouped by layer, so a wipeout or a text background may hide other objects than in the drawing.".to_owned(),
+                );
             }
             (output.svg.into_bytes(), output.undashed)
         }

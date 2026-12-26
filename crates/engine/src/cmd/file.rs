@@ -89,12 +89,14 @@ impl ImageBackground {
     }
 }
 
-/// How an SVG export is written (`EXPORT`'s `background` and `trueSize` options).
+/// How an SVG export is written (`EXPORT`'s `background`, `trueSize` and `layerGroups` options).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ImageOptions {
     pub background: ImageBackground,
     /// Millimetres per drawing unit for a picture at its true size; `None` for one to look at.
     pub true_size: Option<f64>,
+    /// One named group per layer; only with `true_size`.
+    pub layer_groups: bool,
 }
 
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
