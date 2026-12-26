@@ -60,21 +60,28 @@ The server waits up to 60 s for the app to answer a request. After that it repli
 - `{"id": …, "ok": false, "error": "timeout", "state": "not-run"}`: the app had not started the request.
   It is cancelled and will never run, so sending it again is safe.
 - `{"id": …, "ok": false, "error": "timeout", "state": "may-have-run"}`: the app had already started it.
-  It may still finish and change the drawing, and its late result is discarded. Inspect the drawing
-  (`drawing.inspect`) before sending it again.
+  It may still change the drawing. The server discards the late reply. Wait for the operation
+  to finish and check the affected state in the same drawing and space before retrying.
+  A `drawing.inspect` summary alone cannot tell you whether a MOVE ran. Pass
+  `{"entities": true}` to `drawing.inspect` and compare the affected handles' geometry with
+  the original positions. To search beyond the first page, call `engine.execute` with
+  `{"command": "entities", "params": {"offset": 0, "limit": 200}}`. Increase `offset` by
+  `returned` until you find the handles or reach `count`. Stop on an empty page.
+  For a layer change, pass `{"layers": true}` to `drawing.inspect`.
+  If you cannot establish that the edit did not run, do not repeat it.
 
 The table below describes top-level control-protocol methods: names for the request's `method`
 field. `engine.commands` returns a separate command catalog, not a list of additional methods.
 
 | Method | Params | What it does |
 |---|---|---|
-| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. |
+| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
 | `cmdline.script` | `{text}` | Run a multi-line script (like `.scr` files). |
 | `cmdline.key` | `{key: "enter"\|"escape"}` | Press Enter or Escape. Replies like `cmdline.input`: the state, `output`, and `error` when Enter was refused. |
 | `cmdline.state` | | Current prompt, keywords, accepted input kinds, history tail. |
 | `engine.execute` | `{command, params}` | Run any command with JSON parameters. Never opens a dialog. `command` is an alias of this method, with the same parameters and result. |
 | `engine.commands` | | Every command: id, label, menu path, shortcut, aliases, params doc, enabled. |
-| `drawing.inspect` | `{entities?, limit?}` | Drawing summary (counts, extents, layers, styles, blocks, layouts, selection, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words) and entities with handles and geometry. |
+| `drawing.inspect` | `{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | Drawing summary (counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words). `entities: true` adds up to `limit` entities (default 200) with handles and geometry; `layers: true`, `linetypes: true`, `textStyles: true`, `dimStyles: true`, `blocks: true`, `layouts: true` each add that full list. |
 | `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
 | `ui.elements` | `{label?, role?, focused?}` | Observed toolbar, tab, drafting and layer-palette controls from the latest UI frame. Filters match exactly. Each entry has its real egui `id`, label, role, rectangle `[x,y,width,height]`, enabled/visible/selected state and current focus. |
 | `ui.menu.list` / `ui.menu.invoke` | `{command}` | The menu tree; invoke an item like a click (interactive). |
@@ -179,7 +186,9 @@ run holds its dimension-style overrides (set those through `textHeight`, `arrowS
 other dimension properties). On a leader the `DSTYLE` list of its `ACAD` run (a `1000 DSTYLE`
 group followed by `1002 {`) holds its dimension-style overrides in the same way: `ACAD` data
 with such a list is refused and nothing changes, while the rest of a leader's `ACAD` data can
-be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. The change is
+be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. On a
+hatch, `CADCRAFT_HATCH_FROZEN` (the frozen layers it is traced without) may only be given back as
+it is: a call that would add, change or remove it is refused. The change is
 one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
 (see [autolisp.md](autolisp.md)).
 
@@ -194,7 +203,10 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace.json` and saves changes atomically.
+The native host restores layout choices from `workspace-v3.json` and saves changes atomically.
+On first use it can read the earlier `workspace.json` without replacing it. The web host likewise
+reads the previous panel layout record if its versioned record is absent. Older builds keep
+their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
 It stores palette/toolset visibility, selected toolset, collapsed groups, command-line history
 height and related chrome choices. It does not store drawings, command buffers, dialogs or the
 current Start tab. The default directory is `~/Library/Application Support/CADCraft` on macOS,
@@ -208,7 +220,7 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`. The protected center is `canvas`.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
@@ -225,6 +237,15 @@ either. Typed `XREF`/`XR` opens and activates it. **Window > Reference Manager**
 `ui.menu.invoke` with `xref`) opens it too, but closes it when it is present, as Window >
 QuickCalc does; closing leaves the running command and command-line input alone. `xref` with
 JSON parameters lists the references and never opens or closes the palette.
+
+The Text Style Manager (`textStyles`) is an on-demand palette. Typed `STYLE`/`ST`,
+**Window > Text Style Manager**, and `ui.panel.textstyles` raise the same panel in an active drawing.
+It can remain open alongside the drawing, float on another monitor where the host supports
+native floating windows, and be resized independently. Hiding it retains pending edits to the
+selected style in the same drawing; changing drawings discards them. `style` with JSON parameters
+continues to edit text styles through the engine, without opening a window. The explicit
+`ui.panel.textstyles` command with `{}` returns an error on the Start tab, while opening a drawing,
+or without a drawing; only typed or menu invocations can open the fallback dialog there.
 
 Invoke these UI commands through `engine.execute`, for example `{"command":"ui.dock","params":{"operation":"float","panel":"layers","rect":[100,100,320,440]}}`.
 
@@ -256,7 +277,7 @@ The app and the headless session reply with the same fields.
 `cmdline.input` adds:
 
 - `output`: the history lines the input added. This includes the error message when the line was refused.
-- `error`: the error message, only when the line was refused (unknown command, invalid input…).
+- `error`: the error message, only when the line was refused: an unknown command, or an input the running command refused. A running command asks again and takes the next input of the line, so it may have ended all the same: check `running` before you send the line again. The input may be one inside a script the line started (`SCRIPT`, or a LISP routine that runs one before the reply is sent), not the submitted line: the line itself was taken, and the script may have changed the drawing, so do not send it again on `error` alone. The app works a long LISP routine out over the next frames, so its reply to the line is provisional: it does not say whether the command accepted the routine's value. A refusal that comes then, of the value or of a script the routine runs, is never in `error`. If a `cmdline.input`, `cmdline.script` or `cmdline.key` Enter request comes next and settles the routine, that reply's `output` has the refusal (still not `error`). Other requests can settle it too, such as a `ui.pointer` click, but their replies have no `output`: look in the `history` (`state.history` in a `ui.pointer` reply). If the frames emitted the refusal before the next request, it is in no `output`, only in the `history`, which holds just the last 20 lines, so later lines push it out. After a LISP value that may still be running, read `running` and `prompt` from the state rather than expecting a refusal in a reply. Many prompts still report a refusal only in `output`, or not at all, so a reply without `error` does not prove that the input was accepted.
 
 A refused line still replies `"ok": true`, because the text was typed. Check `error`.
 
@@ -270,7 +291,7 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
 or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
@@ -279,3 +300,48 @@ retained and the result's `shown` is `en`. `ui.set` also accepts
 `{"interfaceLanguage":"uk"}`; `ui.inspect` reports the saved choice in its UI state.
 Invalid choices leave the current language unchanged. Menus, command labels and prompt text
 returned by the control channel retain their English source text. See [localization.md](localization.md).
+
+## 3D mouse
+
+The 3D Mouse settings (Tools ▸ 3D Mouse…) are read and changed with the UI command `ui.spacemouse`,
+through `engine.execute`. Without parameters it opens the dialog; either way it replies with the
+settings, the device `status`, `device` and `detail`, and `highestButton` (the highest button number
+the device has reported this session, 0 before any press).
+
+```json
+{"id":1,"method":"engine.execute","params":{"command":"ui.spacemouse","params":{"settings":{
+  "enabled": true, "panSpeed": 0.8, "zoomSpeed": 1.6, "reverseZoom": false,
+  "invertPanX": false, "invertPanY": false,
+  "buttons": {
+    "1": {"command": "zoom", "params": {"mode": "extents"}},
+    "2": {"command": "ui.spacemouse.calibrate"},
+    "3": {"command": "undo"}
+  }}}}}
+```
+
+`settings` replaces all the settings: a field left out gets its default, and the update is refused
+as a whole (`ok: false`, nothing changes) if any part is invalid. This includes `buttons`: a call
+that omits `buttons` resets the bindings to their defaults, so send the current table to keep
+custom bindings. Sensitivities are 0.1 to 3.0.
+`buttons` is the complete table of device buttons, numbered from 1 up to 32 as in the dialog's
+Buttons section. A button that is missing or `null` does nothing, and `"buttons": {}` clears them
+all. The defaults are button 1 = `zoom` with `{"mode": "extents"}` and button 2 =
+`ui.spacemouse.calibrate`, what the buttons did before they were configurable.
+
+A binding is `{command, params?}`. `command` is the id of an engine command (see `engine.commands`)
+or a UI command, case-insensitive; `params` is an optional JSON object of at most 4096 bytes and 8
+levels. Without `params` (or with `{}`) a press starts the command as a menu or toolbar click would:
+Close, Close All and Save ask about unsaved changes first, and interactive commands such as `line`
+begin their prompts. With `params` a press is a programmatic call that runs the command with exactly
+those parameters, as `engine.execute` would. Either way an error appears on the status line. A
+binding cannot run the 3D mouse settings or navigation (`ui.spacemouse`,
+`ui.spacemouse.navigate`), `ui.quit`, `ui.noop` or the recent-file commands (`ui.recent.*`, including
+`ui.recent.clear`). Presses run only while `enabled` is on and the app
+could navigate (window focused, no dialog or popup open, a drawing shown, not on the start tab). The
+exception is a button bound to `ui.spacemouse.calibrate`, which skips that whole check: it also works
+while a dialog is open, the window is unfocused, the start tab is showing or `enabled` is off. When
+several buttons are pressed together, a press does nothing once an earlier one has opened an
+unsaved-changes prompt or a dialog, calibrate excepted. The Calibrate button of the dialog and the `ui.spacemouse.calibrate` command do not depend on the table,
+so clearing every binding never removes recalibration.
+
+Settings other than the defaults are saved with the interface preferences.

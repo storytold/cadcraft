@@ -44,6 +44,9 @@ pub(super) struct Ctx {
     pub(super) ltypes: HashMap<String, String>,
     /// Associative dimension → its DIMASSOC object.
     pub(super) assoc: HashMap<Handle, AssocObj>,
+    /// The GROUP objects' handles, in the drawing's group order (named groups only), allocated
+    /// before the entities are written so each member can name its group as a reactor (#4578).
+    pub(super) group_handles: Vec<String>,
     /// Table → (anonymous `*T` block name, BLOCK_RECORD handle).
     pub(super) tables: HashMap<Handle, (String, String)>,
     /// Table style name → TABLESTYLE handle (the first is the fallback).
@@ -58,6 +61,17 @@ pub(super) struct Ctx {
     pub(super) mleader_style_names: ByName,
     /// Upper-case block name → BLOCK_RECORD handle (multileader block content).
     pub(super) block_records: HashMap<String, String>,
+    /// Upper-case user block name → the name it is written under because a layout
+    /// holds its own (references are pointed at the new name).
+    pub(super) block_renames: HashMap<String, String>,
+    /// Emitted dimension picture name → the linked block it was read with: its
+    /// description, base point and BLOCK_RECORD properties are written from it
+    /// even when the picture was renamed (or its `*D` name is one
+    /// `kept_named_dim_block` rejects).
+    pub(super) dim_block_props: HashMap<String, std::sync::Arc<cadcraft_doc::Block>>,
+    /// Upper-case read picture name → the fresh `*D` name it was emitted under
+    /// (raw-entity planning follows it there).
+    pub(super) dim_block_renames: HashMap<String, String>,
     /// Raster images' IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles.
     pub(super) images: crate::dxf_image::Plan,
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
@@ -71,6 +85,8 @@ pub(super) struct Ctx {
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// The MTEXTs that are a column of another.
+    pub(super) linked_texts: std::collections::HashSet<Handle>,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).
@@ -78,9 +94,9 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
-    /// What another program's file held for table `t` (on `layer`), while it is unchanged since it
-    /// was read and its cells are in the form this file writes them in (#4178).
-    pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
+    /// What another program's file held for the table `t` of entity `e`, while it is unchanged since
+    /// it was read and its cells are in the form this file writes them in (#4178).
+    pub(super) fn kept_table<'a>(&self, d: &Drawing, e: &Entity, t: &'a cadcraft_doc::Table) -> Option<&'a cadcraft_doc::KeptTable> {
         let uses_known = |k: &cadcraft_doc::KeptTable| {
             k.block.iter().all(|e| {
                 use cadcraft_doc::EntityKind as K;
@@ -116,7 +132,9 @@ impl Ctx {
                     }
             })
         };
-        t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
+        let has_xdict = || d.foreign.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some());
+        t.kept_for(&e.common.layer, d.table_styles.by_name(&t.style))
+            .filter(|k| (self.bridge || k.modern == self.modern_table_values) && (!k.rows_in_xdict || has_xdict()) && uses_known(k))
     }
     /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
     /// older files get LEADER + MTEXT/INSERT.
@@ -134,7 +152,12 @@ impl Ctx {
             style: self.mleader_style(&m.style),
             style_def: self.mleader_style_def(d, &m.style),
             text_style: m.text.as_ref().and_then(|t| self.style(&t.style)),
-            block: m.block.as_ref().and_then(|b| self.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
+            block: m.block.as_ref().and_then(|b| {
+                // Renamed for a layout collision: look the record up by its written name.
+                let up = b.block.to_ascii_uppercase();
+                let key = self.block_renames.get(&up).map(|n| n.to_ascii_uppercase()).unwrap_or(up);
+                self.block_records.get(&key).cloned()
+            }),
         };
         crate::dxf_mleader::entity_tags(d, m, &refs)
     }

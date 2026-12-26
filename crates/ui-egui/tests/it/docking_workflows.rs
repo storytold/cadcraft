@@ -123,6 +123,22 @@ fn default_layout_is_tool_sets_left_and_the_palettes_right_in_dock_columns() {
 }
 
 #[test]
+fn text_style_manager_opens_as_a_native_panel() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.panel.textstyles", serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    assert!(h.state().ui.dialog.is_none());
+    tab(&h, "Text Style Manager");
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    h.state_mut().run("ui.panel.textstyles", serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    tab(&h, "Text Style Manager");
+}
+
+#[test]
 fn a_palette_column_collapses_to_icons_beside_the_drawing() {
     let mut h = harness(None, 1280.0, 1.0);
     h.state_mut().run("ui.dock", json!({"action":{"SetIconic":{"panel":"layers","iconic":true}}})).unwrap();

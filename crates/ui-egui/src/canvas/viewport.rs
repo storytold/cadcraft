@@ -1,5 +1,5 @@
 use super::draw::draw_list;
-use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Xf};
+use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Weights, Xf};
 
 /// The active MSPACE viewport when its contents are drawn apart from the layout's list (see
 /// [`VpContent`]), with its clip outline when it is clipped. A clipped viewport is clipped with
@@ -55,6 +55,17 @@ pub(super) struct VpContent {
 }
 
 impl VpContent {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+        (self.mesh_key, self.mask_key) = (None, None);
+        for slot in [&self.mesh_slot, &self.mask_slot] {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = None;
+            }
+        }
+    }
     /// Where the contents are on paper at the viewport's current view.
     pub(super) fn paper_bounds(&self) -> Option<Bounds2> {
         let (k, b) = self.motion?;
@@ -128,6 +139,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
         let opts = cadcraft_render::Options {
             tolerance: 2f64.powi(band) * 0.5,
+            coarser_hatches: &[],
             min_dash: 2f64.powi(band) * 2.0,
             text: true,
             linetypes: true,
@@ -135,11 +147,13 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             lineweights: lwdisplay,
             view_height: st.paper_view().height,
             plot_style_table: None,
+            plot_scale: 1.0,
             view: Some(area),
             skip_viewport: None,
             transparency,
             on_screen: true,
             cancel: None,
+            clip_frames: false,
             view_twist: 0.0,
             view_center: cadcraft_geom::Vec2::ZERO,
         };
@@ -163,10 +177,10 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
 /// `p` clips them to the viewport's rectangle, and a clipped viewport's outline is masked with
 /// the stencil buffer first.
-pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, lwdisplay: bool) {
+pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, weights: Weights) {
     let xf = &f.xf;
     if !gpu {
-        draw_list(p, xf, &c.list, bg, lwdisplay);
+        draw_list(p, xf, &c.list, bg, weights);
         return;
     }
     // Images first, under the lines, as in `draw_list_gpu` (`p` clips them to the viewport's
@@ -180,7 +194,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
     let mesh_hash = |o: Vec2| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
+        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
         h.finish()
     };
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
@@ -188,7 +202,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };
     let key = mesh_hash(origin);
     if c.mesh_key != Some(key) {
-        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, lwdisplay);
+        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -207,6 +221,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
             layer: crate::gpu::LAYER_VIEWPORT,
             xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
             dash: 0.0,
+            points_per_mm: weights.points_per_mm(),
             stencil,
         },
     ));
@@ -245,7 +260,7 @@ fn draw_vp_mask(c: &mut VpContent, p: &egui::Painter, outline: &[Vec2], xf_paper
         });
         let origin = if fan.bounds.is_empty() { Vec2::ZERO } else { fan.bounds.center() };
         if let Ok(mut slot) = c.mask_slot.lock() {
-            *slot = Some(crate::gpu::build_mesh(&fan, origin, Rgb(0, 0, 0), false));
+            *slot = Some(crate::gpu::build_mesh(&fan, origin, Rgb(0, 0, 0), Weights::Off));
         }
         c.mask_key = Some(key);
         c.mask_origin = origin;
@@ -262,6 +277,7 @@ fn draw_vp_mask(c: &mut VpContent, p: &egui::Painter, outline: &[Vec2], xf_paper
             layer: crate::gpu::LAYER_MASK,
             xform: xf_paper.gpu_xform(c.mask_origin, Mat3::IDENTITY),
             dash: 0.0,
+            points_per_mm: 0.0,
             stencil: crate::gpu::Stencil::Mask,
         },
     ));
@@ -292,6 +308,11 @@ pub(super) struct VpHighlight {
 }
 
 impl VpHighlight {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, handles: &[Handle], scale: f64) {
         let tolerance = viewport_highlight_tolerance(scale);
         // Entering another viewport changes what is drawn without changing the drawing.
@@ -326,6 +347,11 @@ pub(super) struct HoverPart {
 }
 
 impl HoverPart {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = None;
+    }
     /// What a running command will change wherever the cursor is (TRIM's Fence and Crossing,
     /// [`cadcraft_engine::Session::highlight_all`]) comes first; otherwise the part of the object
     /// under the cursor ([`cadcraft_engine::Session::highlight`]).

@@ -205,9 +205,9 @@ fn value_box(p: &egui::Painter, at: Pos2, message: &str, value: &str, typed: boo
 }
 
 /// The colour of the size note beside a factor box: halfway from the tooltip's message colour
-/// to its typed-value colour. [`Tokens::text_faint`] (the note's colour before) and the message
-/// colour itself are below the 4.5:1 text contrast where a white drawing background (the user's
-/// choice, or a layout's paper) shows through the tooltip's translucent one in the dark theme.
+/// to its typed-value colour. [`Tokens::text_faint`] (the note's colour before) is below the 4.5:1
+/// text contrast where a white drawing background (the user's choice, or a layout's paper) shows
+/// through the tooltip's translucent one in the dark theme.
 /// The 4.5:1 is for the tooltip blended in gamma space, as egui paints it on a non-sRGB surface.
 fn note_color(t: &Tokens) -> Color32 {
     t.text_dim.lerp_to_gamma(t.text, 0.5)

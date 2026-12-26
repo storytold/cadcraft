@@ -611,7 +611,7 @@ fn p_line(p: &egui::Painter, a: Pos2, b: Pos2, s: Stroke) {
     p.line_segment([a, b], s);
 }
 
-fn trim_num(v: f64, prec: usize) -> String {
+pub(crate) fn trim_num(v: f64, prec: usize) -> String {
     let s = format!("{v:.prec$}");
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
@@ -777,23 +777,66 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
     expr_commit(ui, id, value, label).filter(|t| !t.is_empty())
 }
 
+/// [`expr_field`] in a line of several, `width` points wide at most, where no label of its own
+/// stands before it: `name` is what a screen reader calls it.
+pub(crate) fn named_expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
+    let typed = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            expr_field(ui, id, value, None)
+        })
+        .inner;
+    ui.ctx().accesskit_node_builder(id.with("te"), |node| node.set_label(name));
+    typed
+}
+
 /// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses
 /// that entry and says why rather than quietly putting the value back.
 pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
-    let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(id.with("te")).desired_width(150.0));
-    let resp = match label {
-        Some(label) => resp.labelled_by(label),
-        None => resp.accessible_name(crate::tl!("Value")),
-    };
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let was_typed = typed.is_some();
+    let mut buf = typed.unwrap_or_else(|| value.to_string());
+    let resp = expr_editor(ui, id, &mut buf, label);
     // Focus from memory: `Response::has_focus` is false while the OS window is unfocused,
     // which dropped the pending edit (matches `palettes::edit_field`).
     if ui.memory(|m| m.has_focus(id.with("te"))) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        // Until something is typed the field follows `value`, or leaving it would write back what an
+        // undo had changed.
+        if was_typed || resp.changed() {
+            ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        }
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
     (resp.lost_focus() && buf.trim() != value).then(|| buf.trim().to_string())
+}
+
+/// The same editor, with its buffer owned by a longer-lived draft rather than the widget.
+pub(crate) fn retained_expr_commit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    label: Option<egui::Id>,
+    buffer: &mut Option<String>,
+) -> Option<String> {
+    let pending = buffer.is_some();
+    let mut buf = buffer.take().unwrap_or_else(|| value.to_string());
+    let resp = expr_editor(ui, id, &mut buf, label);
+    if ui.memory(|m| m.has_focus(id.with("te"))) {
+        *buffer = (buf != value).then_some(buf);
+        None
+    } else {
+        // A field may have lost its focus during passes in which its panel was hidden.
+        ((pending || resp.lost_focus()) && buf.trim() != value).then(|| buf.trim().to_string())
+    }
+}
+
+fn expr_editor(ui: &mut egui::Ui, id: egui::Id, buf: &mut String, label: Option<egui::Id>) -> egui::Response {
+    let resp = ui.add(egui::TextEdit::singleline(buf).id(id.with("te")).desired_width(150.0));
+    match label {
+        Some(label) => resp.labelled_by(label),
+        None => resp.accessible_name(crate::tl!("Value")),
+    }
 }
 
 #[cfg(test)]
