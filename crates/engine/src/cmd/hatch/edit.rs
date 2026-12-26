@@ -196,7 +196,8 @@ fn separate(s: &mut Session, handle: Handle) -> Result<Vec<Handle>> {
         nh.associative = h.associative && nh.loops.iter().all(|l| !l.sources.is_empty());
         let n = d.add(&space, common.clone(), EntityKind::Hatch(nh))?;
         if let Some(st) = d.space_mut(&space) {
-            st.send_to_back(n);
+            // Next to the hatch it was part of, over whatever that one is over.
+            st.move_next_to(n, handle, false);
         }
         out.push(n);
     }

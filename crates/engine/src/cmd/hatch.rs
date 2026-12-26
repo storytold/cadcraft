@@ -13,7 +13,7 @@ use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_
 use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::helpers::lwpoly;
 use super::machines::{SelOutcome, SelectPhase, SelectRun};
@@ -1100,17 +1100,39 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
         dedup_loops(&mut all);
         vec![all]
     };
+    // The place of each object in the draw order. New hatches don't change the order of the others,
+    // so it is read once.
+    let space = s.space();
+    let index: HashMap<Handle, usize> =
+        s.doc()?.space(&space).map(|st| st.handles().into_iter().enumerate().map(|(i, h)| (h, i)).collect()).unwrap_or_default();
     let mut out = Vec::new();
     for loops in groups.into_iter().filter(|g| !g.is_empty()) {
+        // Read before the hatch is made: one that is not associative keeps no sources.
+        let place = hatch_place(s.doc()?, &index, &loops);
         let h = s.add_entity(st.hatch(loops))?;
-        // Hatches go under other objects (HPDRAWORDER = behind boundary).
-        let space = s.space();
         if let Some(store) = s.doc_mut()?.space_mut(&space) {
-            store.send_to_back(h);
+            match place {
+                Some((anchor, above)) => store.move_next_to(h, anchor, above),
+                None => store.send_to_back(h),
+            };
         }
         out.push(h);
     }
     Ok(out)
+}
+
+/// Where a new hatch goes in the draw order (HPDRAWORDER's default, behind the boundary): the
+/// object it goes next to, and whether above it. That is directly under the lowest object of the
+/// boundary, islands included, as DRAWORDER's Under objects does, so what lies under the boundary
+/// stays under the hatch. An image whose frame closes the boundary is a backdrop, not an outline:
+/// it is passed over, and a hatch with no other boundary object goes directly above it. `None`
+/// when no object of the boundary is in the space (`index`).
+fn hatch_place(d: &Drawing, index: &HashMap<Handle, usize>, loops: &[HatchLoop]) -> Option<(Handle, bool)> {
+    let is_image = |h: &Handle| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Image(_)));
+    let (images, objects): (Vec<_>, Vec<_>) =
+        loops.iter().flat_map(|l| &l.sources).filter_map(|h| Some((*index.get(h)?, *h))).partition(|(_, h)| is_image(h));
+    let under = objects.into_iter().min().map(|(_, h)| (h, false));
+    under.or_else(|| images.into_iter().max().map(|(_, h)| (h, true)))
 }
 
 fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1753,7 +1775,7 @@ mod tests {
 
     use super::*;
 
-    /// The drawing's only hatch and its handle (hatches go to the back of the draw order, so not the last entity).
+    /// The drawing's only hatch and its handle (hatches go behind their boundary in the draw order, so not the last entity).
     fn only_hatch(s: &Session) -> (String, Hatch) {
         let d = s.doc().unwrap();
         d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some((e.handle.hex(), h.clone())) } else { None }).unwrap()
