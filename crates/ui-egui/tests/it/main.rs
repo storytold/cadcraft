@@ -52,6 +52,7 @@ mod lisp_over_alias;
 mod measure_distance_snapping;
 mod menubar_hover;
 mod menubar_toolbar;
+mod mlstyle_dialog;
 mod moving_clicks;
 mod mspace_viewport_view;
 mod mtext_double_click;

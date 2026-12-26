@@ -227,7 +227,14 @@ impl Interactive for MlineM {
 // MLSTYLE
 // =====================================================================================
 
-fn mline_in_use(d: &cadcraft_doc::Drawing, name: &str) -> bool {
+/// Whether `name` (trimmed) is one a multiline style can have, for dialogs to check before OK.
+pub fn usable_mline_style_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty() || name.chars().count() > 31 || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']))
+}
+
+/// Whether a multiline in the drawing (its layouts and blocks included) uses style `name`.
+pub fn mline_style_in_use(d: &cadcraft_doc::Drawing, name: &str) -> bool {
     let uses = |e: &std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::MLine(m) if m.style.eq_ignore_ascii_case(name));
     d.model.iter().any(uses) || d.layouts.iter().any(|l| l.entities.iter().any(uses)) || d.blocks.values().any(|b| b.entities.iter().any(uses))
 }
@@ -291,7 +298,7 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         if st.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) || st.eq_ignore_ascii_case(&d.header.str("CMLSTYLE", STANDARD_MLINE_STYLE)) {
             return Err(other(format!("The STANDARD and the current multiline style can't be deleted ({st}).")));
         }
-        if mline_in_use(d, &st) {
+        if mline_style_in_use(d, &st) {
             return Err(other(format!("Multiline style {st} is in use and can't be deleted.")));
         }
         let d = s.doc_mut()?;
@@ -299,14 +306,15 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(styles_value(d));
     }
     let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return Ok(styles_value(s.doc()?)) };
-    if name.chars().count() > 31 || name.chars().any(|c| "<>/\\\":;?*|,=`".contains(c)) {
+    if !usable_mline_style_name(name) {
         return Err(bad("mlstyle", "style names have up to 31 characters and none of <>/\\\":;?*|,=`"));
     }
     if let Some(to) = str_param(p, "rename").map(str::trim) {
-        if to.is_empty() || to.chars().count() > 31 {
-            return Err(bad("mlstyle", "`rename` needs a name of up to 31 characters"));
+        if !usable_mline_style_name(to) {
+            return Err(bad("mlstyle", "`rename` needs a name of up to 31 characters and none of <>/\\\":;?*|,=`"));
         }
-        let d = s.doc_mut()?;
+        // Refused before the drawing is taken for writing: a failed call leaves no (empty) undo step.
+        let d = s.doc()?;
         let from = d.mline_style(name).ok_or_else(|| other(format!("Cannot find multiline style \"{name}\".")))?.name.clone();
         if from.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) {
             return Err(other("The STANDARD multiline style can't be renamed."));
@@ -314,9 +322,10 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         if d.mline_style(to).is_some_and(|x| !x.name.eq_ignore_ascii_case(&from)) {
             return Err(other(format!("A multiline style named {to} already exists.")));
         }
-        if mline_in_use(d, &from) {
+        if mline_style_in_use(d, &from) {
             return Err(other(format!("Multiline style {from} is in use and can't be renamed.")));
         }
+        let d = s.doc_mut()?;
         if let Some(st) = d.mline_styles.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&from)) {
             st.name = to.to_string();
         }
@@ -352,7 +361,7 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
     let st = st.sanitized();
     if let Some(old) = &existing {
         let look = |x: &MLineStyle| MLineStyle { description: String::new(), ..x.clone() };
-        if look(old) != look(&st) && mline_in_use(d, &old.name) {
+        if look(old) != look(&st) && mline_style_in_use(d, &old.name) {
             return Err(other(format!("Multiline style {} is in use: its elements and properties can't be changed.", old.name)));
         }
     }
