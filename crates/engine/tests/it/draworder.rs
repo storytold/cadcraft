@@ -1,9 +1,10 @@
 //! Draw order (#439): DRAWORDER's Above objects / Under objects / Front / Back, typed and as JSON,
-//! TEXTTOFRONT and HATCHTOBACK.
+//! TEXTTOFRONT and HATCHTOBACK, and where a new hatch goes.
 
-use cadcraft_engine::doc::{EntityKind, Handle};
+use cadcraft_engine::doc::{Common, EntityKind, Handle, Image, Space};
+use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::{Input, Session};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A session with five lines; their handles in draw order.
 fn five_lines() -> (Session, Vec<Handle>) {
@@ -120,7 +121,7 @@ fn texttofront_and_hatchtoback() {
     s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap();
     s.execute("line", &json!({ "points": [[0, 0], [10, 10]] })).unwrap();
     let kinds = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>();
-    // HATCH already puts its hatch at the back; move it to the front first.
+    // HATCH puts its hatch behind its boundary; move it to the front first.
     let hatch = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
     s.execute("draworder.front", &json!({ "handles": [hatch.hex()] })).unwrap();
     assert_eq!(kinds(&s).last(), Some(&"Hatch"));
@@ -194,4 +195,145 @@ fn texttofront_and_hatchtoback_across_all_spaces() {
     assert!(matches!(m_last.kind, EntityKind::Text(_)), "model space text is front");
     let l_last = doc.layouts.iter().find(|l| l.name == "Sheet1").unwrap().entities.iter().last().unwrap();
     assert!(matches!(l_last.kind, EntityKind::Text(_)), "paper space text is front");
+}
+
+/// A 100 x 100 image with its lower-left corner at (x, 0), added on top.
+fn image(s: &mut Session, x: f64) -> Handle {
+    let kind = EntityKind::Image(Image {
+        insert: Vec3::new(x, 0.0, 0.0),
+        u: Vec3::new(1.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 1.0, 0.0),
+        size: Vec2::new(100.0, 100.0),
+        path: "aerial.png".into(),
+        name: "aerial".into(),
+        ..Image::default()
+    });
+    s.doc_mut().unwrap().add(&Space::Model, Common::default(), kind).unwrap()
+}
+
+/// Run a command that makes objects; their handles.
+fn made(s: &mut Session, cmd: &str, p: Value) -> Vec<Handle> {
+    let r = s.execute(cmd, &p).unwrap();
+    let one = |v: &Value| Handle::parse_hex(v.as_str().unwrap()).unwrap();
+    r["handles"].as_array().map_or_else(|| vec![one(&r["handle"])], |hs| hs.iter().map(one).collect())
+}
+
+fn rect(s: &mut Session, a: [i32; 2], b: [i32; 2]) -> Handle {
+    made(s, "rectang", json!({ "p1": a, "p2": b }))[0]
+}
+
+#[test]
+fn a_new_hatch_goes_between_its_boundary_and_the_image_under_it() {
+    for (cmd, by_point, associative) in [("hatch", true, true), ("hatch", false, true), ("hatch", true, false), ("gradient", false, true)] {
+        let mut s = Session::new();
+        let img = image(&mut s, 0.0);
+        let boundary = rect(&mut s, [10, 10], [40, 40]);
+        let over = made(&mut s, "line", json!({ "points": [[60, 60], [70, 70]] }))[0];
+        let mut p = if by_point { json!({ "points": [[20, 20]] }) } else { json!({ "handles": [boundary.hex()] }) };
+        p["associative"] = json!(associative);
+        let hatch = made(&mut s, cmd, p)[0];
+        assert_eq!(order(&s), [img, hatch, boundary, over], "{cmd}, by point: {by_point}, associative: {associative}");
+        // The place is kept in the file.
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        assert_eq!(back.model.handles(), order(&s), "after a save");
+    }
+}
+
+#[test]
+fn a_new_hatch_goes_over_the_image_under_the_lowest_of_its_boundary_objects() {
+    // The lowest is one of the outer lines, or the island.
+    for island_first in [false, true] {
+        let mut s = Session::new();
+        let img = image(&mut s, 0.0);
+        let island = |s: &mut Session| made(s, "circle", json!({ "center": [25, 25], "radius": 5 }))[0];
+        let mut boundary = Vec::new();
+        if island_first {
+            boundary.push(island(&mut s));
+        }
+        for [a, b] in [[[10, 10], [40, 10]], [[40, 10], [40, 40]], [[40, 40], [10, 40]], [[10, 40], [10, 10]]] {
+            boundary.extend(made(&mut s, "line", json!({ "points": [a, b] })));
+        }
+        if !island_first {
+            boundary.push(island(&mut s));
+        }
+        let hatch = made(&mut s, "hatch", json!({ "points": [[12, 12]] }))[0];
+        let mut want = vec![img, hatch];
+        want.extend(&boundary);
+        assert_eq!(order(&s), want, "island first: {island_first}");
+    }
+    // Separate hatches: each by what lies under its own boundary.
+    let mut s = Session::new();
+    let a = rect(&mut s, [10, 10], [20, 20]);
+    let img = image(&mut s, 0.0);
+    let b = rect(&mut s, [30, 30], [40, 40]);
+    let h = made(&mut s, "hatch", json!({ "handles": hex(&[b, a]), "separate": true }));
+    assert_eq!(order(&s), [h[1], a, img, h[0], b]);
+}
+
+#[test]
+fn a_new_hatch_stays_over_an_image_whose_frame_closes_its_boundary() {
+    let mut s = Session::new();
+    let below = made(&mut s, "line", json!({ "points": [[200, 0], [210, 0]] }))[0];
+    let img = image(&mut s, 0.0);
+    // Reaches past the image's right edge: a pick on the image is bounded by both.
+    let boundary = rect(&mut s, [80, 10], [120, 40]);
+    let hatch = made(&mut s, "hatch", json!({ "points": [[90, 20]] }))[0];
+    assert_eq!(order(&s), [below, img, hatch, boundary]);
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch).unwrap().kind else { panic!("not a hatch") };
+    assert!(h.loops[0].sources.contains(&img) && h.loops[0].sources.contains(&boundary), "{:?}", h.loops[0].sources);
+    // Only the frame: directly over the image.
+    let other = image(&mut s, 300.0);
+    let label = made(&mut s, "text", json!({ "at": [320, 20], "height": 2, "text": "A" }));
+    let hatch2 = made(&mut s, "hatch", json!({ "points": [[350, 50]] }))[0];
+    let last = *order(&s).last().unwrap();
+    assert_eq!(order(&s), [below, img, hatch, boundary, other, hatch2, last]);
+    assert_eq!(label, [last]);
+}
+
+/// A text drawn before the outline stays over the hatch, also where the hatch goes over a backdrop.
+#[test]
+fn a_new_hatch_hides_no_label_drawn_before_its_boundary() {
+    let label = |s: &mut Session| made(s, "text", json!({ "at": [20, 25], "height": 5, "text": "R1" }))[0];
+    let solid = |s: &mut Session, p: [i32; 2]| made(s, "hatch", json!({ "points": [p], "pattern": "SOLID" }))[0];
+    // Nothing under it: at the back.
+    let mut s = Session::new();
+    let text = label(&mut s);
+    let boundary = rect(&mut s, [10, 10], [40, 40]);
+    let hatch = solid(&mut s, [12, 12]);
+    assert_eq!(order(&s), [hatch, text, boundary]);
+    // Over an image.
+    let mut s = Session::new();
+    let img = image(&mut s, 0.0);
+    let text = label(&mut s);
+    let boundary = rect(&mut s, [10, 10], [40, 40]);
+    let hatch = solid(&mut s, [12, 12]);
+    assert_eq!(order(&s), [img, hatch, text, boundary]);
+    // Over a solid fill; a round boundary reaches it with its arc only.
+    let mut s = Session::new();
+    let outer = rect(&mut s, [0, 0], [100, 18]);
+    let fill = solid(&mut s, [2, 2]);
+    let text = label(&mut s);
+    let round = made(&mut s, "circle", json!({ "center": [25, 25], "radius": 12 }))[0];
+    let hatch = made(&mut s, "hatch", json!({ "handles": [round.hex()], "pattern": "SOLID" }))[0];
+    assert_eq!(order(&s), [fill, hatch, outer, text, round]);
+    // An image beside the boundary, or touching it, is not under the hatch.
+    for x in [40.0, 200.0] {
+        let mut s = Session::new();
+        let text = label(&mut s);
+        let img = image(&mut s, x);
+        let boundary = rect(&mut s, [10, 10], [40, 40]);
+        let hatch = made(&mut s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
+        assert_eq!(order(&s), [hatch, text, img, boundary], "image at {x}");
+    }
+}
+
+#[test]
+fn hatchedit_separate_keeps_the_new_hatches_over_the_image() {
+    let mut s = Session::new();
+    let img = image(&mut s, 0.0);
+    let a = rect(&mut s, [10, 10], [20, 20]);
+    let b = rect(&mut s, [30, 30], [40, 40]);
+    let hatch = made(&mut s, "hatch", json!({ "handles": hex(&[a, b]) }))[0];
+    let new = made(&mut s, "hatchedit", json!({ "handles": [hatch.hex()], "separate": true }))[0];
+    assert_eq!(order(&s), [img, new, hatch, a, b]);
 }
