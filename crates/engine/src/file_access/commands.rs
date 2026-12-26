@@ -370,6 +370,7 @@ pub const NO_FILES: &[&str] = &[
     "laycur",
     "layiso",
     "layuniso",
+    "laywalk",
     "layfrz",
     "layoff",
     "laylck",

@@ -191,6 +191,29 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn shown_doc(&self, s: &Session) -> Option<std::sync::Arc<cadcraft_doc::Drawing>> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.shown_doc(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn layer_walk(&self, s: &Session) -> Option<crate::LayerWalk> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.layer_walk(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_layer_walk(&mut self, s: &mut Session, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.set_layer_walk(s, chosen, held))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
     fn attribute_entry(&self) -> Option<crate::prompt::AttribEntry> {
         if self.broken.get().is_some() {
             return None;

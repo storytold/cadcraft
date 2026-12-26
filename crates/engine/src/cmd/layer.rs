@@ -6,6 +6,7 @@ mod matching;
 mod prompts;
 mod setbylayer;
 mod state_prompts;
+pub(crate) mod walk;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Layer, Lineweight};
@@ -55,6 +56,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(setbylayer::SetByLayer::default()))),
         CommandSpec::new("layiso", "Isolate Layer", run_layiso).menu(&["Format", "Layer Tools", "Isolate Layer"]).params("{handles?}"),
         CommandSpec::new("layuniso", "Unisolate Layer", run_layuniso).menu(&["Format", "Layer Tools", "Unisolate Layer"]),
+        CommandSpec::new("laywalk", "Browse Layers...", walk::run_laywalk)
+            .alias(&["-laywalk"])
+            .menu(&["Format", "Layer Tools", "Browse Layers..."])
+            .params("{layers?: name, pattern such as A-*, or a list of them (these stay on, the other layers go off; without it nothing changes)} → {shown, changed} or {layers: [{name, objects, shown}]}")
+            .interactive(|_| Ok(Box::new(walk::Walk::default()))),
         CommandSpec::new("layfrz", "Freeze Layer", |s, p| set_obj_layers(s, p, |l| l.frozen = true))
             .menu(&["Format", "Layer Tools", "Freeze Layer"])
             .params("{handles?}")
@@ -346,18 +352,38 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
 /// The header variables that keep a copy of the layers, as JSON: LAYERP's and LAYUNISO's.
 const LAYERP: &str = "CADCRAFT_LAYERP";
 const LAYISO: &str = "CADCRAFT_LAYISO";
+/// The header variable that keeps the current layer of [`LAYERP`]'s copy.
+const LAYERP_CURRENT: &str = "CADCRAFT_LAYERPCURRENT";
 
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
     d.header.set_str(LAYERP, &snap);
+    let current = d.header.str("CLAYER", "0");
+    d.header.set_str(LAYERP_CURRENT, &current);
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
+    // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
+    // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
+    // current), or stays in view when there is no such layer to go back to.
+    let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
+    let (now, then) = (d.header.str("CLAYER", "0"), d.header.str(LAYERP_CURRENT, ""));
+    let mut stays = false;
+    if hidden(&now) && !then.is_empty() && !then.eq_ignore_ascii_case(&now) {
+        match d.layer(&then).map(|l| l.name.clone()).filter(|n| !hidden(n)) {
+            Some(name) => d.header.set_str("CLAYER", &name),
+            None => stays = true,
+        }
+    }
     // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
     // was given since, one added since stays and one deleted since doesn't come back.
     restore_layers(d, layers);
+    if stays && let Some(l) = d.layer_mut(&now) {
+        l.on = true;
+        return Ok(json!({ "message": format!("Restored previous layer states. {now} is the current layer and stays on.") }));
+    }
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
@@ -637,6 +663,9 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
             layers.retain_mut(follow);
             d.header.set_str(key, &serde_json::to_string(&layers).unwrap_or_default());
         }
+    }
+    if let Some(new) = renames.get(&d.header.str(LAYERP_CURRENT, "").to_ascii_lowercase()) {
+        d.header.set_str(LAYERP_CURRENT, new);
     }
     for st in &mut d.layer_states {
         st.layers.retain_mut(follow);

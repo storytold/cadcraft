@@ -465,6 +465,20 @@ pub trait Interactive: Send {
     fn display_only(&self, _s: &Session) -> Option<DisplayOnly> {
         None
     }
+    /// The drawing the drawing area shows while the command runs, when that is not the drawing
+    /// itself (LAYWALK: a copy with other layers on); `None` shows the drawing. Return the same
+    /// `Arc` until what it shows changes, and raise `DocState::revision` when it does: the canvas
+    /// rebuilds then.
+    fn shown_doc(&self, _s: &Session) -> Option<std::sync::Arc<cadcraft_doc::Drawing>> {
+        None
+    }
+    /// The state of the running LAYWALK, for its window.
+    fn layer_walk(&self, _s: &Session) -> Option<crate::LayerWalk> {
+        None
+    }
+    /// Show `chosen` (lower-case layer names; `None`: the drawing as it is) and the `held` layers,
+    /// as LAYWALK's window sets them. Other commands ignore it.
+    fn set_layer_walk(&mut self, _s: &mut Session, _chosen: Option<std::collections::HashSet<String>>, _held: std::collections::HashSet<String>) {}
     /// The attribute values the command waits for, all at once, when the UI should ask for them
     /// in the Edit Attributes dialog (INSERT with ATTDIA 1). Typed answers still work.
     fn attribute_entry(&self) -> Option<AttribEntry> {

@@ -711,6 +711,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             crate::arraydlg::open_edit(app);
             Ok(Value::Null)
         }
+        // Typed or from a menu (no parameters): LAYWALK starts the command and opens its window.
+        // -LAYWALK stays on the command line, and JSON calls keep the JSON form.
+        "laywalk" if params.is_null() => {
+            crate::laywalkdlg::open(app);
+            Ok(Value::Null)
+        }
         // Typed or from a menu (no parameters): IMAGEADJUST starts the command and opens the Adjust
         // Image window on it. -IMAGEADJUST stays on the command line, and JSON calls keep the JSON
         // form.

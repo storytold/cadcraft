@@ -8,6 +8,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Room Label...** (`ROOMTAG`, 17 December 2026). Chief Architect / Home Designer, RoomSketcher and Archibus use room-label wording descriptively. Revit documentation uses “Tag a Room.” Web searches for “ROOM LABEL,” “ROOMLABEL” and “ROOM LABELS” surfaced no matches across indexed USPTO data, UK journal results, and references to EUIPO and WIPO. The official registers were not searched directly.
 
+**Browse Layers...** (`LAYWALK`, 25 December 2026). It says what the window does in ordinary words, as **Isolate Layer** and **Freeze Layer** beside it do. A web search for “Browse Layers” together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 **Number Text** (`TCOUNT`) and **Change Text Case** (`TCASE`, 24 December 2026). Both say what the command does in ordinary words. Microsoft Word, Adobe InDesign and Notepad++ use “change case” and “convert case” wording for the same function. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
 ## Compatibility boundary

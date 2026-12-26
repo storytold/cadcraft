@@ -163,10 +163,20 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
 }
 
 /// The drawing variables the canvas shows nothing of: the properties of objects drawn from now on,
-/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back. Making another
-/// layer current sets two of them.
-const NOT_DRAWN: [&str; 9] =
-    ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO", "CECOLOR", "CELTSCALE", "CELTYPE", "CELWEIGHT", "CETRANSPARENCY", "CLAYER", "HANDSEED"];
+/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back, with the layer
+/// that was current. Making another layer current sets three of them.
+const NOT_DRAWN: [&str; 10] = [
+    "CADCRAFT_LAYERP",
+    "CADCRAFT_LAYERPCURRENT",
+    "CADCRAFT_LAYISO",
+    "CECOLOR",
+    "CELTSCALE",
+    "CELTYPE",
+    "CELWEIGHT",
+    "CETRANSPARENCY",
+    "CLAYER",
+    "HANDSEED",
+];
 
 /// Whether the variables an object may be drawn with are the same in both headers.
 fn draws_alike(a: &Header, b: &Header) -> bool {
