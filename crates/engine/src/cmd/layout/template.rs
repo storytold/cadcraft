@@ -303,6 +303,8 @@ fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
             *n = to;
         }
     };
+    // XDATA names those layers too.
+    src.rename_xdata_layers(|n| here(n));
     for l in &mut src.layers {
         rename(&mut l.name);
         rename(&mut l.linetype);

@@ -473,6 +473,28 @@ fn deleting_a_layout_leaves_the_record_of_a_block_of_the_same_name() {
 }
 
 #[test]
+fn a_kept_reference_to_the_record_of_a_deleted_layout_names_no_record() {
+    let mut s = Session::new();
+    layout_from_a_file(&mut s, "*Paper_Space1");
+    let reference = cadcraft_engine::doc::Handle(0xFFF0);
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    f.targets.insert(reference, ("BLOCK_RECORD".into(), "*PAPER_SPACE1".into()));
+    s.execute("layout.delete", &json!({ "name": "Third" })).unwrap();
+    s.execute("layout.new", &json!({ "name": "Fourth", "viewport": false })).unwrap();
+    assert_eq!(s.doc().unwrap().foreign.targets[&reference].1, "");
+}
+
+#[test]
+fn deleting_a_layout_without_a_stored_record_name_forgets_the_record_it_is_written_under() {
+    let mut s = Session::new();
+    assert!(s.doc().unwrap().layouts.iter().all(|l| l.block_name.is_none()));
+    keep_layout_record(&mut s, "*Paper_Space", "OfDeleted");
+    s.execute("layout.delete", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("purge", &json!({})).unwrap();
+    assert!(!has_layer(s.doc().unwrap(), "OfDeleted"));
+}
+
+#[test]
 fn undo_of_deleting_a_layout_brings_back_its_record_and_the_layer() {
     let mut s = Session::new();
     layout_from_a_file(&mut s, "*Paper_Space1");

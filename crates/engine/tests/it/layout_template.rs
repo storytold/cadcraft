@@ -338,7 +338,8 @@ fn the_layers_of_an_xref_keep_the_templates_settings() {
         // A note on the sheet that sits on one of the xref's layers.
         let note = run(&mut office, "line", json!({ "points": [[1, 1], [2, 2]] }));
         let note = note["handle"].as_str().or_else(|| note["handles"][0].as_str()).unwrap().to_string();
-        run(&mut office, "properties.set", json!({ "handles": [note], "layer": format!("{name}|Frame") }));
+        let xdata = json!({ "DEMOAPP": [[1003, format!("{name}|Frame")]] });
+        run(&mut office, "properties.set", json!({ "handles": [note], "layer": format!("{name}|Frame"), "xdata": xdata }));
         run(&mut office, "qsave", json!({}));
 
         let mut s = Session::new();
@@ -361,6 +362,8 @@ fn the_layers_of_an_xref_keep_the_templates_settings() {
         // The object follows the layer's name, so it keeps the template's settings for it.
         let on_layer = l.entities.iter().find_map(|e| matches!(e.kind, EntityKind::Line(_)).then(|| e.common.layer.clone())).unwrap();
         assert_eq!(on_layer, format!("{xref}|Frame"), "{r}");
+        let in_xdata: Vec<_> = l.entities.iter().flat_map(|e| e.common.xdata.iter()).filter(|t| t.code == 1003).map(|t| t.value.clone()).collect();
+        assert_eq!(in_xdata, [format!("{xref}|Frame")], "{r}");
         if taken {
             assert!(!layer(name, "Guides").frozen, "this drawing's own xref keeps its settings");
         }

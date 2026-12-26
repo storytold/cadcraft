@@ -470,21 +470,22 @@ fn forget_layout_record(d: &mut cadcraft_doc::Drawing, record: &str) {
     if d.block(record).is_some() || d.layouts.iter().any(|l| l.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(record))) {
         return;
     }
-    let keys = ["BLOCK_RECORD", "BLOCK", "ENDBLK"].map(|kind| (kind.to_string(), record.to_ascii_uppercase()));
-    if keys.iter().any(|k| d.foreign.records.contains_key(k)) {
-        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
-        for k in &keys {
-            foreign.records.remove(k);
-        }
-    }
+    let name = record.to_ascii_uppercase();
+    cadcraft_doc::foreign::Foreign::forget_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], |n| n == name);
+}
+
+/// The block record name the layout `name` is written under: the one its file gave it, else the one
+/// the writer picks.
+fn written_record(d: &cadcraft_doc::Drawing, name: &str) -> Option<String> {
+    let layouts = d.paper_space_layouts();
+    let i = layouts.iter().position(|l| l.name == name)?;
+    Layout::block_record_names(&layouts).into_iter().nth(i)
 }
 
 /// [`forget_layout_record`] for the name the new layout `name` is written under: a record still
 /// kept under it belongs to a layout that isn't there.
 fn forget_record_under_new_layout(d: &mut cadcraft_doc::Drawing, name: &str) {
-    let layouts = d.paper_space_layouts();
-    let written = layouts.iter().position(|l| l.name == name).and_then(|i| Layout::block_record_names(&layouts).into_iter().nth(i));
-    if let Some(record) = written {
+    if let Some(record) = written_record(d, name) {
         forget_layout_record(d, &record);
     }
 }
@@ -496,9 +497,11 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layout.delete", "a drawing must keep at least one layout"));
     }
     let d = s.doc_mut()?;
-    let record = d.layouts.iter().find(|l| l.name == name).and_then(|l| l.block_name.clone());
+    // Both names, as the one its file gave it is not the written one when another layout has it too.
+    let stored = d.layouts.iter().find(|l| l.name == name).and_then(|l| l.block_name.clone());
+    let written = written_record(d, &name);
     d.layouts.retain(|l| l.name != name);
-    if let Some(record) = record {
+    for record in stored.into_iter().chain(written) {
         forget_layout_record(d, &record);
     }
     let gone = Space::Paper(name.clone());
