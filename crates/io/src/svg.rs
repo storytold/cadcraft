@@ -97,8 +97,9 @@ pub(super) struct Output {
     pub svg: String,
     pub undashed: usize,
     pub has_geometry: bool,
-    /// Objects were grouped by layer although a mask hides some of them, so what it hides may differ.
-    pub regrouped_masks: bool,
+    /// Grouping by layer moved a fill, an image or a mask before or after other objects, so what it
+    /// hides may differ.
+    pub covers_moved: bool,
 }
 
 pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
@@ -221,6 +222,24 @@ fn by_layer<'a>(list: &cadcraft_render::DisplayList, layers: &'a [cadcraft_doc::
     groups
 }
 
+/// Whether the primitives written in `order` have one that covers others (a fill, an image, a
+/// mask) on the other side of some of them than in the drawing. Letters don't count: they hide
+/// next to nothing, and nearly every drawing has them.
+fn covers_moved(list: &cadcraft_render::DisplayList, order: impl DoubleEndedIterator<Item = usize> + Clone) -> bool {
+    let letters: std::collections::HashSet<usize> = list.texts.iter().map(|t| t.prim as usize).collect();
+    let covers =
+        |i: usize| list.prims.get(i).is_some_and(|p| matches!(p.kind, Kind::Tris | Kind::Mask | Kind::Image { .. })) && !letters.contains(&i);
+    // One drawn later stands before it, or one drawn earlier after it.
+    let (mut latest, mut earliest) = (0, usize::MAX);
+    order.clone().any(|i| {
+        latest = latest.max(i);
+        latest > i && covers(i)
+    }) || order.rev().any(|i| {
+        earliest = earliest.min(i);
+        earliest < i && covers(i)
+    })
+}
+
 /// `true_size` is millimetres per display-list unit when the picture states its size; `layers`
 /// is the drawing's layer table when each layer gets a group of its own.
 fn render_list(
@@ -289,7 +308,7 @@ fn render_list(
     let mut pictures = Pictures::default();
     // Without layer groups: everything as one run, in drawing order.
     let groups = layers.map_or_else(|| vec![("0", (0..list.prims.len()).collect())], |layers| by_layer(list, layers));
-    let regrouped_masks = groups.len() > 1 && list.prims.iter().any(|p| p.kind == Kind::Mask);
+    let covers_moved = covers_moved(list, groups.iter().flat_map(|(_, prims)| prims.iter().copied()));
     for (at, (name, prims)) in groups.iter().enumerate() {
         if layers.is_some() {
             let tag = writer.tag("g").attr("id", format!("layer-{}", at + 1));
@@ -400,7 +419,7 @@ fn render_list(
         writer.close();
     }
     writer.close();
-    Output { svg: writer.finish(), undashed: list.undashed, has_geometry, regrouped_masks }
+    Output { svg: writer.finish(), undashed: list.undashed, has_geometry, covers_moved }
 }
 
 /// The raster images written so far. The pixels of one drawn several times (through several
@@ -683,5 +702,30 @@ mod tests {
         let count = |name: &str| back.model.iter().filter(|e| e.common.layer == name).count();
         assert_eq!((count("Cut"), count("Fold"), count("0")), (3, 1, 1), "{svg}");
         assert!(!export(false).contains("<g "));
+    }
+
+    /// A fill that grouping puts over a line drawn on top of it is reported; one that keeps its
+    /// place among the other objects is not.
+    #[test]
+    fn layer_groups_tell_when_a_fill_changes_place() {
+        let moved = |order: &[&str]| {
+            let mut d = Drawing::new_metric();
+            for layer in order {
+                let kind = if *layer == "Fill" {
+                    EntityKind::Solid(cadcraft_doc::Solid {
+                        corners: [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0)],
+                    })
+                } else {
+                    EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(20.0, 20.0, 0.0) })
+                };
+                d.add(&Space::Model, Common { layer: (*layer).into(), ..Common::default() }, kind).unwrap();
+            }
+            let o = SvgOptions { layer_groups: true, ..SvgOptions::default() };
+            render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().covers_moved
+        };
+        assert!(moved(&["Cut", "Fill", "Cut"]), "over a line that crossed it");
+        assert!(moved(&["Fill", "Cut", "Fill"]), "under a line it covered");
+        assert!(!moved(&["Cut", "Fill"]));
+        assert!(!moved(&["Cut", "Fold", "Cut"]), "lines cover nothing");
     }
 }

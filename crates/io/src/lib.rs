@@ -286,9 +286,9 @@ pub fn write_framed_noted_with_svg(
             if !d.model.is_empty() && !output.has_geometry {
                 notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
             }
-            if output.regrouped_masks {
+            if output.covers_moved {
                 notes.push(
-                    "The objects are grouped by layer, so a wipeout or a text background may hide other objects than in the drawing.".to_owned(),
+                    "The objects are grouped by layer, so a fill, an image or a wipeout may hide other objects than in the drawing.".to_owned(),
                 );
             }
             (output.svg.into_bytes(), output.undashed)
