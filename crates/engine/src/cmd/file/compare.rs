@@ -401,7 +401,9 @@ impl Truncation {
             notes.push(format!("only the first {MAX_OBJECTS} objects of each drawing were compared"));
         }
         if self.blocks {
-            notes.push(format!("the block definition work limit of {MAX_BLOCK_WORK} objects per drawing was reached; some block contents were not compared"));
+            notes.push(format!(
+                "the block definition work limit of {MAX_BLOCK_WORK} objects per drawing was reached; some block contents were not compared"
+            ));
         }
         notes
     }
