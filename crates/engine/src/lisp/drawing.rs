@@ -1286,9 +1286,28 @@ fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
     listed.len() > 1 && listed.len() == own.len() && listed.iter().zip(own).all(|(l, o)| l.code == o.code && same(l.f64(), o.f64()))
 }
 
-/// The groups of `list` with one of `codes`, in order.
-fn groups_with(list: &Value, codes: &[i32]) -> Result<Vec<(i32, String)>, LispError> {
-    Ok(list_to_groups(list)?.1.iter().filter(|t| codes.contains(&t.code)).map(|t| (t.code, t.str())).collect())
+/// The groups of a MULTILEADER list with one of `wanted` (level, code), in order. A code means
+/// different things at each level of the record: 0 the entity, 1 `CONTEXT_DATA{`, 2 `LEADER{`,
+/// 3 `LEADER_LINE{`.
+fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Vec<(u8, i32, String)>, LispError> {
+    let mut level = 0;
+    let mut found = Vec::new();
+    for t in list_to_groups(list)?.1 {
+        let value = t.str();
+        level = match (level, t.code) {
+            (0, 300) if value.trim_start().starts_with("CONTEXT_DATA") => 1,
+            (1, 302) if value.trim_start().starts_with("LEADER") => 2,
+            (2, 304) if value.trim_start().starts_with("LEADER_LINE") => 3,
+            (3, 305) => 2,
+            (2, 303) => 1,
+            (1, 301) => 0,
+            _ => level,
+        };
+        if wanted.contains(&(level, t.code)) {
+            found.push((level, t.code, value));
+        }
+    }
+    Ok(found)
 }
 
 /// A multileader's list names no multileader style, text style or block, and the reader puts a
@@ -1311,15 +1330,15 @@ fn keep_unlisted_mleader(
     let mut items = vec![Value::cons(Value::Int(0), Value::str(&kind))];
     items.extend(groups_to_list(&tags));
     let own = Value::list(items);
-    const HANDLES: [i32; 4] = [340, 341, 343, 344];
-    let given = groups_with(&own, &HANDLES)?;
-    if groups_with(list, &HANDLES)?.iter().any(|h| !given.contains(h)) {
+    const HANDLES: [(u8, i32); 5] = [(0, 340), (1, 340), (1, 341), (0, 343), (0, 344)];
+    let given = mleader_groups(&own, &HANDLES)?;
+    if mleader_groups(list, &HANDLES)?.iter().any(|h| !given.contains(h)) {
         return Ok(false);
     }
     let (_, _, cadcraft_doc::EntityKind::MLeader(base), _) = entity_from_list(ctx, &own)? else { return Ok(false) };
     macro_rules! keep {
         ($new:expr, $base:expr, $was:expr, $($field:ident $codes:tt),+) => {
-            $(if $new.$field == $base.$field && groups_with(list, &$codes)? == groups_with(&own, &$codes)? {
+            $(if $new.$field == $base.$field && mleader_groups(list, &$codes)? == mleader_groups(&own, &$codes)? {
                 $new.$field.clone_from(&$was.$field);
             })+
         };
@@ -1330,11 +1349,11 @@ fn keep_unlisted_mleader(
         new.block.clone_from(&was.block);
     } else if let (Some(n), Some(b), Some(w)) = (&mut new.text, &base.text, &was.text) {
         keep!(
-            n, b, w, insert [], height [41], width [43], attach [], rotation [], style [], contents [], line_spacing [45],
+            n, b, w, insert [], height [(1, 41)], width [(1, 43)], attach [], rotation [], style [], contents [], line_spacing [(1, 45)],
             line_spacing_exact [], columns [], background []
         );
     }
-    keep!(new, base, was, leaders [], landing [], dogleg [40, 41, 291], style [], arrow_size [42, 140], spline [170]);
+    keep!(new, base, was, leaders [], landing [], dogleg [(2, 40), (0, 41), (0, 291)], style [], arrow_size [(0, 42), (1, 140)], spline [(0, 170)]);
     // The reader names no block, so one that was not kept would draw nothing.
     Ok(new.block.as_ref().is_none_or(|b| !b.block.is_empty()))
 }

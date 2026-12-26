@@ -75,6 +75,33 @@ fn entmod_keeps_an_arrow_size_of_zero_until_the_list_changes_it() {
 }
 
 #[test]
+fn entmod_of_the_text_rotation_leaves_an_arrow_size_of_zero() {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::MLeader(m) = &mut e.kind {
+                m.arrow_size = 0.0;
+            }
+        })
+        .unwrap();
+    // In the context, 42 and 13 turn the text; the entity's own 42 is the arrow size.
+    let code = "(setq e (entget (entlast)) out nil ctx nil done nil)
+        (foreach g e
+          (if (= (car g) 300) (setq ctx T))
+          (if (and ctx (not done) (= (car g) 42)) (setq g (cons 42 45.0) done T))
+          (if (and ctx (= (car g) 13)) (setq g (list 13 0.0 1.0 0.0)))
+          (setq out (cons g out)))
+        (if (entmod (reverse out)) 1 0)";
+    assert_eq!(lisp(&mut s, code), json!("1"));
+    let m = last_mleader(&s);
+    assert_ne!(m.text.unwrap().rotation, 0.0);
+    assert_eq!(m.arrow_size, 0.0);
+}
+
+#[test]
 fn entmod_refuses_block_content_without_a_block() {
     let mut s = session();
     s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
@@ -130,5 +157,9 @@ fn entmod_keeps_a_multileaders_block_and_attribute_values() {
     assert_eq!(values(&before), expected, "before entmod");
     put_back(&mut s);
     assert_eq!(values(&last_mleader(&s)), expected);
+    assert_eq!(last_mleader(&s), before);
+    // The list reads as having no block, so turning block content on can't be followed.
+    let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 296 1) (assoc 296 e) e)) 1 0)";
+    assert_eq!(lisp(&mut s, code), json!("0"));
     assert_eq!(last_mleader(&s), before);
 }
