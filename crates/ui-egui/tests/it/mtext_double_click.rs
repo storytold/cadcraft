@@ -5,9 +5,13 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
 use cadcraft_engine::geom::Vec2;
 use cadcraft_ui_egui::{CadApp, Services};
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
+
+use crate::textstyle_dialog::names::font_with_names;
 
 fn harness() -> (Harness<'static, CadApp>, Handle) {
     let mut app = CadApp::new(Session::new(), Services::default());
@@ -38,19 +42,29 @@ fn contents(h: &Harness<'_, CadApp>, m: Handle) -> String {
     }
 }
 
-#[test]
-fn double_clicking_mtext_opens_the_editor() {
-    let (mut h, m) = harness();
+/// Double-clicks the text.
+fn open_editor(h: &mut Harness<'static, CadApp>) {
     let pos: Pos2 = h.state().canvas.xf.unwrap().to_screen(Vec2::new(0.5, 4.5));
+    click_at(h, pos, 2);
+}
+
+/// `times` clicks at `pos`, each press and release in a pass of its own, as a mouse sends them.
+fn click_at(h: &mut Harness<'static, CadApp>, pos: Pos2, times: usize) {
     h.event(Event::PointerMoved(pos));
     h.run_steps(2);
-    for _ in 0..2 {
+    for _ in 0..times {
         for pressed in [true, false] {
             h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
             h.run_steps(1);
         }
     }
     h.run_steps(3);
+}
+
+#[test]
+fn double_clicking_mtext_opens_the_editor() {
+    let (mut h, m) = harness();
+    open_editor(&mut h);
     let s = &h.state().session;
     assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("textedit"));
     assert_eq!(s.editing_mtext().map(|t| t.contents), Some("hello".to_string()), "the editor has the text");
@@ -60,4 +74,110 @@ fn double_clicking_mtext_opens_the_editor() {
     h.run_steps(3);
     assert_eq!(contents(&h, m), "hello!");
     assert!(h.state().session.editing_mtext().is_none(), "the editor closed");
+}
+
+/// The editor's font list offers the installed fonts and finds one by typing part of its name.
+/// Esc in the list closes the list; the editor and its text stay (#4140).
+#[test]
+fn the_font_list_offers_the_installed_fonts() {
+    cadcraft_fonts::ttf::register("cadcraft-mtext-list.ttf", font_with_names("CADCraft MTEXT List", "Regular"));
+    let (mut h, m) = harness();
+    open_editor(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    let search = |h: &mut Harness<'static, CadApp>, text: &str| {
+        h.get(by().label("Font").role(Role::ComboBox)).click();
+        h.run_steps(3);
+        h.get(by().label("Search fonts").role(Role::TextInput)).focus();
+        h.run_steps(2);
+        h.get(by().label("Search fonts").role(Role::TextInput)).type_text(text);
+        h.run_steps(3);
+    };
+    search(&mut h, "no font is called this");
+    assert!(h.query(by().label("CADCraft MTEXT List")).is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(5);
+    assert!(h.query(by().label("Search fonts")).is_none(), "the list closed");
+    assert!(h.state().session.editing_mtext().is_some(), "the editor is still open");
+    search(&mut h, "mtext LIST");
+    let family = h.get(by().label("CADCraft MTEXT List").role(Role::Button)).rect().center();
+    click_at(&mut h, family, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    assert_eq!(contents(&h, m), r"{\fCADCraft MTEXT List|b0|i0;hello}");
+}
+
+/// Opens the font list, which puts the keyboard in its search field.
+fn open_fonts(h: &mut Harness<'static, CadApp>) {
+    h.get(by().label("Font").role(Role::ComboBox)).click();
+    h.run_steps(3);
+}
+
+/// Enter in the search field takes the first font found: it is no line break in the text, which
+/// stays selected for the next button and gets the keyboard back (#4140).
+#[test]
+fn a_font_is_chosen_by_keyboard() {
+    cadcraft_fonts::ttf::register("cadcraft-mtext-keys.ttf", font_with_names("CADCraft MTEXT Keys", "Regular"));
+    let (mut h, m) = harness();
+    open_editor(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    open_fonts(&mut h);
+    h.event(Event::Text("mtext keys".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let italic = h.get_by_role_and_label(Role::Button, "I").rect().center();
+    click_at(&mut h, italic, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    assert_eq!(contents(&h, m), r"{\fCADCraft MTEXT Keys|b0|i1;hello}");
+}
+
+/// While the editor is open what is typed goes to its text, also after a list is closed, a button
+/// is clicked or the drawing is, and never to the command line, where a line replaces the text.
+#[test]
+fn the_editor_keeps_the_keyboard() {
+    let leave: [(&str, fn(&mut Harness<'static, CadApp>)); 5] = [
+        ("Esc in the font list", |h| {
+            open_fonts(h);
+            h.key_press(Key::Escape);
+        }),
+        ("Esc in the colour menu", |h| {
+            h.get_by_role_and_label(Role::Button, "Text color").click();
+            h.run_steps(3);
+            h.key_press(Key::Escape);
+        }),
+        ("the Center button", |h| {
+            let at = h.get_by_role_and_label(Role::Button, "Center").rect().center();
+            click_at(h, at, 1);
+        }),
+        ("a click in the drawing", |h| {
+            let at: Pos2 = h.state().canvas.xf.unwrap().to_screen(Vec2::new(-8.0, 9.0));
+            click_at(h, at, 1);
+        }),
+        ("panning with the middle button", |h| {
+            let at: Pos2 = h.state().canvas.xf.unwrap().to_screen(Vec2::new(-8.0, 9.0));
+            let to = at + vec2(60.0, 40.0);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+            for e in [Event::PointerMoved(at), button(at, true), Event::PointerMoved(to), button(to, false)] {
+                h.event(e);
+                h.run_steps(1);
+            }
+        }),
+    ];
+    for (name, leave) in leave {
+        let (mut h, m) = harness();
+        open_editor(&mut h);
+        h.event(Event::Text("X".into()));
+        h.run_steps(2);
+        leave(&mut h);
+        h.run_steps(3);
+        assert!(h.state().session.editing_mtext().is_some(), "{name}: the editor is open");
+        h.event(Event::Text("Y".into()));
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        h.run_steps(3);
+        assert!(contents(&h, m).ends_with("helloXY"), "{name}: {}", contents(&h, m));
+    }
 }

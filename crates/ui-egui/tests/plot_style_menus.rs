@@ -217,13 +217,22 @@ fn renaming_the_drawings_table_plot_chose_moves_plot_even_when_the_folder_has_th
 
 #[test]
 fn renaming_the_folder_table_plot_chose_refuses_a_name_the_drawing_holds() {
+    refuses_a_name_the_drawing_holds("plot");
+}
+
+#[test]
+fn renaming_the_folder_table_export_to_pdf_chose_refuses_a_name_the_drawing_holds() {
+    refuses_a_name_the_drawing_holds("exportpdf");
+}
+
+fn refuses_a_name_the_drawing_holds(dialog: &str) {
     let _serial = isolated();
     let mut app = app();
     app.run("stylesmanager", json!({ "action": "new", "name": "onlyfolder.ctb", "where": "folder" })).unwrap();
     app.run("stylesmanager", json!({ "action": "new", "name": "drawings.ctb", "from": "monochrome.ctb" })).unwrap();
-    app.start("plot");
+    app.start(dialog);
     let mut h = harness(app);
-    // Plot chooses the folder table, which the drawing doesn't hold until it plots.
+    // The dialog chooses the folder table, which the drawing doesn't hold until it plots.
     open_menu(&mut h);
     h.get_by_label("onlyfolder.ctb").click();
     h.run_steps(3);

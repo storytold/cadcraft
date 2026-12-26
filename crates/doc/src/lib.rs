@@ -22,6 +22,7 @@ mod raster;
 mod refedit;
 mod store;
 mod tables;
+pub mod vp_layers;
 mod xclip;
 mod xdata_layers;
 

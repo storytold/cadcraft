@@ -423,6 +423,18 @@ pub fn grip_actions(kind: &EntityKind, index: usize) -> Vec<GripAction> {
     }
 }
 
+/// What to do instead when [`grip_action`] refuses, where there is something better to say than
+/// that the option doesn't work: a point given to Lengthen on a vertical line.
+pub(crate) fn grip_action_hint(kind: &EntityKind, index: usize, action: GripAction, to: Option<Vec2>, value: Option<f64>) -> Option<&'static str> {
+    use crate::cmd::curves::{LineRun, VERTICAL_LINE};
+    match (kind, action, to, value) {
+        (EntityKind::Line(l), GripAction::Lengthen, Some(p), None) if p.is_finite() && grip_actions(kind, index).contains(&action) => {
+            LineRun::new(l.a, l.b)?.len_to(p).is_none().then_some(VERTICAL_LINE)
+        }
+        _ => None,
+    }
+}
+
 /// The object after the multifunctional `action` on grip `index`, with the picked point `to`
 /// (Add Vertex: the new vertex; Convert to Arc: a point on the arc; Lengthen: the new end,
 /// projected onto the object; Radius: a point on the new circle) or the typed `value` (Lengthen:
@@ -474,22 +486,17 @@ pub fn grip_action(kind: &EntityKind, index: usize, action: GripAction, to: Opti
             p.vertices.get_mut(i)?.bulge = 0.0;
         }
         (EntityKind::Line(l), GripAction::Lengthen) => {
-            let (fixed, end) = if index == 0 { (l.b.xy(), l.a.xy()) } else { (l.a.xy(), l.b.xy()) };
-            let len = fixed.dist(end);
-            let dir = (end - fixed).normalized();
-            if dir == Vec2::ZERO {
-                return None;
-            }
+            let (fixed, end) = if index == 0 { (l.b, l.a) } else { (l.a, l.b) };
+            let run = crate::cmd::curves::LineRun::new(fixed, end)?;
             let new_len = match (value, to) {
-                (Some(d), _) => len + d,
-                (None, Some(p)) => (p - fixed).dot(dir),
+                (Some(d), _) => run.len + d,
+                (None, Some(p)) => run.len_to(p)?,
                 _ => return None,
             };
             if !(new_len > EPS && new_len.is_finite()) {
                 return None;
             }
-            let q = fixed + dir * new_len;
-            set_xy(if index == 0 { &mut l.a } else { &mut l.b }, q);
+            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len)?;
         }
         (EntityKind::Arc(a), GripAction::Lengthen) => {
             let c = a.center.xy();

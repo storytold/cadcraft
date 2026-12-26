@@ -55,7 +55,9 @@ the catalog: each command's id and its parameters.
 - **Headless batch jobs:** `cadcraft-cli run FILE --cmd 'id {json}' --save OUT --export OUT.png`.
   A `--cmd` parameter value of exactly `{last}` is replaced with the last object handle an earlier
   `--cmd` in the same run returned, so `viewport.set {"handle":"{last}","scale":1}` can follow
-  `mview`. Every other value is passed unchanged.
+  `mview`. Every other value is passed unchanged. Commands that only report on objects (`audit`,
+  `compare`, `constraints.dof`, `constraints.inspect`, `loops`, `massprop`, `properties`, `shapes`)
+  leave `{last}` as it was; queries that find objects (`entities`, `find`, `select`…) set it.
 - **The running app:** start it with `--control PORT` and send JSON lines to `127.0.0.1:PORT`.
   See [control-protocol.md](control-protocol.md).
 

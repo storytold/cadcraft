@@ -1,7 +1,8 @@
 //! DATAEXTRACTION / EATTEXT: block and attribute data as rows, a CSV file and a table.
 
 use cadcraft_doc::EntityKind;
-use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
 /// Blocks VALVE (tags PART, QTY) and PUMP (tag PART) with references, and an unattributed block.
@@ -140,7 +141,7 @@ fn dataextraction_at_the_command_line_inserts_a_table() {
     s.cmdline("dataextraction").unwrap();
     assert!(s.prompt_text().contains("Enter block names to extract <*>:"), "{}", s.prompt_text());
     s.cmdline("pump,plain").unwrap();
-    assert!(s.prompt_text().contains("Combine identical rows? [Yes/No] <Yes>:"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("Combine identical rows? [Yes/No/Tags/Objects/tItle] <Yes>:"), "{}", s.prompt_text());
     s.cmdline("").unwrap();
     assert!(s.prompt_text().contains("Where should the data go? [Table/File/Both] <Table>:"), "{}", s.prompt_text());
     s.cmdline("t").unwrap();
@@ -165,4 +166,110 @@ fn eattext_at_the_command_line_writes_a_file() {
     assert!(text.starts_with("Name,Handle,Layer,Position X,Position Y,Rotation,PART,QTY\r\nVALVE,"), "{text}");
     assert_eq!(text.lines().count(), 4);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The answers a script gave before the Tags, Objects and tItle options give the same result.
+#[test]
+fn a_full_answer_line_without_the_new_options_gives_the_same_result() {
+    let mut s = drawing();
+    for l in ["eattext", "*", "y", "t", "50,50"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert!(s.log.iter().any(|l| l == "4 rows extracted."), "{:?}", s.log);
+    let typed = tables(&s);
+    let mut json = drawing();
+    json.execute("dataextraction", &json!({"at": [50, 50]})).unwrap();
+    assert_eq!(typed, tables(&json));
+}
+
+#[test]
+fn typed_eattext_filters_the_attribute_tags() {
+    let mut s = drawing();
+    s.cmdline("eattext").unwrap();
+    s.cmdline("valve").unwrap();
+    s.cmdline("t").unwrap();
+    assert!(s.prompt_text().contains("Enter attribute tags to include <*>:"), "{}", s.prompt_text());
+    s.cmdline("q*").unwrap();
+    assert!(s.prompt_text().contains("Combine identical rows?"), "{}", s.prompt_text());
+    for l in ["y", "t", "50,50"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert_eq!(tables(&s)[0].1, [["Count", "Name", "QTY"], ["1", "VALVE", ""], ["2", "VALVE", "2"]]);
+}
+
+#[test]
+fn typed_eattext_takes_a_table_title_with_spaces() {
+    let mut s = drawing();
+    for l in ["eattext", "pump", "title"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.prompt_text().contains("Enter table title <none>:"), "{}", s.prompt_text());
+    for l in ["Pump schedule", "y", "t", "50,50"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.running.is_none());
+    let (titled, cells) = tables(&s).remove(0);
+    assert!(titled);
+    assert_eq!(cells[0][0], "Pump schedule");
+    assert_eq!(cells[2], ["1", "PUMP", "P-9"]);
+}
+
+#[test]
+fn typed_eattext_extracts_only_the_selected_objects() {
+    let mut s = drawing();
+    let pump = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "PUMP")).unwrap().handle;
+    for l in ["eattext", "*", "o"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.prompt_text().contains("Select objects:"), "{}", s.prompt_text());
+    s.input(Input::Pick(vec![pump])).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Combine identical rows?"), "{}", s.prompt_text());
+    for l in ["y", "t", "50,50"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert_eq!(tables(&s)[0].1, [["Count", "Name", "PART"], ["1", "PUMP", "P-9"]]);
+    assert!(s.selection().is_empty());
+}
+
+#[test]
+fn a_lisp_routine_gives_eattext_a_selection_set() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = drawing();
+    let code = r#"(command "_-EATTEXT" "*" "_Objects" (ssget "_X" '((2 . "PUMP"))) "" "Y" "T" '(50 50))"#;
+    s.execute("lisp", &json!({"code": code})).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(tables(&s)[0].1, [["Count", "Name", "PART"], ["1", "PUMP", "P-9"]]);
+}
+
+#[test]
+fn an_empty_selection_at_eattext_keeps_every_block() {
+    let mut s = drawing();
+    for l in ["eattext", "*", "o"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.prompt_text().contains("Select objects:"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Combine identical rows?"), "{}", s.prompt_text());
+    for l in ["y", "t", "50,50"] {
+        s.cmdline(l).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert!(s.log.iter().any(|l| l == "4 rows extracted."), "{:?}", s.log);
+}
+
+/// The tables in model space: whether each has a title row, and its cell texts.
+fn tables(s: &Session) -> Vec<(bool, Vec<Vec<String>>)> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Table(t) => Some((t.title, t.cells.iter().map(|r| r.iter().map(|c| c.text.clone()).collect()).collect())),
+            _ => None,
+        })
+        .collect()
 }

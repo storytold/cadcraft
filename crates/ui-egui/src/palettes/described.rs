@@ -81,6 +81,7 @@ fn shown(row: &Row) -> String {
         return crate::i18n::t(VARIES).to_string();
     }
     match row.kind {
+        Kind::Choice if row.key == "justify" => crate::i18n::justify(&row.display).to_string(),
         Kind::Bool | Kind::Choice | Kind::Color => crate::i18n::t(&row.display).to_string(),
         Kind::Linetype if row.display == "ByBlock" => crate::i18n::t("ByBlock").to_string(),
         _ => row.display.clone(),
@@ -186,7 +187,13 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                 let translate = row.kind == Kind::Choice;
                 let menu = ui.menu_button(shown.as_str(), |ui| {
                     for o in &row.options {
-                        let label = if translate { crate::i18n::t(&o.label).to_string() } else { o.label.clone() };
+                        let label = if translate && row.key == "justify" {
+                            crate::i18n::justify(&o.label).to_string()
+                        } else if translate {
+                            crate::i18n::t(&o.label).to_string()
+                        } else {
+                            o.label.clone()
+                        };
                         if ui.button(label).clicked() {
                             picked = Some(o.value.clone());
                             ui.close();

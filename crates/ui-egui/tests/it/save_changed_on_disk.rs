@@ -8,7 +8,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io, set_write_as};
 use cadcraft_engine::doc::{Common, EntityKind, RawTag, Space, Unknown};
 use cadcraft_ui_egui::save_changed::Choice;
-use cadcraft_ui_egui::{CadApp, Services, closing, menus, save_loss};
+use cadcraft_ui_egui::{CadApp, Services, closing, menus, save_loss, saveas};
 use serde_json::json;
 
 /// The same hooks the other modules of this binary install, so whichever runs first, reading and
@@ -21,10 +21,10 @@ fn hooks() {
 
 const WRITTEN: &[u8] = b"0\nSECTION\n0\nENDSEC\n0\nEOF\n";
 const MINE: &[u8] = b"what was opened";
-const THEIRS: &[u8] = b"what another program saved";
+pub(crate) const THEIRS: &[u8] = b"what another program saved";
 
 /// `name` opened from a file in `dir` and edited, with `services`.
-fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
+pub(crate) fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
     hooks();
     let path = dir.file(name, MINE);
     let mut app = CadApp::new(Session::empty(), services);
@@ -35,17 +35,17 @@ fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
 
 /// A folder of the test's own in the system temp directory, removed when the test ends. (The
 /// shared `support/temp_dir.rs` is already a module of this binary, in `typed_open`.)
-struct Folder(std::path::PathBuf);
+pub(crate) struct Folder(std::path::PathBuf);
 
 impl Folder {
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("cadcraft-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the test's folder");
         Folder(dir)
     }
 
-    fn path_str(&self, name: &str) -> String {
+    pub(crate) fn path_str(&self, name: &str) -> String {
         self.0.join(name).to_string_lossy().into_owned()
     }
 
@@ -122,6 +122,8 @@ fn save_as_in_the_question_keeps_their_file() {
 
     menus::activate(&mut app, "qsave");
     app.answer_save_changed(Choice::SaveAs);
+    // Save As asks the file type and version first; its Save… opens the picker.
+    saveas::save(&mut app);
     assert!(app.save_changed.is_none());
     assert_eq!(on_disk(&path), THEIRS, "their file stays");
     assert_eq!(on_disk(&mine), WRITTEN, "the drawing went to the new file");
@@ -136,6 +138,8 @@ fn save_as_onto_the_same_file_asks_too() {
     std::fs::write(&path, THEIRS).unwrap();
 
     menus::activate(&mut app, "saveas");
+    // Save As asks the file type and version first; its Save… opens the picker.
+    saveas::save(&mut app);
     assert!(app.shows_modal(), "Save As onto the drawing's own file asks");
     assert_eq!(on_disk(&path), THEIRS);
 

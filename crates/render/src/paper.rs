@@ -433,6 +433,21 @@ pub struct SavedPlot {
     pub scale: Option<f64>,
     /// Centre the plot on the printable area.
     pub center: bool,
+    /// The plot area is "extents" (and not a window): a layout's extents are placed on the
+    /// printable area like model space, centred or at the plot offset (#3821).
+    pub extents: bool,
+}
+
+impl SavedPlot {
+    /// Paper units per drawing unit a layout plots at on `sheet`: the saved scale, or the one that
+    /// fits its plot window on the printable area. Fitted to its extents, which a page setup does
+    /// not say, it counts as 1:1.
+    pub fn scale_on(&self, sheet: &Sheet) -> f64 {
+        let (true, Some(w)) = (self.fit, &self.window) else { return self.scale.unwrap_or(1.0) };
+        let p = &sheet.printable;
+        let s = (p.width() / w.width().max(1e-12)).min(p.height() / w.height().max(1e-12));
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    }
 }
 
 /// The saved plot settings of `page`. A layout plotted over its whole sheet ("layout" plot area)
@@ -444,7 +459,8 @@ pub fn saved_plot(page: &PageSetup) -> SavedPlot {
         .filter(|w| w.width() > 0.0 && w.height() > 0.0);
     let fit = page.scale_to_fit && (window.is_some() || page.plot_area.eq_ignore_ascii_case("extents"));
     let scale = Some(page.scale).filter(|s| !page.scale_to_fit && s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > 1e-9);
-    SavedPlot { window, fit, scale, center: page.center }
+    let extents = window.is_none() && page.plot_area.eq_ignore_ascii_case("extents");
+    SavedPlot { window, fit, scale, center: page.center, extents }
 }
 
 /// The area a placed plot shows, in paper units: the printable area, cut to the plot window when

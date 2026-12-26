@@ -1333,7 +1333,7 @@ pub(crate) fn block_leaves(
 /// How a block reference in plan maps its block's Z to the drawing's, given `outer`, the map of
 /// the coordinates it is placed in (`(z0, zs)`: drawing Z = `z0 + zs * z`); `None` for a
 /// reference in a tilted or mirrored plane, whose contents keep the reference's own Z.
-fn plan_z(common: &cadcraft_doc::Common, ins: &Insert, outer: (f64, f64)) -> Option<(f64, f64)> {
+pub(crate) fn plan_z(common: &cadcraft_doc::Common, ins: &Insert, outer: (f64, f64)) -> Option<(f64, f64)> {
     let n = common.extrusion;
     if n.x.abs() > 1e-9 || n.y.abs() > 1e-9 || n.z <= 0.0 {
         return None;

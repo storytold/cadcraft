@@ -1,0 +1,112 @@
+//! The scale of a plot is picked from a list or typed as `1 mm = 50 drawing units` (#3217), in the
+//! Page Setup Manager and the Plot dialog.
+
+use cadcraft_engine::Session;
+use cadcraft_ui_egui::{CadApp, Services};
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable, by};
+use serde_json::json;
+
+fn harness(app: CadApp) -> Harness<'static, CadApp> {
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        // The dialog's other combo boxes have no accessible name yet; not this test's subject.
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h
+}
+
+/// Type `text` into the field named `label` and leave it with Tab.
+fn type_in(h: &mut Harness<'static, CadApp>, label: &str, text: &str) {
+    h.get_by_label(label).focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run_steps(5);
+}
+
+/// The value the field named `label` shows.
+fn value(h: &Harness<'static, CadApp>, label: &str) -> String {
+    h.get_by_label(label).accesskit_node().value().unwrap_or_default()
+}
+
+/// The scale the list shows.
+fn listed(h: &Harness<'static, CadApp>) -> String {
+    h.get(by().label("Scale").role(Role::ComboBox)).accesskit_node().value().unwrap_or_default()
+}
+
+fn saved_scale(h: &Harness<'static, CadApp>) -> f64 {
+    h.state().session.doc().unwrap().layout("Layout1").unwrap().page.scale
+}
+
+#[test]
+fn page_setup_picks_a_scale_or_takes_paper_and_drawing_units() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("pagesetup", json!({ "layout": "Layout1", "paper": "A3", "paperUnits": "mm", "scaleToFit": false, "scale": 1 })).unwrap();
+    app.start("pagesetup");
+    let mut h = harness(app);
+    h.get(by().label("Scale").role(Role::ComboBox)).click();
+    h.run_steps(3);
+    // Where the interface font is taller (Windows), the row starts out below the part of the list in view.
+    h.get_by_label("1:200").scroll_to_me();
+    h.run_steps(20);
+    h.get_by_label("1:200").click();
+    h.run_steps(5);
+    assert_eq!(saved_scale(&h), 0.005);
+    assert_eq!((value(&h, "Scale: mm on paper"), value(&h, "Scale: drawing units")), ("1".into(), "200".into()));
+    // A drawing in metres at 1:50: a metre of paper shows 50 units, and stays written that way.
+    type_in(&mut h, "Scale: mm on paper", "1000");
+    type_in(&mut h, "Scale: drawing units", "50");
+    assert_eq!(saved_scale(&h), 20.0);
+    assert_eq!((value(&h, "Scale: mm on paper"), value(&h, "Scale: drawing units")), ("1000".into(), "50".into()));
+    assert_eq!(listed(&h), "Custom");
+    // A ratio in one field is the whole scale, and no scale leaves it as it was.
+    type_in(&mut h, "Scale: drawing units", "1:50");
+    assert_eq!((saved_scale(&h), listed(&h).as_str()), (0.02, "1:50"));
+    // The field Tab goes to next shows the new scale, and leaving it keeps that scale.
+    type_in(&mut h, "Scale: mm on paper", "1:200");
+    assert_eq!(value(&h, "Scale: drawing units"), "200");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(5);
+    assert_eq!(saved_scale(&h), 0.005);
+    // So does the field clicked while a ratio waits in the other.
+    h.get_by_label("Scale: drawing units").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("5:1".into()));
+    h.run();
+    h.get_by_label("Scale: mm on paper").click();
+    h.run_steps(5);
+    assert_eq!(value(&h, "Scale: mm on paper"), "5");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(5);
+    assert_eq!(saved_scale(&h), 5.0);
+    type_in(&mut h, "Scale: drawing units", "1:50");
+    type_in(&mut h, "Scale: drawing units", "0");
+    assert_eq!((saved_scale(&h), value(&h, "Scale: drawing units").as_str()), (0.02, "50"));
+}
+
+/// Model has no page setup: its paper says that the scale is in inches.
+#[test]
+fn a_model_plot_on_an_inch_sheet_takes_its_scale_in_inches() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Fit to paper").click();
+    h.run_steps(5);
+    type_in(&mut h, "Scale: in on paper", "0.25");
+    type_in(&mut h, "Scale: drawing units", "12");
+    assert_eq!(listed(&h), "1/4\" = 1'-0\"");
+}

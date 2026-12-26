@@ -6,7 +6,7 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, Handle, Insert};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ use super::has_doc;
 use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
 
 mod attdef;
+pub(crate) use attdef::valid_tag;
 pub(crate) mod attedit;
 mod attin;
 mod burst;
@@ -25,7 +26,9 @@ mod description;
 mod dyngrip;
 mod extract;
 pub(crate) mod refedit;
+pub(crate) mod roomtag;
 mod wblock;
+pub(crate) use wblock::renumber;
 mod xclip;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -45,6 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["i", "-insert", "ddinsert"])
             .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
+        roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
             .params("{references?: bool (default true; counting reads every object)} → {blocks: [{name, description, references?}], truncated} (the app opens the Blocks palette instead)")
             .enabled(has_doc)
@@ -52,10 +56,16 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("minsert", "Multiple Insert", run_minsert)
             .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
             .interactive(|s| Ok(Box::new(InsertM { minsert: true, person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
-        CommandSpec::new("attdef", "Define Attributes...", run_attdef)
+        CommandSpec::new("attdef", "Define Attributes...", attdef::run_attdef)
             .menu(&["Draw", "Block", "Define Attributes..."])
             .alias(&["att", "-attdef"])
-            .params("{tag, prompt?, default?, at, height?, invisible?, justify?: L|C|R|M|TL|TC|TR|ML|MC|MR|BL|BC|BR, style? (default the current text style)}")
+            .params(
+                "{tag, prompt? (default: the tag), default?, at | below: true (one line under the previous definition, with its text settings), \
+                 height? (default: the style's fixed height, else TEXTSIZE), rotation? (degrees), \
+                 justify?: L|C|R|A|M|F|TL|TC|TR|ML|MC|MR|BL|BC|BR, end? (A and F: the baseline's second endpoint; \
+                 default: the tag's own width along rotation), style? (default: the current style), \
+                 invisible?, constant?, verify?, preset?, lockPosition?}",
+            )
             .interactive(|_| Ok(Box::new(attdef::AttdefM::default()))),
         attedit::attedit_spec(),
         attedit::dash_attedit_spec(),
@@ -115,7 +125,7 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
 
 /// The block an entity draws, if any: a block reference's block, a dimension's block or a
 /// multileader's block content.
-fn referenced_block(e: &Entity) -> Option<String> {
+pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
@@ -136,15 +146,25 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
 /// Whether any of `ents` refers to block `name`, directly or through nested block references,
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block(d: &cadcraft_doc::Drawing, ents: &[Entity], name: &str) -> bool {
-    let mut todo: Vec<String> = ents.iter().filter_map(referenced_block).collect();
+    blocks_reach(d, ents.iter().filter_map(referenced_block).collect(), name)
+}
+
+/// Whether any of the blocks `todo` is block `name` or contains it, at any depth.
+pub(crate) fn blocks_reach(d: &cadcraft_doc::Drawing, mut todo: Vec<String>, name: &str) -> bool {
+    // Definitions are compared by identity: names can differ only by case.
+    let target = d.block(name).map(std::ptr::from_ref);
     let mut seen = std::collections::HashSet::new();
     while let Some(b) = todo.pop() {
-        if b.eq_ignore_ascii_case(name) {
+        let Some(blk) = d.block(&b) else {
+            if b.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            continue;
+        };
+        if target == Some(std::ptr::from_ref(blk)) {
             return true;
         }
-        if seen.insert(b.to_ascii_uppercase())
-            && let Some(blk) = d.block(&b)
-        {
+        if seen.insert(std::ptr::from_ref(blk)) {
             todo.extend(blk.entities.iter().filter_map(|e| referenced_block(e)));
         }
     }
@@ -184,31 +204,50 @@ fn keep_param(cmd: &str, p: &Value, default: Keep) -> Result<Keep> {
     }
 }
 
+/// The table entry selected by the drawing's block lookup, including its write key.
+pub(crate) fn block_entry<'a>(d: &'a Drawing, name: &str) -> Option<(&'a String, &'a Arc<Block>)> {
+    d.blocks.get_key_value(name).or_else(|| {
+        let block = d.block(name)?;
+        d.blocks.iter().find(|(_, candidate)| std::ptr::eq(*candidate, block))
+    })
+}
+
 /// Create a block from entities. Returns the insert handle when converting.
 pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep, description: &str) -> Result<Option<Handle>> {
     if !valid_block_name(name) {
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
-    let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
+    let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
+    let name = name.as_str();
+    // Converting or deleting moves the selection into the definition, so a directly selected
+    // locked picture would leave its space while still locked. Retain only copies, which the
+    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if keep != Keep::Retain {
+        let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
+        if !locked.is_empty() {
+            return Err(crate::image_lock::refusal(&locked));
+        }
+    }
+    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
     }
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
-    // Block names are case-insensitive: redefining keeps the existing definition's name.
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-    let name = name.as_str();
+    if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
+        return Err(bad("block", why));
+    }
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
-    for mut e in ents {
-        e.handle = doc.new_handle();
+    renumber(doc, &mut ents);
+    for e in ents {
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));
@@ -371,7 +410,8 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "annotative", false) {
         let d = s.doc_mut()?;
         let cur = d.current_anno_scale();
-        if let Some(b) = d.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, b)| b) {
+        let key = block_entry(d, &name).map(|(key, _)| key.clone());
+        if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {
@@ -506,16 +546,6 @@ fn current_style_values(s: &Session) -> StyleValues {
     style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0, (false, false)))
 }
 
-/// A justification code as `-ATTDEF` takes it, typed or in `justify`. Align and Fit run between
-/// two baseline points; `attdef` has one, so it can't express them.
-fn attdef_justify(code: &str) -> Result<(HAlign, VAlign)> {
-    let j = super::draw::justify(code.trim()).ok_or_else(|| bad("attdef", "unknown justification"))?;
-    if matches!(j.0, HAlign::Aligned | HAlign::Fit) {
-        return Err(bad("attdef", "Align and Fit need two points, which attdef doesn't take yet; use L, C, R, M or TL … BR"));
-    }
-    Ok(j)
-}
-
 /// The named text style with its width factor and oblique angle, or the error both the JSON form
 /// and the typed `Style` option give for a style the drawing doesn't have.
 fn resolve_style(s: &Session, name: &str) -> Result<StyleValues> {
@@ -530,65 +560,6 @@ fn opt_str_param<'a>(cmd: &str, p: &'a Value, key: &str) -> Result<Option<&'a st
         Some(Value::String(v)) => Ok(Some(v)),
         Some(v) => Err(bad(cmd, format!("`{key}` must be a string, got {v}"))),
     }
-}
-
-/// An attribute definition at `at` with justification `j` (as TEXT: any but Left keeps `at` as
-/// its alignment point) in text style `style`.
-#[allow(clippy::too_many_arguments)]
-fn attdef_kind(
-    tag: &str,
-    prompt: &str,
-    default: &str,
-    at: Vec2,
-    height: f64,
-    invisible: bool,
-    j: (HAlign, VAlign),
-    style: StyleValues,
-) -> EntityKind {
-    let (halign, valign) = j;
-    let (style, width_factor, oblique, (backwards, upside_down)) = style;
-    let left = halign == HAlign::Left && valign == VAlign::Baseline;
-    EntityKind::AttDef(Attrib {
-        tag: tag.to_ascii_uppercase(),
-        text: Text {
-            insert: v3(at),
-            align_pt: if left { None } else { Some(v3(at)) },
-            height,
-            value: default.into(),
-            rotation: 0.0,
-            width_factor,
-            oblique,
-            style,
-            halign,
-            valign,
-            backwards,
-            upside_down,
-        },
-        invisible,
-        constant: false,
-        prompt: prompt.into(),
-        props: Default::default(),
-        multiline: None,
-        modes: Default::default(),
-    })
-}
-
-fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
-    let tag = str_param(p, "tag").ok_or_else(|| bad("attdef", "`tag` is required"))?;
-    if tag.contains(' ') || tag.is_empty() {
-        return Err(bad("attdef", "tag must be non-empty without spaces"));
-    }
-    let at = point_req("attdef", p, "at")?;
-    let h = f64_or(p, "height", s.doc()?.header.f64("TEXTSIZE", 0.2));
-    // Justification and text style as TEXT and MTEXT take them (#1658).
-    let j = attdef_justify(opt_str_param("attdef", p, "justify")?.unwrap_or("L"))?;
-    let style = match opt_str_param("attdef", p, "style")? {
-        Some(n) => resolve_style(s, n)?,
-        None => current_style_values(s),
-    };
-    let (prompt, default) = (str_param(p, "prompt").unwrap_or(tag), str_param(p, "default").unwrap_or(""));
-    let k = attdef_kind(tag, prompt, default, at, h, bool_or(p, "invisible", false), j, style);
-    Ok(json!({ "handle": s.add_entity(k)?.hex() }))
 }
 
 fn run_base(s: &mut Session, p: &Value) -> Result<Value> {
@@ -837,7 +808,7 @@ impl Interactive for WblockPickM {
     }
 }
 
-mod insert_file;
+pub(in crate::cmd) mod insert_file;
 pub(crate) mod library;
 pub(crate) mod xref;
 
@@ -947,6 +918,8 @@ impl AttAsk {
 
 #[derive(Default)]
 struct InsertM {
+    /// Collect insertion answers for ROOMTAG, which places the reference and its link together.
+    collect_only: bool,
     stage: InsStage,
     name: Option<String>,
     at: Option<Vec2>,
@@ -1010,6 +983,9 @@ impl InsertM {
             }
             self.stage = InsStage::Verify;
             return Ok(Step::Continue);
+        }
+        if self.stage == InsStage::Attribs && self.asked >= self.attdefs.len() && self.collect_only {
+            return Ok(Step::Done);
         }
         if self.stage == InsStage::Attribs
             && self.asked >= self.attdefs.len()
@@ -1109,7 +1085,7 @@ impl InsertM {
     /// definition comes before the insertion point and stays when INSERT is then cancelled, as in
     /// AutoCAD 2027.
     fn choose_file(&mut self, s: &mut Session, f: &insert_file::FileRef) -> Result<()> {
-        match f.define(s) {
+        match f.define(s, self.explode) {
             // The removed links, if any, are told on the command line.
             Ok((name, _)) => self.choose(s, &name),
             Err(e) => {
@@ -1241,6 +1217,9 @@ impl Interactive for InsertM {
             InsStage::BasePoint => Prompt::new("Specify base point", Accept::POINT),
             // Exploded, after the insertion point, it takes a number only.
             InsStage::PresetScale if self.at.is_some() => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
+            InsStage::PresetScale if self.collect_only => {
+                Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default(self.scale.map_or(1.0, |v| v.x).to_string())
+            }
             InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default("1"),
             InsStage::PresetAxis(i) => {
                 Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::POINT_OR_NUMBER).default("1")
@@ -1361,6 +1340,10 @@ impl Interactive for InsertM {
                         Ok(Step::Continue)
                     }
                     Input::Text(t) => self.preset_scale(s, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter if self.collect_only => {
+                        self.stage = InsStage::Point;
+                        Ok(Step::Continue)
+                    }
                     Input::Enter => self.preset_scale(s, 1.0),
                     _ => Err(EngineError::Other(TWO_POINTS.into())),
                 };

@@ -54,25 +54,49 @@ fn editing_a_block(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Commands that leave model space, which the Block Editor is: not available while it is open.
+/// Commands that leave model space, which the Block Editor is, or that link objects of the drawing:
+/// not available while it is open.
 const NOT_IN_EDITOR: &[&str] = &[
     "layout",
     "layout.new",
     "layout.delete",
     "layout.rename",
     "layout.copy",
+    "layout.template",
     "layout.set",
     "mview",
     "mview.polygonal",
     "mspace",
     "pspace",
     "chspace",
+    "roomtag",
 ];
 
-/// Why command `id` can't run now, when the Block Editor is open and it is one of [`NOT_IN_EDITOR`].
+/// Commands that only edit layouts or paper-space viewports: refused while editing a block
+/// definition (where BCLOSE puts the host's layouts back), allowed in `BEDIT <Current Drawing>`.
+const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "vpclip", "viewport.set", "vplayer"];
+
+fn editor_refusal(name: &str) -> String {
+    format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE).")
+}
+
+/// Why command `id` can't run now, when the Block Editor is open.
 pub(crate) fn refused_in_editor(s: &Session, id: &str) -> Option<String> {
-    let name = s.state().ok()?.block_editor()?;
-    NOT_IN_EDITOR.contains(&id).then(|| format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE)."))
+    let be = s.state().ok()?.block_edit.as_ref()?;
+    let refused = NOT_IN_EDITOR.contains(&id) || (!be.current && LAYOUT_EDIT_IN_BLOCK_DEF.contains(&id));
+    refused.then(|| editor_refusal(&be.name))
+}
+
+/// Why interactive command `id` can't start while the Block Editor is open.
+pub(crate) fn refused_interactive_in_editor(s: &Session, id: &str) -> Option<String> {
+    refused_in_editor(s, id).or_else(|| (id == "-pagesetup").then(|| refused_layout_edit_in_editor(s)).flatten())
+}
+
+/// Why a layout-changing action can't run while the Block Editor is editing a block definition
+/// (where BCLOSE puts the host's layouts back). `BEDIT <Current Drawing>` keeps layouts.
+pub(crate) fn refused_layout_edit_in_editor(s: &Session) -> Option<String> {
+    let be = s.state().ok()?.block_edit.as_ref()?;
+    (!be.current).then(|| editor_refusal(&be.name))
 }
 
 /// The block a block reference refers to.
@@ -86,7 +110,7 @@ pub(super) fn block_of(d: &Drawing, h: Handle) -> Option<String> {
 /// The dynamic block whose anonymous block `name` is (a dynamic block reference with values of
 /// its own shows one, `*U12`): its BLOCK_RECORD's `AcDbBlockRepBTag` xdata names the dynamic
 /// block's record. `None` for other blocks.
-fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
+pub(crate) fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
     if !name.starts_with('*') {
         return None;
     }
@@ -118,7 +142,7 @@ fn check_target(s: &Session, name: &str, create: bool) -> Result<()> {
 fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result<Value> {
     let mut saved = None;
     if let Some(current) = s.state()?.block_editor().map(str::to_string) {
-        if current.eq_ignore_ascii_case(name.trim()) {
+        if s.state()?.edits_block(name) {
             s.echo(format!("The Block Editor is already editing \"{current}\"."));
             return Ok(json!({ "block": current, "new": false }));
         }
@@ -220,7 +244,7 @@ fn check_save_as(s: &Session, name: &str, replace: bool) -> Result<()> {
         return Err(bad("bsaveas", format!("\"{name}\" is not a valid block name")));
     }
     let d = s.doc()?;
-    let current = s.state()?.block_editor().is_some_and(|b| b.eq_ignore_ascii_case(name));
+    let current = s.state()?.edits_block(name);
     if !current && !replace && d.block(name).is_some() {
         return Err(bad("bsaveas", format!("Block \"{name}\" already exists; pass `replace: true` to redefine it")));
     }
@@ -243,10 +267,14 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
-    s.state_mut()?.close_block_editor(save)?;
+    let st = s.state_mut()?;
+    st.close_block_editor(save)?;
+    // The drawing is back: its room labels take the block's new sample at once.
+    let notes = super::roomtag::refresh(&mut st.doc).notes();
     if saved {
         s.echo(format!("Block \"{name}\" saved."));
     }
+    notes.into_iter().for_each(|n| s.echo(n));
     Ok(json!({ "block": name, "saved": saved }))
 }
 
@@ -268,8 +296,7 @@ impl BeditM {
     /// Go to block `name`: at once, or after asking about the changes not saved yet.
     fn go(&mut self, s: &mut Session, name: &str) -> Result<Step> {
         let st = s.state()?;
-        let other = st.block_editor().is_some_and(|b| !b.eq_ignore_ascii_case(name.trim()));
-        if other && st.block_unsaved() {
+        if st.block_unsaved() && !st.edits_block(name) {
             // A block it can't switch to is refused before the question, which would trap the user.
             check_target(s, name.trim(), false)?;
             self.pending = Some(name.trim().to_string());
@@ -396,8 +423,7 @@ impl Interactive for BsaveasM {
             Input::Enter => return Ok(Step::Done),
             _ => return Ok(Step::Continue),
         };
-        let current = s.state()?.block_editor().is_some_and(|b| b.eq_ignore_ascii_case(&name));
-        if !current && s.doc()?.block(&name).is_some() {
+        if !s.state()?.edits_block(&name) && s.doc()?.block(&name).is_some() {
             check_save_as(s, &name, true)?;
             self.name = Some(name);
             return Ok(Step::Continue);

@@ -17,7 +17,20 @@ pub(crate) fn hooks() {
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
+        // The test output exposes the exact area sent to the plotter before a LISP routine ends.
+        plot: Some(|d, _, _| {
+            let area = d
+                .model
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::Insert(i) => Some(i),
+                    _ => None,
+                })
+                .flat_map(|i| &i.attribs)
+                .find(|a| a.tag == "AREA")
+                .ok_or("no plotted area")?;
+            Ok(area.text.value.as_bytes().to_vec())
+        }),
     });
     set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
@@ -178,6 +191,33 @@ fn a_block_of_the_xref_is_written_into_that_block() {
     let back = read(&dir.join("site.dxf"));
     let EntityKind::Circle(c) = &back.block("Tree").unwrap().entities.iter().next().unwrap().kind else { panic!() };
     assert!((c.radius - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_block_of_the_xref_is_written_into_its_own_spelling() {
+    hooks();
+    let dir = folder("spelling");
+    let mut d = Drawing::new_metric();
+    let mut other = Block::new("TAG");
+    other.entities.push(Entity::new(d.new_handle(), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 })));
+    let mut own = Block::new("tag");
+    own.entities.push(Entity::new(d.new_handle(), EntityKind::Insert(insert("TAG", Vec3::ZERO))));
+    let l = d.new_handle();
+    own.entities.push(Entity::new(l, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+    d.blocks.insert("TAG".into(), Arc::new(other));
+    d.blocks.insert("tag".into(), Arc::new(own));
+    let h = d.new_handle();
+    d.model.push(Entity::new(h, EntityKind::Insert(insert("tag", Vec3::ZERO))));
+    save(&d, &dir.join("site.dxf"));
+
+    let (mut s, host) = host_with(&dir, "site.dxf", "site");
+    let r = s.execute("refedit", &json!({ "handle": host, "nested": "site|tag" })).unwrap();
+    let line = find_line(&s, &working(&r));
+    s.execute("erase", &json!({ "handles": [line] })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    let back = read(&dir.join("site.dxf"));
+    assert!(matches!(back.blocks["TAG"].entities.iter().next().unwrap().kind, EntityKind::Circle(_)), "the other definition was overwritten");
+    assert_eq!(back.blocks["tag"].entities.len(), 1);
 }
 
 #[test]
@@ -1033,4 +1073,19 @@ fn undo_after_a_saved_xref_edit_does_not_bring_the_edit_back() {
     s.execute("line", &json!({ "points": [[100, 30], [110, 30]] })).unwrap();
     s.execute("refclose", &json!({ "option": "save" })).unwrap();
     assert_eq!(read(&file).model.len(), 4);
+}
+
+#[test]
+fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
+    let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));
+    for (nested, names) in [(None, &["site"][..]), (Some("site|Tree"), &["site", "site|Tree"])] {
+        let (mut s, _dir, _, insert) = attached("rename");
+        s.execute("refedit", &json!({ "handle": insert, "nested": nested })).unwrap();
+        for name in names {
+            let err = rename(&mut s, name).unwrap_err().to_string();
+            assert!(err.contains("REFCLOSE"), "{name}: {err}");
+        }
+        s.execute("refclose", &json!({ "save": true })).unwrap();
+        rename(&mut s, "site").unwrap();
+    }
 }

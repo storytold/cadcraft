@@ -419,22 +419,22 @@ impl Interactive for LayerM {
         let cur = current_layer(s);
         match &self.stage {
             Stage::Option => Prompt::new("Enter an option", KW).kw(OPTIONS),
-            Stage::List => Prompt::new("Enter layer name(s) to list", NAME).default("*"),
-            Stage::Make => Prompt::new("Enter name for new layer (becomes the current layer)", NAME).default(cur),
-            Stage::Set => Prompt::new("Enter layer name to make current", NAME),
-            Stage::New => Prompt::new("Enter name list for new layer(s)", NAME),
-            Stage::RenameFrom => Prompt::new("Enter old layer name", NAME),
-            Stage::RenameTo(_) => Prompt::new("Enter new layer name", NAME),
+            Stage::List => Prompt::new("Enter layer name(s) to list", NAME).quoted_names().default("*"),
+            Stage::Make => Prompt::new("Enter name for new layer (becomes the current layer)", NAME).quoted_names().default(cur),
+            Stage::Set => Prompt::new("Enter layer name to make current", NAME).quoted_names(),
+            Stage::New => Prompt::new("Enter name list for new layer(s)", NAME).quoted_names(),
+            Stage::RenameFrom => Prompt::new("Enter old layer name", NAME).quoted_names(),
+            Stage::RenameTo(_) => Prompt::new("Enter new layer name", NAME).quoted_names(),
             Stage::Color => Prompt::new("Enter color name or number (1-255)", NAME).kw(&["Truecolor", "COlorbook"]),
             Stage::TrueColor => Prompt::new("Red, Green, Blue", NAME),
-            Stage::Ltype => Prompt::new("Enter a loaded linetype name", NAME).kw(&["?"]).default("Continuous"),
+            Stage::Ltype => Prompt::new("Enter a loaded linetype name", NAME).quoted_names().kw(&["?"]).default("Continuous"),
             Stage::Lweight => Prompt::new("Enter lineweight (0.0mm - 2.11mm)", NAME),
             Stage::Transparency => Prompt::new("Enter transparency value (0-90)", NAME).default("0"),
             Stage::Plot => Prompt::new("Enter a plotting preference", KW).kw(&["Plot", "No"]).default("Plot"),
             Stage::Description => Prompt::new("Enter layer description", Accept::TEXT),
             Stage::Layers(c) => {
                 let (msg, enter_is_current) = c.prompt();
-                let p = Prompt::new(msg, NAME);
+                let p = Prompt::new(msg, NAME).quoted_names();
                 if enter_is_current { p.default(cur) } else { p }
             }
             Stage::ConfirmOff(_) => Prompt::new(format!("Really want layer \"{cur}\" (the CURRENT layer) off?"), KW).kw(&["Yes", "No"]).default("N"),

@@ -426,6 +426,7 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
     }
     for l in &g.lines {
         let w = match l.lineweight {
+            _ if !b.opts.lineweights => 0.0,
             Lineweight::Mm100(v) => f32::from(v) / 100.0,
             Lineweight::Default => crate::default_lineweight(ctx.d),
             Lineweight::ByBlock | Lineweight::ByLayer => lw,

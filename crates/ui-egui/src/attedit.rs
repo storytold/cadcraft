@@ -220,7 +220,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         let current = st.current == Some(i);
                         let tag = if r.invisible { format!("{} ({})", r.tag, crate::i18n::t("invisible")) } else { r.tag.clone() };
                         let tag_label = ui.label(if current { RichText::new(tag).strong() } else { RichText::new(tag) });
-                        ui.label(&r.prompt);
+                        ui.label(crate::attentry::prompt_label(&r.tag, &r.prompt));
                         let edit = if r.multiline || r.value.contains(['\n', '\r']) {
                             egui::TextEdit::multiline(&mut r.typed).desired_rows(2)
                         } else {

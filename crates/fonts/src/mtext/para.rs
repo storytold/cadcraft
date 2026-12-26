@@ -8,8 +8,8 @@
 use cadcraft_geom::{Bounds2, Vec2};
 
 use super::{
-    Atom, Fmt, MTextLayout, MTextParams, MTextPiece, Seg, num, parse, run_width, seg_plain, seg_shape, seg_trail, seg_width, space_width_in,
-    split_thai,
+    Atom, Fmt, MTextLayout, MTextParams, MTextPiece, Seg, decodes_empty, num, parse, run_width, seg_plain, seg_shape, seg_trail, seg_width,
+    space_width_in, split_thai,
 };
 
 /// Columns an MTEXT's text flows through, each as wide as the MTEXT's width.
@@ -597,9 +597,15 @@ impl<'a> LineBuilder<'a> {
         }
         self.pending_space = None;
         for (segment, format) in segments {
-            self.settle();
+            // A segment that draws nothing leaves the tracking before it pending.
+            let empty = decodes_empty(segment);
+            if !empty {
+                self.settle();
+            }
             let segment_width = seg_width(segment, self.format(*format));
-            self.line.trail = seg_trail(segment, self.format(*format));
+            if !empty {
+                self.line.trail = seg_trail(segment, self.format(*format));
+            }
             self.line.max_h = self.line.max_h.max(self.format(*format).height);
             self.line.text.push_str(&seg_plain(segment));
             self.line.items.push(Item { seg: segment.clone(), fmt: *format, x: self.line.width, gap: self.line.gaps });

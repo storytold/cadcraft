@@ -9,9 +9,10 @@
 //!
 //! Not read (each is a follow-up): CSS class rules (`<style>`), `use` references, fills,
 //! gradients and hatch patterns, text, embedded raster images, rounded rectangle corners
-//! (`rx`/`ry`), and elliptical arcs under non-uniform transforms (those are flattened into
-//! line segments instead of losing the shape). What the drawing shows of those (all but fills,
-//! gradients and patterns) is named in a read note, so it is never left out silently.
+//! (`rx`/`ry`). What the drawing shows of those (all but fills, gradients and patterns) is
+//! named in a read note, so it is never left out silently.
+//!
+//! Elliptical arcs, and any arc under a non-uniform transform, are flattened into line segments.
 
 use std::collections::BTreeMap;
 
@@ -25,9 +26,9 @@ use crate::{IoError, Result};
 const MAX_DECOMPRESSED: usize = 64 << 20;
 /// Shape elements per file (rect, circle, path, …; each counted once).
 const MAX_ELEMENTS: usize = 500_000;
-/// Vertices in one polyline, and control points in one spline.
+/// Control points in one spline. A polyline is limited only by [`MAX_TOTAL_VERTS`].
 const MAX_CURVE_POINTS: usize = 100_001;
-/// Flattened chords per elliptical arc under a non-uniform transform.
+/// Chords per flattened arc.
 const MAX_ARC_CHORDS: usize = 10_000;
 /// Generated vertices retained across the whole document (all paths and shapes), so repeated
 /// arc/curve flattening cannot amplify a compact input into unbounded geometry.
@@ -296,8 +297,9 @@ impl Parser {
 
     /// Emit one subpath: runs of lines and arcs become an `LWPOLYLINE` (an arc becomes a
     /// bulge vertex, exactly like DXF's polyline bulge), runs of Bézier curves become a
-    /// `SPLINE`. Under a non-uniform transform a circular arc is no longer circular, so it
-    /// is flattened into line vertices instead.
+    /// `SPLINE`. Only a circular arc (`rx == ry`) under a uniform transform is a bulge; an
+    /// elliptical arc, or any arc under a non-uniform transform, is flattened into line
+    /// vertices instead.
     fn emit_subpath(&mut self, sp: &Subpath) -> Result<()> {
         let m = self.cur();
         let det = m.det();
@@ -350,7 +352,9 @@ impl Parser {
                     }
                 }
                 Seg::Arc { rx, ry, rot, large, sweep, end } => {
-                    if uniform && scale > 0.0 {
+                    if (*end - cur_user).len() <= 0.0 {
+                        // Coincident endpoints: the arc is omitted.
+                    } else if uniform && scale > 0.0 && (rx - ry).abs() <= 1e-9 * (rx + ry) {
                         let r = rx * scale;
                         let flipped = det < 0.0;
                         if r > 0.0
@@ -368,12 +372,13 @@ impl Parser {
                             cur_user = *end;
                         }
                     } else if *rx > 0.0 && *ry > 0.0 {
-                        self.flush_run(&mut run, false)?;
                         self.flush_ctrl(&mut ctrl)?;
-                        for p in flatten_arc(&m, cur_user, *end, (*rx, *ry), *rot, *large, *sweep)? {
-                            if run.is_empty() {
-                                run.push(PolyVertex::new(cur));
-                            }
+                        if run.is_empty() {
+                            run.push(PolyVertex::new(cur));
+                        }
+                        // The samples join the current run, so a closed path stays one polyline.
+                        // The first sample repeats the current point.
+                        for p in flatten_arc(&m, cur_user, *end, (*rx, *ry), *rot, *large, *sweep)?.into_iter().skip(1) {
                             run.push(PolyVertex::new(p));
                         }
                         cur = m.apply(*end);
@@ -381,8 +386,9 @@ impl Parser {
                     }
                 }
             }
-            if run.len() > MAX_CURVE_POINTS {
-                return Err(IoError::Format("SVG: one path has too many vertices".into()));
+            // Stop a run that the file's vertex budget can no longer take, before it grows further.
+            if run.len() > self.verts_left {
+                return Err(IoError::Format("SVG: too much generated geometry".into()));
             }
         }
         if sp.closed && has_spline {
@@ -512,13 +518,46 @@ fn arc_center_circular(p0: Vec2, p1: Vec2, r: f64, large: bool, sweep: bool) -> 
     craft_svg::path_data::arc_center_circular(point(p0), point(p1), r, large, sweep).map(|(p, angle)| (Vec2::new(p.x, p.y), angle))
 }
 
+/// Radii too small to span the chord are scaled up so the arc still reaches its end (SVG F.6.6).
+fn scale_up_radii(p0: Vec2, p1: Vec2, rx: f64, ry: f64, phi: f64) -> (f64, f64) {
+    if rx <= 0.0 || ry <= 0.0 {
+        return (rx, ry);
+    }
+    let (sphi, cphi) = phi.sin_cos();
+    let (dx, dy) = ((p0.x - p1.x) / 2.0, (p0.y - p1.y) / 2.0);
+    let (x1, y1) = (cphi * dx + sphi * dy, -sphi * dx + cphi * dy);
+    let lambda = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        (rx * s, ry * s)
+    } else {
+        (rx, ry)
+    }
+}
+
+/// The most the transform lengthens any direction (its largest singular value).
+fn max_stretch(m: &Mat3) -> f64 {
+    let (ex, ey) = (m.apply_vec(Vec2::new(1.0, 0.0)), m.apply_vec(Vec2::new(0.0, 1.0)));
+    // Work on the matrix divided by its largest entry, so tiny entries don't underflow when squared.
+    let big = ex.x.abs().max(ex.y.abs()).max(ey.x.abs()).max(ey.y.abs());
+    if big == 0.0 || !big.is_finite() {
+        return big;
+    }
+    // Divide rather than multiply by `1.0 / big`: the reciprocal of a subnormal `big` overflows.
+    let (ex, ey) = (Vec2::new(ex.x / big, ex.y / big), Vec2::new(ey.x / big, ey.y / big));
+    let (a, b, c) = (ex.x * ex.x + ex.y * ex.y, ey.x * ey.x + ey.y * ey.y, ex.x * ey.x + ex.y * ey.y);
+    ((a + b) / 2.0 + ((a - b) / 2.0).hypot(c)).sqrt() * big
+}
+
 /// Flatten a general elliptical arc (any `rx`/`ry`/rotation) from `p0` to `p1` in user
 /// space, then map every sample through `m`.
 fn flatten_arc(m: &Mat3, p0: Vec2, p1: Vec2, (rx, ry): (f64, f64), rot_deg: f64, large: bool, sweep: bool) -> Result<Vec<Vec2>> {
+    let (rx, ry) = scale_up_radii(p0, p1, rx, ry, rot_deg.to_radians());
     let (c, theta, delta) = elliptical_params(p0, p1, rx, ry, rot_deg.to_radians(), large, sweep)
         .ok_or_else(|| IoError::Format("SVG: elliptical arc cannot be converted".into()))?;
     let axes = Mat3::rotate(rot_deg.to_radians());
-    let rmax = rx.max(ry);
+    // The chord tolerance is in drawing units, so size the chords by the radius after the transform.
+    let rmax = rx.max(ry) * max_stretch(m);
     let tol = 0.05_f64;
     let steps = if rmax > tol {
         let step = 2.0 * (1.0 - (tol / rmax).min(1.0)).acos().max(1e-6);
@@ -568,6 +607,16 @@ fn parse_path(d: &str) -> Result<Vec<Subpath>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_stretch_survives_a_subnormal_scale() {
+        // 1.0 / 5e-309 overflows to infinity, which turned the zero columns into NaN.
+        for s in [5e-309, 1e-170, 1.0, 1e300] {
+            let got = max_stretch(&Mat3::scale(s, s));
+            assert!(got.is_finite() && (got - s).abs() <= s * 1e-12, "scale {s} gave {got}");
+        }
+        assert_eq!(max_stretch(&Mat3::scale(0.0, 0.0)), 0.0);
+    }
 
     fn arc_of(d: &str) -> (bool, bool, Vec2) {
         let subs = parse_path(d).unwrap_or_else(|e| panic!("{d}: {e:?}"));
