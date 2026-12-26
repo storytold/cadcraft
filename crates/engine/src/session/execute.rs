@@ -197,13 +197,10 @@ impl Session {
                 return Ok(None);
             }
         }
-        // Check if cancelling the running interactive command (with any suspended outer command)
-        // will record an undo step; if so, that snapshot is what `undo` will take back.
-        if let Some(outer) = self.suspended.as_ref().or(self.running.as_ref()) {
-            let undoable = find_command(&outer.id).is_none_or(|c| c.undoable) || cmd::view::dview::will_record_viewport_edit(self, outer);
-            if undoable && !Arc::ptr_eq(&outer.before, &st.doc) && st.undo_ctl.control != crate::undoctl::Control::None {
-                return Ok(cmd::blocks::refedit::undo_barrier(&st.doc, &outer.before));
-            }
+        // If cancelling the running command records an undo step, that snapshot is what `undo`
+        // will take back.
+        if let Some(before) = self.cancel_step_baseline()? {
+            return Ok(cmd::blocks::refedit::undo_barrier(&st.doc, before));
         }
         // Otherwise no new undo step will be recorded: `undo` will take back the routine's last
         // step (when inside an active routine) or the drawing's top undo step.
@@ -214,6 +211,17 @@ impl Session {
             return Ok(None);
         }
         Ok(st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)))
+    }
+
+    /// The drawing that cancelling the running interactive command (with any suspended outer
+    /// command) would record as an undo step of the active drawing; `None` when it records none.
+    pub(crate) fn cancel_step_baseline(&self) -> Result<Option<&Arc<Drawing>>> {
+        let st = self.state()?;
+        let Some(outer) = self.suspended.as_ref().or(self.running.as_ref()) else { return Ok(None) };
+        let undoable = find_command(&outer.id).is_none_or(|c| c.undoable) || cmd::view::dview::will_record_viewport_edit(self, outer);
+        let records =
+            undoable && outer.doc_uid == st.uid && !Arc::ptr_eq(&outer.before, &st.doc) && st.undo_ctl.control != crate::undoctl::Control::None;
+        Ok(records.then_some(&outer.before))
     }
 
     /// Refuse a history operation when cancellation switched the active drawing, so Undo or Redo
@@ -787,6 +795,7 @@ mod tests {
         assert_eq!(s.doc().unwrap().model.len(), entities_before, "refused UNDO Back must not run *error* side effects");
     }
 
+    /// A plain command waiting at the mark is only cancelled, which crosses no barrier.
     #[test]
     fn undo_back_at_mark_leaves_waiting_lisp_routine_but_guards_running_command() {
         let mut s = Session::new();
@@ -806,9 +815,54 @@ mod tests {
         push_refclose_save_barrier(&mut s);
         s.execute("undo", &json!({ "mode": "mark" })).unwrap();
         start_copy_at_base_point(&mut s);
+        let before = s.doc().unwrap().clone();
+        let r = s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert_eq!(r["message"], "Back at the mark");
+        assert_eq!(s.doc().unwrap(), &before);
+        assert!(s.running.is_none(), "UNDO Back at the mark cancels COPY");
+    }
+
+    #[test]
+    fn undo_back_without_mark_or_confirm_cancels_plain_command_at_barrier() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        start_copy_at_base_point(&mut s);
+
+        let r = s.execute("undo", &json!({ "mode": "back", "confirm": false })).unwrap();
+        assert_eq!(r["message"], "Nothing undone");
+        assert!(s.running.is_none());
+    }
+
+    #[test]
+    fn undo_back_at_mark_undoes_partial_edits_of_waiting_command() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+        s.cmdline("line 0,10 10,10").unwrap();
+        assert!(s.running.is_some());
+
+        let r = s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert_eq!(r["undone"].as_array().map(Vec::len), Some(1), "{r}");
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+    }
+
+    /// Back ends the open group first, which drops the mark set inside it, so it would go past
+    /// that mark into the barrier.
+    #[test]
+    fn undo_back_refused_past_mark_inside_open_group_keeps_command_running() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("undo", &json!({ "mode": "begin" })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+        start_copy_at_base_point(&mut s);
+
         let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
-        assert!(s.running.is_some(), "refused UNDO Back at a mark must keep COPY waiting");
+        assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
     }
 
     #[test]
