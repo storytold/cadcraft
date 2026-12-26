@@ -426,7 +426,7 @@ fn text_placed_by_its_far_side_keeps_off_the_landing_in_a_new_style() {
     let (now, r) = (get(&s, h), edge(&s).1);
     let t = now.text.as_ref().unwrap();
     assert_eq!((t.height, t.style.as_str(), t.contents.as_str()), (10.0, "Wide", "A NOTE MUCH LONGER"));
-    assert!((end - 0.5 - r).abs() < 1.0, "the gap of the larger text: {end} {r}");
+    assert!((end - 0.5 - r).abs() < 0.1, "the gap of the larger text: {end} {r}");
 }
 
 /// A block centred on its landing can have its insertion point on the other side of the leader: the
