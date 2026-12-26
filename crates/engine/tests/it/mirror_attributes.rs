@@ -2,8 +2,8 @@
 //! (#4395), instead of turning them upside down.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Handle, Insert, MText, MultilineAttrib, ViewportBounds};
-use cadcraft_engine::geom::Bounds2;
+use cadcraft_engine::doc::{EntityKind, HAlign, Handle, Insert, MText, MultilineAttrib, VAlign};
+use cadcraft_engine::geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
 
 /// A reference at (60, 70) of a block holding attribute definition `extra` over tag MARK.
@@ -32,49 +32,93 @@ fn mirrored(s: &mut Session, h: Handle, p2: [f64; 2]) -> Handle {
     Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap()
 }
 
-/// Where the reference's attribute is drawn (its block holds nothing else).
-fn drawn(s: &Session, h: Handle) -> Bounds2 {
-    let d = s.doc().unwrap();
-    ViewportBounds::new(&[]).entity_bounds(d, d.entity(h).unwrap())
-}
-
 fn near(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol
 }
 
+/// The box of the strokes the reference's attribute is drawn with.
+fn ink(s: &Session, h: Handle) -> Bounds2 {
+    let (d, a) = (s.doc().unwrap(), insert(s, h).attribs.remove(0));
+    let strokes = match a.multiline_text() {
+        Some(t) => cadcraft_render::layout_mtext_entity(d, &t).strokes,
+        None => cadcraft_render::place_text_entity(d, &a.text, &a.text.value).0.strokes,
+    };
+    Bounds2::from_points(strokes.into_iter().flatten())
+}
+
+const JUSTIFICATIONS: [&str; 15] = ["L", "C", "R", "M", "A", "F", "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
+
+/// [`reference`] with its attribute justified by `justify`, aligned and fit text over 15 units.
+fn justified(justify: &str) -> (Session, Handle) {
+    let two_points = matches!(justify, "A" | "F");
+    reference(if two_points { json!({ "justify": justify, "end": [16, 2] }) } else { json!({ "justify": justify }) })
+}
+
+/// About lines across the text, along it and at 45 degrees to it, the attribute covers the mirror
+/// image of the source, and the same mirror takes it back.
 #[test]
 fn a_mirrored_attribute_reads_forward_over_its_mirror_image() {
-    for justify in ["L", "C", "R", "M", "TL", "BR"] {
-        let (mut s, h) = reference(json!({ "justify": justify }));
-        let from = drawn(&s, h);
-        let copy = mirrored(&mut s, h, [100.0, 200.0]);
-        let (a, to) = (insert(&s, copy).attribs.remove(0), drawn(&s, copy));
-        assert!(near(a.text.rotation, 0.0, 1e-9), "{justify}: turned to {}", a.text.rotation);
-        assert!(near(to.min.x, 200.0 - from.max.x, 1e-6) && near(to.max.x, 200.0 - from.min.x, 1e-6), "{justify}: {from:?} to {to:?}");
-        assert!(near(to.min.y, from.min.y, 1e-6) && near(to.max.y, from.max.y, 1e-6), "{justify}: {from:?} to {to:?}");
+    for (justify, p2) in JUSTIFICATIONS.iter().flat_map(|j| [[100.0, 200.0], [300.0, 0.0], [200.0, 100.0], [0.0, 100.0]].map(|p| (*j, p))) {
+        let case = format!("{justify} about (100, 0) to {p2:?}");
+        let (mut s, h) = justified(justify);
+        let m = Mat3::mirror(Vec2::new(100.0, 0.0), Vec2::new(p2[0], p2[1]));
+        let from = ink(&s, h);
+        let image = Bounds2::from_points([from.min, from.max].map(|p| m.apply(p)));
+        let copy = mirrored(&mut s, h, p2);
+        let (t, to) = (insert(&s, copy).attribs.remove(0).text, ink(&s, copy));
+        let turned = t.rotation.to_degrees();
+        // Across the lines it is exact; along them the letters keep their own side bearings.
+        let (off, bearing) = ([to.min - image.min, to.max - image.max].map(|v| v.rotate(-t.rotation)), from.width() * 0.05);
+        assert!(off.iter().all(|v| v.y.abs() < 1e-6 && v.x.abs() < bearing), "{case}: {to:?}, its image is {image:?}");
+        assert!(!(91.0..=269.0).contains(&turned), "{case}: reads upside down at {turned}");
+        // DXF gives these no vertical alignment.
+        if matches!(t.halign, HAlign::Aligned | HAlign::Middle | HAlign::Fit) {
+            assert_eq!(t.valign, VAlign::Baseline, "{case}");
+        }
+        let back = mirrored(&mut s, copy, p2);
+        let (was, back) = (insert(&s, h).attribs.remove(0).text, insert(&s, back).attribs.remove(0).text);
+        assert_eq!((was.halign, was.valign), (back.halign, back.valign), "{case}, twice");
+        assert!(was.justify_point().dist(back.justify_point()) < 1e-6, "{case}, twice: {was:?} came back as {back:?}");
+        assert!(near((was.rotation - back.rotation).cos(), 1.0, 1e-9), "{case}, twice: turned to {}", back.rotation);
     }
 }
 
+/// The grip mode MIRROR places them as the command does.
 #[test]
-fn mirroring_twice_gives_the_attribute_back() {
-    // Across the text, along it, and at an angle.
-    for p2 in [[100.0, 200.0], [300.0, 0.0], [200.0, 100.0]] {
+fn grip_mirror_places_attributes_as_mirror_does() {
+    let (mut s, h) = justified("BL");
+    let by_command = mirrored(&mut s, h, [100.0, 200.0]);
+    let want = insert(&s, by_command);
+    s.execute("grip.mirror", &json!({ "handles": [h.hex()], "base": [100, 0], "to": [100, 200] })).unwrap();
+    assert_eq!(insert(&s, h).attribs, want.attribs);
+}
+
+/// Text drawn upside down and text stored without a height (drawn at TEXTSIZE) are turned over by
+/// what they draw, not by what is stored.
+#[test]
+fn a_mirrored_attribute_is_placed_by_what_it_draws() {
+    for (upside_down, height) in [(true, 4.0), (false, 0.0)] {
         let (mut s, h) = reference(json!({}));
-        let once = mirrored(&mut s, h, p2);
-        let r = insert(&s, once).attribs[0].text.rotation.to_degrees();
-        assert!(!(91.0..=269.0).contains(&r), "{p2:?}: reads upside down at {r}");
-        let twice = mirrored(&mut s, once, p2);
-        let (a, b) = (&insert(&s, h).attribs[0].text, &insert(&s, twice).attribs[0].text);
-        assert_eq!((a.halign, a.valign), (b.halign, b.valign), "{p2:?}");
-        assert!(a.justify_point().dist(b.justify_point()) < 1e-6, "{p2:?}: {a:?} came back as {b:?}");
-        assert!(near(a.rotation.sin(), b.rotation.sin(), 1e-9) && near(a.rotation.cos(), b.rotation.cos(), 1e-9), "{p2:?}");
+        let set = |e: &mut cadcraft_engine::doc::Entity| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                (i.attribs[0].text.upside_down, i.attribs[0].text.height) = (upside_down, height);
+            }
+        };
+        s.doc_mut().unwrap().modify_entity(h, set).unwrap();
+        let from = ink(&s, h);
+        let copy = mirrored(&mut s, h, [300.0, 0.0]);
+        let to = ink(&s, copy);
+        assert!(
+            from.height() > 0.1 && near(to.min.y, -from.max.y, 1e-6) && near(to.max.y, -from.min.y, 1e-6),
+            "{upside_down} {height}: {from:?} to {to:?}"
+        );
     }
 }
 
 /// Gives the reference's attribute a multiline text.
 fn make_multiline(s: &mut Session, h: Handle) {
     let at = insert(s, h).attribs[0].text.insert;
-    let mtext = json!({ "insert": at, "height": 4, "width": 0, "attach": 1, "rotation": 0, "style": "Standard", "contents": "one\\Pthree" });
+    let mtext = json!({ "insert": at, "height": 4, "width": 0, "attach": 1, "rotation": 0, "style": "Standard", "contents": "F1\\PF22" });
     let multiline = MultilineAttrib { mtext: serde_json::from_value::<MText>(mtext).unwrap(), read_as: "F2".into() };
     s.doc_mut()
         .unwrap()
@@ -123,12 +167,19 @@ fn a_mirror_at_45_degrees_to_the_text_takes_it_back_too() {
 fn a_multiline_attribute_reads_forward_too() {
     let (mut s, h) = reference(json!({}));
     make_multiline(&mut s, h);
-    let from = drawn(&s, h);
-    let copy = mirrored(&mut s, h, [100.0, 200.0]);
-    let t = insert(&s, copy).attribs[0].multiline_text().unwrap();
-    assert!(near(t.rotation, 0.0, 1e-9), "turned to {}", t.rotation);
-    let to = drawn(&s, copy);
-    assert!(near(to.min.x, 200.0 - from.max.x, 1e-6) && near(to.min.y, from.min.y, 1e-6), "{from:?} to {to:?}");
+    let from = ink(&s, h);
+    // Across the text and along it.
+    for p2 in [[100.0, 200.0], [300.0, 0.0]] {
+        let m = Mat3::mirror(Vec2::new(100.0, 0.0), Vec2::new(p2[0], p2[1]));
+        let image = Bounds2::from_points([from.min, from.max].map(|p| m.apply(p)));
+        let copy = mirrored(&mut s, h, p2);
+        let t = insert(&s, copy).attribs[0].multiline_text().unwrap();
+        assert!(near(t.rotation.cos(), 1.0, 1e-9), "{p2:?}: turned to {}", t.rotation);
+        let to = ink(&s, copy);
+        // Exact across the lines; along them the letters keep their own side bearings.
+        let off = [to.min - image.min, to.max - image.max];
+        assert!(off.iter().all(|v| v.y.abs() < 1e-6 && v.x.abs() < from.width() * 0.05), "{p2:?}: {to:?}, its image is {image:?}");
+    }
 }
 
 #[test]

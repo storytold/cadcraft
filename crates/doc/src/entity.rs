@@ -54,7 +54,7 @@ pub use xdata::{
 };
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
-pub use common::{Common, Handle, Lineweight, RawTag, Transparency};
+pub use common::{Common, Handle, IMAGE_LOCK_APP, IMAGE_LOCK_PAYLOAD, Lineweight, RawTag, Transparency, xdata_locks_position};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
 pub use dim::{AssocSnap, DimAssoc, DimBreak, DimKind, DimMarks, Dimension, Inspection, JoggedRadius, Leader, MLeader};
 pub use fill::{Gradient, Hatch, HatchLoop};
@@ -363,7 +363,10 @@ impl EntityKind {
             }
             EntityKind::Ray(r) | EntityKind::XLine(r) => {
                 t3(&mut r.base);
-                r.dir = m.apply_vec(r.dir.xy()).normalized().to3(0.0);
+                // A move keeps the direction as it is; otherwise its Z takes the scale, so the slope stays.
+                if (m.a, m.b, m.c, m.d) != (1.0, 0.0, 0.0, 1.0) {
+                    r.dir = m.apply_vec(r.dir.xy()).to3(r.dir.z * s).normalized();
+                }
             }
             EntityKind::Text(t) => transform_text(t, m, s, rot, mirror),
             EntityKind::AttDef(a) => {
@@ -377,7 +380,9 @@ impl EntityKind {
                 if let Some(c) = &mut t.columns {
                     c.scale(s);
                 }
-                t.rotation = cadcraft_geom::norm_angle(t.rotation + rot);
+                // Reflected, the text takes its mirrored direction, as the contents of a block do.
+                // MIRROR itself keeps the angle (`mirror_kind`).
+                t.rotation = reflected_rotation(t.rotation, rot, mirror);
             }
             EntityKind::Insert(i) => {
                 t3(&mut i.insert);
@@ -393,7 +398,10 @@ impl EntityKind {
                     i.rotation = cadcraft_geom::norm_angle(std::f64::consts::PI + rot - (i.rotation - rot));
                     i.col_spacing = -i.col_spacing;
                 }
-                i.attribs.iter_mut().for_each(|a| follow_reference(a, m));
+                for a in &mut i.attribs {
+                    transform_text(&mut a.text, m, s, rot, false);
+                    a.transform_multiline(m);
+                }
                 i.col_spacing *= s;
                 i.row_spacing *= s;
             }
@@ -510,8 +518,7 @@ impl EntityKind {
             EntityKind::Tolerance(t) => {
                 t3(&mut t.insert);
                 // Like text with MIRRTEXT = 0: a mirrored frame keeps reading left to right.
-                let a = if mirror { t.rotation() } else { t.rotation() + rot };
-                t.dir = Vec2::from_angle(cadcraft_geom::norm_angle(a)).to3(0.0);
+                t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
             EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
             EntityKind::Unknown(_) => {}
@@ -530,7 +537,13 @@ impl EntityKind {
     /// already scales (text and helix heights, an insert's Z scale) are left alone; splines,
     /// regions and wipeouts lie in the XY plane.
     pub fn scale_heights(&mut self, base_z: f64, f: f64) {
-        let scale = |h: &mut f64| *h = base_z + (*h - base_z) * f;
+        self.place_heights(base_z, f, base_z);
+    }
+
+    /// [`EntityKind::scale_heights`] with the height `base_z` landing at `at_z`: the heights of a
+    /// block's object where a reference to the block draws it.
+    pub fn place_heights(&mut self, base_z: f64, f: f64, at_z: f64) {
+        let scale = |h: &mut f64| *h = at_z + (*h - base_z) * f;
         let z = |p: &mut Vec3| scale(&mut p.z);
         let text_z = |t: &mut Text| {
             z(&mut t.insert);
@@ -688,88 +701,6 @@ impl EntityKind {
     }
 }
 
-/// Text `t` carried by `m`, kept readable as AutoCAD keeps it (MIRRTEXT 0). A transform that
-/// mirrors keeps the text's mirrored footprint: the text reads in whichever mirrored direction is
-/// nearer its own, and a footprint reversed along the text swaps left and right justification
-/// (AutoCAD moves the start back by the text's width instead, which draws the same), one reversed
-/// across it swaps top and bottom. Mirrored twice, baseline and top text come back as they were;
-/// bottom text mirrored across comes back as baseline text, lower by the font's descent.
-pub(crate) fn carry_text(t: &mut Text, m: &Mat3) {
-    let u = Vec2::new(t.rotation.cos(), t.rotation.sin());
-    let mut k = EntityKind::Text(t.clone());
-    k.transform(m);
-    let EntityKind::Text(mut after) = k else { return };
-    let mu = m.apply_vec(u);
-    if m.is_mirroring() && mu.len() > 1e-12 {
-        // The point the text is placed by, before its justification changes.
-        let at = after.justify_point();
-        if keeps_direction(u, mu) {
-            after.rotation = cadcraft_geom::norm_angle(mu.angle());
-            after.valign = match after.valign {
-                VAlign::Top => VAlign::Baseline,
-                VAlign::Bottom | VAlign::Baseline => VAlign::Top,
-                v => v,
-            };
-        } else {
-            after.rotation = cadcraft_geom::norm_angle((mu * -1.0).angle());
-            match after.halign {
-                HAlign::Left => after.halign = HAlign::Right,
-                HAlign::Right => after.halign = HAlign::Left,
-                // Placed by both points: they swap ends.
-                HAlign::Aligned | HAlign::Fit => {
-                    if let Some(a) = after.align_pt {
-                        after.align_pt = Some(after.insert);
-                        after.insert = a;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !matches!(after.halign, HAlign::Aligned | HAlign::Fit) {
-            let at = at.to3(after.insert.z);
-            after.insert = at;
-            after.align_pt = (!matches!((after.halign, after.valign), (HAlign::Left, VAlign::Baseline))).then_some(at);
-        }
-    }
-    *t = after;
-}
-
-/// Whether text along `u`, which a mirror turns to `mu`, reads along `mu` rather than back along it.
-/// At right angles, where rounding decides the sign, it always reads along it, so that the same
-/// mirror takes the text back.
-fn keeps_direction(u: Vec2, mu: Vec2) -> bool {
-    mu.normalized().dot(u.normalized()) >= -1e-9
-}
-
-/// An attribute of a reference that `m` transforms: it stays readable where the mirrored block has
-/// it (MIRRTEXT 0), and turns with the block otherwise.
-fn follow_reference(a: &mut Attrib, m: &Mat3) {
-    if m.is_mirroring() {
-        carry_text(&mut a.text, m);
-    } else {
-        transform_text(&mut a.text, m, m.scale_factor(), m.rotation(), false);
-    }
-    if let Some(ml) = &mut a.multiline {
-        carry_mtext(&mut ml.mtext, m);
-    }
-}
-
-/// [`carry_text`] for a multiline attribute's text: its attachment swaps sides, or top and bottom.
-fn carry_mtext(t: &mut MText, m: &Mat3) {
-    let dir = Vec2::from_angle(t.rotation);
-    let mut k = EntityKind::MText(t.clone());
-    k.transform(m);
-    let EntityKind::MText(mut after) = k else { return };
-    if m.is_mirroring() {
-        let along = m.apply_vec(dir);
-        let (row, column) = ((t.attach.clamp(1, 9) - 1) / 3, (t.attach.clamp(1, 9) - 1) % 3);
-        let (along, row, column) = if keeps_direction(dir, along) { (along, 2 - row, column) } else { (along * -1.0, row, 2 - column) };
-        after.rotation = cadcraft_geom::norm_angle(along.angle());
-        after.attach = row * 3 + column + 1;
-    }
-    *t = after;
-}
-
 fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
     let q = m.apply(t.insert.xy());
     t.insert.x = q.x;
@@ -780,8 +711,19 @@ fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
         a.y = q.y;
     }
     t.height *= s;
-    // MIRRTEXT = 0 (the default): mirrored text keeps reading left to right.
-    t.rotation = cadcraft_geom::norm_angle(t.rotation + if mirror { 0.0 } else { rot });
+    t.rotation = readable_rotation(t.rotation, rot, mirror);
+}
+
+/// The rotation of text after a transform that turns by `rot`. A mirroring transform leaves it as
+/// it is, so mirrored text keeps reading left to right (MIRRTEXT 0): adding `rot` would turn it
+/// upside down about a vertical mirror line. TEXT and TOLERANCE follow this rule.
+fn readable_rotation(rotation: f64, rot: f64, mirror: bool) -> f64 {
+    cadcraft_geom::norm_angle(if mirror { rotation } else { rotation + rot })
+}
+
+/// The rotation of text that a mirroring transform reflects along with the rest.
+fn reflected_rotation(rotation: f64, rot: f64, mirror: bool) -> f64 {
+    cadcraft_geom::norm_angle(if mirror { rot - rotation } else { rotation + rot })
 }
 
 #[cfg(test)]

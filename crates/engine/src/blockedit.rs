@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, EntityStore};
+use cadcraft_doc::{Drawing, EntityStore};
 use cadcraft_geom::{Mat3, Vec2};
 
 use crate::{DocState, EngineError, Result, Snapshot};
@@ -46,7 +46,7 @@ pub fn has_authoring_elements(d: &Drawing) -> bool {
 /// The Block Editor open in a drawing.
 #[derive(Clone, Debug)]
 pub struct BlockEdit {
-    /// The block being edited, as the drawing names it.
+    /// The block being edited: its key in the drawing's block table.
     pub name: String,
     /// The drawing outside the editor: its drawing, undo history, selection and views, put back
     /// by BCLOSE. Its own `block_edit` is always `None`.
@@ -85,24 +85,23 @@ fn moved(store: &EntityStore, m: &Mat3) -> EntityStore {
     out
 }
 
-/// Whether any object of `store` refers to block `name`, directly or through nested blocks of `d`.
-fn refers_to(d: &Drawing, store: &EntityStore, name: &str) -> bool {
-    let mut todo: Vec<String> = store.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).collect();
-    let mut seen = std::collections::HashSet::new();
-    while let Some(b) = todo.pop() {
-        if b.eq_ignore_ascii_case(name) {
-            return true;
-        }
-        if seen.insert(b.to_ascii_uppercase())
-            && let Some(blk) = d.block(&b)
-        {
-            todo.extend(blk.entities.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }));
+impl BlockEdit {
+    /// The edited block's key in `d`, a drawing of the editor: its name, or the spelling RENAME
+    /// gave it there. A spelling the host has too is another block.
+    fn key_in<'a>(&'a self, d: &'a Drawing) -> &'a str {
+        match crate::cmd::blocks::block_entry(d, &self.name) {
+            Some((key, _)) if !self.host.doc.blocks.contains_key(key) => key,
+            _ => &self.name,
         }
     }
-    false
-}
 
-impl BlockEdit {
+    /// Whether `name` means the edited block in `d`, not another block whose name differs only by
+    /// case.
+    fn edits(&self, d: &Drawing, name: &str) -> bool {
+        name == self.name
+            || (name.eq_ignore_ascii_case(&self.name) && crate::cmd::blocks::block_entry(d, name).is_none_or(|(key, _)| key == self.key_in(d)))
+    }
+
     /// The editor's objects in block coordinates, ready to be the block's: unchanged objects are
     /// the block's own, the others are moved back from the editor's origin to the base point.
     fn block_objects(&self, editor: &Drawing) -> EntityStore {
@@ -120,9 +119,19 @@ impl BlockEdit {
             match unchanged {
                 Some(o) => out.push((**o).clone()),
                 None => {
-                    let mut e = (**e).clone();
-                    e.kind.transform(&back);
-                    out.push(e);
+                    let mut saved = (**e).clone();
+                    saved.kind.transform(&back);
+                    // Compare in editor coordinates, before the inverse translation loses low
+                    // bits. Lock and appearance edits keep the original placement field for field. Use
+                    // the last saved editor object too: another BSAVE must not accumulate drift.
+                    if let Some(original) = self.original.get(e.handle).filter(|o| crate::image_lock::is_locked(o) || crate::image_lock::is_locked(e))
+                        && let Some(shown) = self.saved.model.get(e.handle)
+                        && let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&shown.kind, &e.kind)
+                        && crate::image_lock::same_placement_exactly(was, now)
+                    {
+                        crate::image_lock::restore_placement(original, &mut saved);
+                    }
+                    out.push(saved);
                 }
             }
         }
@@ -139,15 +148,28 @@ impl BlockEdit {
             }
             return Ok(editor.clone());
         }
-        if refers_to(editor, &editor.model, name) {
-            return Err(EngineError::Other(format!("Block \"{name}\" can't contain a reference to itself.")));
-        }
         let host = &self.host.doc;
         let mut d = editor.clone();
         // When saving a copy, the source keeps its last saved definition. The editor's own
         // table entry can still be the one from before BSAVE; the copy gets the edited data.
-        if !name.eq_ignore_ascii_case(&self.name) {
-            restore_saved_definition(&mut d, host, &self.name);
+        // A block PURGE took from the editor's table comes back too: its name must not find
+        // another spelling's block there.
+        let source = self.key_in(editor);
+        if !self.edits(editor, name) || !d.blocks.contains_key(source) {
+            match host.blocks.get(&self.name).cloned() {
+                Some(mut saved) => {
+                    if saved.name != source {
+                        Arc::make_mut(&mut saved).name = source.to_string();
+                    }
+                    d.blocks.insert(source.to_string(), saved);
+                }
+                // Not saved yet: drop the empty definition an editor description may have created.
+                None => d.blocks.retain(|k, b| !(k == source && b.entities.is_empty())),
+            }
+        }
+        let refs = editor.model.iter().filter_map(|e| crate::cmd::blocks::referenced_block(e)).collect();
+        if crate::cmd::blocks::blocks_reach(&d, refs, name) {
+            return Err(EngineError::Other(format!("Block \"{name}\" can't contain a reference to itself.")));
         }
         d.model = host.model.clone();
         d.layouts = host.layouts.clone();
@@ -156,35 +178,32 @@ impl BlockEdit {
         d.vports = host.vports.clone();
         d.hidden_objects = host.hidden_objects.clone();
         let entities = self.block_objects(editor);
+        // Saving a block definition keeps the entities it cloned, so the editor's lock state (a
+        // deliberate lock or unlock there) is what the definition gets. This reports a writer that
+        // rebuilt an object and dropped the metadata instead (the lock is the object's own data,
+        // not a separate definition record).
+        if let Some(h) = crate::image_lock::lost_lock(&editor.model, &entities) {
+            return Err(EngineError::Other(format!(
+                "Image {} would lose its locked position saving block \"{name}\"; the edit was not saved.",
+                h.hex()
+            )));
+        }
         // The edited block's properties (the editor's definition, else the drawing's): the objects
         // are placed for its base point, also when saved under another name (BSAVEAS).
-        let template = editor.block(&self.name).or_else(|| host.block(&self.name));
+        let template = editor.blocks.get(source).or_else(|| host.blocks.get(&self.name));
         let mut b = match template {
             Some(b) => (**b).clone(),
             None => cadcraft_doc::Block::new(name),
         };
         // Block names are case-insensitive: an existing block keeps its name's spelling.
-        let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-        if !b.name.eq_ignore_ascii_case(name) {
-            b.name = key.clone();
-        }
+        let key = crate::cmd::blocks::block_entry(&d, name).map(|(key, _)| key.clone()).unwrap_or_else(|| name.to_string());
         b.base.x = self.base.x;
         b.base.y = self.base.y;
         b.entities = entities;
+        // Also when only the case differs: the edited block saved over the other spelling.
+        b.name.clone_from(&key);
         d.blocks.insert(key, Arc::new(b));
         Ok(d)
-    }
-}
-
-/// Keep the source block's saved objects and metadata when the edited objects are saved as a copy.
-/// Without a saved source, drop the empty definition an editor description may have created.
-fn restore_saved_definition(d: &mut Drawing, host: &Drawing, name: &str) {
-    match host.block(name) {
-        Some(h) => {
-            let key = d.blocks.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| h.name.clone());
-            d.blocks.insert(key, h.clone());
-        }
-        None => d.blocks.retain(|k, b| !(k.eq_ignore_ascii_case(name) && b.entities.is_empty())),
     }
 }
 
@@ -207,6 +226,14 @@ impl DocState {
     pub fn block_editor(&self) -> Option<&str> {
         self.block_edit.as_ref().map(|b| b.name.as_str())
     }
+    /// Whether the Block Editor is open on the block that `name` means.
+    pub fn edits_block(&self, name: &str) -> bool {
+        self.block_edit.as_ref().is_some_and(|b| b.edits(&self.doc, name.trim()))
+    }
+    /// The edited block's key in the editor's block table.
+    pub fn edited_key(&self) -> Option<&str> {
+        self.block_edit.as_ref().filter(|b| !b.current).map(|b| b.key_in(&self.doc))
+    }
     /// The Block Editor has changes not yet saved into the block.
     pub fn block_unsaved(&self) -> bool {
         self.block_edit.as_ref().is_some_and(|b| !Arc::ptr_eq(&b.saved, &self.doc))
@@ -215,11 +242,31 @@ impl DocState {
     /// block, so a crash doesn't lose them. An error when the editor's changes can't be put in the
     /// block (it would contain itself): the host drawing alone would lose them.
     pub fn recovery_drawing(&self) -> Result<Arc<Drawing>> {
-        match &self.block_edit {
-            Some(be) if self.block_unsaved() => be.compose(&self.doc, &be.name).map(Arc::new),
-            Some(be) => Ok(be.host.doc.clone()),
-            None => Ok(self.doc.clone()),
-        }
+        let mut d = match &self.block_edit {
+            Some(be) if self.block_unsaved() => {
+                let mut d = Arc::new(be.compose(&self.doc, &be.name)?);
+                // A refused edit can make the displayed area unreliable. Mark affected labels
+                // for recovery before the changed heading can be mistaken for user-entered text.
+                if !be.current && crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None).is_some() {
+                    // Labels the definitions already saved leave out of date (a heading BSAVE changed)
+                    // are brought up to date first: only those the refused edit itself changes are held.
+                    let mut host = be.host.doc.clone();
+                    crate::cmd::blocks::roomtag::refresh(&mut host);
+                    let held = Arc::make_mut(&mut d);
+                    held.model = host.model.clone();
+                    held.layouts = host.layouts.clone();
+                    crate::cmd::blocks::roomtag::hold(&mut d);
+                    return Ok(d);
+                }
+                d
+            }
+            Some(be) => be.host.doc.clone(),
+            None => return Ok(self.doc.clone()),
+        };
+        // The room labels as BCLOSE leaves them: one showing the block's old heading would read as
+        // text entered elsewhere when the file is recovered, and lose its link.
+        crate::cmd::blocks::roomtag::refresh(&mut d);
+        Ok(d)
     }
 
     /// Open the Block Editor on block `name` (BEDIT).
@@ -241,13 +288,13 @@ impl DocState {
             });
             return Ok(());
         }
-        let block = match self.doc.block(name) {
-            None if create => Arc::new(cadcraft_doc::Block::new(name)),
-            _ => {
+        let (key, block) = match crate::cmd::blocks::block_entry(&self.doc, name) {
+            None if create => (name.to_string(), Arc::new(cadcraft_doc::Block::new(name))),
+            found => {
                 if let Some(why) = refusal(&self.doc, name) {
                     return Err(EngineError::Other(why));
                 }
-                self.doc.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?
+                found.map(|(k, b)| (k.clone(), b.clone())).ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?
             }
         };
         let base = block.base.xy();
@@ -260,7 +307,7 @@ impl DocState {
         let host = Box::new(self.clone());
         let editor = Arc::new(d);
         self.doc = editor.clone();
-        self.enter_block_editor(BlockEdit { name: block.name.clone(), host, saved: editor, original: block.entities.clone(), base, current: false });
+        self.enter_block_editor(BlockEdit { name: key, host, saved: editor, original: block.entities.clone(), base, current: false });
         Ok(())
     }
 
@@ -279,6 +326,7 @@ impl DocState {
         self.views.clear();
         self.view_history.clear();
         self.block_edit = Some(be);
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
         self.revision += 1;
         // The editor's drawing is another drawing with the host's handles: a name given in the
         // host must not resolve in it (BCLOSE ends the editor's names the same way, #1660).
@@ -291,20 +339,33 @@ impl DocState {
         let Some(be) = &self.block_edit else { return Err(EngineError::Other("The Block Editor is not open.".into())) };
         let name = as_name.unwrap_or(&be.name).to_string();
         let d = be.compose(&self.doc, &name)?;
+        if !be.current
+            && let Some(why) = crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None)
+        {
+            return Err(EngineError::Other(why));
+        }
         let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
         // When BSAVEAS saves the block under another name, the editor's drawing and each undo and
         // redo step get the block as saved and the edited block as the drawing has it, so a later
         // save and the description shown start from them after an undo too.
-        if !name.eq_ignore_ascii_case(&be.name)
-            && let Some(b) = d.block(&name).cloned()
-        {
-            let was = be.name.clone();
+        if name != be.name {
+            let was = be.key_in(&self.doc).to_string();
+            let host = &be.host.doc.blocks;
             let reconcile = |doc: &mut Arc<Drawing>| {
                 let editor = Arc::make_mut(doc);
-                restore_saved_definition(editor, &d, &was);
-                editor.blocks.retain(|k, _| !k.eq_ignore_ascii_case(&name));
-                editor.blocks.insert(name.clone(), b.clone());
+                // Another spelling of these two is their name before a rename, unless the drawing
+                // had it as a block of its own, beside the one saved over.
+                editor.blocks.retain(|k, _| {
+                    d.blocks.contains_key(k)
+                        || (*k != be.name && host.contains_key(k) && (host.contains_key(&name) || !k.eq_ignore_ascii_case(&name)))
+                        || ![&was, &name].iter().any(|n| k.eq_ignore_ascii_case(n))
+                });
+                for key in [&was, &name] {
+                    if let Some(b) = d.blocks.get(key) {
+                        editor.blocks.insert(key.clone(), b.clone());
+                    }
+                }
             };
             reconcile(&mut self.doc);
             for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
@@ -348,6 +409,7 @@ impl DocState {
         self.tiles = host.tiles;
         self.views = host.views;
         self.view_history = host.view_history;
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
         self.revision += 1;
         // The editor's drawing shares the host's handles: a name given in it must never resolve
         // to a host record (or the other way round) after the drawing comes back.

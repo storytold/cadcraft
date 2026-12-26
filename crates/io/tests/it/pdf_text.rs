@@ -42,7 +42,8 @@ fn font_of(fs_type: u16, metrics: usize, chars: &[char]) -> Vec<u8> {
 const THAI: [char; 5] = ['\u{0E19}', '\u{0E32}', '\u{0E33}', '\u{0E49}', '\u{0E4D}'];
 
 /// Register the test fonts once: an embeddable one, one with a restricted licence, one
-/// the PDF writer accepts but can't subset (its `hmtx` is short), and one with Thai letters.
+/// the PDF writer accepts but can't subset (its `hmtx` is short), one with Thai letters
+/// and one with an accented letter.
 fn fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -50,6 +51,7 @@ fn fonts() {
         cadcraft_fonts::ttf::register("cadcraft-pdf-restricted.ttf", test_font(0x0002, 3));
         cadcraft_fonts::ttf::register("cadcraft-pdf-short-hmtx.ttf", test_font(0, 1));
         cadcraft_fonts::ttf::register("cadcraft-pdf-thai.ttf", font_of(0, THAI.len() + 1, &THAI));
+        cadcraft_fonts::ttf::register("cadcraft-pdf-accent.ttf", font_of(0, 4, &['A', '\u{C1}', '\u{0E19}']));
     });
 }
 
@@ -84,6 +86,7 @@ fn drawing() -> Drawing {
     style(&mut d, "Locked", "cadcraft-pdf-restricted.ttf");
     style(&mut d, "Short", "cadcraft-pdf-short-hmtx.ttf");
     style(&mut d, "Thai", "cadcraft-pdf-thai.ttf");
+    style(&mut d, "Accent", "cadcraft-pdf-accent.ttf");
     d
 }
 
@@ -188,6 +191,20 @@ fn rotation_width_factor_and_obliquing_go_into_the_text_matrix() {
     assert!(em_mm > 0.0);
 }
 
+/// #3401: a window plotted with the twist of the view it was picked in turns the text with the
+/// drawing: text running along the turned X axis plots level; without the twist it does not.
+#[test]
+fn a_turned_window_plot_turns_the_text_with_the_drawing() {
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (0.0, 0.0), "A", (-30f64.to_radians(), 1.0, 0.0));
+    let window = json!([[-50, -50], [50, 50]]);
+    let turned = matrices(&pdf(&d, &Space::Model, json!({"window": window, "twist": 30})));
+    let [a, b, ..] = turned[0];
+    assert!(a > 0.0 && b.abs() < 1e-3 * a, "the baseline is level: {turned:?}");
+    let plain = matrices(&pdf(&d, &Space::Model, json!({"window": window})));
+    assert!(plain[0][1] < -0.1 * plain[0][0], "the baseline slopes down unturned: {plain:?}");
+}
+
 #[test]
 fn a_font_the_writer_cannot_subset_plots_as_outlines() {
     let mut d = drawing();
@@ -234,6 +251,7 @@ fn text_seen_through_a_viewport_and_on_layers() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -468,4 +486,29 @@ fn a_glyph_shared_by_two_characters_reads_right_in_both() {
         let doc = pdf(&d, &Space::Model, json!({}));
         assert_eq!(read_text(&doc), words.concat(), "{}", doc.content());
     }
+}
+
+/// A letter and its mark drawn as one glyph read as both: the glyph shows the whole pair, on the
+/// sheet and through a viewport, and a plain letter beside it still reads as itself.
+#[test]
+fn a_glyph_that_joins_characters_reads_as_all_of_them() {
+    // The Thai letter has the line shaped, which joins A and the acute accent as the font's Á.
+    let typed = "\u{0E19}A\u{301}A";
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Accent", (0.0, 0.0), typed, (0.0, 1.0, 0.0));
+    let doc = pdf(&d, &Space::Model, json!({}));
+    assert_eq!(codes(&doc).len(), 3, "the letter and its mark are one glyph: {}", doc.content());
+    assert_eq!(read_text(&doc), typed);
+    let vp = Viewport {
+        center: Vec3::new(50.0, 50.0, 0.0),
+        width: 100.0,
+        height: 100.0,
+        view_center: Vec2::new(10.0, 5.0),
+        view_height: 100.0,
+        id: 2,
+        ..Viewport::default()
+    };
+    let sheet = Space::Paper("Layout1".into());
+    d.add(&sheet, Common::default(), EntityKind::Viewport(vp)).unwrap();
+    assert_eq!(read_text(&pdf(&d, &sheet, json!({}))), typed);
 }

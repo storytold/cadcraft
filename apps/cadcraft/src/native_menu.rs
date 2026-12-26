@@ -30,8 +30,10 @@ pub struct NativeMenu {
 }
 
 /// Accelerator for "Cmd+Shift+S" (modifier-less shortcuts stay in the app so typing works).
+/// Paste shortcuts also stay in winit: only its clipboard event carries the text/DXF payload.
+/// Explicit drawing menu actions still use the internal clipboard, even if DXF mirroring fails.
 fn accel(sc: &str) -> Option<Accelerator> {
-    if !(sc.contains("Cmd") || sc.contains("Ctrl") || sc.contains("Alt")) {
+    if matches!(sc, "Cmd+V" | "Cmd+Shift+V") || !(sc.contains("Cmd") || sc.contains("Ctrl") || sc.contains("Alt")) {
         return None;
     }
     Accelerator::from_str(&sc.replace("Cmd", "CMD").replace("Alt", "ALT").replace("Shift", "SHIFT").replace("Ctrl", "CTRL")).ok()
@@ -156,7 +158,9 @@ impl NativeMenu {
             if cmd == menus::RECENT_CLEAR {
                 continue;
             }
+            // Close closes an open dialog, with or without a drawing.
             let en = (typing && menus::edits_text(cmd))
+                || (cmd == "close" && app.ui.dialog.is_some())
                 || cadcraft_engine::find_command(cmd).is_none_or(|c| cadcraft_ui_egui::clipboard::offered(&app.session, c));
             item.set_enabled(en);
         }
@@ -199,7 +203,7 @@ fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_due;
+    use super::{accel, refresh_due};
 
     /// `refresh_due` treats `NEG_INFINITY` as due at any finite time and `0.0` as due once 300 ms have elapsed; `install` initializes a fresh menu with `last_refresh = NEG_INFINITY`.
     #[test]
@@ -208,5 +212,12 @@ mod tests {
         assert!(!refresh_due(0.5, 0.0), "the old 0.0 sentinel delayed the first refresh");
         assert!(!refresh_due(299.9, 0.0));
         assert!(refresh_due(300.0, 0.0));
+    }
+
+    #[test]
+    fn native_menu_does_not_intercept_clipboard_paste_shortcuts() {
+        assert!(accel("Cmd+V").is_none());
+        assert!(accel("Cmd+Shift+V").is_none());
+        assert!(accel("Cmd+Shift+S").is_some(), "other native shortcuts are retained");
     }
 }
