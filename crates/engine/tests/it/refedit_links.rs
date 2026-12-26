@@ -2,7 +2,7 @@
 //! and still do after REFCLOSE Save (#4658).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Common, Dimension, EntityKind, Handle, Hatch, Insert, Space};
+use cadcraft_engine::doc::{AssocSnap, Block, Common, Dimension, EntityKind, Handle, Hatch, Insert, Space};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -209,5 +209,69 @@ fn a_hatch_follows_its_boundary() {
         let b = part(&s).entities.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap();
         let low = cadcraft_engine::doc::extent_bounds(s.doc().unwrap(), b).min.y;
         assert!((low - 5.0 * f64::from(edit)).abs() < 1e-6, "edit {edit}: {low}");
+    }
+}
+
+/// A radius and a diameter dimension on the arc segment of a polyline, whose links hold the
+/// point's angle on the arc: it is another one in a turned or mirrored reference.
+#[test]
+fn a_dimension_on_a_polyline_arc_keeps_its_links() {
+    for (command, links) in [("dimradius", 2), ("dimdiameter", 2)] {
+        for (xscale, degrees) in [(1.0, 0.0), (1.0, 30.0), (-1.0, 0.0), (-1.0, 30.0)] {
+            let case = format!("{command} at {xscale}, {degrees}");
+            let mut s = session();
+            // A half circle of radius 10 around (0,0), closed by its diameter.
+            let vertices = json!([{ "p": [10, 0], "bulge": 1.0 }, [-10, 0]]);
+            let arc = made(&s.execute("pline", &json!({ "vertices": vertices, "closed": true })).unwrap());
+            let d = made(&s.execute(command, &json!({ "handle": arc, "point": [6, 8], "at": [6, 8] })).unwrap());
+            let reference = block(&mut s, &[arc, d], xscale, degrees);
+            let before = block_dim(&s).clone();
+            linked_in_block(&s, links);
+            refedit(&mut s, &reference);
+            save(&mut s);
+            linked_in_block(&s, links);
+            let after = block_dim(&s);
+            for (a, b) in before.assoc.iter().zip(&after.assoc) {
+                match (&a.snap, &b.snap) {
+                    (AssocSnap::OnSegment { segment: i, angle: a }, AssocSnap::OnSegment { segment: j, angle: b }) => {
+                        assert!(i == j && Vec2::from_angle(*a).dist(Vec2::from_angle(*b)) < 1e-9, "{case}: {a} to {b}");
+                    }
+                    (a, b) => assert_eq!(a, b, "{case}"),
+                }
+            }
+            let work = refedit(&mut s, &reference);
+            let was = dim(&s, work[1]).p15;
+            shift(&mut s, work[0], [0.0, 3.0]);
+            let now = dim(&s, work[1]).p15;
+            assert!(at(now, was.x, was.y + 3.0), "{case}: {was:?} to {now:?}");
+        }
+    }
+}
+
+/// A hatch out of the working set doesn't follow its boundary: saved where the boundary no longer
+/// is, it is not associative. One that followed the boundary before it was taken out still fits it.
+#[test]
+fn a_faded_hatch_is_let_go_only_when_its_boundary_left_it() {
+    for (before, after, linked) in [(0.0, 0.0, true), (5.0, 0.0, true), (0.0, 5.0, false), (5.0, 5.0, false)] {
+        for degrees in [0.0, 30.0] {
+            let mut s = session();
+            let outline = made(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap());
+            let hatch = made(&s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap());
+            let reference = block(&mut s, &[outline, hatch], 1.0, degrees);
+            let work = refedit(&mut s, &reference);
+            let is_hatch = |s: &Session, h: Handle| matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Hatch(_));
+            let (hatch, line) = if is_hatch(&s, work[0]) { (work[0], work[1]) } else { (work[1], work[0]) };
+            if before != 0.0 {
+                shift(&mut s, line, [0.0, before]);
+            }
+            s.execute("refset", &json!({ "remove": [hatch.hex()] })).unwrap();
+            if after != 0.0 {
+                shift(&mut s, line, [0.0, after]);
+            }
+            save(&mut s);
+            let h = part(&s).entities.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+            assert_eq!(h.associative, linked, "moved {before}, then {after}, at {degrees}: {h:?}");
+            assert_eq!(h.loops.iter().all(|l| !l.sources.is_empty()), linked);
+        }
     }
 }

@@ -10,12 +10,12 @@
 //! loaded further up (a circular reference) is not loaded again. Every failure leaves the xref's
 //! block empty with a status saying why; nothing here stops the host drawing from opening.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
 
@@ -661,6 +661,22 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         }
         e
     };
+    // The objects of one space or block, their hatches tied to the boundary objects' handles here.
+    // A boundary object the file doesn't have there is left out, as it is when the file is written.
+    let adopt_all = |d: &mut Drawing, from: &EntityStore| {
+        let ents: Vec<Entity> = from.iter().map(|e| adopt(d, e)).collect();
+        let now: HashMap<Handle, Handle> = from.iter().zip(&ents).map(|(was, e)| (was.handle, e.handle)).collect();
+        let mut store = EntityStore::new();
+        for mut e in ents {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                for l in &mut h.loops {
+                    l.sources = l.sources.iter().filter_map(|s| now.get(s).copied()).collect();
+                }
+            }
+            store.push(e);
+        }
+        store
+    };
     for (name, b) in &x.blocks {
         let up = name.to_ascii_uppercase();
         if up.starts_with("*MODEL_SPACE") || up.starts_with("*PAPER_SPACE") {
@@ -685,17 +701,10 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             a.editing = None;
             a
         });
-        for e in b.entities.iter() {
-            let e = adopt(d, e);
-            nb.entities.push(e);
-        }
+        nb.entities = adopt_all(d, &b.entities);
         d.blocks.insert(nb.name.clone(), Arc::new(nb));
     }
-    let mut store = EntityStore::new();
-    for e in x.model.iter() {
-        let e = adopt(d, e);
-        store.push(e);
-    }
+    let store = adopt_all(d, &x.model);
     let base = x.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let units = u8::try_from(x.header.i64("INSUNITS", 0)).unwrap_or(0);
     if let Some(b) = d.blocks.get_mut(key) {
