@@ -116,6 +116,26 @@ fn a_refused_value_keeps_the_page_and_cancel_changes_nothing() {
     h.get_by_label("Modify...");
 }
 
+/// The drawing can change behind an open page (Undo, the automation interface).
+#[test]
+fn a_style_changed_behind_the_page() {
+    let mut h = manager(wall);
+    click(&mut h, "Wall");
+    click(&mut h, "New...");
+    type_into(&mut h, "Name", "Copy");
+    let shown = style(&h, "Wall").unwrap();
+    h.state_mut().run("mlstyle", json!({ "name": "Wall", "elements": [{ "offset": 5 }], "current": false })).unwrap();
+    click(&mut h, "OK");
+    assert_eq!(style(&h, "Copy").unwrap().elements, shown.elements, "the style in the preview");
+    click(&mut h, "Modify...");
+    type_into(&mut h, "Description", "outer walls");
+    h.state_mut().run("mlstyle", json!({ "name": "Copy", "rename": "Brick" })).unwrap();
+    click(&mut h, "OK");
+    assert!(style(&h, "Copy").is_none(), "not made again");
+    h.get(by().label_contains("changed or removed"));
+    assert!(style(&h, "Brick").unwrap().description.is_empty());
+}
+
 #[test]
 fn a_style_in_use_changes_only_its_description() {
     let mut h = manager(|app| {

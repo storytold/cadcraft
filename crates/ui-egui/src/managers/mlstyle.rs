@@ -301,9 +301,14 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
     let mut next = None;
     ui.horizontal(|ui| {
         if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() && !refused {
-            let name = e.style.name.trim().to_string();
-            *action = command(d, e);
-            st.after_ok = Some(name);
+            // The style may have changed since the page opened (Undo, the automation interface): one
+            // renamed or deleted would be made again from the few values edited here.
+            if e.create || styles(d).contains(&e.original) {
+                *action = command(e);
+                st.after_ok = Some(e.style.name.trim().to_string());
+            } else {
+                st.error = Some(crate::tl!("This multiline style was changed or removed meanwhile. Cancel and open it again.").to_string());
+            }
         }
         if ui.button(crate::tl!("Cancel")).clicked() {
             st.error = None;
@@ -313,35 +318,32 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
     next
 }
 
-/// The `mlstyle` call that makes the style as edited: what differs from the one it started from.
+/// The `mlstyle` call that makes the style as edited: all of a new one, so it is the style in the
+/// preview whatever became of the one it started from, and what differs of a modified one.
 /// `None` when nothing does.
-fn command(d: &Drawing, e: &Edit) -> Option<Value> {
+fn command(e: &Edit) -> Option<Value> {
     let (old, new) = (&e.original, &e.style);
     let mut p = Map::new();
-    if new.description != old.description {
+    if e.create || new.description != old.description {
         p.insert("description".into(), json!(new.description));
     }
-    if new.elements != old.elements {
+    if e.create || new.elements != old.elements {
         let list: Vec<Value> = new.elements.iter().map(|x| json!({ "offset": x.offset, "color": x.color.name(), "linetype": x.linetype })).collect();
         p.insert("elements".into(), json!(list));
     }
-    if new.fill != old.fill {
+    if e.create || new.fill != old.fill {
         p.insert("fill".into(), new.fill.map_or(json!(false), |c| json!(c.name())));
     }
-    if new.joints != old.joints {
+    if e.create || new.joints != old.joints {
         p.insert("joints".into(), json!(new.joints));
     }
     for (key, new, old) in [("startCaps", new.start_caps, old.start_caps), ("endCaps", new.end_caps, old.end_caps)] {
-        if new != old {
+        if e.create || new != old {
             p.insert(key.into(), json!({ "line": new.line, "outerArc": new.outer_arc, "innerArcs": new.inner_arcs, "angle": degrees(new.angle) }));
         }
     }
-    if p.is_empty() && !e.create {
+    if p.is_empty() {
         return None;
-    }
-    // STANDARD may be missing from the file: a new style starts as it does anyway.
-    if e.create && d.mline_style(&old.name).is_some() {
-        p.insert("copyFrom".into(), json!(old.name));
     }
     p.insert("name".into(), json!(new.name.trim()));
     p.insert("current".into(), json!(false));
