@@ -16,10 +16,12 @@ use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Timelike};
 const SYNTAX: &str = "$?";
 /// The result grew too long, or took too many steps, and was cut there.
 const TOO_LONG: &str = "$(++)";
-/// Longest text one expression, or one argument, may give, in bytes.
+/// Longest text one expression may be, and the longest it or one argument may give, in bytes.
 const MAX_TEXT: usize = 16 << 10;
 /// Most functions one expression may call: `eval` can evaluate a variable that evaluates itself.
 const MAX_CALLS: usize = 4096;
+/// Bytes of a function's text read for one unit of work.
+const BYTES_A_STEP: usize = 64;
 /// Deepest nesting of functions.
 const MAX_DEPTH: usize = 64;
 /// Most arguments after the function's name.
@@ -30,9 +32,13 @@ const DAY_MS: f64 = 86_400_000.0;
 
 /// `text` with its expressions evaluated.
 pub(super) fn evaluate(ctx: &mut Ctx<'_>, text: &str) -> Result<String, LispError> {
-    let mut m = Macro { ctx, now: None, calls: 0, stopped: false };
+    // Read whole before its value's length is known, and again at each level of functions.
+    if text.len() > MAX_TEXT {
+        return Ok(TOO_LONG.into());
+    }
+    let mut m = Macro { ctx, now: None, calls: 0, read: 0, stopped: false };
     let out = m.expand(text, 0);
-    charge_work(m.calls as u64);
+    charge_work((m.calls + m.read / BYTES_A_STEP) as u64);
     charge_bytes(out.len())?;
     Ok(out)
 }
@@ -42,6 +48,8 @@ struct Macro<'a, 'b> {
     /// The moment the whole expression is evaluated at, once it was asked for.
     now: Option<NaiveDateTime>,
     calls: usize,
+    /// Bytes of the functions read so far.
+    read: usize,
     /// A limit was reached: nothing more is evaluated.
     stopped: bool,
 }
@@ -104,6 +112,7 @@ impl Macro<'_, '_> {
             self.stopped = true;
             return TOO_LONG.into();
         }
+        self.read += body.len();
         let args = split_args(body);
         let (name, args) = args.split_first().map_or(("", &[][..]), |(n, a)| (n.trim(), a));
         let function = name.to_ascii_lowercase();
@@ -199,7 +208,7 @@ impl Macro<'_, '_> {
     /// Through `(getenv)`, which keeps the computer's variables from a run confined to folders.
     fn getenv(&mut self, v: &[&str]) -> Res {
         let [name] = v else { return Err(Wrong) };
-        match system::getenv(self.ctx, vec![Value::str(name.trim())]) {
+        match system::getenv(self.ctx, vec![Value::str(name)]) {
             Ok(Flow::Value(Value::Str(s))) => Ok(s.to_string()),
             Ok(_) => Ok(String::new()),
             Err(_) => Err(Wrong),

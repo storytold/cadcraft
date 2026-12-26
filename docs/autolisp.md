@@ -108,7 +108,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
   `"M=text"` returns the text with its DIESEL expressions (`$(getvar,clayer)`) evaluated. A mistake
   is marked in the text: `$?` (a missing parenthesis or quote), `$(name,??)` (wrong arguments),
-  `$(name)??` (no such function) or `$(++)` (too long). On the web the clock (`$(getvar,date)`,
+  `$(name)??` (no such function) or `$(++)` (the text or its value is over 16 KiB, or it calls too much). On the web the clock (`$(getvar,date)`,
   `$(edtime,0,...)`) is not available and gives the mark for wrong arguments.
 - **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
   argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,

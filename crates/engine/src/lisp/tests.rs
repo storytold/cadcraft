@@ -2803,7 +2803,10 @@ fn macro_value(s: &mut Session, expr: &str) -> String {
 #[test]
 fn menucmd_evaluates_macro_expressions() {
     let mut s = session();
-    ok(&mut s, "(progn (setvar \"USERS1\" \"PART12\") (setvar \"USERR1\" 2.5) (setenv \"CADCRAFT_TEST_3002\" \"set\"))");
+    ok(
+        &mut s,
+        "(progn (setvar \"USERS1\" \"PART12\") (setvar \"USERR1\" 2.5) (setenv \"CADCRAFT_TEST_3002\" \"set\") (setenv \" CADCRAFT_TEST_3002 \" \"blanks\"))",
+    );
     let cases = [
         ("Layer: $(getvar, clayer).", "Layer: 0."),
         // Quoted text is copied, not evaluated.
@@ -2823,6 +2826,7 @@ fn menucmd_evaluates_macro_expressions() {
         ("$(eval,\"$(+,1,2)\")", "3"),
         ("$(rtos,1.23456,2,2) $(angtos,3.14159265359,0,1)", "1.23 180.0"),
         ("$(getenv,CADCRAFT_TEST_3002)$(getenv,CADCRAFT_TEST_NONE_3002)", "set"),
+        ("$(getenv,\" CADCRAFT_TEST_3002 \")", "blanks"),
         ("$(edtime,2451062.20367484,DDD\",\" DD MON YYYY - H:MMam/pm)", "Sat, 05 Sep 1998 - 4:53am"),
         ("$(edtime,2451062.70367484,DDDD D MONTH M/MO/YY HH:MM:SS.MSEC)", "Saturday 5 September 9/09/98 16:53:17.506"),
         ("$(edtime,2451062.01,HH:MM A/P)", "12:14 A"),
@@ -2861,8 +2865,11 @@ fn a_wrong_macro_expression_is_marked_in_its_text() {
     for (expr, want) in cases {
         assert_eq!(macro_value(&mut s, expr), want, "{expr}");
     }
-    // Text past the limit is cut there, also when the expression never ends.
-    let long = macro_value(&mut s, &format!("{}$(", "a".repeat(20_000)));
+    // Text past the limit is not read, or is cut there when an expression made it.
+    assert_eq!(macro_value(&mut s, &format!("{}$(", "a".repeat(20_000))), "$(++)");
+    let half = "a".repeat(10_000);
+    ok(&mut s, &format!("(setvar \"USERS2\" \"{half}\")"));
+    let long = macro_value(&mut s, "$(getvar,users2)$(getvar,users2)$(");
     assert!(long.len() < 20_000 && long.ends_with("$(++)"), "{} bytes", long.len());
     // A variable that evaluates itself twice, and one that doubles its text.
     for v in ["$(eval,$(getvar,users1))$(eval,$(getvar,users1))", "é$(eval,$(getvar,users1))é"] {
