@@ -153,14 +153,15 @@ impl Prepared {
                         EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
                         _ => continue,
                     };
-                    // The text as this call leaves it: its contents, style, height, width factor
-                    // and rotation, where the call sets them too.
+                    // The text as this call leaves it: its contents, style, height, width factor,
+                    // obliquing angle and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
+                    let oblique = num("oblique").filter(|x| x.abs() <= 85.0).map_or(t.oblique, f64::to_radians);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor, oblique);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
