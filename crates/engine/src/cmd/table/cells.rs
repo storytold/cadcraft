@@ -466,7 +466,7 @@ impl Interactive for TableEditM {
             (None, Input::Point(p)) => {
                 match cell_under(s, p) {
                     Some(c) => self.cell = Some(c),
-                    None => s.echo("No table cell there."),
+                    None => s.refuse("No table cell there."),
                 }
                 Ok(Step::Continue)
             }
@@ -573,7 +573,7 @@ impl ExportM {
         let d = s.doc().ok();
         self.table = hs.iter().copied().find(|h| d.and_then(|d| d.entity(*h)).is_some_and(|e| matches!(e.kind, EntityKind::Table(_))));
         if self.table.is_none() {
-            s.echo("The object is not a table.");
+            s.refuse("The object is not a table.");
         }
     }
 }
@@ -598,7 +598,7 @@ impl Interactive for ExportM {
             (None, Input::Point(p)) => {
                 match cell_under(s, p) {
                     Some((h, ..)) => self.table = Some(h),
-                    None => s.echo("No table there."),
+                    None => s.refuse("No table there."),
                 }
                 Ok(Step::Continue)
             }

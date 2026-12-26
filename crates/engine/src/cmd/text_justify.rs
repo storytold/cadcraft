@@ -569,7 +569,7 @@ impl Interactive for ScaleM {
                     Some(h) => self.finish(s, Size::Height(h)),
                     None => {
                         if !hs.is_empty() {
-                            s.echo("Object selected is not text.");
+                            s.refuse("Object selected is not text.");
                         }
                         Ok(Step::Continue)
                     }

@@ -85,6 +85,7 @@ pub use doc_state::{DocState, Snapshot};
 pub use error::{EngineError, Result};
 pub use last_used::{LastUsed, LeaderOrder, LeaderType, MLeaderOptions};
 pub use running::{PendingWindow, Running};
+pub use session::ScriptReport;
 pub use settings::Settings;
 pub use view::{ModelTile, ModelTiles, View};
 
@@ -144,6 +145,11 @@ pub struct Session {
     pub last_finished: Option<(u64, bool)>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
+    /// The line [`Session::script_report`] runs now.
+    report_line: Option<usize>,
+    /// Why a prompt refused an answer on that line ([`Session::refuse`]): the line fails on it,
+    /// instead of the next one being read as the answer.
+    refused: Option<String>,
     /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
     /// line — the command it starts, or a `'command` token it types into a running one — is the
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
@@ -315,6 +321,8 @@ impl Session {
             command_origin: Origin::Person,
             last_finished: None,
             in_script: false,
+            report_line: None,
+            refused: None,
             program_input: false,
             suspended: None,
             suspended_input: session::PendingInput::default(),
@@ -455,7 +463,8 @@ impl Session {
         }
     }
 
-    /// Report an input the running command does not take; the command keeps asking.
+    /// Report an input the running command does not take; the command keeps asking. On a line of
+    /// [`Session::script_report`] the line fails on it.
     pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
         let m = msg.into();
         self.refusals = self.refusals.wrapping_add(1);
@@ -463,6 +472,7 @@ impl Session {
         if !self.program_input {
             self.refusal.get_or_insert_with(|| m.clone());
         }
+        self.fail_line(&m);
         self.echo(m);
     }
 

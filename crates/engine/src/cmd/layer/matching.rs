@@ -98,7 +98,7 @@ impl Interactive for LayerMatch {
             // A click in the drawing at the name prompt arrives as a point: the object under it.
             (Stage::TargetName, Input::Point(p)) => match crate::cmd::curves::pick_at(s, p) {
                 Some(h) => return self.input(s, Input::Pick(vec![h])),
-                None => s.echo("*Invalid selection*"),
+                None => s.refuse("*Invalid selection*"),
             },
             // At "Select object" prompts the selection layer hands typed keywords over as text.
             (Stage::Target, Input::Text(t) | Input::Keyword(t)) => match self.prompt(s).match_keyword(&t) {

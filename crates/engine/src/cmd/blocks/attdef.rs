@@ -499,7 +499,7 @@ impl Interactive for AttdefM {
                     self.tag = t.trim().to_string();
                     self.ask = if self.flags & CONSTANT != 0 { Ask::Value } else { Ask::Prompt };
                 }
-                Input::Text(_) | Input::Enter => s.echo("Tag cannot be null"),
+                Input::Text(_) | Input::Enter => s.refuse("Tag cannot be null"),
                 _ => {}
             },
             Ask::Prompt | Ask::Value => {
@@ -532,11 +532,11 @@ impl Interactive for AttdefM {
                 }
                 // After the dialog only the point is asked: its text settings stand, so Enter asks
                 // again (the dialog's "Align below previous attribute definition" is the way there).
-                Input::Enter if self.from_dialog => s.echo("Specify the start point."),
+                Input::Enter if self.from_dialog => s.refuse("Specify the start point."),
                 // Enter: one line under the previous definition, with its text settings.
                 Input::Enter => {
                     let Some(prev) = previous_attdef(s) else {
-                        s.echo("No previous attribute definition to align below.");
+                        s.refuse("No previous attribute definition to align below.");
                         return Ok(Step::Continue);
                     };
                     let t = &prev.text;
@@ -556,7 +556,7 @@ impl Interactive for AttdefM {
             Ask::End => {
                 if let Input::Point(p) = i {
                     if self.at.dist(p) <= 1e-9 {
-                        s.echo("The second endpoint must differ from the first.");
+                        s.refuse("The second endpoint must differ from the first.");
                         return Ok(Step::Continue);
                     }
                     self.end = Some(p);

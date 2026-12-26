@@ -1,4 +1,4 @@
-use super::{EngineError, Input, Result, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
+use super::{EngineError, Input, Prompt, Result, Running, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
 
 impl Session {
     /// Process one line typed at the command line (Enter pressed). Spaces separate inputs as in a
@@ -67,9 +67,7 @@ impl Session {
                     return Ok(());
                 }
                 // `cmd {json}`: programmatic call with parameters.
-                if let Some((name, json)) = rest.trim().split_once(' ')
-                    && json.trim_start().starts_with('{')
-                {
+                if let Some((name, json)) = json_call(rest) {
                     let params: Value =
                         serde_json::from_str(json.trim()).map_err(|e| EngineError::BadParams { cmd: name.into(), msg: e.to_string() })?;
                     let id = cmd::resolve_alias(&name.to_ascii_lowercase());
@@ -98,8 +96,9 @@ impl Session {
                 self.start(tok)?;
             }
             match more {
-                Some(more) => rest = more,
-                None => return Ok(()),
+                // A refused answer fails the line: the rest of it would answer the same prompt.
+                Some(more) if self.refused.is_none() => rest = more,
+                _ => return Ok(()),
             }
         }
     }
@@ -145,9 +144,14 @@ impl Session {
             let src = tt.strip_prefix('!').unwrap_or(tt).to_string();
             let v = match self.lisp_eval_answer(&src) {
                 Ok(Some(Ok(v))) => v,
-                Ok(_) => return Ok(()),
+                // The routine printed its error, and the prompt has no answer.
+                Ok(Some(Err(e))) => {
+                    self.fail_line(&format!("; error: {e}"));
+                    return Ok(());
+                }
+                Ok(None) => return Ok(()),
                 Err(e) => {
-                    self.echo(e.to_string());
+                    self.refuse(e.to_string());
                     return Ok(());
                 }
             };
@@ -262,7 +266,7 @@ impl Session {
                     r
                 }
                 None => {
-                    self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
+                    self.refuse(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                     Ok(())
                 }
             },
@@ -277,13 +281,13 @@ impl Session {
     /// running one is refused, so two files that run each other cannot recurse until the stack dies.
     pub fn script(&mut self, text: &str) -> Result<()> {
         if self.in_script {
-            return Err(EngineError::BadParams { cmd: "script".into(), msg: "a script is already running; nested scripts are not supported".into() });
+            return Err(nested_script());
         }
         self.in_script = true;
         // A script that a LISP routine started (`(command "_.script" …)`) feeds its own lines: they
         // are not the routine's input, so a command they start answers as from a script.
         let program_input = std::mem::replace(&mut self.program_input, false);
-        let r = self.script_lines(text);
+        let r = self.run_script_lines(text);
         self.program_input = program_input;
         // The routine the last input started or answered runs on too: with no window, nothing
         // would carry it on once the script returns.
@@ -292,18 +296,155 @@ impl Session {
         r
     }
 
-    fn script_lines(&mut self, text: &str) -> Result<()> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        for line in text.lines() {
-            // Trailing spaces are inputs (Enter); other trailing whitespace (`\r`) is not.
-            let line = line.trim_end_matches(|c: char| c.is_whitespace() && c != ' ');
-            if line.trim_start().starts_with(';') {
-                continue;
-            }
+    fn run_script_lines(&mut self, text: &str) -> Result<()> {
+        for (_, line) in script_lines(text) {
             self.input_line(line, true)?;
         }
         Ok(())
     }
+
+    /// Run a script as [`Session::script`] does, but go on after a line that fails: every failure
+    /// comes back with its 1-based line in the script, and a default report means no line failed.
+    /// One bad line costs its command, not the drawing (`cadcraft-cli run`, #1522).
+    ///
+    /// A failed line leaves nothing waiting for input. An answer its prompt refuses (`CIRCLE 5,5
+    /// abc`) fails the line instead of being asked again, and the command, or the LISP routine,
+    /// that asked is cancelled. The lines after it can be that command's other answers, and an
+    /// answer such as `U` or `E` is a command name too, so they are skipped and reported. The script
+    /// goes on after the next blank line, or at a line that can't be an answer: a command's full
+    /// name with a point (`LINE 0,0 10,0`) or with JSON parameters. The blank lines right after a
+    /// failed line don't repeat the last command.
+    ///
+    /// What still waits for input when the script ends is cancelled, and reported at the line it
+    /// started on. Only a command that had already drawn its part, as LINE has after its points,
+    /// just ends.
+    ///
+    /// A LISP expression on a line of its own that ends in an error prints it and the script goes
+    /// on, here as in [`Session::script`]: that is no failed line.
+    pub fn script_report(&mut self, text: &str) -> ScriptReport {
+        if self.in_script {
+            return ScriptReport { failures: vec![(1, nested_script())], skipped: Vec::new() };
+        }
+        self.in_script = true;
+        let program_input = std::mem::replace(&mut self.program_input, false);
+        let report = self.report_script_lines(text);
+        self.program_input = program_input;
+        self.report_line = None;
+        self.refused = None;
+        self.in_script = false;
+        report
+    }
+
+    fn report_script_lines(&mut self, text: &str) -> ScriptReport {
+        let ScriptReport { mut failures, mut skipped } = ScriptReport::default();
+        let mut failed = false;
+        // Whether the lines after a failed one can still be answers to its command.
+        let mut answers = false;
+        for (n, line) in script_lines(text) {
+            if failed && line.trim().is_empty() {
+                answers = false;
+                continue;
+            }
+            if answers && !starts_command(line) {
+                skipped.push(n);
+                continue;
+            }
+            self.report_line = Some(n);
+            self.refused = None;
+            let ran = self.input_line(line, true);
+            // As before the next input: what still waits after this, waits for one.
+            self.lisp_run_until_input();
+            let refused = self.refused.take().map(EngineError::Other);
+            failed = ran.is_err() || refused.is_some();
+            // A call with JSON parameters has all it needs on its line.
+            answers = failed && json_call(line).is_none();
+            if let Some(e) = ran.err().or(refused) {
+                failures.push((n, e));
+                self.end_prompting();
+            }
+        }
+        for (line, waiting) in self.unfinished() {
+            failures.push((line, EngineError::Other(format!("the script ended while {waiting}; it was cancelled"))));
+        }
+        self.end_prompting();
+        ScriptReport { failures, skipped }
+    }
+
+    /// What waits for input with its work not done, and the line it started on: a LISP routine, or
+    /// a command that has not changed the drawing yet, also one that a transparent command
+    /// interrupts. A system variable is no work done: TEXT keeps its height in one before it has
+    /// any text.
+    fn unfinished(&self) -> Vec<(usize, String)> {
+        let waited = |what: &str, prompt: Option<Prompt>| {
+            let asks = prompt.map(|p| p.message).filter(|m| !m.trim().is_empty());
+            format!("{what} was waiting for input{}", asks.map_or(String::new(), |m| format!(" ({})", m.trim())))
+        };
+        if self.lisp_waiting() {
+            return vec![(self.lisp_waiting_line().unwrap_or(1), waited("a LISP routine", self.current_prompt()))];
+        }
+        let idle = |run: &&Running| {
+            self.state().is_ok_and(|st| {
+                std::sync::Arc::ptr_eq(&run.before, &st.doc) || {
+                    let mut before = (*run.before).clone();
+                    before.header = st.doc.header.clone();
+                    before == *st.doc
+                }
+            })
+        };
+        let commands = [&self.suspended, &self.running].into_iter().flatten().filter(idle);
+        commands.map(|run| (run.line.unwrap_or(1), waited(&run.id.to_ascii_uppercase(), Some(run.machine.prompt(self))))).collect()
+    }
+
+    /// Cancel the command and the LISP routine waiting for input, if any, and what they interrupted.
+    fn end_prompting(&mut self) {
+        // Bounded: a cancelled routine's `*error*` handler can itself wait for input.
+        for _ in 0..4 {
+            if self.running.is_none() && !self.lisp_waiting() {
+                return;
+            }
+            self.cancel();
+            self.lisp_run_until_input();
+        }
+    }
+}
+
+/// What [`Session::script_report`] did not run, by 1-based line in the script.
+#[derive(Debug, Default)]
+pub struct ScriptReport {
+    /// The lines that failed, and why.
+    pub failures: Vec<(usize, EngineError)>,
+    /// The lines after a failed one that were not run: they can be answers to its command.
+    pub skipped: Vec<usize>,
+}
+
+/// `cmd {json}`: a call with parameters, split in its name and the JSON.
+fn json_call(line: &str) -> Option<(&str, &str)> {
+    line.trim().split_once(' ').filter(|(_, json)| json.trim_start().starts_with('{'))
+}
+
+/// Whether a script line can only be the start of a command: its full name, with a point or with
+/// JSON parameters after it. An alias (`C 5,5`) or a name alone (`CLOSE`) can be an option.
+fn starts_command(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let (Some(name), Some(next)) = (words.next(), words.next()) else { return false };
+    let name = name.trim_start_matches(['_', '.']);
+    let known = cmd::find_command(name).or_else(|| cmd::find_command(name.trim_start_matches('-'))).is_some();
+    known && (next.starts_with('{') || (next.contains(',') && prompt::parse_point(next, Vec2::ZERO).is_some()))
+}
+
+fn nested_script() -> EngineError {
+    EngineError::BadParams { cmd: "script".into(), msg: "a script is already running; nested scripts are not supported".into() }
+}
+
+/// The lines of a script that are input, with their 1-based numbers: without its byte order mark
+/// and the comment lines.
+fn script_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    (1..)
+        .zip(text.lines())
+        // Trailing spaces are inputs (Enter); other trailing whitespace (`\r`) is not.
+        .map(|(n, line)| (n, line.trim_end_matches(|c: char| c.is_whitespace() && c != ' ')))
+        .filter(|(_, line)| !line.trim_start().starts_with(';'))
 }
 
 /// Remove the base64 `data` of a file result: the result's own, and each sheet's or book's

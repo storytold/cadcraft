@@ -363,7 +363,7 @@ impl Interactive for JoggedM {
         match (self.circle, self.center, self.at, i) {
             (None, _, _, Input::Point(p)) => match circle_at(s, p) {
                 Some(t) => self.circle = Some(t),
-                None => s.echo("Object selected is not a circle or arc."),
+                None => s.refuse("Object selected is not a circle or arc."),
             },
             (Some(_), None, _, Input::Point(p)) => self.center = Some(p),
             (Some(_), Some(_), None, Input::Keyword(k)) => {
@@ -469,7 +469,7 @@ impl Interactive for JogLineM {
                         self.dim = Some(h);
                     }
                     None if hs.is_empty() => {}
-                    None => s.echo("Select a linear or aligned dimension."),
+                    None => s.refuse("Select a linear or aligned dimension."),
                 }
             }
             (Some(h), Input::Point(at)) => {
@@ -663,7 +663,7 @@ impl Interactive for DimBreakM {
                 Input::Pick(hs) => match dims_of(s, &hs).first() {
                     Some(h) => self.dims = vec![*h],
                     None if hs.is_empty() => {}
-                    None => s.echo("Object selected is not a dimension."),
+                    None => s.refuse("Object selected is not a dimension."),
                 },
                 Input::Enter | Input::Cancel => return Ok(Step::Cancel),
                 _ => {}

@@ -1277,7 +1277,7 @@ impl Interactive for ImagePositionLockM {
                         Ok(Step::Continue)
                     }
                     Err(e) => {
-                        s.echo(e.to_string());
+                        s.refuse(e.to_string());
                         Ok(Step::Continue)
                     }
                 }
@@ -1291,7 +1291,7 @@ impl Interactive for ImagePositionLockM {
                 } else if k.trim().eq_ignore_ascii_case("unlock") {
                     false
                 } else {
-                    s.echo("Enter Lock or Unlock.".to_string());
+                    s.refuse("Enter Lock or Unlock.");
                     return Ok(Step::Continue);
                 };
                 self.finish(s, want)

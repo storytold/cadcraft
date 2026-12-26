@@ -466,7 +466,7 @@ impl Interactive for GcM {
             Input::Point(p) => {
                 let space = s.space();
                 let Some(h) = s.pick_object(&space, p, aperture(s))? else {
-                    s.echo("*Invalid selection*");
+                    s.refuse("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
                 self.picks.push((h, p));
@@ -711,7 +711,7 @@ impl Interactive for DcM {
                 let space = s.space();
                 let ap = aperture(s);
                 let Some(h) = s.pick_object(&space, p, ap)? else {
-                    s.echo("*Invalid selection*");
+                    s.refuse("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
                 let d = s.doc()?;
