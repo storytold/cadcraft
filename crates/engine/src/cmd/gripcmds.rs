@@ -119,7 +119,7 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
             _ => None,
         },
         EntityKind::Text(t) => (index == 0).then(|| text_z(t)),
-        EntityKind::MText(t) => (index == 0).then_some(t.insert.z),
+        EntityKind::MText(t) => (index < 3).then_some(t.insert.z),
         EntityKind::AttDef(a) => (index == 0).then(|| text_z(&a.text)),
         EntityKind::Insert(i) => {
             if index == 0 {
@@ -167,7 +167,7 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
 /// The displayed grip's planar point and its world height, when the entity has one.
 pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
     let kind = d.anno_shown_in(e, view);
-    let Some(point) = kind.grips().get(index).copied() else {
+    let Some(point) = crate::grips::entity_grips(d, e, view).get(index).copied() else {
         // A clipped reference's boundary vertex: it lies on the reference's plane.
         let EntityKind::Insert(i) = &e.kind else { return None };
         return Some((shown_grips(d, e, view).get(index).copied()?, Some(i.insert.z)));
@@ -311,7 +311,13 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         // A clipped reference's boundary grips come after its own: they move together, against the
         // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit keeps them.
         let own = e.kind.grips().len();
-        let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
+        let (boundary, mut mv): (Vec<_>, Vec<_>) =
+            mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
+        // An MTEXT's shape grips are relative to its insertion point, so the insertion point moves
+        // first whatever order the grips were picked in.
+        if matches!(ne.kind, EntityKind::MText(_)) {
+            mv.sort_by_key(|(i, _)| *i != 0);
+        }
         for (i, to) in mv {
             if let Some(n) = stretch_shown(d, &ne, i, to, view) {
                 ne = n;

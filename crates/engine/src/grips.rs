@@ -4,7 +4,7 @@
 //! The UI calls [`Session::grip_edit`]; every edit runs through a `grip.*` command so it is
 //! undoable and reachable from scripts, the control channel and MCP.
 
-use cadcraft_doc::{DimKind, Drawing, Entity, EntityKind, Handle, LwPolyline};
+use cadcraft_doc::{DimKind, Drawing, Entity, EntityKind, Handle, LwPolyline, MText};
 use cadcraft_geom::{Arc, EPS, Mat3, Polyline, Vec2, Vec3, norm_angle};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -580,7 +580,7 @@ impl Session {
 /// the annotation scale it shows at and its position there. `view`: the active viewport's scale
 /// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
 pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
-    let mut g = d.anno_shown_in(e, view).grips();
+    let mut g = entity_grips(d, e, view);
     // A clipped reference's boundary vertices follow its own grips.
     g.extend(clip::vertex_grips(d, e));
     g
@@ -590,8 +590,35 @@ pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
 /// object's grip drags along when they sit on the same point (connected objects stay connected).
 /// A boundary vertex is only edited when it is itself the grip dragged, never by sharing a point
 /// with another object's grip. The indices are those of [`shown_grips`].
+/// An MTEXT's width and column-height grips are not among them: they follow its layout, not a
+/// point another object can share.
 pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
     d.anno_shown_in(e, view).grips()
+}
+
+/// The text of `e` when it has frame grips (width, column height): an MTEXT that is not
+/// annotative, neither itself nor by its style. Listing, picking and stretching all ask here.
+fn framed_mtext<'a>(d: &Drawing, e: &'a Entity) -> Option<&'a MText> {
+    match &e.kind {
+        EntityKind::MText(t) if !cadcraft_doc::is_annotative(e) && !d.annotative_by_style(&e.kind) => Some(t),
+        _ => None,
+    }
+}
+
+/// The grips of `e` as it shows, without a clipped reference's boundary vertices. Frame grips
+/// depend on the text's layout, so they need the drawing (its text styles); everything else has
+/// [`EntityKind::grips`].
+pub fn entity_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    framed_mtext(d, e).and_then(|t| mtext::grips(d, t)).unwrap_or_else(|| d.anno_shown_in(e, view).grips())
+}
+
+/// For an object drawn as stored: its kind with grip `index` of [`entity_grips`] moved to `to`,
+/// or `None` when that grip can't move there.
+pub fn stretch_entity_grip(d: &Drawing, e: &Entity, index: usize, to: Vec2) -> Option<EntityKind> {
+    match framed_mtext(d, e) {
+        Some(t) => mtext::stretch(d, t, index, to),
+        None => stretch_grip(&e.kind, index, to),
+    }
 }
 
 /// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
@@ -605,7 +632,7 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
         return clip::stretch(d, e, &[(i, to)]);
     }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
-        return with(stretch_grip(&e.kind, index, to)?);
+        return with(stretch_entity_grip(d, e, index, to)?);
     };
     let shown = d.anno_placed(e, factor, by).kind;
     let from = *shown.grips().get(index)?;
@@ -684,6 +711,7 @@ pub fn polyline_grip_count(p: &LwPolyline) -> usize {
 }
 
 mod clip;
+mod mtext;
 pub use clip::{ClipArrow, clip_arrow};
 
 /// `e` (a clipped reference) with several boundary grips moved at once: `moves` are

@@ -55,6 +55,7 @@ mod menubar_toolbar;
 mod moving_clicks;
 mod mspace_viewport_view;
 mod mtext_double_click;
+mod mtext_grips;
 mod named_viewports_dialog;
 mod native_menu_text_keys;
 mod native_windows;
