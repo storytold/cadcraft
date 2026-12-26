@@ -2304,6 +2304,27 @@ fn hatch_pattern_only_inside_the_view() {
     assert!(length_inside(&shown, &inner) > 1.0, "the pattern in a huge view");
 }
 
+/// A fine pattern, with too many lines to draw all of, shows where it is looked at in a block
+/// however distorted.
+#[test]
+fn a_fine_hatch_pattern_shows_in_a_very_distorted_block() {
+    let mut d = Drawing::new_imperial();
+    let mut block = |name: &str, handle: u64, kind: EntityKind| {
+        let mut b = cadcraft_doc::Block::new(name);
+        b.entities.push(cadcraft_doc::Entity::new(Handle(handle), kind));
+        d.blocks.insert(name.into(), std::sync::Arc::new(b));
+    };
+    let turned =
+        |block: &str, scale: Vec3| cadcraft_doc::Insert { block: block.into(), scale, rotation: std::f64::consts::FRAC_PI_4, ..Default::default() };
+    block("FINE", 1_000_000, EntityKind::Hatch(pattern_hatch("ANSI31", 0.008, (-50.0, -50.0, 50.0, 50.0))));
+    block("TURNED", 1_000_001, EntityKind::Insert(turned("FINE", Vec3::new(1.0, 1.0, 1.0))));
+    let mut stretched = turned("TURNED", Vec3::new(1e4, 1e-4, 1.0));
+    stretched.rotation = 0.3;
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(stretched)).unwrap();
+    let view = Some(Bounds2::new(Vec2::new(-1e-5, -1e-5), Vec2::new(1e-5, 1e-5)));
+    assert!(!build(&d, &Space::Model, &Options { view, ..Default::default() }).prims.is_empty());
+}
+
 /// Total length of a display list's polylines inside an axis-aligned box (Liang–Barsky).
 fn length_inside(l: &DisplayList, bx: &Bounds2) -> f64 {
     let mut total = 0.0;

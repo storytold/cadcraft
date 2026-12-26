@@ -1164,8 +1164,8 @@ struct TextArray {
 }
 
 impl TextBoxes {
-    /// The boxes that can reach `win` (all of them when `None`). Of an array no more than
-    /// [`MAX_BLOCK_TEXT_WORK`] are looked at.
+    /// The boxes that can reach `win` (all of them when `None`). No more than
+    /// [`MAX_BLOCK_TEXT_WORK`] copies are looked at, and as many boxes given.
     /// Each is made when it is asked for, so a pick stops at the first box it is in.
     fn near(&self, win: Option<Bounds2>) -> impl Iterator<Item = Vec<Vec2>> + '_ {
         let reaches = move |b: &Bounds2| win.is_none_or(|w| b.intersects(&w));
@@ -1174,14 +1174,11 @@ impl TextBoxes {
             let (cols, rows) = win.map_or((0..a.size.0, 0..a.size.1), |w| a.copies_near(&w));
             rows.flat_map(move |r| cols.clone().map(move |c| (a, a.offset(c, r))))
         });
-        let mut left = MAX_BLOCK_TEXT_WORK;
         let arrays = copies
-            .map_while(move |(a, off)| {
-                left = left.checked_sub(a.boxes.len())?;
-                Some((a, off))
-            })
+            .take(MAX_BLOCK_TEXT_WORK)
             .filter(move |(a, off)| reaches(&Bounds2 { min: a.bounds.min + *off, max: a.bounds.max + *off }))
-            .flat_map(|(a, off)| a.boxes.iter().map(move |o| o.iter().map(|q| *q + off).collect()));
+            .flat_map(|(a, off)| a.boxes.iter().map(move |o| o.iter().map(|q| *q + off).collect()))
+            .take(MAX_BLOCK_TEXT_WORK);
         single.chain(arrays)
     }
 
@@ -1438,11 +1435,14 @@ fn reference_text_outlines<'a>(
             work.out.single.append(&mut placed);
         } else if !placed.is_empty() {
             // (With no work left there is no box to repeat, only copies to go through.)
+            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
+            // Copies on top of each other are one.
+            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
             work.out.arrays.push(TextArray {
                 bounds: Bounds2::from_points(placed.iter().flatten().copied()),
                 boxes: placed,
-                step: (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0))),
-                size: (cols, rows),
+                step,
+                size: (count(step.0, cols), count(step.1, rows)),
             });
         }
     }
@@ -5130,6 +5130,22 @@ mod hit_geom_cache_tests {
             }
             assert!(found > 0, "steps {col:?} {row:?}");
         }
+    }
+
+    /// The texts of a copy beside the one looked at do not use up the boxes given.
+    #[test]
+    fn many_texts_in_a_copy_leave_room_for_those_of_the_next() {
+        let square = closed(Bounds2::new(Vec2::ZERO, Vec2::new(1.0, 1.0)).corners());
+        let boxes = vec![square.clone(); MAX_BLOCK_TEXT_WORK / 2 + 1];
+        let array = TextArray {
+            bounds: Bounds2::from_points(square.iter().copied()),
+            boxes,
+            step: (Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0)),
+            size: (2, 1),
+        };
+        let text = TextBoxes { single: Vec::new(), arrays: vec![array] };
+        let p = Vec2::new(10.5, 0.5);
+        assert!(text.near(Some(Bounds2::new(p, p))).next().is_some());
     }
 
     /// A block array whose texts the work left does not reach is not kept as an array of nothing,
