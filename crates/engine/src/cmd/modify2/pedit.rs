@@ -1010,7 +1010,7 @@ impl Interactive for PeditM {
                                 s.echo("Nothing to undo.");
                             } else {
                                 set_kind(s, h, k)?;
-                                crate::assoc::restore_links(s.doc_mut()?, links);
+                                crate::assoc::restore_editable_links(s.doc_mut()?, links);
                                 if let Some((_, joined)) = self.joined.pop_if(|j| j.0 == at) {
                                     joined.bring_back(s.doc_mut()?);
                                 }

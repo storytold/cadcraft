@@ -697,6 +697,15 @@ fn pedit_join_undo_keeps_a_later_change_to_an_object_it_did_not_take() {
     assert!(dimension(&s, d).assoc.is_empty(), "{:?}", dimension(&s, d).assoc);
 }
 
+/// Edit a block in place with `add` in the working set.
+fn edit_in_place(s: &mut Session, add: &[Handle]) {
+    let c = handle(&s.execute("circle", &json!({"center": [100, 0], "radius": 1})).unwrap());
+    s.execute("block", &json!({"name": "B", "base": [100, 0], "handles": [c.hex()]})).unwrap();
+    let ins = handle(&s.execute("insert", &json!({"name": "B", "at": [100, 50]})).unwrap());
+    s.execute("refedit", &json!({"handle": ins.hex()})).unwrap();
+    s.execute("refset", &json!({"add": add.iter().map(|h| h.hex()).collect::<Vec<_>>()})).unwrap();
+}
+
 /// While a block is edited in place, JOIN of objects in the working set works though a dimension on
 /// one of them is outside it.
 #[test]
@@ -704,11 +713,25 @@ fn a_join_in_place_works_with_a_dimension_outside_the_working_set() {
     let mut s = Session::new();
     let (pl, _) = half_circle(&mut s);
     let line = handle(&s.execute("pline", &json!({"points": [[-10, 0], [0, 0]]})).unwrap());
-    let c = handle(&s.execute("circle", &json!({"center": [100, 0], "radius": 1})).unwrap());
-    s.execute("block", &json!({"name": "B", "base": [100, 0], "handles": [c.hex()]})).unwrap();
-    let ins = handle(&s.execute("insert", &json!({"name": "B", "at": [100, 50]})).unwrap());
-    s.execute("refedit", &json!({"handle": ins.hex()})).unwrap();
-    s.execute("refset", &json!({"add": [pl.hex(), line.hex()]})).unwrap();
+    edit_in_place(&mut s, &[pl, line]);
     s.execute("join", &json!({"handles": [line.hex(), pl.hex()]})).unwrap();
     assert!(s.doc().unwrap().entity(pl).is_none(), "joined");
+}
+
+/// BREAK moves the links of a dimension, which would then measure what is left of the line: with
+/// the dimension outside the working set the command is refused.
+#[test]
+fn a_break_in_place_is_refused_when_it_would_change_a_dimension_outside_the_working_set() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    s.execute("line", &json!({"points": [[0, 0], [100, 0]]})).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle;
+    s.script("dimlinear 0,0 100,0 50,20 ").unwrap();
+    let d = s.doc().unwrap().model.last().unwrap().handle;
+    edit_in_place(&mut s, &[line]);
+    let before = dimension(&s, d);
+    assert!(before.assoc.iter().any(|a| a.handle == line), "{before:?}");
+    let done = s.execute("break", &json!({"handle": line.hex(), "p1": [40, 0], "p2": [60, 0]}));
+    assert!(done.is_err(), "{done:?}");
+    assert_eq!(dimension(&s, d).measurement, before.measurement);
 }
