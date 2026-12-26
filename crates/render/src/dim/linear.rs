@@ -1,5 +1,5 @@
 use super::text::linear_text;
-use super::{DimConfig, DimGeometry, DimKind, LineRole, Vec2, ext_line, readable};
+use super::{DimConfig, DimGeometry, DimKind, LineRole, Vec2, ext_line, readable, split_below};
 
 struct LinearDimState {
     p1: Vec2,
@@ -19,6 +19,10 @@ struct LinearDimState {
     just: u8,
     centred: bool,
     moved: bool,
+    /// The text has a part below the dimension line (`\X`).
+    split: bool,
+    /// The leader of text that DIMTMOVE 1 moved, from the dimension line on.
+    leader: Option<[Vec2; 3]>,
     outside_arrows: bool,
     angle: f64,
     half_extent: f64,
@@ -118,6 +122,8 @@ fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -
         just,
         centred,
         moved: text_outside && st.text_move != 0,
+        split: split_below(&g.mtext).1.is_some(),
+        leader: None,
         outside_arrows: !arrows_inside && !st.suppress_outside_arrows,
         angle: 0.0,
         half_extent: 0.0,
@@ -198,7 +204,10 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
             + outward * (config.gap + state.text_height / 2.0);
     } else if state.moved {
         let mid = state.f1.mid(state.f2);
-        if st.text_move == 1 {
+        if let Some((leader, text_mid)) = landed_text(config, state) {
+            state.leader = Some(leader);
+            state.text_mid = text_mid;
+        } else if st.text_move == 1 {
             // Half the text height either way, whatever DIMTAD says (#2222).
             let lift = clearance(state.side_out, 0.5) + 2.0 * config.arrow_size.max(config.tick_size);
             state.text_mid = mid + state.side_out * lift + state.u * state.half_extent;
@@ -212,9 +221,10 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
     false
 }
 
-/// How far DIMTMOVE 2 puts the text's centre from the dimension line (#2513): DIMEXE, one and a
-/// half DIMGAP and half the text box across the line, plus the box height again when the text's
-/// top faces the line; at least twice DIMTSZ. DIMASZ does not count.
+/// How far DIMTMOVE 2 puts the text's centre, and DIMTMOVE 1 its leader's corner, from the
+/// dimension line (#2513): DIMEXE, one and a half DIMGAP and half the text box across the line,
+/// plus the box height again when the text's top faces the line; at least twice DIMTSZ. DIMASZ
+/// does not count.
 ///
 /// Observed by the reporter of #2513 on dimensions AutoCAD 2026 drew; not from a published source.
 /// Measured only for linear dimensions with DIMTAD 1, DIMSCALE 50, one line of text along the
@@ -222,15 +232,46 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
 /// this: other DIMTAD values, DIMTIH and DIMTOH on, `\X` text turned away from the line, text of two
 /// or more lines (its measured height is used) and other fonts.
 fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
-    // The box is at least one line with room below the baseline: about 1.2 text heights, the
-    // same allowance as DIMTAD 1 (#2004).
-    let box_height = state.text_height.max(1.2 * config.text_height);
+    let box_height = text_box_height(config, state);
     let top = state.text_axis.perp();
     let half_across = (state.text_width * state.text_axis.dot(state.side_out).abs() + box_height * top.dot(state.side_out).abs()) / 2.0;
     let top_toward_line = (-top.dot(state.side_out)).max(0.0);
     let extension = (config.style.ext_extend * config.scale).max(0.0);
     let distance = extension + 1.5 * config.gap + half_across + box_height * top_toward_line;
     distance.max(2.0 * config.tick_size)
+}
+
+/// DIMTMOVE 1's leader and text centre (#2513). The leader goes from the middle of the dimension
+/// line to a corner as far from it as DIMTMOVE 2 puts text and 0.3 of that along the way the text
+/// reads, then lands along the text: under all of it, or with DIMTAD 0 up to it.
+///
+/// Observed by the reporter of #2513 on dimensions AutoCAD 2026 drew, not from a published source,
+/// with the settings [`moved_text_distance`] lists, and once with DIMTAD 0. DIMTAD 2 to 4 follow
+/// DIMTAD 1 and DIMTVP follows DIMTAD 0, all unmeasured. None for what is known to differ (DIMTSZ
+/// on) or was not measured and has a place of its own already: text not along the dimension line,
+/// framed text and `\X` text.
+fn landed_text(config: &DimConfig<'_>, state: &LinearDimState) -> Option<([Vec2; 3], Vec2)> {
+    let reading = state.text_axis;
+    let framed = config.style.text_gap < 0.0 || config.dimension.marks.inspect.is_some();
+    if config.style.text_move != 1 || config.tick_size > 0.0 || state.split || framed || reading.cross(state.u).abs() > 1e-6 {
+        return None;
+    }
+    let distance = moved_text_distance(config, state);
+    let middle = state.f1.mid(state.f2);
+    let corner = middle + state.side_out * distance + reading * (0.3 * distance);
+    let (landing, text_mid) = if config.style.text_above == 0 {
+        (2.0 * config.gap, corner + reading * (3.0 * config.gap + state.text_width / 2.0))
+    } else {
+        let lift = config.gap + text_box_height(config, state) / 2.0;
+        (state.text_width + 2.0 * config.gap, corner + reading * (config.gap + state.text_width / 2.0) + reading.perp() * lift)
+    };
+    Some(([middle, corner, corner + reading * landing], text_mid))
+}
+
+/// The height of the text's box: at least one line with room below the baseline, about 1.2 text
+/// heights, the same allowance as DIMTAD 1 (#2004).
+fn text_box_height(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
+    state.text_height.max(1.2 * config.text_height)
 }
 
 fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &LinearDimState) {
@@ -264,7 +305,7 @@ fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &Linear
     };
     let to_text = |geometry: &mut DimGeometry, from: Vec2| {
         let to = state.text_mid - state.offset - u * (state.half_extent + config.gap);
-        if state.text_outside && (to - from).dot(u) > 0.0 {
+        if state.text_outside && !state.moved && (to - from).dot(u) > 0.0 {
             seg(geometry, from, from + u * (to - from).dot(u));
         }
     };
@@ -290,7 +331,13 @@ fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &Linear
         }
         to_text(g, if state.outside_arrows { state.f2 + u * stub } else { state.f2 });
     }
-    if (d.user_text_pos || state.moved) && st.text_move == 1 && state.has_text {
+    if let Some([from, corner, end]) = state.leader {
+        g.text_leader = Some((from, end));
+        g.dim(vec![from, corner]);
+        if corner.dist(end) > cadcraft_geom::EPS {
+            g.dim(vec![corner, end]);
+        }
+    } else if (d.user_text_pos || state.moved) && st.text_move == 1 && state.has_text {
         let base = state.f1.mid(state.f2);
         let offset = (state.text_mid - base).dot(n).abs();
         if offset > state.text_height / 2.0 + config.gap + 1e-9 {

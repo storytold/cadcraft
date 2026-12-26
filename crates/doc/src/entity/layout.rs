@@ -44,6 +44,10 @@ pub struct Viewport {
     /// the model view seen through the viewport is turned on the sheet by it. 0 is untwisted.
     #[serde(default, skip_serializing_if = "is_zero_twist")]
     pub twist: f64,
+    /// The viewport looks at the model from straight below (view direction (0,0,-1), DXF groups
+    /// 16/26/36), so it shows it mirrored left to right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_below: bool,
 }
 fn is_zero_twist(v: &f64) -> bool {
     *v == 0.0
@@ -63,13 +67,18 @@ impl Viewport {
     pub fn scale(&self) -> f64 {
         self.height / self.view_height
     }
-    /// Where model point `m` is on the sheet: `center + scale · R(twist)(m − view_center)`.
+    /// Where model point `m` is on the sheet: `center + scale · R(twist)(m − view_center)`, the
+    /// offset from the view centre mirrored first in a view from below.
     pub fn model_to_paper(&self, m: Vec2) -> Vec2 {
-        self.center.xy() + (m - self.view_center).rotate(self.view_twist()) * self.scale()
+        self.center.xy() + self.seen(m - self.view_center).rotate(self.view_twist()) * self.scale()
+    }
+    /// A model offset as the view direction shows it (its own inverse).
+    fn seen(&self, v: Vec2) -> Vec2 {
+        if self.from_below { Vec2::new(-v.x, v.y) } else { v }
     }
     /// The model point at sheet point `p` (the inverse of [`Viewport::model_to_paper`]).
     pub fn paper_to_model(&self, p: Vec2) -> Vec2 {
-        self.view_center + ((p - self.center.xy()) / self.scale()).rotate(-self.view_twist())
+        self.view_center + self.seen(((p - self.center.xy()) / self.scale()).rotate(-self.view_twist()))
     }
     /// [`Viewport::model_to_paper`] as a matrix.
     pub fn model_to_paper_matrix(&self) -> Mat3 {
@@ -77,6 +86,7 @@ impl Viewport {
         Mat3::translate(self.center.xy())
             .then_before(Mat3::scale(s, s))
             .then_before(Mat3::rotate(self.view_twist()))
+            .then_before(Mat3::scale(if self.from_below { -1.0 } else { 1.0 }, 1.0))
             .then_before(Mat3::translate(-self.view_center))
     }
 }
@@ -120,6 +130,7 @@ impl Default for Viewport {
             ucs_per_viewport: false,
             extra: Vec::new(),
             twist: 0.0,
+            from_below: false,
         }
     }
 }
@@ -267,6 +278,10 @@ pub struct KeptTable {
     pub block: Vec<crate::Entity>,
     /// Whether the cells were written in the form of DXF 2007 and later (group 301 values).
     pub modern: bool,
+    /// Whether the title and header rows come from the table content in the table's extension
+    /// dictionary, and the groups alone would give others. A copy of the table has no such
+    /// dictionary, so it can't be written from the groups.
+    pub rows_in_xdict: bool,
 }
 
 /// Tables are equal when their models are: `kept` is what the file held beyond the model, so two
