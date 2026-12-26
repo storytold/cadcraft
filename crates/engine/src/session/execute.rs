@@ -345,29 +345,19 @@ mod tests {
         blk.xref_stamp = Some((10, t0));
         let mut before = (*s.doc().unwrap()).clone();
         before.blocks.insert("site".into(), Arc::new(blk.clone()));
-        before.refedit = Some(cadcraft_doc::RefEdit {
-            instance: 1,
-            block: "site".into(),
-            insert: cadcraft_doc::Handle(1),
-            insert_was_visible: true,
-            space: crate::Space::Model,
-            to_world: cadcraft_geom::Mat3::IDENTITY,
-            items: Vec::new(),
-            ghosts: Vec::new(),
-            released: Vec::new(),
-            unlocked_images: Vec::new(),
-            path: Vec::new(),
-            xref: Some(cadcraft_doc::XrefSource {
-                xref: "site".into(),
-                file: "site.dxf".into(),
-                real: "site.dxf".into(),
-                version: None,
-                binary: false,
-                block: None,
-                stamp: Some((10, t0)),
-                sources: Vec::new(),
-            }),
+        let mut edit =
+            cadcraft_doc::RefEdit::begin(&before, 1, "site".into(), cadcraft_doc::Handle(1), crate::Space::Model, cadcraft_geom::Mat3::IDENTITY);
+        edit.xref = Some(cadcraft_doc::XrefSource {
+            xref: "site".into(),
+            file: "site.dxf".into(),
+            real: "site.dxf".into(),
+            version: None,
+            binary: false,
+            block: None,
+            stamp: Some((10, t0)),
+            sources: Vec::new(),
         });
+        before.refedit = Some(edit);
         let snap = Snapshot { label: "Save Reference Edits".into(), doc: Arc::new(before), selection: Vec::new() };
         blk.xref_stamp = Some((20, t1));
         {

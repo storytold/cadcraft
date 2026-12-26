@@ -140,6 +140,29 @@ pub struct XrefSource {
 }
 
 impl RefEdit {
+    /// An edit of `insert`'s block that has just begun on `d`, `d` not yet changed by it: nothing
+    /// in the working set, nothing made, the reference's own block edited, no xref.
+    pub fn begin(d: &Drawing, instance: u64, block: String, insert: Handle, space: Space, to_world: Mat3) -> RefEdit {
+        RefEdit {
+            instance,
+            block,
+            insert,
+            insert_was_visible: d.entity(insert).is_some_and(|e| e.common.visible),
+            space,
+            to_world,
+            items: Vec::new(),
+            created: HashSet::new(),
+            originals: Originals::of(d),
+            begun_outside: false,
+            added_later: false,
+            ghosts: Vec::new(),
+            released: Vec::new(),
+            unlocked_images: Vec::new(),
+            path: Vec::new(),
+            xref: None,
+        }
+    }
+
     /// Whether every object `d` held when the edit began is in it still, as it was. The edited
     /// reference, hidden by the edit, is compared as it was shown.
     pub fn originals_untouched(&self, d: &Drawing) -> bool {

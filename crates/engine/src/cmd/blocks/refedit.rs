@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Originals, RefEdit, WorkItem, XrefSource, XrefStatus};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
 use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
 
@@ -478,27 +478,10 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
-    let was_visible = d.entity(ih).is_some_and(|e| e.common.visible);
-    let originals = Originals::of(d);
+    let mut r = RefEdit::begin(d, s.refedit_instances + 1, edit.key.clone(), ih, space, to_world);
+    r.path = path.clone();
+    r.xref = xref;
     s.refedit_instances += 1;
-    let mut r = RefEdit {
-        instance: s.refedit_instances,
-        block: edit.key.clone(),
-        insert: ih,
-        insert_was_visible: was_visible,
-        space,
-        to_world,
-        items: Vec::new(),
-        created: HashSet::new(),
-        originals,
-        begun_outside: false,
-        added_later: false,
-        ghosts: Vec::new(),
-        released: Vec::new(),
-        unlocked_images: Vec::new(),
-        path: path.clone(),
-        xref,
-    };
     let doc = s.doc_mut()?;
     for e in blk.entities.iter() {
         let working = chosen.as_ref().is_none_or(|c| c.contains(&e.handle));
