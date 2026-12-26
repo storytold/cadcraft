@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .noundo()
             .interactive(|_| Ok(Box::new(ApploadM))),
-        CommandSpec::new("-appload", "Load Application (Command Line)", run_appload)
+        CommandSpec::new("-appload", "Load Application...", run_appload)
             .params("{path: .lsp file} | {name, data: base64 | text} → {value?, commands: [commands the file defined], error?}")
             .noundo()
             .interactive(|_| Ok(Box::new(ApploadM))),

@@ -114,6 +114,12 @@ fn headless_cli_manages_and_autoloads_startup_suite() {
     assert!(mid_out.status.success(), "{:?}: {mid_err}", mid_out.status);
     assert!(mid_err.lines().any(|line| line == "boot-ok"), "{mid_err}");
 
+    // Same-line drawing switch + command (`NEW BOOTPING`) also autoloads before the next token.
+    let same_line_out = cli(&["run", "--metric", "--config-dir", &cfg_s, "--script", "NEW BOOTPING"]);
+    let same_line_err = String::from_utf8_lossy(&same_line_out.stderr);
+    assert!(same_line_out.status.success(), "{:?}: {same_line_err}", same_line_out.status);
+    assert!(same_line_err.lines().any(|line| line == "boot-ok"), "{same_line_err}");
+
     // With `--config-dir=""` (isolated), Startup Suite is not loaded.
     let iso_out = cli(&["run", "--metric", "--config-dir=", "--script", "BOOTPING"]);
     let iso_err = String::from_utf8_lossy(&iso_out.stderr);

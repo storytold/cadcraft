@@ -54,7 +54,9 @@ pub(crate) fn open(app: &mut CadApp) {
         return;
     }
     let mut st = ApploadDlgState { was_prompting: app.session.prompting(), ..ApploadDlgState::default() };
-    st.refresh_missing(app.session.lisp_startup_suite());
+    if let Ok(visible) = app.session.lisp_startup_suite_visible() {
+        st.refresh_missing(&visible);
+    }
     app.appload_dlg = Some(st);
     app.ui.dialog = Some("appload".into());
 }
@@ -118,8 +120,10 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut action: Option<Action> = None;
     let tokens = Tokens::get();
     let has_picker = app.services.pick_lisp.is_some();
-    let suite: Vec<String> = app.session.lisp_startup_suite().to_vec();
-    let suite_err = app.session.lisp_startup_suite_error().map(str::to_string);
+    let (suite, suite_err) = match app.session.lisp_startup_suite_visible() {
+        Ok(list) => (list, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
     if st.selected.as_ref().is_some_and(|sel| !suite.iter().any(|p| p == sel)) {
         st.selected = None;
     }
@@ -233,7 +237,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         });
     });
 
-    if matches!(action, Some(Action::Close)) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if matches!(action, Some(Action::Close)) || crate::framework::escape_pressed(ctx) {
         *open = false;
     }
 
@@ -268,7 +272,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 remember_dir(app, &path);
                 match app.session.add_lisp_startup_file(&path) {
                     Ok((stored, added)) => {
-                        let suite = app.session.lisp_startup_suite().to_vec();
+                        let suite = app.session.lisp_startup_suite_visible().unwrap_or_default();
                         if let Some(st) = app.appload_dlg.as_mut() {
                             st.refresh_missing(&suite);
                             st.selected = Some(stored.clone());
@@ -299,7 +303,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             match app.session.add_lisp_startup_file(&path) {
                 Ok((stored, added)) => {
                     remember_dir(app, &stored);
-                    let suite = app.session.lisp_startup_suite().to_vec();
+                    let suite = app.session.lisp_startup_suite_visible().unwrap_or_default();
                     if let Some(st) = app.appload_dlg.as_mut() {
                         st.refresh_missing(&suite);
                         st.selected = Some(stored.clone());
@@ -345,7 +349,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         },
         Some(Action::RemoveSelected(path)) => match app.session.remove_lisp_startup_file(&path) {
             Ok(removed) => {
-                let suite = app.session.lisp_startup_suite().to_vec();
+                let suite = app.session.lisp_startup_suite_visible().unwrap_or_default();
                 if let Some(st) = app.appload_dlg.as_mut() {
                     st.refresh_missing(&suite);
                     st.selected = None;

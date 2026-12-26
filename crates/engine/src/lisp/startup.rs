@@ -21,9 +21,10 @@ pub const STARTUP_SUITE_FILE: &str = "startup-suite.json";
 const MAX_STARTUP_FILES: usize = 128;
 /// Maximum byte length of a single stored Startup Suite path.
 const MAX_PATH_BYTES: usize = 4096;
-/// Maximum size of `startup-suite.json` read from disk.
+/// Maximum size of `startup-suite.json` read from or written to disk (comfortably accommodates
+/// `MAX_STARTUP_FILES` entries of `MAX_PATH_BYTES` bytes plus JSON formatting).
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_LIST_BYTES: usize = 256 * 1024;
+const MAX_LIST_BYTES: usize = 1024 * 1024;
 
 /// The support-folder startup files, in load order: (name, once per session unless ACADLSPASDOC).
 const FILES: [(&str, bool); 2] = [("acad.lsp", true), ("acaddoc.lsp", false)];
@@ -58,6 +59,23 @@ pub(crate) fn non_lisp_error(path: &str) -> String {
 /// A path the Startup Suite list may hold: non-blank, bounded, no control characters, `.lsp`.
 fn acceptable(path: &str) -> bool {
     is_safe_path_text(path) && is_lisp_path(path)
+}
+
+/// Resolve a relative Startup Suite path against the current working directory at registration
+/// time without requiring the file to exist on disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_startup_path(path: &str) -> Result<String, String> {
+    let abs = std::path::absolute(Path::new(path)).map_err(|e| format!("can't resolve relative path: {e}"))?;
+    let text = abs.to_str().ok_or_else(|| "invalid Startup Suite path".to_string())?.to_string();
+    if !is_safe_path_text(&text) {
+        return Err("invalid Startup Suite path".to_string());
+    }
+    Ok(text)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn resolve_startup_path(path: &str) -> Result<String, String> {
+    Ok(path.to_string())
 }
 
 /// Whether two stored paths refer to the same file spelling on this platform.
@@ -103,11 +121,14 @@ fn read_suite_file(_path: &Path) -> Result<Option<Vec<String>>, String> {
     Ok(None)
 }
 
-/// Persist `list` atomically to `path`, respecting active automation roots.
+/// Persist `list` atomically to `path`, respecting active automation roots and `MAX_LIST_BYTES`.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_suite_file(path: &Path, list: &[String]) -> Result<(), String> {
     crate::file_access::check_write(path)?;
     let bytes = serde_json::to_vec_pretty(list).map_err(|e| format!("can't encode startup suite: {e}"))?;
+    if bytes.len() > MAX_LIST_BYTES {
+        return Err(format!("Startup Suite exceeds the {MAX_LIST_BYTES}-byte limit"));
+    }
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
     {
@@ -133,6 +154,11 @@ impl Session {
         self.lisp.support_dir.as_deref()
     }
 
+    /// Whether [`Session::lisp_autoload`] is currently evaluating startup routines.
+    pub(crate) fn lisp_in_startup(&self) -> bool {
+        self.lisp.in_startup
+    }
+
     /// Configure the backing JSON file for the APPLOAD Startup Suite (`None`: in-memory only).
     /// When `Some(path)` exists on disk its `.lsp` entries are loaded immediately.
     pub fn set_lisp_startup_file(&mut self, path: Option<PathBuf>) {
@@ -149,16 +175,43 @@ impl Session {
         }
     }
 
+    /// Re-read and validate the backing file before any mutation so post-load corruption is never
+    /// overwritten and concurrent updates from another session are picked up.
+    fn refresh_startup_from_disk(&mut self) -> Result<(), String> {
+        if let Some(file) = self.lisp.startup_suite_file.as_deref() {
+            crate::file_access::check_write(file)?;
+        }
+        if let Some(why) = &self.lisp.startup_suite_unreadable {
+            return Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"));
+        }
+        let Some(file) = self.lisp.startup_suite_file.clone() else { return Ok(()) };
+        match read_suite_file(&file) {
+            Ok(Some(latest)) => {
+                self.lisp.startup_suite = latest;
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(why) => {
+                self.lisp.startup_suite_unreadable = Some(why.clone());
+                Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"))
+            }
+        }
+    }
+
     /// Ordered `.lsp` paths currently registered in the APPLOAD Startup Suite.
     pub fn lisp_startup_suite(&self) -> &[String] {
         &self.lisp.startup_suite
     }
 
-    /// Startup Suite paths visible under the current file-access policy. Refuses if the backing
-    /// `startup-suite.json` lies outside active automation roots and filters entries outside them.
-    pub(crate) fn lisp_startup_suite_visible(&self) -> Result<Vec<String>, String> {
+    /// Startup Suite paths visible under the current file-access policy. Reports backing-file load
+    /// errors, refuses if the backing `startup-suite.json` lies outside active automation roots,
+    /// and filters entries outside them.
+    pub fn lisp_startup_suite_visible(&self) -> Result<Vec<String>, String> {
         if let Some(file) = self.lisp.startup_suite_file.as_deref() {
             crate::file_access::check_read(file)?;
+        }
+        if let Some(why) = &self.lisp.startup_suite_unreadable {
+            return Err(format!("the Startup Suite list cannot be read ({why})"));
         }
         Ok(self.lisp.startup_suite.iter().filter(|p| crate::file_access::check_read(p.as_str()).is_ok()).cloned().collect())
     }
@@ -169,11 +222,10 @@ impl Session {
     }
 
     /// Add `path` to the APPLOAD Startup Suite, persisting to the configured file when set.
+    /// Relative paths are resolved against the current working directory before storage.
     /// Returns `(stored_path, added)` where `added` is `false` when the path was already listed.
     pub fn add_lisp_startup_file(&mut self, path: &str) -> Result<(String, bool), String> {
-        if let Some(why) = &self.lisp.startup_suite_unreadable {
-            return Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"));
-        }
+        self.refresh_startup_from_disk()?;
         if path.trim().is_empty() {
             return Err("`path` is required".to_string());
         }
@@ -183,39 +235,37 @@ impl Session {
         if !is_lisp_path(path) {
             return Err(non_lisp_error(path));
         }
-        crate::file_access::check_read(path)?;
-        if let Some(existing) = self.lisp.startup_suite.iter().find(|p| same_path(p, path)) {
+        let resolved = resolve_startup_path(path)?;
+        crate::file_access::check_read(&resolved)?;
+        if let Some(existing) = self.lisp.startup_suite.iter().find(|p| same_path(p, &resolved)) {
             return Ok((existing.clone(), false));
         }
         if self.lisp.startup_suite.len() >= MAX_STARTUP_FILES {
             return Err(format!("at most {MAX_STARTUP_FILES} Startup Suite files"));
         }
         let mut next = self.lisp.startup_suite.clone();
-        next.push(path.to_string());
+        next.push(resolved.clone());
         if let Some(file) = self.lisp.startup_suite_file.as_deref() {
             write_suite_file(file, &next)?;
         }
         self.lisp.startup_suite = next;
-        Ok((path.to_string(), true))
+        Ok((resolved, true))
     }
 
     /// Remove `path` from the APPLOAD Startup Suite, persisting to the configured file when set.
     /// Returns `true` if a matching entry was removed.
     pub fn remove_lisp_startup_file(&mut self, path: &str) -> Result<bool, String> {
-        if let Some(why) = &self.lisp.startup_suite_unreadable {
-            return Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"));
-        }
+        self.refresh_startup_from_disk()?;
         if path.trim().is_empty() {
             return Err("`path` is required".to_string());
         }
-        if let Some(file) = self.lisp.startup_suite_file.as_deref() {
-            crate::file_access::check_write(file)?;
-        }
-        if !self.lisp.startup_suite.iter().any(|p| same_path(p, path)) {
+        let resolved = resolve_startup_path(path).unwrap_or_else(|_| path.to_string());
+        let matches = |p: &String| same_path(p, path) || same_path(p, &resolved);
+        if !self.lisp.startup_suite.iter().any(matches) {
             return Ok(false);
         }
         let mut next = self.lisp.startup_suite.clone();
-        next.retain(|p| !same_path(p, path));
+        next.retain(|p| !matches(p));
         if let Some(file) = self.lisp.startup_suite_file.as_deref() {
             write_suite_file(file, &next)?;
         }
@@ -226,12 +276,7 @@ impl Session {
     /// Remove every entry from the APPLOAD Startup Suite, persisting when configured.
     /// Returns the number of removed entries.
     pub fn clear_lisp_startup_suite(&mut self) -> Result<usize, String> {
-        if let Some(why) = &self.lisp.startup_suite_unreadable {
-            return Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"));
-        }
-        if let Some(file) = self.lisp.startup_suite_file.as_deref() {
-            crate::file_access::check_write(file)?;
-        }
+        self.refresh_startup_from_disk()?;
         let removed = self.lisp.startup_suite.len();
         if removed == 0 {
             return Ok(0);
@@ -244,7 +289,7 @@ impl Session {
     }
 
     /// Load the startup files (support folder + Startup Suite) into the active drawing, once
-    /// (called from [`Session::lisp_tick`] and on drawing changes inside scripts).
+    /// (called from [`Session::lisp_tick`] and before script tokens on a new drawing).
     pub(crate) fn lisp_autoload(&mut self) {
         if self.lisp.support_dir.is_none() && self.lisp.startup_suite.is_empty() {
             return;
@@ -256,6 +301,8 @@ impl Session {
         if !self.lisp.autoloaded.insert(uid) {
             return;
         }
+        let prev_in_startup = self.lisp.in_startup;
+        self.lisp.in_startup = true;
         if let Some(dir) = self.lisp.support_dir.clone() {
             let per_drawing = self.settings.acadlspasdoc;
             for (name, once) in FILES {
@@ -300,5 +347,6 @@ impl Session {
         if matches!(self.lisp_var("S::STARTUP"), Value::Func(_) | Value::Subr(_)) {
             let _ = self.lisp_eval("(S::STARTUP)", false, true, Vec::new());
         }
+        self.lisp.in_startup = prev_in_startup;
     }
 }

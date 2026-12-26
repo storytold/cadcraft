@@ -171,6 +171,8 @@ pub struct LispState {
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.
     acad_loaded: bool,
+    /// Currently evaluating a startup file (`acad.lsp`, `acaddoc.lsp`, or Startup Suite).
+    in_startup: bool,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
@@ -447,6 +449,7 @@ impl Session {
         // Called every frame, outside any command: a panic in it ends the routine with an error
         // instead of taking down the app.
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.lisp_tick_unguarded())) {
+            self.lisp.in_startup = false;
             self.lisp_internal_error(&crate::guard::message(&*p));
         }
     }

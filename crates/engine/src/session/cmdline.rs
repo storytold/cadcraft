@@ -53,6 +53,7 @@ impl Session {
             // A script's next input goes to what the routine an earlier one started waits for, or
             // comes after that routine: carry it on first, as the window's frames would.
             if script {
+                self.lisp_autoload();
                 self.lisp_run_until_input();
             } else {
                 self.lisp_settle_answer();
@@ -300,11 +301,7 @@ impl Session {
             if line.trim_start().starts_with(';') {
                 continue;
             }
-            let epoch = self.doc_epoch;
             self.input_line(line, true)?;
-            if self.doc_epoch != epoch {
-                self.lisp_autoload();
-            }
         }
         Ok(())
     }

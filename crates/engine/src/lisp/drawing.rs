@@ -2329,6 +2329,9 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
     // startup files) a relative name is read as given.
     let dir = match s.lisp_support_dir() {
         Some(d) if !absolute => d,
+        // Startup routines must never resolve relative `(load "name")` against the process working
+        // directory when no support folder is configured (CWE-427, #1927).
+        None if !absolute && s.lisp_in_startup() => return None,
         // A path in the support folder (an autoload target, see [`support_file`]) names that file
         // only: an APPLOAD entry of the same base name from another folder is not it.
         _ => {

@@ -3816,3 +3816,69 @@ fn startup_suite_respects_automation_roots() {
     });
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn startup_suite_does_not_load_relative_modules_from_working_dir() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-cwe427-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let suite_lsp = dir.join("runner.lsp");
+    // Even without a support_dir configured, a Startup Suite file calling `(load "helper")` must
+    // not fall back to the process working directory (CWE-427).
+    let cwd = std::env::current_dir().unwrap();
+    let probe_name = format!("cadcraft_cwe427_probe_{}", std::process::id());
+    let cwd_probe = cwd.join(format!("{probe_name}.lsp"));
+    std::fs::write(&cwd_probe, "(setq cwe427-leaked 1)").unwrap();
+    std::fs::write(&suite_lsp, format!("(load \"{probe_name}\" 'blocked) (setq after-load 1)")).unwrap();
+
+    let mut s = session();
+    s.add_lisp_startup_file(&suite_lsp.to_string_lossy()).unwrap();
+    s.lisp_tick();
+    let _ = std::fs::remove_file(&cwd_probe);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(to_text(&s.lisp_var("AFTER-LOAD"), true), "1");
+    assert_eq!(to_text(&s.lisp_var("CWE427-LEAKED"), true), "nil", "relative load must not read from CWD during startup");
+}
+
+#[test]
+fn startup_suite_list_reports_corrupt_file_and_revalidates_before_write() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-corrupt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let suite_file = dir.join(crate::lisp::STARTUP_SUITE_FILE);
+    let a = dir.join("a.lsp");
+    let b = dir.join("b.lsp");
+    std::fs::write(&a, "(setq a 1)").unwrap();
+    std::fs::write(&b, "(setq b 1)").unwrap();
+
+    let mut s = session();
+    s.set_lisp_startup_file(Some(suite_file.clone()));
+    s.execute("appload", &serde_json::json!({"startup": "add", "path": a.to_string_lossy()})).unwrap();
+
+    // Corrupt the file on disk AFTER the session already loaded it.
+    std::fs::write(&suite_file, b"{corrupt after load").unwrap();
+    let err = s.execute("appload", &serde_json::json!({"startup": "add", "path": b.to_string_lossy()})).unwrap_err().to_string();
+    assert!(err.contains("cannot be read"), "{err}");
+    assert_eq!(std::fs::read(&suite_file).unwrap(), b"{corrupt after load");
+
+    // Listing a corrupt suite also reports the error instead of returning an empty list.
+    let list_err = s.execute("appload", &serde_json::json!({"startup": "list"})).unwrap_err().to_string();
+    assert!(list_err.contains("cannot be read"), "{list_err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_suite_resolves_relative_paths_against_current_dir() {
+    let mut s = session();
+    let (stored, added) = s.add_lisp_startup_file("relative_tool.lsp").unwrap();
+    assert!(added);
+    assert!(std::path::Path::new(&stored).is_absolute(), "relative path resolved before storing: {stored}");
+    assert!(stored.ends_with("relative_tool.lsp"), "{stored}");
+    // `./` spelling normalizes to the same absolute path and deduplicates.
+    let (_, added_again) = s.add_lisp_startup_file("./relative_tool.lsp").unwrap();
+    assert!(!added_again, "./relative_tool.lsp should deduplicate with relative_tool.lsp");
+    // Removing by either relative or stored spelling removes the entry.
+    assert!(s.remove_lisp_startup_file("relative_tool.lsp").unwrap());
+    assert!(s.lisp_startup_suite().is_empty());
+}
