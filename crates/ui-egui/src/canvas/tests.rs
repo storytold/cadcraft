@@ -854,13 +854,13 @@ fn grid_snap_holds_the_crosshair_on_the_grid_at_a_point_prompt() {
     assert!(app.session.current_prompt().is_some_and(|p| cadcraft_engine::pointmod::accepts(&p)), "RECTANG asks for its first corner");
 
     app.session.settings.snapmode = true;
-    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None, false);
     let at = crosshair_at(&app, &xf, hover);
     assert!(at.distance(hover) > 1.0, "the crosshair left the pointer for the grid: {at:?} {hover:?}");
     assert!(xf.to_world(at).near(grid_pt, 1e-6 * unit.x), "the crosshair sits on the grid point the pick lands on");
 
     app.session.settings.snapmode = false;
-    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None, false);
     assert_eq!(crosshair_at(&app, &xf, hover), hover, "with snap off the crosshair follows the pointer");
 }
 
@@ -953,7 +953,7 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     let hover = xf.to_screen(grid_pt + unit * 0.3);
     app.start("rectang");
     app.session.settings.snapmode = true;
-    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None, false);
     let at = crosshair_at(&app, &xf, hover);
     // The sheet's edge runs between the grid point and the pointer.
     let edge = (at.x + hover.x) / 2.0;
@@ -1053,7 +1053,7 @@ fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() 
     let ctx = egui::Context::default();
     let world = Vec2::new(80.0, 99.0);
     let frame = crate::cmdline::entry_frame(&app);
-    track_cursor(&mut app, Some(world), &xf, &ctx, frame);
+    track_cursor(&mut app, Some(world), &xf, &ctx, frame, false);
     crate::cmdline::submit(&mut app);
     assert!(app.session.running.is_none(), "Enter completed STRETCH: {:?}", app.session.prompt_text());
     let (start, end) = line_ends(&app, line);
@@ -1155,4 +1155,88 @@ fn regen_draws_what_an_erase_made_room_for() {
         painted_text(&mut app, &ctx, pos2(700.0, 450.0));
         assert_eq!(listed(&app), (true, all));
     }
+}
+
+/// Both clicks of a Shift+double-click in one egui pass: egui reports a double-click per frame,
+/// and a slow frame can hold both releases. (The framework's input hook keeps one pointer press
+/// per pass, so this drives the canvas pass directly.) The first release places LINE's first
+/// point; the last release, the double-click, places none and Zoom Previous runs.
+#[test]
+fn both_clicks_of_a_shift_double_click_in_one_pass_place_the_first_point_and_zoom_previous() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.settings.osmode = 0;
+    app.session.settings.snapmode = false;
+    app.session.settings.orthomode = false;
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    app.canvas.rect = Some(rect);
+    app.canvas.xf = Some(xf);
+    app.session.execute("view.set", &serde_json::json!({"center": [0.0, 0.0], "height": 30.0})).unwrap();
+    let height = |app: &CadApp| app.session.state().map(|s| s.view().height).unwrap_or(f64::NAN);
+    let start = height(&app);
+    app.run("zoom", serde_json::json!({"mode": "in"})).unwrap();
+    let zoomed = height(&app);
+    assert!(zoomed < start, "zoom in must shrink the view height (start={start}, in={zoomed})");
+    app.start("line");
+    let first_prompt = app.session.prompt_text();
+
+    let ctx = egui::Context::default(); // a bare context: no framework input hook to split the clicks
+    let center = rect.center();
+    let next = center + vec2(3.0, 0.0);
+    let s = egui::Modifiers::SHIFT;
+    let raw = egui::RawInput {
+        screen_rect: Some(rect),
+        time: Some(1.0),
+        events: vec![
+            egui::Event::ModifiersChanged(s),
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: s },
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: s },
+            egui::Event::PointerButton { pos: next, button: egui::PointerButton::Primary, pressed: true, modifiers: s },
+            egui::Event::PointerButton { pos: next, button: egui::PointerButton::Primary, pressed: false, modifiers: s },
+        ],
+        ..Default::default()
+    };
+    // A first frame gives the drawing its widget, as the app has before any click: hover and the
+    // hit test read the previous pass.
+    let id = crate::framework::drawing_id();
+    let mut warm = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(0.9), ..Default::default() }, |ui| {
+        let _ = ui.interact(rect, id, Sense::click_and_drag());
+    });
+    warm.textures_delta.clear();
+    let mut dbl = false;
+    let mut click_used = false;
+    let mut out = ctx.run_ui(raw, |ui| {
+        dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let pointer = PointerInput {
+            hover_pos: ui.input(|i| i.pointer.hover_pos()),
+            scroll: egui::Vec2::ZERO,
+            mods: ui.input(|i| i.modifiers),
+            middle_down: false,
+            pressed_primary: ui.input(|i| i.pointer.primary_clicked()),
+            pressed_secondary: false,
+            dbl_middle: false,
+            dbl_primary: dbl,
+        };
+        let nav = Navigation { rect, tiles: &[], response: &response, xf, pointer };
+        let _ = navigate_canvas(&mut app, ui, &nav);
+        click_used = handle_presses(
+            &mut app,
+            ui,
+            &PressContext { rect, xf, inside: true, middle_down: false, mods: s, grip_clicks: true, layout_mode: false },
+        );
+    });
+    out.textures_delta.clear();
+
+    assert!(dbl, "egui reports the double-click of the frame");
+    assert!(click_used, "the canvas took the first release as a click");
+    assert!(app.session.running.is_some(), "the zoom gesture must not cancel the running LINE");
+    assert_ne!(app.session.prompt_text(), first_prompt, "the first release placed LINE's first point");
+    assert!(
+        !app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))),
+        "the last release (the double-click) placed no point"
+    );
+    let back = height(&app);
+    assert!((back - start).abs() < 1e-6, "a Shift+double-click must restore the previous view (start={start}, back={back})");
 }
