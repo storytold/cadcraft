@@ -429,6 +429,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 /// The layout `name` of `run_new`, with its viewport unless `viewport` is false.
 fn add_layout(s: &mut Session, p: &Value, name: &str, page: PageSetup, order: u32, window: Option<Bounds2>) -> Result<Value> {
     s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(name, order) });
+    forget_record_under_new_layout(s.doc_mut()?, name);
     let name = name.to_string();
     let mut vp = Value::Null;
     if bool_or(p, "viewport", true) {
@@ -461,13 +462,45 @@ fn show_window(s: &mut Session, h: Handle, w: Bounds2) -> Result<()> {
     Ok(())
 }
 
+/// Forget what a file kept for the layout block record `record` (its XDATA, say), whose layout is
+/// gone: a layout written under that name later must not take it over. UNDO brings it back. A name
+/// a block of the drawing has (RENAME can give it one, and the record is then the block's), or some
+/// layout's file gave it, stays.
+fn forget_layout_record(d: &mut cadcraft_doc::Drawing, record: &str) {
+    if d.block(record).is_some() || d.layouts.iter().any(|l| l.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(record))) {
+        return;
+    }
+    let keys = ["BLOCK_RECORD", "BLOCK", "ENDBLK"].map(|kind| (kind.to_string(), record.to_ascii_uppercase()));
+    if keys.iter().any(|k| d.foreign.records.contains_key(k)) {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        for k in &keys {
+            foreign.records.remove(k);
+        }
+    }
+}
+
+/// [`forget_layout_record`] for the name the new layout `name` is written under: a record still
+/// kept under it belongs to a layout that isn't there.
+fn forget_record_under_new_layout(d: &mut cadcraft_doc::Drawing, name: &str) {
+    let layouts = d.paper_space_layouts();
+    let written = layouts.iter().position(|l| l.name == name).and_then(|i| Layout::block_record_names(&layouts).into_iter().nth(i));
+    if let Some(record) = written {
+        forget_layout_record(d, &record);
+    }
+}
+
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layout.delete", "`name` is required"))?;
     let name = layout_name("layout.delete", s.doc()?, name)?;
     if s.doc()?.layouts.len() <= 1 {
         return Err(bad("layout.delete", "a drawing must keep at least one layout"));
     }
-    s.doc_mut()?.layouts.retain(|l| l.name != name);
+    let d = s.doc_mut()?;
+    let record = d.layouts.iter().find(|l| l.name == name).and_then(|l| l.block_name.clone());
+    d.layouts.retain(|l| l.name != name);
+    if let Some(record) = record {
+        forget_layout_record(d, &record);
+    }
     let gone = Space::Paper(name.clone());
     let st = s.state_mut()?;
     st.views.retain(|(sp, _)| sp != &gone);
@@ -555,6 +588,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     });
     // The labels of the copy follow the copies of their outlines.
     super::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
+    forget_record_under_new_layout(d, &to);
     Ok(json!({ "name": to }))
 }
 

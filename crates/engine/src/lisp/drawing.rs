@@ -1211,8 +1211,9 @@ fn begin_block(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
 const MAX_PENDING_BLOCK_ENTITIES: usize = 1_000_000;
 
 /// `entmake` of an ENDBLK list: add the block begun to the drawing (redefining one of the same
-/// name) and return its name, generated for an anonymous block. nil without one begun, or when
-/// its entities reference the block itself.
+/// name) and return its name, generated for an anonymous block. nil without one begun, when its
+/// entities reference the block itself, or when the XDATA of one names a layer that has gone and
+/// can't be made.
 fn end_block(ctx: &mut Ctx<'_>) -> Value {
     let Some((mut b, ents)) = ctx.env.pending_block.take() else { return Value::Nil };
     let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
@@ -1237,6 +1238,10 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     }
     if let Some(why) = crate::cmd::blocks::roomtag::invalid_redefinition(d, &b.name, ents.iter()) {
         ctx.s.echo(why);
+        return Value::Nil;
+    }
+    // A layer a member's XDATA names can have gone since it was listed (its xref detached).
+    if ents.iter().any(|e| crate::cmd::unusable_xdata_layer(d, &e.common.xdata, &[]).is_some()) {
         return Value::Nil;
     }
     for mut e in ents {
@@ -1464,6 +1469,12 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
+    // An object whose layout is gone can't come back, and nothing is made or changed for it. Its
+    // entry stays, so after UNDO of the layout's removal it can still be brought back.
+    let stranded = ctx.env.deleted.get(&h).is_some_and(|t| ctx.s.doc().is_ok_and(|d| d.space_of(h).is_none() && d.space(&t.space).is_none()));
+    if stranded {
+        return Ok(Flow::Value(Value::Nil));
+    }
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
         let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
@@ -1486,6 +1497,7 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     // A layer only its XDATA named may have been purged since.
     crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata);
+    crate::cmd::ensure_kept_xdata_layers(d, &std::iter::once(h).collect());
     let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
     ctx.s.touch();
     Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))

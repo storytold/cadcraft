@@ -155,6 +155,19 @@ pub(crate) fn ensure_xdata_layers(d: &mut cadcraft_doc::Drawing, xdata: &[cadcra
     }
 }
 
+/// [`ensure_xdata_layers`] for what a file kept for the objects `handles` that are coming back
+/// (an attribute's XDATA, say): a purge while they were gone took a layer only that named.
+pub(crate) fn ensure_kept_xdata_layers(d: &mut cadcraft_doc::Drawing, handles: &std::collections::HashSet<cadcraft_doc::Handle>) {
+    if handles.is_empty() {
+        return;
+    }
+    let names: std::collections::BTreeSet<String> =
+        d.kept_xdata(handles).flat_map(cadcraft_doc::xdata_layer_names).filter(|n| can_make(n)).map(str::to_string).collect();
+    for name in &names {
+        d.ensure_layer(name);
+    }
+}
+
 /// The first layer name in the XDATA `xdata` that the drawing lacks and no layer can be made for.
 /// A name the object already carries (`had`, as a file can hold one) is let be.
 pub(crate) fn unusable_xdata_layer<'a>(

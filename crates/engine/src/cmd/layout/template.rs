@@ -425,6 +425,7 @@ fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, name: &str, renames: 
         flags: l.flags,
         block_name: None,
     });
+    super::forget_record_under_new_layout(d, name);
 }
 
 /// The page setup of a layout of `src` for `d`, which gets the plot style table it names if that

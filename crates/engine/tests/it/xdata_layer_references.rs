@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
-use cadcraft_engine::doc::{Drawing, RawTag};
+use cadcraft_engine::doc::{Block, Drawing, RawTag, XrefStatus};
 use serde_json::{Value, json};
 
 /// What `entmake` and `entmod` need, installed by the app: a test can't count on another one.
@@ -104,14 +104,20 @@ fn purge_and_layer_delete_keep_a_layer_only_xdata_names() {
 #[test]
 fn a_layout_saved_as_a_drawing_keeps_the_layers_its_xdata_names() {
     crate::refedit_xref::hooks();
+    cadcraft_io::dwg_worker::allow_in_process();
     let dir = folder("saveas");
-    let mut s = scene();
-    let path = dir.0.join("sheet.dxf");
-    s.execute("layout.saveas", &json!({ "name": "Layout1", "path": path.to_string_lossy() })).unwrap();
-    let back = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
-    assert!(values(&back, 1003).contains(&"InLayout".to_string()), "{:?}", values(&back, 1003));
-    assert_no_dangling(&back, "layout.saveas");
-    assert!(!has_layer(&back, "Unused"));
+    // A DWG holds a 1003 value as the layer's handle, so without the layer the name is lost.
+    for file in ["sheet.dwg", "sheet.dxf"] {
+        let mut s = scene();
+        let path = dir.0.join(file);
+        s.execute("layout.saveas", &json!({ "name": "Layout1", "path": path.to_string_lossy() })).unwrap();
+        let back = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+        for code in [1003, 1000] {
+            assert!(values(&back, code).contains(&"InLayout".to_string()), "{file} {code}: {:?}", values(&back, code));
+        }
+        assert_no_dangling(&back, file);
+        assert!(has_layer(&back, "InLayout") && !has_layer(&back, "Unused"), "{file}");
+    }
 }
 
 #[test]
@@ -318,4 +324,221 @@ fn an_xref_brought_in_bound_and_detached_keeps_its_references_resolving() {
         let expected: &[&str] = if option == "bind" { &["site$0$Linked", "site$0$Linked"] } else { &["0"] };
         assert_eq!(values(s.doc().unwrap(), 1003), expected, "{option}");
     }
+}
+
+/// A file's record of a layout, as the reader keeps it: its XDATA naming `layer`.
+fn keep_layout_record(s: &mut Session, block: &str, layer: &str) {
+    s.execute("layer.new", &json!({ "name": layer })).unwrap();
+    let xdata = vec![tag(1001, "DEMOAPP"), tag(1003, layer)];
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    f.records.insert(("BLOCK_RECORD".into(), block.to_ascii_uppercase()), ForeignExtra { xdata, ..ForeignExtra::default() });
+}
+
+#[test]
+fn the_record_of_a_deleted_layout_keeps_no_layer() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().layouts.last_mut().unwrap().block_name = Some("*Paper_Space229".into());
+    keep_layout_record(&mut s, "*Paper_Space229", "OfDeleted");
+    // The records the writer gives the layouts that stay.
+    keep_layout_record(&mut s, "*Paper_Space", "OfFirst");
+    s.execute("layout.new", &json!({ "name": "Third", "viewport": false })).unwrap();
+    keep_layout_record(&mut s, "*Paper_Space1", "OfThird");
+    s.execute("purge", &json!({})).unwrap();
+    for n in ["OfDeleted", "OfFirst", "OfThird"] {
+        assert!(has_layer(s.doc().unwrap(), n), "{n}: its layout is there");
+    }
+    s.execute("layout.delete", &json!({ "name": "Layout2" })).unwrap();
+    s.execute("purge", &json!({})).unwrap();
+    // Third is now written as `*Paper_Space0`, so "OfThird" above is no longer its record either.
+    let d = s.doc().unwrap();
+    assert!(!has_layer(d, "OfDeleted"), "its layout is gone");
+    assert!(has_layer(d, "OfFirst"));
+}
+
+#[test]
+fn an_object_brought_back_still_has_the_layers_of_the_data_kept_for_it() {
+    for (key, restore) in [("ATTRIB", "oops"), ("ATTRIB", "entdel"), ("OBJECT", "oops"), ("OBJECT", "entdel")] {
+        let context = format!("{key}, {restore}");
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "OfKept" })).unwrap();
+        let h = line(&mut s);
+        // What a file's attribute or object leaves: kept by the object's handle (here any object).
+        let handle = s.doc().unwrap().model.iter().next().unwrap().handle;
+        let kept = ForeignExtra { xdata: vec![tag(1001, "DEMOAPP"), tag(1003, "OfKept")], ..ForeignExtra::default() };
+        let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+        if key == "ATTRIB" {
+            f.records.insert(("ATTRIB".into(), format!("{h}/TAG/0")), kept);
+        } else {
+            f.entities.insert(handle, kept);
+        }
+        if restore == "oops" {
+            s.execute("erase", &json!({ "handles": [h] })).unwrap();
+        } else {
+            s.execute("lisp", &json!({ "code": "(setq e (entlast)) (entdel e)" })).unwrap();
+        }
+        s.execute("purge", &json!({})).unwrap();
+        assert!(!has_layer(s.doc().unwrap(), "OfKept"), "{context}: the object is gone");
+        if restore == "oops" {
+            s.execute("oops", &json!({})).unwrap();
+        } else {
+            s.execute("lisp", &json!({ "code": "(entdel e)" })).unwrap();
+        }
+        assert_eq!(s.doc().unwrap().model.iter().count(), 1, "{context}");
+        assert!(has_layer(s.doc().unwrap(), "OfKept"), "{context}");
+    }
+}
+
+#[test]
+fn an_object_that_cannot_come_back_makes_no_layer() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout2" })).unwrap();
+    let h = line(&mut s);
+    name_layer(&mut s, &h, "Linked");
+    s.execute("lisp", &json!({ "code": "(setq e (entlast)) (entdel e)" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    s.execute("layout.delete", &json!({ "name": "Layout2" })).unwrap();
+    s.execute("purge", &json!({})).unwrap();
+    assert!(!has_layer(s.doc().unwrap(), "Linked"));
+    let result = s.execute("lisp", &json!({ "code": "(entdel e)" })).unwrap();
+    assert!(!has_layer(s.doc().unwrap(), "Linked"), "{result}");
+}
+
+/// The layer names group 1003 holds anywhere in the drawing written as DXF, tables included.
+/// Each must be a layer of the drawing.
+fn written_layer_references(d: &Drawing, context: &str) -> Vec<String> {
+    let text = String::from_utf8(cadcraft_io::write(d, "a.dxf").unwrap()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let names: Vec<String> = lines.as_chunks::<2>().0.iter().filter(|pair| pair[0].trim() == "1003").map(|pair| pair[1].to_string()).collect();
+    for n in &names {
+        assert!(has_layer(d, n), "{context}: the file names the missing layer {n:?}");
+    }
+    names
+}
+
+/// A layout "Third" as a file holds one: under `record`, whose XDATA names the layer "OfDeleted".
+fn layout_from_a_file(s: &mut Session, record: &str) {
+    s.execute("layout.new", &json!({ "name": "Third", "viewport": false })).unwrap();
+    s.doc_mut().unwrap().layouts.last_mut().unwrap().block_name = Some(record.into());
+    keep_layout_record(s, record, "OfDeleted");
+}
+
+#[test]
+fn a_new_layout_takes_nothing_from_the_record_of_one_that_is_gone() {
+    // Deleted here, or a record the file already had no layout for.
+    for (there, make) in [(true, "layout.new"), (true, "layout.copy"), (false, "layout.new"), (false, "layout.copy")] {
+        let context = format!("{there}, {make}");
+        let mut s = Session::new();
+        if there {
+            layout_from_a_file(&mut s, "*Paper_Space1");
+            assert_eq!(written_layer_references(s.doc().unwrap(), &context), ["OfDeleted"]);
+            s.execute("layout.delete", &json!({ "name": "Third" })).unwrap();
+        } else {
+            keep_layout_record(&mut s, "*Paper_Space1", "OfDeleted");
+        }
+        s.execute("purge", &json!({})).unwrap();
+        assert!(!has_layer(s.doc().unwrap(), "OfDeleted"), "{context}");
+        s.execute(make, &json!({ "name": "Fourth", "from": "Layout1", "to": "Fourth" })).unwrap();
+        assert!(written_layer_references(s.doc().unwrap(), &context).is_empty(), "{context}");
+    }
+}
+
+#[test]
+fn a_layout_from_a_template_takes_nothing_from_the_record_of_one_that_is_gone() {
+    crate::refedit_xref::hooks();
+    let dir = folder("template");
+    let mut source = Session::new();
+    source.execute("layout.new", &json!({ "name": "Fourth", "viewport": false })).unwrap();
+    let path = dir.0.join("office.dxf");
+    std::fs::write(&path, cadcraft_io::write(source.doc().unwrap(), &path).unwrap()).unwrap();
+
+    let mut s = Session::new();
+    keep_layout_record(&mut s, "*Paper_Space1", "OfDeleted");
+    s.execute("purge", &json!({})).unwrap();
+    assert!(!has_layer(s.doc().unwrap(), "OfDeleted"));
+    s.execute("layout.template", &json!({ "path": path.to_string_lossy(), "layouts": "Fourth" })).unwrap();
+    assert!(written_layer_references(s.doc().unwrap(), "template").is_empty());
+}
+
+#[test]
+fn deleting_a_layout_leaves_the_record_of_a_block_of_the_same_name() {
+    let mut s = Session::new();
+    layout_from_a_file(&mut s, "Sheet");
+    // A block renamed to the name of the layout's block record brings its own record there.
+    let h = line(&mut s);
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [h] })).unwrap();
+    keep_layout_record(&mut s, "B", "OfBlock");
+    s.execute("rename", &json!({ "table": "block", "from": "B", "to": "Sheet" })).unwrap();
+    s.execute("layout.delete", &json!({ "name": "Third" })).unwrap();
+    assert_eq!(written_layer_references(s.doc().unwrap(), "deleted"), ["OfBlock"]);
+}
+
+#[test]
+fn undo_of_deleting_a_layout_brings_back_its_record_and_the_layer() {
+    let mut s = Session::new();
+    layout_from_a_file(&mut s, "*Paper_Space1");
+    s.execute("layout.delete", &json!({ "name": "Third" })).unwrap();
+    s.execute("purge", &json!({})).unwrap();
+    s.undo().unwrap();
+    s.undo().unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.layout("Third").is_some() && has_layer(d, "OfDeleted"));
+    assert_eq!(written_layer_references(d, "undone"), ["OfDeleted"]);
+    // A name another layout's file gave it as well is not the deleted one's to take away.
+    s.doc_mut().unwrap().layouts[1].block_name = Some("*Paper_Space1".into());
+    s.execute("layout.delete", &json!({ "name": "Third" })).unwrap();
+    s.execute("purge", &json!({})).unwrap();
+    assert!(has_layer(s.doc().unwrap(), "OfDeleted"));
+}
+
+#[test]
+fn entdel_brings_an_object_back_once_its_layout_is_back() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout2" })).unwrap();
+    line(&mut s);
+    s.execute("lisp", &json!({ "code": "(setq e (entlast)) (entdel e)" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    s.execute("layout.delete", &json!({ "name": "Layout2" })).unwrap();
+    s.execute("lisp", &json!({ "code": "(entdel e)" })).unwrap();
+    while s.doc().unwrap().layout("Layout2").is_none() {
+        assert!(s.undo().unwrap().is_some());
+    }
+    s.execute("lisp", &json!({ "code": "(entdel e)" })).unwrap();
+    assert_eq!(s.doc().unwrap().layout("Layout2").map(|l| l.entities.iter().count()), Some(1));
+}
+
+#[test]
+fn xbind_needs_the_layer_an_object_is_on_but_not_one_only_its_xdata_names() {
+    for (layer, xdata, binds) in [("SITE|Walls", None, false), ("0", Some("SITE|Walls"), true)] {
+        let mut s = Session::new();
+        line(&mut s);
+        let d = s.doc_mut().unwrap();
+        let mut e = (**d.model.iter().next().unwrap()).clone();
+        // LAYERP can take an xref's layer away while the blocks loaded from it stay.
+        e.common.layer = layer.into();
+        e.common.xdata = xdata.map(|n| vec![tag(1001, "DEMOAPP"), tag(1003, n)]).unwrap_or_default();
+        let mut host = Block::new("SITE");
+        host.xref_path = Some("site.dxf".into());
+        host.xref_status = XrefStatus::Loaded;
+        let mut block = Block::new("SITE|B");
+        block.entities.push(e);
+        d.blocks.insert("SITE".into(), Arc::new(host));
+        d.blocks.insert("SITE|B".into(), Arc::new(block));
+        let bound = s.execute("xbind", &json!({ "type": "block", "names": "SITE|B" }));
+        assert_eq!(bound.is_ok(), binds, "{layer}: {bound:?}");
+        assert_eq!(s.doc().unwrap().block("SITE$0$B").is_some(), binds, "{layer}");
+    }
+}
+
+#[test]
+fn endblk_publishes_no_block_whose_xdata_names_a_layer_that_has_gone() {
+    codec();
+    let mut s = Session::new();
+    s.doc_mut().unwrap().ensure_layer("SITE|Walls");
+    let begin = r#"(entmake '((0 . "BLOCK") (2 . "BL") (70 . 0) (10 0 0 0)))
+        (entmake '((0 . "LINE") (10 0 0 0) (11 5 0 0) (-3 ("DEMOAPP" (1003 . "SITE|Walls")))))"#;
+    s.execute("lisp", &json!({ "code": begin })).unwrap();
+    // As detaching its xref would take it away.
+    s.doc_mut().unwrap().layers.retain(|l| l.name != "SITE|Walls");
+    let result = s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "ENDBLK")))"# })).unwrap();
+    assert!(s.doc().unwrap().block("BL").is_none(), "{result}");
 }

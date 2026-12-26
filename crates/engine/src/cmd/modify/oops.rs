@@ -177,6 +177,9 @@ fn can_return(d: &Drawing, t: &Taken) -> bool {
 fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
     let index: HashMap<Handle, usize> = taken.iter().enumerate().map(|(i, t)| (t.entity.handle, i)).collect();
     let next: HashMap<Handle, usize> = taken.iter().enumerate().filter_map(|(i, t)| Some((t.below.filter(|b| index.contains_key(b))?, i))).collect();
+    // What a file kept for them comes back too, with the layers it names (once for them all).
+    let coming: HashSet<Handle> = taken.iter().zip(back).filter(|(_, back)| **back).map(|(t, _)| t.entity.handle).collect();
+    crate::cmd::ensure_kept_xdata_layers(d, &coming);
     let mut done = vec![false; taken.len()];
     let mut n = 0;
     for first in 0..taken.len() {

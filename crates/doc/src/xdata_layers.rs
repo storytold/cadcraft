@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::{Drawing, EntityStore, Handle, RawTag};
+use crate::{Drawing, EntityStore, Handle, Layout, RawTag};
 
 /// The group that holds a layer name in XDATA.
 const LAYER_GROUP: i32 = 1003;
@@ -22,6 +22,11 @@ pub fn xdata_layer_names(xdata: &[RawTag]) -> impl Iterator<Item = &str> {
 /// The layer names of the XDATA groups `xdata`, to be changed.
 pub fn xdata_layer_names_mut(xdata: &mut [RawTag]) -> impl Iterator<Item = &mut String> {
     xdata.iter_mut().filter(|t| t.code == LAYER_GROUP && !t.value.is_empty()).map(|t| &mut t.value)
+}
+
+/// The block reference an attribute's kept data belongs to: its key starts with that handle.
+fn attribute_owner(key: &str) -> Option<Handle> {
+    key.split_once('/').and_then(|(h, _)| Handle::parse_hex(h))
 }
 
 impl Drawing {
@@ -45,6 +50,14 @@ impl Drawing {
         let owned = |x: &crate::foreign::ForeignExtra| xdata_layer_names(&x.xdata).next().is_some();
         let want_handles = self.foreign.entities.values().any(owned) || self.foreign.records.iter().any(|((k, _), x)| k == "ATTRIB" && owned(x));
         let mut handles: HashSet<Handle> = HashSet::new();
+        // The layout records a file of this drawing would have, by the names they are written
+        // under and the names their own file gave them.
+        let mut layout_records: HashSet<String> = HashSet::new();
+        if self.foreign.records.values().any(owned) {
+            let written = Layout::block_record_names(&self.paper_space_layouts());
+            let stored = self.layouts.iter().filter_map(|l| l.block_name.clone());
+            layout_records.extend(written.into_iter().chain(stored).map(|n| n.to_ascii_uppercase()));
+        }
         for e in stores.flat_map(|s| s.iter()) {
             note(&e.common.xdata, None);
             if want_handles {
@@ -57,7 +70,7 @@ impl Drawing {
             }
         }
         for ((kind, name), x) in &self.foreign.records {
-            if owned(x) && self.has_record(kind, name, &handles) {
+            if owned(x) && self.has_record(kind, name, &handles, &layout_records) {
                 note(&x.xdata, (kind == "LAYER").then_some(name.as_str()));
             }
         }
@@ -67,18 +80,24 @@ impl Drawing {
         out
     }
 
+    /// The XDATA of what a file kept for the objects `handles` besides their own: their
+    /// unmodelled data and, for block references, that of their attributes.
+    pub fn kept_xdata<'a>(&'a self, handles: &'a HashSet<Handle>) -> impl Iterator<Item = &'a [RawTag]> {
+        let of_attributes = self
+            .foreign
+            .records
+            .iter()
+            .filter(|((kind, name), _)| kind == "ATTRIB" && attribute_owner(name).is_some_and(|h| handles.contains(&h)))
+            .map(|(_, x)| x);
+        handles.iter().filter_map(|h| self.foreign.entities.get(h)).chain(of_attributes).map(|x| x.xdata.as_slice())
+    }
+
     /// Whether the drawing still has what the kept record `(kind, name)` belongs to; `handles`
-    /// are its objects. An attribute's key starts with its block reference's handle.
-    fn has_record(&self, kind: &str, name: &str, handles: &HashSet<Handle>) -> bool {
+    /// are its objects, `layout_records` its layouts' block records.
+    fn has_record(&self, kind: &str, name: &str, handles: &HashSet<Handle>, layout_records: &HashSet<String>) -> bool {
         match kind {
-            "ATTRIB" => name.split_once('/').and_then(|(h, _)| Handle::parse_hex(h)).is_none_or(|h| handles.contains(&h)),
-            "BLOCK" | "BLOCK_RECORD" | "ENDBLK" => {
-                name.starts_with("*MODEL_SPACE")
-                    || name.starts_with("*PAPER_SPACE")
-                    || self.block(name).is_some()
-                    // A layout's block record keeps the name its file gave it.
-                    || self.layouts.iter().any(|l| l.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-            }
+            "ATTRIB" => attribute_owner(name).is_none_or(|h| handles.contains(&h)),
+            "BLOCK" | "BLOCK_RECORD" | "ENDBLK" => name.starts_with("*MODEL_SPACE") || layout_records.contains(name) || self.block(name).is_some(),
             "LAYER" => self.layer(name).is_some(),
             "LTYPE" => self.linetype(name).is_some(),
             "STYLE" => self.text_style(name).is_some(),

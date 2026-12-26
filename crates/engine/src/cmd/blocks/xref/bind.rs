@@ -418,19 +418,21 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             let used: RefCell<BTreeSet<(Sym, String)>> = RefCell::default();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
+                // What the object itself is on or uses must be there. A layer only its XDATA
+                // names can be missing, with nothing to bind.
+                let xdata = std::mem::take(&mut e.common.xdata);
                 rename_refs(&mut e, &|s, n| {
                     if dep(n) {
                         used.borrow_mut().insert((s, n.to_string()));
                     }
                     None
                 });
+                for n in cadcraft_doc::xdata_layer_names(&xdata).filter(|n| dep(n) && taken(d, Sym::Layer, n)) {
+                    used.borrow_mut().insert((Sym::Layer, n.to_string()));
+                }
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                // XDATA can name a layer the drawing doesn't have: there is nothing to bind.
-                if s == Sym::Layer && !taken(d, s, &n) {
-                    continue;
-                }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
