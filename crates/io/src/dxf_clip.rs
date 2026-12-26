@@ -36,13 +36,23 @@ const COMPARE: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE";
 /// Free handles for the objects [`prepare`] adds. They only tell those objects apart until the
 /// raw-data writer gives every kept object its handle in the file, so none is too high to use:
 /// after the last one they go on in the reserved band above [`HANDLE_LIMIT`].
-struct Free {
+pub(crate) struct Free {
     next: u64,
     used: HashSet<u64>,
 }
 
 impl Free {
-    fn take(&mut self) -> Handle {
+    pub(crate) fn new(d: &Drawing) -> Self {
+        let f = &d.foreign;
+        let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
+        // The records the writer rebuilds count too: kept data names them by their handles in the file.
+        let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
+        // So do the numbers kept references name that no object holds: a new object with one would
+        // take such a reference over, where saving it otherwise writes it as null or as read.
+        let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named_handles(d, f)).collect();
+        Self { next, used }
+    }
+    pub(crate) fn take(&mut self) -> Handle {
         while !self.used.insert(self.next) {
             self.step();
         }
@@ -481,14 +491,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     let mut out = d.clone();
     let f = Arc::make_mut(&mut out.foreign);
-    let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
-    // The records the writer rebuilds count too: kept data names them by their handles in the file.
-    let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
-    // So do the numbers kept references name that no object holds: a new object with one would
-    // take such a reference over, where saving it without a clip writes it as null or as read.
-    let named = named_handles(d, f);
-    let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named).collect();
-    let mut free = Free { next, used };
+    let mut free = Free::new(d);
     let mut idx = index(f);
     let mut gone = HashSet::new();
     for (insert, clip, to_world) in clips {

@@ -33,8 +33,8 @@ use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
 pub use dim::{
-    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrow, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
-    format_linear_value,
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, TextColorRun, arrow, arrowhead, dimension_geometry, dimension_geometry_in,
+    dimension_geometry_with, format_linear_value,
 };
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
@@ -818,6 +818,8 @@ impl<'a> Builder<'a> {
             if fill {
                 while text.next_if(|t| t.outline < i).is_some() {}
                 let glyph = text.next_if(|t| t.outline == i);
+                // A glyph that shows several characters has an entry for each.
+                let joined = std::iter::from_fn(|| text.next_if(|t| t.outline == i)).map(|t| t.ch).take(PlotText::MAX_JOINED).collect::<String>();
                 if let (Some(t), Some(v)) = (glyph, view)
                     && !crate::text::may_show(crate::text::placement(t, ctx.xf), cadcraft_fonts::ttf::glyph_bounds(&t.face, t.gid), &v)
                 {
@@ -841,7 +843,7 @@ impl<'a> Builder<'a> {
                     let xf = &ctx.xf;
                     let glyph = cadcraft_fonts::TextGlyph { origin: xf.apply(t.origin), x: xf.apply_vec(t.x), y: xf.apply_vec(t.y), ..t.clone() };
                     let bounds = self.list.prims.get(at).map(|p| Bounds2::from_points(self.list.points(p).iter().copied())).unwrap_or(Bounds2::EMPTY);
-                    self.list.texts.push(PlotText { prim, verts, bounds, glyph });
+                    self.list.texts.push(PlotText { prim, verts, bounds, glyph, joined: joined.into() });
                 }
             } else {
                 for c in g {
@@ -1040,7 +1042,9 @@ mod display;
 mod draw;
 mod pipeline;
 mod props;
+mod relayered;
 mod text_entity;
+mod update;
 mod viewports;
 
 pub use dim_block::dim_block_entities;
@@ -1052,6 +1056,7 @@ pub use pipeline::{
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
+pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
 pub use viewports::{clip_list, viewport_clip, viewport_content};
 

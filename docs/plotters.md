@@ -258,6 +258,20 @@ N Y
          "_Y" "monochrome.ctb" "_Y" "_N" "_N" "_N")
 ```
 
+## The scale in the dialogs
+
+With Fit to paper off, the Page Setup Manager and, for Model, the Plot and Export to PDF dialogs
+take the scale in two ways:
+
+- **Scale** lists the drawing's scales (`SCALELISTEDIT`) and the usual reductions the list lacks, to
+  1:5000. It shows `Custom` for any other scale.
+- Under it stands the same scale as a length on paper and the drawing units it shows, `1 mm = 50
+  drawing units`. A drawing in metres at 1:50 is `1000 mm = 50 drawing units`. A ratio typed in
+  either field (`1:50`) sets both; inches on paper also take a fraction, `1/4`.
+
+The length is in the layout's paper units; on Model it is in inches for an ANSI, ARCH or Legal sheet
+and in millimetres for any other. `pagesetup` and `plot` keep taking `scale` as one number or a ratio.
+
 ## Plot transparency
 
 Objects plot with their transparency (their own, their layer's when ByLayer, the block

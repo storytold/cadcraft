@@ -20,71 +20,146 @@ pub(crate) struct Edges<'a> {
 
 /// All primitives of the cutting edges (excluding `exclude`).
 pub(crate) fn edge_segments(s: &Session, edges: Edges, exclude: Handle) -> Result<Vec<Segment>> {
-    edge_segments_over(s, edges, exclude, &Overlay::new())
+    Ok(EdgeSet::gather(s, edges, Some(exclude))?.segs)
 }
 
-/// Objects as a run of trims would have left them, without changing the drawing: for each object
-/// of the drawing it names, the pieces in its place, each with its handle (the first keeps the
-/// object's, as [`replace_with_pieces`] does; none: the object is gone). TRIM's Fence and
-/// Crossing preview works a whole run out this way.
-pub(crate) type Overlay = std::collections::HashMap<Handle, Vec<(Handle, EntityKind)>>;
+/// The cutting (TRIM) or boundary (EXTEND) edges of a run of picks, by the object that gives
+/// them. TRIM's Fence and Crossing gather them once and [`Self::replace`] an object when a pick
+/// changes it, on the drawing or, in the preview, without changing it: gathered again at every
+/// pick, a fence across a plan of 30,000 objects took half a minute.
+pub(crate) struct EdgeSet<'a> {
+    edges: Edges<'a>,
+    objects: Vec<EdgeObject>,
+    segs: Vec<Segment>,
+    /// One bound for the objects visited inside all the references together: Quick mode looks at
+    /// every reference of the space on every preview, so a bound for each reference alone would
+    /// leave the whole look unbounded. References past the bound give no edges inside them.
+    budget: usize,
+}
 
-/// [`edge_segments`] with the objects `overlay` names in their pieces' place.
-pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, overlay: &Overlay) -> Result<Vec<Segment>> {
-    let d = s.doc()?;
-    let space = s.space();
-    let store = d.space(&space).ok_or(EngineError::NoDocument)?;
-    let mut out = Vec::new();
-    // One bound for the objects visited inside all the references together: Quick mode looks at
-    // every reference of the space on every preview, so a bound for each reference alone would
-    // leave the whole look unbounded. References past the bound give no edges inside them.
-    let mut budget = crate::snap::MAX_BLOCK_LEAVES;
-    let mut add = |kind: &EntityKind| {
-        push_edge(&mut out, d, kind, edges.implied, None);
+/// An object that is an edge: its part of [`EdgeSet::segs`] and the box round their [`reach`].
+struct EdgeObject {
+    handle: Handle,
+    reach: Bounds2,
+    segs: std::ops::Range<usize>,
+}
+
+/// The box within which `seg` can meet anything: wider than its own by a millionth of its size, far
+/// more than `intersect_ext` lets a crossing lie past an end (a billionth of a line's length, less on
+/// an arc) or lets two curves that touch miss each other by. That second gap also grows with the
+/// coordinates (`touch_tol` in `modify2/trimext.rs`), so far from the origin the box does too.
+fn reach(seg: &Segment) -> Bounds2 {
+    let b = seg.bounds();
+    let size = match seg {
+        Segment::Line(l) => l.len(),
+        Segment::Arc { arc, .. } => arc.radius,
+    };
+    let far = [b.min.x, b.min.y, b.max.x, b.max.y].into_iter().map(f64::abs).fold(0.0, f64::max);
+    b.expand(size * 1e-6 + far * 1e-14)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Walks over the drawing for its edges ([`EdgeSet::gather`]) on this thread.
+    pub(crate) static GATHERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> EdgeSet<'a> {
+    /// The edges as the drawing is now, without those of `exclude`.
+    pub(crate) fn gather(s: &Session, edges: Edges<'a>, exclude: Option<Handle>) -> Result<Self> {
+        #[cfg(test)]
+        GATHERED.set(GATHERED.get() + 1);
+        let d = s.doc()?;
+        let store = d.space(&s.space()).ok_or(EngineError::NoDocument)?;
+        let mut set = EdgeSet { edges, objects: Vec::new(), segs: Vec::new(), budget: crate::snap::MAX_BLOCK_LEAVES };
+        let mut visit = |e: &Entity| {
+            if Some(e.handle) != exclude && d.is_visible(e) {
+                set.add(d, e.handle, &e.kind);
+            }
+        };
+        match edges.only {
+            // Only the given edges: look them up rather than scan the whole space for them.
+            Some(es) => {
+                let mut seen = std::collections::HashSet::new();
+                for e in es.iter().filter(|h| seen.insert(**h) && store.contains(**h)).filter_map(|h| d.entity(*h)) {
+                    visit(e);
+                }
+            }
+            // Every object is an edge (Quick mode, run on every preview): walk the space as it is.
+            None => {
+                for e in store.iter() {
+                    visit(e);
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    fn add(&mut self, d: &Drawing, handle: Handle, kind: &EntityKind) {
+        let (start, implied) = (self.segs.len(), self.edges.implied);
+        push_edge(&mut self.segs, d, kind, implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
-            crate::snap::reference_leaves(d, ins, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
+            let segs = &mut self.segs;
+            crate::snap::reference_leaves(d, ins, &mut self.budget, &mut |part, place| push_edge(segs, d, part, implied, Some(place)));
         }
-    };
-    // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
-    // its first piece under the object's handle and the others under new ones, so only the first
-    // stays one of the picked edges, as in a run of trims on the drawing itself.
-    let is_edge = |h: &Handle| edges.only.is_none_or(|es| es.contains(h));
-    let mut visit = |e: &Entity| {
-        if !d.is_visible(e) {
-            return;
+        let reach = self.segs.iter().skip(start).fold(Bounds2::EMPTY, |b, sg| b.union(&reach(sg)));
+        if self.segs.len() > start {
+            self.objects.push(EdgeObject { handle, reach, segs: start..self.segs.len() });
         }
-        match overlay.get(&e.handle) {
-            Some(pieces) => {
-                for (h, k) in pieces {
-                    if *h != exclude && is_edge(h) {
-                        add(k);
-                    }
-                }
-            }
-            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind),
-            None => {}
-        }
-    };
-    match edges.only {
-        // Only the given edges: look them up rather than scan the whole space for them. A piece
-        // of one is keyed by its handle in the overlay, and the other pieces are never edges.
-        Some(es) => {
-            let mut seen = std::collections::HashSet::new();
-            for e in es.iter().filter(|h| seen.insert(**h) && store.contains(**h)).filter_map(|h| d.entity(*h)) {
-                visit(e);
+    }
+
+    /// Puts `pieces` in the place of object `h`, a visible one, as [`replace_with_pieces`] does in
+    /// the drawing. A trim leaves its first piece under the object's handle and the others under
+    /// new ones, so only the first stays one of the picked edges ([`Edges::only`]).
+    pub(crate) fn replace<'k>(&mut self, d: &Drawing, h: Handle, pieces: impl IntoIterator<Item = (Handle, &'k EntityKind)>) {
+        self.objects.retain(|o| o.handle != h);
+        // The edges of replaced objects stay in the list until they are most of it.
+        if self.segs.len() > 2 * self.objects.iter().map(|o| o.segs.len()).sum::<usize>() + 1024 {
+            let old = std::mem::take(&mut self.segs);
+            for o in &mut self.objects {
+                let start = self.segs.len();
+                self.segs.extend_from_slice(old.get(o.segs.clone()).unwrap_or_default());
+                o.segs = start..self.segs.len();
             }
         }
-        // Every object is an edge (Quick mode, run on every preview): walk the space as it is.
-        None => {
-            for e in store.iter() {
-                visit(e);
+        for (ph, kind) in pieces {
+            if self.edges.only.is_none_or(|es| es.contains(&ph)) {
+                self.add(d, ph, kind);
             }
         }
     }
-    Ok(out)
+
+    /// The edges a trim of object `h`, of shape `kind`, can meet: all but its own that come near it.
+    pub(crate) fn cutting(&self, h: Handle, kind: &EntityKind) -> Vec<Segment> {
+        let prims = kind.prims();
+        // With a weight that is not positive the curve can leave the box of its control points.
+        if prims.iter().any(|p| matches!(p, Prim::Spline(sp) if !sp.weights.iter().all(|w| *w > 0.0))) {
+            return self.bounding(h);
+        }
+        let own = prims.iter().flat_map(prim_to_segments).fold(Bounds2::EMPTY, |b, sg| b.union(&reach(&sg)));
+        // Splines and ellipses are flattened here and cut as the curves they are: with room to spare.
+        // The box takes in what flattening steps over: a span of a spline with thousands, which its
+        // control points hold, and the tip of a thin ellipse.
+        let own = prims.iter().fold(own, |b, p| match p {
+            Prim::Spline(sp) => b.union(&Bounds2::from_points(sp.control.iter().copied())),
+            Prim::Ellipse(e) => b.union(&e.bounds()),
+            _ => b,
+        });
+        let near = own.expand((own.width() + own.height()) * 0.01 + 1e-3);
+        self.but(h, |o| o.reach.intersects(&near)).filter(|sg| reach(sg).intersects(&near)).copied().collect()
+    }
+
+    /// The edges an extend of object `h` can meet: all but its own.
+    pub(crate) fn bounding(&self, h: Handle) -> Vec<Segment> {
+        self.but(h, |_| true).copied().collect()
+    }
+
+    fn but(&self, h: Handle, wanted: impl Fn(&EdgeObject) -> bool) -> impl Iterator<Item = &Segment> {
+        self.objects.iter().filter(move |o| o.handle != h && wanted(o)).flat_map(|o| self.segs.get(o.segs.clone()).unwrap_or_default())
+    }
 }
 
 /// Adds to `out` the segments `kind` gives as a cutting or boundary edge (`implied`: EDGEMODE 1,
@@ -227,7 +302,12 @@ pub(crate) fn json_pick_error(s: &Session, h: Handle, pick: Vec2, edges: Edges, 
 /// ([`replace_with_pieces`]).
 pub(crate) fn trim(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Result<Vec<Handle>> {
     let cut = edge_segments(s, edges, h)?;
-    match trimmed(s, h, pick, edges, &cut)? {
+    trim_against(s, h, pick, edges, &cut)
+}
+
+/// [`trim`] against `cut`, its cutting edges.
+pub(crate) fn trim_against(s: &mut Session, h: Handle, pick: Vec2, edges: Edges, cut: &[Segment]) -> Result<Vec<Handle>> {
+    match trimmed(s, h, pick, edges, cut)? {
         Some(pieces) => replace_with_pieces(s, h, pieces),
         None => Ok(vec![h]),
     }
@@ -677,10 +757,9 @@ fn extend_arc_segment(ga: &Arc, end: Vec2, sweep: f64, cut: &[Segment]) -> Optio
     Some((x, cadcraft_geom::arc_to_bulge(if ccw { total } else { -total })))
 }
 
-/// Extend the end of `h` nearest `pick` to the nearest boundary edge.
-pub(crate) fn extend(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Result<()> {
-    let cut = edge_segments(s, edges, h)?;
-    let new_kind = extended(s, h, pick, &cut)?;
+/// Extend the end of `h` nearest `pick` to the nearest of `cut`, its boundary edges.
+pub(crate) fn extend_against(s: &mut Session, h: Handle, pick: Vec2, cut: &[Segment]) -> Result<()> {
+    let new_kind = extended(s, h, pick, cut)?;
     s.doc_mut()?.modify_entity(h, |e| e.kind = new_kind)?;
     Ok(())
 }

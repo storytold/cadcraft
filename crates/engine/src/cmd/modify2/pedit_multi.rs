@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::curves;
 use super::super::machines::{SelOutcome, SelectPhase, number};
-use super::pedit::{PPhase, PeditM, clear_widths, pedit_apply, pedit_join, spline_precision, yes_no};
+use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_apply, pedit_join, spline_precision, yes_no};
 use super::{other, polyline_of, set_kind, set_polyline};
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -74,7 +74,8 @@ impl PeditM {
             PPhase::MPrecision => Prompt::new("Specify a precision", Accept::NUMBER).default("10"),
             PPhase::MMain => Prompt::new("Enter an option", curves::KW).kw(&OPTIONS),
             PPhase::MWidth => Prompt::new("Specify new width for all segments", Accept::NUMBER),
-            PPhase::MFuzz => Prompt::new("Enter fuzz distance", Accept::NUMBER).default("0.0000"),
+            PPhase::MFuzz => Prompt::new("Enter fuzz distance", Accept::NUMBER).kw(&["Jointype"]).default("0.0000"),
+            PPhase::MJoinType => Prompt::new("Enter join type", curves::KW).kw(&JoinType::NAMES).default(self.join_type.name()),
             _ => self.msel.prompt(),
         }
     }
@@ -168,7 +169,7 @@ impl PeditM {
                 match k.as_str() {
                     "close" | "c" => self.apply_all(s, "close", &json!({}))?,
                     "open" | "o" => self.apply_all(s, "open", &json!({}))?,
-                    "join" | "j" => self.phase = PPhase::MFuzz,
+                    "join" | "j" => self.ask_fuzz(s),
                     "width" | "w" => self.phase = PPhase::MWidth,
                     "fit" | "f" => self.curve_all(s, "fit")?,
                     "spline" | "s" => self.curve_all(s, "spline")?,
@@ -205,7 +206,18 @@ impl PeditM {
                 self.phase = PPhase::MMain;
                 Ok(Step::Continue)
             }
+            PPhase::MJoinType => {
+                if let Some(k) = kw(&i) {
+                    self.join_type = JoinType::named(&k).ok_or_else(|| other("Invalid option keyword."))?;
+                }
+                self.ask_fuzz(s);
+                Ok(Step::Continue)
+            }
             PPhase::MFuzz => {
+                if matches!(kw(&i).as_deref(), Some("jointype" | "j")) {
+                    self.phase = PPhase::MJoinType;
+                    return Ok(Step::Continue);
+                }
                 let fuzz = match &i {
                     Input::Text(t) => number(t).filter(|f| *f >= 0.0 && f.is_finite()).ok_or_else(|| other("Requires a non-negative distance."))?,
                     _ => 0.0,
@@ -216,6 +228,12 @@ impl PeditM {
             }
             _ => Ok(Step::Continue),
         }
+    }
+
+    /// Ask Join's fuzz distance, showing the join type it will use.
+    fn ask_fuzz(&mut self, s: &mut Session) {
+        s.echo(format!("Join Type = {}", self.join_type.name()));
+        self.phase = PPhase::MFuzz;
     }
 
     /// Keep the drawing as it is for Undo (and the polylines being edited, with their Decurve
@@ -278,7 +296,7 @@ impl PeditM {
             let open = matches!(curves::entity(s, h)?.kind, EntityKind::LwPolyline(p) if !p.closed);
             if open {
                 // A polyline that took on segments no longer goes back past the Join on Decurve.
-                if pedit_join(s, h, &rest, fuzz, false)?.len() > 0 {
+                if pedit_join(s, h, &rest, fuzz, self.join_type, false)?.len() > 0 {
                     self.morig.remove(&h);
                 }
                 rest.retain(|o| s.doc().is_ok_and(|d| d.entity(*o).is_some()));

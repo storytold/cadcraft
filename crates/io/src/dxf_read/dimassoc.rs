@@ -36,12 +36,12 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
         DimKind::Radius | DimKind::Diameter => return,
     };
     let flags = T(tail).i(90).unwrap_or(0);
-    let used: Vec<&str> = slots.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, s)| *s).collect();
+    let mut used = slots.iter().zip([dm.p13, dm.p14, dm.p15, dm.p16]).enumerate().filter(|(i, _)| flags & (1 << i) != 0);
     // Point references start at each `1 AcDbOsnapPointRef`.
     let starts: Vec<usize> = tail.iter().enumerate().filter(|(_, x)| x.code == 1).map(|(i, _)| i).take(8).collect();
     let mut links = Vec::new();
     for (k, s) in starts.iter().enumerate() {
-        let Some(point) = used.get(k) else { break };
+        let Some((_, (point, origin))) = used.next() else { break };
         let end = starts.get(k + 1).copied().unwrap_or(tail.len());
         let r = T(tail.get(s + 1..end).unwrap_or(&[]));
         let Some(main) = r.s(331).and_then(|h| Handle::parse_hex(&h)) else { continue };
@@ -49,7 +49,7 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
         let at = r.p(10).xy();
         // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
         let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
-        if let Some(snap) = infer_snap(d, r.i(72).unwrap_or(0), main, other, at, segment) {
+        if let Some(snap) = infer_snap(d, r.i(72).unwrap_or(0), main, other, at, segment, origin.xy()) {
             links.push(DimAssoc { point: (*point).to_string(), handle: main, snap });
         }
     }
@@ -103,11 +103,11 @@ fn circle_centre(d: &Drawing, h: Handle) -> Option<Vec2> {
 
 /// A CADCraft snap from a DIMASSOC object snap type and point, and for a polyline the segment
 /// the point is an end of: AutoCAD writes no usable point there (10/20 are 0, #1049), the segment
-/// and the osnap (1 its end, 13 its start) name the vertex. For a line or arc the osnap alone
-/// says which end: 13 is the start and 1 the end, whatever the stored point (the point is
-/// 0,0,0 for curves, and choosing by distance gave the wrong end for arcs). A point entity has
-/// only one position, so both codes mean it.
-fn infer_snap(d: &Drawing, osnap: i64, main: Handle, other: Option<Handle>, at: Vec2, segment: Option<i64>) -> Option<AssocSnap> {
+/// and the osnap (1 its end, 13 its start) name the vertex. For lines and arcs 13 names
+/// the start. Code 1 names an arc's end but can mean either end of a line. Prefer a unique
+/// match to the dimension's origin, then the end nearest a nonzero stored point, else the
+/// line's end. A point entity has only one position, so both codes mean it.
+fn infer_snap(d: &Drawing, osnap: i64, main: Handle, other: Option<Handle>, at: Vec2, segment: Option<i64>, origin: Vec2) -> Option<AssocSnap> {
     let e = d.entity(main)?;
     if let (EntityKind::LwPolyline(p), Some(k), 1 | 13) = (&e.kind, segment, osnap) {
         let n = p.vertices.len();
@@ -118,21 +118,20 @@ fn infer_snap(d: &Drawing, osnap: i64, main: Handle, other: Option<Handle>, at: 
     }
     Some(match osnap {
         1 | 13 => match &e.kind {
-            // AutoCAD names a curve's start with 13 and its end with 1 (the stored point is 0,0,0).
-            // Other writers use 1 for either end of a line with the point stored: take the nearer.
+            EntityKind::Line(_) if osnap == 13 => AssocSnap::Start,
             EntityKind::Line(l) => {
-                if osnap == 13 || (at != Vec2::ZERO && l.a.xy().dist(at) <= l.b.xy().dist(at)) {
-                    AssocSnap::Start
-                } else {
-                    AssocSnap::End
+                // Match engine::assoc::close, with the snap point first as when checking a link.
+                let on = |p: Vec2| p.dist(origin) <= 1e-6 * (1.0 + p.x.abs().max(p.y.abs()));
+                match (on(l.a.xy()), on(l.b.xy())) {
+                    (true, false) => AssocSnap::Start,
+                    (false, true) => AssocSnap::End,
+                    _ if at != Vec2::ZERO && l.a.xy().dist(at) <= l.b.xy().dist(at) => AssocSnap::Start,
+                    _ => AssocSnap::End,
                 }
             }
             EntityKind::Arc(_) => {
-                if osnap == 13 {
-                    AssocSnap::Start
-                } else {
-                    AssocSnap::End
-                }
+                // One facing down is held from the end the file has it start at.
+                if (osnap == 13) != (e.common.extrusion.z < 0.0) { AssocSnap::Start } else { AssocSnap::End }
             }
             EntityKind::LwPolyline(p) => {
                 let index = p.vertices.iter().enumerate().min_by(|x, y| x.1.p.dist(at).total_cmp(&y.1.p.dist(at))).map(|(i, _)| i)?;

@@ -1,6 +1,6 @@
 //! Inquiry: DIST, ID, LIST, AREA, drawing inspection for agents.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadcraft_doc::{Entity, EntityKind, Handle};
 use cadcraft_geom::{Polyline, Vec2, Vec3};
@@ -50,13 +50,13 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
         CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool (default false; true adds up to limit entities with handles and geometry), layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?: bool (each adds that full list), limit?: n (default 200)} → a summary: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, skipped records and readNotes").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities (without brief, an insert's geometry.attribs[] each add effectiveLayer: the layer the attribute is on; `layer` filters the entities' own layer)}")
             .noundo(),
         CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
         CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer? (the layer reported in the row: the text's own, an attribute's effective layer), tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts whose insertion point is in the model area its viewports that are on show, through their twist and clip; layer visibility is not checked; model space only), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -76,7 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Format a distance with the drawing's `LUNITS` and `LUPREC` (decimal units, four places by
 /// default).
-fn fmt_d(s: &Session, v: f64) -> String {
+pub(super) fn fmt_d(s: &Session, v: f64) -> String {
     let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
 }
@@ -289,11 +289,11 @@ fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
 /// elevation (ELEVATION) when there is none. Points come from the canvas in 2D; the object
 /// under a snapped point gives its Z back, as AutoCAD's ID and DIST report a snapped point's.
 pub(crate) fn z_at(s: &Session, p: Vec2) -> f64 {
-    let Ok(d) = s.doc() else { return 0.0 };
+    let Ok(d) = s.pick_doc() else { return 0.0 };
     let elevation = d.header.f64("ELEVATION", 0.0);
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
     let space = s.space();
-    crate::select::pick(d, &space, p, ap)
+    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap)
         .and_then(|h| d.entity(h))
         .and_then(|e| entity_z(e, p))
         .filter(|z| z.is_finite())
@@ -627,8 +627,37 @@ fn run_status(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "message": msg }))
 }
 
-fn entity_summary(e: &cadcraft_doc::Entity) -> Value {
-    json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind })
+/// Each block's attribute definitions by tag, built once however many references a query reads.
+type AttDefs<'d> = HashMap<&'d str, BTreeMap<cadcraft_doc::TagKey<'d>, &'d Entity>>;
+
+/// The layer of each of an Insert's attributes (see `Attrib::effective_layer`), in order.
+fn attrib_layers<'d>(d: &'d cadcraft_doc::Drawing, e: &Entity, i: &'d cadcraft_doc::Insert, cache: &mut AttDefs<'d>) -> Vec<String> {
+    if i.attribs.is_empty() {
+        return Vec::new();
+    }
+    let defs = cache.entry(i.block.as_str()).or_insert_with(|| d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default());
+    i.attribs
+        .iter()
+        .map(|a| {
+            let def = defs.get(&cadcraft_doc::TagKey(a.tag.as_str()));
+            a.effective_layer(&e.common, def.map(|de| &de.common))
+        })
+        .collect()
+}
+
+fn entity_summary<'d>(d: &'d cadcraft_doc::Drawing, e: &'d Entity) -> Value {
+    let mut v = json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind });
+    // Each attribute also reports the layer it is on: its `props` only hold what it sets itself.
+    if let EntityKind::Insert(i) = &e.kind
+        && let Some(list) = v.pointer_mut("/geometry/attribs").and_then(Value::as_array_mut)
+    {
+        for (a, layer) in list.iter_mut().zip(attrib_layers(d, e, i, &mut AttDefs::new())) {
+            if let Some(o) = a.as_object_mut() {
+                o.insert("effectiveLayer".into(), json!(layer));
+            }
+        }
+    }
+    v
 }
 
 /// The brief form of an entity (#4581): handle, type, layer and a minimal geometry — a block
@@ -732,7 +761,7 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "entities", false)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
-        o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(e)).collect()));
+        o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(d, e)).collect()));
     }
     Ok(out)
 }
@@ -783,7 +812,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .skip(offset)
         .take(limit)
         .map(|e| {
-            let mut v = if brief { entity_brief(e) } else { entity_summary(e) };
+            let mut v = if brief { entity_brief(e) } else { entity_summary(d, e) };
             if let (Some(x), Some(o)) = (xdata.json(&e.common.xdata), v.as_object_mut()) {
                 o.insert("xdata".into(), x);
             }
@@ -810,11 +839,20 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // `query` is what agents tend to call the filter; without this alias it was silently ignored
     // and every text came back (#3011).
-    let contains = match text("contains")? {
-        Some(c) => Some(c),
-        None => text("query")?,
+    let contains = match (text("contains")?, text("query")?) {
+        (Some(c), Some(q)) if c != q => return Err(bad(CMD, "give `contains` or `query`, not both")),
+        (Some(c), _) => Some(c),
+        (None, q) => q,
     };
     let layer = text("layer")?;
+    // Tags, block names and the layout name are matched as given: lower-casing the whole string
+    // would break names like `Étage 1`, or `ΟΣ` (whose final sigma differs from a lone one).
+    let as_given = |k: &str| -> Result<Option<String>> {
+        given(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, format!("`{k}` must be a string")))).transpose()
+    };
+    let tag = as_given("tag")?;
+    let block = as_given("block")?;
+    let layout = as_given("layout")?;
     let window = given("window")
         .map(|w| {
             let corners: Option<Vec<Vec2>> = w.as_array().filter(|a| a.len() == 2).and_then(|a| a.iter().map(point_value).collect());
@@ -827,25 +865,38 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = count("limit", 200)?;
     let offset = count("offset", 0)?;
     let st = s.state()?;
+    let layout_viewports = match &layout {
+        None => None,
+        Some(_) if st.space.is_paper() => return Err(bad(CMD, "`layout` filters model space texts; switch to model space first")),
+        Some(l) => Some(crate::cmd::layout::areas::layout_viewports(&st.doc, l).ok_or_else(|| bad(CMD, format!("no layout named `{l}`")))?),
+    };
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
+    let mut defs = AttDefs::new();
     for e in store.iter() {
-        if layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
+        // Only an attribute row can be on another layer than its entity: skip the rest before decoding their text.
+        if !matches!(e.kind, EntityKind::Insert(_)) && layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
             continue;
         }
-        let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<&str>| {
+        if (tag.is_some() || block.is_some()) && !matches!(e.kind, EntityKind::Insert(_)) {
+            continue;
+        }
+        let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<(&str, &str)>| {
             let value = value.trim().to_string();
+            let row_layer = tag.map_or(e.common.layer.as_str(), |(_, l)| l);
             if value.is_empty()
+                || layer.as_ref().is_some_and(|l| row_layer.to_lowercase() != *l)
                 || contains.as_ref().is_some_and(|c| !value.to_lowercase().contains(c.as_str()))
                 || window.as_ref().is_some_and(|w| !w.contains(Vec2::new(at.x, at.y)))
+                || layout_viewports.as_ref().is_some_and(|vs| !crate::cmd::layout::areas::shows(vs, Vec2::new(at.x, at.y)))
             {
                 return;
             }
             let mut v = json!({
-                "handle": e.handle.hex(), "type": ty, "layer": e.common.layer, "text": value,
+                "handle": e.handle.hex(), "type": ty, "layer": row_layer, "text": value,
                 "at": [at.x, at.y], "height": height, "rotation": rotation.to_degrees(), "style": style,
             });
-            if let (Some(t), Some(o)) = (tag, v.as_object_mut()) {
+            if let (Some((t, _)), Some(o)) = (tag, v.as_object_mut()) {
                 o.insert("tag".into(), json!(t));
             }
             found.push(v);
@@ -857,14 +908,29 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter().filter(|a| a.shown()) {
+                // A dynamic block reference with values of its own shows an anonymous copy (`*U12`):
+                // it is still a reference to its dynamic block.
+                let refers_to = |b: &str| {
+                    let matches = |name: &str| crate::cmd::blocks::attedit::spec_matches(b, name);
+                    matches(&i.block) || crate::cmd::blocks::bedit::dynamic_definition(&st.doc, &i.block).is_some_and(|n| matches(&n))
+                };
+                if block.as_ref().is_some_and(|b| !refers_to(b)) {
+                    continue;
+                }
+                let layers = attrib_layers(&st.doc, e, i, &mut defs);
+                for (a, layer) in i
+                    .attribs
+                    .iter()
+                    .zip(&layers)
+                    .filter(|(a, _)| a.shown() && tag.as_ref().is_none_or(|t| crate::cmd::blocks::attedit::spec_matches(t, &a.tag)))
+                {
                     // A multiline attribute is placed by its embedded MTEXT; a
                     // single-line one by its baseline (recomputed when spent).
                     let at = match a.multiline_text() {
                         Some(m) => m.insert,
                         None => crate::cmd::ucs::text_origin(&st.doc, &a.text, a.text.rotation),
                     };
-                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some((&a.tag, layer)));
                 }
             }
             EntityKind::MLeader(m) => {
@@ -923,21 +989,23 @@ fn length_prompt() -> Prompt {
 }
 
 /// Feed the Length option's answer: the next point, or `None` when the option was dismissed (Enter).
-fn length_input(pts: &[Vec2], bulges: &[f64], i: Input) -> Result<Option<Vec2>> {
+/// The typed length times `scale` is in the units of `pts`.
+fn length_input(pts: &[Vec2], bulges: &[f64], i: Input, scale: f64) -> Result<Option<Vec2>> {
     let t = match i {
         Input::Text(t) => t,
         _ => return Ok(None),
     };
-    let len = crate::units::parse_distance(&t).filter(|v| v.is_finite()).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
+    let len = crate::units::parse_distance(&t)
+        .map(|v| v * scale)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
     Ok(extend_last(pts, bulges, len))
 }
 
 /// Where the paper point `p`, computed near `last` (an arc option's end point), lies in the model
 /// space of the viewport `last` was picked through (the last of `sources`).
 fn follow_source(sources: &[Option<crate::snap::ViewportPoint>], last: Vec2, p: Vec2) -> Option<crate::snap::ViewportPoint> {
-    let source = sources.last().copied().flatten()?;
-    let point = source.point + (p - last) / source.scale;
-    (source.scale.abs() > 1e-12 && point.is_finite()).then_some(crate::snap::ViewportPoint { point, ..source })
+    sources.last().copied().flatten()?.moved(p - last)
 }
 
 /// Model units apply only when every point was snapped through one and the same viewport.
@@ -972,18 +1040,16 @@ impl Interactive for DistM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(pts) = &mut self.multi {
             if self.length {
-                let model = model_points(&self.sources);
-                if let Some(p) = length_input(model.as_deref().unwrap_or(pts), &self.bulges, i)? {
-                    let source = model.as_ref().and_then(|_| self.sources.last().copied().flatten());
-                    let paper = match (source, pts.last()) {
-                        (Some(source), Some(last)) => *last + (p - source.point) * source.scale,
-                        _ => p,
+                // Every point seen in one viewport: the length is in its model units. The segment is
+                // drawn on the sheet, where the viewport can show the model turned.
+                let source = model_points(&self.sources).and(self.sources.last().copied().flatten());
+                if let Some(p) = length_input(pts, &self.bulges, i, source.map_or(1.0, |source| source.scale))? {
+                    let next = match (source, pts.last()) {
+                        (Some(source), Some(last)) => Some(source.moved(p - *last).ok_or_else(|| bad("dist", "the next point is too large"))?),
+                        _ => None,
                     };
-                    if !paper.is_finite() {
-                        return Err(bad("dist", "the next point is too large"));
-                    }
-                    arcs::push(pts, &mut self.bulges, paper, 0.0);
-                    self.sources.push(source.map(|source| crate::snap::ViewportPoint { point: p, ..source }));
+                    arcs::push(pts, &mut self.bulges, p, 0.0);
+                    self.sources.push(next);
                     let model = model_points(&self.sources);
                     s.echo(format!("Distance = {}", fmt_d(s, path_len(model.as_deref().unwrap_or(pts), &self.bulges))));
                 }
@@ -1379,7 +1445,7 @@ impl Interactive for AreaM {
             return Ok(self.object_input(s, i));
         }
         if self.length {
-            if let Some(p) = length_input(&self.pts, &self.bulges, i)? {
+            if let Some(p) = length_input(&self.pts, &self.bulges, i, 1.0)? {
                 arcs::push(&mut self.pts, &mut self.bulges, p, 0.0);
             }
             self.length = false;

@@ -143,6 +143,13 @@ pub struct LispState {
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
+    /// The name a routine started by typing its `c:` command repeats as: once the routine ends, that
+    /// is the last command again, whatever commands the routine ran, unless a person started one
+    /// meanwhile (#4193).
+    ///
+    /// Only handed to the routine that starts next ([`Session::lisp_start`] moves it into the
+    /// [`Run`]), so it lives and dies with that run.
+    pub(crate) repeat_as: Option<String>,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
@@ -203,12 +210,30 @@ impl std::fmt::Debug for LispState {
     }
 }
 
+/// Where an input goes, as a paused routine counts it: noted before the input is fed, as a transparent command may
+/// end with it.
+#[derive(Clone, Copy)]
+pub(crate) struct InputTarget {
+    /// It is for a transparent command.
+    nested: bool,
+    /// [`Session::refusals`] before it.
+    refusals: u64,
+    /// The selection at the prompt kept it as a corner (of a window, a polygon or a fence).
+    pub(crate) corner: bool,
+}
+
 /// A routine on its way: the machine, what it waits for, and its undo step.
 struct Run {
     machine: Machine,
     /// The drawing it runs in.
     uid: u64,
     waiting: Option<Need>,
+    /// How many point modifiers were pending when the `pause` it waits at began.
+    pause_mods: usize,
+    /// Whether the `pause` it waits at began inside a transparent command.
+    pause_nested: bool,
+    /// Whether the `pause` it waits at began with a selection waiting for a corner (`"_W" pause pause`).
+    pause_corner: bool,
     /// A command-line expression: its value is printed at the end.
     print: bool,
     /// Undo label: the command (`c:` function) or "LISP".
@@ -227,6 +252,10 @@ struct Run {
     deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
+    /// The command name this run repeats as when it ends (a `c:` command typed at the command line).
+    repeat_as: Option<(String, u64)>,
+    /// The commands a person had started when this run began (`Session::person_starts`).
+    person_starts: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
     /// A file loaded by [`Session::lisp_load`] that was still waiting when the load call returned:
@@ -287,6 +316,11 @@ impl Session {
     /// A routine is running (possibly waiting for input).
     pub fn lisp_running(&self) -> bool {
         self.lisp.active
+    }
+
+    /// The person's command count when the run on its way began.
+    pub(crate) fn lisp_person_starts(&self) -> Option<u64> {
+        self.lisp.run.as_ref().map(|r| r.person_starts)
     }
 
     /// A prompt waits for input: a command's, or a LISP routine's `get…` function. Clicks and
@@ -364,6 +398,9 @@ impl Session {
             machine,
             uid,
             waiting: None,
+            pause_mods: 0,
+            pause_nested: false,
+            pause_corner: false,
             print,
             label,
             before,
@@ -372,6 +409,8 @@ impl Session {
             answer,
             deferred: false,
             steps: 0,
+            repeat_as: self.lisp.repeat_as.take().map(|name| (name, self.person_starts)),
+            person_starts: self.person_starts,
             handler: false,
             load: None,
             stopped: None,
@@ -552,6 +591,10 @@ impl Session {
                         continue;
                     }
                     run.waiting = Some(Need::Pause);
+                    run.pause_mods = self.pending_mods();
+                    run.pause_nested = self.suspended.is_some();
+                    // (the corner a transparent command of the routine's works out is for the selection it put aside)
+                    run.pause_corner = self.awaits_corner() || self.suspended_input.awaits_corner();
                     self.lisp.run = Some(run);
                     return;
                 }
@@ -623,6 +666,16 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
+        // A command a person started while the routine waited is the newer one: it stays.
+        if let Some((name, starts)) = run.repeat_as.take() {
+            if starts == self.person_starts {
+                self.last_command = Some(name.clone());
+                self.repeat_lisp = Some((name, run.uid));
+            } else if let Some(last) = self.person_last.clone() {
+                // The routine's own commands ran after it: the person's command is the repeat.
+                self.last_command = Some(last);
+            }
+        }
         let (deferred, handler) = (run.deferred, run.handler);
         let loaded = run.load.take();
         self.lisp.active = false;
@@ -836,14 +889,36 @@ impl Session {
         true
     }
 
-    /// After the running command took an input: a routine paused for it carries on.
-    pub(crate) fn lisp_after_command_input(&mut self) {
-        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause))) {
-            if let Some(r) = self.lisp.run.as_mut() {
-                r.waiting = None;
-                r.machine.resume(Value::Nil);
-            }
+    /// Where an input is about to go, for [`Self::lisp_after_command_input`].
+    pub(crate) fn input_target(&self) -> InputTarget {
+        InputTarget { nested: self.suspended.is_some(), refusals: self.refusals, corner: false }
+    }
+
+    /// After an input at the running command: a routine paused for it carries on. `to` is where the input went
+    /// ([`Self::input_target`], taken before it) and `taken` is what took it ([`Self::modifier_input`]). The pause
+    /// goes on waiting after an input the command refused, and after one for a transparent command started during the
+    /// pause. A point modifier the routine gave itself (`"_from" pause`) is what the pause waits for; one the user
+    /// added at the pause only helps to make its point, so it goes on waiting then too. In the same way a corner
+    /// answers a pause for a window the routine began, and not one for a whole selection.
+    pub(crate) fn lisp_after_command_input(&mut self, to: InputTarget, taken: Option<usize>) {
+        let pending = self.pending_mods();
+        let nested = self.suspended.is_some();
+        let refused = self.refusals != to.refusals;
+        let awaits_corner = self.awaits_corner();
+        let Some(r) = self.lisp.run.as_mut().filter(|r| matches!(r.waiting, Some(Need::Pause))) else { return };
+        let awaited = !to.nested || r.pause_nested;
+        let given = taken.is_some_and(|depth| depth <= r.pause_mods) || (to.corner && r.pause_corner);
+        if !refused && awaited && given {
+            r.waiting = None;
+            r.machine.resume(Value::Nil);
             self.lisp_drive();
+        } else {
+            // A modifier or a transparent command of the routine's own that is gone (a snap that found nothing,
+            // CAL ending with a value) is no longer waited for.
+            r.pause_mods = r.pause_mods.min(pending);
+            r.pause_nested &= nested;
+            // (inside a transparent command the selection is put aside, and comes back when that ends)
+            r.pause_corner &= nested || awaits_corner;
         }
     }
 

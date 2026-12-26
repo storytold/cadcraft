@@ -41,7 +41,6 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
         | EntityKind::Dimension(_)
         | EntityKind::AttDef(_)
         | EntityKind::Table(_)
-        | EntityKind::Tolerance(_)
         | EntityKind::MLeader(_)
         | EntityKind::Image(_)
         | EntityKind::Unknown(_)
@@ -63,6 +62,7 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
                 None => vec![vec![c[0], c[1], c[2], c[3], c[0]]],
             }
         }
+        EntityKind::Tolerance(t) => frame_lines(cadcraft_render::tolerance_in(d, t)),
         // An OLE object's frame is drawn, so it is picked on its outline (the corners the extents and
         // the renderer use); a frame with no width or height is drawn as a line, so it is picked as
         // one. It stays out of prims(), which TRIM, object snap and the dimension commands read.
@@ -244,7 +244,9 @@ fn object_weight(e: &Entity) -> usize {
         EntityKind::Polyline3d(p) => p.points.len(),
         EntityKind::Spline(s) => 8 * s.control.len().max(s.fit.len()),
         EntityKind::Text(t) => 30 * t.value.len().max(1),
-        EntityKind::MText(_) | EntityKind::AttDef(_) => 300,
+        EntityKind::MText(t) => 30 * t.contents.len().max(10),
+        EntityKind::AttDef(_) => 300,
+        EntityKind::Tolerance(t) => 30 * t.text.len().max(10),
         EntityKind::Hatch(h) => {
             let boundary: usize = h.loops.iter().map(|l| l.vertices.len()).sum();
             if h.solid {
@@ -275,6 +277,12 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
     fn add(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, left: &mut usize) -> bool {
         if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
             return false;
+        }
+        for a in &ins.attribs {
+            *left = left.saturating_sub(30 * a.text.value.len().max(1));
+            if *left == 0 {
+                return true;
+            }
         }
         let Some(blk) = d.block(&ins.block) else { return false };
         if blk.entities.is_empty() {
@@ -1030,6 +1038,14 @@ pub(crate) fn entity_distance_within(d: &Drawing, e: &Entity, p: Vec2, tol: f64,
 /// entity ([`hit_polylines_in`]). A distance over `reach` may come back as any larger value (a
 /// pick only asks whether the object is within its aperture).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64, reach: f64) -> f64 {
+    // A tolerance frame is hit on its lines and inside its cells.
+    if let EntityKind::Tolerance(t) = &e.kind {
+        let g = cadcraft_render::tolerance_in(d, t);
+        if g.rows.iter().any(|r| point_in_polygon(r, p)) {
+            return 0.0;
+        }
+        return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+    }
     // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
     // not the document's box, which reaches past the letters.
     let drawn = drawn_text_box(d, e);
@@ -1046,8 +1062,7 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
     } else {
         hit_polylines_in(d, e, view, tol).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
     };
-    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
-        || matches!(e.kind, EntityKind::Tolerance(_));
+    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_));
     let inside = match &drawn {
         Some(outline) => point_in_polygon(outline, p),
         None => filled && entity_bounds(d, e, 0).contains(p),
@@ -1566,10 +1581,24 @@ fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
 
+/// The lines a feature control frame draws around its cells; a frame with no text is the point it
+/// stands at.
+fn frame_lines(g: cadcraft_doc::GdtLayout) -> Vec<Vec<Vec2>> {
+    if g.rows.is_empty() {
+        return vec![closed(g.bounds.corners())];
+    }
+    g.frame.into_iter().filter_map(|p| if let cadcraft_doc::GdtPrim::Line(l) = p { Some(l) } else { None }).collect()
+}
+
 /// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
-/// including a multileader's text content. Use the same bounds for a scan and for the spatial
-/// index.
+/// including a multileader's text content. A tolerance frame's are measured with its font: the
+/// document's box ([`entity_bounds`]) only estimates the width of its text. Use the same bounds for
+/// a scan and for the spatial index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    if let EntityKind::Tolerance(t) = &e.kind {
+        let frame = cadcraft_render::tolerance_in(d, t).bounds;
+        return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
+    }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
@@ -1636,6 +1665,54 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// holds these. A selection that only has to touch the text tests the box alone.
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
     drawn_text_placed(d, e).map(|(strokes, _, _)| strokes)
+}
+
+/// Whether the block reference `ins` carries attributes or draws text or a tolerance frame
+/// (directly or in a nested block, including inside a proxy's graphics).
+fn insert_has_text_or_tolerance(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
+    fn walk(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, seen: &mut std::collections::HashSet<String>) -> bool {
+        if !ins.attribs.is_empty() {
+            return true;
+        }
+        if depth >= cadcraft_doc::MAX_BLOCK_DEPTH || !seen.insert(ins.block.to_ascii_uppercase()) {
+            return false;
+        }
+        let Some(blk) = d.block(&ins.block) else { return false };
+        blk.entities.iter().any(|be| has_part(d, be, depth, seen))
+    }
+    fn has_part(d: &Drawing, be: &Entity, depth: usize, seen: &mut std::collections::HashSet<String>) -> bool {
+        match &be.kind {
+            EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Tolerance(_) => true,
+            EntityKind::Insert(inner) => walk(d, inner, depth + 1, seen),
+            EntityKind::Unknown(u) => u.graphics.iter().any(|g| has_part(d, g, depth, seen)),
+            _ => false,
+        }
+    }
+    walk(d, ins, 0, &mut std::collections::HashSet::new())
+}
+
+/// Drawn finite polylines for an entity whose document box ([`entity_bounds`]) can overestimate
+/// what is actually drawn: top-level text, tolerance frames, and block references holding them.
+/// Heavy references are skipped so hostile arrays or deep block trees stay bounded.
+fn window_drawn_polylines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, tol: f64) -> Option<Vec<Vec<Vec2>>> {
+    if let Some(strokes) = drawn_text(d, e) {
+        return Some(strokes);
+    }
+    let polys = match &e.kind {
+        EntityKind::Tolerance(_) if object_weight(e) < HEAVY => {
+            let list = cadcraft_render::build_entities(
+                d,
+                std::iter::once(e),
+                &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+            );
+            insert_polylines(&list).finite_vecs()
+        }
+        EntityKind::Insert(ins) if insert_has_text_or_tolerance(d, ins) && !heavy(d, ins) => {
+            insert_lines(d, e, tol, view.frozen()).polys.finite_vecs()
+        }
+        _ => return None,
+    };
+    (!polys.is_empty() && polys.iter().any(|pl| !pl.is_empty()) && polys.iter().flatten().all(|p| p.is_finite())).then_some(polys)
 }
 
 /// The box a click picks a top-level TEXT or ATTDEF in: around what it draws ([`drawn_text`]) and
@@ -1932,12 +2009,15 @@ fn in_window_in<'a>(
     if !infinite && bx.contains_box(&eb) {
         return true;
     }
-    // A window also holds a text whose box it doesn't hold when it holds what the text draws
-    // ([`drawn_text`], #3731). Only a text whose box reaches into the window is shaped.
+    // A window also holds a text, tolerance frame, or block reference holding them whose box it
+    // doesn't hold when it holds what is actually drawn ([`window_drawn_polylines`], #3731, #4950).
     if !crossing {
         return !infinite
             && eb.intersects(bx)
-            && drawn_text(d, e).is_some_and(|strokes| bx.contains_box(&Bounds2::from_points(strokes.into_iter().flatten())));
+            && window_drawn_polylines(d, e, view, tol).is_some_and(|polys| {
+                let b = Bounds2::from_points(polys.into_iter().flatten());
+                !b.is_empty() && bx.contains_box(&b)
+            });
     }
     if !infinite && !outline_in(d, e, view, eb).intersects(bx) {
         return false;
@@ -2238,10 +2318,10 @@ fn polygon_hits(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], cr
         let mut hit = boxed
             && (test(&selection_polylines_of(d, e, &mut view, tol, turned_window && !crossing))
                 || (crossing && eb.contains_box(&pb) && wholly_inside(d, e, &mut view, tol, poly)));
-        // A window polygon also holds a text whose box it doesn't hold when it holds what the text
-        // draws ([`drawn_text`], #3731).
-        if !hit && !crossing && eb.intersects(&pb) {
-            hit = drawn_text(d, e).is_some_and(|strokes| test(&strokes));
+        // A window polygon also holds a text, tolerance frame, or block reference holding them
+        // whose box it doesn't hold when it holds what is actually drawn (#3731, #4950).
+        if !hit && !crossing && eb.intersects(&probe) {
+            hit = window_drawn_polylines(d, e, &view, tol).is_some_and(|polys| test(&polys));
         }
         if !hit && turned_window && crossing {
             hit = turned_window_inside(d, e, &eb, &pb, poly)

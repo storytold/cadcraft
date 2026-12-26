@@ -8,9 +8,10 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
+use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{
-    Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, TextStyle, XrefStatus,
+    Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, RawTag, TextStyle, XrefStatus,
 };
 use serde_json::json;
 
@@ -374,6 +375,34 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
 }
 
+/// Bind renames the xref's linetypes, and the layers LAYERP brings back follow: a layer put back
+/// is on the linetype under its bound name, not on a name the drawing no longer has.
+#[test]
+fn layerp_follows_the_linetypes_bind_renames() {
+    hooks();
+    let dir = folder("bind-layerp");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound) in [(false, "site$0$Walls"), (true, "Walls")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        // LAYON keeps a copy of the layers as they were, with Walls off, for LAYERP.
+        s.execute("layer.set", &json!({ "name": "site|Walls", "on": false })).unwrap();
+        s.execute("layon", &json!({})).unwrap();
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layerp", &json!({})).unwrap();
+        let d = s.doc().unwrap();
+        let l = d.layer(bound).unwrap();
+        assert!(!l.on, "insert {insert}: LAYERP put {bound} back");
+        assert!(d.linetype(&l.linetype).is_some(), "insert {insert}: {bound} is on {}, which the drawing has", l.linetype);
+        assert!(!l.linetype.eq_ignore_ascii_case("Continuous"), "insert {insert}: {bound} keeps its dashes");
+    }
+}
+
 /// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
 #[test]
 fn a_layer_state_follows_the_layers_bind_renames() {
@@ -396,6 +425,170 @@ fn a_layer_state_follows_the_layers_bind_renames() {
         let l = s.doc().unwrap().layer(bound).unwrap();
         assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
     }
+}
+
+fn raw(tags: &[(i32, &str)]) -> Vec<RawTag> {
+    tags.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect()
+}
+
+/// The text of the xdata kept for a table record, empty without any.
+fn kept_note(d: &Drawing, kind: &str, name: &str) -> String {
+    let extra = d.foreign.records.get(&(kind.to_string(), name.to_string()));
+    extra.and_then(|x| x.xdata.iter().find(|t| t.code == 1000)).map(|t| t.value.clone()).unwrap_or_default()
+}
+
+/// The linetype named by the record in a layer's kept extension dictionary.
+fn linetype_in_dictionary(d: &Drawing, layer: &str) -> Option<String> {
+    let object = |h: Handle| d.foreign.objects.iter().find(|o| o.handle == h);
+    let handle = |o: &ForeignObject, code: i32| o.tags.iter().find(|t| t.code == code).and_then(|t| Handle::parse_hex(t.value.trim()));
+    let dictionary = object(d.foreign.records.get(&("LAYER".to_string(), layer.to_string()))?.xdict?)?;
+    let linetype = handle(object(handle(dictionary, 360)?)?, 340)?;
+    d.foreign.targets.get(&linetype).filter(|k| k.0 == "LTYPE").map(|k| k.1.clone())
+}
+
+/// Bind keeps what the host's file has for the xref's layers beyond CADCraft's model, as RENAME
+/// does: xdata, and an extension dictionary whose record names a linetype of the xref.
+#[test]
+fn bind_keeps_the_xdata_and_extension_dictionary_of_the_xrefs_layers() {
+    hooks();
+    let dir = folder("bind-kept");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    site.layers.push(Layer { name: "Doors".into(), ..Layer::default() });
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    let mut own = host_with(&[("site.dxf", false)]);
+    own.linetypes.push(Linetype::simple("Fence", "Fence", &[1.0, -1.0]));
+    own.layers.push(Layer { name: "Doors".into(), ..Layer::default() });
+    save(&own, &host);
+
+    // The host's file gets the kept data on the layers it lists for the xref.
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    let layer = |name: &str| ("LAYER".to_string(), name.to_string());
+    let note = |text: &str| raw(&[(1001, "ACME_TAGS"), (1000, text)]);
+    f.records.insert(layer("SITE|WALLS"), ForeignExtra { xdict: Some(Handle(0x7F00)), xdata: note("walls"), ..Default::default() });
+    f.records.insert(layer("SITE|DOORS"), ForeignExtra { xdata: note("xref doors"), ..Default::default() });
+    f.records.insert(layer("DOORS"), ForeignExtra { xdata: note("host doors"), ..Default::default() });
+    f.targets.insert(Handle(0x7E00), layer("SITE|WALLS"));
+    f.targets.insert(Handle(0x7E01), ("LTYPE".into(), "SITE|FENCE".into()));
+    let dictionary = raw(&[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "ACME_LINETYPE"), (360, "7F01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F00), kind: "DICTIONARY".into(), tags: dictionary });
+    let record = raw(&[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F01), kind: "XRECORD".into(), tags: record });
+    s.execute("qsave", &json!({})).unwrap();
+
+    for (insert, walls, doors, linetype, doors_note) in
+        [(false, "SITE$0$WALLS", "SITE$0$DOORS", "SITE$0$FENCE", "xref doors"), (true, "WALLS", "DOORS", "FENCE", "host doors")]
+    {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        let d = s.doc().unwrap();
+        assert_eq!(kept_note(d, "LAYER", "SITE|WALLS"), "walls", "the host's file has it");
+        assert_eq!(linetype_in_dictionary(d, "SITE|WALLS").as_deref(), Some("SITE|FENCE"), "the host's file has it");
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        let out = dir.join(format!("bound-{insert}.dxf"));
+        save(s.doc().unwrap(), &out);
+        let d = cadcraft_io::read(&std::fs::read(&out).unwrap(), "bound.dxf").unwrap();
+        assert_eq!(kept_note(&d, "LAYER", walls), "walls", "insert: {insert}");
+        assert_eq!(linetype_in_dictionary(&d, walls).as_deref(), Some(linetype), "insert: {insert}");
+        assert_eq!(kept_note(&d, "LAYER", doors), doors_note, "insert: {insert}: a layer of the host keeps its own");
+        assert_eq!(kept_note(&d, "LAYER", "DOORS"), "host doors", "insert: {insert}");
+    }
+}
+
+/// The linetypes, text styles and dimension styles a host's file lists for an xref keep their
+/// xdata through Bind too.
+#[test]
+fn bind_keeps_the_xdata_of_the_xrefs_linetypes_and_styles() {
+    let mut d = Drawing::new_metric();
+    let mut site = Block::new("site");
+    site.xref_path = Some("site.dxf".into());
+    site.xref_status = XrefStatus::Loaded;
+    d.blocks.insert("site".into(), Arc::new(site));
+    d.linetypes.push(Linetype { name: "site|Own".into(), ..Linetype::simple("Own", "Own", &[0.5, -0.25]) });
+    d.text_styles.push(TextStyle { name: "site|Own".into(), ..TextStyle::default() });
+    d.dim_styles.push(DimStyle { name: "site|Own".into(), ..DimStyle::default() });
+    let kinds = ["LTYPE", "STYLE", "DIMSTYLE"];
+    for kind in kinds {
+        let extra = ForeignExtra { xdata: raw(&[(1001, "ACME_TAGS"), (1000, kind)]), ..Default::default() };
+        Arc::make_mut(&mut d.foreign).records.insert((kind.into(), "SITE|OWN".into()), extra);
+    }
+    let mut s = Session::empty();
+    s.open_drawing(d, "host", None);
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let saved = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    for kind in kinds {
+        assert_eq!(kept_note(&saved, kind, "SITE$0$OWN"), kind);
+    }
+}
+
+/// Detach forgets what the host's file has for the xref's symbols: another file attached under the
+/// same name doesn't get it, in Bind either. Another xref keeps its own, and undo brings it back.
+#[test]
+fn detach_forgets_the_kept_data_of_the_xrefs_symbols() {
+    hooks();
+    let dir = folder("detach-kept");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    site.text_styles.push(TextStyle { name: "Fence".into(), ..TextStyle::default() });
+    site.dim_styles.push(DimStyle { name: "Fence".into(), ..DimStyle::default() });
+    save(&site, &dir.join("site.dxf"));
+    save(&site, &dir.join("yard.dxf"));
+    // Another file of the same name, with symbols of the same names.
+    std::fs::create_dir(dir.join("other")).unwrap();
+    save(&site, &dir.join("other").join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false), ("yard.dxf", false)]), &host);
+
+    // The host's file has xdata on both xrefs' layers, and yard's names a linetype of site.
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let key = |kind: &str, name: &str| (kind.to_string(), name.to_string());
+    let note = |text: &str| raw(&[(1001, "ACME_TAGS"), (1000, text)]);
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    f.records.insert(key("LAYER", "SITE|WALLS"), ForeignExtra { xdata: note("site"), ..Default::default() });
+    f.records.insert(key("LAYER", "YARD|WALLS"), ForeignExtra { xdict: Some(Handle(0x7F00)), xdata: note("yard"), ..Default::default() });
+    f.targets.insert(Handle(0x7E00), key("LAYER", "YARD|WALLS"));
+    f.targets.insert(Handle(0x7E01), key("LTYPE", "SITE|FENCE"));
+    let dictionary = raw(&[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "ACME_LINETYPE"), (360, "7F01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F00), kind: "DICTIONARY".into(), tags: dictionary });
+    let record = raw(&[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01")]);
+    f.objects.push(ForeignObject { handle: Handle(0x7F01), kind: "XRECORD".into(), tags: record });
+    s.execute("qsave", &json!({})).unwrap();
+
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let d = s.doc_mut().unwrap();
+    assert_eq!(kept_note(d, "LAYER", "SITE|WALLS"), "site", "the host's file has it");
+    assert_eq!(linetype_in_dictionary(d, "YARD|WALLS").as_deref(), Some("SITE|FENCE"), "the host's file has it");
+    // CADCraft doesn't save an xref's styles in the host; another application's file can have them.
+    for kind in ["LTYPE", "STYLE", "DIMSTYLE"] {
+        Arc::make_mut(&mut d.foreign).records.insert(key(kind, "SITE|FENCE"), ForeignExtra { xdata: note(kind), ..Default::default() });
+    }
+    let before = d.foreign.clone();
+
+    let detach = json!({ "option": "detach", "names": "site" });
+    s.execute("-xref", &detach).unwrap();
+    assert!(s.undo().unwrap().is_some());
+    assert!(s.doc().unwrap().foreign == before, "undo brings the kept data back");
+
+    s.execute("-xref", &detach).unwrap();
+    s.execute("xattach", &json!({ "path": "other/site.dxf" })).unwrap();
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let out = dir.join("bound.dxf");
+    save(s.doc().unwrap(), &out);
+    let d = cadcraft_io::read(&std::fs::read(&out).unwrap(), "bound.dxf").unwrap();
+    assert!(d.layer("site$0$Walls").is_some() && d.linetype("site$0$Fence").is_some());
+    assert!(d.text_style("site$0$Fence").is_some() && d.dim_style("site$0$Fence").is_some());
+    for (kind, name) in [("LAYER", "SITE$0$WALLS"), ("LTYPE", "SITE$0$FENCE"), ("STYLE", "SITE$0$FENCE"), ("DIMSTYLE", "SITE$0$FENCE")] {
+        assert_eq!(kept_note(&d, kind, name), "", "{kind}: the detached file's data");
+    }
+    assert_eq!(kept_note(&d, "LAYER", "YARD|WALLS"), "yard", "another xref keeps its own");
+    assert_eq!(linetype_in_dictionary(&d, "YARD|WALLS"), None, "the linetype it named is gone");
 }
 
 fn xbind_layer_fixture(tag: &str, layer_collision: bool, linetype_collision: bool) -> (TempDir, Session) {

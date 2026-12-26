@@ -260,6 +260,7 @@ fn a_layout_viewport_cuts_the_image_to_its_outline() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };

@@ -670,6 +670,7 @@ fn chspace_json_and_command_line() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -1521,7 +1522,7 @@ fn drawn(chain: &Chain, m: usize) -> (Vec2, Vec2) {
 /// are of chains.
 #[test]
 fn pedit_join_corners_keep_their_rules_over_generated_chains() {
-    use super::pedit::meet_lines_at_corners;
+    use super::pedit::{JoinType, meet_lines_at_corners};
     const CASES: usize = 4000;
     let fuzz = 1.0;
     let mut seed = 3784_u64;
@@ -1529,10 +1530,10 @@ fn pedit_join_corners_keep_their_rules_over_generated_chains() {
     for case in 0..CASES {
         let input = corner_chain(&mut seed);
         let mut out = input.clone();
-        meet_lines_at_corners(&mut out, fuzz);
+        meet_lines_at_corners(&mut out, fuzz, JoinType::Extend);
         let reversed = input.reversed();
         let mut out_reversed = reversed.clone();
-        meet_lines_at_corners(&mut out_reversed, fuzz);
+        meet_lines_at_corners(&mut out_reversed, fuzz, JoinType::Extend);
         let again = out_reversed.reversed();
         // The same to the last bit; a closed chain may start at another of its segments.
         let turn = if input.closed { again.segs.iter().position(|s| out.segs.first() == Some(s)).unwrap_or(0) } else { 0 };
@@ -1589,7 +1590,7 @@ fn pedit_join_corners_run_a_line_its_own_way_from_a_neighbour_that_keeps_its_end
     let input = Chain { segs: lines.iter().map(|l| Segment::Line(*l)).collect(), closed: false };
     for chain in [input.clone(), input.reversed()] {
         let mut out = chain.clone();
-        super::pedit::meet_lines_at_corners(&mut out, 1.0);
+        super::pedit::meet_lines_at_corners(&mut out, 1.0, super::pedit::JoinType::Extend);
         let lines: Vec<Line> = chain.segs.iter().filter_map(|s| if let Segment::Line(l) = s { Some(*l) } else { None }).collect();
         let at = segment_of_each(&lines, &out);
         let points: Vec<Vec2> = out.vertices().iter().map(|v| v.p).collect();

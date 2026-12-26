@@ -52,7 +52,7 @@ fn cache_for(ctx: &egui::Context, key: (u64, u64, usize, usize, i64), doc: &Draw
 /// and the grey around it included.
 pub(super) fn shown(app: &CadApp) -> Option<&Comparison> {
     let st = app.session.state().ok()?;
-    app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.mspace.is_none())
+    app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.active_viewport().is_none())
 }
 
 /// Draw the comparison over the canvas when it was made for the drawing and tab shown.

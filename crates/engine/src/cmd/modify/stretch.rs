@@ -149,7 +149,7 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
-        let hs = crate::select::select_fence_crossings_in(s.doc()?, &space, s.viewport_frozen(), &fence);
+        let hs = crate::select::select_fence_crossings_in(&*s.pick_doc()?, &space, s.viewport_frozen(), &fence);
         if d == Vec2::ZERO {
             return Ok(json!({ "stretched": 0 }));
         }
@@ -157,12 +157,12 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
-        (crate::select::select_polygon_in(s.doc()?, &space, s.viewport_frozen(), &poly, true), StretchArea::Polygon(poly))
+        (crate::select::select_polygon_in(&*s.pick_doc()?, &space, s.viewport_frozen(), &poly, true), StretchArea::Polygon(poly))
     } else {
         let w = points_param(p, "window").ok_or_else(|| bad("stretch", "`window` [[x,y],[x,y]], `polygon` or `fence` is required"))?;
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return Err(bad("stretch", "window needs 2 corners")) };
         let bx = cadcraft_geom::Bounds2::new(*a, *b);
-        (crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), bx, true), StretchArea::Box(bx))
+        (crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, true), StretchArea::Box(bx))
     };
     if d == Vec2::ZERO {
         return Ok(json!({ "stretched": 0 }));
@@ -252,7 +252,7 @@ impl StretchM {
     /// of two) the mode is dropped.
     fn finish_mode(&mut self, s: &mut Session, m: SelectMode) -> Result<()> {
         let space = s.space();
-        let drawing = s.doc()?;
+        let drawing = &*s.pick_doc()?;
         let frozen = s.viewport_frozen();
         let selected = if m.kind == SelectKind::Fence && m.pts.len() >= 2 {
             Some(crate::select::select_fence_crossings_in(drawing, &space, frozen, &m.pts))
@@ -314,7 +314,7 @@ impl StretchM {
                 Some(c) => {
                     let bx = cadcraft_geom::Bounds2::new(c, p);
                     let space = s.space();
-                    let mut hs = crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), bx, p.x < c.x);
+                    let mut hs = crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, p.x < c.x);
                     if !self.removing {
                         if p.x < c.x {
                             add_mline_vertex_hits(s, &StretchArea::Box(bx), &mut hs);

@@ -175,6 +175,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::wblock::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::layout_template::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::attdefdlg::route(app, id, params) {
         return Some(r);
     }
@@ -377,6 +380,16 @@ const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
 };
 
+const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Thai font, so the interface stays in English. Use the desktop app for Thai."
+} else if cfg!(windows) {
+    "No Thai font is installed, so the interface stays in English. Install one (Leelawadee UI or Tahoma) and restart CADCraft to use Thai."
+} else if cfg!(target_os = "macos") {
+    "No Thai font is installed, so the interface stays in English. Install one (Thonburi or Ayuthaya) and restart CADCraft to use Thai."
+} else {
+    "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -399,6 +412,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             "bn" => NO_BANGLA_FONT,
+            "th" => NO_THAI_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -966,8 +980,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key
 /// equivalents (⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z) before any window sees them: while a text field has
 /// the keyboard, in the main window or a floating panel's own window, the field gets the key
-/// and the drawing command does not run.
+/// and the drawing command does not run. File > Close (⌘W) closes the front window as it does in
+/// other Mac apps: an open dialog, and the drawing when there is none.
 pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
+    if id == "close" && app.ui.dialog.is_some() && !app.shows_modal() {
+        // A question in front of the dialog waits for its answer.
+        if !crate::docking::native_input_blocked(app, ctx) {
+            app.close_dialog = crate::dialogs::Close::Asked;
+        }
+        return;
+    }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
         activate(app, id);
         return;
