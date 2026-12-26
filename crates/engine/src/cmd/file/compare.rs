@@ -25,7 +25,7 @@ mod export;
 pub const MAX_OBJECTS: usize = 200_000;
 /// Objects listed per kind of difference in the JSON result.
 const MAX_LISTED: usize = 1000;
-/// Block definition objects hashed into a reference's signature, per comparison.
+/// Block definition objects hashed into a reference's signature, per drawing.
 const MAX_BLOCK_WORK: usize = 1_000_000;
 /// The change areas: the extents are cut into at most this many cells per side.
 const GRID: usize = 32;
@@ -57,7 +57,7 @@ pub struct Comparison {
     pub changed: Vec<(Handle, Handle)>,
     /// Objects found in both.
     pub common: usize,
-    /// More than [`MAX_OBJECTS`] objects: the rest were not compared.
+    /// The object or block-definition work budget was exceeded: not everything was compared.
     pub truncated: bool,
     /// Areas holding differences, in reading order (top to bottom, left to right).
     pub regions: Vec<Bounds2>,
@@ -170,6 +170,9 @@ struct Signer<'a> {
     /// The deepest level reached in the block being signed.
     reached: usize,
     work: usize,
+    work_limit: usize,
+    /// An object in a block definition was left out at the work limit.
+    block_truncated: bool,
     /// When set, a block's signature also covers its base point, units, annotative and overlay
     /// flags and xref file, with relative xref, image and data link paths taken from the folder
     /// given, and the
@@ -182,7 +185,17 @@ struct Signer<'a> {
 
 impl<'a> Signer<'a> {
     fn new(d: &'a Drawing) -> Self {
-        Signer { d, contents: HashMap::new(), blocks: HashMap::new(), cut: HashMap::new(), reached: 0, work: 0, frames: None }
+        Signer {
+            d,
+            contents: HashMap::new(),
+            blocks: HashMap::new(),
+            cut: HashMap::new(),
+            reached: 0,
+            work: 0,
+            work_limit: MAX_BLOCK_WORK,
+            block_truncated: false,
+            frames: None,
+        }
     }
     /// A signer whose block signatures also cover what changes how a reference draws the block.
     fn with_frames(d: &'a Drawing, folder: Option<&'a std::path::Path>) -> Self {
@@ -265,7 +278,8 @@ impl<'a> Signer<'a> {
             (format!("{:?}", b.base), b.units, b.annotative, b.xref_overlay, xref).hash(&mut h);
         }
         for e in b.entities.iter() {
-            if self.work >= MAX_BLOCK_WORK {
+            if self.work >= self.work_limit {
+                self.block_truncated = true;
                 break;
             }
             self.work += 1;
@@ -369,13 +383,37 @@ struct Obj<'a> {
     xdata: u64,
 }
 
-fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut bool) -> Vec<Obj<'a>> {
-    let mut sg = Signer::new(d);
+/// Which budgets left part of the drawing unexamined.
+#[derive(Clone, Copy, Default)]
+struct Truncation {
+    objects: bool,
+    blocks: bool,
+}
+
+impl Truncation {
+    fn any(self) -> bool {
+        self.objects || self.blocks
+    }
+
+    fn notes(self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.objects {
+            notes.push(format!("only the first {MAX_OBJECTS} objects of each drawing were compared"));
+        }
+        if self.blocks {
+            notes.push(format!("the block definition work limit of {MAX_BLOCK_WORK} objects per drawing was reached; some block contents were not compared"));
+        }
+        notes
+    }
+}
+
+fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut Truncation, block_limit: usize) -> Vec<Obj<'a>> {
+    let mut sg = Signer { work_limit: block_limit, ..Signer::new(d) };
     let Some(store) = d.space(space) else { return Vec::new() };
     let mut out = Vec::new();
     for e in store.iter() {
         if out.len() >= MAX_OBJECTS {
-            *truncated = true;
+            truncated.objects = true;
             break;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -384,6 +422,7 @@ fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut bool)
         }
         out.push(Obj { e, geom: sg.geometry(&e.kind), props: properties(e), xdata: h.finish() });
     }
+    truncated.blocks |= sg.block_truncated;
     out
 }
 
@@ -394,7 +433,7 @@ struct Diff {
     /// (here, there, geometry differs, properties differ, applications whose xdata differs).
     changed: Vec<(Handle, Handle, bool, bool, Vec<String>)>,
     common: usize,
-    truncated: bool,
+    truncated: Truncation,
 }
 
 /// Pair the objects left with equal geometry and properties (and equal xdata, when `exact`),
@@ -425,9 +464,13 @@ fn pair_equal<'o, 'd>(a: &'o [Obj<'d>], b: &'o [Obj<'d>], a_left: &mut [bool], b
 
 /// Compare `cur`'s `space` with the same space of `other`, with the objects' xdata when `xdata`.
 fn diff(cur: &Drawing, other: &Drawing, space: &Space, xdata: bool) -> Diff {
-    let mut truncated = false;
-    let a = objects(cur, space, xdata, &mut truncated);
-    let b = objects(other, space, xdata, &mut truncated);
+    #[cfg(not(test))]
+    let block_limit = MAX_BLOCK_WORK;
+    #[cfg(test)]
+    let block_limit = tests::BLOCK_LIMIT.with(std::cell::Cell::get);
+    let mut truncated = Truncation::default();
+    let a = objects(cur, space, xdata, &mut truncated, block_limit);
+    let b = objects(other, space, xdata, &mut truncated, block_limit);
     let mut b_left: Vec<bool> = vec![true; b.len()];
     let mut a_left: Vec<bool> = vec![true; a.len()];
     let by_handle: HashMap<Handle, usize> = b.iter().enumerate().map(|(i, o)| (o.e.handle, i)).collect();
@@ -560,12 +603,13 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
             Some(v)
         })
         .collect();
+    let notes = truncated.notes();
     let message = format!(
         "Compared with {name}: {} only in this drawing, {} only in {name}, {} changed, {common} the same{}.",
         added.len(),
         removed.len(),
         changed.len(),
-        if truncated { format!(" (only the first {MAX_OBJECTS} objects of each were compared)") } else { String::new() }
+        if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) }
     );
     let out = json!({
         "other": name,
@@ -574,7 +618,7 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         "changed": ch,
         "counts": { "added": added.len(), "removed": removed.len(), "changed": changed.len(), "common": common },
         "regions": regions.iter().map(|b| json!([[b.min.x, b.min.y], [b.max.x, b.max.y]])).collect::<Vec<_>>(),
-        "truncated": truncated,
+        "truncated": truncated.any(),
         "message": message,
     });
     let changed = changed.into_iter().map(|(a, b, ..)| (a, b)).collect();
@@ -590,7 +634,7 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         removed,
         changed,
         common,
-        truncated,
+        truncated: truncated.any(),
         regions,
         at: None,
     });
@@ -650,5 +694,76 @@ impl Interactive for CompareM {
             s.echo(m.to_string());
         }
         Ok(Step::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{Common, Insert, Line};
+    use cadcraft_geom::Vec3;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static BLOCK_LIMIT: Cell<usize> = const { Cell::new(MAX_BLOCK_WORK) };
+    }
+
+    fn drawing(last_length: Option<f64>) -> Drawing {
+        let mut d = Drawing::new_imperial();
+        for (name, lengths) in [("BIG", vec![1.0, 2.0]), ("Z", last_length.into_iter().collect())] {
+            let mut b = Block::new(name);
+            for length in lengths {
+                b.entities.push(Entity::new(d.new_handle(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(length, 0.0, 0.0) })));
+            }
+            d.blocks.insert(name.to_string(), Arc::new(b));
+            let reference = Insert {
+                block: name.to_string(),
+                insert: Vec3::ZERO,
+                scale: Vec3::new(1.0, 1.0, 1.0),
+                rotation: 0.0,
+                attribs: Vec::new(),
+                cols: 1,
+                rows: 1,
+                col_spacing: 0.0,
+                row_spacing: 0.0,
+                clip: None,
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(reference)).unwrap();
+        }
+        d
+    }
+
+    fn compared(left: Option<f64>, right: Option<f64>, limit: usize) -> Session {
+        BLOCK_LIMIT.with(|cell| cell.set(limit));
+        let mut s = Session::new();
+        s.open_drawing(drawing(left), "A", None);
+        s.open_drawing(drawing(right), "B", None);
+        s
+    }
+
+    #[test]
+    fn comparison_reports_unexamined_block_contents() {
+        // A small work limit keeps the regression fast and still crosses two definitions (#5042).
+        let mut s = compared(Some(3.0), Some(4.0), 2);
+        let cut = s.execute("compare", &json!({ "document": "A" })).unwrap();
+        assert_eq!(cut["truncated"], true);
+        assert!(cut["message"].as_str().unwrap().contains("block contents were not compared"));
+        assert!(s.compare.as_ref().unwrap().truncated);
+        let exported = s.execute("compareexport", &json!({})).unwrap();
+        assert_eq!(exported["truncated"], true);
+        assert!(exported["message"].as_str().unwrap().contains("block contents were not compared"));
+
+        // Spending the entire budget without leaving any objects out is not a truncation.
+        let mut s = compared(Some(3.0), Some(4.0), 3);
+        let complete = s.execute("compare", &json!({ "document": "A" })).unwrap();
+        assert_eq!(complete["truncated"], false);
+        assert_eq!(complete["counts"]["changed"], 1);
+
+        // One drawing may exhaust its budget even when the other was fully compared.
+        for (left, right) in [(Some(3.0), None), (None, Some(3.0))] {
+            let mut s = compared(left, right, 2);
+            assert_eq!(s.execute("compare", &json!({ "document": "A" })).unwrap()["truncated"], true);
+        }
+        BLOCK_LIMIT.with(|cell| cell.set(MAX_BLOCK_WORK));
     }
 }
