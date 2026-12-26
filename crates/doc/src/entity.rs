@@ -746,7 +746,11 @@ fn stretch_text(t: &mut Text, m: &Mat3, mirror: bool) -> bool {
     if !(height > 0.0 && width_factor.is_finite() && slant.is_finite()) {
         return false;
     }
-    t.height *= height;
+    // A text its file stored without a height (the DXF reader keeps 1e-9) takes its style's when it
+    // is drawn: a multiple of that 1e-9 would be drawn, too small to see.
+    if t.height > 1e-9 {
+        t.height *= height;
+    }
     t.width_factor = width_factor;
     t.oblique = slant.atan();
     t.rotation = cadcraft_geom::norm_angle(along.angle());

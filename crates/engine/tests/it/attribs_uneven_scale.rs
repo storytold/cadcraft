@@ -2,7 +2,7 @@
 //! the rest of the block, not scaled evenly by the mean of the two scales.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::Space;
+use cadcraft_engine::doc::{EntityKind, Space};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -61,4 +61,25 @@ fn attributes_of_a_mirrored_reference_stretch_and_stay_readable() {
     };
     let (drawn, attribute) = (size(true), size(false));
     assert!((drawn.0 - attribute.0).abs() < 1e-6 && (drawn.1 - attribute.1).abs() < 1e-6, "{attribute:?} is not {drawn:?}");
+}
+
+/// A definition stored without a height, as the DXF reader gives it, is drawn in its style's: its
+/// attribute is too, and stays large enough to see.
+#[test]
+fn an_attribute_without_a_height_stays_visible() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2})).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::AttDef(a) = &mut e.kind else { panic!("not a definition") };
+            a.text.height = 1e-9;
+        })
+        .unwrap();
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h.hex()], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [0, 0], "scale": [1, 2.5]})).unwrap();
+    let list = cadcraft_render::build(s.doc().unwrap(), &Space::Model, &cadcraft_render::Options::default());
+    let top = list.prims.iter().flat_map(|p| list.points(p)).map(|p| p.y).fold(0.0, f64::max);
+    assert!(top > 0.01, "drawn {top} high");
 }
