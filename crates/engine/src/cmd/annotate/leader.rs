@@ -136,7 +136,10 @@ impl Interactive for LeaderM {
             Ask::Copy => {
                 let picked = match &i {
                     Input::Pick(hs) => hs.first().copied(),
-                    Input::Point(p) => crate::select::pick(s.doc()?, &s.state()?.edit_space(), *p, s.settings.pickbox.max(1.0) * s.pixel_size()),
+                    Input::Point(p) => {
+                        let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
+                        crate::select::pick_in(&*s.pick_doc()?, &s.state()?.edit_space(), s.viewport_frozen(), *p, ap)
+                    }
                     _ => None,
                 };
                 let text = picked.and_then(|h| s.doc().ok()?.entity(h).cloned()).and_then(|e| match &e.kind {
@@ -151,6 +154,7 @@ impl Interactive for LeaderM {
                         line_spacing: 1.0,
                         line_spacing_exact: false,
                         columns: None,
+                        background: None,
                     }),
                     EntityKind::MText(m) => Some(m.clone()),
                     _ => None,
@@ -247,14 +251,25 @@ struct Sizes {
     text: f64,
     above: bool,
     text_style: String,
+    /// An annotative style: the annotation scale takes DIMSCALE's place, as for an annotative
+    /// dimension, so the sizes are unscaled and the text is annotative.
+    annotative: bool,
 }
 
 fn sizes(s: &Session) -> Sizes {
     // The current style with the drawing's DIM* overrides (what SETVAR DIMTXT… sets).
     let st = s.doc().ok().and_then(|d| d.dim_style(&style(s)).map(|st| st.with_overrides(&d.dim_overrides()))).unwrap_or_default();
-    let k = if st.scale > 0.0 { st.scale } else { 1.0 };
+    let dimscale = s.doc().map_or(1.0, |d| d.header.f64("DIMSCALE", 1.0));
+    let k = if st.annotative { 1.0 } else { st.effective_scale(dimscale) };
     let text_style = if st.text_style.is_empty() { "Standard".to_string() } else { st.text_style.clone() };
-    Sizes { arrow: st.arrow_size * k, gap: st.text_gap.abs() * k, text: st.text_height * k, above: st.text_above != 0, text_style }
+    Sizes {
+        arrow: st.arrow_size * k,
+        gap: st.text_gap.abs() * k,
+        text: st.text_height * k,
+        above: st.text_above != 0,
+        text_style,
+        annotative: st.annotative,
+    }
 }
 
 /// LEADER's JSON form: a straight leader with an arrow through `pts`, and `text` (lines split at
@@ -293,6 +308,9 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
         arrow,
         spline,
         style: style(s),
+        // The drawing's DIM* overrides, as a new dimension takes them: the arrowhead is then drawn
+        // with the DIMASZ the hook line above was sized from, and they are saved with the leader.
+        overrides: s.doc().map(|d| d.dim_overrides()).unwrap_or_default(),
     }))?;
     let annotation = match ann {
         Annotation::Text(lines) => {
@@ -313,6 +331,7 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }))?)
         }
         Annotation::Quick { lines, width } => {
@@ -330,6 +349,7 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }))?)
         }
         Annotation::Copy(m) => {
@@ -348,5 +368,12 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
         }
         Annotation::None => None,
     };
+    if let (true, Some(t)) = (z.annotative, annotation)
+        && matches!(s.doc()?.entity(t).map(|e| &e.kind), Some(EntityKind::MText(_)))
+    {
+        let d = s.doc_mut()?;
+        let cur = d.current_anno_scale();
+        d.modify_entity(t, |e| cadcraft_doc::set_annotative(e, true, &cur))?;
+    }
     Ok(std::iter::once(leader).chain(annotation).collect())
 }

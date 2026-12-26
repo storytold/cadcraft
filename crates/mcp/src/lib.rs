@@ -11,10 +11,12 @@
 pub mod args;
 mod backend;
 pub mod control_token;
+pub mod live;
 mod server;
 mod tools;
 
 pub use backend::{Backend, Headless, Remote};
+pub use live::{Live, LiveConfig};
 pub use server::{PROTOCOL_VERSION, Server};
 
 #[cfg(test)]

@@ -52,6 +52,17 @@ struct Element {
 /// when the linetype has none or its scaled pattern is drawn continuous (shorter than
 /// `min_pattern`, or, in a display build, repeating too often: see [`crate::linetype::phase`]).
 pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64, how: Layout) -> Vec<Shaped> {
+    texts_within(d, pts, lt, scale, min_pattern, how, &[(0.0, f64::INFINITY)])
+}
+
+/// [`texts`], only those anchored within the stretches `within` of the polyline, (start, end)
+/// distances along it in order.
+pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64, how: Layout, within: &[(f64, f64)]) -> Vec<Shaped> {
+    // Whether distance `s` lies in one of the stretches.
+    let wanted = |s: f64| {
+        let after = within.partition_point(|r| r.0 <= s + 1e-9);
+        after.checked_sub(1).and_then(|i| within.get(i)).is_some_and(|r| s <= r.1 + 1e-9)
+    };
     let mut out = Vec::new();
     if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) || e.shape.is_some()) {
         return out;
@@ -75,7 +86,7 @@ pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: 
     'repeats: while base <= len {
         for el in &elements {
             let s = base + el.at * stretch;
-            if s < 0.0 {
+            if s < 0.0 || !wanted(s) {
                 continue;
             }
             points = points.saturating_add(point_count(&el.local));
@@ -337,6 +348,8 @@ mod tests {
             style: "SHX".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         };
         let (sh, bb) = crate::place_text_entity(&d, &t, "AA");
         assert!((sh.width - 6.0).abs() < 1e-9 && (bb.width() - 6.0).abs() < 1e-9);

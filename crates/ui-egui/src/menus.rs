@@ -74,6 +74,8 @@ pub const OPEN_RECENT: &str = "Open Recent";
 pub const CLEAR_RECENT: &str = "Clear Recent Files";
 const RECENT_ITEM: &str = "ui.recent.";
 pub const RECENT_CLEAR: &str = "ui.recent.clear";
+/// Open a resource from the registered provider through the ordinary application command route.
+pub const PROVIDER_RECENT_OPEN: &str = "ui.provider.open";
 
 /// UI-only commands: (id, label, menu path, shortcut).
 pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
@@ -83,15 +85,19 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dock", "Arrange Panel", &[], None),
     ("ui.dock.reset", "Reset Panel Layout", &["Window", "Reset Panel Layout"], None),
     ("ui.open", "Open...", &[], Some("Cmd+O")),
+    (PROVIDER_RECENT_OPEN, "Open Provider File", &[], None),
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
     ("ui.saveas", "Save As...", &[], None),
+    ("ui.saveas.pick", "Save As (file picker)", &[], None),
     ("ui.sample", "Open Sample Drawing", &["Help", "Open Sample Drawing"], None),
     ("ui.toggle.toolsets", "Tool Sets", &["Window", "Tool Sets"], Some("Cmd+3")),
     ("ui.panel.properties", "Properties Inspector", &["Window", "Properties Inspector"], Some("Cmd+1")),
     ("ui.panel.layers", "Layers Palette", &["Window", "Layers Palette"], None),
+    ("ui.panel.textstyles", "Text Style Manager", &["Window", "Text Style Manager"], None),
     ("ui.toggle.quickcalc", "QuickCalc", &["Window", "QuickCalc"], Some("Cmd+8")),
     ("ui.panel.quickcalc", "QuickCalc", &[], None),
     ("ui.toggle.systemcursor", "Show System Cursor", &["View", "Accessibility", "Show System Cursor"], None),
+    ("ui.toggle.layoutmode", "Layout Mode", &["View", "Layout Mode"], None),
     ("ui.animations.system", "Use System Setting", &["View", "Accessibility", "Animation Effects", "Use System Setting"], None),
     ("ui.animations.on", "On", &["View", "Accessibility", "Animation Effects", "On"], None),
     ("ui.animations.off", "Off", &["View", "Accessibility", "Animation Effects", "Off"], None),
@@ -160,10 +166,19 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::blocks_palette::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::attedit::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::bedit::route(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::wblock::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::layout_template::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::attdefdlg::route(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::managers::route(app, id, params) {
@@ -208,6 +223,19 @@ fn run_recent_file_command(app: &mut CadApp, id: &str) -> Option<Result<Value, S
     None
 }
 
+fn run_provider_file_command(app: &mut CadApp, id: &str, params: &Value, no_path: bool) -> Option<Result<Value, String>> {
+    let result = match id {
+        PROVIDER_RECENT_OPEN => crate::file_provider_app::open_recent(app, params),
+        "ui.saveas" | "saveas" if no_path && app.file_providers.enabled() => match suggested_save_format(params, crate::SaveFormat::Dxf) {
+            Ok(crate::SaveFormat::Dxf) => crate::file_provider_app::save(app, true),
+            Ok(crate::SaveFormat::Dwg) => return None,
+            Err(error) => Err(error),
+        },
+        _ => return None,
+    };
+    Some(result)
+}
+
 fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let r = match id {
         "ui.theme.system" | "ui.theme.light" | "ui.theme.dark" => {
@@ -247,7 +275,7 @@ fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<
             },
             None => Ok(json!({ "saveFormat": app.ui.save_format.as_str() })),
         },
-        // `{"version": "2000"…"2018"}` sets the version new drawings are saved in; without it,
+        // `{"version": "2000"…"2018"}` sets the version Save As and Export write; without it,
         // reports it.
         id if id.starts_with("ui.saveversion") => {
             let name = id
@@ -258,7 +286,7 @@ fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<
                 Some(name) => match crate::SaveVersion::parse(&name) {
                     Some(v) => {
                         app.ui.save_version = v.year().to_string();
-                        app.session.echo(format!("New drawings will be saved as version {v}"));
+                        app.session.echo(crate::tf!("Save As and Export will write DXF and DWG files as version {version}", version = v));
                         Ok(json!({ "saveVersion": app.ui.save_version }))
                     }
                     None => Err(format!("unknown version \"{}\" (2000, 2004, 2007, 2010, 2013 or 2018)", name.chars().take(40).collect::<String>())),
@@ -303,6 +331,10 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
             toggle(&mut app.ui.show_command_line, params);
             Ok(Value::Null)
         }
+        "ui.toggle.layoutmode" => {
+            toggle(&mut app.canvas.layout.on, params);
+            Ok(Value::Null)
+        }
         "ui.toggle.systemcursor" => {
             toggle(&mut app.ui.system_cursor, params);
             Ok(Value::Null)
@@ -336,6 +368,28 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
     Some(result)
 }
 
+/// Why Bangla stays English, naming only fonts `theme::bangla_font` looks for on this system. The web
+/// build embeds no Bangla face and cannot read installed fonts, so installing one would not help.
+const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Bangla font, so the interface stays in English. Use the desktop app for Bangla."
+} else if cfg!(windows) {
+    "No Bangla font is installed, so the interface stays in English. Install one (Nirmala UI or Vrinda) and restart CADCraft to use Bangla."
+} else if cfg!(target_os = "macos") {
+    "No Bangla font is installed, so the interface stays in English. Install one (Kohinoor Bangla or Bangla MN) and restart CADCraft to use Bangla."
+} else {
+    "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
+};
+
+const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Thai font, so the interface stays in English. Use the desktop app for Thai."
+} else if cfg!(windows) {
+    "No Thai font is installed, so the interface stays in English. Install one (Leelawadee UI or Tahoma) and restart CADCraft to use Thai."
+} else if cfg!(target_os = "macos") {
+    "No Thai font is installed, so the interface stays in English. Install one (Thonburi or Ayuthaya) and restart CADCraft to use Thai."
+} else {
+    "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -354,8 +408,11 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 "No installed interface font has the Vietnamese letters, so the interface stays in English. Install one that does (Segoe UI, Arial, DejaVu Sans or Noto Sans) to use Vietnamese."
             }
             "ar" => "No Arabic font is installed, so the interface stays in English. Install one (Noto Sans Arabic, for example) to use Arabic.",
+            "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
+            "bn" => NO_BANGLA_FONT,
+            "th" => NO_THAI_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -381,13 +438,51 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 }
 
 /// A user's QSAVE: a drawing with no file yet picks one, and saving over a file that would lose
-/// content asks first. `None` lets the engine save. JSON calls carry params and never get here;
-/// they report the loss in their result instead.
+/// content asks first ([`crate::save_loss`]), then saving over a file another program changed
+/// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
+/// here; they report the loss in their result, and the engine refuses the changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
-    if app.session.state().is_ok_and(|s| s.path.is_none()) {
-        return run_ui_command(app, "ui.saveas", &Value::Null);
+    if app.file_providers.enabled() {
+        return Some(crate::file_provider_app::save(app, false));
     }
-    app.hold_lossy_save().then_some(Ok(Value::Null))
+    if app.session.state().is_ok_and(|s| s.path.is_none()) {
+        return run_ui_command(app, "ui.saveas.pick", &Value::Null);
+    }
+    if app.hold_lossy_save() {
+        return Some(Ok(Value::Null));
+    }
+    let path = app.session.state().ok().and_then(|s| s.path.clone())?;
+    app.hold_changed_save(&path, crate::save_changed::Save::Qsave).then_some(Ok(Value::Null))
+}
+
+fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if let Some(result) = run_preference_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_ui_toggle_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_language_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_close_command(app, id, params) {
+        return Some(result);
+    }
+    None
+}
+
+/// The Save As dialog (file type, version, binary DXF), opened on the suggested `format` or the
+/// default save format.
+fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+    let format = suggested_save_format(params, app.ui.save_format)?;
+    crate::saveas::open(app);
+    if let Some(state) = app.saveas.as_mut() {
+        state.file_type = match format {
+            crate::SaveFormat::Dxf => crate::saveas::FileType::Dxf,
+            crate::SaveFormat::Dwg => crate::saveas::FileType::Dwg,
+        };
+    }
+    Ok(Value::Null)
 }
 
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -401,16 +496,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     if let Some(result) = run_recent_file_command(app, id) {
         return Some(result);
     }
-    if let Some(result) = run_preference_command(app, id, params) {
+    if let Some(result) = run_settings_and_close_command(app, id, params) {
         return Some(result);
     }
-    if let Some(result) = run_ui_toggle_command(app, id, params) {
-        return Some(result);
-    }
-    if let Some(result) = run_language_command(app, id, params) {
-        return Some(result);
-    }
-    if let Some(result) = run_close_command(app, id, params) {
+    if let Some(result) = run_provider_file_command(app, id, params, no_path) {
         return Some(result);
     }
     // FIND typed, or chosen from Edit ▸ Find..., opens the window; a JSON call carries `find`
@@ -461,7 +550,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 Ok(Value::Null)
             })
             .unwrap_or(Ok(Value::Null)),
-        "ui.saveas" | "saveas" if no_path => {
+        // Save As from the menu, the tool bar, a shortcut or typed: the Save As dialog (file type,
+        // version, binary DXF) before the host's file picker.
+        "ui.saveas" | "saveas" if no_path => open_saveas_dialog(app, params),
+        // The picker alone, in the default format and version: QSAVE of a drawing with no file
+        // yet, and the close prompt's Save, which must finish in this call.
+        "ui.saveas.pick" if no_path => {
             let title = app.session.state().map(|s| s.title.clone()).ok();
             // `format` ("dxf" or "dwg") is only this dialog's suggestion. Without it, Save As uses
             // the user's default format, and neither call changes that default.
@@ -471,27 +565,24 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             };
             let name = format.suggested_name(title.as_deref());
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
-            app.pick_then(Pick::Save(name), |app, p| {
-                app.session.execute("saveas", &saveas_params(&app.ui, &app.session, &p)).map_err(|e| e.to_string())
+            app.pick_then(Pick::Save(name), move |app, p| {
+                // A picked `.dxf` or `.dwg` is the format written, as the picker's file type says;
+                // any other name (`plan`, `plan.v2`) gets the default format's extension.
+                let typed = std::path::Path::new(&p).extension().and_then(|e| e.to_str()).and_then(crate::SaveFormat::parse);
+                let p = match typed {
+                    Some(_) => p,
+                    None => crate::saveas::destination(&p, format.as_str()).inspect_err(|e| app.session.echo(e.clone()))?,
+                };
+                let params = crate::exchange::version_params(&app.ui, &p);
+                // Onto the drawing's own file, which another program changed: ask first.
+                if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
+                    return Ok(Value::Null);
+                }
+                app.session.execute("saveas", &params).map_err(|e| e.to_string())
             })
             .unwrap_or(Ok(Value::Null))
         }
         "qsave" if no_path => return user_qsave(app),
-        // EXPORTPDF from the menu or typed: ask where to save the PDF (PLOT and PRINT open the Plot
-        // dialog, `managers::route`). JSON calls (scripts, control channel, MCP) always carry
-        // params, never get here and never open a dialog.
-        "exportpdf" if params.is_null() && app.session.state().is_ok() => {
-            let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
-            let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            return app.pick_then(Pick::Save(format!("{}.pdf", stem.unwrap_or_else(|| "Drawing".into()))), |app, path| {
-                let r = app.session.execute("exportpdf", &json!({ "path": path })).map_err(|e| e.to_string());
-                app.session.echo(match &r {
-                    Ok(_) => format!("Plotted to {path}"),
-                    Err(e) => e.clone(),
-                });
-                r
-            });
-        }
         "ui.sample" => {
             let d = cadcraft_engine::sample::default_sample();
             app.session.open_drawing(d, "Bracket", None);
@@ -606,15 +697,32 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // Typed or from a menu (no parameters): ARRAYRECT and ARRAYPOLAR start the real command and
         // open the Array window on it. ARRAY and -ARRAY stay on the command line, and JSON calls
         // keep the JSON form.
-        "arrayrect" if params.is_null() => {
+        "arrayrect" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Rectangular);
             Ok(Value::Null)
         }
-        "arraypolar" if params.is_null() => {
+        "arraypolar" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
             Ok(Value::Null)
         }
+        // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
+        // window on it (edit mode: only Exit). JSON calls keep the JSON form.
+        "arrayedit" if params.is_null() && app.session.state().is_ok() => {
+            crate::arraydlg::open_edit(app);
+            Ok(Value::Null)
+        }
+        // Typed or from a menu (no parameters): IMAGEADJUST starts the command and opens the Adjust
+        // Image window on it. -IMAGEADJUST stays on the command line, and JSON calls keep the JSON
+        // form.
+        "imageadjust" | "iad" if params.is_null() && app.session.state().is_ok() => {
+            crate::imagedlg::open(app);
+            Ok(Value::Null)
+        }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
+        "rename" | "ren" if params.is_null() && app.session.doc().is_ok() => {
+            crate::renamedlg::open(app);
+            Ok(Value::Null)
+        }
         "aliasedit" if params.is_null() => {
             crate::aliasdlg::open(app);
             Ok(Value::Null)
@@ -640,16 +748,6 @@ fn suggested_save_format(params: &Value, default: crate::SaveFormat) -> Result<c
         let shown: String = name.chars().take(40).collect();
         format!("unknown save format \"{shown}\" (dxf or dwg)")
     })
-}
-
-/// SAVEAS parameters for a path picked in the Save dialog: a drawing that has no file yet is saved
-/// in the default save version; one opened from a file keeps that file's version.
-fn saveas_params(ui: &crate::UiState, session: &cadcraft_engine::Session, path: &str) -> Value {
-    let untitled = session.state().is_ok_and(|s| s.path.is_none());
-    match crate::SaveVersion::parse(&ui.save_version) {
-        Some(v) if untitled => json!({ "path": path, "version": v.year() }),
-        _ => json!({ "path": path }),
-    }
 }
 
 fn set_save_format(app: &mut CadApp, format: crate::SaveFormat) -> Value {
@@ -729,7 +827,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
     };
     for c in cadcraft_engine::command_specs() {
         if !c.menu.is_empty() {
-            add(c.menu, c.label, c.id, c.shortcut, crate::clipboard::offered(&app.session, c));
+            let enabled = crate::clipboard::offered(&app.session, c);
+            add(c.menu, c.label, c.id, c.shortcut, enabled);
+            if c.id == "rename" {
+                add(&["Modify", ""], c.label, c.id, c.shortcut, enabled);
+            }
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
@@ -738,6 +840,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
             let enabled = !id.starts_with("ui.toggle.ucsicon") || app.session.doc().is_ok();
             add(menu, label, id, *sc, enabled);
         }
+    }
+    // File ▸ Exit runs `ui.quit`, as closing the window does: unsaved drawings are asked about
+    // first. macOS has Quit in its app menu, and a browser page has no window to close (#4352).
+    if cfg!(not(any(target_os = "macos", target_arch = "wasm32"))) {
+        add(&["File", "Exit"], "Exit", "ui.quit", None, true);
     }
     if let Some((_, file)) = out.iter_mut().find(|(m, _)| m == "File") {
         let at = file.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open")).map_or(0, |i| i + 1);
@@ -814,8 +921,16 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                 // Titles first, so a hovered title can take over before any menu is drawn.
                 let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
                 switch_on_hover(ui.ctx(), &titles);
-                for ((_, entries), title) in tree.iter().zip(&titles) {
+                for ((menu, entries), title) in tree.iter().zip(&titles) {
                     egui::Popup::menu(title).show(|ui| {
+                        if menu == "File" && app.file_providers.enabled() {
+                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
+                            if let Some(resource) = resource
+                                && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
+                            {
+                                ui.close();
+                            }
+                        }
                         for e in entries {
                             entry_ui(ui, e, &mut clicked);
                         }
@@ -855,6 +970,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
+    // From the Start tab, Ctrl+Tab returns to the drawing that was current; from a drawing it moves to the neighbour.
+    // With fewer than two drawings there is nothing to move to, and a command waiting for input is left alone.
+    if matches!(id, "document.next" | "document.prev") {
+        if app.ui.start_tab && !app.session.docs.is_empty() {
+            app.ui.start_tab = false;
+        } else if app.session.docs.len() > 1 {
+            let _ = app.run(id, json!({}));
+        }
+        return;
+    }
     app.cmd.buffer.clear();
     app.start(id);
 }
@@ -862,8 +987,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key
 /// equivalents (⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z) before any window sees them: while a text field has
 /// the keyboard, in the main window or a floating panel's own window, the field gets the key
-/// and the drawing command does not run.
+/// and the drawing command does not run. File > Close (⌘W) closes the front window as it does in
+/// other Mac apps: an open dialog, and the drawing when there is none.
 pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
+    if id == "close" && app.ui.dialog.is_some() && !app.shows_modal() {
+        // A question in front of the dialog waits for its answer.
+        if !crate::docking::native_input_blocked(app, ctx) {
+            app.close_dialog = crate::dialogs::Close::Asked;
+        }
+        return;
+    }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
         activate(app, id);
         return;
@@ -958,6 +1091,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
     let cmd = Modifiers::COMMAND;
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    // Next and previous drawing: Ctrl+Tab, which on macOS is the Control key, as Cmd+Tab switches applications there.
+    let next_drawing = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
     vec![
         (sc(cmd_shift, Key::A), "pickstyle"),
         (sc(cmd_shift, Key::Z), "redo"),
@@ -979,6 +1114,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd, Key::Num1), "ui.panel.properties"),
         (sc(cmd, Key::Num3), "ui.toggle.toolsets"),
         (sc(cmd, Key::Num9), "ui.toggle.cmdline"),
+        (sc(next_drawing | Modifiers::SHIFT, Key::Tab), "document.prev"),
+        (sc(next_drawing, Key::Tab), "document.next"),
         (sc(Modifiers::NONE, Key::F1), "ui.dialog.commands"),
         (sc(Modifiers::NONE, Key::F2), "ui.toggle.history"),
         (sc(Modifiers::NONE, Key::F3), "osnap"),
@@ -993,14 +1130,171 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     ]
 }
 
+/// Where an Alt tap stands between frames: `None` while Alt is up, `Some(true)` while it is down with
+/// nothing else so far, `Some(false)` once it was not alone. Nothing else is kept: which keys and
+/// buttons are down is worked out afresh each frame, so a release that never came cannot stick.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct AltTap(Option<bool>);
+
+impl AltTap {
+    fn interrupt(&mut self) {
+        if let Some(alone) = &mut self.0 {
+            *alone = false;
+        }
+    }
+    /// Alt went down (`held`: a key or button was already down), or came up. Returns `true` when
+    /// that completes a tap nothing else touched.
+    fn step(&mut self, down: bool, held: bool) -> bool {
+        match (self.0, down) {
+            (None, true) => {
+                // A button or key that was down before Alt (a drag in progress) makes Alt part of that.
+                self.0 = Some(!held);
+                false
+            }
+            (Some(alone), false) => {
+                self.0 = None;
+                alone
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `item` was down when the frame began, from whether it is down at its end and the first
+/// event about it in the frame (`Some(true)`: a press, `Some(false)`: a release): a press that is not a
+/// key repeat found it up, a release found it down.
+fn down_at_frame_start(down_now: bool, first: Option<(bool, bool)>) -> bool {
+    match first {
+        Some((pressed, repeat)) => !pressed || repeat,
+        None => down_now,
+    }
+}
+
+fn set_member<T: PartialEq>(set: &mut Vec<T>, item: T, down: bool) {
+    set.retain(|x| *x != item);
+    if down {
+        set.push(item);
+    }
+}
+
+/// Pressing and releasing Alt on its own shows a hidden in-window menu bar, as in other Windows and
+/// Linux programs: once the bar is hidden, nothing in the window says how to bring it back (#3836).
+/// Alt with a key, a click, the wheel or typed text is a shortcut, not this, and so is Alt-Tab (the
+/// window loses focus before Alt comes up), Alt with Shift, Ctrl or Win (a keyboard-layout switch),
+/// and Alt tapped while a mouse button or another key is already held. Where the host has a native
+/// menu bar (macOS), Option on its own does nothing.
+///
+/// The frame's events are read in order, so Alt going down and up within one frame counts. A real
+/// Alt arrives as a change of the modifiers and as a key event of its own (`AltLeft`, `AltRight`),
+/// in either order; both are taken for the same press, and the Alt keys themselves are not "another
+/// key". With both Alt keys down, letting go of one is not letting go of Alt.
+pub(crate) fn alt_shows_menu_bar(app: &mut CadApp, ctx: &egui::Context) {
+    use egui::{Event, Key, PointerButton};
+    fn is_alt(key: &Key) -> bool {
+        matches!(key, Key::AltLeft | Key::AltRight)
+    }
+    let mut tap = app.alt_tap;
+    let mut show = false;
+    let mut focus_changed = false;
+    ctx.input(|i| {
+        // What was down at the start of the frame: egui's end-of-frame state with this frame's
+        // events undone. Rebuilt every frame, so nothing stays down in it for longer than egui's own
+        // state says.
+        let first_key = |key: Key| {
+            i.events.iter().find_map(|e| match e {
+                Event::Key { key: k, pressed, repeat, .. } if *k == key => Some((*pressed, *repeat)),
+                _ => None,
+            })
+        };
+        let mut keys: Vec<Key> = Vec::new();
+        let mut alts: Vec<Key> = Vec::new();
+        for k in i.keys_down.iter().copied().chain(i.events.iter().filter_map(|e| match e {
+            Event::Key { key, .. } => Some(*key),
+            _ => None,
+        })) {
+            if down_at_frame_start(i.keys_down.contains(&k), first_key(k)) {
+                set_member(if is_alt(&k) { &mut alts } else { &mut keys }, k, true);
+            }
+        }
+        let mut buttons: Vec<PointerButton> = Vec::new();
+        for b in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2] {
+            let first = i.events.iter().find_map(|e| match e {
+                Event::PointerButton { button, pressed, .. } if *button == b => Some((*pressed, false)),
+                _ => None,
+            });
+            if down_at_frame_start(i.pointer.button_down(b), first) {
+                buttons.push(b);
+            }
+        }
+        for e in &i.events {
+            match e {
+                Event::Key { key, pressed, .. } if is_alt(key) => {
+                    set_member(&mut alts, *key, *pressed);
+                    // The last Alt key coming up ends it; the modifiers change says the same.
+                    if alts.is_empty() || *pressed {
+                        show |= tap.step(*pressed, !keys.is_empty() || !buttons.is_empty());
+                    }
+                }
+                Event::ModifiersChanged(m) => {
+                    // Shift, Ctrl and Win: this change is what says they are down together with Alt.
+                    if m.shift || m.ctrl || m.command || m.mac_cmd {
+                        tap.interrupt();
+                    }
+                    if !m.alt {
+                        alts.clear();
+                    }
+                    show |= tap.step(m.alt, !keys.is_empty() || !buttons.is_empty());
+                    if m.alt && (m.shift || m.ctrl || m.command || m.mac_cmd) {
+                        tap.interrupt();
+                    }
+                }
+                // A key's release counts too: a key forwarded from a floating panel's window
+                // arrives with its own Alt, apart from the press.
+                Event::Key { key, pressed, .. } => {
+                    set_member(&mut keys, *key, *pressed);
+                    tap.interrupt();
+                }
+                Event::PointerButton { button, pressed, .. } => {
+                    set_member(&mut buttons, *button, *pressed);
+                    tap.interrupt();
+                }
+                Event::MouseWheel { .. } | Event::Text(_) => tap.interrupt(),
+                // A window that loses focus (Alt-Tab) first reports Alt as released, then the focus
+                // change, in the same frame: the release alone must not count as a tap. Nothing is
+                // down once the window is not in focus.
+                Event::WindowFocused(_) => {
+                    focus_changed = true;
+                    tap.interrupt();
+                    keys.clear();
+                    buttons.clear();
+                    alts.clear();
+                }
+                _ => {}
+            }
+        }
+        let m = i.modifiers;
+        if m.shift || m.ctrl || m.command || m.mac_cmd {
+            tap.interrupt();
+        }
+    });
+    app.alt_tap = tap;
+    if show && !focus_changed && !app.native_menus {
+        app.ui.in_window_menu = true;
+    }
+}
+
 /// Keyboard shortcuts and function keys: the user's ([`crate::keys`]) and CADCraft's own.
 pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
-    // A recording ends with the dialog it was started in; while it lasts the keys are its own.
+    // A recording ends with the dialog it was started in; while it lasts the keys are its own, and so
+    // is the key that ended it until it is released or the user moves on, even once the dialog has closed.
+    // A Copy, Cut or Paste a floating panel's window ran ends that wait, as the same chord here does;
+    // a recording in progress (no key pressed yet) drops it.
+    let float_edits = std::mem::take(&mut app.fired_edits);
+    crate::keys::settle_recording(ctx, !float_edits.is_empty());
     if app.ui.dialog.as_deref() != Some(crate::keys::DIALOG) {
         crate::keys::stop_recording(ctx);
     }
-    let float_edits = std::mem::take(&mut app.fired_edits);
     if crate::keys::recording(ctx) {
         return;
     }
@@ -1019,39 +1313,88 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     // Cmd/Ctrl+C, X and V arrive as clipboard events, not key presses.
-    let mut fire: Vec<String> = Vec::new();
+    // Why: keep clipboard commands and PasteTable in one ordered queue so same-frame events
+    // (such as Copy followed by Paste) dispatch in arrival order instead of PasteTable running
+    // ahead of earlier commands.
+    enum QueuedShortcut {
+        Command { id: String, from_clipboard: bool, recovered_serial: Option<u64> },
+        PasteTable(String),
+        PasteImage(Vec<u8>),
+    }
+
+    /// Whether the command `id` is already in this frame's queue. A recovered paste only stands for
+    /// its own copy: it does not stop a later paste of the same command, which a complete clipboard
+    /// from another window brought in the same frame, from running when the recovery is refused.
+    fn queued(queue: &[QueuedShortcut], seen: &[String], id: &str, recovered: Option<u64>) -> bool {
+        seen.iter().any(|s| s == id)
+            || recovered.is_some_and(|serial| {
+                queue.iter().any(|q| matches!(q, QueuedShortcut::Command { id: i, recovered_serial: Some(s), .. } if i == id && *s == serial))
+            })
+    }
+
+    let mut queue: Vec<QueuedShortcut> = Vec::new();
+    let mut seen_cmds: Vec<String> = Vec::new();
     let mut pasted_table = false;
+    // A Paste event in this frame may stay for the command line (or be rejected): do not run its
+    // keyboard chord too. Read it before `shortcut_actions` takes the frame's events.
+    let command_line_paste =
+        float_edits.iter().any(|e| matches!(e, egui::Event::Paste(_))) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
     for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
+        let recovered_serial = match &action {
+            crate::clipboard::ShortcutAction::RecoveredPaste { serial, .. } => Some(*serial),
+            _ => None,
+        };
         match action {
-            crate::clipboard::ShortcutAction::Command(id) => {
+            crate::clipboard::ShortcutAction::Command(id) | crate::clipboard::ShortcutAction::RecoveredPaste { id, .. } => {
                 let id = id.to_string();
-                if !fire.contains(&id) {
-                    fire.push(id);
+                if !queued(&queue, &seen_cmds, &id, recovered_serial) {
+                    if recovered_serial.is_none() {
+                        seen_cmds.push(id.clone());
+                    }
+                    queue.push(QueuedShortcut::Command { id, from_clipboard: true, recovered_serial });
                 }
             }
             crate::clipboard::ShortcutAction::PasteTable(tsv) => {
                 pasted_table = true;
+                queue.push(QueuedShortcut::PasteTable(tsv));
+            }
+            crate::clipboard::ShortcutAction::PasteImage(png) => queue.push(QueuedShortcut::PasteImage(png)),
+        }
+    }
+    ctx.input_mut(|i| {
+        for (s, id) in &pairs {
+            if i.consume_shortcut(s)
+                && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock"))
+                && !(command_line_paste && crate::clipboard::paste_id(id).is_some())
+                && !seen_cmds.contains(id)
+            {
+                seen_cmds.push(id.clone());
+                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false, recovered_serial: None });
+            }
+        }
+    });
+    for item in queue {
+        let (id, from_clipboard, recovered_serial) = match item {
+            QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
                     app.session.echo(e.to_string());
                 }
+                continue;
             }
-        }
-    }
-    // The first `read` commands come from this frame's clipboard events, whose `Paste` has been read.
-    let read = fire.len();
-    ctx.input_mut(|i| {
-        for (s, id) in &pairs {
-            if i.consume_shortcut(s) && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock")) && !fire.contains(id) {
-                fire.push(id.clone());
+            QueuedShortcut::PasteImage(png) => {
+                app.cmd.buffer.clear();
+                if let Err(e) = app.session.start_paste_image(&png) {
+                    app.session.echo(e.to_string());
+                }
+                continue;
             }
-        }
-    });
-    for (n, id) in fire.into_iter().enumerate() {
+            QueuedShortcut::Command { id, from_clipboard, recovered_serial } => (id, from_clipboard, recovered_serial),
+        };
         let id = id.as_str();
         // A paste command bound to another key has read nothing yet: it is held like a menu paste.
-        if let Some(id) = crate::clipboard::paste_id(id).filter(|_| n < read) {
-            crate::clipboard::run_read(app, id);
+        if let Some(id) = crate::clipboard::paste_id(id).filter(|_| from_clipboard) {
+            crate::clipboard::run_read(app, id, recovered_serial);
             continue;
         }
         // ISOPLANE (F5, Ctrl+E) switches the plane without cancelling the active command.
@@ -1108,6 +1451,7 @@ mod tests {
         for part in mods.split('+').filter(|p| !p.is_empty()) {
             match part {
                 "Cmd" => m |= egui::Modifiers::COMMAND,
+                "Ctrl" => m |= egui::Modifiers::CTRL,
                 "Shift" => m |= egui::Modifiers::SHIFT,
                 "Alt" => m |= egui::Modifiers::ALT,
                 _ => return None,
@@ -1142,15 +1486,12 @@ mod tests {
     }
 
     #[test]
-    fn plot_and_print_open_the_plot_dialog_and_exportpdf_asks_for_a_file() {
+    fn plot_print_and_exportpdf_open_the_plot_dialog() {
         set_io(IoHooks { read: |_, _| Err("no reader in tests".into()), write: |_, _| Err("no writer in tests".into()), plot: Some(fake_plot) });
         if io().and_then(|h| h.plot).is_none() {
             return; // another test installed hooks without a plotter first
         }
-        let path = std::env::temp_dir().join(format!("cadcraft-print-test-{}.pdf", std::process::id()));
-        let ps = path.to_string_lossy().to_string();
-        let _ = std::fs::remove_file(&path);
-        let (mut app, asked) = app_with_picker(Some(ps.clone()));
+        let (mut app, asked) = app_with_picker(None);
 
         // Toolbar, menu, Cmd+P and typed PRINT open the Plot dialog; its OK asks for the file.
         app.start("plot");
@@ -1158,29 +1499,18 @@ mod tests {
         app.ui.dialog = None;
         app.cmdline("print");
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
-        assert!(asked.borrow().is_empty());
-
-        // EXPORTPDF asks where to save straight away.
+        // EXPORTPDF opens it for a PDF file (`tests/export_pdf_dialog.rs`).
         app.start("exportpdf");
-        assert_eq!(*asked.borrow(), vec!["Drawing1.pdf".to_string()]);
-        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
-        assert!(app.session.log.iter().any(|l| l.contains(&ps)));
-        let _ = std::fs::remove_file(&path);
+        assert_eq!(app.ui.dialog.as_deref(), Some("exportpdf"));
 
         // Programmatic calls never open a dialog.
         app.ui.dialog = None;
-        let r = app.run("plot", json!({})).unwrap();
-        assert!(r["data"].is_string());
-        assert_eq!(asked.borrow().len(), 1);
-        assert!(app.ui.dialog.is_none());
-    }
-
-    #[test]
-    fn cancelled_export_writes_nothing() {
-        let (mut app, asked) = app_with_picker(None);
-        app.start("exportpdf");
-        assert_eq!(asked.borrow().len(), 1);
-        assert!(app.session.running.is_none());
+        for cmd in ["plot", "exportpdf"] {
+            let r = app.run(cmd, json!({})).unwrap();
+            assert!(r["data"].is_string());
+            assert!(app.ui.dialog.is_none());
+        }
+        assert!(asked.borrow().is_empty());
     }
 }
 
@@ -1249,6 +1579,27 @@ mod reference_order_tests {
         assert_eq!(file.get(open + 1).map(label), Some(super::OPEN_RECENT));
     }
 
+    /// File ▸ Exit (#4352) closes the window the way its close button does: it asks for a close
+    /// (`quit_requested`) without confirming it, so unsaved drawings are still asked about
+    /// (`request_quit`). macOS and the web have no such item: macOS quits from its app menu.
+    #[test]
+    fn file_menu_ends_with_exit_which_closes_like_the_window_button() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let file = tree(&app).into_iter().find(|(m, _)| m == "File").map(|(_, e)| e).unwrap_or_default();
+        let exit = file.iter().find_map(|e| match e {
+            Entry::Item { label, id, .. } if id == "ui.quit" => Some(label.as_str()),
+            _ => None,
+        });
+        if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+            assert_eq!(exit, None);
+            return;
+        }
+        assert_eq!(exit, Some("Exit"));
+        assert_eq!(file.last().map(label), Some("Exit"), "Exit is the last item of File");
+        app.run("ui.quit", serde_json::json!({})).unwrap();
+        assert!(app.quit_requested && !app.quit_confirmed, "a close request, not a confirmed quit");
+    }
+
     /// Edit starts with Undo and Redo, as the reference's does: its Undo is named by the last
     /// command, so a plain label match sent Undo to the end of the menu (#2658 review).
     #[test]
@@ -1297,5 +1648,62 @@ mod units_dialog_tests {
         assert!(app.ui.dialog.is_none(), "JSON calls never open dialogs");
         let h = &app.session.doc().unwrap().header;
         assert_eq!((h.i64("LUNITS", 0), h.i64("LUPREC", 0), h.i64("INSUNITS", 0)), (4, 3, 4));
+    }
+}
+
+#[cfg(test)]
+mod clipboard_order_tests {
+    use cadcraft_engine::Session;
+    use serde_json::json;
+
+    use crate::{CadApp, Services};
+
+    fn app_with_selected_line() -> CadApp {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let r = app.session.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        app.session.set_selection(vec![h]);
+        app
+    }
+
+    fn dispatch_events(app: &mut CadApp, events: Vec<egui::Event>) {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+        super::shortcuts(app, &ctx);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn copy_before_paste_table_in_same_frame_keeps_pastetable_active() {
+        let mut app = app_with_selected_line();
+        dispatch_events(&mut app, vec![egui::Event::Copy, egui::Event::Paste("A\tB\n1\t2".into())]);
+        assert!(!app.session.clipboard.is_empty());
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pastetable"));
+    }
+
+    #[test]
+    fn paste_table_before_copy_runs_copy_after_pastetable() {
+        let mut app = app_with_selected_line();
+        dispatch_events(&mut app, vec![egui::Event::Paste("A\tB\n1\t2".into()), egui::Event::Copy]);
+        assert!(!app.session.clipboard.is_empty());
+        assert!(app.session.running.is_none());
+    }
+
+    #[test]
+    fn paste_table_suppresses_duplicate_paste_shortcut_and_deduplicates_copy() {
+        let mut app = app_with_selected_line();
+        dispatch_events(
+            &mut app,
+            vec![
+                egui::Event::Copy,
+                egui::Event::Paste("A\tB\n1\t2".into()),
+                // If Copy deduplication failed, this trailing Copy would cancel `pastetable`.
+                egui::Event::Copy,
+                egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+            ],
+        );
+        assert!(!app.session.clipboard.is_empty());
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pastetable"));
     }
 }

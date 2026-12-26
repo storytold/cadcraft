@@ -61,21 +61,6 @@ impl GripPart {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::GripPart;
-
-    /// A grip is listed with the part name `blocks.reference.grip` takes back.
-    #[test]
-    fn listed_part_names_are_the_names_a_drag_takes() {
-        for p in [GripPart::Base, GripPart::End, GripPart::At, GripPart::BaseXEndY, GripPart::BaseYEndX] {
-            let listed = serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-            assert_eq!(listed, p.name());
-            assert_eq!(GripPart::from_name(&listed), Some(p));
-        }
-    }
-}
-
 /// How a grip looks and what it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,7 +157,7 @@ pub fn grips(d: &Drawing, insert: Handle) -> Vec<DynGrip> {
     for p in &m.parameters {
         if let ParameterKind::Visibility { states, .. } = &p.kind {
             let current = match r.values.get(&p.node) {
-                Some(Value::Text { value }) => states.iter().find(|s| s.name.eq_ignore_ascii_case(value)),
+                Some(Value::Text { value, .. }) => states.iter().find(|s| s.name.eq_ignore_ascii_case(value)),
                 _ => states.first(),
             };
             if let Some(s) = current {
@@ -340,7 +325,11 @@ pub fn grips(d: &Drawing, insert: Handle) -> Vec<DynGrip> {
             ParameterKind::Visibility { at, label, .. } | ParameterKind::Lookup { at, label, .. } => {
                 let Some(list) = choices.get(&label.to_ascii_uppercase()).filter(|c| !c.is_empty()) else { continue };
                 if shown(p.node, grip(0)) {
-                    let at = world(*at);
+                    // Where the reference's record has it (an action may have carried it).
+                    let at = match r.values.get(&p.node) {
+                        Some(Value::Text { at: Some(q), .. }) => world(*q),
+                        _ => world(*at),
+                    };
                     out.push(DynGrip {
                         node: p.node,
                         part: GripPart::At,
@@ -360,4 +349,19 @@ pub fn grips(d: &Drawing, insert: Handle) -> Vec<DynGrip> {
     }
     out.retain(|g| g.at.is_finite());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GripPart;
+
+    /// A grip is listed with the part name `blocks.reference.grip` takes back.
+    #[test]
+    fn listed_part_names_are_the_names_a_drag_takes() {
+        for p in [GripPart::Base, GripPart::End, GripPart::At, GripPart::BaseXEndY, GripPart::BaseYEndX] {
+            let listed = serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            assert_eq!(listed, p.name());
+            assert_eq!(GripPart::from_name(&listed), Some(p));
+        }
+    }
 }

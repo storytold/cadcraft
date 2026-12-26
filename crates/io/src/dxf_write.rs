@@ -4,11 +4,13 @@
 //! MULTILEADER entities (older files get LEADER + MTEXT).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use cadcraft_color::Color;
+use cadcraft_doc::foreign::{Foreign, ForeignObject, old_visual_style};
 use cadcraft_doc::{
     AssocSnap, Attrib, Block, Common, DimAssoc, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, EntityStore, Gradient, Group, HAlign,
-    HVal, Handle, Hatch, Layout, Leader, Line, Lineweight, LwPolyline, MLeader, MLeaderStyle, MText, PageSetup, Point, Solid, Space, Table,
+    HVal, Handle, Hatch, Layout, Leader, Line, Lineweight, LwPolyline, MLeader, MLeaderStyle, MText, PageSetup, Point, RawTag, Solid, Space, Table,
     TableStyle, Text, Transparency, Ucs, VAlign, VportConfig, VportTile,
 };
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
@@ -19,6 +21,8 @@ use crate::dxf_ext::{self, DimVal, K};
 mod assoc;
 mod blocks;
 mod common;
+#[cfg(test)]
+pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
 mod ctx;
 mod entity;
 mod header;
@@ -36,7 +40,7 @@ pub(crate) use blocks::table_block_entities;
 use ctx::Ctx;
 use entity::entity;
 pub(crate) use header::code_page;
-use sections::tags_for;
+pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
 struct W {
     t: Vec<Tag>,
@@ -48,7 +52,7 @@ struct W {
     pstyles: HashMap<String, String>,
     /// Upper-case layer name → its LAYER table record handle (group 331/341 of viewports).
     layers: HashMap<String, String>,
-    /// Upper-case UCS name → its UCS table record handle (group 345 of layouts and viewports).
+    /// Upper-case UCS name → its UCS table record handle (groups 345 and 346 of viewports).
     ucss: HashMap<String, String>,
     /// Active VPORT group-345 tags (their index in `t`) waiting for the handle of the named UCS
     /// (upper case) they refer to, filled in after the UCS table is written.
@@ -56,6 +60,9 @@ struct W {
     /// Persistent reactors of source geometry: the associative hatches and DIMASSOC objects
     /// that follow it (groups `{ACAD_REACTORS 330 …}`).
     reactors: HashMap<Handle, Vec<String>>,
+    /// Extension dictionaries of annotative objects (their annotation scale contexts, see
+    /// [`crate::dxf_anno`]), by object; a dimension's DIMASSOC dictionary is written by its own.
+    xdicts: HashMap<Handle, String>,
 }
 
 /// Where the writer's own records (tables, objects, dictionaries) start numbering: above every
@@ -66,7 +73,7 @@ fn structural_start(d: &Drawing) -> u64 {
 }
 
 /// Every handle an object holds, plus the drawing's next one.
-fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     let model = d.model.iter().map(|e| e.handle.0);
     let layouts = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| e.handle.0);
     let blocks = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| e.handle.0);
@@ -123,6 +130,8 @@ impl W {
     fn dimval(&mut self, code: i32, v: DimVal, xdata: bool) {
         match v {
             DimVal::Real(x) => self.f(if xdata { 1040 } else { code }, x),
+            DimVal::Angle(deg) if xdata => self.f(1040, deg.to_radians()),
+            DimVal::Angle(deg) => self.f(code, deg),
             DimVal::Int(i) => self.i(if xdata { 1070 } else { code }, i),
             DimVal::Str(t) => {
                 if xdata || !t.is_empty() {
@@ -156,13 +165,133 @@ pub fn tags(d: &Drawing, version: Version) -> Vec<Tag> {
 
 /// [`tags`], with the foreign objects the file keeps, by their handles in the drawing.
 fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false);
+    file_tags(d, version, version < Version::R2013)
+}
+
+/// Whether the kept object `o` is a visual style in the older layout from a file before 2013. A DXF
+/// of 2013 or later doesn't take one over, as it would mix that layout with its own (#4785). It
+/// keeps those that were read from a 2013 or later file, or from one that doesn't say its version:
+/// another program can write that layout there, as the DXF Reference has it. The file is the one the
+/// style itself is from, which for one that came in with a block is the block's (#4966). An autosave
+/// says when that can't be told from its own version ([`recovery_tags`]).
+pub(crate) fn from_older_file(f: &Foreign, o: &ForeignObject) -> bool {
+    old_visual_style(o) && {
+        let source = f.style_source(o.handle);
+        source.older || source.version.as_deref().and_then(Version::for_acadver).is_some_and(|from| from < Version::R2013)
+    }
+}
+
+/// The tags of a file to recover the drawing from, when they have to differ from a save's: it holds
+/// the visual styles that a save of `version` leaves out, and says where they came from, so that a
+/// save of the recovered drawing leaves them out as before (#4870).
+pub(crate) fn recovery_tags(d: &Drawing, version: Version) -> Option<Vec<Tag>> {
+    let old: Vec<&ForeignObject> = d.foreign.objects.iter().filter(|o| old_visual_style(o)).collect();
+    let older: Vec<Handle> = old.iter().filter(|o| from_older_file(&d.foreign, o)).map(|o| o.handle).collect();
+    let modern = version >= Version::R2013;
+    if older.len() == old.len() {
+        // Read back from an earlier version, they all are from one again.
+        if !modern || older.is_empty() {
+            return None;
+        }
+        let mut d = d.clone();
+        Arc::make_mut(&mut d.foreign).older_styles = true;
+        return Some(file_tags(&d, version, true).0);
+    }
+    // Read back from a 2013 or later version, none of them is from an earlier one again. A file of
+    // an earlier version has to say so, also for the drawing's own styles after a SAVEAS to one.
+    if modern && older.is_empty() {
+        return None;
+    }
+    let mut d = d.clone();
+    // `new_handle` would give out kept objects' handles, and move the seed the file records.
+    let mut free = crate::dxf_clip::Free::new(&d);
+    let (root, record) = (free.take(), free.take());
+    let group = |code, value: String| RawTag { code, value };
+    let mut tags = vec![group(5, record.hex()), group(330, root.hex()), group(100, "AcDbXrecord".into()), group(280, "1".into())];
+    tags.push(group(1, crate::dxf_ext::OLDER_STYLES_LISTED.into()));
+    // Pointers, because the file gives the styles new handles.
+    tags.extend(older.iter().map(|h| group(340, h.hex())));
+    let f = Arc::make_mut(&mut d.foreign);
+    f.older_styles = false;
+    f.targets.insert(root, ("NOD".to_string(), String::new()));
+    f.dictionary.push((crate::dxf_ext::OLDER_STYLES_KEY.to_string(), record));
+    f.objects.push(ForeignObject { handle: record, kind: "XRECORD".to_string(), tags });
+    Some(file_tags(&d, version, true).0)
+}
+
+/// The tags AutoLISP reads the drawing's non-graphic records from: a 2018 file's, with the visual
+/// styles such a file leaves out, which the drawing still has.
+pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
+    file_tags(d, Version::R2018, true).0
+}
+
+fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
+    capitalize_lookup_marker(&mut tags);
     (tags, kept)
 }
 
+/// AutoCAD's object-record subclass marker for a lookup parameter is `AcDbBlockLookUpParameter`,
+/// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
+/// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
+/// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+/// Text inside an application's `102 {NAME` … `102 }` group is its own and is left as it is.
+fn capitalize_lookup_marker(tags: &mut [Tag]) {
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookUpParameter");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One record written after an entity's own, at `index`: an INSERT's ATTRIB, then its SEQEND
+/// (items of a POLYLINE's sequence are not records `entnext` reaches yet). The record's type name
+/// and groups without its `0` group; its handle (5) and owner (330) are left out: it has no
+/// handle of its own in the drawing (the writer makes one per file), and its owner is the entity.
+/// `None` past the last record, and for an entity written as a single record. AutoLISP's
+/// `entnext` and `entget` read one record at a time through it, never writing the entity's other
+/// records.
+pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(String, Vec<Tag>)> {
+    let cadcraft_doc::EntityKind::Insert(i) = &e.kind else { return None };
+    if i.attribs.is_empty() {
+        return None;
+    }
+    let mut w = W {
+        t: Vec::new(),
+        next: d.handseed.max(0x100).saturating_add(0x1000),
+        used: HashSet::new(),
+        pstyles: HashMap::new(),
+        layers: HashMap::new(),
+        ucss: HashMap::new(),
+        vport_ucs: Vec::new(),
+        reactors: HashMap::new(),
+        xdicts: HashMap::new(),
+    };
+    let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
+    match i.attribs.get(index) {
+        Some(a) => {
+            let base = d.block(&i.block).and_then(|b| common::attdef_base(b, &a.tag));
+            entity::attrib_record(&mut w, d, e, index, a, base, &cx);
+        }
+        None if index == i.attribs.len() => entity::seqend_record(&mut w, e),
+        None => return None,
+    }
+    let mut tags = w.t.into_iter();
+    let kind = tags.next().filter(|t| t.code == 0).map(|t| t.value.as_str())?;
+    let mut tags: Vec<Tag> = tags.filter(|t| t.code != 5 && t.code != 330).collect();
+    // Strings as AutoLISP sees them (`10^2`, not the file's `10^ 2`), as in `entity_groups`.
+    crate::dxf_read::mtext_dxf::map_text_groups(&kind, &mut tags, crate::dxf_read::mtext_dxf::decode_line);
+    Some((kind, tags))
+}
 /// The most dash elements a linetype keeps in a DWG. The DWG writer (acadrust) stores the count in
 /// one byte, so a longer pattern would come back with its count modulo 256 (none at all for 256),
 /// and a DWG save keeps the first 255 instead ([`dwg_notes`] says so).
@@ -172,19 +301,10 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
-    let mut unwritten = craft_dwg::Unwritten::new();
-    if dwg == Version::R2007 {
-        let omitted = legacy_visualstyles_kept(d, &kept);
-        if omitted != 0 {
-            let mut source = d.clone();
-            std::sync::Arc::make_mut(&mut source.foreign).objects.retain(|object| !legacy_visual_style(object));
-            tags = tags_for(&source, Version::R2000, dwg, false);
-            unwritten.insert("VISUALSTYLE".into(), omitted);
-        }
-    }
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), unwritten)
+    crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
+    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
@@ -192,7 +312,7 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
@@ -201,25 +321,23 @@ pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     lost
 }
 
-/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
-/// more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
-pub fn dwg_notes(d: &Drawing) -> Vec<String> {
-    let max = DWG_MAX_LINETYPE_ELEMENTS;
-    if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
-        return Vec::new();
+/// What a DXF of `version` leaves out because of visual styles in the older layout (#4785), counted
+/// by DXF type: those styles and what they own. Found by comparing what the writer keeps with and
+/// without them, so a style whose owner is gone, which is in no version's file, is not counted.
+pub fn dxf_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
+    let mut lost = craft_dwg::Unwritten::new();
+    if version >= Version::R2013 && d.foreign.objects.iter().any(|o| from_older_file(&d.foreign, o)) {
+        let (_, with) = file_tags(d, version, true);
+        let (_, without) = file_tags(d, version, false);
+        for object in d.foreign.objects.iter().filter(|object| with.contains(&object.handle) && !without.contains(&object.handle)) {
+            let count = lost.entry(object.kind.trim().to_ascii_uppercase()).or_default();
+            *count = count.saturating_add(1);
+        }
     }
-    // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
-    match cut {
-        0 => Vec::new(),
-        1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
-        n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
-    }
+    lost
 }
 
-fn legacy_visualstyles_kept(d: &Drawing, kept: &HashSet<cadcraft_doc::Handle>) -> usize {
+fn legacy_visualstyles_kept(d: &Drawing, kept: &std::collections::HashSet<cadcraft_doc::Handle>) -> usize {
     d.foreign.objects.iter().filter(|object| kept.contains(&object.handle) && legacy_visual_style(object)).count()
 }
 
@@ -236,9 +354,29 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
         if matches!(tag.code, 176 | 177) {
             return false;
         }
-        fixed |= matches!(tag.code, 40 | 71);
+        // The bridge's fixed-layout field list, so this count agrees with
+        // what the encoder omits at R2007.
+        fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
     }
     fixed
+}
+
+/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
+/// more dash elements than a DWG counts, which it saves with their first
+/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
+pub fn dwg_notes(d: &Drawing) -> Vec<String> {
+    let max = DWG_MAX_LINETYPE_ELEMENTS;
+    if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
+        return Vec::new();
+    }
+    // The writer decides which linetypes the file holds (an xref's own only when a layer uses
+    // them), so it does the counting; the LTYPE table is the same in every DWG version.
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
+    match cut {
+        0 => Vec::new(),
+        1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
+        n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
+    }
 }
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.
@@ -252,9 +390,16 @@ fn bridge_markers(tags: &mut [Tag]) {
             }
         }
     }
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookupParameter");
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookupParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -276,6 +421,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
+        xdicts: HashMap::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
@@ -286,4 +432,44 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // Strings as AutoLISP sees them: `10^2`, not the file's `10^ 2`.
     crate::dxf_read::mtext_dxf::map_text_groups(&kind, &mut tags, crate::dxf_read::mtext_dxf::decode_line);
     (kind, tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dxf_object_records_spell_the_lookup_marker_autocads_way() {
+        let mut tags = vec![Tag::s(0, "BLOCKLOOKUPPARAMETER"), Tag::s(100, "AcDbBlockLookupParameter"), Tag::s(94, "0")];
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter", "the object-record marker AutoCAD requires");
+        // The action's marker is a different class and stays as it is, and a marker already
+        // spelled AutoCAD's way is left alone.
+        let mut action = vec![Tag::s(100, "AcDbBlockLookupAction")];
+        capitalize_lookup_marker(&mut action);
+        assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
+
+    #[test]
+    fn an_applications_102_group_keeps_its_text_when_the_lookup_marker_is_spelled() {
+        let group = || {
+            vec![
+                Tag::s(0, "ACME_WIDGET"),
+                Tag::s(102, "{ACME"),
+                Tag::s(100, "acdbblocklookupparameter"),
+                Tag::s(102, "}"),
+                Tag::s(100, "acdbblocklookupparameter"),
+            ]
+        };
+        let mut tags = group();
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookUpParameter");
+        let mut tags = group();
+        bridge_markers(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookupParameter");
+    }
 }

@@ -13,7 +13,7 @@ use super::super::{bad, find_command, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Layers whose names carry `|` belong to an attached xref and are managed by it.
-fn xref_layer(name: &str) -> bool {
+pub(super) fn xref_layer(name: &str) -> bool {
     name.contains('|')
 }
 
@@ -260,7 +260,7 @@ impl LayerRemove {
     }
 
     fn add_source(&mut self, s: &mut Session, name: &str) {
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let Some(l) = d.layer(name.trim()) else {
             s.echo(format!("Layer \"{}\" not found.", name.trim()));
             return;
@@ -277,7 +277,7 @@ impl LayerRemove {
     }
 
     fn set_target(&mut self, s: &mut Session, name: &str) {
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let Some(l) = d.layer(name.trim()) else {
             s.echo(format!("Layer \"{}\" not found.", name.trim()));
             return;
@@ -344,9 +344,9 @@ impl Interactive for LayerRemove {
                 let kw: &[&str] = if self.sources.is_empty() { &["Name"] } else { &["Name", "Undo"] };
                 Prompt::new(msg, Accept::SELECT).kw(kw)
             }
-            Stage::SourceName => Prompt::new("Enter layer name", NAME),
+            Stage::SourceName => Prompt::new("Enter layer name", NAME).quoted_names(),
             Stage::Target => Prompt::new("Select object on target layer", Accept::SELECT).kw(&["Name"]),
-            Stage::TargetName => Prompt::new("Enter target layer name", NAME),
+            Stage::TargetName => Prompt::new("Enter target layer name", NAME).quoted_names(),
             // The question itself is echoed with the warning: "[Yes/No] <No>:" follows it.
             Stage::Confirm => Prompt::new("", KW).kw(&["Yes", "No"]).default("No"),
         }

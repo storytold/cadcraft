@@ -1,11 +1,18 @@
+use std::collections::HashSet;
+
 use super::common::T;
 use super::dimassoc::dimassoc;
 use super::document::sortents_table;
 use super::{Drawing, EntityKind, Group, Handle, HashMap, MLeaderStyle, PageSetup, Rx, Tag, Ucs, Vec2, Vec3};
+use crate::dxf_ext::ByName;
 
 /// Non-graphical objects applied once every entity is placed.
+///
+/// The records it keeps until then are slices of the file's tag list, which the reader holds
+/// for as long as this lives, not copies of it: a file of large records would otherwise hold
+/// their groups twice while it opens (#1922).
 #[derive(Default)]
-pub(super) struct Objects {
+pub(super) struct Objects<'a> {
     /// Dictionary entry handle (upper case) → entry name.
     names: HashMap<String, String>,
     /// (dictionary handle, entry handle), both upper case, in the order the dictionaries list them.
@@ -13,17 +20,19 @@ pub(super) struct Objects {
     /// SCALE objects (the annotation scale list), in file order.
     scales: Vec<cadcraft_doc::AnnoScale>,
     /// XRECORD handle (upper case) → its groups.
-    xrecords: HashMap<String, Vec<Tag>>,
+    xrecords: HashMap<String, &'a [Tag]>,
     /// XRECORD handles in file order.
     xrecord_order: Vec<String>,
     /// TABLESTYLE objects: (handle, groups).
-    table_styles: Vec<(String, Vec<Tag>)>,
+    table_styles: Vec<(String, &'a [Tag])>,
+    /// TABLECONTENT objects.
+    table_contents: Vec<&'a [Tag]>,
     /// DIMASSOC objects.
-    dimassocs: Vec<Vec<Tag>>,
+    dimassocs: Vec<&'a [Tag]>,
     /// MLEADERSTYLE objects: (handle, groups).
-    mleader_styles: Vec<(String, Vec<Tag>)>,
+    mleader_styles: Vec<(String, &'a [Tag])>,
     /// GROUP objects: (handle, groups).
-    groups: Vec<(String, Vec<Tag>)>,
+    groups: Vec<(String, &'a [Tag])>,
     /// Saved paper-space views of layouts: (layout name, view).
     layout_views: Vec<(String, (Vec2, f64))>,
     /// Layouts' current UCSs: (layout name, origin, X axis, Y axis, named UCS record handle).
@@ -32,13 +41,24 @@ pub(super) struct Objects {
     pub(super) sortents: Vec<(String, HashMap<Handle, u64>)>,
     /// WIPEOUTVARIABLES: the drawing's WIPEOUTFRAME (0 = frames hidden, 1 = shown).
     wipeout_frame: Option<i64>,
+    /// PLOTSETTINGS objects: handle → groups (the first object with that handle). Those the
+    /// `ACAD_PLOTSETTINGS` dictionary lists are the named page setups.
+    plot_settings: HashMap<Handle, &'a [Tag]>,
+    /// The named object dictionary's handle (upper case): the first object of the section, when
+    /// it is a dictionary.
+    root: Option<String>,
+    /// DICTIONARY objects: handle -> groups (the first object with that handle).
+    dictionaries: HashMap<Handle, &'a [Tag]>,
+    /// Whether an object has been read (so the next is not the first).
+    started: bool,
 }
 
 pub(super) const MAX_OBJECTS: usize = 1_000_000;
 
-impl Objects {
-    pub(super) fn add(&mut self, kind: &str, tags: &[Tag]) {
+impl<'a> Objects<'a> {
+    pub(super) fn add(&mut self, kind: &str, tags: &'a [Tag]) {
         let h = T(tags).s(5).map(|h| h.trim().to_ascii_uppercase()).unwrap_or_default();
+        let first = !std::mem::replace(&mut self.started, true);
         match kind {
             "SCALE" if self.scales.len() < cadcraft_doc::MAX_SCALES => {
                 if let Some(s) = crate::dxf_ext::read_scale(tags)
@@ -48,6 +68,14 @@ impl Objects {
                 }
             }
             "DICTIONARY" => {
+                if first {
+                    self.root = Some(h.clone());
+                }
+                if self.dictionaries.len() < MAX_OBJECTS
+                    && let Some(k) = Handle::parse_hex(&h)
+                {
+                    self.dictionaries.entry(k).or_insert(tags);
+                }
                 let mut name: Option<String> = None;
                 for t in tags {
                     match t.code {
@@ -68,14 +96,20 @@ impl Objects {
                 }
             }
             "XRECORD" if self.xrecords.len() < MAX_OBJECTS => {
-                if self.xrecords.insert(h.clone(), tags.to_vec()).is_none() {
+                if self.xrecords.insert(h.clone(), tags).is_none() {
                     self.xrecord_order.push(h);
                 }
             }
-            "TABLESTYLE" if self.table_styles.len() < MAX_OBJECTS => self.table_styles.push((h, tags.to_vec())),
-            "DIMASSOC" if self.dimassocs.len() < MAX_OBJECTS => self.dimassocs.push(tags.to_vec()),
-            "MLEADERSTYLE" if self.mleader_styles.len() < MAX_OBJECTS => self.mleader_styles.push((h, tags.to_vec())),
-            "GROUP" if self.groups.len() < MAX_OBJECTS => self.groups.push((h, tags.to_vec())),
+            "TABLESTYLE" if self.table_styles.len() < MAX_OBJECTS => self.table_styles.push((h, tags)),
+            "TABLECONTENT" if self.table_contents.len() < MAX_OBJECTS => self.table_contents.push(tags),
+            "DIMASSOC" if self.dimassocs.len() < MAX_OBJECTS => self.dimassocs.push(tags),
+            "MLEADERSTYLE" if self.mleader_styles.len() < MAX_OBJECTS => self.mleader_styles.push((h, tags)),
+            "GROUP" if self.groups.len() < MAX_OBJECTS => self.groups.push((h, tags)),
+            "PLOTSETTINGS" if self.plot_settings.len() < MAX_OBJECTS => {
+                if let Some(k) = Handle::parse_hex(&h) {
+                    self.plot_settings.entry(k).or_insert(tags);
+                }
+            }
             "WIPEOUTVARIABLES" => self.wipeout_frame = T(tags).i(70).filter(|v| (0..=2).contains(v)),
             "SORTENTSTABLE" if self.sortents.len() < MAX_OBJECTS => {
                 if let Some(t) = sortents_table(tags) {
@@ -127,10 +161,10 @@ impl Objects {
         let ours = |tags: &[Tag]| owner(tags).is_some_and(|o| dicts.contains(o.as_str()));
         // By lower-case name: the first entry's name and the last entry's record, in dictionary order.
         let mut first: HashMap<String, &String> = HashMap::new();
-        let mut last: HashMap<String, &Vec<Tag>> = HashMap::new();
+        let mut last: HashMap<String, &[Tag]> = HashMap::new();
         for (dict, h) in &self.entry_order {
             if dicts.contains(dict.as_str())
-                && let (Some(name), Some(tags)) = (self.names.get(h), self.xrecords.get(h))
+                && let (Some(name), Some(tags)) = (self.names.get(h), self.xrecords.get(h).copied())
                 && ours(tags)
             {
                 first.entry(name.to_ascii_lowercase()).or_insert(name);
@@ -141,7 +175,7 @@ impl Objects {
         let mut taken = std::collections::HashSet::new();
         let mut budget = crate::dxf_layer_states::MAX_COPIED_BYTES;
         for h in &self.xrecord_order {
-            let (Some(tags), Some(name)) = (self.xrecords.get(h), self.names.get(h)) else { continue };
+            let (Some(tags), Some(name)) = (self.xrecords.get(h).copied(), self.names.get(h)) else { continue };
             if out.len() >= crate::dxf_ext::MAX_LAYER_STATES {
                 break;
             }
@@ -172,6 +206,12 @@ impl Objects {
         Some(text)
     }
 
+    /// The handles in the 340 groups of the XRECORD under `key`.
+    pub(super) fn xrecord_pointers(&self, key: &str) -> HashSet<Handle> {
+        let tags = self.names.iter().find(|(_, n)| n.as_str() == key).and_then(|(h, _)| self.xrecords.get(h).copied()).unwrap_or(&[]);
+        tags.iter().filter(|t| t.code == 340).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
+    }
+
     /// Model space's UCS name ($UCSNAME, or CADCraft's copy when the file lost it, as through
     /// DWG): kept only while the current UCS is still exactly that named UCS, else unnamed.
     fn apply_ucs_name(&self, d: &mut Drawing) {
@@ -196,6 +236,7 @@ impl Objects {
     /// Layouts' UCSs: the World UCS, unusable axes or no such layout leave it unset.
     fn apply_layout_ucss(&self, d: &mut Drawing, rx: &Rx) {
         let layout_at = super::document::layout_positions(d);
+        let ucs_names = crate::dxf_ext::UcsNames::new(&d.ucss);
         for (name, origin, x, y, named) in &self.layout_ucss {
             let usable = origin.is_finite() && crate::dxf_ext::usable_axes(*x, *y);
             // The named UCS group 345 points at, only while the layout's frame is still that
@@ -203,7 +244,7 @@ impl Objects {
             let ucs_name = named
                 .as_ref()
                 .and_then(|h| rx.ucss.get(&h.trim().to_ascii_uppercase()))
-                .and_then(|n| crate::dxf_ext::named_ucs(&d.ucss, n, *origin, *x, *y))
+                .and_then(|n| ucs_names.named(n, *origin, *x, *y))
                 .map(|u| u.name.clone())
                 .unwrap_or_default();
             let world = origin.len() <= 1e-12 && (*x - Vec3::new(1.0, 0.0, 0.0)).len() <= 1e-12 && (*y - Vec3::new(0.0, 1.0, 0.0)).len() <= 1e-12;
@@ -217,42 +258,113 @@ impl Objects {
     }
 
     fn apply_table_styles(&self, d: &mut Drawing) {
-        // Table styles (named by their ACAD_TABLESTYLE dictionary entries).
+        // Table styles (named by their ACAD_TABLESTYLE dictionary entries); a later style of a
+        // name replaces the first.
+        let mut by_name = ByName::new(&d.table_styles, |s| &s.name);
         for (h, tags) in &self.table_styles {
             let Some(name) = self.names.get(h).filter(|n| !n.is_empty()) else { continue };
             let st = crate::dxf_table::read_table_style(name, tags);
-            match d.table_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name)) {
-                Some(x) => *x = st,
-                None => d.table_styles.push(st),
-            }
+            by_name.put(&mut d.table_styles, name, st);
         }
     }
 
-    fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) {
-        for (h, sh) in &rx.table_style_fix {
+    /// Give the tables of other programs their style, and their title and header rows. Returns the
+    /// tables whose rows would be others without their table content.
+    fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) -> HashSet<Handle> {
+        let mut from_content = HashSet::new();
+        let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
+        for (h, sh, off) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
             // A table from another writer has no scale of its own: its text height is its
             // style's, so every cell style height applies as it is.
-            let height = {
-                let style = name.as_deref().unwrap_or("Standard");
-                d.table_styles
-                    .iter()
-                    .find(|s| s.name.eq_ignore_ascii_case(style))
-                    .map_or(cadcraft_doc::TableStyle::default().text_height, |s| s.text_height)
+            let (height, title, header) = {
+                let default = cadcraft_doc::TableStyle::default();
+                let style = d.table_styles.by_name(name.as_deref().unwrap_or("Standard")).unwrap_or(&default);
+                (style.text_height, style.title, style.header)
             };
+            let suppressed = (off.0.unwrap_or(!title), off.1.unwrap_or(!header));
+            let rows = contents.get(h).map(|tags| crate::dxf_table::content_row_styles(tags)).unwrap_or_default();
             let _ = d.modify_entity(*h, |e| {
                 if let EntityKind::Table(t) = &mut e.kind {
                     if let Some(name) = name {
                         t.style = name;
                     }
                     t.text_height = height;
+                    let mut inferred = (!rows.is_empty()).then(|| t.clone());
+                    crate::dxf_table::set_row_kinds(t, &rows, suppressed);
+                    if let Some(inferred) = &mut inferred {
+                        crate::dxf_table::set_row_kinds(inferred, &[], suppressed);
+                        if !inferred.same_model(t) {
+                            from_content.insert(*h);
+                        }
+                    }
+                }
+            });
+        }
+        from_content
+    }
+
+    /// The TABLECONTENT of each table: it belongs to an XRECORD (`ACAD_XREC_ROUNDTRIP`) in the
+    /// table's extension dictionary, so its owners lead to the table.
+    fn table_contents_by_table(&self) -> HashMap<Handle, &'a [Tag]> {
+        let mut out = HashMap::new();
+        // Many of them can name the same record or dictionary, whose groups are read once.
+        let (mut records, mut dictionaries) = (HashMap::new(), HashMap::new());
+        for tags in &self.table_contents {
+            let Some(record) = owner(tags) else { continue };
+            let dictionary: &Option<Handle> =
+                records.entry(record).or_insert_with_key(|record| owner(self.xrecords.get(record)?).and_then(|h| Handle::parse_hex(&h)));
+            let Some(dictionary) = *dictionary else { continue };
+            let table: &Option<Handle> =
+                dictionaries.entry(dictionary).or_insert_with(|| owner(self.dictionaries.get(&dictionary)?).and_then(|h| Handle::parse_hex(&h)));
+            if let Some(table) = *table {
+                out.entry(table).or_insert(*tags);
+            }
+        }
+        out
+    }
+
+    /// Give each table of another program the groups and `*T` block it was read with, as the
+    /// model stands after its style is known (#4178).
+    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx, from_content: &HashSet<Handle>) {
+        for (h, block, groups) in &rx.table_keep {
+            // A block of two tables is no table's own display block: leave both to the model.
+            if rx.table_block_claims.get(block) != Some(&1) {
+                continue;
+            }
+            let Some(block) = rx.table_block_ents.get(block) else { continue };
+            let modern = groups.iter().any(|g| g.code == 301);
+            let Some(EntityKind::Table(now)) = d.entity(*h).map(|e| &e.kind) else { continue };
+            // A table the reader cut down (declared size refused, cell budget used up) is not the
+            // table the groups describe.
+            let declared = |code: i32| groups.iter().find(|g| g.code == code).and_then(|g| g.value.trim().parse::<usize>().ok());
+            if declared(91) != Some(now.row_heights.len()) || declared(92) != Some(now.col_widths.len()) {
+                continue;
+            }
+            let style = d.table_styles.by_name(&now.style).cloned();
+            let _ = d.modify_entity(*h, |e| {
+                let layer = e.common.layer.clone();
+                if let EntityKind::Table(t) = &mut e.kind {
+                    t.kept = None;
+                    let model = t.clone();
+                    t.kept = Some(std::sync::Arc::new(cadcraft_doc::KeptTable {
+                        model,
+                        layer,
+                        style,
+                        groups: groups.clone(),
+                        block: block.clone(),
+                        modern,
+                        rows_in_xdict: from_content.contains(h),
+                    }));
                 }
             });
         }
     }
 
     fn apply_mleader_styles(&self, d: &mut Drawing, rx: &Rx) {
-        // Multileader styles (named by their ACAD_MLEADERSTYLE dictionary entries).
+        // Multileader styles (named by their ACAD_MLEADERSTYLE dictionary entries); a later style
+        // of a name replaces the first.
+        let mut by_name = ByName::new(&d.mleader_styles, |s| &s.name);
         for (h, tags) in &self.mleader_styles {
             let Some(name) = self.names.get(h).filter(|n| !n.is_empty()) else { continue };
             let t = T(tags);
@@ -268,10 +380,7 @@ impl Objects {
                 text_style: text_style.unwrap_or(def.text_style),
                 annotative: t.i(296).unwrap_or(0) != 0,
             };
-            match d.mleader_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name)) {
-                Some(x) => *x = st,
-                None => d.mleader_styles.push(st),
-            }
+            by_name.put(&mut d.mleader_styles, name, st);
         }
     }
 
@@ -306,7 +415,49 @@ impl Objects {
         }
     }
 
+    /// The named page setups: the PLOTSETTINGS objects the named object dictionary's (first)
+    /// `ACAD_PLOTSETTINGS` dictionary lists and owns, in its order, each named by its key in that
+    /// dictionary (the first, for an object listed again: the key a save writes it under). Every
+    /// entry is one setup, also one whose name another entry has too: the object stays in the
+    /// drawing as read ([`cadcraft_doc::FileNamedPageSetup`]), and the model holds each of them.
+    /// An object without the AcDbPlotSettings subclass is not one: it stays as read.
+    fn apply_page_setups(&self, d: &mut Drawing) {
+        // Handles are compared as numbers: the writer matches them so, whatever their digits.
+        let Some(root) = self.root.as_deref().and_then(Handle::parse_hex).and_then(|h| self.dictionaries.get(&h)) else { return };
+        let key = crate::dxf_ext::PLOT_SETTINGS_KEY;
+        let Some((_, dictionary)) = dictionary_entries(root).into_iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) else { return };
+        let Some(entries) = self.dictionaries.get(&dictionary) else { return };
+        let mut taken = std::collections::HashSet::new();
+        let mut objects = Vec::new();
+        for (name, handle) in dictionary_entries(entries) {
+            if d.page_setups.len() >= MAX_OBJECTS {
+                break;
+            }
+            let Some(tags) = self.plot_settings.get(&handle).copied() else {
+                continue;
+            };
+            // The plot settings end where the object's xdata starts: that is not a plot setting.
+            let end = tags.iter().position(|t| t.code == 1001).unwrap_or(tags.len());
+            // As `page_setup` finds it (its plot settings start there).
+            let subclass = tags[..end].iter().any(|t| t.code == 100 && t.str() == "AcDbPlotSettings");
+            // An object listed twice is one setup.
+            if !subclass || owner(tags).as_deref().and_then(Handle::parse_hex) != Some(dictionary) || !taken.insert(handle) {
+                continue;
+            }
+            let t = T(&tags[..end]);
+            let model = t.i(70).is_some_and(|f| f & 1024 != 0);
+            let page = page_setup(&t, tags);
+            let file = cadcraft_doc::FileNamedPageSetup { handle, name: name.clone(), model, page: page.clone() };
+            d.page_setups.push(cadcraft_doc::NamedPageSetup { name, model, page, file: Some(file) });
+            objects.push(handle);
+        }
+        if !objects.is_empty() {
+            d.file_page_setups = Some(cadcraft_doc::FilePageSetups { dictionary, objects });
+        }
+    }
+
     pub(super) fn apply(self, d: &mut Drawing, rx: &Rx) {
+        self.apply_page_setups(d);
         if let Some(v) = self.wipeout_frame {
             d.header.set_i64("WIPEOUTFRAME", v);
         }
@@ -315,7 +466,8 @@ impl Objects {
         }
         self.apply_ucs_name(d);
         self.apply_table_styles(d);
-        self.apply_table_style_fixes(d, rx);
+        let from_content = self.apply_table_style_fixes(d, rx);
+        self.apply_kept_tables(d, rx, &from_content);
         // Parametric constraints and parameters.
         if let Some((c, p)) = self.xrecord_text(crate::dxf_ext::CONSTRAINTS_KEY).and_then(|t| crate::dxf_ext::parse_constraints(&t)) {
             d.constraints = c;
@@ -344,7 +496,7 @@ impl Objects {
         }
         d.layer_states = states;
         // The drawing's plot style tables.
-        if let Some(tables) = self.xrecord_text(crate::dxf_ext::PLOT_STYLES_KEY).and_then(|t| crate::dxf_ext::parse_plot_styles(&t)) {
+        if let Some(tables) = crate::dxf_ext::read_plot_style_records(|key| self.xrecord_text(key)) {
             d.plot_style_tables = tables;
         }
         self.apply_mleader_styles(d, rx);
@@ -362,6 +514,25 @@ impl Objects {
             dimassoc(d, tags);
         }
     }
+}
+
+/// A dictionary's entries in order: (key, entry handle), a key (group 3) paired with the next 350
+/// or 360 group (an entry whose handle doesn't parse is left out).
+fn dictionary_entries(tags: &[Tag]) -> Vec<(String, Handle)> {
+    let mut out = Vec::new();
+    let mut name: Option<String> = None;
+    for t in tags {
+        match t.code {
+            3 => name = Some(t.str()),
+            350 | 360 => {
+                if let (Some(n), Some(h)) = (name.take(), Handle::parse_hex(&t.str())) {
+                    out.push((n, h));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// An object's owner (its first group 330 outside a `102` group), upper case.
@@ -452,6 +623,11 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
         _ => "layout",
     }
     .into();
+    // Plot origin offset (groups 46, 47), in millimetres. The pair is kept when both values are
+    // sane lengths, as a plot takes it, else it reads as none: a group that is there but is not a
+    // finite number counts as bad, one that is missing as 0. A page setup that sets an offset asks
+    // the same rule of the kept groups.
+    p.plot_offset = cadcraft_doc::plot_offset_from_tags(t.0, cadcraft_render::paper::MAX_PLOT_OFFSET_MM).unwrap_or([0.0; 2]);
     p.plot_window = [t.fd(48, 0.0), t.fd(49, 0.0), t.fd(140, 0.0), t.fd(141, 0.0)].map(|v| if v.is_finite() { v } else { 0.0 });
     p.plot_style_table = t.s(7).unwrap_or_default();
     // Paper image origin: kept as the file has it, so a save puts the sheet back where it was (#2109).
@@ -469,4 +645,62 @@ fn layout_view(tags: &[Tag]) -> Option<(Vec2, f64)> {
     let list = crate::dxf_ext::xdata_list(crate::dxf_ext::xdata(tags, crate::dxf_ext::APP), "PSVIEW");
     let g = |c: i32| list.iter().find(|t| t.code == c).map(Tag::f64).filter(|v| v.is_finite());
     Some((Vec2::new(g(1010)?, g(1020)?), g(1040)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file from another writer with one record of each kind [`Objects`] keeps until the drawing
+    /// is built: a LINE, a linear DIMENSION whose DIMASSOC ties its first point to the line's
+    /// start, and, named in the root dictionary, CADCraft's current multileader style record (an
+    /// XRECORD), a table style, a multileader style and a group holding the line.
+    const DXF: &str = "0\nSECTION\n2\nENTITIES\n\
+        0\nLINE\n5\n1F\n8\n0\n10\n0\n20\n0\n30\n0\n11\n10\n21\n0\n31\n0\n\
+        0\nDIMENSION\n5\n2A\n8\n0\n100\nAcDbDimension\n10\n10\n20\n5\n30\n0\n70\n0\n\
+        100\nAcDbAlignedDimension\n13\n0\n23\n0\n33\n0\n14\n10\n24\n0\n34\n0\n100\nAcDbRotatedDimension\n\
+        0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n\
+        0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n\
+        3\nCADCRAFT_MLEADERSTYLE\n350\nA1\n3\nMine\n350\nA2\n3\nArrows\n350\nA4\n3\nPair\n350\nA5\n\
+        0\nXRECORD\n5\nA1\n330\nC\n100\nAcDbXrecord\n280\n1\n1\nArrows\n\
+        0\nTABLESTYLE\n5\nA2\n330\nC\n100\nAcDbTableStyle\n3\nmine\n\
+        0\nDIMASSOC\n5\nA3\n330\n0\n100\nAcDbDimAssoc\n330\n2A\n90\n1\n1\nAcDbOsnapPointRef\n72\n13\n331\n1F\n\
+        0\nMLEADERSTYLE\n5\nA4\n330\nC\n100\nAcDbMLeaderStyle\n44\n2.5\n\
+        0\nGROUP\n5\nA5\n330\nC\n100\nAcDbGroup\n300\nnote\n70\n0\n71\n1\n340\n1F\n\
+        0\nENDSEC\n0\nEOF\n";
+
+    /// The kept records are slices of the file's tag list, not copies of it (#1922): a file of
+    /// large records would otherwise hold their groups twice while it opens.
+    #[test]
+    fn kept_records_are_slices_of_the_tag_list() {
+        let tags = craft_dxf::parse(DXF.as_bytes()).unwrap();
+        let section = craft_dxf::section_slices(&tags).into_iter().find(|s| s.name == "OBJECTS").unwrap();
+        let mut objs = Objects::default();
+        crate::dxf_read::document::read_objects(section.tags, &mut objs, &mut Vec::new(), &mut crate::dxf_read::Rx::default()).unwrap();
+        let list = tags.as_ptr_range();
+        let kept: [(&str, &[Tag]); 5] = [
+            ("XRECORD", objs.xrecords["A1"]),
+            ("TABLESTYLE", objs.table_styles[0].1),
+            ("DIMASSOC", objs.dimassocs[0]),
+            ("MLEADERSTYLE", objs.mleader_styles[0].1),
+            ("GROUP", objs.groups[0].1),
+        ];
+        for (kind, record) in kept {
+            assert!(record.first().is_some_and(|t| t.code == 5), "{kind}: the whole record, from its handle");
+            assert!(list.contains(&record.as_ptr()), "{kind} is a copy of the tag list");
+        }
+    }
+
+    /// Each kind of kept record still reaches the drawing.
+    #[test]
+    fn each_kept_record_kind_reaches_the_drawing() {
+        let d = crate::dxf_read::read(DXF.as_bytes()).unwrap();
+        let line = Handle::parse_hex("1F").unwrap();
+        assert_eq!(d.header.str("CMLEADERSTYLE", ""), "Arrows", "XRECORD");
+        assert!(d.table_styles.iter().any(|s| s.name == "Mine"), "TABLESTYLE");
+        let dim = d.entity(Handle::parse_hex("2A").unwrap()).map(|e| &e.kind);
+        assert!(matches!(dim, Some(EntityKind::Dimension(dm)) if dm.assoc.iter().any(|a| a.handle == line && a.point == "p13")), "DIMASSOC: {dim:?}");
+        assert!(d.mleader_styles.iter().any(|s| s.name == "Arrows" && (s.arrow_size - 2.5).abs() < 1e-9), "MLEADERSTYLE");
+        assert!(d.groups.iter().any(|g| g.name == "Pair" && g.description == "note" && g.members == [line]), "GROUP");
+    }
 }

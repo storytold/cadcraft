@@ -100,7 +100,9 @@
 	Center, Start, Length	中心点、起点、长度
 	Chamfer	倒角
 	Change Space	修改空间
+	Change to ByLayer	改为随层
 	Change to Current Layer	改至当前图层
+	Check Parallel	检查平行
 	Circle	圆
 	Circumference	圆周
 	Clear	清除
@@ -136,6 +138,7 @@
 	Copy	复制
 	Copy Layout	复制布局
 	Copy Nested Objects	复制嵌套对象
+	Copy Objects to New Layer	复制对象到新图层
 	Copy Selection	复制所选对象
 	Copy with Base Point	带基点复制
 	Count	计数
@@ -209,6 +212,8 @@
 	Dynamic Input (F12)	动态输入 (F12)
 	E	E
 	Edit	编辑
+	Edit Selected Vertices	编辑选定顶点
+	Edit Selected Vertices...	编辑选定顶点...
 	Edit Text...	编辑文字...
 	Elevation	标高
 	Ellipse	椭圆
@@ -337,6 +342,8 @@
 	HorizontalDistance	水平距离
 	How to apply:	应用方式:
 	ID Point	点坐标
+	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏
@@ -387,6 +394,9 @@
 	Layers Palette	图层选项板
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	显示的图层: {shown} / {total}。当前图层: {layer}
 	Layout	布局
+	Layout Mode	布局模式
+	Layout Areas	布局区域
+	Set Layout Area	设置布局区域
 	Layout list	布局列表
 	Leader	引线
 	Left	左
@@ -411,6 +421,7 @@
 	List	列表
 	List Blocks	列出块
 	List Dimension Styles	列出标注样式
+	List Fonts	列出字体
 	List Groups	列出编组
 	List Layer States	列出图层状态
 	List Layouts	列出布局
@@ -469,6 +480,7 @@
 	New Drawing...	新建图形...
 	New Layer	新图层
 	New Layout	新布局
+	New Layout from Area...	从区域新建布局...
 	New VP Freeze	新视口冻结
 	New Viewports...	新视口...
 	New layout	新布局
@@ -498,6 +510,7 @@
 	One of the Crafting Apps by the ArtCraft team and community.	由 ArtCraft 团队和社区打造的 Crafting 系列应用之一。
 	Oops	恢复已擦除对象
 	Open (⌘O)	打开 (⌘O)
+	Open Provider File	打开提供方文件
 	Open Sample Drawing	打开示例图形
 	Open sample drawing	打开示例图形
 	Open...	打开...
@@ -527,6 +540,7 @@
 	Parametric	参数化
 	Paste	粘贴
 	Paste Table	粘贴表格
+	Paste Image	粘贴图片
 	Paste as Block	粘贴为块
 	Paste to Original Coordinates	粘贴到原坐标
 	Path Array	路径阵列
@@ -625,7 +639,9 @@
 	Remove Leader	删除引线
 	Remove Style Overrides	删除样式替代
 	Remove the viewport override	移除视口替代
+	Rename	重命名
 	Rename Dimension Style	重命名标注样式
+	Rename Drawing Objects...	重命名图形对象...
 	Rename Layer	重命名图层
 	Rename Layer State	重命名图层状态
 	Rename Layout	重命名布局
@@ -642,6 +658,7 @@
 	Revision Cloud	修订云线
 	Revolve	旋转
 	Right	右
+	Room Label...	房间标签...
 	Rotate	旋转
 	Rotation	旋转
 	S	S
@@ -649,6 +666,7 @@
 	Save (⌘S)	保存 (⌘S)
 	Save As	另存为
 	Save As...	另存为...
+	Save As (file picker)	另存为（选择文件）
 	Save as New Style...	另存为新样式...
 	Save Layer State	保存图层状态
 	Save State	保存状态
@@ -686,6 +704,7 @@
 	Select an object to measure	Select an object to measure
 	Add to Working Set	添加到工作集
 	Edit Reference In-Place	就地编辑参照
+	Reference Nesting Levels	参照嵌套级别
 	Save Reference Edits	保存参照编辑
 	Working Set	工作集
 	Xref and Block In-place Editing	外部参照和块的就地编辑
@@ -922,6 +941,8 @@
 	Text	文字
 	Text Editor	文字编辑器
 	Text Height	文字高度
+	Text Style	文字样式
+	Text Style Manager	文字样式管理器
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代
@@ -984,6 +1005,7 @@
 	Window	窗口
 	Wipeout	区域覆盖
 	Workspace Switching	工作空间切换
+	Who Has	谁打开了图纸
 	Write Block	写块
 	Write Block Pick	写块选取
 	Xline	构造线
@@ -1052,6 +1074,8 @@
 	Scale List...	比例列表...
 	Run Script...	运行脚本...
 	Data Extraction...	数据提取...
+	Export Attribute Values...	导出属性值...
+	Import Attribute Values...	导入属性值...
 	Open Xref	打开外部参照
 	Compare Drawings...	比较图形...
 	Isolate Objects	隔离对象
@@ -1178,6 +1202,7 @@
 	Analyze Shapes	分析形状
 	Over-constrained	过度约束
 	Previous Change	上一个更改
+	Previous Drawing	上一个图形
 	Close Comparison	关闭比较
 	Export Comparison	导出比较
 	Plotter Manager	打印机管理
@@ -1282,6 +1307,7 @@
 	Insert tab	插入选项卡
 	Polyline Edit	多段线编辑
 	Next Change	下一个更改
+	Next Drawing	下一个图形
 	Table Breaks	表格断开
 	Hatch Patterns	填充图案
 	Table Cell Style	表格单元格样式
@@ -1402,6 +1428,10 @@
 	Collect	合并
 	Collect Multileaders	合并多重引线
 	Convert Text to Mtext	将文字转换为多行文字
+	Justify Text	文字对正
+	Number Text	文字编号
+	Change Text Case	更改文字大小写
+	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点
 	Dynamic Block Data	动态块数据
@@ -1444,6 +1474,7 @@
 	B	B
 	Backup copy	备份副本
 	Block to create or edit	要创建或编辑的块
+	Capture hatch tile	捕获图案填充单元
 	Choose the command the alias starts.	选择别名要启动的命令。
 	Click the ruler to add a tab stop, right-click to remove one	单击标尺可添加制表位，右键单击可将其删除
 	Command	命令
@@ -1523,6 +1554,15 @@ menu	View	视图
 	Ctrl+Enter to apply	Ctrl+Enter 应用
 	Edit Text	编辑文字
 	The drawing changed. Close the window and open it again.	图纸已切换。请关闭窗口后重新打开。
+	Use system title bar	使用系统标题栏
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	在 CADCraft 自己的标题栏上方显示带窗口按钮的基本标题栏。GNOME 不为应用绘制标题栏，因此此标题栏不跟随其主题。
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
+	Invert Other Layer States	反转其他图层状态
+	Drawing list	图形列表
+	Scroll tabs left	向左滚动标签页
+	Scroll tabs right	向右滚动标签页
+	Layout from Template...	来自样板的布局...
+	Image	图像
+	Adjust...	调整...

@@ -88,6 +88,7 @@ fn new_layout_from_the_menu_asks_for_a_name() {
     s.cmdline("Layout1").unwrap();
     assert!(s.running.is_some(), "a taken name asks again");
     s.cmdline("Sheet A").unwrap();
+    // The name is all it asks: no model area, no tab change.
     assert!(s.running.is_none());
     s.start("layout.new").unwrap();
     s.cmdline("").unwrap();
@@ -95,6 +96,339 @@ fn new_layout_from_the_menu_asks_for_a_name() {
     assert!(d.layout("Sheet A").is_some() && d.layout("Layout3").is_some(), "Enter takes the default name");
 }
 
+/// LAYOUT.NEWAREA asks the name, then the area; Enter takes the whole drawing.
+#[test]
+fn new_layout_from_area_asks_a_name_then_the_area() {
+    let mut s = session_with_model();
+    s.start("layout.newarea").unwrap();
+    s.cmdline("Sheet A").unwrap();
+    assert!(s.running.is_some() && s.current_prompt().is_some_and(|p| p.message.contains("first corner of the model area")));
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().layout("Sheet A").is_some());
+}
+
+/// The viewport of layout `name`.
+fn only_viewport(s: &Session, name: &str) -> Viewport {
+    let v = viewports(s, name);
+    assert_eq!(v.len(), 1, "one viewport");
+    v.into_iter().next().map(|(_, v)| v).unwrap()
+}
+
+/// A `window` zooms the new layout's viewport to that part of the model.
+#[test]
+fn a_new_layout_can_show_a_window_of_the_model() {
+    let mut s = session_with_model();
+    s.execute("layout.new", &json!({"name": "Sheet W", "window": [[10, 10], [30, 20]]})).unwrap();
+    let v = only_viewport(&s, "Sheet W");
+    assert!(v.view_center.dist(Vec2::new(20.0, 15.0)) < 1e-9, "centred on the window: {:?}", v.view_center);
+    let aspect = v.width / v.height;
+    assert!(v.view_height >= 10.0 && v.view_height * aspect >= 20.0, "the whole window is in view");
+    assert!(v.view_height <= (10.0_f64).max(20.0 / aspect) * 1.02 + 1e-9, "and not much more: {}", v.view_height);
+    // Without a window the viewport shows the model extents, as before.
+    s.execute("layout.new", &json!({"name": "Sheet E"})).unwrap();
+    let e = only_viewport(&s, "Sheet E");
+    assert!(e.view_height > v.view_height * 2.0, "extents are larger than the window");
+}
+
+/// A window without area, or not two corners, is an error that leaves no layout behind.
+#[test]
+fn a_bad_layout_window_adds_no_layout() {
+    let mut s = session_with_model();
+    let before = s.doc().unwrap().layouts.len();
+    for w in [
+        json!([[1, 1], [1, 9]]),
+        json!([[1, 1], [9, 1]]),
+        json!([[1, 1]]),
+        json!("all"),
+        json!([[1, 1], ["a", 2]]),
+        json!([[f64::MAX, 0], [-f64::MAX, 1]]),
+    ] {
+        assert!(s.execute("layout.new", &json!({"name": "Bad", "window": w})).is_err(), "{w}");
+    }
+    assert_eq!(s.doc().unwrap().layouts.len(), before, "no layout is left behind");
+}
+
+/// The interactive command shows the Model tab, takes two corners and shows the new layout.
+#[test]
+fn new_layout_picks_the_model_area_in_the_model_tab() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.start("layout.newarea").unwrap();
+    s.cmdline("Sheet P").unwrap();
+    assert_eq!(s.space(), Space::Model, "the Model tab is shown to pick the area");
+    s.cmdline("10,10").unwrap();
+    assert!(s.current_prompt().is_some_and(|p| p.message == "Specify opposite corner"));
+    // A window without width re-asks for the first corner and adds nothing.
+    s.cmdline("10,30").unwrap();
+    assert!(s.current_prompt().is_some_and(|p| p.message.contains("first corner")), "{:?}", s.current_prompt().map(|p| p.message));
+    assert!(s.doc().unwrap().layout("Sheet P").is_none());
+    s.cmdline("10,10").unwrap();
+    s.cmdline("30,20").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.space(), Space::Paper("Sheet P".into()), "the new layout is shown");
+    let v = only_viewport(&s, "Sheet P");
+    assert!(v.view_center.dist(Vec2::new(20.0, 15.0)) < 1e-9, "{:?}", v.view_center);
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().layout("Sheet P").is_none(), "one undo step");
+}
+
+/// A tab shown while the corners are picked ends the command instead of reading points in that space.
+#[test]
+fn new_layout_ends_if_another_tab_is_shown_while_picking() {
+    let mut s = session_with_model();
+    let before = s.doc().unwrap().layouts.len();
+    s.start("layout.newarea").unwrap();
+    s.cmdline("Sheet T").unwrap();
+    assert_eq!(s.space(), Space::Model);
+    // A tab shown meanwhile: the next point must not be taken for a model corner.
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.cmdline("10,10").unwrap();
+    assert!(s.running.is_none(), "the command ended");
+    assert_eq!(s.layout_space(), Space::Paper("Layout1".into()), "the tab that was shown stays");
+    assert_eq!(s.doc().unwrap().layouts.len(), before, "no layout was added");
+}
+
+/// MVIEW New makes the viewport as large as the window at the scale, locked, in one undo step.
+#[test]
+fn mview_new_is_the_window_at_the_scale() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let before = viewports(&s, "Layout1").len();
+    // The scale is a name from the drawing's list, a ratio or a number.
+    s.doc_mut().unwrap().scales.push(cadcraft_doc::AnnoScale { name: "Detail".into(), paper_units: 1.0, drawing_units: 20.0 });
+    for (scale, factor) in [(json!("1:20"), 0.05), (json!("detail"), 0.05), (json!("1:25"), 0.04), (json!(0.1), 0.1)] {
+        let r = s.execute("mview", &json!({"option": "new", "window": [[10, 40], [50, 10]], "scale": scale, "at": [5, 4]})).unwrap();
+        let v = viewports(&s, "Layout1").pop().unwrap().1;
+        assert!((v.width - 40.0 * factor).abs() < 1e-9 && (v.height - 30.0 * factor).abs() < 1e-9, "{scale}: {} x {}", v.width, v.height);
+        assert!((v.height / v.view_height - factor).abs() < 1e-9, "{scale}: {}", v.height / v.view_height);
+        assert!(v.view_center.near(Vec2::new(30.0, 25.0), 1e-9) && v.center.xy().near(Vec2::new(5.0, 4.0), 1e-9));
+        assert!(v.locked && v.id >= 2);
+        assert_eq!((&r["locked"], &r["onSheet"]), (&json!(true), &json!(true)), "{r}");
+        s.undo().unwrap();
+        assert_eq!(viewports(&s, "Layout1").len(), before, "one undo step");
+    }
+    // Partly off the printable area it is still made, and the result says so.
+    let r = s.execute("mview", &json!({"option": "new", "window": [[0, 0], [100, 50]], "scale": 1, "locked": false})).unwrap();
+    assert_eq!((&r["locked"], &r["onSheet"]), (&json!(false), &json!(false)), "{r}");
+    assert!(!viewports(&s, "Layout1").pop().unwrap().1.locked);
+}
+
+/// Without a scale MVIEW New takes the largest of the drawing's scales at which the window fits on
+/// the sheet, and a smaller round one when the list has none.
+#[test]
+fn mview_new_defaults_to_the_largest_scale_that_fits() {
+    let mut s = session_with_model();
+    let sheet = cadcraft_render::sheet(s.doc().unwrap(), "Layout1").unwrap().printable;
+    let listed: Vec<f64> = s.doc().unwrap().scales.iter().map(|x| x.paper_units / x.drawing_units).collect();
+    let smallest = listed.iter().copied().fold(f64::MAX, f64::min);
+    let fits = |w: f64, h: f64, scale: f64| w * scale <= sheet.width() && h * scale <= sheet.height();
+    for (w, h) in [(100.0, 45.0), (3.0, 40.0), (0.5, 0.25), (sheet.width() / smallest * 7.0, 10.0), (10.0, sheet.height() / smallest * 5000.0)] {
+        let r = s.execute("mview", &json!({"option": "new", "layout": "Layout1", "window": [[0, 0], [w, h]]})).unwrap();
+        let scale = r["scale"].as_f64().unwrap();
+        assert!(fits(w, h, scale) && r["onSheet"] == true, "{w} x {h}: {r}");
+        if fits(w, h, smallest) {
+            assert!(listed.contains(&scale), "{w} x {h}: {r}");
+            assert!(listed.iter().all(|x| *x <= scale || !fits(w, h, *x)), "{w} x {h}: a larger scale fits: {r}");
+        } else {
+            assert!(!fits(w, h, scale * 3.0), "{w} x {h}: not much smaller than needed: {r}");
+            assert!(r["scaleName"].as_str().unwrap().starts_with("1:"), "{r}");
+        }
+    }
+}
+
+#[test]
+fn a_bad_mview_new_adds_no_viewport() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let before = viewports(&s, "Layout1").len();
+    let window = json!([[0, 0], [10, 5]]);
+    for p in [
+        json!({}),
+        json!({"window": [[1, 1], [1, 9]]}),
+        json!({"window": [[1, 1]]}),
+        json!({"window": window, "scale": 0}),
+        json!({"window": window, "scale": "1:0"}),
+        json!({"window": window, "scale": "big"}),
+        json!({"window": window, "scale": 1e300}),
+        json!({"window": window, "scale": 1e-300}),
+        json!({"window": window, "at": [1]}),
+        json!({"window": window, "at": "here"}),
+        json!({"window": window, "locked": "yes"}),
+        json!({"window": window, "layout": "Nowhere"}),
+    ] {
+        let mut p = p;
+        p["option"] = json!("new");
+        assert!(s.execute("mview", &p).is_err(), "{p}");
+        assert_eq!(viewports(&s, "Layout1").len(), before, "{p}");
+    }
+}
+
+/// Typed MVIEW New: the area is picked in the Model tab, then the viewport is placed in the layout.
+#[test]
+fn mview_new_picks_the_area_in_the_model_tab_then_the_place() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let layout = Space::Paper("Layout1".into());
+    let before = viewports(&s, "Layout1").len();
+    let asks = |s: &Session, text: &str| s.current_prompt().is_some_and(|p| p.message.contains(text));
+    s.start("mview").unwrap();
+    s.cmdline("new").unwrap();
+    assert_eq!(s.space(), Space::Model, "the Model tab is shown to pick the area");
+    // An area without width asks for the first corner again.
+    s.cmdline("10,10").unwrap();
+    s.cmdline("10,40").unwrap();
+    assert!(asks(&s, "first corner of the model area") && s.space() == Space::Model);
+    s.cmdline("10,10").unwrap();
+    s.cmdline("50,40").unwrap();
+    assert!(s.space() == layout && asks(&s, "center of the viewport"));
+    // Another scale: a wrong one asks again, and the viewport at the cursor follows the new one.
+    s.cmdline("scale").unwrap();
+    let _ = s.cmdline("big");
+    assert!(asks(&s, "viewport scale"));
+    s.cmdline("?").unwrap();
+    assert!(asks(&s, "viewport scale"), "the list asks again");
+    s.cmdline("1:20").unwrap();
+    assert!(asks(&s, "center of the viewport"));
+    let shown = s.preview(Vec2::new(3.0, 3.0));
+    let Some(EntityKind::LwPolyline(outline)) = shown.first().map(|e| &e.kind) else { panic!("{shown:?}") };
+    let corners = Bounds2::from_points(outline.vertices.iter().map(|v| v.p));
+    assert!(corners.min.near(Vec2::new(2.0, 2.25), 1e-9) && corners.max.near(Vec2::new(4.0, 3.75), 1e-9), "{corners:?}");
+    s.cmdline("5,4").unwrap();
+    assert!(s.running.is_none() && s.space() == layout);
+    let v = viewports(&s, "Layout1").pop().unwrap().1;
+    assert!((v.width - 2.0).abs() < 1e-9 && (v.height - 1.5).abs() < 1e-9 && v.locked, "{} x {}", v.width, v.height);
+    assert!(v.center.xy().near(Vec2::new(5.0, 4.0), 1e-9) && v.view_center.near(Vec2::new(30.0, 25.0), 1e-9));
+    s.undo().unwrap();
+    assert_eq!(viewports(&s, "Layout1").len(), before, "one undo step");
+    // Enter puts it in the middle of the printable area.
+    for text in ["mview", "new", "10,10", "50,40", ""] {
+        s.cmdline(text).unwrap();
+    }
+    let sheet = cadcraft_render::sheet(s.doc().unwrap(), "Layout1").unwrap().printable;
+    assert!(s.running.is_none() && viewports(&s, "Layout1").pop().unwrap().1.center.xy().near(sheet.center(), 1e-9));
+}
+
+/// The size MVIEW New gives is in the sheet's units, whatever units the drawing shows lengths in, and
+/// a size no viewport can have asks for another scale.
+#[test]
+fn mview_new_tells_the_size_in_paper_units() {
+    let mut s = session_with_model();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "paper": "A3", "landscape": true})).unwrap();
+    s.execute("units", &json!({"lunits": 4})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    for text in ["mview", "new", "0,0", "3000,2000", "scale", "1:50"] {
+        s.cmdline(text).unwrap();
+    }
+    assert!(s.log.last().is_some_and(|l| l.contains("60 x 40 mm")), "{:?}", s.log.last());
+    s.cancel();
+    for text in ["mview", "new", "0,0", "3000,0.000001"] {
+        s.cmdline(text).unwrap();
+    }
+    assert!(s.current_prompt().is_some_and(|p| p.message == "Enter viewport scale"), "{:?}", s.log.last());
+    s.cmdline("1").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none() && viewports(&s, "Layout1").pop().is_some_and(|(_, v)| v.width == 3000.0));
+    assert!(s.log.last().is_some_and(|l| l.contains("outside the printable area")), "{:?}", s.log.last());
+}
+
+/// Cancelling MVIEW New shows the layout again; a tab shown meanwhile ends it and stays.
+#[test]
+fn mview_new_returns_to_the_layout_unless_another_tab_is_shown() {
+    let mut s = session_with_model();
+    let before = [viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()];
+    for (tab, steps) in [("Layout1", &["10,10"][..]), ("Layout2", &["10,10"]), ("Layout2", &["10,10", "50,40"])] {
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+        s.start("mview").unwrap();
+        s.cmdline("new").unwrap();
+        for text in steps {
+            s.cmdline(text).unwrap();
+        }
+        if tab == "Layout1" {
+            s.cancel();
+        } else {
+            s.execute("layout.set", &json!({"name": tab})).unwrap();
+            s.cmdline("5,4").unwrap();
+        }
+        assert!(s.running.is_none(), "{tab} {steps:?}");
+        assert_eq!(s.space(), Space::Paper(tab.into()), "{tab} {steps:?}");
+        assert_eq!([viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()], before, "{tab} {steps:?}");
+    }
+    // Another tab and back is not the same stay in the Model tab: the first corner is not kept, and
+    // the tab that was chosen stays.
+    for escape in [false, true] {
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+        for text in ["mview", "new", "10,10"] {
+            s.cmdline(text).unwrap();
+        }
+        s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+        s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+        if escape {
+            s.cancel()
+        } else {
+            s.cmdline("50,40").unwrap()
+        };
+        assert!(s.running.is_none() && s.space() == Space::Model, "escape {escape}");
+        assert_eq!([viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()], before, "escape {escape}");
+    }
+    // With the layout gone the command ends too.
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    for text in ["mview", "new", "10,10"] {
+        s.cmdline(text).unwrap();
+    }
+    s.execute("layout.delete", &json!({"name": "Layout2"})).unwrap();
+    s.cmdline("50,40").unwrap();
+    assert!(s.running.is_none());
+    // With the Model tab shown before New there is no layout to place it in.
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.start("mview").unwrap();
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let _ = s.cmdline("new");
+    assert!(s.current_prompt().is_some_and(|p| p.message == "Specify corner of viewport"), "no area is asked for");
+}
+
+/// The opposite-corner prompt is a window corner, so ortho does not bend it.
+#[test]
+fn the_opposite_corner_is_not_bent_by_ortho() {
+    let mut s = session_with_model();
+    s.start("layout.newarea").unwrap();
+    s.cmdline("Sheet O").unwrap();
+    s.cmdline("10,10").unwrap();
+    let p = s.current_prompt().unwrap();
+    assert!(p.corner && p.base == Some(Vec2::new(10.0, 10.0)), "a window's opposite corner prompt");
+}
+
+/// Esc puts back the tab the command started in and adds no layout.
+#[test]
+fn cancelling_new_layout_puts_the_tab_back() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    let before = s.doc().unwrap().layouts.len();
+    s.start("layout.newarea").unwrap();
+    s.cmdline("Sheet C").unwrap();
+    assert_eq!(s.space(), Space::Model);
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(s.space(), Space::Paper("Layout2".into()), "back in the tab it started in: {:?}", s.log);
+    assert_eq!(s.doc().unwrap().layouts.len(), before);
+    // Esc at the name prompt changes nothing either.
+    s.start("layout.newarea").unwrap();
+    s.cancel();
+    assert_eq!(s.space(), Space::Paper("Layout2".into()));
+}
+
+/// Esc after the user chose another tab leaves that tab shown, not the one the command started in.
+#[test]
+fn cancelling_new_layout_keeps_a_tab_chosen_meanwhile() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    s.start("layout.newarea").unwrap();
+    s.cmdline("Sheet K").unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(s.space(), Space::Paper("Layout1".into()), "the tab chosen meanwhile stays: {:?}", s.log);
+}
 #[test]
 fn mview_arrangements_and_interactive() {
     let mut s = session_with_model();
@@ -165,6 +499,64 @@ fn viewport_scale_lock_and_layers() {
     }
 }
 
+/// The paper name of layout `name`.
+fn paper_of(s: &Session, name: &str) -> String {
+    s.doc().unwrap().layout(name).unwrap().page.paper.clone()
+}
+
+/// One change given to several layouts is applied to each, as one undo step.
+#[test]
+fn pagesetup_applies_one_change_to_several_layouts_in_one_step() {
+    let mut s = Session::new();
+    s.execute("layout.new", &json!({"name": "Sheet 3"})).unwrap();
+    let a1 = paper_of(&s, "Layout1");
+    assert_ne!(a1, "ISO A3 (420.00 x 297.00 MM)", "the test needs another starting paper");
+    let r = s.execute("pagesetup", &json!({"layouts": ["Layout1", "layout2"], "paper": "A3", "plotStyleTable": "monochrome.ctb"})).unwrap();
+    assert_eq!(r["layouts"].as_array().map(Vec::len), Some(2));
+    for n in ["Layout1", "Layout2"] {
+        let page = &s.doc().unwrap().layout(n).unwrap().page;
+        assert_eq!((page.width_mm.max(page.height_mm), page.plot_style_table.as_str()), (420.0, "monochrome.ctb"), "{n}");
+    }
+    assert_ne!(paper_of(&s, "Sheet 3"), paper_of(&s, "Layout1"), "a layout not named keeps its settings");
+    // "all" takes every layout; one undo step reverts all of it.
+    s.execute("pagesetup", &json!({"layouts": "all", "landscape": false})).unwrap();
+    assert!(s.doc().unwrap().layouts.iter().all(|l| !l.page.landscape));
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().layouts.iter().any(|l| l.page.landscape), "the whole change is one undo step");
+}
+
+/// A change a layout refuses leaves every layout as it was.
+#[test]
+fn pagesetup_for_several_layouts_is_all_or_nothing() {
+    let mut s = Session::new();
+    let before: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    for p in [
+        json!({"layouts": ["Layout1", "Nope"], "paper": "A3"}),
+        json!({"layouts": ["Layout1", "Layout2"], "paper": "Z12"}),
+        json!({"layouts": ["Layout1"], "layout": "Layout2", "paper": "A3"}),
+        json!({"layouts": ["Model"], "paper": "A3"}),
+        json!({"layouts": [], "paper": "A3"}),
+        json!({"layouts": "Layout1", "paper": "A3"}),
+        json!({"layouts": [7], "paper": "A3"}),
+    ] {
+        assert!(s.execute("pagesetup", &p).is_err(), "{p}");
+    }
+    let after: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    assert_eq!(before, after, "a refused change leaves every layout as it was");
+}
+
+/// A change a later layout refuses also undoes the layouts already changed.
+#[test]
+fn pagesetup_for_several_layouts_rolls_back_a_partial_change() {
+    let mut s = Session::new();
+    // Layout1 already stores the extents area, so it takes `extents`; Layout2 does not.
+    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.plot_area = "extents".into();
+    let before: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    let r = s.execute("pagesetup", &json!({"layouts": ["Layout1", "Layout2"], "paper": "A3", "plotArea": "extents"}));
+    assert!(r.is_err(), "Layout2 refuses the extents area");
+    let after: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    assert_eq!(before, after, "Layout1 is back as it was after Layout2 refused");
+}
 /// #2836: picking a paper sets the layout's paper units from it. In a new drawing (imperial,
 /// MEASUREMENT 0) ISO A0 was 46.81 x 33.11 units, the inch equivalent; now it is 1189 x 841.
 /// An inch paper gives the layout back the drawing's units.
@@ -234,6 +626,20 @@ fn pagesetup_paper_table() {
 }
 
 #[test]
+fn pagesetup_sets_the_plot_offset_and_refuses_a_bad_one() {
+    // The plot offset (#3821) is a saved page setting: set, reported, and bounded.
+    let mut s = Session::new();
+    let r = s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": [12.5, -3]})).unwrap();
+    assert_eq!(r["page"]["plotOffset"], json!([12.5, -3.0]));
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0]);
+    for bad in [json!([1]), json!([1, 2, 3]), json!(["1", 2]), json!([1, null]), json!([1e12, 0]), json!(5)] {
+        assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0], "a refused offset changes nothing");
+    assert!(s.execute("pagesetup", &json!({"layout": "Model", "plotOffset": [1, 1]})).is_err(), "Model keeps only its plot style table");
+}
+
+#[test]
 fn pagesetup_paper_units_make_an_inch_sheet_metric() {
     // An ARCH D sheet in a drawing that measures in millimetres (#3249): the page setup's paper
     // units decide the paper-space unit, so the sheet can be 914.4 x 609.6 mm.
@@ -287,6 +693,36 @@ fn pagesetup_same_paper_keeps_explicit_paper_units() {
 fn fake_plot(d: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Vec<u8>, String> {
     let _ = d;
     Ok(format!("%PDF-1.4 fake {space:?} {opts}").into_bytes())
+}
+
+#[test]
+fn a_typed_plot_keeps_the_file_out_of_the_history_where_there_is_no_file_system() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    assert!(io().and_then(|h| h.plot).is_some(), "every test that installs hooks gives them a plotter");
+    // `publish` answers with one `data` per sheet, `pdfbook` with one per book.
+    let lines = [r#"plot {"paper":"A4"}"#, r#"print {}"#, r#"-plot {}"#, r#"exportpdf {}"#, r#"publish {}"#, r#"pdfbook {}"#];
+    for line in lines {
+        for no_file_system in [false, true] {
+            let mut s = session_with_model();
+            s.execute("rectang", &json!({"p1": [0, 0], "p2": [420, 297]})).unwrap(); // a sheet frame for PDFBOOK
+            s.no_file_system = no_file_system;
+            let mark = s.log_mark();
+            s.cmdline(line).unwrap();
+            let history = s.log_since(mark).join("\n");
+            assert!(history.contains("\"bytes\""), "{line}: the plot is reported: {history}");
+            // A script or the control channel reads `data` from the history of a desktop session.
+            assert_eq!(history.contains("\"data\""), !no_file_system, "{line}: {history}");
+            assert_eq!(history.contains("\"path\""), no_file_system, "{line}: how to get the file: {history}");
+        }
+    }
+    // The call itself still returns the file.
+    let mut s = session_with_model();
+    s.no_file_system = true;
+    assert!(s.execute("plot", &json!({})).unwrap()["data"].is_string());
 }
 
 #[test]
@@ -465,4 +901,178 @@ fn plot_path_extension_picks_the_format_like_export() {
     assert!(e.contains("svg") && e.contains("png"), "{e}");
     assert!(!dir.join("w.png").exists(), "nothing written when `output` and the path disagree");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn osnap_in_mspace_skips_vplayer_frozen_layers() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "Hidden"})).unwrap();
+    s.execute("line", &json!({"points": [[60, -25], [70, -25]]})).unwrap();
+    let line_h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.execute("properties.set", &json!({"handles": [line_h], "layer": "Hidden"})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.execute("mview", &json!({"p1": [20, 20], "p2": [220, 120]})).unwrap();
+    let vp_h = viewports(&s, "Layout1").last().unwrap().0;
+    s.execute("vplayer", &json!({"handles": [vp_h], "freeze": ["Hidden"]})).unwrap();
+    s.execute("mspace", &json!({"handle": vp_h})).unwrap();
+
+    let ap = s.pixel_size() * s.settings.aperture.max(1.0);
+    let d = ap * 0.5;
+    let model_before = s.doc().unwrap().model.len();
+    for (ovr, pt, name) in [
+        ("end", format!("{},-25", 60.0 + d), "Endpoint"),
+        ("mid", format!("{},-25", 65.0 + d), "Midpoint"),
+        ("nea", format!("63,{}", -25.0 + d), "Nearest"),
+    ] {
+        s.cmdline("line").unwrap();
+        s.cmdline(ovr).unwrap();
+        s.cmdline(&pt).unwrap();
+        assert_eq!(
+            s.log.last().map(String::as_str),
+            Some(format!("No {name} found for specified point.").as_str()),
+            "{ovr} should not snap to a line on a VPLAYER-frozen layer; log: {:?}",
+            s.log
+        );
+        s.cmdline("").unwrap();
+    }
+    assert_eq!(s.doc().unwrap().model.len(), model_before, "no new line should be created");
+
+    // Running osnaps through snap_cursor must also ignore the VPLAYER-frozen layer.
+    s.settings.osmode = crate::snap::mode::END | crate::snap::mode::MID | crate::snap::mode::NEA;
+    let cs = s.snap_cursor(
+        cadcraft_geom::Vec2::new(60.0 + d, -25.0),
+        &crate::snap::tracking::CursorQuery { base: None, deferred: false, corner: false, aperture: ap, tol: ap, now: 0.0, shift: false },
+    );
+    assert!(cs.snap.is_none(), "running osnap should not snap to a VPLAYER-frozen line: {:?}", cs.snap);
+
+    // A block reference on layer "0" containing an entity on "Hidden" must also not snap.
+    s.execute("block", &json!({"name": "B", "base": [60, -25], "handles": [line_h]})).unwrap();
+    let model_with_block = s.doc().unwrap().model.len();
+    s.cmdline("line").unwrap();
+    s.cmdline("end").unwrap();
+    s.cmdline(&format!("{},-25", 60.0 + d)).unwrap();
+    assert_eq!(
+        s.log.last().map(String::as_str),
+        Some("No Endpoint found for specified point."),
+        "end should not snap to a block entity on a VPLAYER-frozen layer; log: {:?}",
+        s.log
+    );
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), model_with_block);
+}
+
+#[test]
+fn layout_set_frames_extents_away_from_origin() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().layouts.push(cadcraft_doc::Layout::new("COVER", 2));
+    let paper = Space::Paper("COVER".into());
+    s.doc_mut()
+        .unwrap()
+        .add(
+            &paper,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                a: cadcraft_geom::Vec3::new(12049.0, 4307.0, 0.0),
+                b: cadcraft_geom::Vec3::new(12449.0, 4594.0, 0.0),
+            }),
+        )
+        .unwrap();
+    s.execute("layout.set", &json!({"name": "COVER"})).unwrap();
+    let v = s.state().unwrap().view();
+    assert!((v.center.x - 12249.0).abs() < 1e-6, "center.x={}", v.center.x);
+    assert!((v.center.y - 4450.5).abs() < 1e-6, "center.y={}", v.center.y);
+    assert!(v.height >= 287.0, "height={}", v.height);
+}
+
+#[test]
+fn layout_set_ignores_off_layer_entities_far_from_visible_content() {
+    let mut s = Session::new();
+    let paper = Space::Paper("COVER".into());
+    {
+        let doc = s.doc_mut().unwrap();
+        doc.layouts.push(cadcraft_doc::Layout::new("COVER", 2));
+        let mut off_layer = cadcraft_doc::Layer::new("HIDDEN_REF");
+        off_layer.on = false;
+        doc.layers.push(off_layer);
+        doc.add(
+            &paper,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Polyline3d(cadcraft_doc::Polyline3d {
+                points: vec![
+                    cadcraft_geom::Vec3::new(12000.0, 4000.0, 0.0),
+                    cadcraft_geom::Vec3::new(12400.0, 4000.0, 0.0),
+                    cadcraft_geom::Vec3::new(12400.0, 4300.0, 0.0),
+                    cadcraft_geom::Vec3::new(12000.0, 4300.0, 0.0),
+                ],
+                closed: true,
+            }),
+        )
+        .unwrap();
+        doc.add(
+            &paper,
+            cadcraft_doc::Common { layer: "HIDDEN_REF".into(), ..Default::default() },
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                a: cadcraft_geom::Vec3::new(1_000_000.0, 1_000_000.0, 0.0),
+                b: cadcraft_geom::Vec3::new(1_000_100.0, 1_000_100.0, 0.0),
+            }),
+        )
+        .unwrap();
+    }
+    s.execute("layout.set", &json!({"name": "COVER"})).unwrap();
+    let v = s.state().unwrap().view();
+    assert!((v.center.x - 12200.0).abs() < 1e-6, "center.x={}", v.center.x);
+    assert!((v.center.y - 4150.0).abs() < 1e-6, "center.y={}", v.center.y);
+    assert!(v.height >= 300.0 && v.height < 2000.0, "height={}", v.height);
+
+    // Explicit ZOOM Extents continues to include entities on turned-off layers.
+    s.execute("zoom", &json!({"mode": "extents"})).unwrap();
+    let after_zoom = s.state().unwrap().view();
+    assert!(after_zoom.center.x > 100_000.0, "zoom extents center.x={}", after_zoom.center.x);
+    assert!(after_zoom.height > v.height * 100.0, "zoom extents height={}", after_zoom.height);
+}
+
+#[test]
+fn layout_set_falls_back_to_sheet_when_all_layers_hidden() {
+    let mut s = Session::new();
+    let paper = Space::Paper("ALL_OFF".into());
+    {
+        let doc = s.doc_mut().unwrap();
+        doc.layouts.push(cadcraft_doc::Layout::new("ALL_OFF", 2));
+        let mut off_layer = cadcraft_doc::Layer::new("OFF_LAYER");
+        off_layer.on = false;
+        doc.layers.push(off_layer);
+        let mut frozen_layer = cadcraft_doc::Layer::new("FROZEN_LAYER");
+        frozen_layer.frozen = true;
+        doc.layers.push(frozen_layer);
+        doc.add(
+            &paper,
+            cadcraft_doc::Common { layer: "OFF_LAYER".into(), ..Default::default() },
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                a: cadcraft_geom::Vec3::new(12000.0, 4000.0, 0.0),
+                b: cadcraft_geom::Vec3::new(12400.0, 4300.0, 0.0),
+            }),
+        )
+        .unwrap();
+        doc.add(
+            &paper,
+            cadcraft_doc::Common { layer: "FROZEN_LAYER".into(), ..Default::default() },
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                a: cadcraft_geom::Vec3::new(15000.0, 5000.0, 0.0),
+                b: cadcraft_geom::Vec3::new(15400.0, 5300.0, 0.0),
+            }),
+        )
+        .unwrap();
+    }
+    let (expected_center, expected_height) = {
+        let doc = s.doc().unwrap();
+        let page = doc.layout("ALL_OFF").map(|l| l.page.clone()).unwrap_or_default();
+        let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
+        let unit = if doc.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 1.0 / 25.4 };
+        (cadcraft_geom::Vec2::new(w * unit / 2.0, h * unit / 2.0), h * unit * 1.15)
+    };
+    s.execute("layout.set", &json!({"name": "ALL_OFF"})).unwrap();
+    let v = s.state().unwrap().view();
+    assert!((v.center.x - expected_center.x).abs() < 1e-6, "center.x={}", v.center.x);
+    assert!((v.center.y - expected_center.y).abs() < 1e-6, "center.y={}", v.center.y);
+    assert!((v.height - expected_height).abs() < 1e-6, "height={}", v.height);
 }
