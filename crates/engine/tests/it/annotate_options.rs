@@ -138,3 +138,27 @@ fn mleader_options_take_effect() {
     assert_eq!(m.text.unwrap().contents, "hi");
     assert!(s.running.is_none());
 }
+
+#[test]
+fn dimordinate_measures_from_the_ucs_origin() {
+    let mut s = Session::new();
+    s.execute("ucs", &serde_json::json!({"option": "origin", "origin": [5, 3]})).unwrap();
+    s.script("dimordinate *10,8 *10,20\n").unwrap();
+    let d = last_dim(&s);
+    assert_eq!(d.defpt.xy(), Vec2::new(5.0, 3.0));
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: true });
+    assert_eq!(value(&s, &d), "5.0000");
+    s.execute("dimordinate", &serde_json::json!({"feature": [10, 8], "leader": [20, 8]})).unwrap();
+    let d = last_dim(&s);
+    assert_eq!(d.defpt.xy(), Vec2::new(5.0, 3.0));
+    assert_eq!(value(&s, &d), "5.0000");
+    // A feature below or left of the origin reads negative.
+    s.script("dimordinate *2,1 *12,1\n").unwrap();
+    let d = last_dim(&s);
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: false });
+    assert_eq!(value(&s, &d), "-2.0000");
+    s.execute("dimordinate", &serde_json::json!({"feature": [2, 1], "leader": [2, 12]})).unwrap();
+    let d = last_dim(&s);
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: true });
+    assert_eq!(value(&s, &d), "-3.0000");
+}
