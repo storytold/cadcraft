@@ -126,6 +126,14 @@ impl Face {
         let map = f.charmap();
         chars.iter().map(|c| map.map(*c).map(skrifa::GlyphId::to_u32)).collect()
     }
+    /// Every family / typographic-family / full name record of the face, normalised
+    /// (lowercase, spaces, hyphens and underscores removed), in record order. A face
+    /// localises its name per language — Microsoft JhengHei's first record reads
+    /// 微軟正黑體 — so callers matching a face by name must look at all of them, not
+    /// only [`family_name`](Self::family_name)'s first.
+    pub fn family_names(&self) -> Vec<String> {
+        self.names()
+    }
     fn names(&self) -> Vec<String> {
         let Some(f) = self.font() else { return Vec::new() };
         [skrifa::string::StringId::FAMILY_NAME, skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FULL_NAME]

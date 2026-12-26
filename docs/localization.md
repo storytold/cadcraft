@@ -94,7 +94,7 @@ locale (`fi-FI`) selects Finnish; `sv-FI` keeps Swedish. The bundled fonts cover
 `ŠšŽž`. The translation is AI-assisted (Claude Code), written from the English strings in
 ordinary Finnish CAD vocabulary; it has not yet been proofread line by line.
 
-Traditional Chinese has 2,396 catalog rows: it covers the Ukrainian reference and most of the
+Traditional Chinese has 2,397 catalog rows: it covers the Ukrainian reference and most of the
 other catalogs, with five contextual menu headings and two count templates, plus eight
 interface strings that no other catalog had yet. It does not yet cover the full union of the
 other catalogs (`Attribute Editor` is one string without a row); text without a row shows in
