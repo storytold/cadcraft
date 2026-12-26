@@ -20,11 +20,23 @@ pub struct WorkItem {
     pub copy: Handle,
     /// The block object it was copied from; `None` for an object added from the drawing.
     pub source: Option<Handle>,
+    /// Whether REFSET added it from the drawing, rather than the edit's own commands creating it.
+    /// An imported object keeps its drawing handle and owning space until REFCLOSE Save moves it
+    /// into the definition; one the edit created has no earlier space to leave.
+    pub imported: bool,
+    /// Whether it is an image the edit attached (IMAGEATTACH), or a copy of one or of an imported image: its path is from
+    /// this drawing's folder, not from the xref's.
+    pub attached: bool,
 }
 
 /// An active in-place edit of a block reference. Never written to a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefEdit {
+    /// This edit's identity. The session gives each REFEDIT a number that it never reuses, so a
+    /// REFEDIT that starts again on the same reference is a different edit. Undo restores earlier
+    /// copies of the same edit, which keep its number; the counter stays with the session, not the
+    /// drawing, so undo can't hand a number out twice.
+    pub instance: u64,
     /// The block being edited.
     pub block: String,
     /// The reference that was picked (hidden while editing).
@@ -42,6 +54,40 @@ pub struct RefEdit {
     /// Block objects taken out of the working set with their edits (block coordinates, the block
     /// object's handle).
     pub released: Vec<Entity>,
+    /// Source image handles explicitly unlocked during this edit. A later move and relock is
+    /// deliberate, even below the coordinate mapping's roundoff allowance. Kept with the edit
+    /// so undo, release and re-add preserve that distinction; never written to a file.
+    pub unlocked_images: Vec<Handle>,
+    /// The nested references picked through to reach the edited block: block references inside
+    /// block definitions, outermost first. Empty when the picked reference's own block is edited.
+    pub path: Vec<Handle>,
+    /// Set when the edited block comes from an external reference: REFCLOSE Save writes it back
+    /// into its source drawing.
+    pub xref: Option<XrefSource>,
+}
+
+/// Where an xref edited in place is written back to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XrefSource {
+    /// The xref (its block name in this drawing).
+    pub xref: String,
+    /// The source drawing file.
+    pub file: String,
+    /// `file` with every symbolic link resolved when the edit began: the file that is written.
+    /// The save is refused when `file` leads somewhere else by then.
+    pub real: String,
+    /// The version the file was in when the edit began, as its `$ACADVER` code ("AC1015"): it
+    /// is written back in that version (`None`: in the drawing's own).
+    pub version: Option<String>,
+    /// Whether the file is a binary DXF (written back as one).
+    pub binary: bool,
+    /// The block of the source drawing being edited; `None` for its model space.
+    pub block: Option<String>,
+    /// The file's size and modification time when the edit began.
+    pub stamp: Option<(u64, std::time::SystemTime)>,
+    /// Edited block objects (their handles in this drawing) and the objects of the source
+    /// drawing they were loaded from.
+    pub sources: Vec<(Handle, Handle)>,
 }
 
 impl RefEdit {

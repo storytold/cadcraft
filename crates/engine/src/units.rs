@@ -196,7 +196,8 @@ fn wrap_full_turn(v: f64, full: f64, prec: usize) -> f64 {
     if reached && format!("{v:.prec$}") == full_text { 0.0 } else { v }
 }
 
-/// Parse a distance typed by the user: decimal, `1'6"`, `1'-6 1/2"`, `6 1/2`, `3/4`, `1e3`.
+/// Parse a distance typed by the user: decimal, `1'6"`, `1'-6 1/2"`, `1'6-1/2"`, `6 1/2`,
+/// `6-1/2`, `3/4`, `1e3`.
 pub fn parse_distance(s: &str) -> Option<f64> {
     let t = s.trim();
     if t.is_empty() {
@@ -246,15 +247,29 @@ fn parse_mixed(s: &str) -> Option<f64> {
             p.parse().ok()
         }
     };
+    // A whole number and a fraction of it: `6 1/2`, or `6-1/2` as typed at the command line,
+    // where a space would end the input (#2896). The fraction is unsigned: `6 -1/2` and
+    // `6--1/2` are refused, not read as 5 1/2.
+    let whole_and_fraction = |a: &str, b: &str| -> Option<f64> {
+        let (n, d) = b.split_once('/')?;
+        if n.trim().starts_with(['-', '+']) || d.trim().starts_with(['-', '+']) {
+            return None;
+        }
+        Some(a.parse::<f64>().ok()? + frac(b)?)
+    };
     match parts.as_slice() {
-        [a] => frac(a),
-        [a, b] => {
-            let (n, d) = b.split_once('/')?;
-            if n.trim().starts_with(['-', '+']) || d.trim().starts_with(['-', '+']) {
+        // A number or fraction as it stands (`6.5`, `1e-3`, `3/4`); else a hyphen after the first
+        // character joins a whole number (digits only) to its fraction. One with no fraction after
+        // it (`6-1`) is no distance. A leading minus was taken off by the caller.
+        [a] => frac(a).or_else(|| {
+            let i = a.get(1..)?.find('-')? + 1;
+            let whole = a.get(..i)?;
+            if !whole.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            Some(a.parse::<f64>().ok()? + frac(b)?)
-        }
+            whole_and_fraction(whole, a.get(i + 1..)?)
+        }),
+        [a, b] => whole_and_fraction(a, b),
         _ => None,
     }
 }
@@ -269,11 +284,20 @@ pub struct AngleSettings {
     pub angbase: f64,
     /// ANGDIR 1: positive angles turn clockwise.
     pub clockwise: bool,
+    /// The current UCS's X axis, radians counterclockwise from world +X: directions are measured
+    /// in the UCS (ANGBASE from its X axis, the overrides and bearings too). Sizes of angles
+    /// ([`AngleSettings::amount`], [`AngleSettings::rotation`]) don't depend on it.
+    pub ucs: f64,
 }
 
 impl AngleSettings {
     pub fn from_header(h: &cadcraft_doc::Header) -> Self {
-        AngleSettings { aunits: h.i64("AUNITS", 0), angbase: h.f64("ANGBASE", 0.0), clockwise: h.i64("ANGDIR", 0) != 0 }
+        AngleSettings { aunits: h.i64("AUNITS", 0), angbase: h.f64("ANGBASE", 0.0), clockwise: h.i64("ANGDIR", 0) != 0, ucs: 0.0 }
+    }
+
+    /// The same settings with directions measured in the World UCS (`*` coordinates).
+    pub fn world(&self) -> Self {
+        AngleSettings { ucs: 0.0, ..*self }
     }
 
     /// A typed angle size in radians (included angles, sweeps, angles from an axis): a bare
@@ -295,29 +319,31 @@ impl AngleSettings {
     /// (AutoCAD refuses `<<N45dE` and `<<N`).
     pub fn direction(&self, s: &str) -> Option<f64> {
         let t = s.trim();
+        let ucs = |a: f64| Some(a + self.ucs).filter(|v| v.is_finite());
         if let Some(r) = t.strip_prefix("<<<") {
-            return parse_units(r, self.aunits).map(|(a, _)| a);
+            return parse_units(r, self.aunits).and_then(|(a, _)| ucs(a));
         }
         if let Some(r) = t.strip_prefix("<<") {
-            return parse_units(r, 0).filter(|(_, bearing)| !bearing).map(|(a, _)| a);
+            return parse_units(r, 0).filter(|(_, bearing)| !bearing).and_then(|(a, _)| ucs(a));
         }
         let (a, _) = parse_units(t, self.aunits)?;
-        let v = self.angbase + if self.clockwise { -a } else { a };
-        v.is_finite().then_some(v)
+        ucs(self.angbase + if self.clockwise { -a } else { a })
     }
 
-    /// Direction `dir` (radians counterclockwise from +X) as the drawing shows directions, in
-    /// radians: from ANGBASE in the ANGDIR sense, 0 up to a full turn. (A block turned 2.23°
-    /// shows as 87.77 in a drawing measured clockwise from north, as in AutoCAD's Properties.)
+    /// Direction `dir` (radians counterclockwise from world +X) as the drawing shows directions,
+    /// in radians: from ANGBASE in the ANGDIR sense, measured in the current UCS (`ucs`) as typed
+    /// directions are read ([`AngleSettings::direction`]), 0 up to a full turn. (A block turned
+    /// 2.23° shows as 87.77 in a drawing measured clockwise from north, as in AutoCAD's Properties.)
     pub fn shown(&self, dir: f64) -> f64 {
-        let a = if self.clockwise { self.angbase - dir } else { dir - self.angbase };
+        let local = dir - self.ucs;
+        let a = if self.clockwise { self.angbase - local } else { local - self.angbase };
         a.rem_euclid(std::f64::consts::TAU)
     }
 
-    /// The direction (radians counterclockwise from +X) the drawing shows as `v` (radians): the
-    /// inverse of [`AngleSettings::shown`].
+    /// The direction (radians counterclockwise from world +X) the drawing shows as `v`
+    /// (radians): the inverse of [`AngleSettings::shown`].
     pub fn unshown(&self, v: f64) -> f64 {
-        (self.angbase + if self.clockwise { -v } else { v }).rem_euclid(std::f64::consts::TAU)
+        (self.ucs + self.angbase + if self.clockwise { -v } else { v }).rem_euclid(std::f64::consts::TAU)
     }
 }
 
@@ -418,9 +444,12 @@ fn parse_dms(t: &str) -> Option<f64> {
 }
 
 impl crate::Session {
-    /// How typed angles are read in the current drawing (the defaults without one).
+    /// How typed angles are read in the current drawing (the defaults without one): directions
+    /// are measured in the current UCS.
     pub fn angle_settings(&self) -> AngleSettings {
-        self.doc().map(|d| AngleSettings::from_header(&d.header)).unwrap_or_default()
+        let a = self.doc().map(|d| AngleSettings::from_header(&d.header)).unwrap_or_default();
+        let ucs = self.input_ucs().rotation();
+        AngleSettings { ucs: if ucs.is_finite() { ucs } else { 0.0 }, ..a }
     }
 }
 
@@ -464,7 +493,7 @@ mod tests {
 
     #[test]
     fn directions_show_from_angbase_in_the_angdir_sense() {
-        let north_clockwise = AngleSettings { aunits: 0, angbase: 90f64.to_radians(), clockwise: true };
+        let north_clockwise = AngleSettings { aunits: 0, angbase: 90f64.to_radians(), clockwise: true, ucs: 0.0 };
         // AutoCAD shows a block turned 2.22729505553431° as 87.77 in such a drawing.
         let shown = north_clockwise.shown(2.22729505553431f64.to_radians()).to_degrees();
         assert!((shown - 87.77270494446569).abs() < 1e-9, "{shown}");
@@ -474,8 +503,31 @@ mod tests {
         let plain = AngleSettings::default();
         assert!((plain.shown(0.5) - 0.5).abs() < 1e-12 && (plain.unshown(0.5) - 0.5).abs() < 1e-12);
         // Counterclockwise from a base of 30°: 45° shows as 15.
-        let based = AngleSettings { aunits: 0, angbase: 30f64.to_radians(), clockwise: false };
+        let based = AngleSettings { aunits: 0, angbase: 30f64.to_radians(), clockwise: false, ucs: 0.0 };
         assert!((based.shown(45f64.to_radians()).to_degrees() - 15.0).abs() < 1e-9);
+    }
+
+    /// In a turned UCS, a shown direction (the Properties palette's Rotation) is measured from
+    /// the UCS X axis, as typed directions are: what is typed as 0 shows as 0, and back.
+    #[test]
+    fn shown_directions_are_measured_in_the_ucs() {
+        let turned = AngleSettings { ucs: 90f64.to_radians(), ..AngleSettings::default() };
+        let typed = turned.direction("0").unwrap();
+        assert!((typed - 90f64.to_radians()).abs() < 1e-12, "0 in the UCS is world 90°");
+        assert!(turned.shown(typed).abs() < 1e-12, "and shows as 0");
+        assert!((turned.unshown(0.0) - typed).abs() < 1e-12, "0 entered is that direction");
+        // With ANGBASE and ANGDIR too: every direction shown and entered back is itself.
+        let s = AngleSettings { aunits: 0, angbase: 30f64.to_radians(), clockwise: true, ucs: 50f64.to_radians() };
+        for deg in [0.0, 12.5, 90.0, 181.0, 359.0] {
+            let dir = f64::to_radians(deg);
+            let back = s.unshown(s.shown(dir));
+            assert!((back - dir).rem_euclid(std::f64::consts::TAU).min((dir - back).rem_euclid(std::f64::consts::TAU)) < 1e-9, "{deg}");
+            let typed = s.direction(&format!("{}", s.shown(dir).to_degrees())).unwrap();
+            assert!(
+                ((typed - dir).rem_euclid(std::f64::consts::TAU)).min((dir - typed).rem_euclid(std::f64::consts::TAU)) < 1e-9,
+                "{deg}: shown then typed"
+            );
+        }
     }
 
     #[test]
@@ -569,7 +621,7 @@ mod tests {
         // What surveyor's units show for a due bearing can be typed back, e.g. `@10<E`. AutoCAD 2024
         // reads the letter as an angle like any other, from ANGBASE in the ANGDIR sense: with
         // ANGBASE 90 and ANGDIR 1, `@10<N` draws east.
-        let a = AngleSettings { aunits: 4, angbase: PI / 2.0, clockwise: true };
+        let a = AngleSettings { aunits: 4, angbase: PI / 2.0, clockwise: true, ucs: 0.0 };
         for (t, want) in [("E", PI / 2.0), ("n", 0.0), ("W", 1.5 * PI), ("s", PI)] {
             let got = a.direction(t).unwrap().rem_euclid(2.0 * PI);
             assert!((got - want).abs() < 1e-12, "{t}: {got}");
@@ -625,6 +677,29 @@ mod tests {
         assert_eq!(parse_distance("1/0"), None);
         assert_eq!(parse_distance("abc"), None);
         assert_eq!(parse_distance(""), None);
+    }
+
+    /// #2896: the fraction joined to the whole inches by a hyphen, as typed at the command line
+    /// (a space there ends the input), in feet and inches or inches alone.
+    #[test]
+    fn parse_distance_takes_a_hyphenated_fraction() {
+        assert_eq!(parse_distance("6-1/2"), Some(6.5));
+        assert_eq!(parse_distance("1'6-1/2\""), Some(18.5));
+        assert_eq!(parse_distance("1'-6-1/2\""), Some(18.5));
+        assert_eq!(parse_distance("1'0-1/16\""), Some(12.0625));
+        assert_eq!(parse_distance("6-1/2\""), Some(6.5));
+        assert_eq!(parse_distance("-6-1/2"), Some(-6.5));
+        assert_eq!(parse_distance("-1'6-1/2\""), Some(-18.5));
+        // Still refused: no fraction after the hyphen, a signed or doubled one, a zero denominator.
+        for t in ["6-1", "6--1/2", "6-+1/2", "6-1/-2", "6-1/0", "6-", "6-/2", "6-1/2/3", "-6-"] {
+            assert_eq!(parse_distance(t), None, "{t}");
+        }
+        // Only a whole number takes a hyphenated fraction: a decimal or an exponent does not.
+        for t in ["6.5-1/2", "1e3-1/2", ".5-1/2", "1'6.5-1/2\""] {
+            assert_eq!(parse_distance(t), None, "{t}");
+        }
+        // A plain number with an exponent is still one number, in inches after feet too.
+        assert!(parse_distance("1'1e-3").is_some_and(|v| (v - 12.001).abs() < 1e-12));
     }
 
     #[test]

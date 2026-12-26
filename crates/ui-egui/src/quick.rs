@@ -86,7 +86,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .show(ctx, |ui| {
             egui::Grid::new("qs_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                 ui.label(crate::tl!("Apply to:"));
-                craft_ui::ComboBox::from_id_salt("qs_apply")
+                egui::ComboBox::from_id_salt("qs_apply")
                     .width(220.0)
                     .selected_text(crate::i18n::t(if st.apply_selection { "Current selection" } else { "Entire drawing" }))
                     .show_ui(ui, |ui| {
@@ -107,7 +107,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             .collect()
                     })
                     .unwrap_or_default();
-                craft_ui::ComboBox::from_id_salt("qs_type").width(220.0).selected_text(crate::i18n::t(&st.ty)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("qs_type").width(220.0).selected_text(crate::i18n::t(&st.ty)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut st.ty, "Multiple".to_string(), crate::tl!("Multiple"));
                     for (n, c) in &types {
                         ui.selectable_value(&mut st.ty, n.clone(), format!("{} ({c})", crate::i18n::t(n)));
@@ -136,7 +136,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.end_row();
                 ui.label(crate::tl!("Operator:"));
                 let op_label = OPERATORS.iter().find(|o| o.0 == st.operator).map(|o| o.1).unwrap_or("= Equals");
-                craft_ui::ComboBox::from_id_salt("qs_op").width(220.0).selected_text(crate::i18n::t(op_label)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("qs_op").width(220.0).selected_text(crate::i18n::t(op_label)).show_ui(ui, |ui| {
                     for (o, l) in OPERATORS {
                         ui.selectable_value(&mut st.operator, o.to_string(), crate::i18n::t(l));
                     }
@@ -147,7 +147,15 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     "color" => {
                         ["ByLayer", "ByBlock", "Red", "Yellow", "Green", "Cyan", "Blue", "Magenta", "White"].iter().map(ToString::to_string).collect()
                     }
-                    "layer" => app.session.doc().map(|d| d.layers.iter().map(|l| l.name.clone()).collect()).unwrap_or_default(),
+                    "layer" => app
+                        .session
+                        .doc()
+                        .map(|d| {
+                            let mut names: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+                            names.sort_by_key(|name| crate::layers::natural_lower(name));
+                            names
+                        })
+                        .unwrap_or_default(),
                     "linetype" => app.session.doc().map(|d| d.linetypes.iter().map(|l| l.name.clone()).collect()).unwrap_or_default(),
                     "type" => types.iter().map(|(n, _)| n.clone()).collect(),
                     _ => Vec::new(),
@@ -200,8 +208,9 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             if !st.property.is_empty() && (!st.value.trim().is_empty() || st.operator == "*") {
                                 o.insert("property".into(), json!(st.property));
                                 o.insert("operator".into(), json!(st.operator));
-                                let v = st.value.trim();
-                                o.insert("value".into(), v.parse::<f64>().map(|f| json!(f)).unwrap_or_else(|_| json!(v)));
+                                // As typed: the engine reads a number from it for numeric properties,
+                                // and a name made of digits (layer "0") stays that name.
+                                o.insert("value".into(), json!(st.value.trim()));
                             }
                         }
                         run = Some(p);
@@ -228,6 +237,15 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 struct QpState {
     sel: Vec<Handle>,
     at: Option<Pos2>,
+    /// The control of the window that had the keyboard when it was last drawn, and the drawing then.
+    focused: Option<(egui::Id, DrawingNow)>,
+}
+
+/// A drawing at one moment: its id, the block the Block Editor has open in it, its revision.
+type DrawingNow = (u64, Option<String>, u64);
+
+fn drawing_now(app: &CadApp) -> Option<DrawingNow> {
+    app.session.state().ok().map(|s| (s.uid, s.block_edit.as_ref().map(|be| be.name.clone()), s.revision))
 }
 
 /// Quick Properties numeric row: an expression or distance field labelled by `label`; commits only a finite value under `key` into `set`.
@@ -251,13 +269,28 @@ fn ro_row(ui: &mut egui::Ui, label: &str, v: String) {
 /// The Quick Properties palette, near where the selection was made.
 pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
     let sid = egui::Id::unique("qp_state");
-    let sel = app.session.selection();
-    let active = app.session.settings.qpmode
+    let mut sel = app.session.selection();
+    let mut active = app.session.settings.qpmode
         && !sel.is_empty()
         && app.session.running.is_none()
         && !app.ui.start_tab
         && app.ui.dialog.as_deref() != Some("qselect");
     let mut st: QpState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
+    // A field applies its text in the frame it loses the keyboard, but the click that takes the
+    // keyboard away can also pick another object, or start a command, before the window is drawn. The
+    // window then stays on the objects the text was typed for one more frame, or its field would be
+    // gone, and the text with it (#4998). Not after Esc, which drops the text, nor when the drawing
+    // changed as well: after an undo the text would edit the drawing again and empty Redo.
+    if let Some((field, then)) = st.focused.take()
+        && (!active || st.sel != sel)
+        && Some(then) == drawing_now(app)
+        && !crate::framework::escape_pressed(ctx)
+    {
+        ctx.memory_mut(|m| m.surrender_focus(field));
+        ctx.request_repaint();
+        sel = st.sel.clone();
+        active = true;
+    }
     if !active {
         if !st.sel.is_empty() {
             ctx.data_mut(|d| d.insert_temp(sid, QpState::default()));
@@ -293,16 +326,20 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
     let color = ents.first().map(|e| e.common.color).filter(|c| ents.iter().all(|e| e.common.color == *c));
     let layer = same(&|e| e.common.layer.clone());
     let linetype = same(&|e| e.common.linetype.clone());
-    let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let kind = if ents.len() == 1 { Some(first.kind.clone()) } else { None };
     let ids: Vec<String> = sel.iter().map(|h| h.hex()).collect();
+    // Handles repeat across drawings: the drawing (and the block the Block Editor has open in it)
+    // keeps a field's unconfirmed text in its own.
+    let drawing = app.session.state().ok().map(|s| (s.uid, s.block_edit.as_ref().map(|be| be.name.clone())));
     let mut set: Option<(String, Value)> = None;
     // Rotations show as the drawing measures directions (ANGBASE, ANGDIR).
     let angles = app.session.angle_settings();
     let mut close = false;
-    egui::Window::new(title)
-        .id(egui::Id::unique(("quick_properties", &st.sel)))
+    let window = egui::Window::new(title)
+        .id(egui::Id::unique(("quick_properties", &drawing, &st.sel)))
         .default_pos(at)
         .collapsible(false)
         .resizable(false)
@@ -312,12 +349,12 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
             egui::Grid::new("qp_grid").num_columns(2).spacing(vec2(10.0, 4.0)).min_col_width(80.0).show(ui, |ui| {
                 ui.label(RichText::new(crate::tl!("Color")).color(Tokens::get().text_dim));
                 let cur = color.unwrap_or(cadcraft_color::Color::ByLayer);
-                if let Some(c) = crate::layers::color_button(ui, egui::Id::unique(("qp_color", &ids)), cur, true, 150.0) {
+                if let Some(c) = crate::layers::color_button(ui, egui::Id::unique(("qp_color", &drawing, &ids)), cur, true, 150.0) {
                     set = Some(("color".into(), json!(c.name())));
                 }
                 ui.end_row();
                 ui.label(RichText::new(crate::tl!("Layer")).color(Tokens::get().text_dim));
-                craft_ui::ComboBox::from_id_salt("qp_layer").width(150.0).selected_text(layer.clone()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("qp_layer").width(150.0).selected_text(layer.clone()).show_ui(ui, |ui| {
                     for l in &layers {
                         if ui.selectable_label(*l == layer, l).clicked() {
                             set = Some(("layer".into(), json!(l)));
@@ -326,7 +363,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 });
                 ui.end_row();
                 ui.label(RichText::new(crate::tl!("Linetype")).color(Tokens::get().text_dim));
-                craft_ui::ComboBox::from_id_salt("qp_lt").width(150.0).selected_text(linetype.clone()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("qp_lt").width(150.0).selected_text(linetype.clone()).show_ui(ui, |ui| {
                     for l in std::iter::once("ByLayer".to_string())
                         .chain(std::iter::once("ByBlock".to_string()))
                         .chain(linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())).cloned())
@@ -337,11 +374,11 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                 });
                 ui.end_row();
-                let id = |k: &str| egui::Id::unique(("qp", k, &ids));
+                let id = |k: &str| egui::Id::unique(("qp", &drawing, k, &ids));
                 match &kind {
                     Some(EntityKind::Line(l)) => {
                         let dl = l.b.xy() - l.a.xy();
-                        num_row(ui, "Length", id("len"), dl.len(), &mut set, "length");
+                        num_row(ui, "Length", id("len"), (l.b - l.a).len(), &mut set, "length");
                         num_row(ui, "Angle", id("ang"), dl.angle().to_degrees(), &mut set, "angle");
                     }
                     Some(EntityKind::Circle(c)) => {
@@ -411,7 +448,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 });
             });
         });
-    ctx.data_mut(|dd| dd.insert_temp(sid, st));
+    let focused =
+        window.and_then(|w| ctx.memory(|m| m.focused()).filter(|f| ctx.read_response(*f).is_some_and(|r| r.layer_id == w.response.layer_id)));
     if let Some((k, mut v)) = set {
         // A rotation is typed as shown; properties.set takes it from +X counterclockwise.
         if k == "rotation"
@@ -421,6 +459,9 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
         }
         let _ = app.run("properties.set", json!({ "handles": ids, k: v }));
     }
+    // After the window's own edit, which is no reason to drop what is typed next.
+    st.focused = focused.zip(drawing_now(app));
+    ctx.data_mut(|dd| dd.insert_temp(sid, st));
     if close {
         let _ = app.run("qpmode", json!({ "on": false }));
     }

@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_doc::{Drawing, Entity, Handle};
+use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::super::curves::KW;
-use super::super::file::{drops_unknown, new_folder, not_saved, not_saved_message, report_new_folder, report_not_saved};
+use super::super::file::{
+    Version, drops_unknown, dwg_notes, lost_message, lost_writing, new_folder, own_version, report_dwg_notes, report_lost, report_new_folder,
+};
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::super::modify::erase_kept;
 use super::super::{CommandSpec, bad, point_param, str_param, targets};
@@ -16,7 +18,9 @@ use super::insert_file::stem;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn wblock_spec() -> CommandSpec {
-    CommandSpec::new("wblock", "Write Block", run_wblock).alias(&["w"]).params("{path, name? | handles?, base?}")
+    CommandSpec::new("wblock", "Write Block", run_wblock)
+        .alias(&["w"])
+        .params("{path, name? (a block, or \"*\" for the whole drawing) | handles?, base?}")
 }
 
 /// -WBLOCK erases the objects it writes, whatever its mOde option says: AutoCAD 2024 does, and
@@ -44,13 +48,15 @@ fn run_wblock(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("wblock", "`path` is required"))?.to_string();
     let base = point_param(p, "base");
     let folder = new_folder(&path);
-    let (entities, bytes, lost) = match str_param(p, "name") {
+    let (entities, bytes, lost, version, notes) = match str_param(p, "name") {
+        Some("*") => write(s, "wblock", &path, Source::Whole)?,
         Some(name) => write(s, "wblock", &path, Source::Block(name, base))?,
         None => write(s, "wblock", &path, Source::Objects(&targets(s, p)?, base.unwrap_or(Vec2::ZERO)))?,
     };
     let mut r = json!({ "path": path, "entities": entities, "bytes": bytes });
     report_new_folder(s, &mut r, folder);
-    report_not_saved(s, &mut r, &lost);
+    report_lost(s, &mut r, &path, version, &lost);
+    report_dwg_notes(s, &mut r, notes);
     Ok(r)
 }
 
@@ -61,7 +67,7 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("-wblock", "`path` is required"))?.to_string();
     let base = point_param(p, "base");
     let folder = new_folder(&path);
-    let (entities, bytes, lost) = match str_param(p, "name") {
+    let (entities, bytes, lost, version, notes) = match str_param(p, "name") {
         Some(name) => write(s, "-wblock", &path, Source::Block(name, base))?,
         None => {
             let hs = targets(s, p)?;
@@ -76,44 +82,79 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut r = json!({ "path": path, "entities": entities, "bytes": bytes });
     report_new_folder(s, &mut r, folder);
-    report_not_saved(s, &mut r, &lost);
+    report_lost(s, &mut r, &path, version, &lost);
+    report_dwg_notes(s, &mut r, notes);
     Ok(r)
 }
 
-/// Write `what` to `path` through the io hooks; the objects written, the file's size and what a
-/// DWG file left out, for the caller to report as a save does. The
-/// written drawing keeps the source's settings and styles, as AutoCAD's -WBLOCK does: its units
-/// ($INSUNITS, $MEASUREMENT), so a block from a metric drawing is not declared in inches and
-/// scaled on insert, and its defaults (text size, current styles, annotation scales).
-fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>)> {
+/// Write `what` to `path` through the io hooks; the objects written, the file's size, what the
+/// file left out (a DWG's unwritten types, a DXF before 2007's proxies with string streams), the
+/// version it was written at and what a DWG keeps only in part, for the caller to report as a
+/// save does. The written drawing keeps the source's settings and styles, as AutoCAD's -WBLOCK
+/// does: its units ($INSUNITS, $MEASUREMENT), so a block from a metric drawing is not declared in
+/// inches and scaled on insert, and its defaults (text size, current styles, annotation scales).
+/// A block that declares units of its own (1 to 24, the codes of $INSUNITS) is written in those
+/// (#4422); an unknown code keeps the source's units.
+fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>, Version, Vec<String>)> {
     let src = s.doc()?;
-    // The base point becomes the written drawing's origin: by default 0,0 for objects and the
-    // block's base point for a block.
+    // The base point becomes the written drawing's origin in X and Y: by default 0,0 for objects
+    // and the block's base point for a block.
     let d = match what {
-        Source::Whole => src.clone(),
+        Source::Whole => {
+            // The written drawing is a drawing of its own.
+            let mut d = src.clone();
+            d.detach_floor();
+            d
+        }
         Source::Block(name, base) => {
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
-            with_objects(src, b.entities.iter().map(|e| moved(e, &m)))
+            let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects
+            // keep their heights and $INSBASE the base point's, so INSERT puts them back at the
+            // same height (#4423). `base` is a 2D point and says nothing about Z.
+            d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::new(0.0, 0.0, b.base.z)));
+            // The block's coordinates are in its own units; a unitless block, or one with a code
+            // outside $INSUNITS' 1 to 24 (a malformed file's), keeps the source's.
+            if (1..=24).contains(&b.units) {
+                d.header.set_i64("INSUNITS", i64::from(b.units));
+            }
+            d
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);
+            // The written drawing has the dynamic blocks without the blocks they came from.
+            super::roomtag::check_copy(src, cmd, hs.iter().filter_map(|h| src.entity(*h)).map(AsRef::as_ref))?;
             with_objects(src, hs.iter().filter_map(|h| src.entity(*h)).map(|e| moved(e, &m)))
         }
     };
+    let mut d = std::sync::Arc::new(d);
+    super::roomtag::refresh(&mut d);
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
     #[cfg(not(target_arch = "wasm32"))]
+    crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+    #[cfg(not(target_arch = "wasm32"))]
     crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
-    let lost = if drops_unknown(path) { not_saved(&d) } else { BTreeMap::new() };
-    Ok((d.model.len(), bytes.len(), lost))
+    // The web build has no file system: hand the file to the browser as a download, as EXPORT and SAVE do.
+    #[cfg(target_arch = "wasm32")]
+    super::super::exchange::deliver_file(cmd, path, &bytes, super::super::file::deliver())?;
+    // The written drawing's own version: the writer is given no other.
+    let version = own_version(&d, path);
+    let lost = lost_writing(&d, path, version);
+    let notes = if drops_unknown(path) { dwg_notes(&d) } else { Vec::new() };
+    Ok((d.model.len(), bytes.len(), lost, version, notes))
 }
 
-/// Say on the command line what the written DWG file left out.
-fn echo_not_saved(s: &mut Session, lost: &BTreeMap<String, usize>) {
-    if let Some(msg) = not_saved_message(lost) {
+/// Say on the command line what the file written at `path` and `version` left out, and what a
+/// DWG keeps only in part (`notes`).
+fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap<String, usize>, notes: Vec<String>) {
+    if let Some(msg) = lost_message(path, version, lost) {
         s.echo(msg);
+    }
+    for note in notes {
+        s.echo(note);
     }
 }
 
@@ -138,12 +179,57 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
+    let mut ents: Vec<Entity> = ents.collect();
+    let copies = renumber(&mut d, &mut ents);
     for mut e in ents {
-        e.handle = d.new_handle();
+        super::roomtag::cut(&mut e);
         d.model.push(e);
     }
+    super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
     d
+}
+
+/// Give `ents` new handles of `d`, their links to each other following ([`relink`]). Returns the
+/// old and the new handle of each.
+pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Handle)> {
+    let copies: Vec<(Handle, Handle)> = ents.iter_mut().map(|e| (std::mem::replace(&mut e.handle, d.new_handle()), e.handle)).collect();
+    // Once every object has its new handle: a link can name an object that comes later.
+    relink(ents, &copies.iter().copied().collect());
+    copies
+}
+
+/// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
+/// handle to new) of the objects they follow. A dimension point whose object has no copy is no
+/// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
+pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+    ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
+}
+
+fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
+    match kind {
+        EntityKind::Dimension(dm) => dm.assoc.retain_mut(|a| {
+            let Some(&to) = copies.get(&a.handle) else { return false };
+            a.handle = to;
+            if let AssocSnap::Intersection { other } = &mut a.snap {
+                let Some(&to) = copies.get(other) else { return false };
+                *other = to;
+            }
+            true
+        }),
+        EntityKind::Hatch(h) => {
+            if h.loops.iter().flat_map(|l| &l.sources).any(|src| !copies.contains_key(src)) {
+                h.associative = false;
+                h.loops.iter_mut().for_each(|l| l.sources.clear());
+            }
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                if let Some(&to) = copies.get(src) {
+                    *src = to;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn moved(e: &Entity, m: &Mat3) -> Entity {
@@ -170,7 +256,9 @@ fn output_path(typed: &str) -> String {
 fn exists(path: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        std::path::Path::new(path).exists()
+        // Outside the automation roots the answer would say whether a file is there; the write
+        // that follows is refused anyway.
+        crate::file_access::check_write(path).is_ok() && std::path::Path::new(path).exists()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -331,7 +419,7 @@ impl DashWblockM {
 
     fn write(&self, s: &mut Session, what: Source) -> Result<Step> {
         match write(s, "-wblock", &self.path, what) {
-            Ok((.., lost)) => echo_not_saved(s, &lost),
+            Ok((.., lost, version, notes)) => echo_not_saved(s, &self.path, version, &lost, notes),
             Err(e) => s.echo(e.to_string()),
         }
         Ok(Step::Done)
@@ -342,8 +430,8 @@ impl DashWblockM {
             return Ok(Step::Done);
         }
         match write(s, "-wblock", &self.path, Source::Objects(hs, self.base)) {
-            Ok((.., lost)) => {
-                echo_not_saved(s, &lost);
+            Ok((.., lost, version, notes)) => {
+                echo_not_saved(s, &self.path, version, &lost, notes);
                 erase(s, hs)?;
             }
             Err(e) => s.echo(e.to_string()),

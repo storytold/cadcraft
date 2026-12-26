@@ -8,47 +8,66 @@ mod audit;
 pub(crate) mod blocks;
 pub mod clipboard;
 pub mod constraints;
+mod dimstyle_cli;
+mod dimstyles;
 mod draw;
 mod draw2;
 mod draworder;
 mod edit;
-mod exchange;
+pub mod exchange;
 pub mod file;
 mod gripcmds;
 mod griphot;
 pub(crate) mod groups;
 pub(crate) mod hatch;
 mod image;
-mod inquiry;
+pub use image::adjust::{ImageAdjust, ImageSettings};
+pub(crate) mod inquiry;
+pub use inquiry::hatch_area;
+pub mod interface;
 mod layer;
+pub(crate) use layer::valid_name as valid_layer_name;
 mod layout;
+pub(crate) use layout::parse_scale;
 mod lisp;
 mod merge;
 mod mleader_content;
 mod mleader_edit;
 mod modify;
+mod vertexedit;
 pub(crate) use modify::Erased;
+pub use modify::applied_scale_factor;
 mod modify2;
 mod mtext_opts;
 mod overkill;
 mod pline_opts;
+pub mod plotstyle_folder;
 pub mod plotters;
-mod props;
+pub(crate) mod props;
+pub use blocks::library::{clear_library_cache, list_library, read_library_file};
+pub use dimstyle_cli::usable_dim_style_name;
 pub use draw2::breakline::BreaklineOptions;
-pub use props::MatchProps;
+pub use layer::state_is_applied as layer_state_is_applied;
 pub(crate) use props::UNIT_RANGES;
+pub use props::{MatchProps, text_styles_in_use};
 pub(crate) use props::{current_color_value, set_current_color_value};
 mod qselect;
 mod selecttools;
 mod settings;
 mod spline_opts;
-mod table;
+pub mod table;
+mod text_contents;
+mod text_justify;
+mod textstyle_cli;
 mod tolerance;
 mod trimextend;
+pub use trimextend::PREVIEW_MAX_PICKS as TRIM_PREVIEW_MAX_PICKS;
 mod txt2mtxt;
 pub use txt2mtxt::Txt2MtxtOptions;
+mod ucs;
 mod utility;
-mod view;
+pub(crate) mod view;
+pub use view::WHEEL_NOTCH;
 
 pub mod curves;
 pub mod helpers;
@@ -56,7 +75,7 @@ pub mod machines;
 pub mod options;
 
 use cadcraft_doc::Handle;
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -65,6 +84,8 @@ use crate::{EngineError, Interactive, Result, Session};
 pub type Run = fn(&mut Session, &Value) -> Result<Value>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 pub type Factory = fn(&Session) -> Result<Box<dyn Interactive>>;
+/// Whether a call with these parameters only reports on objects.
+pub type Reports = fn(&Value) -> bool;
 
 pub struct CommandSpec {
     pub id: &'static str,
@@ -80,6 +101,9 @@ pub struct CommandSpec {
     pub interactive: Option<Factory>,
     /// Can run inside another command with a leading apostrophe.
     pub transparent: bool,
+    /// Whether the result of a call only describes existing objects: a caller that chains commands
+    /// by the handles they return (`{last}` in `cadcraft-cli run`) passes over it.
+    pub report_only: Reports,
 }
 
 impl CommandSpec {
@@ -96,6 +120,7 @@ impl CommandSpec {
             undoable: true,
             interactive: None,
             transparent: false,
+            report_only: |_| false,
         }
     }
     pub const fn menu(mut self, m: &'static [&'static str]) -> Self {
@@ -128,6 +153,15 @@ impl CommandSpec {
     }
     pub const fn transparent(mut self) -> Self {
         self.transparent = true;
+        self
+    }
+    pub const fn report_only(mut self) -> Self {
+        self.report_only = |_| true;
+        self
+    }
+    /// For a command that only reports with some parameters, such as a query option.
+    pub const fn report_only_if(mut self, f: Reports) -> Self {
+        self.report_only = f;
         self
     }
     pub fn info(&self, s: &Session) -> CommandInfo {
@@ -183,15 +217,20 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(qselect::specs());
         v.extend(selecttools::specs());
         v.extend(view::specs());
+        v.extend(ucs::specs());
         v.extend(draw::specs());
         v.extend(draw2::specs());
         v.extend(annotate::specs());
+        v.extend(dimstyles::specs());
+        v.extend(dimstyle_cli::specs());
+        v.extend(textstyle_cli::specs());
         v.extend(mleader_edit::specs());
         v.extend(annoscale::specs());
         v.extend(hatch::specs());
         v.extend(overkill::specs());
         v.extend(blocks::specs());
         v.extend(modify::specs());
+        v.extend(vertexedit::specs());
         v.extend(draworder::specs());
         v.extend(array::specs());
         v.extend(modify2::specs());
@@ -206,10 +245,13 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(inquiry::specs());
         v.extend(settings::specs());
         v.extend(options::specs());
+        v.extend(interface::specs());
         v.extend(utility::specs());
         v.extend(table::specs());
         v.extend(tolerance::specs());
         v.extend(txt2mtxt::specs());
+        v.extend(text_justify::specs());
+        v.extend(text_contents::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v
@@ -298,20 +340,72 @@ pub(crate) fn point_req(cmd: &str, p: &Value, key: &str) -> Result<Vec2> {
 pub(crate) fn points_param(p: &Value, key: &str) -> Option<Vec<Vec2>> {
     p.get(key)?.as_array()?.iter().map(point_value).collect()
 }
+/// [`point_value`] keeping the height: the third number of `[x,y,z]` or of text `x,y,z`, or the
+/// `z` of `{x,y,z}`, and 0 without one. `None` when `v` is no point. A Z that is not a finite
+/// number, or more than three numbers in an array or text, is refused rather than dropped.
+pub(crate) fn point3_value(cmd: &str, key: &str, v: &Value) -> Result<Option<Vec3>> {
+    let too_long = || bad(cmd, format!("`{key}`: a point is [x, y] or [x, y, z]"));
+    let bad_z = |z: &dyn std::fmt::Display| bad(cmd, format!("`{key}`: the Z of a point must be a finite number, got {z}"));
+    if let Value::String(s) = v {
+        let read = |t: &str| crate::prompt::parse_point3_with(t, Vec3::ZERO, &Default::default());
+        if let Some(q) = read(s) {
+            return Ok(Some(q));
+        }
+        // Text whose x and y read, but not with what follows them, is a point with a bad Z.
+        let mut parts = s.splitn(3, ',');
+        return match (parts.next(), parts.next(), parts.next()) {
+            (Some(x), Some(y), Some(z)) if read(&format!("{x},{y}")).is_some() => {
+                Err(if z.contains(',') { too_long() } else { bad_z(&Value::from(z.trim())) })
+            }
+            _ => Ok(None),
+        };
+    }
+    let Some(p) = point_value(v) else { return Ok(None) };
+    let z = match v {
+        Value::Array(a) if a.len() > 3 => return Err(too_long()),
+        Value::Array(a) => a.get(2),
+        other => other.get("z"),
+    };
+    let Some(z) = z else { return Ok(Some(p.to3(0.0))) };
+    match z.as_f64().filter(|z| z.is_finite()) {
+        Some(z) => Ok(Some(p.to3(z))),
+        None => Err(bad_z(z)),
+    }
+}
+/// [`points_param`] keeping each point's height ([`point3_value`]). `None` when `key` is no list
+/// of points.
+pub(crate) fn points3_param(cmd: &str, p: &Value, key: &str) -> Result<Option<Vec<Vec3>>> {
+    let Some(a) = p.get(key).and_then(Value::as_array) else { return Ok(None) };
+    let mut out = Vec::with_capacity(a.len());
+    for (i, v) in a.iter().enumerate() {
+        let Some(q) = point3_value(cmd, &format!("{key}[{i}]"), v)? else { return Ok(None) };
+        out.push(q);
+    }
+    Ok(Some(out))
+}
 /// Handles from `handles` (hex strings or numbers), `handle`, or else the current selection. A
 /// `handle`/`handles` that can't be read is an error, never a silent fall back to the selection.
+/// A handle listed more than once in `handles` is one object (see [`distinct`]).
 pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let handle = |v: &Value| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle));
     let not_handle = |key: &str, v: &Value| EngineError::Other(format!("`{key}`: {v} is not an object handle (a hex string such as \"1A2\")"));
     match p.get("handles") {
         None | Some(Value::Null) => {}
-        Some(Value::Array(a)) => return a.iter().map(|v| handle(v).ok_or_else(|| not_handle("handles", v))).collect(),
+        Some(Value::Array(a)) => {
+            return a.iter().map(|v| handle(v).ok_or_else(|| not_handle("handles", v))).collect::<Result<Vec<_>>>().map(distinct);
+        }
         Some(v) => return Err(EngineError::Other(format!("`handles` must be an array of object handles, got {v}"))),
     }
     match p.get("handle") {
         None | Some(Value::Null) => Ok(s.selection()),
         Some(v) => Ok(vec![handle(v).ok_or_else(|| not_handle("handle", v))?]),
     }
+}
+/// `hs` with each handle kept once, where it first appears. A handle listed twice in a JSON
+/// handle list is one object, as in a selection set, so a command never edits or copies it twice.
+pub(crate) fn distinct(hs: impl IntoIterator<Item = Handle>) -> Vec<Handle> {
+    let mut seen = std::collections::HashSet::new();
+    hs.into_iter().filter(|h| seen.insert(*h)).collect()
 }
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)

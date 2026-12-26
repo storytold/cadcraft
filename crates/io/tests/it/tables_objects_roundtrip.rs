@@ -76,8 +76,8 @@ fn multileader_styles_and_current_style_round_trip() {
     d.mleader_styles.push(callout);
     d.header.set_str("CMLEADERSTYLE", "Callout");
     let text = write_dxf(&d);
-    let tags = cadcraft_dxf::parse(text.as_bytes()).expect("parse written DXF");
-    let header = cadcraft_dxf::sections(&tags).into_iter().find(|s| s.name == "HEADER").expect("HEADER");
+    let tags = craft_dxf::parse(text.as_bytes()).expect("parse written DXF");
+    let header = craft_dxf::sections(&tags).into_iter().find(|s| s.name == "HEADER").expect("HEADER");
     assert!(header.tags.iter().all(|t| t.code != 9 || t.str() != "$CMLEADERSTYLE"));
     let r = read_dxf(text.as_bytes()).expect("reopen");
     assert_eq!(r.mleader_styles, d.mleader_styles);
@@ -107,16 +107,89 @@ fn layout_page_setup_and_paper_view_round_trip() {
     second.page.scale = 0.25;
     second.page.lineweights = false;
     second.page.plot_area = "window".into();
+    // The plot origin offset (groups 46, 47) comes back as saved (#3821).
+    second.page.plot_offset = [12.5, -3.0];
     second.page.device = "DWG To PDF.pc3".into();
     let r = round_trip(&d);
     for (a, b) in d.layouts.iter().zip(&r.layouts) {
         assert_eq!(a.name, b.name);
         // The groups 44, 45 and 73 the file stored are provenance, not a setting.
-        let read = cadcraft_doc::PageSetup { file_paper: None, ..b.page.clone() };
+        let read = cadcraft_doc::PageSetup {
+            file_plot_settings: None,
+            file_paper: None,
+            file_plot_flags: None,
+            file_standard_scale: None,
+            ..b.page.clone()
+        };
         assert_eq!(a.page, read, "{}", a.name);
         assert_eq!(a.view, b.view, "{}", a.name);
     }
     assert_eq!(r.layouts.len(), d.layouts.len());
+}
+
+/// `text` with the value of the one group `code` holding `old` replaced by `new`.
+fn set_group(text: &str, code: &str, old: f64, new: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let hits: Vec<usize> =
+        (0..lines.len() - 1).filter(|&i| lines[i].trim() == code && lines[i + 1].trim().parse::<f64>().ok() == Some(old)).collect();
+    assert_eq!(hits.len(), 1, "group {code} = {old}");
+    let mut out = lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    out[hits[0] + 1] = new.into();
+    out.join("\n") + "\n"
+}
+
+/// Whether `text` holds a group `code` whose value is written exactly `raw`.
+fn has_raw_group(text: &str, code: &str, raw: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    (0..lines.len() - 1).any(|i| lines[i].trim() == code && lines[i + 1].trim() == raw)
+}
+
+/// Whether `text` holds a group `code` with the number `value`.
+fn has_group(text: &str, code: &str, value: f64) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    (0..lines.len() - 1).any(|i| lines[i].trim() == code && lines[i + 1].trim().parse::<f64>().ok() == Some(value))
+}
+
+/// A plot offset with one value no plot accepts reads as none, as a pair (not 12.5 and 0), and a
+/// setup left alone is written back as the file had it, bad value included (#3821).
+#[test]
+fn a_plot_offset_pair_with_a_bad_value_reads_as_none_and_is_written_back_unchanged() {
+    let mut d = Drawing::new_imperial();
+    d.layouts.get_mut(0).expect("Layout1").page.plot_offset = [12.5, 3.25];
+    let text = write_dxf(&d);
+    let bad = set_group(&text, "47", 3.25, "1e12");
+    let r = read_dxf(bad.as_bytes()).expect("reopen");
+    assert_eq!(r.layouts[0].page.plot_offset, [0.0, 0.0], "a pair with a bad value is no offset");
+    let again = write_dxf(&r);
+    assert!(has_group(&again, "46", 12.5) && has_group(&again, "47", 1e12), "the file's own values are kept");
+    // A good pair is read whole.
+    let good = read_dxf(text.as_bytes()).expect("reopen");
+    assert_eq!(good.layouts[0].page.plot_offset, [12.5, 3.25]);
+    // A negative value past the limit reads as none too.
+    let past_limit = read_dxf(set_group(&text, "46", 12.5, "-1e12").as_bytes()).expect("reopen");
+    assert_eq!(past_limit.layouts[0].page.plot_offset, [0.0, 0.0]);
+    // A value that is there but is not a finite number drops the pair too, whichever group holds
+    // it; an unchanged setup writes the file's own text back.
+    for raw in ["nan", "inf", "-inf", "abc"] {
+        for code in ["46", "47"] {
+            let (old, other) = if code == "46" { (12.5, ("47", 3.25)) } else { (3.25, ("46", 12.5)) };
+            let file = set_group(&text, code, old, raw);
+            let r = read_dxf(file.as_bytes()).expect("reopen");
+            assert_eq!(r.layouts[0].page.plot_offset, [0.0, 0.0], "group {code} = {raw}");
+            let again = write_dxf(&r);
+            assert!(has_raw_group(&again, code, raw) && has_group(&again, other.0, other.1), "group {code} = {raw} is written back as it was");
+        }
+    }
+    // A changed offset is written whatever the file held, also where one value equals the zero the
+    // bad pair read as.
+    for file in [&bad, &set_group(&text, "47", 3.25, "nan"), &set_group(&text, "46", 12.5, "inf")] {
+        for set in [[5.0, 0.0], [0.0, 3.25], [7.0, 8.0]] {
+            let mut r = read_dxf(file.as_bytes()).expect("reopen");
+            r.layouts[0].page.plot_offset = set;
+            let back = read_dxf(write_dxf(&r).as_bytes()).expect("reopen");
+            assert_eq!(back.layouts[0].page.plot_offset, set, "the offset set after reading a bad pair");
+        }
+    }
 }
 
 #[test]
