@@ -1008,11 +1008,9 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
         EntityKind::Leader(Leader { vertices, arrow, spline, style: style.clone(), overrides: overrides.clone() })
     };
     // The landing runs from the leader lines' common end toward the content.
-    let content = m.text.as_ref().map(|t| t.insert).or(m.block.as_ref().map(|b| b.insert));
-    let landing_end = content.filter(|_| m.dogleg > 0.0).map(|c| {
-        let dogleg = if c.x >= m.landing.x { m.dogleg } else { -m.dogleg };
-        m.landing + Vec3::new(dogleg, 0.0, 0.0)
-    });
+    let text_dir = m.text.as_ref().map(|t| if t.insert.x >= m.landing.x { 1.0 } else { -1.0 });
+    let dir = text_dir.or_else(|| m.block.as_ref().map(|b| m.block_dogleg_dir(d, b)));
+    let landing_end = dir.filter(|_| m.dogleg > 0.0).map(|dir| m.landing + Vec3::new(m.dogleg * dir, 0.0, 0.0));
     for (i, arm) in m.leaders.iter().take(64).enumerate() {
         let mut vertices = arm.clone();
         vertices.push(m.landing);

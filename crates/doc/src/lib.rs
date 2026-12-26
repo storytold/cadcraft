@@ -14,6 +14,7 @@ mod format;
 mod gdt;
 mod header;
 pub mod library;
+mod mleader;
 mod names;
 mod ole;
 mod plotstyle;
@@ -39,6 +40,7 @@ pub use extents::{
 pub use format::Format;
 pub use gdt::*;
 pub use header::{HVal, Header};
+pub use mleader::mleader_block_anchor_x;
 pub use names::{Named, NamedList, NamedMap};
 pub use ole::{
     bitmap_file as ole_bitmap_file, compound_file as ole_compound_file, dib_fits, dib_of_rgba, emf_bytes as ole_emf_bytes,

@@ -418,4 +418,53 @@ fn text_placed_by_its_far_side_keeps_off_the_landing_in_a_new_style() {
     assert!(l < left && r < right, "the text grows away from the landing: {l}..{r}, was {left}..{right}");
     let end = get(&s, h).landing.x - get(&s, h).dogleg;
     assert!((end - 0.5 - r).abs() < 0.1, "the style's gap: {end} {r}");
+
+    // A height, a text style and contents given with the style count for the room the text takes.
+    s.execute("style", &json!({"name": "Wide", "widthFactor": 2, "current": false})).unwrap();
+    s.execute("properties.set", &json!({"handles": [h.hex()], "mleaderStyle": "Large", "height": 10, "style": "Wide", "text": "A NOTE MUCH LONGER"}))
+        .unwrap();
+    let (now, r) = (get(&s, h), edge(&s).1);
+    let t = now.text.as_ref().unwrap();
+    assert_eq!((t.height, t.style.as_str(), t.contents.as_str()), (10.0, "Wide", "A NOTE MUCH LONGER"));
+    assert!((end - 0.5 - r).abs() < 1.0, "the gap of the larger text: {end} {r}");
+}
+
+/// A block centred on its landing can have its insertion point on the other side of the leader: the
+/// landing still runs to its centre, as drawn, exploded and saved.
+#[test]
+fn a_shorter_landing_still_meets_a_block_set_by_its_centre() {
+    let mut s = Session::new();
+    let line = s.execute("line", &json!({"points": [[9, 0], [11, 0]]})).unwrap()["handles"][0].clone();
+    s.execute("block", &json!({"name": "FAR", "base": [0, 0], "handles": [line], "keep": "delete"})).unwrap();
+    s.execute("mleaderstyle", &json!({"name": "Long", "dogleg": 20, "current": true})).unwrap();
+    s.execute("mleaderstyle", &json!({"name": "Short", "dogleg": 3, "current": false})).unwrap();
+    let id = s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "block": "FAR", "blockAttach": "center"})).unwrap()["handle"].clone();
+    let h = Handle::parse_hex(id.as_str().unwrap()).unwrap();
+    s.execute("properties.set", &json!({"handles": [id], "mleaderStyle": "Short"})).unwrap();
+    assert!(get(&s, h).block.unwrap().insert.x < 10.0, "the block's insertion point is left of the landing");
+
+    let write = |s: &Session, version| {
+        let opts = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        cadcraft_io::write_with(s.doc().unwrap(), "a.dxf", &opts).unwrap()
+    };
+    let to_x = |d: &cadcraft_engine::doc::Drawing| {
+        let mut ends = d.model.iter().filter_map(|e| match &e.kind {
+            EntityKind::Line(l) if l.a.y == 10.0 && l.b.y == 10.0 => Some(l.b.x),
+            EntityKind::Leader(l) => l.vertices.last().map(|v| v.x),
+            _ => None,
+        });
+        ends.next().expect("a landing")
+    };
+    let list = cadcraft_render::build(s.doc().unwrap(), &cadcraft_engine::doc::Space::Model, &cadcraft_render::Options::default());
+    let drawn: Vec<f64> = list.prims.iter().flat_map(|p| list.points(p).to_vec()).filter(|p| p.y == 10.0).map(|p| p.x).collect();
+    assert!(drawn.contains(&13.0) && !drawn.contains(&7.0), "{drawn:?}");
+    // The landing's end, the first point of a multileader's context data.
+    let new = String::from_utf8(write(&s, cadcraft_io::Version::R2010)).unwrap();
+    let context: Vec<&str> = new.split("CONTEXT_DATA{").nth(1).unwrap().lines().map(str::trim).skip(1).collect();
+    let end = context.chunks(2).find(|c| c[0] == "10").unwrap()[1];
+    assert_eq!(end.parse::<f64>().unwrap(), 13.0);
+    // A 2004 file has no multileaders: a leader ends with the landing there.
+    assert_eq!(to_x(&cadcraft_io::read(&write(&s, cadcraft_io::Version::R2004), "a.dxf").unwrap()), 13.0);
+    s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+    assert_eq!(to_x(s.doc().unwrap()), 13.0);
 }

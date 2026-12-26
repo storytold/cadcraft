@@ -173,10 +173,10 @@ impl Prepared {
                     out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
                 }
                 EntityKind::MLeader(m) if sets_dogleg || mleader_style.is_some() => {
-                    let styled = mleader_style.map(|st| super::mleader_style::styled(d, m, st, dogleg));
+                    let styled = mleader_style.map(|st| super::mleader_style::styled(d, m, st, p));
                     let m = styled.as_ref().unwrap_or(m);
                     if let Some(b) = m.block.as_ref().filter(|_| sets_dogleg && !m.leaders.is_empty()) {
-                        out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
+                        out.mleader_block_x.insert(*h, cadcraft_doc::mleader_block_anchor_x(d, m, b));
                     }
                     if let Some(m) = styled {
                         out.mleaders.insert(*h, m);
@@ -645,54 +645,8 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     }
 }
 
-/// Extents centre of a multileader's block reference, preferring its block geometry alone (as
-/// `mleader_content::apply` centres it) and falling back to the full bounds when geometry is empty.
-fn mleader_block_center(d: &Drawing, b: &Insert) -> Option<Vec2> {
-    let center_of = |ins: Insert| {
-        let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins) };
-        let bounds = cadcraft_doc::entity_bounds(d, &probe, 0);
-        (!bounds.is_empty()).then(|| bounds.center()).filter(|c| c.is_finite())
-    };
-    if !b.attribs.is_empty() { center_of(Insert { attribs: Vec::new(), ..b.clone() }).or_else(|| center_of(b.clone())) } else { center_of(b.clone()) }
-}
-
-/// X coordinate of the block's attachment anchor: its extents centre or its insertion point,
-/// whichever sits closer to a landing end (the attachment mode is not stored on the multileader).
-pub(super) fn mleader_block_anchor_x(d: &Drawing, m: &MLeader, b: &Insert) -> f64 {
-    let ins = b.insert.xy();
-    let Some(ctr) = mleader_block_center(d, b) else {
-        return ins.x;
-    };
-    let land = m.landing.xy();
-    let pos = land + Vec2::new(m.dogleg, 0.0);
-    let neg = land + Vec2::new(-m.dogleg, 0.0);
-    let end_dist = |pt: Vec2| pt.dist(pos).min(pt.dist(neg));
-    let d_ins = end_dist(ins);
-    let d_ctr = end_dist(ctr);
-    if d_ctr + 1e-9 < d_ins {
-        return ctr.x;
-    }
-    if d_ins + 1e-9 < d_ctr {
-        return ins.x;
-    }
-    // Tie (e.g. a symmetric block, or one whose insertion point and centre land on opposite
-    // dogleg ends): prefer whichever sits closer to the leader-inferred landing end.
-    let leader_end = if m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > land.x) { neg } else { pos };
-    if ctr.dist(leader_end) + 1e-9 < ins.dist(leader_end) { ctr.x } else { ins.x }
-}
-
-/// Side the multileader's landing runs toward (`+1.0` or `-1.0`): the side of the landing that
-/// `content_x` lies on, falling back to the leader direction when it sits on the landing. For text
-/// this is the side `draw_mleader` draws; for a block the caller passes its attachment anchor X,
-/// which can differ from the insertion X `draw_mleader` uses.
-pub(super) fn dogleg_dir(m: &MLeader, content_x: f64) -> f64 {
-    let dx = content_x - m.landing.x;
-    let left = dx < -1e-12 || (dx <= 1e-12 && m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > m.landing.x));
-    if left { -1.0 } else { 1.0 }
-}
-
 /// Give a multileader a landing (dogleg) of length `x`. `anchor_x`: the block content's attachment
-/// anchor X ([`mleader_block_anchor_x`]). `false`, with `m` as it was, when the move overflows.
+/// anchor X ([`cadcraft_doc::mleader_block_anchor_x`]). `false`, with `m` as it was, when the move overflows.
 ///
 /// The attached text and block move with the landing's end. A length whose move would overflow
 /// is not applied, so it is reported as ignored rather than leaving the content behind.
@@ -700,9 +654,9 @@ pub(super) fn dogleg_dir(m: &MLeader, content_x: f64) -> f64 {
 pub(super) fn set_dogleg(m: &mut MLeader, x: f64, anchor_x: Option<f64>) -> bool {
     let delta = x - m.dogleg;
     let moves = delta.is_finite() && delta != 0.0;
-    let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * dogleg_dir(m, t.insert.x));
+    let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * m.dogleg_dir(t.insert.x));
     let block_shift =
-        m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| (b.insert.x, delta * dogleg_dir(m, anchor_x.unwrap_or(b.insert.x))));
+        m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| (b.insert.x, delta * m.dogleg_dir(anchor_x.unwrap_or(b.insert.x))));
     if !(text_x.is_none_or(f64::is_finite) && block_shift.is_none_or(|(bx, shift)| (bx + shift).is_finite())) {
         return false;
     }

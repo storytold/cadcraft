@@ -522,7 +522,7 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
     if let Some(ins) = &m.block {
         if m.dogleg > 0.0 && !m.leaders.is_empty() {
             let land = m.landing.xy();
-            let dir = if ins.insert.x >= land.x { 1.0 } else { -1.0 };
+            let dir = m.block_dogleg_dir(ctx.d, ins);
             b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         }
         // The leader is the multileader's, not its block's first object's.

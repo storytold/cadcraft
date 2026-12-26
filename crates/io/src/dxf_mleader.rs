@@ -481,8 +481,11 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     // Block content wins over text when an entity has both (DXF has one content type).
     let block = m.block.as_ref().zip(r.block.as_ref());
     let text = if block.is_some() { None } else { m.text.as_ref() };
-    let content_pt = block.map(|(b, _)| b.insert).or(text.map(|x| x.insert));
-    let dir = if content_pt.is_some_and(|c| c.x < m.landing.x) { -1.0 } else { 1.0 };
+    let dir = match (block, text) {
+        (Some((b, _)), _) => m.block_dogleg_dir(d, b),
+        (None, Some(t)) if t.insert.x < m.landing.x => -1.0,
+        _ => 1.0,
+    };
     let attach = text.map_or(1, |x| x.attach.clamp(1, 9));
     // The text's row as its attachment to the landing (top of top line, middle of text,
     // bottom of bottom line) and its column as the text side and alignment.

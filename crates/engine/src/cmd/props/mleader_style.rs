@@ -1,15 +1,18 @@
 //! Giving a multileader another multileader style (`properties.set {mleaderStyle}`, #3276).
 
-use cadcraft_doc::{Drawing, MLeader, MLeaderStyle, MText};
+use cadcraft_doc::{Drawing, MLeader, MLeaderStyle, MText, mleader_block_anchor_x};
+use serde_json::Value;
 
-use super::set::{dogleg_dir, mleader_block_anchor_x, set_dogleg};
+use super::set::set_dogleg;
+use crate::cmd::str_param;
 
 /// `m` in the multileader style `st`: with the style's arrowhead, landing, text style, text height
 /// and landing gap, as a new multileader of that style has them. Its points, its contents and the
-/// side of the landing its content is on stay. `dogleg`: a landing length to take instead of the
-/// style's.
-pub(super) fn styled(d: &Drawing, m: &MLeader, st: &MLeaderStyle, dogleg: Option<f64>) -> MLeader {
+/// side of the landing its content is on stay. What the call `p` sets itself (landing length, text
+/// and its style and height) goes before the style's, so the text is placed as it ends up.
+pub(super) fn styled(d: &Drawing, m: &MLeader, st: &MLeaderStyle, p: &Value) -> MLeader {
     let usable = |v: f64| Some(v).filter(|v| v.is_finite() && *v >= 0.0);
+    let set = |key: &str| p.get(key).and_then(Value::as_f64).and_then(usable);
     let mut out = m.clone();
     out.style.clone_from(&st.name);
     if let Some(v) = usable(st.arrow_size) {
@@ -17,20 +20,23 @@ pub(super) fn styled(d: &Drawing, m: &MLeader, st: &MLeaderStyle, dogleg: Option
     }
     // Leader type None has no landing.
     let led = !m.leaders.is_empty();
-    if let Some(v) = usable(dogleg.unwrap_or(st.dogleg)).filter(|_| led) {
+    if let Some(v) = set("dogleg").or(usable(st.dogleg)).filter(|_| led) {
         let anchor = m.block.as_ref().map(|b| mleader_block_anchor_x(d, m, b));
         set_dogleg(&mut out, v, anchor);
     }
     let end = m.text.as_ref().map(|t| {
-        let dir = dogleg_dir(m, t.insert.x);
+        let dir = m.dogleg_dir(t.insert.x);
         (dir, m.landing.x + dir * out.dogleg)
     });
     if let (Some(t), Some((dir, end))) = (&mut out.text, end) {
         let before = t.clone();
-        if let Some(ts) = d.text_style(&st.text_style) {
+        if let Some(text) = str_param(p, "text") {
+            t.contents = text.replace('\n', "\\P");
+        }
+        if let Some(ts) = str_param(p, "style").and_then(|n| d.text_style(n)).or_else(|| d.text_style(&st.text_style)) {
             t.style.clone_from(&ts.name);
         }
-        if let Some(v) = usable(st.text_height).filter(|v| *v > 0.0) {
+        if let Some(v) = set("height").filter(|v| *v > 0.0).or(usable(st.text_height)).filter(|v| *v > 0.0) {
             t.height = v;
         }
         if let Some(gap) = usable(st.landing_gap).filter(|_| led) {

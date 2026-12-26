@@ -278,7 +278,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
 /// pieces sit at the landing's elevation; the MTEXT and block reference keep their own. `None`
 /// (left whole) when a leader point is off that plane, as the pieces are drawn flat, or when there
 /// are no pieces to emit.
-fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
+fn explode_mleader(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
     if !mleader_is_flat(m) {
         return None;
     }
@@ -308,13 +308,13 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>>
             v.push(piece(EntityKind::Solid(cadcraft_doc::Solid { corners: [p0.to3(z), p1.to3(z), p2.to3(z), p2.to3(z)] })));
         }
     }
-    let content_x = m.text.as_ref().map(|t| t.insert.x).or(m.block.as_ref().map(|b| b.insert.x));
-    if let Some(cx) = content_x
+    // The side `draw_mleader` draws the landing on.
+    let text_dir = m.text.as_ref().map(|t| if t.insert.x >= m.landing.x { 1.0 } else { -1.0 });
+    if let Some(dir) = text_dir.or_else(|| m.block.as_ref().map(|b| m.block_dogleg_dir(d, b)))
         && m.dogleg > 0.0
         && (m.text.is_some() || !m.leaders.is_empty())
     {
         let land = m.landing.xy();
-        let dir = if cx >= land.x { 1.0 } else { -1.0 };
         v.push(path_piece(line_at(land, land + Vec2::new(m.dogleg * dir, 0.0))));
     }
     if let Some(t) = &m.text {
@@ -371,7 +371,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),
-        EntityKind::MLeader(m) => explode_mleader(e, m),
+        EntityKind::MLeader(m) => explode_mleader(d, e, m),
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
         // A proxy explodes into the picture its file carries, as ordinary objects (the link to the
         // application's own object is gone). Layer 0 and ByBlock in that picture are the proxy's.
