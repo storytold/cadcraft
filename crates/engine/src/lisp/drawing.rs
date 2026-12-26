@@ -1286,17 +1286,18 @@ fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
     listed.len() > 1 && listed.len() == own.len() && listed.iter().zip(own).all(|(l, o)| l.code == o.code && same(l.f64(), o.f64()))
 }
 
-/// The groups of a MULTILEADER that hold a handle: styles (340, 343) and block content (341,
-/// 344).
-fn mleader_handles(list: &Value) -> Result<Vec<(i32, String)>, LispError> {
-    Ok(list_to_groups(list)?.1.iter().filter(|t| matches!(t.code, 340 | 341 | 343 | 344)).map(|t| (t.code, t.str())).collect())
+/// The groups of `list` with one of `codes`, in order.
+fn groups_with(list: &Value, codes: &[i32]) -> Result<Vec<(i32, String)>, LispError> {
+    Ok(list_to_groups(list)?.1.iter().filter(|t| codes.contains(&t.code)).map(|t| (t.code, t.str())).collect())
 }
 
-/// A multileader's list names no multileader style, text style or block, so what is read from
-/// `list` has defaults there (#1662's lists are built without the file's handle tables). Where
-/// the read value equals what the object's own `entget` list reads as, the caller changed
-/// nothing and the object's value stays. False when `list` gives a handle that `entget` did not:
-/// it can't be looked up, so the change is refused rather than dropped.
+/// A multileader's list names no multileader style, text style or block, and the reader puts a
+/// default where a value is not usable (an arrow size of 0), so reading `list` alone loses both.
+/// Where the value read equals what the object's own `entget` list reads as, and the groups it
+/// is read from are the same in both lists, the caller changed nothing and the object's value
+/// stays. False when the change can't be made and is refused rather than dropped: `list` gives a
+/// style or block handle (340, 341, 343, 344) that `entget` did not, or asks for block content
+/// without naming a block.
 fn keep_unlisted_mleader(
     ctx: &Ctx<'_>,
     list: &Value,
@@ -1310,14 +1311,15 @@ fn keep_unlisted_mleader(
     let mut items = vec![Value::cons(Value::Int(0), Value::str(&kind))];
     items.extend(groups_to_list(&tags));
     let own = Value::list(items);
-    let given = mleader_handles(&own)?;
-    if mleader_handles(list)?.iter().any(|h| !given.contains(h)) {
+    const HANDLES: [i32; 4] = [340, 341, 343, 344];
+    let given = groups_with(&own, &HANDLES)?;
+    if groups_with(list, &HANDLES)?.iter().any(|h| !given.contains(h)) {
         return Ok(false);
     }
     let (_, _, cadcraft_doc::EntityKind::MLeader(base), _) = entity_from_list(ctx, &own)? else { return Ok(false) };
     macro_rules! keep {
-        ($new:expr, $base:expr, $was:expr, $($field:ident),+) => {
-            $(if $new.$field == $base.$field {
+        ($new:expr, $base:expr, $was:expr, $($field:ident $codes:tt),+) => {
+            $(if $new.$field == $base.$field && groups_with(list, &$codes)? == groups_with(&own, &$codes)? {
                 $new.$field.clone_from(&$was.$field);
             })+
         };
@@ -1327,10 +1329,14 @@ fn keep_unlisted_mleader(
         new.text.clone_from(&was.text);
         new.block.clone_from(&was.block);
     } else if let (Some(n), Some(b), Some(w)) = (&mut new.text, &base.text, &was.text) {
-        keep!(n, b, w, insert, height, width, attach, rotation, style, contents, line_spacing, line_spacing_exact, columns, background);
+        keep!(
+            n, b, w, insert [], height [41], width [43], attach [], rotation [], style [], contents [], line_spacing [45],
+            line_spacing_exact [], columns [], background []
+        );
     }
-    keep!(new, base, was, leaders, landing, dogleg, style, arrow_size, spline);
-    Ok(true)
+    keep!(new, base, was, leaders [], landing [], dogleg [40, 41, 291], style [], arrow_size [42, 140], spline [170]);
+    // The reader names no block, so one that was not kept would draw nothing.
+    Ok(new.block.as_ref().is_none_or(|b| !b.block.is_empty()))
 }
 
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {

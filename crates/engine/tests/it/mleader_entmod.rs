@@ -1,5 +1,5 @@
-//! `entmod` of a multileader's own `entget` list keeps what the list names by handle: the
-//! multileader style, the text style, the content block and its attribute values.
+//! `entmod` of a multileader's own `entget` list keeps what the list can't say: the multileader
+//! style, the text style, the content block, its attribute values and an arrow size of 0.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
@@ -52,6 +52,36 @@ fn entmod_takes_new_text_and_keeps_the_rest() {
     let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 304 \"changed\") (assoc 304 e) e)) 1 0)";
     assert_eq!(lisp(&mut s, code), json!("1"));
     assert_eq!(last_mleader(&s), expected);
+}
+
+#[test]
+fn entmod_keeps_an_arrow_size_of_zero_until_the_list_changes_it() {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::MLeader(m) = &mut e.kind {
+                m.arrow_size = 0.0;
+            }
+        })
+        .unwrap();
+    put_back(&mut s);
+    assert_eq!(last_mleader(&s).arrow_size, 0.0);
+    let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 140 0.18) (assoc 140 e) e)) 1 0)";
+    assert_eq!(lisp(&mut s, code), json!("1"));
+    assert_eq!(last_mleader(&s).arrow_size, 0.18);
+}
+
+#[test]
+fn entmod_refuses_block_content_without_a_block() {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    let before = last_mleader(&s);
+    let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 296 1) (assoc 296 e) e)) 1 0)";
+    assert_eq!(lisp(&mut s, code), json!("0"));
+    assert_eq!(last_mleader(&s), before);
 }
 
 #[test]
