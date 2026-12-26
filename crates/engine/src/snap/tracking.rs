@@ -901,7 +901,8 @@ impl crate::Session {
                 && t.object.is_none()
                 && let dir = (super::iso::constrain(&s, base, p) - base).normalized()
                 && dir != Vec2::ZERO
-                && dir.cross(t.point - base).abs() > 1e-9 * (1.0 + t.point.len() + base.len())
+                // Only rounding: at map coordinates a path a millimetre beside the direction is another one.
+                && dir.cross(t.point - base).abs() > 1e-12 * (1.0 + t.point.len() + base.len())
             {
                 let along = Path { shape: PathShape::Ray { origin: base, dir }, kind: PathKind::Alignment, from: base, name: "Ortho" };
                 let Some(crossing) = crossing_of(&t.paths, along, p, q) else {

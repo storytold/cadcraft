@@ -422,4 +422,9 @@ fn a_tracking_path_does_not_pull_the_cursor_off_the_ortho_direction() {
     // A path along the ortho direction is followed as before.
     let r = at(&mut s, v(20.0, 0.05), Some(v(-8.0, 0.0)));
     assert!(r.point.near(v(20.0, 0.0), 1e-9) && r.track.is_some_and(|t| t.along().is_some()));
+    // At map coordinates, a path a millimetre beside the ortho direction is not along it.
+    let base = v(500_000.0, 500_000.0);
+    s.tracking.toggle(Acquired::Point { at: base + v(-10.0, 0.001), name: "Endpoint", ext: None });
+    let r = at(&mut s, base + v(20.0, 0.0), Some(base));
+    assert!(r.point.near(base + v(20.0, 0.0), 1e-6), "{r:?}");
 }
