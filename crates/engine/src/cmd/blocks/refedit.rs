@@ -12,6 +12,8 @@
 //! level [OK/Next]" at the command line): its own block is edited, the parents' other objects
 //! stand faded around it.
 //!
+//! Heights go through the reference as the rest does, there and back ([`RefEdit::heights`]).
+//!
 //! An xref (or a block that came with one) is edited the same way, and REFCLOSE Save writes the
 //! change into its source drawing the way SAVE writes a drawing: when ISAVEBAK is on, the previous
 //! file is kept as its `.bak` (with it off, no backup is kept); the new one replaces it
@@ -27,6 +29,7 @@
 //! Not yet: annotative scale contexts, attribute synchronisation and xrefs nested in xrefs (open
 //! those with XOPEN).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -39,6 +42,7 @@ use super::super::machines::{SelOutcome, SelectPhase};
 use super::references_block;
 use super::xref::load::{self, Sym};
 use crate::cmd::file::Version;
+use crate::cmd::modify::{heights_run_down, place_at};
 use crate::cmd::{CommandSpec, bad, bool_or, has_doc, str_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -82,31 +86,83 @@ fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
 /// A block object as the drawing shows it through the edited reference. The copy keeps the
 /// object's own transparency: the renderer fades what is outside the working set by the current
 /// XFADECTL, so changing XFADECTL during the edit shows at once.
-fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
+fn to_host(to_world: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    if let Some((z0, zs)) = heights {
+        place_at((z0, zs), 0.0, &e.kind, &mut c);
+    }
     c
 }
 
-/// A drawing object as it belongs in the block, with the block object's handle `h`.
-fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
+/// A drawing object as it belongs in the block, with the block object's handle `h`. `inv` is the
+/// inverse of the edit's `to_world`, `heights` the edit's own.
+fn to_block(inv: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(inv);
+    if let Some((z0, zs)) = heights {
+        place_at((0.0, 1.0 / zs), z0, &e.kind, &mut c);
+    }
     c
 }
 
-/// Map an edited object back once, preserving original locked placement when only its display
+/// The size along Z that [`place_at`] scales with the heights, for the kinds that store one.
+fn z_size(k: &mut EntityKind) -> Option<&mut f64> {
+    match k {
+        EntityKind::Helix(h) => Some(&mut h.height),
+        EntityKind::Insert(i) => Some(&mut i.scale.z),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|b| &mut b.scale.z),
+        _ => None,
+    }
+}
+
+/// Give `saved` the heights and Z sizes of `original` where the edit left them as `shown`: up to
+/// the reference and back they can lose their last digits. Not the heights of an object the edit
+/// made store them the other way round (another kind, or turned over): the same number is another
+/// height there.
+fn keep_unedited_heights(saved: &mut Entity, original: &Entity, shown: &Entity, edited: &Entity) {
+    let heights = |e: &Entity| {
+        let out = RefCell::new(Vec::new());
+        e.kind.clone().each_height(|h| out.borrow_mut().push(*h));
+        out.into_inner()
+    };
+    let (was, seen, now) = (heights(original), heights(shown), heights(edited));
+    if was.len() == now.len() && seen.len() == now.len() && heights_run_down(shown) == heights_run_down(edited) {
+        let kept = RefCell::new(was.iter().zip(seen.iter().zip(&now)).map(|(was, (seen, now))| (seen == now).then_some(*was)));
+        saved.kind.each_height(|h| {
+            if let Some(Some(was)) = kept.borrow_mut().next() {
+                *h = was;
+            }
+        });
+    }
+    let size = |e: &Entity| z_size(&mut e.kind.clone()).copied();
+    if size(edited) == size(shown)
+        && let (Some(was), Some(saved)) = (size(original), z_size(&mut saved.kind))
+    {
+        *saved = was;
+    }
+    if edited.common.thickness == shown.common.thickness {
+        saved.common.thickness = original.common.thickness;
+    }
+}
+
+/// Map an edited object back once; one the edit left alone goes back as it was. Preserve original
+/// heights nobody changed ([`keep_unedited_heights`]) and original locked placement when only its display
 /// values changed. Compare the forward mapping in editor coordinates: an inverse translation
 /// can lose low bits of a small insertion near a large reference. An explicit unlock permits
 /// every representable placement change, including one smaller than the roundoff allowance.
 fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
     let original = r.released.iter().find(|e| e.handle == original.handle).unwrap_or(original);
-    let mut saved = to_block(inv, edited, original.handle);
+    let shown = to_host(&r.to_world, r.heights, original, edited.handle);
+    if shown == *edited {
+        return original.clone();
+    }
+    let mut saved = to_block(inv, r.heights, edited, original.handle);
+    keep_unedited_heights(&mut saved, original, &shown, edited);
     let was_locked = crate::image_lock::is_locked(original);
     if was_locked || crate::image_lock::is_locked(edited) {
-        let shown = to_host(&r.to_world, original, edited.handle);
         let unchanged = match (&shown.kind, &edited.kind) {
             (EntityKind::Image(was), EntityKind::Image(now)) if !was_locked || r.unlocked_images.contains(&original.handle) => {
                 crate::image_lock::same_placement_exactly(was, now)
@@ -139,6 +195,8 @@ struct Level {
     key: String,
     block: Arc<Block>,
     to_world: Mat3,
+    /// See [`RefEdit::heights`].
+    heights: Option<(f64, f64)>,
     next: Option<Handle>,
 }
 
@@ -168,8 +226,18 @@ fn unequal_scale() -> crate::EngineError {
     bad("refedit", "the reference must be scaled equally in X and Y (and not flat) to be edited in place")
 }
 
-/// The levels from top reference `ins` down `path` (references inside the block definitions).
-fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
+/// How the reference `ins` (with properties `common`) places the heights of block `b`, given how
+/// the coordinates it is in are placed ([`RefEdit::heights`]).
+fn heights_through(common: &cadcraft_doc::Common, ins: &cadcraft_doc::Insert, b: &Block, outer: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let (at, zs) = crate::snap::plan_z(common, ins, outer?)?;
+    let z0 = at - zs * b.base.z;
+    // As small as [`editable_transform`] refuses in plan: heights scaled by less are lost among the
+    // last digits of the reference's own Z.
+    (z0.is_finite() && zs.abs() >= 1e-12).then_some((z0, zs))
+}
+
+/// The levels from top reference `ins` (with properties `common`) down `path` (references inside the block definitions).
+fn levels(d: &Drawing, common: &cadcraft_doc::Common, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
     let entry = |name: &str| super::block_entry(d, name).map(|(key, block)| (key.clone(), block.clone()));
     let (mut key, mut block) = entry(&ins.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
     if several(ins) {
@@ -179,6 +247,7 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
     if !editable_transform(&m, ins.scale.x, ins.scale.y) {
         return Err(unequal_scale());
     }
+    let mut z = heights_through(common, ins, &block, Some((0.0, 1.0)));
     if path.len() >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return Err(bad("refedit", "the reference is nested too deeply"));
     }
@@ -194,11 +263,12 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
         if !editable_transform(&cm, child.scale.x, child.scale.y) {
             return Err(bad("refedit", format!("the nested reference to \"{}\" must be scaled equally in X and Y", cb.name)));
         }
-        out.push(Level { key, block, to_world: m, next: Some(*h) });
+        let cz = heights_through(&e.common, child, &cb, z);
+        out.push(Level { key, block, to_world: m, heights: z, next: Some(*h) });
         (key, block) = (child_key, cb);
-        m = cm;
+        (m, z) = (cm, cz);
     }
-    out.push(Level { key, block, to_world: m, next: None });
+    out.push(Level { key, block, to_world: m, heights: z, next: None });
     Ok(out)
 }
 
@@ -394,8 +464,8 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         None => targets(s, p)?.into_iter().find(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))),
     };
     let ih = picked.ok_or_else(|| bad("refedit", "select a block reference"))?;
-    let (ins, space) = match d.entity(ih).map(|e| &e.kind) {
-        Some(EntityKind::Insert(i)) => (i.clone(), d.space_of(ih).ok_or_else(|| bad("refedit", "the reference is in no space"))?),
+    let (common, ins, space) = match d.entity(ih).map(|e| (&e.common, &e.kind)) {
+        Some((c, EntityKind::Insert(i))) => (c.clone(), i.clone(), d.space_of(ih).ok_or_else(|| bad("refedit", "the reference is in no space"))?),
         _ => return Err(bad("refedit", "select a block reference")),
     };
     // A dynamic block reference shows an anonymous copy (`*U12`) made for its values.
@@ -422,10 +492,10 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(Value::Null) | None, None) => Vec::new(),
         (Some(v), _) => return Err(bad("refedit", format!("`path` must be an array of object handles, got {v}"))),
     };
-    let levels = levels(d, &ins, &path)?;
+    let levels = levels(d, &common, &ins, &path)?;
     let Some(edit) = levels.last() else { return Err(bad("refedit", "select a block reference")) };
     let blk = edit.block.clone();
-    let to_world = edit.to_world;
+    let (to_world, heights) = (edit.to_world, edit.heights);
     if blk.name.starts_with('*') || blk.array.is_some() {
         return Err(bad("refedit", format!("\"{}\" is generated geometry and can't be edited in place", blk.name)));
     }
@@ -484,6 +554,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         insert_was_visible: was_visible,
         space,
         to_world,
+        heights,
         items: Vec::new(),
         ghosts: Vec::new(),
         released: Vec::new(),
@@ -495,7 +566,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
     for e in blk.entities.iter() {
         let working = chosen.as_ref().is_none_or(|c| c.contains(&e.handle));
         let h = doc.new_handle();
-        put(doc, &r, to_host(&to_world, e, h))?;
+        put(doc, &r, to_host(&to_world, heights, e, h))?;
         if working {
             r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false, attached: false });
         } else {
@@ -506,7 +577,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
     for level in levels.iter().filter(|l| l.next.is_some()) {
         for e in level.block.entities.iter().filter(|e| Some(e.handle) != level.next && !matches!(e.kind, EntityKind::AttDef(_))) {
             let h = doc.new_handle();
-            put(doc, &r, to_host(&level.to_world, e, h))?;
+            put(doc, &r, to_host(&level.to_world, level.heights, e, h))?;
             r.ghosts.push((h, e.handle));
         }
     }
@@ -593,7 +664,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
                 let c = doc.new_handle();
-                put(doc, &r, to_host(&r.to_world, cur, c))?;
+                put(doc, &r, to_host(&r.to_world, r.heights, cur, c))?;
                 r.items.push(WorkItem { copy: c, source: Some(src), imported: false, attached: false });
                 added += 1;
             }
@@ -611,11 +682,11 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             // Back to the block, edits kept, shown faded.
             let kept = match blk.entities.get(src) {
                 Some(original) => saved_object(&inv, &r, original, &e),
-                None => to_block(&inv, &e, src),
+                None => to_block(&inv, r.heights, &e, src),
             };
             doc.remove_entity(*h);
             let g = doc.new_handle();
-            put(doc, &r, to_host(&r.to_world, &kept, g))?;
+            put(doc, &r, to_host(&r.to_world, r.heights, &kept, g))?;
             r.ghosts.push((g, src));
             if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
                 *previous = kept;
@@ -764,7 +835,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
     for i in r.items.iter().filter(|i| i.source.is_none()) {
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
-            ents.push(to_block(&inv, &c, h));
+            ents.push(to_block(&inv, r.heights, &c, h));
             moved.push(i.copy);
             if i.imported || i.attached {
                 added.insert(h);
@@ -914,13 +985,8 @@ fn unchanged(file: &std::path::Path, x: &XrefSource, now: Option<load::Stamp>) -
 /// found it) is carried through as it is.
 fn working_handles(r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> HashSet<Handle> {
     let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
-    let inv = r.to_world.inverse();
-    // A released object went to the drawing and back: one left alone is the block's own object
-    // through the same two transforms.
-    let changed = |e: &Entity| match (before.and_then(|b| b.entities.get(e.handle)), &inv) {
-        (Some(orig), Some(inv)) => *e != to_block(inv, &to_host(&r.to_world, orig, e.handle), e.handle),
-        _ => true,
-    };
+    // One left alone went back as the block's own object ([`saved_object`]).
+    let changed = |e: &Entity| before.and_then(|b| b.entities.get(e.handle)).is_none_or(|orig| *e != **orig);
     let released = r.released.iter().filter(|e| changed(e)).map(|e| e.handle);
     r.items.iter().filter_map(|i| i.source).chain(released).filter_map(|h| map.get(&h).copied()).collect()
 }

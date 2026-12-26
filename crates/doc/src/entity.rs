@@ -543,8 +543,16 @@ impl EntityKind {
     /// [`EntityKind::scale_heights`] with the height `base_z` landing at `at_z`: the heights of a
     /// block's object where a reference to the block draws it.
     pub fn place_heights(&mut self, base_z: f64, f: f64, at_z: f64) {
-        let scale = |h: &mut f64| *h = at_z + (*h - base_z) * f;
-        let z = |p: &mut Vec3| scale(&mut p.z);
+        self.each_height(|h| *h = at_z + (*h - base_z) * f);
+        if let EntityKind::Dimension(d) = self {
+            d.block = None;
+        }
+    }
+
+    /// Call `f` with every height of the object that [`EntityKind::place_heights`] sets, always in
+    /// the same order.
+    pub fn each_height(&mut self, f: impl Fn(&mut f64)) {
+        let z = |p: &mut Vec3| f(&mut p.z);
         let text_z = |t: &mut Text| {
             z(&mut t.insert);
             if let Some(a) = &mut t.align_pt {
@@ -568,7 +576,7 @@ impl EntityKind {
             EntityKind::Circle(c) => z(&mut c.center),
             EntityKind::Arc(a) => z(&mut a.center),
             EntityKind::Ellipse(e) => z(&mut e.center),
-            EntityKind::LwPolyline(p) => scale(&mut p.elevation),
+            EntityKind::LwPolyline(p) => f(&mut p.elevation),
             EntityKind::Polyline3d(p) => p.points.iter_mut().for_each(z),
             EntityKind::Helix(h) => z(&mut h.center),
             EntityKind::Ray(r) | EntityKind::XLine(r) => z(&mut r.base),
@@ -596,7 +604,6 @@ impl EntityKind {
                     z(&mut j.jog);
                 }
                 d.marks.breaks.iter_mut().for_each(|b| z(&mut b.at));
-                d.block = None;
             }
             EntityKind::MLine(ml) => ml.vertices.iter_mut().for_each(|v| z(&mut v.p)),
             EntityKind::Leader(l) => l.vertices.iter_mut().for_each(z),
@@ -611,7 +618,7 @@ impl EntityKind {
                     attribs_z(&mut b.attribs);
                 }
             }
-            EntityKind::Hatch(h) => scale(&mut h.elevation),
+            EntityKind::Hatch(h) => f(&mut h.elevation),
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(z),
             EntityKind::Face3d(fc) => fc.corners.iter_mut().for_each(z),
             EntityKind::PolyfaceMesh(m) => m.vertices.iter_mut().for_each(z),

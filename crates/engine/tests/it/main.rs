@@ -242,6 +242,7 @@ mod recent_commands;
 mod rectang_ortho;
 mod rectang_polygon_order;
 mod refedit;
+mod refedit_keeps_z;
 mod refedit_xref;
 mod region;
 mod rename_cmdline;
