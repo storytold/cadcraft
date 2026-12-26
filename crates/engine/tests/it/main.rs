@@ -151,6 +151,7 @@ mod layer_state_cmdline;
 mod layer_state_rename;
 mod layerp_renamed_layer;
 mod layerp_renamed_linetype;
+mod layiso_prompts;
 mod layoff_repeat;
 mod layout_extents_sheet_viewport;
 mod layout_prompts;
