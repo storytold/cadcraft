@@ -155,6 +155,7 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;

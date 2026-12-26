@@ -349,6 +349,17 @@ pub(crate) fn cut(e: &mut Entity) {
     }
 }
 
+/// The label `e` and the objects `moved` names get new handles where they are (old handle to new):
+/// its link, live or dead, stays as it was.
+pub(crate) fn follow(e: &mut Entity, moved: &BTreeMap<Handle, Handle>) {
+    if let Some(mut link) = Link::of(e).filter(|l| moved.contains_key(&l.own) || moved.contains_key(&l.outline)) {
+        for h in [&mut link.own, &mut link.outline] {
+            *h = moved.get(h).copied().unwrap_or(*h);
+        }
+        link.write(e);
+    }
+}
+
 /// The link of `e` when it is dead, written as cut once (a refresh seals the in-block label of a
 /// copy, one cut more).
 fn dead_once(e: &mut Entity) -> Option<Link> {
