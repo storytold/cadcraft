@@ -172,6 +172,31 @@ fn editing_an_xref_writes_its_drawing_back_with_a_backup() {
     assert_eq!(d.block("site").unwrap().xref_status, XrefStatus::Loaded);
 }
 
+/// Heights that overflow in the xref's own coordinates are refused before its file is written.
+#[test]
+fn an_xref_file_is_not_written_with_heights_that_overflow() {
+    let (mut s, dir, _, insert) = attached("overflow");
+    let file = dir.join("site.dxf");
+    let was = std::fs::read(&file).unwrap();
+    let h = Handle::parse_hex(&insert).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                (i.insert.z, i.scale.z) = (-1e300, 1e-10);
+            }
+        })
+        .unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    // At Z 0 in the drawing, 1e310 above the xref's own Z 0.
+    s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
+    let e = s.execute("refclose", &json!({ "option": "save" })).unwrap_err().to_string();
+    assert!(e.contains("too large"), "{e}");
+    assert!(s.doc().unwrap().refedit.is_some(), "the edit stays open");
+    assert!(std::fs::read(&file).unwrap() == was, "the file is as it was");
+    assert!(!dir.join("site.dxf.bak").exists());
+}
+
 #[test]
 fn a_block_of_the_xref_is_written_into_that_block() {
     let (mut s, dir, _, insert) = attached("nested");

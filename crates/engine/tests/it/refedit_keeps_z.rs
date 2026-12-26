@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Arc as CircleArc, Block, Common, Entity, EntityKind, Handle, Helix, Insert, Line, LwPolyline, Space};
+use cadcraft_engine::doc::{Arc as CircleArc, Block, Common, Entity, EntityKind, Handle, Helix, Insert, Line, LwPolyline, RayLine, Space};
 use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -206,5 +206,74 @@ fn heights_that_cannot_go_back_are_left_alone() {
         s.execute("move", &json!({ "handles": r["working"], "delta": [0, 5] })).unwrap();
         s.execute("refclose", &json!({ "option": "save" })).unwrap();
         assert_eq!(line_z(&objects(&s, "B")), vec![(5.0, 7.0)]);
+    }
+}
+
+/// A ray shows the slope the reference draws it with, and an edit in plan leaves its own alone.
+#[test]
+fn a_ray_is_edited_at_the_slope_the_reference_shows() {
+    let dir = Vec3::new(0.6, 0.0, 0.8);
+    let ray = || RayLine { base: Vec3::ZERO, dir };
+    let slopes = |es: &[Entity]| -> Vec<Vec3> {
+        es.iter().filter_map(|e| if let EntityKind::Ray(l) | EntityKind::XLine(l) = &e.kind { Some(l.dir) } else { None }).collect()
+    };
+    let mut s = Session::new();
+    block(&mut s, "B", 0.0, vec![EntityKind::Ray(ray()), EntityKind::XLine(ray())]);
+    let a = place(&mut s, Common::default(), reference("B", Vec3::new(0.0, 0.0, 10.0), Vec3::new(2.0, 2.0, 3.0)));
+    let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let shown = slopes(&working(&s, &r));
+    assert!(shown.len() == 2 && shown.iter().all(|d| near(d.z / d.x, 0.8 * 3.0 / (0.6 * 2.0))), "{shown:?}");
+    s.execute("move", &json!({ "handles": r["working"], "delta": [0, 5] })).unwrap();
+    // One turned to 45 degrees where it shows is 2 / 3 as steep in the block.
+    let turned = Handle::parse_hex(r["working"][1].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(turned, |e| {
+            if let EntityKind::XLine(l) = &mut e.kind {
+                l.dir = Vec3::new(1.0, 0.0, 1.0).normalized();
+            }
+        })
+        .unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = slopes(&objects(&s, "B"));
+    assert_eq!(saved[0], dir, "nobody turned it");
+    assert!(near(saved[1].z / saved[1].x, 2.0 / 3.0), "{saved:?}");
+}
+
+/// Finite heights can overflow on their way into the block. Neither REFCLOSE Save nor REFSET
+/// Remove takes them, for an edited object or a new one, and the edit goes on as it was.
+#[test]
+fn heights_that_overflow_in_the_block_are_refused() {
+    for new in [false, true] {
+        let mut s = Session::new();
+        block(&mut s, "B", 0.0, vec![line((0.0, 0.0, 0.0), (4.0, 0.0, 0.0))]);
+        let a = place(&mut s, Common::default(), reference("B", Vec3::ZERO, Vec3::new(1.0, 1.0, 1e-10)));
+        let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+        let high = line((0.0, 0.0, 1e300), (4.0, 0.0, 1e300));
+        let work = r["working"][0].as_str().unwrap().to_string();
+        if new {
+            s.execute("line", &json!({ "points": [[0, 9], [4, 9]] })).unwrap();
+            let drawn = s.doc().unwrap().refedit.as_ref().unwrap().items.last().unwrap().copy;
+            assert_ne!(drawn.hex(), work);
+            s.doc_mut().unwrap().modify_entity(drawn, |e| e.kind = high).unwrap();
+        } else {
+            s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&work).unwrap(), |e| e.kind = high).unwrap();
+        }
+        let state = |s: &Session| {
+            let d = s.doc().unwrap();
+            (format!("{:?}", d.refedit), d.model.iter().map(|e| (**e).clone()).collect::<Vec<_>>(), objects(s, "B"))
+        };
+        let before = state(&s);
+        let mut refused = vec![("refclose", json!({ "option": "save" }))];
+        if !new {
+            refused.push(("refset", json!({ "remove": [work] })));
+        }
+        for (cmd, p) in refused {
+            let e = s.execute(cmd, &p).unwrap_err().to_string();
+            assert!(e.contains("too large") && e.contains("the edit stays open"), "{cmd}: {e}");
+            assert!(state(&s) == before, "{cmd}, new: {new}");
+        }
+        s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+        assert_eq!(line_z(&objects(&s, "B")), vec![(0.0, 0.0)]);
     }
 }

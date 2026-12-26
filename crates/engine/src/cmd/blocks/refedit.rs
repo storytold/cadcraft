@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
-use cadcraft_geom::Mat3;
+use cadcraft_geom::{Mat3, Vec3};
 use serde_json::{Value, json};
 
 use super::super::curves::handle_value;
@@ -92,6 +92,7 @@ fn to_host(to_world: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) 
     c.kind.transform(to_world);
     if let Some((z0, zs)) = heights {
         place_at((z0, zs), 0.0, &e.kind, &mut c);
+        tilt(to_world, zs, &e.kind, &mut c.kind);
     }
     c
 }
@@ -104,8 +105,32 @@ fn to_block(inv: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> E
     c.kind.transform(inv);
     if let Some((z0, zs)) = heights {
         place_at((0.0, 1.0 / zs), z0, &e.kind, &mut c);
+        tilt(inv, 1.0 / zs, &e.kind, &mut c.kind);
     }
     c
+}
+
+/// Give a ray or construction line, placed in plan by `m`, the slope it has when heights are
+/// times `f`: the plan transform scales the Z of its direction by its own scale.
+fn tilt(m: &Mat3, f: f64, from: &EntityKind, piece: &mut EntityKind) {
+    if let (EntityKind::Ray(l) | EntityKind::XLine(l), EntityKind::Ray(p) | EntityKind::XLine(p)) = (from, piece)
+        && f != m.scale_factor()
+    {
+        let dir = m.apply_vec(l.dir.xy()).to3(l.dir.z * f).normalized();
+        if dir != Vec3::ZERO {
+            p.dir = dir;
+        }
+    }
+}
+
+/// Refuse `cmd` when `saved`, what the block would get for the drawing's object `shown`, has
+/// infinite or undefined coordinates: dividing by a small scale can overflow though every number
+/// in the drawing is finite. Checked before anything is replaced or written to an xref's file.
+fn refuse_overflow(d: &Drawing, cmd: &str, saved: &Entity, shown: Handle) -> Result<()> {
+    if crate::finite::entity_is_finite(d, saved) {
+        return Ok(());
+    }
+    Err(bad(cmd, format!("{}; the edit stays open (REFCLOSE Discard ends it)", crate::finite::too_large(shown))))
 }
 
 /// The size along Z that [`place_at`] scales with the heights, for the kinds that store one.
@@ -145,6 +170,12 @@ fn keep_unedited_heights(saved: &mut Entity, original: &Entity, shown: &Entity, 
     }
     if edited.common.thickness == shown.common.thickness {
         saved.common.thickness = original.common.thickness;
+    }
+    let dir = |k: &EntityKind| if let EntityKind::Ray(l) | EntityKind::XLine(l) = k { Some(l.dir) } else { None };
+    if dir(&edited.kind) == dir(&shown.kind)
+        && let (Some(was), EntityKind::Ray(l) | EntityKind::XLine(l)) = (dir(&original.kind), &mut saved.kind)
+    {
+        l.dir = was;
     }
 }
 
@@ -648,6 +679,18 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         return Err(crate::image_lock::refusal(&locked));
     }
     let blk = d.block(&r.block).cloned().ok_or_else(|| bad("refset", format!("block \"{}\" is gone; REFCLOSE Discard", r.block)))?;
+    // What goes back to the block, worked out before anything changes: it can be refused.
+    let mut back: HashMap<Handle, Entity> = HashMap::new();
+    for h in remove {
+        let source = r.items.iter().find(|i| i.copy == *h).and_then(|i| i.source);
+        let (Some(src), Some(e)) = (source, d.entity(*h)) else { continue };
+        let kept = match blk.entities.get(src) {
+            Some(original) => saved_object(&inv, &r, original, e),
+            None => to_block(&inv, r.heights, e, src),
+        };
+        refuse_overflow(d, "refset", &kept, *h)?;
+        back.insert(*h, kept);
+    }
     let (mut added, mut removed) = (0usize, 0usize);
     let doc = s.doc_mut()?;
     for h in add {
@@ -677,13 +720,9 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         let Some(pos) = r.items.iter().position(|i| i.copy == *h) else { continue };
         let item = r.items.remove(pos);
         if let Some(src) = item.source
-            && let Some(e) = doc.entity(*h).map(|e| (**e).clone())
+            && let Some(kept) = back.remove(h)
         {
             // Back to the block, edits kept, shown faded.
-            let kept = match blk.entities.get(src) {
-                Some(original) => saved_object(&inv, &r, original, &e),
-                None => to_block(&inv, r.heights, &e, src),
-            };
             doc.remove_entity(*h);
             let g = doc.new_handle();
             put(doc, &r, to_host(&r.to_world, r.heights, &kept, g))?;
@@ -821,7 +860,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
             // A working object the user erased leaves the block.
             Some(i) => {
                 if let Some(c) = nd.entity(i.copy) {
-                    ents.push(saved_object(&inv, r, e, c));
+                    let saved = saved_object(&inv, r, e, c);
+                    refuse_overflow(nd, "refclose", &saved, i.copy)?;
+                    ents.push(saved);
                 }
             }
             None => match r.released.iter().find(|x| x.handle == e.handle) {
@@ -835,7 +876,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
     for i in r.items.iter().filter(|i| i.source.is_none()) {
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
-            ents.push(to_block(&inv, r.heights, &c, h));
+            let saved = to_block(&inv, r.heights, &c, h);
+            refuse_overflow(nd, "refclose", &saved, i.copy)?;
+            ents.push(saved);
             moved.push(i.copy);
             if i.imported || i.attached {
                 added.insert(h);
