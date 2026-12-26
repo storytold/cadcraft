@@ -143,6 +143,13 @@ pub struct LispState {
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
+    /// The name a routine started by typing its `c:` command repeats as: once the routine ends, that
+    /// is the last command again, whatever commands the routine ran, unless a person started one
+    /// meanwhile (#4193).
+    ///
+    /// Only handed to the routine that starts next ([`Session::lisp_start`] moves it into the
+    /// [`Run`]), so it lives and dies with that run.
+    pub(crate) repeat_as: Option<String>,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
@@ -170,6 +177,11 @@ struct RoutineSteps {
     uid: u64,
     undo: std::collections::VecDeque<crate::Snapshot>,
     redo: std::collections::VecDeque<crate::Snapshot>,
+    /// A REFCLOSE Save snapshot evicted from `undo` (by UNDO Control One or past `MAX_UNDO`),
+    /// deeper than every remaining `undo` step. U (`lisp_undo_barrier`) and cancel
+    /// (`lisp_cancel_undo_barrier`) still stop at it, and `lisp_end` puts it back on the
+    /// drawing's undo stack.
+    barrier: Option<crate::Snapshot>,
     /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
     /// own steps; else where the routine started.
     base: Option<(Arc<Drawing>, Vec<Handle>)>,
@@ -245,6 +257,10 @@ struct Run {
     deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
+    /// The command name this run repeats as when it ends (a `c:` command typed at the command line).
+    repeat_as: Option<(String, u64)>,
+    /// The commands a person had started when this run began (`Session::person_starts`).
+    person_starts: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
     /// A file loaded by [`Session::lisp_load`] that was still waiting when the load call returned:
@@ -305,6 +321,11 @@ impl Session {
     /// A routine is running (possibly waiting for input).
     pub fn lisp_running(&self) -> bool {
         self.lisp.active
+    }
+
+    /// The person's command count when the run on its way began.
+    pub(crate) fn lisp_person_starts(&self) -> Option<u64> {
+        self.lisp.run.as_ref().map(|r| r.person_starts)
     }
 
     /// A prompt waits for input: a command's, or a LISP routine's `get…` function. Clicks and
@@ -393,6 +414,8 @@ impl Session {
             answer,
             deferred: false,
             steps: 0,
+            repeat_as: self.lisp.repeat_as.take().map(|name| (name, self.person_starts)),
+            person_starts: self.person_starts,
             handler: false,
             load: None,
             stopped: None,
@@ -648,6 +671,17 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
+        // A command a person started while the routine waited is the newer one: it stays.
+        if let Some((name, starts)) = run.repeat_as.take() {
+            if starts == self.person_starts {
+                self.last_command = Some(name.clone());
+                self.repeat_lisp = Some((name, run.uid));
+            } else if let Some((last, number)) = self.person_last.clone() {
+                // The routine's own commands ran after it: the person's command is the repeat.
+                self.last_command = Some(last);
+                self.last_command_number = number;
+            }
+        }
         let (deferred, handler) = (run.deferred, run.handler);
         let loaded = run.load.take();
         self.lisp.active = false;
@@ -678,8 +712,15 @@ impl Session {
                 messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
             }
             messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
-            // Restoring drawing settings can change the Arc without leaving an edit to undo.
-            if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+            // If the routine ran REFCLOSE Save, keep the barrier snapshot instead of folding back
+            // to the pre-REFEDIT base so UNDO cannot roll past the saved xref file.
+            let barrier =
+                steps.undo.into_iter().rev().chain(steps.barrier).find(|s| crate::cmd::blocks::refedit::undo_barrier(&st.doc, &s.doc).is_some());
+            if let Some(barrier) = barrier {
+                st.push_undo(barrier);
+                st.revision += 1;
+            } else if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+                // Restoring drawing settings can change the Arc without leaving an edit to undo.
                 // Keep the saved Arc if the routine saved this drawing after restoring its settings.
                 if !Arc::ptr_eq(&st.doc, &st.saved) {
                     st.doc = doc;
@@ -917,25 +958,36 @@ impl Session {
     /// Control One keeps only the last, None none.
     pub(crate) fn lisp_record_step(&mut self, snap: crate::Snapshot) {
         let Some(uid) = self.routine_steps() else { return };
-        let mut control = undoctl::Control::All;
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
         // A command ends what REDO could bring back, the drawing's own steps too.
-        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
-            st.redo.clear();
-            control = st.undo_ctl.control;
-        }
+        st.redo.clear();
+        let control = st.undo_ctl.control;
+        let doc = &st.doc;
         let steps = &mut self.lisp.steps;
         steps.redo.clear();
+        let keep_barrier = |slot: &mut Option<crate::Snapshot>, evicted: crate::Snapshot| {
+            if crate::cmd::blocks::refedit::undo_barrier(doc, &evicted.doc).is_some() {
+                *slot = Some(evicted);
+            }
+        };
         match control {
-            undoctl::Control::None => steps.undo.clear(),
-            undoctl::Control::One => {
+            undoctl::Control::None => {
                 steps.undo.clear();
+                steps.barrier = None;
+            }
+            undoctl::Control::One => {
+                for evicted in steps.undo.drain(..) {
+                    keep_barrier(&mut steps.barrier, evicted);
+                }
                 steps.undo.push_back(snap);
             }
             // As many as the drawing keeps.
             undoctl::Control::All => {
                 steps.undo.push_back(snap);
-                if steps.undo.len() > undoctl::MAX_UNDO {
-                    steps.undo.pop_front();
+                while steps.undo.len() > undoctl::MAX_UNDO {
+                    if let Some(evicted) = steps.undo.pop_front() {
+                        keep_barrier(&mut steps.barrier, evicted);
+                    }
                 }
             }
         }
@@ -959,8 +1011,51 @@ impl Session {
     pub(crate) fn lisp_undo_barrier(&self) -> Option<String> {
         let uid = self.routine_steps()?;
         let st = self.docs.iter().find(|d| d.uid == uid)?;
-        let snap = self.lisp.steps.undo.back()?;
+        let steps = &self.lisp.steps;
+        // A barrier evicted from `undo` sits below every step still in it; U reaches it only once
+        // those steps are gone.
+        let snap = steps.undo.back().or(steps.barrier.as_ref())?;
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
+    }
+
+    /// Whether the running routine has an undo step of its own that `U` would take back before
+    /// reaching the drawing's undo stack.
+    pub(crate) fn lisp_has_undo_step(&self) -> bool {
+        self.routine_steps().is_some() && (!self.lisp.steps.undo.is_empty() || self.lisp.steps.barrier.is_some())
+    }
+
+    /// Whether the running routine was started inside a host command that is still running.
+    pub(crate) fn lisp_has_host_command(&self) -> bool {
+        self.lisp.active && self.lisp.steps.hosts > 0
+    }
+
+    /// Why aborting the waiting LISP routine and undoing its folded step would cross a REFCLOSE
+    /// Save that already wrote an xref's file: either one of the routine's recorded steps or its
+    /// starting snapshot holds that xref edit before the save.
+    pub(crate) fn lisp_cancel_undo_barrier(&self) -> Option<String> {
+        let uid = self.routine_steps()?;
+        let st = self.docs.iter().find(|d| d.uid == uid)?;
+        for snap in self.lisp.steps.undo.iter().rev().chain(self.lisp.steps.barrier.iter()) {
+            if let Some(why) = crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc) {
+                return Some(why);
+            }
+        }
+        let base = self.lisp.steps.base.as_ref().or_else(|| self.lisp.run.as_ref()?.before.as_ref())?;
+        crate::cmd::blocks::refedit::undo_barrier(&st.doc, &base.0)
+    }
+
+    /// Whether aborting the waiting LISP routine will push a folded undo step onto the active
+    /// drawing's undo stack.
+    pub(crate) fn lisp_cancel_records_step(&self) -> bool {
+        let Some(uid) = self.routine_steps() else { return false };
+        let Some(st) = self.docs.iter().find(|d| d.uid == uid) else { return false };
+        if st.undo_ctl.control == undoctl::Control::None {
+            return false;
+        }
+        let Some((doc, _)) = self.lisp.steps.base.as_ref().or_else(|| self.lisp.run.as_ref()?.before.as_ref()) else {
+            return false;
+        };
+        !(Arc::ptr_eq(doc, &st.doc) || (doc.model.content_token() == st.doc.model.content_token() && *doc == st.doc))
     }
 
     /// U or REDO inside the running routine went on to the drawing's steps before it: the

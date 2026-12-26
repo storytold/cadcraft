@@ -298,6 +298,35 @@ fn wheel_zoom_reads_every_notch_of_the_frame() {
     assert_eq!(wheel_zoom_points(&[egui::Event::PointerGone], &o, 500.0), 0.0);
 }
 
+/// macOS puts more lines in each event the faster the wheel turns, and names the wheel as their
+/// source: such an event zooms by one notch at most (#4930).
+#[test]
+fn a_fast_mac_wheel_zooms_a_notch_an_event_at_most() {
+    use egui::{MouseWheelSource as S, MouseWheelUnit as U};
+    let o = egui::InputOptions::default();
+    let event = |unit, dy, from| {
+        let mut event = wheel(unit, dy, egui::Modifiers::NONE);
+        if let egui::Event::MouseWheel { source, .. } = &mut event {
+            *source = from;
+        }
+        event
+    };
+    let zoom = |events: &[egui::Event]| wheel_zoom_points(events, &o, 500.0);
+    for sign in [1.0, -1.0] {
+        let notch = zoom(&[event(U::Line, sign, S::Unknown)]);
+        for lines in [1.0, 5.0, 300.0] {
+            assert_eq!(zoom(&[event(U::Line, sign * lines, S::Wheel)]), notch, "{lines} lines");
+        }
+        assert_eq!(zoom(&[event(U::Line, sign * 0.1, S::Wheel)]), 0.1 * notch, "a slow turn is part of a notch");
+        assert_eq!(zoom(&[event(U::Line, sign * 5.0, S::Wheel), event(U::Line, sign * 5.0, S::Wheel)]), 2.0 * notch);
+        // Windows and Linux name no source and put one line in a notch; points are not lines.
+        assert_eq!(zoom(&[event(U::Line, sign * 5.0, S::Unknown)]), 5.0 * notch);
+        for from in [S::Wheel, S::Trackpad, S::Unknown] {
+            assert_eq!(zoom(&[event(U::Point, sign * 300.0, from)]), sign * 300.0);
+        }
+    }
+}
+
 /// The frame a notch arrives, egui's smoothed scroll holds only part of it (the rest trickles
 /// in over later frames, which made quick notches lag), while the raw reading zooms the
 /// whole notch at once (#660).
@@ -917,6 +946,7 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
     };
     let cmp = |uid, space| cadcraft_engine::cmd::file::compare::Comparison {
         uid,
+        other_uid: None,
         space,
         other_name: String::new(),
         other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
@@ -1106,6 +1136,13 @@ fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
     // A layer's colour reaches every object on it.
     app.run("layer.set", serde_json::json!({ "name": "0", "color": 3 })).unwrap();
     painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    whole(&app);
+    // Another current layer changes nothing on the canvas, so the vertex data stays too.
+    let built = app.canvas.list_gen;
+    app.run("layer.new", serde_json::json!({ "name": "Walls" })).unwrap();
+    app.run("layer.current", serde_json::json!({ "name": "Walls" })).unwrap();
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    assert_eq!(app.canvas.list_gen, built);
     whole(&app);
 }
 

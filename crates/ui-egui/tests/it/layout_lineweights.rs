@@ -50,6 +50,7 @@ fn harness(gpu: Option<&egui_wgpu::RenderState>) -> Harness<'static, CadApp> {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
