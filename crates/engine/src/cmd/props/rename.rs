@@ -1,5 +1,6 @@
 //! RENAME for blocks and the remaining named tables, and -RENAME's prompts.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
@@ -99,7 +100,12 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         _ => {}
     };
     repoint(d, &uses, &fix)?;
+    // Not in an xref: a name there can be a block of the xref's own file, and REFCLOSE writes the
+    // working set of an xref edited in place to that file.
+    let edited = before.refedit.as_ref().filter(|r| r.xref.is_some());
+    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().map(|i| i.copy).collect()).unwrap_or_default();
     let uses = |e: &Entity| match &e.kind {
+        _ if copies.contains(&e.handle) => false,
         EntityKind::Dimension(dm) => override_arrows(dm).any(|n| belongs(&n)),
         EntityKind::Leader(l) => leader_override_arrows(l).any(|n| belongs(&n)),
         _ => false,
@@ -116,7 +122,6 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
             }
         }
     };
-    // Not in an xref: a name there can be a block of the xref's own file.
     repoint_entities_in(d, &uses, &fix, true)?;
     for b in d.blocks.values_mut() {
         let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));

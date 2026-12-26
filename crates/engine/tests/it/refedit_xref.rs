@@ -1265,3 +1265,38 @@ fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_b
     let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
     assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
 }
+
+/// The arrowhead a dimension of an xref names is a block of the xref's file: renaming this
+/// drawing's block of that name while the xref is edited in place leaves it, so the file keeps the
+/// arrowhead.
+#[test]
+fn a_block_renamed_during_an_xref_edit_leaves_the_xrefs_arrowheads() {
+    hooks();
+    let dir = folder("rename-arrowhead");
+    let pin = |s: &mut Session| {
+        let c = s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap()["handle"].clone();
+        s.execute("-block", &json!({ "name": "PIN", "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+    };
+    let mut x = Session::new();
+    pin(&mut x);
+    let dim = x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap()["handle"].clone();
+    x.execute("dimoverride", &json!({ "handles": [dim], "DIMBLK": "PIN" })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    pin(&mut s);
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "PIN", "to": "MARK" })).unwrap();
+    assert!(s.doc().unwrap().block("MARK").is_some());
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    let arrow = back.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Dimension(d) => d.overrides.get("arrowBlock").cloned(),
+        _ => None,
+    });
+    assert_eq!(arrow, Some(json!("PIN")));
+}
