@@ -228,7 +228,7 @@ impl Interactive for MlineM {
 // =====================================================================================
 
 fn mline_in_use(d: &cadcraft_doc::Drawing, name: &str) -> bool {
-    let uses = |e: &std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::MLine(m) if m.style.eq_ignore_ascii_case(name));
+    let uses = |e: &std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::MLine(m) if m.style.trim().eq_ignore_ascii_case(name.trim()));
     d.model.iter().any(uses) || d.layouts.iter().any(|l| l.entities.iter().any(uses)) || d.blocks.values().any(|b| b.entities.iter().any(uses))
 }
 
