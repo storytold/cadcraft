@@ -359,29 +359,37 @@ mod native {
                         self.failed.remove(&p);
                         self.others.insert(p, Instant::now());
                     }
-                    _ => match claim(path, &me(instance)) {
-                        // Another app took it first: tell the user as for a lock found.
-                        Ok(false) => {
-                            if let Some(h) = holder(path).filter(|h| h.instance != instance) {
-                                self.notes.push(also_open(path, &p, &h));
-                            }
-                            self.failed.remove(&p);
-                            self.others.insert(p, Instant::now());
-                        }
-                        // No lock, a stale one or our own: now ours.
-                        Ok(true) => {
-                            self.others.remove(&p);
-                            self.failed.remove(&p);
-                            self.held.insert(p, Instant::now());
-                        }
-                        // Not ours, so not held. A folder we can't write to just gets no lock: the
-                        // waits grow to the heartbeat, and nothing is said.
-                        Err(_) => {
-                            self.others.remove(&p);
-                            let wait = self.failed.get(&p).map_or(RETRY, |(_, wait)| wait.saturating_mul(2)).min(beat);
-                            self.failed.insert(p, (Instant::now(), wait));
-                        }
-                    },
+                    _ => {
+                        let claimed = claim(path, &me(instance));
+                        self.claimed(p, claimed, instance);
+                    }
+                }
+            }
+        }
+
+        /// Record what [`claim`] answered for the drawing at `p`.
+        fn claimed(&mut self, p: String, claimed: std::io::Result<bool>, instance: &str) {
+            let path = Path::new(&p);
+            match (claimed, holder(path).filter(|h| h.instance != instance)) {
+                // No lock, a stale one or our own: now ours.
+                (Ok(true), _) => {
+                    self.others.remove(&p);
+                    self.failed.remove(&p);
+                    self.held.insert(p, Instant::now());
+                }
+                // Another app took it first: tell the user as for a lock found.
+                (Ok(false), Some(h)) => {
+                    self.notes.push(also_open(path, &p, &h));
+                    self.failed.remove(&p);
+                    self.others.insert(p, Instant::now());
+                }
+                // Not ours, so not held. A folder we can't write to just gets no lock: the waits
+                // grow to the heartbeat, and nothing is said. Tried again soon as well when another
+                // app took it first but can't be named yet: it may still be writing it.
+                _ => {
+                    self.others.remove(&p);
+                    let wait = self.failed.get(&p).map_or(RETRY, |(_, wait)| wait.saturating_mul(2)).min(self.beat);
+                    self.failed.insert(p, (Instant::now(), wait));
                 }
             }
         }
@@ -471,6 +479,14 @@ mod native {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let file = dir.join("Plan.dxf");
+            // Without hard links a lock can only be made in place outside Windows, where others can
+            // read it before it is whole.
+            let (probe, linked) = (dir.join("probe"), dir.join("linked"));
+            std::fs::write(&probe, b"").unwrap();
+            if !cfg!(windows) && std::fs::hard_link(&probe, &linked).is_err() {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
             let done = std::sync::atomic::AtomicBool::new(false);
             std::thread::scope(|threads| {
                 threads.spawn(|| {
@@ -486,6 +502,29 @@ mod native {
                     }
                 }
             });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// An app that takes the lock first may still be writing it, and can't be named yet: the user
+        /// is told as soon as it can be.
+        #[test]
+        fn an_app_that_took_the_lock_first_is_named_once_it_can_be() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-first-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            let path = file.to_string_lossy().to_string();
+            let mut s = Session::empty();
+            s.open_drawing(cadcraft_doc::Drawing::new_metric(), "Plan", Some(path.clone()));
+            let mut locks = Locks::with_heartbeat(Duration::ZERO);
+            std::fs::write(lock_path(&file), b"").unwrap();
+            locks.claimed(path, Ok(false), "2-b");
+            assert!(locks.take_notes().is_empty());
+            std::fs::write(lock_path(&file), serde_json::to_vec(&me("1-a")).unwrap()).unwrap();
+            locks.sync(&s, "2-b");
+            assert_eq!(locks.take_notes().len(), 1);
+            locks.sync(&s, "2-b");
+            assert!(locks.take_notes().is_empty(), "said once");
             let _ = std::fs::remove_dir_all(&dir);
         }
 
