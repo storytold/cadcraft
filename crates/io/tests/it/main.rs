@@ -150,6 +150,8 @@ mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
 mod table_header_row;
 mod table_kept_roundtrip;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod table_native_bridge;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;
