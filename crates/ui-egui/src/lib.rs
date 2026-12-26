@@ -144,6 +144,8 @@ pub struct UiState {
     pub start_tab: bool,
     pub dialog: Option<String>,
     pub history_lines: usize,
+    /// The width of the floating command line in points; `None`: it follows the drawing area's.
+    pub cmdline_width: Option<f32>,
     /// The user's keyboard shortcuts ([`keys`]).
     pub shortcuts: keys::UserKeys,
     /// Interface theme: "system" (follow the OS light/dark appearance), "light" or "dark".
@@ -240,6 +242,7 @@ impl Default for UiState {
             start_tab: false,
             dialog: None,
             history_lines: 3,
+            cmdline_width: None,
             shortcuts: keys::UserKeys::new(),
             theme: theme::ThemePref::default(),
             animations: animation::AnimationPref::default(),

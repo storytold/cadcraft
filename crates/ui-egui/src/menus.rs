@@ -138,6 +138,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
+    ("ui.cmdline.width", "Command Line Width", &[], None),
     ("ui.cmdline.clear", "Clear Command History", &[], None),
     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
     ("ui.dialog.find", "Find and Replace", &[], Some("Cmd+F")),
@@ -630,6 +631,18 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 app.ui.history_lines = n.min(crate::cmdline::MAX_LINES as u64) as usize;
             }
             Ok(json!({ "lines": app.ui.history_lines }))
+        }
+        // The floating command line's width in points; null: it follows the drawing area's.
+        "ui.cmdline.width" => {
+            match params.get("width") {
+                Some(Value::Null) => app.ui.cmdline_width = None,
+                Some(w) => match w.as_f64().and_then(crate::cmdline::valid_width) {
+                    Some(w) => app.ui.cmdline_width = Some(w),
+                    None => return Some(Err("width must be a number or null".into())),
+                },
+                None => {}
+            }
+            Ok(json!({ "width": app.ui.cmdline_width }))
         }
         "ui.cmdline.clear" => {
             app.session.log.clear();
