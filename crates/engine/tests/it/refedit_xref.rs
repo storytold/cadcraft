@@ -1076,6 +1076,24 @@ fn undo_after_a_saved_xref_edit_does_not_bring_the_edit_back() {
 }
 
 #[test]
+fn discarding_an_xref_edit_removes_new_objects_and_keeps_added_ones() {
+    let (mut s, dir, _, insert) = attached("discard-new");
+    let file = dir.join("site.dxf");
+    let original = std::fs::read(&file).unwrap();
+    let host = hx(s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = s.doc().unwrap().model.len();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let drawn = hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap());
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(Handle::parse_hex(&drawn).unwrap()).is_none());
+    assert!(d.entity(Handle::parse_hex(&host).unwrap()).is_some());
+    assert_eq!(d.model.len(), before);
+    assert_eq!(std::fs::read(&file).unwrap(), original, "nothing is written");
+}
+
+#[test]
 fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
     let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));
     for (nested, names) in [(None, &["site"][..]), (Some("site|Tree"), &["site", "site|Tree"])] {
