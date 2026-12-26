@@ -4,7 +4,9 @@
 
 use cadcraft_color::Color;
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Lineweight, LwPolyline, Space, Transparency, Viewport};
+use cadcraft_engine::doc::{
+    Common, Drawing, EndStyle, EntityKind, Line, Lineweight, LwPolyline, PlotStyle, PlotStyleTable, Space, Transparency, Viewport,
+};
 use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_engine::render::Sheet;
 use cadcraft_ui_egui::{CadApp, Services};
@@ -248,4 +250,49 @@ fn lineweights_allow_for_the_paper_units_and_the_saved_plot_scale() {
     // In inches a unit is 25.4 times as long, and the line that much narrower against it.
     let inches = wide_line(json!({"scale": 1, "scaleToFit": false, "paperUnits": "inches"}), false, 1.0 / 25.4);
     assert!((full / inches - 25.4).abs() < 0.2, "{full}, {inches}");
+}
+
+/// A pen with styled line ends draws a line as wide as a plain one of the same lineweight, on the
+/// layout and through its viewport, at any saved plot scale (#4927).
+#[test]
+fn a_plot_style_pen_is_as_wide_as_a_plain_line_at_the_saved_plot_scale() {
+    let rs = crate::software_gpu::render_state();
+    let mut h = harness(Some(&rs));
+    h.state_mut().session.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    h.run_steps(2);
+    let canvas = h.state().canvas.rect.unwrap();
+    // 32 pixels per unit of the sheet at 1:1.
+    let height = canvas.height() / 32.0;
+    let mut blue_and_magenta = |styled: bool, scale: f64, mspace: bool| {
+        let s = &mut h.state_mut().session;
+        s.execute("pspace", &json!({})).unwrap();
+        s.execute("pagesetup", &json!({"layout": "Layout1", "scale": scale})).unwrap();
+        let d = s.doc_mut().unwrap();
+        let square = |i| (styled && (i == 5 || i == 6)).then(|| PlotStyle { end: EndStyle::Square, ..PlotStyle::default() });
+        d.plot_style_tables = vec![PlotStyleTable::color_dependent("pens.ctb", "", square)];
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.plot_style_table, page.show_plot_styles) = ("pens.ctb".into(), true);
+        s.execute("view.set", &json!({"center": [100.0, 102.0], "height": height})).unwrap();
+        if mspace {
+            s.execute("mspace", &json!({})).unwrap();
+        }
+        s.execute("regen", &json!({})).unwrap();
+        h.run_steps(4);
+        while h.state().canvas.building() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        let image = h.render().unwrap();
+        assert_eq!(h.state().gpu_faults.take(), None);
+        let x = (canvas.center().x + 0.2 * canvas.width()) as u32;
+        [BLUE, MAGENTA].map(|c| (canvas.top() as u32..canvas.bottom() as u32).filter(|y| image.get_pixel(x, *y).0 == c.to_array()).count())
+    };
+    for mspace in [false, true] {
+        for (scale, plotted) in [(1.0, 16), (2.0, 8), (0.5, 32)] {
+            let (plain, styled) = (blue_and_magenta(false, scale, mspace), blue_and_magenta(true, scale, mspace));
+            for widths in [plain, styled] {
+                assert!(widths.iter().all(|w| w.abs_diff(plotted) <= 1), "{scale}:1, mspace {mspace}: plain {plain:?}, styled {styled:?}");
+            }
+        }
+    }
 }
