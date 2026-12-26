@@ -593,7 +593,7 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.execute("plot", &json!({ "layout": "Layout1", "fit": false, "scale": 1, "path": sheet })).unwrap();
 
     // A stored area that changes nothing in a plot (and a window with no size) is the sheet.
-    for (area, window) in [("extents", [0.0; 4]), ("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
+    for (area, window) in [("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
         store_plot_area(&mut s, "Layout1", area, window);
         s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
         let question = asked(&s);
@@ -613,11 +613,22 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
 
     // A real stored window is what the plot covers: it is shown, and the sheet is refused.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    for device in ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"] {
+        s.script(&format!("-PLOT Y\nLayout1\n{device}\n\nM P N\n")).unwrap();
+        let question = asked(&s);
+        assert!(question.contains("<Window>"), "{device}: {question}");
+        s.cmdline("L").unwrap();
+        assert_eq!(asked(&s), question, "{device}: the stored window is plotted, not the sheet");
+        s.input(Input::Cancel).unwrap();
+    }
+
+    // Stored extents are what the plot covers too (#3821): shown, and the sheet is refused.
+    store_plot_area(&mut s, "Layout1", "extents", [0.0; 4]);
     s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
     let question = asked(&s);
-    assert!(question.contains("<Window>"), "{question}");
+    assert!(question.contains("<Extents>"), "{question}");
     s.cmdline("L").unwrap();
-    assert_eq!(asked(&s), question, "the stored window is plotted, not the sheet");
+    assert_eq!(asked(&s), question, "the stored extents are plotted, not the sheet");
     s.input(Input::Cancel).unwrap();
 
     // -PAGESETUP shows what the file stored and keeps it unless Layout is answered.
@@ -628,6 +639,54 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert_eq!(page(&mut s, "Layout1")["plotArea"], "extents");
+}
+
+/// An SVG plot of a layout places the saved window by the stored centring and plot offset, so
+/// -PLOT asks about them there; for saved extents it shows the whole sheet, and offers that.
+#[test]
+fn an_svg_device_places_a_layouts_saved_window_but_plots_the_sheet_for_saved_extents() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-svg-layout");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft SVG", "paper": "A4", "landscape": false })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(60.0, 40.0, 0.0) });
+    s.doc_mut().unwrap().add(&paper, Common::default(), line).unwrap();
+    let store = |s: &mut Session, area: &str, window: [f64; 4]| {
+        store_plot_area(s, "Layout1", area, window);
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.center, page.plot_offset) = (false, [20.0, 15.0]);
+    };
+
+    // A saved window: the stored offset is the default, and an answered one is plotted.
+    store(&mut s, "window", [0.0, 0.0, 100.0, 50.0]);
+    let plot = |s: &mut Session, name: &str, answer: &str| -> Vec<u8> {
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nW 1=1\n").unwrap();
+        assert!(asked(s).contains("<20,15>"), "{}", asked(s));
+        s.cmdline(answer).unwrap();
+        let path = out(&dir, name);
+        s.script(&format!("Y\n.\nY N N N\n{path}\nN Y\n")).unwrap();
+        assert!(s.current_prompt().is_none(), "{name}: the command ended: {:?}", s.current_prompt());
+        std::fs::read(&path).unwrap()
+    };
+    let stored = plot(&mut s, "stored.svg", "");
+    let moved = plot(&mut s, "moved.svg", "5,5");
+    assert_ne!(stored, moved, "the answered offset is plotted");
+
+    // Saved extents: the sheet is what is plotted, so Layout is offered and takes no offset.
+    store(&mut s, "extents", [0.0; 4]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<Layout>"), "{question}");
+    s.cmdline("E").unwrap();
+    assert_eq!(asked(&s), question, "an SVG plot does not place the extents");
+    s.script("\n1=1\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<0,0>"), "{question}");
+    s.cmdline("5,5").unwrap();
+    assert_eq!(asked(&s), question, "the sheet plots in place");
+    s.input(Input::Cancel).unwrap();
 }
 
 /// A file name whose type is not what the device writes is refused at the file question, which
@@ -746,4 +805,271 @@ fn enter_keeps_a_custom_sheet_on_the_layouts_device() {
     s.script(&format!("-PLOT Y\nLayout1\nPortrait PDF 4080\nA4\nM\n\nN L F 0,0 Y\n.\nY N N N\n{a4}\nY Y\n")).unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert!(is_sheet(media(&a4), (210.0 / 25.4 * 72.0, 297.0 / 25.4 * 72.0), false), "{:?}", media(&a4));
+}
+
+/// The saved "Center the plot" and plot offset move the extents a layout plots (#3821): `plot` with
+/// only the layout, the device and the file takes them from the page setup, as the issue's call does.
+#[test]
+fn a_saved_extents_plot_follows_the_centre_flag_and_the_plot_offset() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-saved-extents");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": true })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(60.0, 40.0, 0.0) });
+    s.doc_mut().unwrap().add(&paper, Common::default(), line).unwrap();
+    let plotted = |s: &mut Session, name: &str, area: &str, center: bool, offset: [f64; 2]| {
+        store_plot_area(s, "Layout1", area, [0.0; 4]);
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.center, page.plot_offset, page.scale_to_fit) = (center, offset, false);
+        let path = out(&dir, name);
+        s.execute("plot", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "path": path })).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    let centred = plotted(&mut s, "centred.pdf", "extents", true, [0.0, 0.0]);
+    let corner = plotted(&mut s, "corner.pdf", "extents", false, [0.0, 0.0]);
+    let moved = plotted(&mut s, "moved.pdf", "extents", false, [10.0, 0.0]);
+    assert_ne!(centred, corner, "not centred, the extents leave the centre");
+    assert_ne!(corner, moved, "the plot offset moves them");
+    // Only the saved offset moves a whole sheet.
+    let sheet_a = plotted(&mut s, "sheet_a.pdf", "layout", true, [0.0, 0.0]);
+    let sheet_b = plotted(&mut s, "sheet_b.pdf", "layout", false, [10.0, 0.0]);
+    let sheet_c = plotted(&mut s, "sheet_c.pdf", "layout", true, [10.0, 0.0]);
+    assert!(sheet_a != sheet_c && sheet_b == sheet_c);
+}
+
+/// The detailed -PLOT and -PAGESETUP offset question on a layout with stored extents offers the
+/// placement the page setup stores, takes another offset (which -PLOT plots at and -PAGESETUP
+/// stores), and switches from Extents to the sheet without losing the offset question (#3821).
+#[test]
+fn the_offset_question_of_a_layout_with_stored_extents_follows_the_stored_placement() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-stored-offset");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(60.0, 40.0, 0.0) });
+    s.doc_mut().unwrap().add(&paper, Common::default(), line).unwrap();
+    let store = |s: &mut Session, area: &str, center: bool, offset: [f64; 2]| {
+        store_plot_area(s, "Layout1", area, [0.0; 4]);
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.center, page.plot_offset) = (center, offset);
+    };
+    // -PLOT to the offset question, then the rest; `answer` is typed at the offset question.
+    let plot = |s: &mut Session, name: &str, answer: &str| -> (String, Vec<u8>) {
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nE 1=1\n").unwrap();
+        let question = asked(s);
+        s.cmdline(answer).unwrap();
+        let path = out(&dir, name);
+        s.script(&format!("Y\n.\nY N N N\n{path}\nN Y\n")).unwrap();
+        assert!(s.current_prompt().is_none(), "{name}: the command ended: {:?}", s.current_prompt());
+        (question, std::fs::read(&path).unwrap())
+    };
+    store(&mut s, "extents", false, [20.0, 15.0]);
+    let (question, saved) = plot(&mut s, "saved.pdf", "");
+    assert!(question.to_lowercase().contains("offset") && question.contains("<20,15>"), "the stored offset is the default: {question}");
+    // 0,0 is an answer too, not the default left in: the extents sit at the printable corner.
+    let (_, corner) = plot(&mut s, "corner.pdf", "0,0");
+    assert_ne!(corner, saved, "the answered 0,0 is plotted, not the stored 20,15");
+    store(&mut s, "extents", false, [0.0, 0.0]);
+    let (question, stored_corner) = plot(&mut s, "stored_corner.pdf", "");
+    assert!(question.contains("<0,0>"), "{question}");
+    assert!(corner == stored_corner, "the answer 0,0 plots as a stored 0,0 does");
+    // Another offset is taken, and centring is the stored default when it is stored.
+    store(&mut s, "extents", false, [20.0, 15.0]);
+    let (_, moved) = plot(&mut s, "moved.pdf", "5,5");
+    assert!(moved != saved && moved != corner, "an offset answered on stored extents is plotted");
+    store(&mut s, "extents", true, [20.0, 15.0]);
+    let (question, centred) = plot(&mut s, "centred.pdf", "");
+    assert!(question.contains("<Center>"), "{question}");
+    let (_, keyword) = plot(&mut s, "keyword.pdf", "C");
+    assert!(centred == keyword && centred != saved, "Center plots the extents centred");
+    let (_, off_centre) = plot(&mut s, "off_centre.pdf", "20,15");
+    assert!(off_centre == saved, "an answered offset beats the stored centring");
+    // A stored window is placed the same way.
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\nW 1=1\n").unwrap();
+    assert!(asked(&s).contains("<Center>"), "{}", asked(&s));
+    s.input(Input::Cancel).unwrap();
+    // -PAGESETUP stores the answered placement on the layout.
+    store(&mut s, "extents", true, [0.0, 0.0]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\n\n1=1 7,8 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let p = page(&mut s, "Layout1");
+    assert_eq!((&p["center"], &p["plotOffset"]), (&json!(false), &json!([7.0, 8.0])), "{p}");
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\n\n1=1 C Y\n.\nY N N N\n").unwrap();
+    let p = page(&mut s, "Layout1");
+    assert_eq!((&p["center"], &p["plotOffset"]), (&json!(true), &json!([7.0, 8.0])), "{p}");
+    // A stored pair the plots refuse is shown as 0,0, the offset Enter plots at.
+    for bad in [[5.0, f64::NAN], [5.0, 1e12]] {
+        store(&mut s, "extents", false, bad);
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nE 1=1\n").unwrap();
+        assert!(asked(&s).contains("<0,0>"), "{bad:?}: {}", asked(&s));
+        s.input(Input::Cancel).unwrap();
+    }
+    // An SVG page setup still edits stored Extents.
+    store(&mut s, "extents", true, [5.0, 2.0]);
+    s.script("-PAGESETUP\nLayout1\nCADCraft SVG\n\nM P N\n\n1=1\n").unwrap();
+    assert!(asked(&s).contains("<Center>"), "an SVG page keeps its stored placement: {}", asked(&s));
+    s.input(Input::Cancel).unwrap();
+    // Switching to Layout exposes the offset even when the extents were centred.
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\nL 1=1\n").unwrap();
+    let question = asked(&s);
+    s.script("0,0 Y\n.\nY N N N\n").unwrap();
+    let p = page(&mut s, "Layout1");
+    assert_eq!(p["plotArea"], "layout");
+    assert_eq!(p["plotOffset"], json!([0.0, 0.0]), "{question}");
+    assert!(question.contains("<5,2>"), "{question}");
+    // Keeping Layout with Enter also stores a new answer, converted from inches.
+    s.script("-PAGESETUP\nLayout1\n\n\nI P N\n\n1=1 0.5,0.25 Y\n.\nY N N N\n").unwrap();
+    assert_eq!(page(&mut s, "Layout1")["plotOffset"], json!([12.7, 6.35]));
+}
+
+#[test]
+fn a_changed_paper_uses_the_same_sheet_offset_before_and_after_saving() {
+    let mut s = session();
+    let dir = TempDir::new("sheet-offset-paper");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let line = s.execute("line", &json!({"points": [[10, 10], [60, 40]]})).unwrap();
+    let wide = "Wide (318 x 192 MM)";
+    s.execute("plottermanager", &json!({"action": "new", "name": "Sheet PDF", "from": "CADCraft PDF", "output": "pdf"})).unwrap();
+    s.execute("plottermanager", &json!({"action": "set", "name": "Sheet PDF", "paper": {"name": wide, "width": 318, "height": 192}})).unwrap();
+    s.execute(
+        "pagesetup",
+        &json!({
+            "layout": "Layout1", "device": "Sheet PDF", "paper": wide,
+            "landscape": true, "paperUnits": "mm", "plotArea": "layout", "plotOffset": [5, 2]
+        }),
+    )
+    .unwrap();
+    // Each new paper is in its native orientation. The previous paper would swap the axes.
+    let mut change_paper = |paper: &str, orientation: &str| {
+        s.script(&format!("-PLOT Y\nLayout1\n\n{paper}\nM {orientation} N L 1=1\n")).unwrap();
+        let question = asked(&s);
+        assert!(question.contains("<5,2>"), "{question}");
+        let first = out(&dir, &format!("first-{orientation}.pdf"));
+        s.script(&format!("\nY\n.\nY N N N\n{first}\nY Y\n")).unwrap();
+        assert!(s.current_prompt().is_none());
+        let next = out(&dir, &format!("next-{orientation}.pdf"));
+        s.execute("plot", &json!({"layout": "Layout1", "path": next})).unwrap();
+        let printed = std::fs::read(first).unwrap();
+        assert!(printed == std::fs::read(&next).unwrap(), "saving {paper} moved the line");
+        next
+    };
+    let portrait = change_paper("A4", "P");
+    assert!(is_sheet(media(&portrait), A4_PT, false));
+    let landscape = change_paper(wide, "L");
+    assert!(is_sheet(media(&landscape), (192.0 * 72.0 / 25.4, 318.0 * 72.0 / 25.4), true));
+    // Check the prompted offset against the line moved by hand.
+    s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": [0, 0]})).unwrap();
+    s.execute("move", &json!({"handles": line["handles"], "delta": [5, 2]})).unwrap();
+    let reference = out(&dir, "reference.pdf");
+    s.execute("plot", &json!({"layout": "Layout1", "path": reference})).unwrap();
+    assert!(std::fs::read(reference).unwrap() == std::fs::read(landscape).unwrap(), "the line prints at the offset shown");
+}
+
+#[test]
+fn the_sheet_offset_question_accepts_only_the_offset_that_will_print() {
+    let mut s = session();
+    let dir = TempDir::new("sheet-offset");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.execute("line", &json!({"points": [[10, 10], [60, 40]]})).unwrap();
+    s.execute(
+        "pagesetup",
+        &json!({
+            "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false,
+            "plotArea": "layout", "paperUnits": "mm", "center": true, "plotOffset": [5, 2]
+        }),
+    )
+    .unwrap();
+    let start = "-PLOT Y\nLayout1\n\n\nM P N L 1=1\n";
+    let mut prints = Vec::new();
+    for (name, answer) in [("default.pdf", ""), ("typed.pdf", "5,2")] {
+        s.script(start).unwrap();
+        let question = asked(&s);
+        assert!(question.contains("<5,2>"), "{question}");
+        for wrong in ["0,0", "2,5"] {
+            let said = s.log.len();
+            s.cmdline(wrong).unwrap();
+            assert_eq!(asked(&s), question);
+            assert!(s.log.iter().skip(said).any(|line| line.contains("5,2")));
+        }
+        s.cmdline(answer).unwrap();
+        let path = out(&dir, name);
+        s.script(&format!("Y\n.\nY N N N\n{path}\nN Y\n")).unwrap();
+        prints.push(std::fs::read(path).unwrap());
+    }
+    assert!(prints[0] == prints[1]);
+    assert_eq!(page(&mut s, "Layout1")["plotOffset"], json!([5.0, 2.0]));
+    for (device, units, scale, shown) in
+        [("CADCraft PNG", "I", "1=1", "0.19685,0.07874"), ("CADCraft SVG", "M", "1=1", "0,0"), ("CADCraft PDF", "M", "F", "0,0")]
+    {
+        s.script(&format!("-PLOT Y\nLayout1\n{device}\n\n{units} P N L {scale}\n")).unwrap();
+        let question = asked(&s);
+        assert!(question.contains(&format!("<{shown}>")), "{question}");
+        s.cmdline("5,2").unwrap();
+        assert_eq!(asked(&s), question);
+        s.cmdline(shown).unwrap();
+        assert_ne!(asked(&s), question);
+        s.input(Input::Cancel).unwrap();
+    }
+    for bad in [[5.0, f64::NAN], [1e12, 2.0]] {
+        s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.plot_offset = bad;
+        s.script(start).unwrap();
+        assert!(asked(&s).contains("<0,0>"));
+        s.input(Input::Cancel).unwrap();
+    }
+}
+
+/// Render actual files for the different ways the commands choose a paper and a scale.
+/// Use low resolution for the six PNG plots to keep the debug build fast.
+#[test]
+fn saved_layout_offsets_match_a_line_drawn_in_place_on_every_output() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    // The last sheet has no file rotation. The dialog sends its sorted dimensions,
+    // which on their own would lose the wide media name's rotation 0.
+    for (custom, landscape, dx, dy) in [(false, false, 7.0, 13.0), (false, true, 13.0, 7.0), (true, true, 7.0, 13.0)] {
+        let make = |x: f64, y: f64, offset| {
+            let mut s = session();
+            let mut setup = json!({"layout": "Layout1", "landscape": landscape, "paperUnits": "mm", "plotArea": "layout",
+                "scaleToFit": false, "plotOffset": offset, "lineweights": false, "plotTransparency": false});
+            if custom {
+                setup["width"] = json!(318);
+                setup["height"] = json!(192);
+                setup["margins"] = json!([0, 0, 0, 0]);
+            } else {
+                setup["paper"] = json!("A4");
+            }
+            s.execute("pagesetup", &setup).unwrap();
+            let line = EntityKind::Line(Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 37.0, y, 0.0) });
+            s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Common::default(), line).unwrap();
+            s
+        };
+        let mut moved = make(32.0, 41.0, [7.0, 13.0]);
+        let mut reference = make(32.0 + dx, 41.0 + dy, [0.0, 0.0]);
+        let mut dialog =
+            json!({"layout": "Layout1", "landscape": landscape, "fit": false, "device": "None", "lineweights": false, "plotTransparency": false});
+        if custom {
+            dialog["width"] = json!(192);
+            dialog["height"] = json!(318);
+            dialog["margins"] = json!([0, 0, 0, 0]);
+        } else {
+            dialog["paper"] = json!("A4");
+        }
+        let named = json!({"layout": "Layout1"});
+        for (cmd, params) in [
+            ("exportpdf", named.clone()),
+            ("plot", named),
+            ("plot", dialog),
+            ("plot", json!({"layout": "Layout1", "device": "None", "output": "png", "resolution": 50})),
+            ("preview", json!({"layout": "Layout1", "width": 420, "fit": false})),
+        ] {
+            let expected = reference.execute(cmd, &params).unwrap();
+            let got = moved.execute(cmd, &params).unwrap();
+            assert!(expected["data"].is_string() && got["data"] == expected["data"], "{cmd} {params}, custom {custom}, landscape {landscape}");
+        }
+    }
 }

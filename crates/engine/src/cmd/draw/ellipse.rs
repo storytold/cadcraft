@@ -28,6 +28,8 @@ pub(super) struct EllipseM {
     center_mode: bool,
     arc_mode: bool,
     pts: Vec<Vec2>,
+    /// The Z of the first point ([`Session::point_z`]): the ellipse lies at it, as in AutoCAD.
+    z: Option<f64>,
     /// The `Rotation` option: the next value is the rotation around the major axis.
     rotation: bool,
     ellipse: Option<Ellipse>,
@@ -77,7 +79,7 @@ impl EllipseM {
             return Ok(Step::Continue);
         }
         s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse {
-            center: v3(e.center),
+            center: e.center.to3(self.z.unwrap_or(0.0)),
             major: v3(e.major),
             ratio: e.ratio,
             start: 0.0,
@@ -118,6 +120,9 @@ impl Interactive for EllipseM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if matches!(i, Input::Point(_)) {
+            self.z.get_or_insert(s.point_z());
+        }
         if let Some(e) = self.ellipse {
             let ge = Ellipse { start: 0.0, end: cadcraft_geom::TAU, ..e };
             if self.included {
@@ -132,7 +137,7 @@ impl Interactive for EllipseM {
                 let st = self.start.unwrap_or(0.0);
                 let end = ge.param_of(e.center + Vec2::from_angle((ge.at_param(st) - e.center).angle() + incl));
                 s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse {
-                    center: v3(e.center),
+                    center: e.center.to3(self.z.unwrap_or(0.0)),
                     major: v3(e.major),
                     ratio: e.ratio,
                     start: st,
@@ -171,7 +176,7 @@ impl Interactive for EllipseM {
                 }
                 Some(st) => {
                     s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse {
-                        center: v3(e.center),
+                        center: e.center.to3(self.z.unwrap_or(0.0)),
                         major: v3(e.major),
                         ratio: e.ratio,
                         start: st,

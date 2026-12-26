@@ -79,6 +79,7 @@ mod layout_plot_settings;
 mod layout_plot_window;
 mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
+mod line_end_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
@@ -99,6 +100,7 @@ mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
+mod mtext_relative_height;
 mod multiline_attributes;
 mod named_page_setups;
 #[cfg(not(target_arch = "wasm32"))]
@@ -143,8 +145,10 @@ mod split_entities_section;
 mod style_typeface;
 mod svg_arc_budget;
 mod svg_ellipse_transform_axis;
+mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+mod table_header_row;
 mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
@@ -156,6 +160,7 @@ mod view_centre_twist;
 mod view_tables_roundtrip;
 mod view_target;
 mod viewport_clip_roundtrip;
+mod viewport_layer_overrides;
 mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;

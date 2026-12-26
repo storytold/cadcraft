@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Handle, RawTag};
 
+mod copies;
+pub use copies::follow_handles;
+
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
 /// new handle on save): a kind and an upper-case name, e.g. `("LAYER", "WALLS")`,
 /// `("TABLE", "LAYER")`, `("BLOCK", "DOOR")`, `("NOD", "")` for the named object dictionary and
@@ -26,6 +29,15 @@ pub struct ForeignObject {
     pub kind: String,
     /// Its groups after the type, as read.
     pub tags: Vec<RawTag>,
+}
+
+/// Where a visual style that came in with a block is from ([`Foreign::style_sources`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyleSource {
+    /// The `$ACADVER` of its file ([`Foreign::version`]), if known.
+    pub version: Option<String>,
+    /// It came from a file before 2013, whatever `version` says ([`Foreign::older_styles`]).
+    pub older: bool,
 }
 
 /// What an entity, table record or block carries beyond what CADCraft models.
@@ -133,6 +145,13 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// The visual styles in the older layout ([`old_visual_style`]) came from a file before 2013,
+    /// though `version` is a later one: the drawing was opened from an autosave, which says so
+    /// (#4870).
+    pub older_styles: bool,
+    /// The visual styles in the older layout whose source is not this drawing's file (`version`,
+    /// `older_styles`), by handle: those that came in with a block (#4966).
+    pub style_sources: BTreeMap<Handle, StyleSource>,
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
@@ -272,6 +291,21 @@ impl Foreign {
         }
     }
 
+    /// Forget what is kept under each of `kinds` for the records whose name (upper-case) `gone`
+    /// holds for, after they were deleted: a record that takes such a name later starts without it.
+    /// A kept reference to one names no record from then on, so saving clears it. The shared copy
+    /// is cloned only when it keeps something for one of them.
+    pub fn forget_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], gone: impl Fn(&str) -> bool) {
+        let hit = |k: &ForeignKey| kinds.contains(&k.0.as_str()) && gone(&k.1);
+        if this.records.keys().any(hit) || this.targets.values().any(hit) {
+            let f = std::sync::Arc::make_mut(this);
+            f.records.retain(|k, _| !hit(k));
+            // The role stays, with the empty name no written record has: without a role the handle
+            // would read as one that never named a record, and some of those are saved as they were.
+            f.targets.values_mut().filter(|k| hit(k)).for_each(|k| k.1.clear());
+        }
+    }
+
     /// The entities with a geometry record in the data store: an `ACDSRECORD` naming the entity
     /// (320) that holds its `ASM_Data`. A 320 without one doesn't keep an entity's geometry.
     pub fn data_store_entities(&self) -> std::collections::BTreeSet<Handle> {
@@ -344,14 +378,18 @@ pub fn is_proxy(kind: &str) -> bool {
 }
 
 /// Whether a proxy's groups (after its type) give it a separate string stream: a size above 0 in
-/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker. Before 2007 a proxy's
+/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker and outside the `102 {NAME` …
+/// `102 }` groups. Before 2007 a proxy's
 /// strings are part of its data, so a file of an earlier version has no form for one that keeps
 /// them apart (#3229).
 pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
     let mut own = false;
+    let mut in_group = false;
     for (code, value) in groups {
         let v = value.as_ref().trim();
         match code {
+            102 => in_group = v.starts_with('{'),
+            _ if in_group => {}
             100 => own = own || v.to_ascii_lowercase().starts_with("acdbproxy"),
             96 | 162 if own && v.parse::<i64>().is_ok_and(|n| n > 0) => return true,
             _ => {}
@@ -377,6 +415,36 @@ pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize
         count(&mut out, &o.kind);
     }
     out
+}
+
+/// Whether a kept object is a VISUALSTYLE in the older of its two layouts, where each property has
+/// a group code of its own (71 for the face lighting model, 72 for its quality…). In the newer one
+/// group 177 is 3 and the properties are a counted list of values with codes 90, 40, 62, 290 and 1.
+///
+/// The older groups are in Autodesk's DXF Reference (2010, pp. 208-210:
+/// <https://images.autodesk.com/adsk/files/acad_dxf1.pdf>), which lists the same ones in its later
+/// editions and has neither 176 nor 177. The newer layout is only known from files others published:
+/// `examples_dxf`, `exploration/acis` and `integration_tests/data` of
+/// <https://github.com/mozman/ezdxf> at 694b8d5a and `samples` of
+/// <https://github.com/DomCR/ACadSharp> at 7a10fa35 (both MIT). In those, 2007 and earlier files
+/// have the older layout without 177, 2010 files have it with 177 = 2, and 2013 and 2018 files have
+/// the newer one. As the reference allows the older layout in any version, this alone is no reason
+/// to leave a style out of a file.
+pub fn old_visual_style(o: &ForeignObject) -> bool {
+    if !o.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let own = o.tags.iter().skip_while(|t| t.code != 100 || t.value.trim() != "AcDbVisualStyle").skip(1);
+    let mut fixed = false;
+    for t in own.take_while(|t| t.code != 100 && t.code < 1000) {
+        match t.code {
+            177 if t.value.trim().parse::<i64>().is_ok_and(|n| n >= 3) => return false,
+            // Codes the counted list never uses.
+            41..=44 | 63..=67 | 71..=79 | 91..=93 | 170 | 171 | 173..=175 => fixed = true,
+            _ => {}
+        }
+    }
+    fixed
 }
 
 /// The entries of a kept dictionary's groups: the place of each key (group 3) that a handle
@@ -497,6 +565,12 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
+    /// Where the kept visual style `style` is from: its own source, else this drawing's file.
+    pub fn style_source(&self, style: Handle) -> StyleSource {
+        let drawing = || StyleSource { version: self.version.clone(), older: self.older_styles };
+        self.style_sources.get(&style).cloned().unwrap_or_else(drawing)
+    }
+
     /// The kept objects by handle (the first of any that share one). A caller that copies several
     /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
     /// [`Foreign::adopt_linked_tree`].
@@ -587,6 +661,9 @@ impl Foreign {
                 }
             }
             kinds.push(c.kind.clone());
+            if old_visual_style(o) {
+                self.style_sources.insert(new, src.style_source(*h));
+            }
             self.objects.push(c);
         }
         // Only a tree that holds a field needs the field list (a block record's dictionary usually
@@ -669,6 +746,40 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    /// A style keeps the version of the file it was read from through every copy, in a drawing of
+    /// another version or of none, and each copy has its own.
+    #[test]
+    fn a_copied_visual_style_keeps_the_version_of_its_file() {
+        let tag = |code, value: &str| RawTag { code, value: value.into() };
+        let file = |version: Option<&str>| Foreign {
+            objects: vec![ForeignObject {
+                handle: Handle(0x40),
+                kind: "VISUALSTYLE".into(),
+                tags: vec![tag(5, "40"), tag(330, "20"), tag(100, "AcDbVisualStyle"), tag(71, "1")],
+            }],
+            version: version.map(str::to_string),
+            ..Default::default()
+        };
+        let copy = |to: &mut Foreign, src: &Foreign, from: u64, at: u64| {
+            to.adopt_tree(src, &[Handle(from)], &[Handle(at), Handle(at + 1), Handle(at + 2)], Handle(0x20));
+        };
+        let mut between = Foreign::default();
+        for (n, version) in [Some("AC1024"), Some("AC1032"), None].into_iter().enumerate() {
+            let at = 0x100 * (n as u64 + 1);
+            copy(&mut between, &file(version), 0x40, at);
+            let mut last = file(Some("AC1027"));
+            copy(&mut last, &between, at, 0x90);
+            assert_eq!(last.style_source(Handle(0x90)).version.as_deref(), version);
+            assert_eq!(last.style_source(Handle(0x40)).version.as_deref(), Some("AC1027"), "the drawing's own style");
+        }
+    }
+
+    #[test]
+    fn an_applications_group_gives_a_proxy_no_string_stream() {
+        assert!(proxy_has_string_stream([(100, "AcDbProxyEntity"), (162, "8")]));
+        assert!(!proxy_has_string_stream([(100, "AcDbProxyEntity"), (102, "{ACME"), (162, "8"), (102, "}")]));
     }
 
     #[test]

@@ -219,3 +219,78 @@ fn in_a_viewport_grips_and_annoreset_use_the_viewport_s_scale() {
     assert!(near(shown_at(&mut s, h, "1:1"), Vec2::new(7.0, 7.0)));
     assert!(near(shown_at(&mut s, h, "1:50"), Vec2::new(7.0, 7.0)));
 }
+
+#[test]
+fn in_a_viewport_picks_and_selections_find_what_it_draws() {
+    // Text 12.5 tall at 1:50 and 0.25 at the current 1:1, through a 1:50 viewport (#4335).
+    let (mut s, h) = two_scales();
+    let ends = |s: &mut Session, scale: &str| {
+        setvar(s, "CANNOSCALE", json!(scale));
+        bounds(s.doc().unwrap(), h)
+    };
+    let (large, small) = (ends(&mut s, "1:50"), ends(&mut s, "1:1"));
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let vh = vp["viewports"][0].as_str().unwrap().to_string();
+    let scaled = |s: &mut Session, scale: &str| {
+        s.execute("viewport.set", &json!({ "handle": vh, "scale": scale, "center": [0, 0] })).unwrap();
+    };
+    scaled(&mut s, "1:50");
+    s.execute("mspace", &json!({ "handle": vh })).unwrap();
+    let selects = |s: &mut Session, p: Value| s.execute("select", &p).unwrap()["selected"] == 1;
+
+    // Far outside the 1:1 text, inside the letters the viewport shows.
+    let on = large.center();
+    let at = json!({ "at": [on.x, on.y], "aperture": 0.01 });
+    let crossing = json!({ "window": [[on.x, on.y], [on.x + 1.0, on.y + 1.0]], "crossing": true });
+    let round_small = json!({ "window": [[small.min.x - 0.1, small.min.y - 0.1], [small.max.x + 0.1, small.max.y + 0.1]] });
+    let round_large = json!({ "window": [[large.min.x - 0.1, large.min.y - 0.1], [large.max.x + 0.1, large.max.y + 0.1]] });
+    assert!(selects(&mut s, at.clone()));
+    assert!(selects(&mut s, crossing));
+    assert!(selects(&mut s, round_large));
+    assert!(!selects(&mut s, round_small.clone()), "a window round the size it isn't drawn at");
+    s.execute("select", &json!({ "clear": true })).unwrap();
+    s.idle_click(on, false).unwrap();
+    assert_eq!(s.selection(), [h]);
+
+    // It follows an edit, the viewport's scale and leaving the viewport.
+    s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [1000, 0] })).unwrap();
+    assert!(!selects(&mut s, at.clone()));
+    s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [-1000, 0] })).unwrap();
+    assert!(selects(&mut s, at.clone()));
+    scaled(&mut s, "1:1");
+    assert!(!selects(&mut s, at.clone()));
+    assert!(selects(&mut s, round_small));
+    scaled(&mut s, "1:50");
+    s.execute("pspace", &json!({})).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    assert!(!selects(&mut s, at));
+}
+
+#[test]
+fn viewports_at_different_scales_each_pick_what_they_draw() {
+    // Going from one viewport to another edits nothing, so only the scale tells them apart.
+    let (mut s, h) = two_scales();
+    let on = bounds(s.doc().unwrap(), h).center();
+    setvar(&mut s, "CANNOSCALE", json!("1:1"));
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let mut viewport = |at: f64, scale: &str| {
+        let vp = s.execute("mview", &json!({ "p1": [at, 0], "p2": [at + 90.0, 90] })).unwrap();
+        let vh = vp["viewports"][0].as_str().unwrap().to_string();
+        s.execute("viewport.set", &json!({ "handle": vh, "scale": scale, "center": [0, 0] })).unwrap();
+        vh
+    };
+    let (at_50, at_20, at_30) = (viewport(0.0, "1:50"), viewport(100.0, "1:20"), viewport(200.0, "1:30"));
+    let mut picks = |vh: &str| {
+        s.execute("mspace", &json!({ "handle": vh })).unwrap();
+        let hit = s.execute("select", &json!({ "at": [on.x, on.y], "aperture": 0.01 })).unwrap()["selected"] == 1;
+        (hit, s.pick_doc().unwrap())
+    };
+    assert!(picks(&at_50).0);
+    let (hit, shown) = picks(&at_20);
+    assert!(!hit, "the size another viewport draws");
+    // The text supports neither 1:20 nor 1:30: both show the same, so the two viewports share one
+    // copy of the drawing.
+    assert!(std::sync::Arc::ptr_eq(&shown, &picks(&at_30).1));
+    assert!(picks(&at_50).0);
+}

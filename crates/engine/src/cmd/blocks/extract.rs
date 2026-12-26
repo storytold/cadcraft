@@ -4,11 +4,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cadcraft_doc::{Drawing, EntityKind, Insert};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Insert};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use crate::cmd::curves::KW;
+use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::table::make_table;
 use crate::cmd::{CommandSpec, bad, bool_or, point_param, str_param, targets};
@@ -357,11 +358,13 @@ fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, columns: &[Strin
             .clamp(1, 80);
         *w = chars as f64 * st.text_height * 0.9 + 2.0 * st.margin + st.text_height;
     }
+    crate::cmd::table::fit_all_rows(s.doc()?, &mut t);
     Ok(s.add_entity(EntityKind::Table(t))?.hex())
 }
 
 /// Extract; write `file` and insert a table at `at` when given.
 fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Option<Vec2>, title: Option<&str>) -> Result<Value> {
+    crate::cmd::file::update_room_labels(s)?;
     let found = found(s, p, o)?;
     let (columns, rows) = table(&found, o);
     let mut r = json!({
@@ -423,16 +426,27 @@ enum Stage {
     #[default]
     Blocks,
     Combine,
+    /// The options of the Combine prompt: each returns to it.
+    Tags,
+    Objects,
+    Title,
     Output,
     Point,
     File,
 }
 
-/// DATAEXTRACTION at the command line: blocks, combine, then a table and/or a file.
+/// DATAEXTRACTION at the command line: blocks, combine, then a table and/or a file. The combine
+/// prompt also takes Tags, Objects and tItle, so the answers a script gives without them still fit.
 #[derive(Default)]
 struct ExtractM {
     stage: Stage,
     blocks: Option<String>,
+    /// Attribute tags to include; `None` is all of them.
+    tags: Option<String>,
+    /// The references to extract from; `None` is every one in the drawing.
+    objects: Option<Vec<Handle>>,
+    sel: SelectPhase,
+    title: Option<String>,
     combine: bool,
     table: bool,
     file: bool,
@@ -445,7 +459,7 @@ impl ExtractM {
     fn options(&self) -> Options {
         Options {
             blocks: self.blocks.clone().unwrap_or_else(|| "*".into()),
-            tags: "*".into(),
+            tags: self.tags.clone().unwrap_or_else(|| "*".into()),
             combine: self.combine && !self.attout,
             tab: self.attout,
         }
@@ -460,7 +474,11 @@ impl ExtractM {
     }
 
     fn finish(&mut self, s: &mut Session, file: Option<&str>) -> Result<Step> {
-        let r = extract(s, &json!({}), &self.options(), file, self.at, None)?;
+        let p = match &self.objects {
+            Some(hs) => json!({ "handles": hs.iter().map(|h| h.hex()).collect::<Vec<_>>() }),
+            None => json!({}),
+        };
+        let r = extract(s, &p, &self.options(), file, self.at, self.title.as_deref())?;
         let n = r["rows"].as_array().map_or(0, Vec::len);
         s.echo(format!("{n} row{} extracted.", if n == 1 { "" } else { "s" }));
         if let Some(f) = r["file"].as_str() {
@@ -489,7 +507,10 @@ impl Interactive for ExtractM {
     fn prompt(&self, s: &Session) -> Prompt {
         match self.stage {
             Stage::Blocks => Prompt::new("Enter block names to extract", Accept::TEXT).default("*"),
-            Stage::Combine => Prompt::new("Combine identical rows?", KW).kw(&["Yes", "No"]).default("Yes"),
+            Stage::Combine => Prompt::new("Combine identical rows?", KW).kw(&["Yes", "No", "Tags", "Objects", "tItle"]).default("Yes"),
+            Stage::Tags => Prompt::new("Enter attribute tags to include", Accept::TEXT).default(self.tags.clone().unwrap_or_else(|| "*".into())),
+            Stage::Objects => self.sel.prompt(),
+            Stage::Title => Prompt::new("Enter table title", Accept::TEXT).default(self.title.clone().unwrap_or_else(|| "none".into())),
             Stage::Output => Prompt::new("Where should the data go?", KW).kw(&["Table", "File", "Both"]).default("Table"),
             Stage::Point => Prompt::new("Specify insertion point of the table", Accept::POINT),
             Stage::File => Prompt::new("Enter file name", Accept::TEXT).default(self.default_file(s)),
@@ -508,11 +529,57 @@ impl Interactive for ExtractM {
             }
             Stage::Combine => {
                 self.combine = match &i {
+                    Input::Keyword(k) if k == "Tags" => {
+                        self.stage = Stage::Tags;
+                        return Ok(Step::Continue);
+                    }
+                    Input::Keyword(k) if k == "Objects" => {
+                        self.sel = SelectPhase::default();
+                        self.stage = Stage::Objects;
+                        return Ok(Step::Continue);
+                    }
+                    Input::Keyword(k) if k == "tItle" => {
+                        self.stage = Stage::Title;
+                        return Ok(Step::Continue);
+                    }
                     Input::Keyword(k) if k == "No" => false,
                     Input::Keyword(_) | Input::Enter => true,
                     _ => return Err(EngineError::Other("Invalid option keyword.".into())),
                 };
                 self.stage = Stage::Output;
+            }
+            Stage::Tags => {
+                match &i {
+                    Input::Text(t) if !t.trim().is_empty() => self.tags = Some(t.trim().to_string()),
+                    Input::Text(_) | Input::Enter => {}
+                    _ => return Ok(Step::Continue),
+                }
+                self.stage = Stage::Combine;
+            }
+            Stage::Objects => {
+                if i == Input::Cancel {
+                    return Ok(Step::Cancel);
+                }
+                self.objects = match self.sel.feed(s, &i)? {
+                    SelOutcome::More => return Ok(Step::Continue),
+                    SelOutcome::Empty => None,
+                    SelOutcome::Done(hs) => {
+                        // Not left selected: the next command would take them without asking.
+                        s.set_selection(Vec::new());
+                        Some(hs)
+                    }
+                };
+                self.stage = Stage::Combine;
+            }
+            Stage::Title => {
+                match &i {
+                    // `<none>` is the shown default: typed, it means no title.
+                    Input::Text(t) if t.trim().eq_ignore_ascii_case("none") => self.title = None,
+                    Input::Text(t) if !t.trim().is_empty() => self.title = Some(t.trim().to_string()),
+                    Input::Text(_) | Input::Enter => {}
+                    _ => return Ok(Step::Continue),
+                }
+                self.stage = Stage::Combine;
             }
             Stage::Output => {
                 (self.table, self.file) = match &i {

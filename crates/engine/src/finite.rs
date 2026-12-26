@@ -28,11 +28,44 @@ impl Session {
         let Some(h) = first_non_finite(before, &st.doc) else { return Ok(()) };
         st.restore_drawing(before.clone());
         st.selection = selection.to_vec();
-        Err(EngineError::BadParams {
-            cmd: cmd.into(),
-            msg: format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
-        })
+        Err(EngineError::BadParams { cmd: cmd.into(), msg: too_large(h) })
     }
+
+    /// [`Session::refuse_non_finite`] for an interactive command that opened on `started`, with
+    /// `baseline` its undo baseline: the drawing after the last edit a program made while it
+    /// waited (`execute` advances it), which `started` does not follow.
+    ///
+    /// The objects the command changed are looked for since `started`: the edits in between passed
+    /// their own check. The drawing goes back to `baseline`, so those accepted edits stay and the
+    /// drawing then equals the baseline (no undo step), unless `baseline` itself holds one of the
+    /// command's bad objects (made before such an edit); then it goes back to `started`.
+    pub(crate) fn refuse_non_finite_since(
+        &mut self,
+        started: &Arc<Drawing>,
+        baseline: &Arc<Drawing>,
+        selection: &[Handle],
+        cmd: &str,
+    ) -> crate::Result<()> {
+        let Some(st) = self.state_mut().ok().filter(|st| !Arc::ptr_eq(started, &st.doc)) else { return Ok(()) };
+        let Some(h) = first_non_finite(started, &st.doc) else { return Ok(()) };
+        let back = if Arc::ptr_eq(started, baseline) || first_non_finite(started, baseline).is_none() { baseline } else { started };
+        st.restore_drawing(back.clone());
+        st.selection = selection.to_vec();
+        Err(EngineError::BadParams { cmd: cmd.into(), msg: too_large(h) })
+    }
+}
+
+/// The refusal text for object `h`, whose edited form has infinite or undefined numbers.
+pub(crate) fn too_large(h: Handle) -> String {
+    format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex())
+}
+
+/// Whether every number of `e`, and its extents in `d`, are finite: what an edit may put into the
+/// drawing. A copy is checked with this before it is added, so no reader of the live drawing
+/// sees an object [`first_non_finite`] would refuse at the end of the command.
+pub(crate) fn entity_is_finite(d: &Drawing, e: &Entity) -> bool {
+    let b = entity_bounds(d, e, 0);
+    is_finite(e) && (b.is_empty() || (b.min.is_finite() && b.max.is_finite()))
 }
 
 /// The first object changed between `before` and `after` that has a NaN or infinite number, or
@@ -53,16 +86,12 @@ fn changed_non_finite(d: &Drawing, before: Option<&EntityStore>, after: &EntityS
     }
     // Chunks shared with `before` hold only unchanged objects.
     let shared: HashSet<usize> = before.map(|b| b.chunk_slices().map(|(key, _)| key).collect()).unwrap_or_default();
-    let finite = |e: &Entity| {
-        let b = entity_bounds(d, e, 0);
-        is_finite(e) && (b.is_empty() || (b.min.is_finite() && b.max.is_finite()))
-    };
     after
         .chunk_slices()
         .filter(|(key, _)| !shared.contains(key))
         .flat_map(|(_, items)| items.iter())
         .filter(|e| before.and_then(|b| b.get(e.handle)).is_none_or(|old| !Arc::ptr_eq(old, e)))
-        .find(|e| !finite(e))
+        .find(|e| !entity_is_finite(d, e))
         .map(|e| e.handle)
 }
 
@@ -259,5 +288,45 @@ mod tests {
         let mut m = std::collections::BTreeMap::new();
         m.insert("x", f64::NEG_INFINITY);
         assert!(!is_finite(&m));
+    }
+
+    fn put(s: &mut Session, x: f64) -> Handle {
+        let k = cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+            a: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0),
+            b: cadcraft_geom::Vec3::new(x, 0.0, 0.0),
+        });
+        s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), k).unwrap()
+    }
+
+    #[test]
+    fn an_interactive_refusal_keeps_an_accepted_edit_unless_the_baseline_holds_the_bad_object() {
+        // The bad object came after the last edit a program made: that edit stays.
+        let mut s = Session::new();
+        let started = s.state().unwrap().doc.clone();
+        let edit = put(&mut s, 1.0);
+        let baseline = s.state().unwrap().doc.clone();
+        let bad = put(&mut s, f64::INFINITY);
+        assert!(s.refuse_non_finite_since(&started, &baseline, &[], "stretch").is_err());
+        assert!(Arc::ptr_eq(&s.state().unwrap().doc, &baseline));
+        assert!(s.doc().unwrap().entity(edit).is_some() && s.doc().unwrap().entity(bad).is_none());
+
+        // The bad object was made before that edit: the baseline holds it, so the drawing goes
+        // back to where the command started.
+        let mut s = Session::new();
+        let started = s.state().unwrap().doc.clone();
+        let bad = put(&mut s, f64::INFINITY);
+        let edit = put(&mut s, 1.0);
+        let baseline = s.state().unwrap().doc.clone();
+        assert!(s.refuse_non_finite_since(&started, &baseline, &[], "stretch").is_err());
+        assert!(Arc::ptr_eq(&s.state().unwrap().doc, &started));
+        assert!(s.doc().unwrap().entity(edit).is_none() && s.doc().unwrap().entity(bad).is_none());
+
+        // Nothing bad: nothing is put back.
+        let mut s = Session::new();
+        let started = s.state().unwrap().doc.clone();
+        put(&mut s, 1.0);
+        let doc = s.state().unwrap().doc.clone();
+        assert!(s.refuse_non_finite_since(&started, &started, &[], "stretch").is_ok());
+        assert!(Arc::ptr_eq(&s.state().unwrap().doc, &doc));
     }
 }

@@ -1,16 +1,20 @@
 use super::{
     Accept, EntityKind, Input, Interactive, Point, PolyVertex, Prompt, RayLine, Result, Session, Step, Value, Vec2, added, bad, json, lwpoly, number,
-    point_param, point_req, points_param, size_param, v3,
+    point_req, point3_value, points3_param, size_param, v3,
 };
 
 pub(super) fn run_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let pts = match point_param(p, "at") {
+    let at = match p.get("at") {
+        Some(a) => point3_value("point", "at", a)?,
+        None => None,
+    };
+    let pts = match at {
         Some(a) => vec![a],
-        None => points_param(p, "points").ok_or_else(|| bad("point", "`at` or `points` is required"))?,
+        None => points3_param("point", p, "points")?.ok_or_else(|| bad("point", "`at` or `points` is required"))?,
     };
     let mut hs = Vec::new();
     for q in pts {
-        hs.push(s.add_entity(EntityKind::Point(Point { p: v3(q), angle: 0.0 }))?.hex());
+        hs.push(s.add_entity(EntityKind::Point(Point { p: q, angle: 0.0 }))?.hex());
     }
     Ok(json!({ "handles": hs }))
 }

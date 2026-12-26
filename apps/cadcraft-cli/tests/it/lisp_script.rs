@@ -53,7 +53,7 @@ fn entmod_applies_appended_common_groups() {
         (setq after (entget e))
         (princ (list (cdr (assoc 62 ed)) (cdr (assoc 6 after)) (cdr (assoc 370 after))
                      (cdr (assoc 420 after)) (cdr (assoc 440 after)) (cdr (assoc 11 after)))))"#;
-    let out = cli(&["run", "--metric", "--script", &script.replace('\n', " ")]);
+    let out = cli(&["run", "--metric", "--cmd", r#"linetype {"load":"*"}"#, "--script", &script.replace('\n', " ")]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{:?}: {err}", out.status);
     assert!(err.lines().any(|line| line == "(1 DASHED 35 1193046 16777216 (10.0 5.0 0.0))"), "{err}");
@@ -79,7 +79,7 @@ fn entmod_replaces_existing_common_groups_with_appended_groups() {
                      (cdr (assoc 420 after)) (cdr (assoc 440 after)) (cdr (assoc 11 after))
                      (cdr (assoc 62 reset)) (cdr (assoc 6 reset)) (cdr (assoc 370 reset))
                      (assoc 440 reset))))"#;
-    let out = cli(&["run", "--metric", "--script", &script.replace('\n', " ")]);
+    let out = cli(&["run", "--metric", "--cmd", r#"linetype {"load":"*"}"#, "--script", &script.replace('\n', " ")]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{:?}: {err}", out.status);
     assert!(err.lines().any(|line| line == "(3 CENTER 50 255 33554559 (10.0 5.0 0.0) nil nil nil nil)"), "{err}");
