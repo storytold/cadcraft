@@ -119,7 +119,7 @@ fn polyline_segment(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<Option<
 }
 
 /// The length along `points` in 3D, back to the first when `closed`.
-fn path_len(points: &[cadcraft_geom::Vec3], closed: bool) -> f64 {
+pub(crate) fn path_len(points: &[cadcraft_geom::Vec3], closed: bool) -> f64 {
     let open: f64 = points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
     match (closed, points.first(), points.last()) {
         (true, Some(a), Some(b)) => open + (*a - *b).len(),
