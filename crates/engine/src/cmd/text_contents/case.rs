@@ -1,9 +1,9 @@
 //! TCASE: change the case of the letters of the selected texts.
 
-use cadcraft_doc::{EntityKind, Handle};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
 use serde_json::Value;
 
-use super::{LeftOut, Markup, Piece, Scan, Shown, Slot, attmode_of, attributes, commit, report, result};
+use super::{LeftOut, Markup, Piece, Scan, Shown, Slot, attmode_of, attributes, commit, report, result, style_draws_symbols};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
@@ -16,7 +16,8 @@ pub(super) fn spec() -> CommandSpec {
             "{handles? (default the selection; TEXT, MTEXT, attribute definitions' default values, the attributes of block references, \
              the text of dimensions and multileaders, and table cells), \
              case: \"sentence\" | \"lower\" | \"upper\" | \"title\" | \"toggle\"} \
-             → {changed, ignored, locked}. Formatting codes, constant and hidden attributes and formula cells stay as they are",
+             → {changed, ignored, locked}. Formatting codes, the letters of a symbol font (gdt), \
+             constant and hidden attributes and formula cells stay as they are",
         )
         .interactive(|_| Ok(Box::new(CaseM::default())))
 }
@@ -65,9 +66,10 @@ fn lower(shown: &[Shown], i: usize) -> String {
     p.c.to_lowercase().collect()
 }
 
-/// `s` with its letters in the case asked for.
-fn change(s: &str, markup: Markup, case: Case) -> String {
-    let scan = Scan::new(s, markup);
+/// `s` with its letters in the case asked for; `symbols`: its style has a font that draws symbols
+/// for them, which stay.
+fn change(s: &str, markup: Markup, symbols: bool, case: Case) -> String {
+    let scan = Scan::in_font(s, markup, symbols);
     let mut new: Vec<Option<String>> = Vec::with_capacity(scan.shown.len());
     // In a word; at the start of a sentence; after the mark that ends one.
     let (mut word, mut start, mut ended) = (false, true, false);
@@ -104,9 +106,12 @@ fn any_changed(edits: impl Iterator<Item = bool>) -> bool {
     edits.filter(|changed| *changed).count() > 0
 }
 
-/// Change the texts of an object; whether any changed.
-fn change_kind(kind: &mut EntityKind, attmode: i64, case: Case) -> bool {
-    let edit = |slot: Slot<'_>| slot.edit(|t, m| Some(change(t, m, case)));
+/// Change the texts of an object of `d`; whether any changed.
+fn change_kind(d: &Drawing, kind: &mut EntityKind, attmode: i64, case: Case) -> bool {
+    let edit = |slot: Slot<'_>| {
+        let symbols = style_draws_symbols(d, slot.style());
+        slot.edit(|t, m| Some(change(t, m, symbols, case)))
+    };
     match kind {
         EntityKind::Text(t) => edit(Slot::Single(t, None)),
         EntityKind::MText(m) => edit(Slot::Multi(m)),
@@ -117,7 +122,8 @@ fn change_kind(kind: &mut EntityKind, attmode: i64, case: Case) -> bool {
             m.block.as_mut().is_some_and(|b| any_changed(attributes(b, attmode).map(|(_, slot)| edit(slot)))) || text
         }
         EntityKind::Dimension(dm) => {
-            let changed = edit(Slot::Raw(&mut dm.text));
+            let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_style;
+            let changed = edit(Slot::Raw(&mut dm.text, style));
             if changed {
                 // The picture of the old text.
                 dm.block = None;
@@ -125,8 +131,16 @@ fn change_kind(kind: &mut EntityKind, attmode: i64, case: Case) -> bool {
             changed
         }
         EntityKind::Table(t) => {
-            let cells = t.cells.iter_mut().flatten().filter(|c| c.formula.is_none());
-            any_changed(cells.map(|c| edit(Slot::Raw(&mut c.text))))
+            let look = cadcraft_render::table_style_of(d, t);
+            let mut changed = false;
+            for row in 0..t.cells.len() {
+                for col in 0..t.cells.get(row).map_or(0, Vec::len) {
+                    let style = look.cell_style(t.cell_style_name(row, col)).text_style;
+                    let cell = t.cells.get_mut(row).and_then(|r| r.get_mut(col)).filter(|c| c.formula.is_none());
+                    changed |= cell.is_some_and(|c| edit(Slot::Raw(&mut c.text, style)));
+                }
+            }
+            changed
         }
         _ => false,
     }
@@ -140,7 +154,7 @@ fn apply(s: &mut Session, hs: Vec<Handle>, case: Case) -> Result<Value> {
     for h in &free {
         let Some(e) = d.entity(*h) else { continue };
         let mut kind = e.kind.clone();
-        if change_kind(&mut kind, attmode, case) {
+        if change_kind(d, &mut kind, attmode, case) {
             edits.push((*h, kind));
         }
     }
@@ -210,7 +224,7 @@ mod tests {
     use super::*;
 
     fn m(s: &str, case: Case) -> String {
-        change(s, Markup::MText, case)
+        change(s, Markup::MText, false, case)
     }
 
     #[test]
@@ -226,9 +240,25 @@ mod tests {
             assert_eq!(m(from, Case::Upper), upper);
         }
         // A letter written as its number changes too.
-        assert_eq!(change(r"\U+0430\U+00B0", Markup::Text, Case::Upper), "А\\U+00B0");
-        assert_eq!(change("%%065%%066 %%176", Markup::Text, Case::Lower), "ab %%176");
-        assert_eq!(change(r"a\pb", Markup::Text, Case::Upper), r"A\PB", "a TEXT has no MTEXT codes");
+        assert_eq!(change(r"\U+0430\U+00B0", Markup::Text, false, Case::Upper), "А\\U+00B0");
+        assert_eq!(change("%%065%%066 %%176", Markup::Text, false, Case::Lower), "ab %%176");
+        assert_eq!(change(r"a\pb", Markup::Text, false, Case::Upper), r"A\PB", "a TEXT has no MTEXT codes");
+    }
+
+    /// A letter in a symbol font is the code of a symbol, and with the other case it is another one.
+    #[test]
+    fn the_letters_of_a_symbol_font_stay() {
+        for (from, upper) in [
+            (r"{\Fgdt;n}<> typ", r"{\Fgdt;n}<> TYP"),
+            (r"{\H2x;\fAIGDT|b0|i0;n\S1a/b;%%110\U+006E}a", r"{\H2x;\fAIGDT|b0|i0;n\S1a/b;%%110\U+006E}A"),
+            (r"\FC:\\fonts\\gdt.shx,big;n\F;n\Ftxt;n", r"\FC:\\fonts\\gdt.shx,big;n\F;n\Ftxt;N"),
+            (r"{\fWingdings 2|b0;a{\fArial;b}c}d", r"{\fWingdings 2|b0;a{\fArial;B}c}D"),
+        ] {
+            assert_eq!(m(from, Case::Upper), upper);
+        }
+        assert_eq!(m(r"{\Fgdt;n}hole one", Case::Title), r"{\Fgdt;n}Hole One", "the symbol is no part of the word");
+        assert_eq!(change("nm", Markup::Text, true, Case::Upper), "nm");
+        assert_eq!(change(r"n\fArial;m", Markup::MText, true, Case::Upper), r"n\fArial;M");
     }
 
     #[test]

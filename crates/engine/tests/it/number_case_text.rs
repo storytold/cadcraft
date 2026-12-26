@@ -360,3 +360,57 @@ fn damaged_codes_are_survived() {
         }
     }
 }
+
+/// A text whose style has a symbol font is all symbols: TCASE leaves it alone in every kind of
+/// object, and changes the same words in another style.
+#[test]
+fn tcase_leaves_texts_in_a_symbol_style_alone() {
+    let mut s = Session::new();
+    s.execute("style", &json!({"name": "SYM", "font": "gdt.shx"})).unwrap();
+    let t = text(&mut s, [0.0, 0.0], "nm");
+    let m = handle(&s.execute("mtext", &json!({"at": [0, 9], "text": r"n\Ftxt;m", "height": 2})).unwrap());
+    let at = door(&mut s, "D", &[("NO", "")], json!({"NO": "nm"}));
+    let dim = handle(&s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [10, 0], "at": [5, 5], "text": "nm"})).unwrap());
+    let table = handle(&s.execute("table", &json!({"at": [0, 0], "rows": 2, "cols": 1, "cells": [["nm"], ["nm"]]})).unwrap());
+    let all = [&t, &m, &at, &dim, &table];
+    let cell = |s: &Session| {
+        let EntityKind::Table(t) = kind(s, &table) else { panic!() };
+        t.cells.iter().flatten().map(|c| c.text.clone()).collect::<String>()
+    };
+    let set = |s: &mut Session, style: &str| {
+        change(s, &t, |k| {
+            if let EntityKind::Text(t) = k {
+                t.style = style.into()
+            }
+        });
+        change(s, &m, |k| {
+            if let EntityKind::MText(m) = k {
+                m.style = style.into()
+            }
+        });
+        change(s, &at, |k| {
+            if let EntityKind::Insert(i) = k {
+                i.attribs[0].text.style = style.into()
+            }
+        });
+        change(s, &dim, |k| {
+            if let EntityKind::Dimension(d) = k {
+                d.overrides.insert("textStyle".into(), json!(style));
+            }
+        });
+        let d = s.doc_mut().unwrap();
+        for ts in d.table_styles.iter_mut() {
+            let mut data = ts.cell_style("Data");
+            data.text_style = style.into();
+            ts.set_cell_style(data);
+        }
+    };
+    set(&mut s, "SYM");
+    let r = s.execute("tcase", &json!({"handles": all, "case": "upper"})).unwrap();
+    assert_eq!([&t, &m, &at, &dim].map(|h| says(&s, h)), ["nm", r"n\Ftxt;M", "nm", "nm"]);
+    assert_eq!((cell(&s).as_str(), r["changed"].as_u64()), ("nmnm", Some(1)), "{r}");
+    set(&mut s, "Standard");
+    s.execute("tcase", &json!({"handles": all, "case": "upper"})).unwrap();
+    assert_eq!([&t, &m, &at, &dim].map(|h| says(&s, h)), ["NM", r"N\Ftxt;M", "NM", "NM"]);
+    assert_eq!(cell(&s), "NMNM");
+}

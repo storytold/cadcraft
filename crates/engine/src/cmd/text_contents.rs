@@ -35,7 +35,8 @@ enum Markup {
 enum Piece {
     /// A character, written as itself, or a letter by its number (`\U+0041`, `%%065`).
     Char,
-    /// A character only a code can write (`%%c`, `\~`, `\{`).
+    /// A character only a code can write (`%%c`, `\~`, `\{`), or the symbol a symbol font draws for
+    /// a letter.
     Code,
     /// The end of a line.
     Break,
@@ -65,6 +66,22 @@ struct Scan {
     open: usize,
     /// The text ends in a code with no `;` to end it, which would take in what is put after it.
     unended: bool,
+    /// The font in use where the reading is draws symbols for letters.
+    symbols: bool,
+}
+
+/// Whether `font`, the name of a font or of its file, draws symbols for letters: the drafting
+/// symbols of `gdt` and the fonts made after it, and the symbol fonts that come with other programs.
+fn draws_symbols(font: &str) -> bool {
+    let file = font.rsplit(['/', '\\']).next().unwrap_or(font).trim().to_ascii_lowercase();
+    let name = [".shx", ".ttf", ".otf"].iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file);
+    let sets = ["symbol", "webdings", "marlett", "syastro", "symap", "symath", "symeteo", "symusic"];
+    name.contains("gdt") || name.starts_with("wingdings") || sets.contains(&name)
+}
+
+/// Whether the text style `name` has such a font.
+fn style_draws_symbols(d: &Drawing, name: &str) -> bool {
+    d.text_style(name).is_some_and(|t| draws_symbols(&t.font))
 }
 
 /// The character of a `\U+XXXX` or `\M+nXXXX` code `s` starts with, and the code's length. In a
@@ -109,9 +126,15 @@ fn percent(s: &str) -> Option<(usize, Option<(char, Piece)>)> {
 
 impl Scan {
     fn new(s: &str, markup: Markup) -> Scan {
-        let mut scan = Scan::default();
+        Scan::in_font(s, markup, false)
+    }
+
+    /// Read `s`, whose style has a font that draws symbols for letters if `symbols`.
+    fn in_font(s: &str, markup: Markup, symbols: bool) -> Scan {
+        let mut scan = Scan { symbols, ..Scan::default() };
         let mut first = None;
-        let mut depth = 0usize;
+        // What `symbols` was before each open group.
+        let mut groups: Vec<bool> = Vec::new();
         // The end of the last code that is not a closing brace, and the groups open there.
         let mut inside = (0, 0);
         let mut at = 0;
@@ -120,14 +143,20 @@ impl Scan {
             let len = scan.read(rest, at, markup);
             let Some(len) = len else { break };
             match rest.chars().next() {
-                Some('{') if markup == Markup::MText => depth += 1,
-                Some('}') if markup == Markup::MText => depth = depth.saturating_sub(1),
-                _ => inside = (at + len, depth),
+                Some('{') if markup == Markup::MText => groups.push(scan.symbols),
+                Some('}') if markup == Markup::MText => scan.symbols = groups.pop().unwrap_or(scan.symbols),
+                _ => inside = (at + len, groups.len()),
+            }
+            if scan.symbols {
+                // The symbol is not the letter: it has no case, and is no part of a word.
+                for p in scan.shown.iter_mut().skip(before).filter(|p| p.c.is_alphabetic()) {
+                    (p.c, p.piece) = ('\u{fffd}', Piece::Code);
+                }
             }
             if scan.shown.get(before..).is_some_and(|new| new.iter().any(|p| p.piece != Piece::Break)) {
                 if first.is_none() {
                     first = Some(at);
-                    scan.open = depth;
+                    scan.open = groups.len();
                 }
                 scan.tail = at + len;
             }
@@ -177,7 +206,12 @@ impl Scan {
                 }
                 2
             }
-            Token::Argument(_, arg) => {
+            Token::Argument(code, arg) => {
+                // `\fName|b0|i0;`, `\Fname,bigfont;`; one without a name changes nothing.
+                let font = arg.split(['|', ',']).next().unwrap_or_default().trim();
+                if matches!(code, 'f' | 'F') && !font.is_empty() {
+                    self.symbols = draws_symbols(font);
+                }
                 self.unended = !ended(arg);
                 2 + arg.len() + usize::from(ended(arg))
             }
@@ -285,11 +319,21 @@ enum Slot<'a> {
     /// Single-line text: a TEXT or an attribute, with the multiline text of a multiline one.
     Single(&'a mut Text, Option<&'a mut MultilineAttrib>),
     Multi(&'a mut MText),
-    /// The text of a dimension or a table cell.
-    Raw(&'a mut String),
+    /// The text of a dimension or a table cell, and the name of its text style.
+    Raw(&'a mut String, String),
 }
 
 impl Slot<'_> {
+    /// The name of the text style the text starts in.
+    fn style(&self) -> &str {
+        match self {
+            Slot::Single(_, Some(m)) => &m.mtext.style,
+            Slot::Single(t, None) => &t.style,
+            Slot::Multi(m) => &m.style,
+            Slot::Raw(_, style) => style,
+        }
+    }
+
     /// Change the text to what `f` gives for it; whether it changed.
     fn edit(self, f: impl FnOnce(&str, Markup) -> Option<String>) -> bool {
         let change = |t: &mut String, markup| match f(t, markup).filter(|n| n != t) {
@@ -300,7 +344,7 @@ impl Slot<'_> {
             None => false,
         };
         match self {
-            Slot::Raw(t) => change(t, Markup::MText),
+            Slot::Raw(t, _) => change(t, Markup::MText),
             Slot::Multi(m) => change(&mut m.contents, Markup::MText),
             Slot::Single(t, Some(m)) => {
                 // A value edited since the multiline text was read stands in for it.
@@ -330,7 +374,7 @@ impl Slot<'_> {
             Slot::Single(_, Some(m)) => Some((m.mtext.insert.xy(), m.mtext.height)),
             Slot::Single(t, None) => Some((t.justify_point(), t.height)),
             Slot::Multi(m) => Some((m.insert.xy(), m.height)),
-            Slot::Raw(_) => None,
+            Slot::Raw(..) => None,
         }
     }
 }
