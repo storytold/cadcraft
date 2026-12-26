@@ -4,10 +4,11 @@
 //! a sorted table directory.
 //!
 //! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture),
-//! `crates/io/tests/it/pdf_text.rs` (the PDF writer's embedding fixtures) and
-//! `crates/fonts/tests/ttf_cap_height.rs` (the text height) build their fonts with it,
-//! each including this file with `#[path]`, so neither needs a published API, a dependency or a
-//! copy of the other's tables. `crates/fonts` is the layer that reads those tables
+//! `crates/io/tests/it/pdf_text.rs` (the PDF writer's embedding fixtures),
+//! `crates/fonts/tests/ttf_cap_height.rs` (the text height) and
+//! `crates/ui-egui/src/theme.rs` (the Tamil interface font lookup) build their fonts with it,
+//! each including this file with `#[path]`, so none needs a published API, a dependency or a
+//! copy of the others' tables. `crates/fonts` is the layer that reads those tables
 //! (`crates/fonts/src/ttf.rs`), which is why the skeleton lives beside its tests; the glyph shapes,
 //! the character map ranges and the metrics a font records stay at the caller that needs them.
 
