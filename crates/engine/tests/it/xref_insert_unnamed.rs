@@ -1,0 +1,100 @@
+//! XREF Bind, Insert type: the drawing's own block replaces the xref's block of the same name, but
+//! not an unnamed one (`*U1`, `*D1`), whose name is only a number each file gives.
+
+use std::path::Path;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Drawing, Entity, EntityKind};
+use serde_json::{Value, json};
+
+use crate::temp_dir::TempDir;
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    s.execute(cmd, &p).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"))
+}
+
+fn save(d: &Drawing, path: &Path) {
+    std::fs::write(path, cadcraft_io::write(d, path).unwrap()).unwrap();
+}
+
+/// A drawing whose objects all show `size`: an array of lines whose items were replaced with
+/// circles, a circle, a dimension and a block Part. Another size gives other blocks with the same names.
+fn drawing(size: i32) -> Drawing {
+    let mut s = Session::new();
+    let line = run(&mut s, "line", json!({ "points": [[0, 0], [size, 0]] }));
+    let array = run(&mut s, "arrayrect", json!({ "handles": line["handles"], "cols": 2, "rows": 1, "colSpacing": 50, "rowSpacing": 50 }));
+    let circle = run(&mut s, "circle", json!({ "center": [0, 20], "radius": size }));
+    let items = [[0, 0, 0], [1, 0, 0]];
+    run(&mut s, "arrayedit", json!({ "handle": array["handle"], "replace": { "handles": [circle["handle"]], "items": items } }));
+    run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [size, 0], "at": [1, 30] }));
+    let part = run(&mut s, "circle", json!({ "center": [0, 0], "radius": size }));
+    run(&mut s, "block", json!({ "name": "Part", "handles": [part["handle"]], "base": [0, 0] }));
+    s.doc().unwrap().clone()
+}
+
+/// The sizes `e` shows: line lengths, radii and the numbers in a dimension's picture.
+fn sizes(d: &Drawing, e: &Entity) -> Vec<f64> {
+    let inside = |name: &str| -> Vec<f64> {
+        let b = d.block(name).unwrap_or_else(|| panic!("no block {name}"));
+        b.entities.iter().flat_map(|e| sizes(d, e)).collect()
+    };
+    match &e.kind {
+        EntityKind::Line(l) => vec![(l.b - l.a).len().round()],
+        EntityKind::Circle(c) => vec![c.radius.round()],
+        EntityKind::Insert(i) => inside(&i.block),
+        EntityKind::Dimension(dm) => match &dm.block {
+            Some(b) => {
+                let picture = &d.block(b).unwrap_or_else(|| panic!("no block {b}")).entities;
+                picture.iter().filter_map(|e| if let EntityKind::MText(m) = &e.kind { m.contents.parse().ok() } else { None }).collect()
+            }
+            None => vec![dm.measurement.round()],
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// What each object of the drawing shows.
+fn shown(s: &Session) -> Vec<Vec<f64>> {
+    let d = s.doc().unwrap();
+    d.model.iter().map(|e| sizes(d, e)).collect()
+}
+
+#[test]
+fn the_insert_type_keeps_the_xrefs_unnamed_blocks() {
+    crate::refedit_xref::hooks();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("xref-insert-unnamed");
+    save(&drawing(3), &dir.join("site.dxf"));
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        save(&drawing(7), &path);
+        let mut s = Session::new();
+        run(&mut s, "open", json!({ "path": path.to_string_lossy() }));
+        let site = run(&mut s, "xattach", json!({ "path": "site.dxf" }))["handle"].clone();
+        let before = shown(&s);
+        let host = vec![vec![7.0, 7.0], vec![7.0], vec![7.0], vec![7.0]];
+        assert_eq!(before, [host.clone(), vec![vec![3.0; 5]]].concat(), "{ext}");
+        // Part is the drawing's own; the rest stays the xref's.
+        let bound = [host, vec![vec![3.0, 3.0, 3.0, 3.0, 7.0]]].concat();
+
+        let bind = json!({ "option": "bind", "names": "site", "insert": true });
+        run(&mut s, "-xref", bind.clone());
+        assert_eq!(shown(&s), bound, "{ext}");
+        run(&mut s, "undo", json!({}));
+        assert_eq!(shown(&s), before, "{ext}: undone");
+        run(&mut s, "-xref", bind);
+        run(&mut s, "qsave", json!({}));
+        let mut reopened = Session::new();
+        run(&mut reopened, "open", json!({ "path": path.to_string_lossy() }));
+        assert_eq!(shown(&reopened), bound, "{ext}: reopened");
+
+        // The array goes back to its own source, which no item names. (A DWG save can give unnamed
+        // blocks other numbers, which this name doesn't follow.)
+        let again = (ext == "dxf").then_some(&mut reopened);
+        for s in std::iter::once(&mut s).chain(again) {
+            let parts = run(s, "explode", json!({ "handles": [site] }));
+            run(s, "arrayedit", json!({ "handle": parts["handles"][0], "reset": true }));
+            assert_eq!(shown(s)[4], [3.0, 3.0], "{ext}");
+        }
+    }
+}

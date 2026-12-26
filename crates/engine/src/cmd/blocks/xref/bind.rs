@@ -3,8 +3,9 @@
 //!
 //! A dependent symbol `xref|name` becomes `xref$0$name` (the first free number; XBIND uses an
 //! equal definition it meets before that) when bound, or plain `name` with XREF Bind's Insert type
-//! (a host symbol of that name is then used instead). Names of nested xrefs (`xref|nested|name`)
-//! bind with every `|` written `$0$`.
+//! (a host symbol of that name is then used instead, except for an unnamed block such as `*U1`,
+//! which gets a free number). Names of nested xrefs (`xref|nested|name`) bind with every `|`
+//! written `$0$`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -58,6 +59,28 @@ fn bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, insert: bool, blocks
 /// Find a free numbered name; `rest` has already had nested separators flattened.
 fn first_free_bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, blocks: Option<&HashSet<String>>) -> Option<String> {
     (0..10_000).map(|n| format!("{key}${n}${rest}")).find(|c| !taken_with(d, sym, c, blocks))
+}
+
+/// Whether block name `name` is one a program gave (`*U1`, `*D2`…, also after a nested xref's
+/// name): a number of its file, so another file's block of that name is another block. A name a
+/// user gives can't have a `*`.
+fn unnamed(name: &str) -> bool {
+    name.contains('*')
+}
+
+/// A free name like `name` (`*U1`) with another number: neither in `blocks` (the upper-cased names
+/// of the drawing's blocks) nor what another block of the xref named with `prefix` is to be called.
+/// `next` keeps the next number to try for each kind of name.
+fn free_unnamed(name: &str, prefix: &str, blocks: &HashSet<String>, next: &mut HashMap<String, usize>) -> String {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = next.entry(stem.to_ascii_uppercase()).or_insert(0);
+    loop {
+        *number += 1;
+        let free = format!("{stem}{number}");
+        if [free.clone(), format!("{prefix}{free}")].iter().all(|n| !blocks.contains(&n.to_ascii_uppercase())) {
+            return free;
+        }
+    }
 }
 
 /// Every table's symbol names, for one table at a time.
@@ -147,7 +170,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     let prefix = format!("{key}|");
     if insert {
         let destination = |name: &str| {
-            let rest = name.get(prefix.len()..).filter(|_| has_prefix(name, &prefix))?;
+            // An unnamed block never gives way to the host's.
+            let rest = name.get(prefix.len()..).filter(|rest| has_prefix(name, &prefix) && !unnamed(rest))?;
             d.block(&bound_name(d, Sym::Block, &key, rest, true, None))
         };
         // Check the root and the dependent blocks that will survive the merge.
@@ -166,11 +190,17 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     // Every bound layer, those merged into a layer of the host too.
     let mut bound_layers: HashMap<String, String> = HashMap::new();
     let mut merged_layers: HashSet<String> = HashSet::new();
+    let mut next_unnamed: HashMap<String, usize> = HashMap::new();
     for sym in TABLES {
         let mut blocks: Option<HashSet<String>> = (sym == Sym::Block).then(|| d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect());
         for old in names(d, sym).into_iter().filter(|n| has_prefix(n, &prefix)) {
             let rest = old.get(prefix.len()..).unwrap_or_default();
-            let new = bound_name(d, sym, &key, rest, insert, blocks.as_ref());
+            let mut new = bound_name(d, sym, &key, rest, insert, blocks.as_ref());
+            if let Some(set) = blocks.as_ref().filter(|set| set.contains(&new.to_ascii_uppercase()))
+                && unnamed(rest)
+            {
+                new = free_unnamed(&new, &prefix, set, &mut next_unnamed);
+            }
             // Insert type: a host symbol of the bound name is used instead of the xref's.
             let merged = taken_with(d, sym, &new, blocks.as_ref());
             rename_symbol(d, sym, &old, &new, !new.eq_ignore_ascii_case(&old) && merged);
