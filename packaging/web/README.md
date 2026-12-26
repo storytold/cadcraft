@@ -133,22 +133,31 @@ canvas.addEventListener("cadcraft:ready", () => {
     detail: { name: "plan.dxf", bytes: drawingBytes }, // ArrayBuffer or Uint8Array
   }));
 });
-// Names of new files not stored yet: the app isn't told when you decline one, and its next SAVE
-// comes under the same name with `saveAs: false`.
-const unconfirmed = new Set();
+// New files not stored yet, by name, with the latest request for each. The app isn't told when you
+// decline one: it counts the drawing as saved, and its next SAVE comes under the same name with
+// `saveAs: false`. Delete a name here when the user gives that file up.
+const unstored = new Map();
+let dirty = false;
+const updateLeaveGuard = () => warnBeforeLeaving(dirty || unstored.size > 0);
 // Every file the app would otherwise download (SAVE, SAVEAS, exports) arrives here.
 canvas.addEventListener("cadcraft:save", async (event) => {
   const { name, saveAs, bytes } = event.detail; // bytes is an ArrayBuffer
-  if (saveAs || unconfirmed.has(name)) {
-    unconfirmed.add(name);
+  if (saveAs || unstored.has(name)) {
+    const request = {};
+    unstored.set(name, request);
+    updateLeaveGuard();
     // Asks before replacing a file of that name; true once the file is stored.
-    if (await storeNewFile(name, bytes)) unconfirmed.delete(name);
+    const stored = await storeNewFile(name, bytes);
+    // An earlier request must not clear a later one that is still open or was declined.
+    if (stored && unstored.get(name) === request) unstored.delete(name);
+    updateLeaveGuard();
   } else {
     storeFile(name, bytes);
   }
 });
 canvas.addEventListener("cadcraft:dirty", (event) => {
-  warnBeforeLeaving(event.detail.dirty);
+  dirty = event.detail.dirty;
+  updateLeaveGuard();
 });
 canvas.addEventListener("cadcraft:failed", (event) => {
   showError(event.detail.error);
