@@ -240,7 +240,7 @@ fn a_new_hatch_goes_between_its_boundary_and_the_image_under_it() {
 }
 
 #[test]
-fn a_new_hatch_goes_under_the_lowest_of_its_boundary_objects() {
+fn a_new_hatch_goes_over_the_image_under_the_lowest_of_its_boundary_objects() {
     // The lowest is one of the outer lines, or the island.
     for island_first in [false, true] {
         let mut s = Session::new();
@@ -261,7 +261,7 @@ fn a_new_hatch_goes_under_the_lowest_of_its_boundary_objects() {
         want.extend(&boundary);
         assert_eq!(order(&s), want, "island first: {island_first}");
     }
-    // Separate hatches: each under its own boundary.
+    // Separate hatches: each by what lies under its own boundary.
     let mut s = Session::new();
     let a = rect(&mut s, [10, 10], [20, 20]);
     let img = image(&mut s, 0.0);
@@ -288,6 +288,43 @@ fn a_new_hatch_stays_over_an_image_whose_frame_closes_its_boundary() {
     let last = *order(&s).last().unwrap();
     assert_eq!(order(&s), [below, img, hatch, boundary, other, hatch2, last]);
     assert_eq!(label, [last]);
+}
+
+/// A text drawn before the outline stays over the hatch, also where the hatch goes over a backdrop.
+#[test]
+fn a_new_hatch_hides_no_label_drawn_before_its_boundary() {
+    let label = |s: &mut Session| made(s, "text", json!({ "at": [20, 25], "height": 5, "text": "R1" }))[0];
+    let solid = |s: &mut Session, p: [i32; 2]| made(s, "hatch", json!({ "points": [p], "pattern": "SOLID" }))[0];
+    // Nothing under it: at the back.
+    let mut s = Session::new();
+    let text = label(&mut s);
+    let boundary = rect(&mut s, [10, 10], [40, 40]);
+    let hatch = solid(&mut s, [12, 12]);
+    assert_eq!(order(&s), [hatch, text, boundary]);
+    // Over an image.
+    let mut s = Session::new();
+    let img = image(&mut s, 0.0);
+    let text = label(&mut s);
+    let boundary = rect(&mut s, [10, 10], [40, 40]);
+    let hatch = solid(&mut s, [12, 12]);
+    assert_eq!(order(&s), [img, hatch, text, boundary]);
+    // Over a solid fill; a round boundary reaches it with its arc only.
+    let mut s = Session::new();
+    let outer = rect(&mut s, [0, 0], [100, 18]);
+    let fill = solid(&mut s, [2, 2]);
+    let text = label(&mut s);
+    let round = made(&mut s, "circle", json!({ "center": [25, 25], "radius": 12 }))[0];
+    let hatch = made(&mut s, "hatch", json!({ "handles": [round.hex()], "pattern": "SOLID" }))[0];
+    assert_eq!(order(&s), [fill, hatch, outer, text, round]);
+    // An image beside the boundary, or touching it, is not under the hatch.
+    for x in [40.0, 200.0] {
+        let mut s = Session::new();
+        let text = label(&mut s);
+        let img = image(&mut s, x);
+        let boundary = rect(&mut s, [10, 10], [40, 40]);
+        let hatch = made(&mut s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
+        assert_eq!(order(&s), [hatch, text, img, boundary], "image at {x}");
+    }
 }
 
 #[test]

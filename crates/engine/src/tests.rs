@@ -1297,7 +1297,7 @@ fn hatch_by_pick_point_with_island() {
     s.cmdline("").unwrap();
     let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).unwrap();
     assert_eq!(h.loops.len(), 2, "outer boundary plus the circle island");
-    // The hatch goes behind its boundary in the draw order.
+    // Hatches go to the back of the draw order.
     assert!(matches!(s.doc().unwrap().model.iter().next().unwrap().kind, EntityKind::Hatch(_)));
     // No boundary → error message, no hatch.
     let mut s2 = Session::new();
