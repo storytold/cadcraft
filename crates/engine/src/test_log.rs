@@ -28,7 +28,7 @@ static INSTALL: Once = Once::new();
 /// Runs `f` and returns the messages it logged (warnings and above) on this thread.
 pub fn capture(f: impl FnOnce()) -> Vec<String> {
     INSTALL.call_once(|| {
-        let _ = log::set_logger(&CAPTURE);
+        log::set_logger(&CAPTURE).expect("the test logger must be the only logger in the test process");
         log::set_max_level(log::LevelFilter::Warn);
     });
     RECORDS.with(|r| r.borrow_mut().clear());
