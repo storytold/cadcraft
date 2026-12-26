@@ -65,7 +65,8 @@ fn shown_shift(doc: &cadcraft_doc::Drawing, e: &Entity, view: Option<f64>) -> Ve
 
 /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH); whether any
 /// does. The position of an annotative text, block reference or dimension text is tested where it
-/// shows, `shift` from the stored one ([`shown_shift`]), and moves at every scale, as MOVE moves it.
+/// shows, `shift` from the stored one ([`shown_shift`]), and moves at every scale, as MOVE moves it;
+/// automatic dimension text moves only at the scales it was placed at.
 fn stretch_entity(e: &mut Entity, shift: Vec2, wins: &[StretchArea], d: Vec2) -> bool {
     let moved = std::cell::Cell::new(false);
     let inside = |p: Vec2| {
@@ -144,10 +145,14 @@ fn stretch_entity(e: &mut Entity, shift: Vec2, wins: &[StretchArea], d: Vec2) ->
             }
             let text_alone = !moved.get();
             if inside(dm.text_mid.xy() + shift) {
-                // Text placed at one scale and moved on its own stays where it is put; as automatic
-                // text it would go back to the middle of its line, and its place at that scale with it.
-                dm.user_text_pos |= text_alone && !e.common.anno_moves.is_empty();
-                (dm.text_mid.x, dm.text_mid.y) = (dm.text_mid.x + d.x, dm.text_mid.y + d.y);
+                if text_alone && !dm.user_text_pos && shift != Vec2::ZERO {
+                    // Automatic text placed at some scales and moved on its own: those places move.
+                    // The shared position stays, as it is worked out again from the points; at the
+                    // other scales the text stays automatic.
+                    e.common.anno_moves.iter_mut().for_each(|m| m.by += d);
+                } else {
+                    (dm.text_mid.x, dm.text_mid.y) = (dm.text_mid.x + d.x, dm.text_mid.y + d.y);
+                }
             }
             if moved.get() {
                 dm.block = None;

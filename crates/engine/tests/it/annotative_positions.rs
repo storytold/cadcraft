@@ -154,8 +154,8 @@ fn stretch_moves_dimension_text_where_it_shows() {
     assert!(near(shown_at(&mut s, h, "1:1"), on_line + Vec2::new(10.0, 0.0)));
 }
 
-/// Automatic text shown away from the dimension at one scale stays where STRETCH takes it: at every
-/// scale, and after a save and reopen.
+/// Automatic text shown away from the dimension at one scale stays where STRETCH takes it, also
+/// after a save and reopen. At the other scale it stays automatic.
 #[test]
 fn stretch_keeps_automatic_dimension_text_where_it_puts_it() {
     let mut s = Session::new();
@@ -165,7 +165,8 @@ fn stretch_keeps_automatic_dimension_text_where_it_puts_it() {
     setvar(&mut s, "CANNOSCALE", json!("1:50"));
     s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
     s.execute("grip.move", &json!({ "handle": h.hex(), "index": 3, "to": [500, 500] })).unwrap();
-    s.execute("stretch", &json!({ "window": [[450, 450], [550, 550]], "delta": [10, 0] })).unwrap();
+    // One window crosses the dimension line clear of its points, the other holds the text.
+    s.script("STRETCH C 300,110 200,90 C 550,550 450,450  0,0 10,0\n").unwrap();
     setvar(&mut s, "CANNOSCALE", json!("1:1"));
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2000), ..Default::default() };
     let file = cadcraft_io::write_with(s.doc().unwrap(), "a.dxf", &opts).unwrap();
@@ -173,7 +174,8 @@ fn stretch_keeps_automatic_dimension_text_where_it_puts_it() {
     reopened.open_drawing(cadcraft_io::read(&file, "a.dxf").unwrap(), "a.dxf", None);
     for s in [&mut s, &mut reopened] {
         assert!(near(shown_at(s, h, "1:50"), Vec2::new(510.0, 500.0)));
-        assert!(near(shown_at(s, h, "1:1"), centred + Vec2::new(10.0, 0.0)));
+        assert!(near(shown_at(s, h, "1:1"), centred));
+        assert!(matches!(&entity(s, h).kind, EntityKind::Dimension(dm) if !dm.user_text_pos));
     }
 }
 
