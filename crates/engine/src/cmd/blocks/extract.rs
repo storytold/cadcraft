@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::qselect::wildcard;
-use crate::cmd::table::make_table;
+use crate::cmd::table::{fit_columns, make_table};
 use crate::cmd::{CommandSpec, bad, bool_or, point_param, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -349,15 +349,7 @@ fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, columns: &[Strin
     };
     let cells: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(Cell::text).collect()).collect();
     let mut t = make_table(&st, at, rows.len(), columns.len(), None, None, title, Some(columns.to_vec()), &cells);
-    // Columns as wide as their longest text.
-    for (c, w) in t.col_widths.iter_mut().enumerate() {
-        let chars = std::iter::once(columns.get(c).map_or(0, |h| h.chars().count()))
-            .chain(cells.iter().map(|r| r.get(c).map_or(0, |v| v.chars().count())))
-            .max()
-            .unwrap_or(0)
-            .clamp(1, 80);
-        *w = chars as f64 * st.text_height * 0.9 + 2.0 * st.margin + st.text_height;
-    }
+    fit_columns(&mut t, &st);
     Ok(s.add_entity(EntityKind::Table(t))?.hex())
 }
 

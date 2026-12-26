@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Circle, Common, Entity, EntityKind, Handle, Insert, Space};
+use cadcraft_engine::doc::{Block, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Space};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -143,6 +143,32 @@ fn counttable_inserts_a_table() {
     s.execute("undo", &json!({})).unwrap();
     assert!(s.doc().unwrap().entity(h).is_none(), "one undo step removes the table");
     assert!(Session::new().execute("counttable", &json!({"at": [0, 0]})).is_err(), "nothing to count");
+}
+
+/// Columns were 2.5 units wide whatever they held, so metric text (2.5 high) printed over the next cell.
+#[test]
+fn counttable_columns_hold_their_text() {
+    for (units, drawing) in [("imperial", Drawing::new_imperial()), ("metric", Drawing::new_metric())] {
+        // The title, a header or a block name is the widest text in turn.
+        for name in ["A", "TRAFFIC CONE", "TEMPORARY CONCRETE BARRIER"] {
+            let mut s = Session::new();
+            s.open_drawing(drawing.clone(), "Count", None);
+            define(&mut s, name, vec![circle(0.0, 1.0)]);
+            put(&mut s, &Space::Model, insert(name, 0.0, 40, 30));
+            let r = s.execute("counttable", &json!({"at": [0, -20]})).unwrap();
+            let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+            let d = s.doc().unwrap();
+            let EntityKind::Table(t) = &d.entity(h).unwrap().kind else { panic!("not a table") };
+            let texts = cadcraft_render::table_geometry(d, t).texts;
+            assert_eq!(texts.len(), 5, "the title, two headers, a name and its count: {texts:?}");
+            for mut tx in texts {
+                let room = std::mem::take(&mut tx.wrap_width);
+                let b = cadcraft_render::layout_table_text(d, &tx).bounds;
+                let width = b.max.x - b.min.x;
+                assert!(width > 0.0 && width <= room, "{units}: {:?} is {width} wide in a cell with room for {room}", tx.text);
+            }
+        }
+    }
 }
 
 /// Self-referencing blocks and a ten-way fan-out twenty levels deep finish at once and never

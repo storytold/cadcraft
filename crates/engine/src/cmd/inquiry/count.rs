@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Space};
+use cadcraft_doc::{CellStyle, Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Space};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
+use super::super::table::{fit_columns, make_table, text_col_width};
 use super::super::{bad, bool_or, point_req, str_param, targets};
 
 use super::SelfCheck;
@@ -427,6 +428,7 @@ fn table_style(s: &Session) -> cadcraft_doc::TableStyle {
 /// covered (and refused: no block references in scope is an error, not an empty table).
 pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "counttable";
+    const TITLE: &str = "Block Count";
     let at = point_req(CMD, p, "at")?;
     let scope = Scope::parse(s, CMD, p, false)?;
     let t = tally(s.doc()?, &scope, bool_or(p, "nested", true), None);
@@ -435,7 +437,16 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let cells: Vec<Vec<String>> = t.blocks.iter().map(|(name, n)| vec![name.clone(), n.to_string()]).collect();
     let header = Some(vec!["Name".to_string(), "Count".to_string()]);
-    let table = super::super::table::make_table(&table_style(s), at, cells.len(), 2, None, None, Some("Block Count"), header, &cells);
+    let st = table_style(s);
+    let mut table = make_table(&st, at, cells.len(), 2, None, None, Some(TITLE), header, &cells);
+    fit_columns(&mut table, &st);
+    // Short names leave less room than the title needs: the columns share what is missing.
+    let ts = st.cell_style(CellStyle::TITLE);
+    let missing = text_col_width(TITLE.chars().count(), ts.text_height, ts.margin_h) - table.col_widths.iter().sum::<f64>();
+    if missing > 0.0 {
+        let share = missing / table.col_widths.len() as f64;
+        table.col_widths.iter_mut().for_each(|w| *w += share);
+    }
     let h = s.add_entity(EntityKind::Table(table))?;
     Ok(json!({
         "handle": h.hex(),
