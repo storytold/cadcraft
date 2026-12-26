@@ -699,3 +699,28 @@ fn paper_space_dimension_text_is_picked_on_its_scaled_number() {
     let p = at(c, half, angle, (1.0 + unscaled.x / half.x) / 2.0, 0.0);
     assert_eq!(pick(d, &Space::Paper("Layout1".into()), p, half.y * 0.01), Some(h));
 }
+
+/// The box of a wrapped MTEXT can count a line that is not drawn: a click, a crossing window or a
+/// fence in that empty space takes the line drawn there, and one on the words takes the text.
+#[test]
+fn the_empty_space_below_a_wrapped_mtext_selects_nothing_of_it() {
+    use cadcraft_engine::select::{select_fence, select_polygon, select_window};
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, -2.5], [10, -2.5]]})).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("mtext", &json!({"at": [0, 0], "text": "SECTION A-A", "height": 1, "width": 10})).unwrap();
+    let e = s.doc().unwrap().model.last().unwrap().clone();
+    let (d, m, note) = (s.doc().unwrap(), &Space::Model, e.handle);
+    assert!(cadcraft_engine::doc::entity_bounds(d, &e, 0).min.y < -2.6, "the box counts a second line");
+
+    let window = |lo: f64, hi: f64| Bounds2::new(Vec2::new(4.0, lo), Vec2::new(5.0, hi));
+    let v = Vec2::new;
+    assert_eq!(pick(d, m, v(5.0, -2.5), 0.1), Some(line));
+    assert_eq!(select_window(d, m, window(-2.6, -2.2), true), [line]);
+    assert_eq!(select_fence(d, m, &[v(5.0, -2.8), v(5.0, -2.2)]), [line]);
+    assert_eq!(select_polygon(d, m, &[v(4.0, -2.6), v(5.0, -2.6), v(4.5, -2.2)], true), [line]);
+
+    assert_eq!(pick(d, m, v(4.9, -0.5), 0.01), Some(note), "between the words");
+    assert_eq!(select_window(d, m, window(-0.6, -0.4), true), [note], "inside the words");
+    assert_eq!(select_fence(d, m, &[v(5.0, -1.8), v(5.0, 1.0)]), [note], "across the words");
+}

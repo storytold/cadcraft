@@ -35,6 +35,11 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
     if matches!(e.kind, EntityKind::Insert(_)) {
         return drawn_insert_polylines(d, e, tol, view.frozen());
     }
+    if matches!(e.kind, EntityKind::MText(_))
+        && let Some(outline) = drawn_text_box(d, e, view.frozen())
+    {
+        return vec![outline];
+    }
     match &e.kind {
         EntityKind::Text(_)
         | EntityKind::MText(_)
@@ -457,7 +462,8 @@ fn insert_polylines_near(list: &cadcraft_render::DisplayList, near: Option<Bound
     out
 }
 
-/// Hit geometry of the objects that are slow to draw (block references, dimensions, multileaders):
+/// Hit geometry of the objects that are slow to draw (block references, dimensions, multileaders,
+/// the box around a multiline text):
 /// kept between calls, because the rollover highlight measures every candidate under the cursor on
 /// every cursor move, and a structural plan has a thousand running dimensions whose boxes cover
 /// most of it.
@@ -505,6 +511,13 @@ mod hit_geom_cache {
         pub text: Vec<Vec<Vec2>>,
         /// What of all this is here: the rest is empty.
         pub part: Part,
+    }
+
+    impl Hit {
+        /// The hit geometry of an object that is hit by its text boxes alone.
+        pub fn text_only(text: Vec<Vec<Vec2>>) -> Hit {
+            Hit { list: DisplayList::default(), image_tris: Vec::new(), polys: Polylines::default(), bounds: Bounds2::EMPTY, text, part: Part::Whole }
+        }
     }
 
     /// How much of an object's geometry a [`Hit`] has, or a caller needs: the more, the greater.
@@ -999,7 +1012,7 @@ fn insert_fill_hits_polygon(d: &Drawing, e: &Entity, poly: &[Vec2], tol: f64, fr
 /// Whether a turned crossing window (`poly`, its box `pb`) lies inside what `e` fills without
 /// touching its outline: plain text, a blank MTEXT's frame, a SOLID or a TRACE, as the box of
 /// [`in_window_in`] does.
-fn turned_window_inside(d: &Drawing, e: &Entity, eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
+fn turned_window_inside(d: &Drawing, e: &Entity, frozen: &[String], eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
     if blank_mtext_box(d, e).is_some_and(|frame| frame.contains_box(pb)) {
         return true;
     }
@@ -1007,7 +1020,7 @@ fn turned_window_inside(d: &Drawing, e: &Entity, eb: &Bounds2, pb: &Bounds2, pol
         return false;
     }
     match e.kind {
-        EntityKind::Text(_) | EntityKind::MText(_) => true,
+        EntityKind::Text(_) | EntityKind::MText(_) => in_plain_text(d, e, frozen, poly),
         EntityKind::Solid(_) | EntityKind::Trace(_) => e.kind.prims().iter().any(|prim| match prim {
             Prim::Fill(fill) => poly.iter().all(|p| point_in_polygon(fill, *p)),
             _ => false,
@@ -1046,9 +1059,9 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
         }
         return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     }
-    // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
-    // not the document's box, which reaches past the letters.
-    let drawn = drawn_text_box(d, e);
+    // A text is hit on and inside the box around what it draws ([`drawn_text_box`]), not the
+    // document's box, which reaches past the letters and can count lines that are not drawn.
+    let drawn = drawn_text_box(d, e, view.frozen());
     let mut best = if let Some(outline) = &drawn {
         dist_to_polyline(outline, p)
     } else if matches!(e.kind, EntityKind::Insert(_)) {
@@ -1373,6 +1386,17 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
         polys.extend(text_outlines(d, e, view, tol).iter().flat_map(|hit| hit.text.iter().cloned()));
     }
     polys
+}
+
+/// Whether the crossing window with corners `pts`, inside the box of the TEXT or MTEXT `e`, selects
+/// it: for an MTEXT the window has to lie inside what is drawn ([`drawn_text_box`]), as its box can
+/// count lines that are not.
+fn in_plain_text(d: &Drawing, e: &Entity, frozen: &[String], pts: &[Vec2]) -> bool {
+    match e.kind {
+        EntityKind::Text(_) => true,
+        EntityKind::MText(_) => drawn_text_box(d, e, frozen).is_none_or(|o| pts.iter().all(|p| point_in_polygon(&o, *p))),
+        _ => false,
+    }
 }
 
 /// Whether the points `pts` (a crossing box's corners or a crossing polygon) lie wholly inside
@@ -1732,7 +1756,8 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// attachment point leaves open it reaches past the text, so a window that held all of a text,
 /// turned or not, missed it when it tested only that box (#3731). A selection that must hold the
 /// text (a window, a window polygon) takes it when it holds the box, as before, or else when it
-/// holds these. A selection that only has to touch the text tests the box alone.
+/// holds these. A selection that only has to touch an MTEXT tests the box around these
+/// ([`drawn_text_box`]).
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
     drawn_text_placed(d, e).map(|(strokes, _, _)| strokes)
 }
@@ -1785,18 +1810,29 @@ fn window_drawn_polylines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, to
     (!polys.is_empty() && polys.iter().any(|pl| !pl.is_empty()) && polys.iter().flatten().all(|p| p.is_finite())).then_some(polys)
 }
 
-/// The box a click picks a top-level TEXT or ATTDEF in: around what it draws ([`drawn_text`]) and
-/// the point it is placed from (its insertion point, or its alignment point when justified), turned
+/// The box a click picks a top-level TEXT, ATTDEF or MTEXT in: around what it draws ([`drawn_text`]) and
+/// the point a single line is placed from (its insertion point, or its alignment point when justified), turned
 /// with the line as it is drawn. The document's box ([`entity_bounds`]) reaches well past the
 /// letters, since it allows every character the widest glyph's room, so a click in the empty space
-/// beside a text took the text over a line drawn there. `None` for any other entity and for text
-/// that draws nothing.
-fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Vec<Vec2>> {
-    if !matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_)) {
-        return None;
+/// beside a text, or below the last line of an MTEXT, took the text over a line drawn there. `None` for any other entity and for text
+/// that draws nothing or, for an MTEXT, is blank.
+///
+/// An MTEXT's is kept (`hit_geom_cache`, for the layers in `frozen`): laying out a long note takes
+/// milliseconds, and the rollover highlight asks on every cursor move over it.
+fn drawn_text_box(d: &Drawing, e: &Entity, frozen: &[String]) -> Option<Vec<Vec2>> {
+    let outline = || {
+        let (strokes, angle, origin) = drawn_text_placed(d, e)?;
+        text_box(strokes.into_iter().flatten().chain(origin), angle)
+    };
+    match e.kind {
+        EntityKind::Text(_) | EntityKind::AttDef(_) => outline(),
+        // The box is the same at every tolerance.
+        EntityKind::MText(_) => {
+            let hit = hit_geom_cache::get(d, e, 0.0, frozen, || hit_geom_cache::Hit::text_only(outline().into_iter().collect()));
+            hit.text.first().cloned()
+        }
+        _ => None,
     }
-    let (strokes, angle, origin) = drawn_text_placed(d, e)?;
-    text_box(strokes.into_iter().flatten().chain(origin), angle)
 }
 
 /// [`drawn_text`], the angle its line is drawn at (for Aligned and Fit text, the direction from
@@ -2106,7 +2142,7 @@ fn in_window_in<'a>(
     // A crossing box entirely inside plain text, or inside the text of a dimension, multileader
     // or block reference, selects it; so does one over what a block reference fills.
     if hit
-        || (eb.contains_box(bx) && (matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || wholly_inside(d, e, view, tol, &bx.corners())))
+        || (eb.contains_box(bx) && (in_plain_text(d, e, view.frozen(), &bx.corners()) || wholly_inside(d, e, view, tol, &bx.corners())))
         || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_box(d, e, bx, tol, view.frozen()))
     {
         return true;
@@ -2399,7 +2435,7 @@ fn polygon_hits(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], cr
             hit = window_drawn_polylines(d, e, &view, tol).is_some_and(|polys| test(&polys));
         }
         if !hit && turned_window && crossing {
-            hit = turned_window_inside(d, e, &eb, &pb, poly)
+            hit = turned_window_inside(d, e, view.frozen(), &eb, &pb, poly)
                 || (boxed && matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_polygon(d, e, poly, tol, view.frozen()));
         }
         if hit {
