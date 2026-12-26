@@ -1,6 +1,13 @@
 use super::{Arc, Drawing, EngineError, Result, Session, Snapshot, Value, cmd, find_command};
 
+/// An independent edit would create an undo snapshot inside a still-open command's batch.
+const FINISH_UNDO_BATCH: &str = "Finish the current command before editing the drawing.";
+
 impl Session {
+    fn has_exclusive_undo_batch(&self) -> bool {
+        self.running.iter().chain(self.suspended.iter()).any(|run| run.machine.exclusive_undo_batch())
+    }
+
     // ---------------- programmatic execution ----------------
 
     /// Run a command with JSON parameters (no dialogs). Records undo when the drawing changes.
@@ -27,6 +34,9 @@ impl Session {
     /// Run a command by id, unless the automation roots, its own state or the block editor refuse it.
     fn execute_guarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        if spec.undoable && self.has_exclusive_undo_batch() {
+            return Err(EngineError::Disabled(spec.id.into(), FINISH_UNDO_BATCH.into()));
+        }
         if let Some(why) = crate::file_access::commands::refusal(spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
@@ -142,6 +152,9 @@ impl Session {
     /// Take the last step back. Inside a LISP routine, the routine's last command first; past
     /// those, the drawing's step before the routine, which then starts from there.
     pub fn undo(&mut self) -> Result<Option<String>> {
+        if self.has_exclusive_undo_batch() {
+            return Err(EngineError::Other(FINISH_UNDO_BATCH.into()));
+        }
         // A REFCLOSE Save that wrote an xref's file stops U inside a routine as it does outside.
         if let Some(why) = self.lisp_undo_barrier() {
             return Err(EngineError::Other(why));
@@ -172,6 +185,9 @@ impl Session {
 
     /// Bring back what the last undo took back; inside a LISP routine, what U inside it took first.
     pub fn redo(&mut self) -> Result<Option<String>> {
+        if self.has_exclusive_undo_batch() {
+            return Err(EngineError::Other(FINISH_UNDO_BATCH.into()));
+        }
         let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
             if let Some(pre) = pre {

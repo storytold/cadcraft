@@ -847,10 +847,21 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
 
 /// A drop-down of `items` showing `current`; returns the item clicked.
 fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    pick_menu_response(ui, current, items).0
+}
+
+/// [`pick_menu`] named "label: current" for assistive technology, for a row labelled `label`.
+fn pick_menu_named(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    let (picked, button) = pick_menu_response(ui, current, items);
+    button.accessible_name(format!("{}: {current}", crate::i18n::t(label)));
+    picked
+}
+
+fn pick_menu_response(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> (Option<String>, egui::Response) {
     // Names are the drawing's own; only the ByLayer/ByBlock keywords are translated.
     let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
     let mut out = None;
-    ui.menu_button(shown(current), |ui| {
+    let menu = ui.menu_button(shown(current), |ui| {
         // A drawing can have more layers or linetypes than fit on the screen (#3400).
         egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
             for it in items {
@@ -861,7 +872,7 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
             }
         });
     });
-    out
+    (out, menu.response)
 }
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
@@ -1635,6 +1646,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                     prop_row(ui, "Contents", |ui| {
                         if let Some(s) = edit_field(ui, ui.scope_id().with(("mltxt", &ids)), tx.contents.clone()) {
                             set = Some(json!({ "handles": ids, "text": s }));
+                        }
+                    });
+                    prop_row(ui, "Text style", |ui| {
+                        let styles = d.text_styles.iter().map(|st| st.name.clone());
+                        if let Some(n) = pick_menu_named(ui, "Text style", &tx.style, styles) {
+                            set = Some(json!({ "handles": ids, "style": n }));
                         }
                     });
                     num(ui, "Text height", "height", len(tx.height), &mut set, &mut bad, ids);

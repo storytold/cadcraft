@@ -186,6 +186,19 @@ fn typed_form_asks_before_creating_a_name_and_takes_a_displacement() {
     assert_eq!(y_of(&s, zero), 0.0);
 }
 
+/// A name that differs from a layer's only in the case of an accented letter is no new layer: the
+/// prompt says so at once instead of offering to make it.
+#[test]
+fn typed_form_does_not_offer_to_create_another_case_of_a_layer() {
+    let (mut s, zero, _) = scene();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    s.set_selection(vec![zero]);
+    s.start("copytolayer").unwrap();
+    s.cmdline("Name").unwrap();
+    s.cmdline("étage").unwrap();
+    assert!(s.prompt_text().contains("destination layer"), "{}", s.prompt_text());
+}
+
 #[test]
 fn typed_form_displacement_option_and_a_name_that_exists() {
     let (mut s, zero, _) = scene();

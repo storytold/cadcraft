@@ -74,6 +74,14 @@ pub(super) fn add_measured(s: &mut Session, mut k: EntityKind) -> Result<Handle>
         && let Ok(d) = s.doc()
     {
         crate::assoc::remeasure(dm, d, s.space().is_paper());
+        // DIMLFAC can carry a finite length out of range. Refuse before the dimension is added,
+        // so the drawing and the dimension DIMCONTINUE and DIMBASELINE go on from stay as they were.
+        if !dm.measurement.is_finite() {
+            return Err(super::bad(
+                "dimension",
+                "the result is too large: the dimension would get an infinite or undefined measurement. Nothing was changed",
+            ));
+        }
     }
     let h = s.add_dimension(k)?;
     s.last_dim = Some(h);

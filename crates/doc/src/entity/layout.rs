@@ -267,6 +267,10 @@ pub struct KeptTable {
     pub block: Vec<crate::Entity>,
     /// Whether the cells were written in the form of DXF 2007 and later (group 301 values).
     pub modern: bool,
+    /// Whether the title and header rows come from the table content in the table's extension
+    /// dictionary, and the groups alone would give others. A copy of the table has no such
+    /// dictionary, so it can't be written from the groups.
+    pub rows_in_xdict: bool,
 }
 
 /// Tables are equal when their models are: `kept` is what the file held beyond the model, so two

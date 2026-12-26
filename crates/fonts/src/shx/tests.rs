@@ -499,3 +499,54 @@ fn hebrew_letters_draw_from_their_one_byte_places() {
     let stroke = crate::stroke_advance('ב', 6.0, 1.0);
     assert!((draws(cyr, 'ב') - stroke).abs() < 1e-9);
 }
+
+/// A one-byte font, 6 units high, whose shapes advance by the given number of units, so a
+/// line's width names the shapes that drew it.
+fn advancing_font(shapes: &[(u16, u8)]) -> ShxText {
+    let mut src = String::from("*0,4,advancing\n6,2,0,0\n");
+    for (number, advance) in shapes {
+        src.push_str(&format!("*0{number:X},3,s\n8,({advance},0),0\n"));
+    }
+    ShxText::new(Some(std::sync::Arc::new(font(&src))), None, "", false)
+}
+
+/// The width of `s` in `t` at one drawing unit per font unit, measured and shaped alike.
+fn units(t: &ShxText, s: &str) -> f64 {
+    let w = super::text::width(t, s, 6.0, 1.0);
+    let shaped = super::text::shape(t, s, 6.0, 1.0, 0.0).width;
+    assert!((w - shaped).abs() < 1e-9, "{s:?}: width {w}, shaped {shaped}");
+    w
+}
+
+/// Byte 0x80, which Windows-1252 reads as the euro sign, is a character of the font when the
+/// font keeps plus/minus at shape 257; in an older font, 128 is its plus/minus sign (#3205).
+#[test]
+fn byte_128_draws_its_shape_beside_the_special_shapes() {
+    let t = advancing_font(&[(128, 11), (257, 13)]);
+    assert_eq!((units(&t, "\u{20AC}"), units(&t, "%%p")), (11.0, 13.0));
+    // An older font: its signs are at 127-129, and the euro sign is not one of them.
+    let old = advancing_font(&[(127, 9), (128, 11), (129, 12)]);
+    assert_eq!((units(&old, "%%d"), units(&old, "%%p"), units(&old, "%%c")), (9.0, 11.0, 12.0));
+    assert!((units(&old, "\u{20AC}") - crate::stroke_advance('\u{20AC}', 6.0, 1.0)).abs() < 1e-9);
+    // Numbers 128 and 129 typed as codes still name the shapes there.
+    assert_eq!((units(&old, "%%128"), units(&old, "%%129"), units(&old, "\u{81}")), (11.0, 12.0, 12.0));
+    // In a DOS 862 Hebrew font 128 is a letter (alef), with or without shape 257.
+    for extra in [None, Some(257)] {
+        let f = hebrew_font((0x80..=0x9A).chain(extra));
+        let hebrew = ShxText::new(Some(std::sync::Arc::new(f)), None, "", false);
+        assert!((units(&hebrew, "\u{20AC}") - crate::stroke_advance('\u{20AC}', 6.0, 1.0)).abs() < 1e-9);
+    }
+}
+
+/// U+0080..U+009F are codes rather than printable characters: a byte Windows-1252 leaves
+/// unassigned, or `%%nnn`. A one-byte font draws the shape of that number (#3205).
+#[test]
+fn codes_128_to_159_draw_the_shape_of_that_number() {
+    let t = advancing_font(&[(128, 11), (129, 12), (130, 13), (159, 14)]);
+    assert_eq!((units(&t, "%%128"), units(&t, "%%129"), units(&t, "%%130"), units(&t, "%%159")), (11.0, 12.0, 13.0, 14.0));
+    // Windows-1252 reads byte 0x81 as U+0081.
+    assert_eq!(units(&t, "\u{81}"), 12.0);
+    // A DOS 862 Hebrew font: code 130 is gimel's place (its shape advances 0x82 & 0x1F = 2).
+    let hebrew = ShxText::new(Some(std::sync::Arc::new(hebrew_font(0x80..=0x9A))), None, "", false);
+    assert_eq!((units(&hebrew, "%%130"), units(&hebrew, "\u{05D2}")), (2.0, 2.0));
+}

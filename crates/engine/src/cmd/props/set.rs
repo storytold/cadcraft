@@ -550,6 +550,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
+    if let Some(l) = str_param(p, "layer") {
+        let d = s.doc()?;
+        if let Some(other) = d.layers.colliding(l).filter(|_| d.layer(l).is_none()) {
+            return Err(bad("properties.set", format!("layer `{}` already exists", other.name)));
+        }
+    }
     let d = s.doc_mut()?;
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
@@ -669,7 +675,7 @@ fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
 }
 
 /// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
-/// text: its contents (#1081) and height.
+/// text: its contents (#1081), style and height.
 fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
     // The attached text and block move with the landing's end. A length whose move would overflow
     // is not applied, so it is reported as ignored rather than leaving the content behind.
@@ -705,6 +711,10 @@ fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: 
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
         used.insert("text");
+    }
+    if let Some(st) = &c.text_style {
+        t.style.clone_from(st);
+        used.insert("style");
     }
     if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
         t.height = x;
