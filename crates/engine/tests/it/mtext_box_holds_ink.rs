@@ -337,9 +337,44 @@ fn an_mtext_box_holds_tracked_text() {
     assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// The lines a wrap width breaks a paragraph into are in the box, and it is not grossly taller than several of them.
+#[test]
+fn a_wrapped_mtext_box_holds_the_lines_made_by_wrapping() {
+    let note = "All dimensions are in millimetres unless noted; the contractor checks every wall, door and window on site before ordering.";
+    let inputs = [
+        ("right", r"\pxqr;AB CD EF GH".to_string()),
+        ("prose", note.to_string()),
+        ("capitals and numbers", note.to_uppercase() + " DN 100, 2.5%, +3.20"),
+        ("two paragraphs", format!("{note}\\P{note}")),
+        ("a tall word", format!("{note} {{\\H3x;tall}} {note}")),
+        ("a hanging list", format!("\\pxi-4,l4,t4;1.\t{note}\\P2.\t{note}")),
+        ("indented", format!("\\pxi3,l2,r2;{note}")),
+        ("tabs", note.replace(' ', "\t")),
+        ("tracked and wide", format!("\\W1.5;\\T1.5;{note}")),
+        ("stacks", r"\S1/2; ".repeat(20)),
+        ("last word sinks", format!(r"{note} \S1/g;")),
+        ("many widest letters", "mmm mm mmmm ".repeat(8)),
+    ];
+    let mut failures = Vec::new();
+    for (name, s) in &inputs {
+        for width in [6.0, 20.0, 55.0] {
+            for attach in 1u8..=9 {
+                for exact in [false, true] {
+                    let t = mtext(s, 1.0, attach, 1.0, exact, width);
+                    check_contains(name, &t, &mut failures);
+                    let (b, (_, layout)) = (the_box(&t), rendered(&t));
+                    if layout.height() > 5.0 && b.height() > 1.8 * layout.height() {
+                        failures.push(format!("{} width {width}\n    box height {} against {}", describe(name, &t), b.height(), layout.height()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Lines break only between words, so a word wider than its column is drawn past it: to the side, or
-/// sides, that the attachment or the paragraph's alignment leaves free. Only the sides are compared:
-/// the box doesn't count the lines a column wraps the text to.
+/// sides, that the attachment or the paragraph's alignment leaves free.
 #[test]
 fn an_mtext_box_holds_a_word_wider_than_its_column() {
     let inputs = [
@@ -361,10 +396,7 @@ fn an_mtext_box_holds_a_word_wider_than_its_column() {
         for attach in 1u8..=9 {
             for width in [0.5, 4.0] {
                 let t = mtext(s, 1.0, attach, 1.0, false, width);
-                let ((ink, _), b) = (rendered(&t), the_box(&t));
-                if b.min.x > ink.min.x + 1e-6 || b.max.x < ink.max.x - 1e-6 {
-                    failures.push(format!("{}\n    box {b:?}\n    ink {ink:?}", describe(name, &t)));
-                }
+                check_contains(name, &t, &mut failures);
             }
         }
     }
