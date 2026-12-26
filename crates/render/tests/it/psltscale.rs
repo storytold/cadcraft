@@ -2,8 +2,8 @@
 //! the model tab.
 
 use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space, Viewport, library};
-use cadcraft_geom::{Vec2, Vec3};
-use cadcraft_render::{Kind, Options, VIEWPORT_CONTENT, build, build_entities_in, build_plot};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
+use cadcraft_render::{Kind, Options, Updated, VIEWPORT_CONTENT, build, build_entities_in, build_plot, rebuild_changed};
 
 /// A metric drawing with a 1000-unit DASHED line (pattern 0.5 on, 0.25 off) in model space,
 /// seen through a 1:100 viewport on Layout1.
@@ -112,7 +112,38 @@ fn msltscale_scales_every_picture_of_model_space_alike() {
     }
 }
 
+/// An edit builds only the objects it changed. A line moved, among a few and among many, has the
+/// dashes a full build gives it.
+#[test]
+fn an_edited_line_keeps_the_dashes_msltscale_gives_it() {
+    let opts = Options { view_height: 100.0, ..Options::default() };
+    for (on, dash) in [(1, 25.0), (0, 0.5)] {
+        for psltscale in [1, 0] {
+            for more in [0, 2, 600] {
+                let mut before = at_1_50(on, more);
+                before.header.set_i64("PSLTSCALE", psltscale);
+                let mut after = before.clone();
+                let h = after.model.iter().next().unwrap().handle;
+                after.modify_entity(h, |e| e.kind.transform(&Mat3::translate(Vec2::new(0.0, 40.0)))).unwrap();
+                let mut list = build(&before, &Space::Model, &opts);
+                assert_eq!(rebuild_changed(&mut list, &before, &after, &Space::Model, &opts, 100.0), Updated::Yes);
+                let whole = build(&after, &Space::Model, &opts);
+                let what = format!("MSLTSCALE {on}, PSLTSCALE {psltscale}, {more} other lines");
+                assert!((longest(&whole) - dash).abs() < 1e-6, "{what}: {}", longest(&whole));
+                assert!(list.prims == whole.prims && list.verts == whole.verts, "{what}: {} and {} dashes", list.prims.len(), whole.prims.len());
+            }
+        }
+    }
+}
+
 #[test]
 fn msltscale_leaves_the_view_through_a_viewport_to_psltscale() {
-    assert_eq!(dash_lengths(&at_1_50(1, 0)), dash_lengths(&at_1_50(0, 0)));
+    for psltscale in [1, 0] {
+        let [on, off] = [1, 0].map(|on| {
+            let mut d = at_1_50(on, 0);
+            d.header.set_i64("PSLTSCALE", psltscale);
+            dash_lengths(&d)
+        });
+        assert_eq!(on, off, "PSLTSCALE {psltscale}");
+    }
 }

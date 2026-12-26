@@ -400,8 +400,9 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         #[cfg(not(target_arch = "wasm32"))]
         build_parallel(&mut b, d, ents);
     } else {
+        let lt_factor = model_lt_factor(d);
         for e in ents {
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+            entity(&mut b, &Ctx { lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]) }, e);
         }
     }
     b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
