@@ -333,6 +333,7 @@ mod wblock_block_units;
 mod wblock_links;
 mod wblock_pick;
 mod window_rotated_text;
+mod window_select_frames;
 mod wipeout_grips;
 mod xclip;
 mod xclip_grips;
