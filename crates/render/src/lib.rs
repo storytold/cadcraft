@@ -818,6 +818,8 @@ impl<'a> Builder<'a> {
             if fill {
                 while text.next_if(|t| t.outline < i).is_some() {}
                 let glyph = text.next_if(|t| t.outline == i);
+                // A glyph that shows several characters has an entry for each.
+                let joined = std::iter::from_fn(|| text.next_if(|t| t.outline == i)).map(|t| t.ch).take(PlotText::MAX_JOINED).collect::<String>();
                 if let (Some(t), Some(v)) = (glyph, view)
                     && !crate::text::may_show(crate::text::placement(t, ctx.xf), cadcraft_fonts::ttf::glyph_bounds(&t.face, t.gid), &v)
                 {
@@ -841,7 +843,7 @@ impl<'a> Builder<'a> {
                     let xf = &ctx.xf;
                     let glyph = cadcraft_fonts::TextGlyph { origin: xf.apply(t.origin), x: xf.apply_vec(t.x), y: xf.apply_vec(t.y), ..t.clone() };
                     let bounds = self.list.prims.get(at).map(|p| Bounds2::from_points(self.list.points(p).iter().copied())).unwrap_or(Bounds2::EMPTY);
-                    self.list.texts.push(PlotText { prim, verts, bounds, glyph });
+                    self.list.texts.push(PlotText { prim, verts, bounds, glyph, joined: joined.into() });
                 }
             } else {
                 for c in g {
