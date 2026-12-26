@@ -7,9 +7,17 @@
 //! than 64 million texels, those off screen are let go. Images are
 //! drawn as meshes under the drawing's lines (the drawing itself goes through the GPU callback,
 //! so images are not yet interleaved with it in draw order).
+//!
+//! A brightness and contrast that turns pixels fully dark or light has to be applied to the file's
+//! own pixels to look as in a plot ([`Tone::clips`]), and doing that for a reduced level walks the
+//! full-size picture. A tile is therefore painted at once with the setting applied to the averaged
+//! pixels, and the exact one replaces it after the value has stayed for a moment: made on a worker
+//! thread, one tile at a time. The web build has no threads and makes one a frame.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use cadcraft_doc::Raster;
 use cadcraft_engine::ImageAdjust;
@@ -25,6 +33,9 @@ const MAX_TILE_SIDE: usize = 2048;
 const MAX_UPLOADED_TEXELS: usize = 64_000_000;
 /// The pyramid stops once a level's longer side is at most this.
 const SMALLEST_LEVEL: usize = 256;
+/// How long a rough tile is shown before its exact one is made: a moving slider passes its values
+/// sooner, so no work is spent on them.
+const SETTLE_SECONDS: f64 = 0.15;
 
 /// One level of an image's pyramid.
 struct Level {
@@ -33,14 +44,55 @@ struct Level {
     /// Its pixels; empty for the first level, which is the raster's own.
     rgba: Vec<u8>,
     /// Tiles uploaded so far, by column, row and the brightness and contrast they are drawn with.
-    tiles: HashMap<(usize, usize, Tone), TextureHandle>,
+    tiles: HashMap<(usize, usize, Tone), Tile>,
+}
+
+/// One uploaded tile.
+struct Tile {
+    texture: TextureHandle,
+    /// Set while it shows the tone applied to the averaged pixels and the exact one is still to be
+    /// made (see [`sharpen`]): the egui time it was uploaded.
+    rough_since: Option<f64>,
+}
+
+/// The tile an exact one is made for: its level and key there, and the part of the level it is.
+#[derive(Clone, Copy)]
+struct Wanted {
+    level: usize,
+    at: (usize, usize, Tone),
+    origin: (usize, usize),
+    size: (usize, usize),
+}
+
+impl Wanted {
+    fn make(self, raster: &Raster) -> Option<Vec<u8>> {
+        toned(raster, self.level, self.origin, self.size, self.at.2)
+    }
+}
+
+/// An exact tile being made on a worker thread.
+struct Job {
+    /// Also keeps the address of the pixels, their pyramid's key, from being used again.
+    pixels: Weak<Raster>,
+    wanted: Wanted,
+    rx: Receiver<Option<Vec<u8>>>,
+}
+
+/// The work on exact tiles, apart from the tiles themselves.
+#[derive(Default)]
+struct Exact {
+    /// At most one at a time, whatever the number of tiles and values waiting.
+    job: Option<Job>,
+    /// The egui pass a tile was last made in on the painting thread, where there are no workers.
+    made_in: Option<u64>,
 }
 
 /// The pyramid of one image; it goes when its pixels do.
 struct Pyramid {
     pixels: Weak<Raster>,
-    /// Its levels, the first of them the raster, with the colours the file has: most settings are
-    /// applied to them as a tile is uploaded (see [`tile`] for the others).
+    /// Its levels, the first of them the raster, with the colours the file has: settings are
+    /// applied to them as a tile is uploaded (see [`tile`]; some are redone from the file's pixels
+    /// afterwards, see [`sharpen`]).
     levels: Vec<Level>,
     /// The brightness and contrast settings its tiles are for, each with the last egui pass that
     /// had an image with them.
@@ -54,10 +106,11 @@ struct Pyramid {
     drawn_in: u64,
 }
 
-/// Pyramids by the address of the pixels they were made from, kept between frames. Behind a
-/// mutex of its own: uploading a texture takes the context's lock, which `Context::data_mut` holds.
+/// Pyramids by the address of the pixels they were made from, and the work on their exact tiles,
+/// kept between frames. Behind mutexes of their own: uploading a texture takes the context's lock,
+/// which `Context::data_mut` holds. The pyramids are locked first.
 #[derive(Clone, Default)]
-struct Textures(Arc<Mutex<HashMap<usize, Pyramid>>>);
+struct Textures(Arc<Mutex<HashMap<usize, Pyramid>>>, Arc<Mutex<Exact>>);
 
 /// The `width` x `height` pixels at the start of `rgba`, whose rows are `stride` pixels long, at half
 /// the size: each pixel the average of up to four, with the red, green and blue values changed by
@@ -97,7 +150,9 @@ fn halved(rgba: &[u8], stride: usize, width: usize, height: usize, table: Option
 }
 
 /// The `w` x `h` pixels from (`x`, `y`) on of level `index` of `raster`, with `tone` applied to the
-/// file's own pixels. Nothing in between is kept: each value of a slider would keep its own.
+/// file's own pixels. Nothing in between is kept: each value of a slider would keep its own. The
+/// work grows with the full-size pixels under the tile, so it is not done while painting where
+/// there are threads.
 fn toned(raster: &Raster, index: usize, (x, y): (usize, usize), (w, h): (usize, usize), tone: Tone) -> Option<Vec<u8>> {
     let (width, height) = (usize::try_from(raster.width()).ok()?, usize::try_from(raster.height()).ok()?);
     let scale = 1usize.checked_shl(u32::try_from(index).ok()?)?;
@@ -153,23 +208,19 @@ impl Pyramid {
     }
 
     fn texels(&self) -> usize {
-        let tile = |t: &TextureHandle| t.size()[0].saturating_mul(t.size()[1]);
+        let tile = |t: &Tile| t.texture.size()[0].saturating_mul(t.texture.size()[1]);
         self.levels.iter().flat_map(|l| l.tiles.values()).map(tile).sum()
     }
 }
 
-/// The texture of tile `at` (column, row, tone), `side` pixels on a side at most, of level `l`, number
-/// `index`. A tone that clips ([`Tone::clips`]) is applied before pixels are averaged, as in a plot.
-fn tile(ctx: &egui::Context, l: &mut Level, index: usize, raster: &Raster, side: usize, at: (usize, usize, Tone)) -> Option<TextureHandle> {
+/// Tile `at` (column, row, tone), `side` pixels on a side at most, of level `l`, number `index`,
+/// uploaded if need be with the tone applied to the level's pixels. For a tone that clips
+/// ([`Tone::clips`]) a reduced level is only rough that way, until [`sharpen`] redoes it.
+fn tile<'a>(ctx: &egui::Context, l: &'a mut Level, index: usize, raster: &Raster, side: usize, at: (usize, usize, Tone)) -> Option<&'a mut Tile> {
     let (col, row, tone) = at;
-    if let Some(t) = l.tiles.get(&at) {
-        return Some(t.clone());
-    }
-    let (x, y) = (col.checked_mul(side)?, row.checked_mul(side)?);
-    let (w, h) = (side.min(l.width.checked_sub(x)?), side.min(l.height.checked_sub(y)?));
-    let bytes = if index > 0 && tone.clips() {
-        toned(raster, index, (x, y), (w, h), tone)?
-    } else {
+    if !l.tiles.contains_key(&at) {
+        let (x, y) = (col.checked_mul(side)?, row.checked_mul(side)?);
+        let (w, h) = (side.min(l.width.checked_sub(x)?), side.min(l.height.checked_sub(y)?));
         let rgba = if l.rgba.is_empty() { raster.rgba() } else { &l.rgba };
         let mut bytes = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
         for r in y..y + h {
@@ -177,13 +228,89 @@ fn tile(ctx: &egui::Context, l: &mut Level, index: usize, raster: &Raster, side:
             bytes.extend_from_slice(rgba.get(start..start.checked_add(w.checked_mul(4)?)?)?);
         }
         tone.apply(&mut bytes);
-        bytes
+        let name = format!("raster-{:x}-{}x{}-{col}-{row}", std::ptr::from_ref(raster) as usize, l.width, l.height);
+        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes);
+        let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
+        let rough_since = (index > 0 && tone.clips()).then(|| ctx.input(|i| i.time));
+        l.tiles.insert(at, Tile { texture, rough_since });
+    }
+    l.tiles.get_mut(&at)
+}
+
+/// Put `bytes`, the exact pixels, `size` of them, on `tile`. Without any the rough ones stay, and
+/// they are not asked for again.
+fn finish(tile: &mut Tile, (w, h): (usize, usize), bytes: Option<Vec<u8>>) {
+    tile.rough_since = None;
+    if let Some(bytes) = bytes
+        && tile.texture.size() == [w, h]
+        && w.checked_mul(h).and_then(|n| n.checked_mul(4)) == Some(bytes.len())
+    {
+        tile.texture.set(egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes), TextureOptions::LINEAR);
+    }
+}
+
+/// `tile`, on screen, is to be made exact if it is rough: once it has been shown for
+/// [`SETTLE_SECONDS`], and after the tile being made now.
+fn sharpen(ctx: &egui::Context, exact: &mut Exact, raster: &Arc<Raster>, wanted: Wanted, tile: &mut Tile) {
+    let Some(since) = tile.rough_since else { return };
+    // The worker asks for a frame when it is done, but only of the window it was started from.
+    let wait = if exact.job.is_some() { SETTLE_SECONDS } else { since + SETTLE_SECONDS - ctx.input(|i| i.time) };
+    if wait > 0.0 {
+        ctx.request_repaint_after(Duration::from_secs_f64(wait.min(SETTLE_SECONDS)));
+        return;
+    }
+    match spawn(raster.clone(), wanted, ctx) {
+        Some(rx) => exact.job = Some(Job { pixels: Arc::downgrade(raster), wanted, rx }),
+        None => {
+            let now = ctx.cumulative_pass_nr();
+            if exact.made_in != Some(now) {
+                exact.made_in = Some(now);
+                finish(tile, wanted.size, wanted.make(raster));
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Put the exact tile a worker has finished on the tile it is for; one let go meanwhile is thrown
+/// away.
+fn collect(pyramids: &mut HashMap<usize, Pyramid>, exact: &mut Exact) {
+    let Some(job) = &exact.job else { return };
+    let bytes = match job.rx.try_recv() {
+        Ok(bytes) => bytes,
+        Err(TryRecvError::Empty) => return,
+        // It panicked.
+        Err(TryRecvError::Disconnected) => None,
     };
-    let name = format!("raster-{:x}-{}x{}-{col}-{row}", std::ptr::from_ref(raster) as usize, l.width, l.height);
-    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes);
-    let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
-    l.tiles.insert(at, texture.clone());
-    Some(texture)
+    let Some(Job { pixels, wanted, .. }) = exact.job.take() else { return };
+    let level = pyramids.get_mut(&(pixels.as_ptr() as usize)).and_then(|p| p.levels.get_mut(wanted.level));
+    if let Some(tile) = level.and_then(|l| l.tiles.get_mut(&wanted.at)) {
+        finish(tile, wanted.size, bytes);
+    }
+}
+
+/// Make the exact tile on a worker thread, which asks `ctx` for a frame when it is done. `None`
+/// when there are no threads (the web build) or none could be started.
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn(raster: Arc<Raster>, wanted: Wanted, ctx: &egui::Context) -> Option<Receiver<Option<Vec<u8>>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ctx, window) = (ctx.clone(), ctx.viewport_id());
+    let spawned = std::thread::Builder::new().name("cadcraft-tone".into()).spawn(move || {
+        let _ = tx.send(wanted.make(&raster));
+        ctx.request_repaint_of(window);
+    });
+    match spawned {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            log::warn!("canvas: could not start a thread for an image tile ({e}); making it on the UI thread");
+            None
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn(_raster: Arc<Raster>, _wanted: Wanted, _ctx: &egui::Context) -> Option<Receiver<Option<Vec<u8>>>> {
+    None
 }
 
 /// `poly` cut to the rectangle `min`..`max` (Sutherland-Hodgman; keeps the order of its points).
@@ -245,7 +372,11 @@ fn previewed<'a>(img: &'a DImage, adjust: Option<&ImageAdjust>) -> std::borrow::
 pub(super) fn draw(p: &egui::Painter, xf: &Xf, list: &DisplayList) {
     let adjust: Option<Arc<ImageAdjust>> = p.ctx().data(|d| d.get_temp(preview_id())).flatten();
     let shown: Vec<_> = list.images.iter().map(|i| previewed(i, adjust.as_deref())).collect();
-    if let Ok(mut pyramids) = textures(p.ctx()).0.lock() {
+    let cache = textures(p.ctx());
+    if let Ok(mut pyramids) = cache.0.lock() {
+        if let Ok(mut exact) = cache.1.lock() {
+            collect(&mut pyramids, &mut exact);
+        }
         // Pyramids whose pixels are gone (drawing closed, image undone) go, also when the list has
         // no images left to draw.
         pyramids.retain(|_, pyramid| pyramid.pixels.strong_count() > 0);
@@ -302,6 +433,7 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
     let color = Color32::from_white_alpha((img.opacity(alpha) * 255.0) as u8);
     let textures = textures(ctx);
     let Ok(mut pyramids) = textures.0.lock() else { return };
+    let Ok(mut exact) = textures.1.lock() else { return };
     let key = Arc::as_ptr(raster) as usize;
     let pyramid = pyramids.entry(key).or_insert_with(|| Pyramid::new(raster));
     let wanted = level_for(img, xf.scale * f64::from(ctx.pixels_per_point()));
@@ -345,8 +477,9 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
                 continue;
             }
             let at = (col, row, img.tone);
-            let Some(texture) = tile(ctx, level, index, raster, side, at) else { continue };
-            mesh.texture_id = texture.id();
+            let Some(tile) = tile(ctx, level, index, raster, side, at) else { continue };
+            sharpen(ctx, &mut exact, raster, Wanted { level: index, at, origin: (col * side, row * side), size: (tw, th) }, tile);
+            mesh.texture_id = tile.texture.id();
             p.with_clip_rect(cut.rect).add(Shape::mesh(mesh));
             drawn.push(at);
         }
@@ -696,12 +829,19 @@ mod tests {
         assert!(most <= 3, "{most} tiles for one image");
     }
 
+    /// Whether no tile on the canvas is still waiting for its exact pixels.
+    fn all_exact(ctx: &egui::Context) -> bool {
+        textures(ctx).0.lock().unwrap().values().flat_map(|p| &p.levels).flat_map(|l| l.tiles.values()).all(|t| t.rough_since.is_none())
+    }
+
     /// Zoomed out, a setting that turns pixels fully dark or light does so to the file's pixels, as
     /// in a plot, not to their averages, and see-through pixels lend no colour to their neighbours.
+    /// The first paint does not wait for that: it shows the setting on the averages.
     #[test]
     fn a_high_contrast_is_applied_before_pixels_are_averaged() {
         let side = 1024;
-        // The middle pixel uploaded for columns of a dark and a light grey, the dark ones of this opacity.
+        // The middle pixel uploaded for columns of a dark and a light grey, the dark ones of this
+        // opacity: as first painted, and once nothing is left to redo.
         let middle = |tone: Tone, opacity: u8| {
             let px = (0..side * side).flat_map(|i| if i % 2 == 0 { [60, 60, 60, opacity] } else { [200, 200, 200, 255] }).collect();
             let mut l = list(|_| {});
@@ -711,23 +851,57 @@ mod tests {
             let ctx = egui::Context::default();
             let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
             let xf = Xf { rect, center: v(5.0, 5.0), scale: 10.0, twist: 0.0 };
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-                draw(&ui.ctx().layer_painter(egui::LayerId::background()), &xf, &l);
-            });
-            let texture = meshes(&out.shapes)[0].1.texture_id;
-            let (_, delta) = out.textures_delta.set.iter().find(|(id, _)| **id == texture).unwrap();
-            let egui::ImageData::Color(image) = &delta[0].image;
-            assert!(image.width() < side as usize, "an averaged level");
-            let got = image[(image.width() / 2, image.height() / 2)].to_srgba_unmultiplied();
-            out.textures_delta.clear();
-            got
+            let (mut first, mut last) = (None, None);
+            for _ in 0..1000 {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                    draw(&ui.ctx().layer_painter(egui::LayerId::background()), &xf, &l);
+                });
+                let texture = meshes(&out.shapes)[0].1.texture_id;
+                if let Some((_, delta)) = out.textures_delta.set.iter().find(|(id, _)| **id == texture) {
+                    let egui::ImageData::Color(image) = &delta.last().unwrap().image;
+                    assert!(image.width() < side as usize, "an averaged level");
+                    last = Some(image[(image.width() / 2, image.height() / 2)].to_srgba_unmultiplied());
+                    first = first.or(last);
+                }
+                out.textures_delta.clear();
+                if all_exact(&ctx) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(all_exact(&ctx), "the exact tile never came");
+            (first.unwrap(), last.unwrap())
         };
         let near = |got: [u8; 4], want: [u8; 4]| assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "{got:?}, not {want:?}");
         let (hard, soft) = (Tone { brightness: 50, contrast: 100 }, Tone { brightness: 50, contrast: 50 });
-        near(middle(hard, 255), [128, 128, 128, 255]);
-        near(middle(soft, 255), [130, 130, 130, 255]);
-        near(middle(hard, 0), [255, 255, 255, 128]);
-        near(middle(soft, 0), [200, 200, 200, 128]);
+        let (first, exact) = middle(hard, 255);
+        near(first, [255, 255, 255, 255]);
+        near(exact, [128, 128, 128, 255]);
+        near(middle(soft, 255).1, [130, 130, 130, 255]);
+        near(middle(hard, 0).1, [255, 255, 255, 128]);
+        near(middle(soft, 0).1, [200, 200, 200, 128]);
+    }
+
+    /// While a slider moves over a picture shown reduced, no value it passes is redone from the
+    /// file's pixels.
+    #[test]
+    fn a_moving_slider_starts_no_exact_tiles() {
+        let mut l = list(|_| {});
+        let img = &mut l.images[0];
+        img.raster = raster(1024, 1024);
+        (img.right, img.down) = (v(10.0 / 1024.0, 0.0), v(0.0, -10.0 / 1024.0));
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let xf = Xf { rect, center: v(5.0, 5.0), scale: 10.0, twist: 0.0 };
+        for contrast in 80..=100 {
+            l.images[0].tone = Tone { brightness: 50, contrast };
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                draw(&ui.ctx().layer_painter(egui::LayerId::background()), &xf, &l);
+            });
+            out.textures_delta.clear();
+            assert!(!all_exact(&ctx), "shown rough");
+            assert!(textures(&ctx).1.lock().unwrap().job.is_none(), "work was started for contrast {contrast}");
+        }
     }
 
     /// A tile of a level made straight from the file's pixels is that part of the level, also at the
