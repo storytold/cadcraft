@@ -1,6 +1,8 @@
 //! Native, dockable linetype manager. All document edits go through engine commands.
 
-use cadcraft_doc::Linetype;
+use std::sync::{Arc, Weak};
+
+use cadcraft_doc::{Drawing, Linetype};
 use egui::{RichText, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -18,6 +20,7 @@ struct State {
     search: String,
     descending: bool,
     editor: Option<Editor>,
+    editor_doc: Option<Weak<Drawing>>,
     message: Option<String>,
 }
 
@@ -129,7 +132,7 @@ fn preview(ui: &mut egui::Ui, drawing: &cadcraft_doc::Drawing, lt: &Linetype) {
     }
 }
 
-fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawing) -> (Option<Action>, bool) {
+fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &Drawing, current: bool) -> (Option<Action>, bool) {
     let mut action = None;
     let mut cancel = false;
     match editor {
@@ -164,8 +167,10 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
                 ui.label(crate::tl!("Comma-separated lengths: positive = dash, negative = gap, zero = dot."));
             }
             let parsed = pattern_values(pattern);
-            let unchanged = drawing.linetype(&original.name) == Some(&*original);
-            if !unchanged {
+            let unchanged = current && drawing.linetype(&original.name) == Some(&*original);
+            if !current {
+                ui.label(crate::tl!("The drawing changed. Cancel and reopen the editor."));
+            } else if !unchanged {
                 ui.label(crate::tl!("The definition changed. Cancel and reopen the editor."));
             }
             if ui
@@ -190,8 +195,14 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
             let allowed = exact_name(target)
                 && !reserved(target)
                 && target != original.name
+                && current
                 && drawing.linetype(&original.name) == Some(&*original)
                 && drawing.linetypes.colliding_on_rename(&original.name, target).is_none();
+            if !current {
+                ui.label(crate::tl!("The drawing changed. Cancel and reopen the editor."));
+            } else if drawing.linetype(&original.name) != Some(&*original) {
+                ui.label(crate::tl!("The definition changed. Cancel and reopen the editor."));
+            }
             if ui.add_enabled(allowed, egui::Button::new(crate::tl!("Rename"))).clicked() {
                 action = Some(Action::new("linetype", json!({"rename":{"from":original.name,"to":target}})).select(target.into()).finish());
             }
@@ -200,8 +211,10 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
             ui.heading(crate::tl!("Delete linetype"));
             ui.label(&original.name);
             ui.label(crate::tl!("Only unused linetypes can be deleted."));
-            let unchanged = drawing.linetype(&original.name) == Some(&*original);
-            if !unchanged {
+            let unchanged = current && drawing.linetype(&original.name) == Some(&*original);
+            if !current {
+                ui.label(crate::tl!("The drawing changed. Cancel and reopen the editor."));
+            } else if !unchanged {
                 ui.label(crate::tl!("The definition changed. Cancel and reopen the editor."));
             }
             if ui.add_enabled(unchanged, egui::Button::new(crate::tl!("Delete"))).clicked() {
@@ -216,6 +229,18 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &cadcraft_doc::Drawin
 }
 
 impl State {
+    fn edit_existing(&mut self, editor: Editor, doc: &Arc<Drawing>) {
+        self.editor = Some(editor);
+        // Holding a weak reference makes copy-on-write edits change identity even when the
+        // drawing had no other strong reference. Equal replacement records cannot match it.
+        self.editor_doc = Some(Arc::downgrade(doc));
+        self.message = None;
+    }
+
+    fn editor_is_current(&self, doc: &Arc<Drawing>) -> bool {
+        self.editor_doc.as_ref().is_none_or(|original| original.ptr_eq(&Arc::downgrade(doc)))
+    }
+
     fn activate(&mut self, context: Option<(u64, u64)>, current: String) {
         if self.drawing != context {
             *self = Self { drawing: context, epoch: self.epoch.wrapping_add(1), selected: current, ..Default::default() };
@@ -228,6 +253,10 @@ fn apply_actions(app: &mut CadApp, state: &mut State, actions: Vec<Action>) {
         state.message = None;
     }
     for action in actions {
+        if action.close_editor && !app.session.state().is_ok_and(|doc| state.editor_is_current(&doc.doc)) {
+            state.message = Some(crate::tl!("The drawing changed. Cancel and reopen the editor.").to_string());
+            continue;
+        }
         match app.run(action.cmd, action.params) {
             Ok(_) => {
                 if let Some(name) = action.select {
@@ -235,6 +264,7 @@ fn apply_actions(app: &mut CadApp, state: &mut State, actions: Vec<Action>) {
                 }
                 if action.close_editor {
                     state.editor = None;
+                    state.editor_doc = None;
                 }
             }
             Err(error) => {
@@ -249,10 +279,16 @@ fn apply_actions(app: &mut CadApp, state: &mut State, actions: Vec<Action>) {
     }
 }
 
-/// Preserve the usual compact display, but never round a valid positive scale to zero.
+/// Preserve the compact display only if it represents the stored scale exactly.
 fn fmt_scale(value: f64) -> String {
     let shown = super::fmt_num(value);
-    if value > 0.0 && shown == "0" { format!("{value:e}") } else { shown }
+    if value > 0.0 && shown == "0" {
+        format!("{value:e}")
+    } else if value > 0.0 && !shown.parse::<f64>().is_ok_and(|parsed| parsed == value) {
+        value.to_string()
+    } else {
+        shown
+    }
 }
 
 fn scale_field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, value: f64, label: &str, draft: &mut Option<String>) -> Option<Result<f64, ()>> {
@@ -264,11 +300,12 @@ fn scale_field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, value: f64, label: &s
 
 pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
     let ctx = ui.ctx().clone();
-    let Ok(drawing) = app.session.doc() else {
+    let Ok(doc) = app.session.state() else {
         ui.label(crate::tl!("Open a drawing first."));
         return;
     };
-    let context = app.session.state().ok().map(|s| (s.uid, s.editor_epoch()));
+    let drawing = doc.doc.as_ref();
+    let context = Some((doc.uid, doc.editor_epoch()));
     let current = drawing.header.str("CELTYPE", "ByLayer");
     let global = drawing.header.f64("LTSCALE", 1.0);
     let entity = drawing.header.f64("CELTSCALE", 1.0);
@@ -317,6 +354,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
             }
             if ui.add_enabled(state.editor.is_none(), egui::Button::new(crate::tl!("New..."))).clicked() {
                 state.editor = Some(Editor::New { name: String::new(), description: String::new(), pattern: "10, -5".into() });
+                state.editor_doc = None;
                 state.message = None;
             }
         });
@@ -368,30 +406,29 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
             if ui.add_enabled(editable, egui::Button::new(crate::tl!("Edit..."))).clicked()
                 && let Some(lt) = lt
             {
-                state.editor = Some(Editor::Edit { original: lt.clone(), description: lt.description.clone(), pattern: pattern_text(lt) });
-                state.message = None;
+                state.edit_existing(Editor::Edit { original: lt.clone(), description: lt.description.clone(), pattern: pattern_text(lt) }, &doc.doc);
             }
             if ui.add_enabled(editable, egui::Button::new(crate::tl!("Rename..."))).clicked()
                 && let Some(lt) = lt
             {
-                state.editor = Some(Editor::Rename { original: lt.clone(), name: lt.name.clone() });
-                state.message = None;
+                state.edit_existing(Editor::Rename { original: lt.clone(), name: lt.name.clone() }, &doc.doc);
             }
             if ui.add_enabled(editable && !current.eq_ignore_ascii_case(&state.selected), egui::Button::new(crate::tl!("Delete"))).clicked()
                 && let Some(lt) = lt
             {
-                state.editor = Some(Editor::Delete(lt.clone()));
-                state.message = None;
+                state.edit_existing(Editor::Delete(lt.clone()), &doc.doc);
             }
         });
+        let editor_current = state.editor_is_current(&doc.doc);
         if let Some(edit) = &mut state.editor {
             ui.separator();
-            let (next, cancel) = editor(ui, edit, drawing);
+            let (next, cancel) = editor(ui, edit, drawing, editor_current);
             if let Some(next) = next {
                 actions.push(next);
             }
             if cancel {
                 state.editor = None;
+                state.editor_doc = None;
                 state.message = None;
             }
         }
@@ -464,10 +501,39 @@ mod tests {
 
     #[test]
     fn linetype_manager_small_positive_scale_stays_positive() {
-        for value in [0.00001, 0.000001, 1e-30] {
+        for value in [0.00001, 0.000001, 0.00006, 1.23456, 1e-30] {
             assert_eq!(fmt_scale(value).parse::<f64>().unwrap(), value);
         }
         assert_eq!(fmt_scale(1.25), "1.25");
+    }
+
+    #[test]
+    fn linetype_manager_refuses_actions_on_an_identically_recreated_definition() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let definition = json!({"define":{"name":"CUSTOM","pattern":[10,-5]}});
+        app.run("linetype", definition.clone()).unwrap();
+        let original = app.session.doc().unwrap().linetype("CUSTOM").unwrap().clone();
+        let mut state = State::default();
+        for params in [
+            json!({"define":{"name":"CUSTOM","replace":true,"description":"Stale"}}),
+            json!({"rename":{"from":"CUSTOM","to":"RENAMED"}}),
+            json!({"delete":"CUSTOM"}),
+        ] {
+            state.edit_existing(Editor::Delete(original.clone()), &app.session.state().unwrap().doc);
+            assert!(state.editor_is_current(&app.session.state().unwrap().doc));
+            app.run("linetype", json!({"delete":"CUSTOM"})).unwrap();
+            app.run("linetype", definition.clone()).unwrap();
+            assert_eq!(app.session.doc().unwrap().linetype("CUSTOM"), Some(&original));
+            assert!(!state.editor_is_current(&app.session.state().unwrap().doc));
+            apply_actions(&mut app, &mut state, vec![Action::new("linetype", params).finish()]);
+            assert!(state.message.is_some());
+            assert_eq!(app.session.doc().unwrap().linetype("CUSTOM"), Some(&original));
+            assert!(app.session.doc().unwrap().linetype("RENAMED").is_none());
+        }
+        state.edit_existing(Editor::Delete(original), &app.session.state().unwrap().doc);
+        apply_actions(&mut app, &mut state, vec![Action::new("linetype", json!({"delete":"CUSTOM"})).finish()]);
+        assert!(app.session.doc().unwrap().linetype("CUSTOM").is_none());
+        assert!(state.editor.is_none());
     }
 
     #[test]

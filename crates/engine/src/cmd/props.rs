@@ -1443,6 +1443,66 @@ mod tests {
     }
 
     #[test]
+    fn linetype_manager_removes_purged_references_from_all_saved_layers() {
+        for mode in ["manager", "purge", "wblock"] {
+            let mut s = Session::new();
+            s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+            s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED","locked":true})).unwrap();
+            s.execute("layerstate.save", &json!({"name":"S"})).unwrap();
+            s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+            let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+            s.execute("layiso", &json!({"handles":[h]})).unwrap();
+            match mode {
+                "manager" => {
+                    s.execute("layer.delete", &json!({"name":"GUIDE"})).unwrap();
+                    s.execute("linetype", &json!({"delete":"DASHED"})).unwrap();
+                    s.undo().unwrap();
+                    assert!(s.doc().unwrap().linetype("DASHED").is_some());
+                    assert_eq!(s.doc().unwrap().layer_states[0].layers.iter().find(|l| l.name == "GUIDE").unwrap().linetype, "DASHED");
+                    s.redo().unwrap();
+                }
+                "purge" => {
+                    s.execute("purge", &json!({"type":"all"})).unwrap();
+                }
+                _ => super::super::blocks::purge::purge_unused(s.doc_mut().unwrap()),
+            }
+            assert!(s.doc().unwrap().layer("GUIDE").is_none(), "{mode}");
+            assert!(s.doc().unwrap().linetype("DASHED").is_none(), "{mode}");
+            s.execute("layer.new", &json!({"name":"guide"})).unwrap();
+            for restore in ["layerstate.restore", "layerp", "layuniso"] {
+                s.execute(restore, &json!({"name":"S"})).unwrap();
+                let d = s.doc().unwrap();
+                let layer = d.layer("GUIDE").unwrap();
+                assert!(d.linetype(&layer.linetype).is_some(), "{mode}: {restore}");
+                assert!(layer.locked, "unrelated saved settings survive: {mode}: {restore}");
+            }
+        }
+    }
+
+    #[test]
+    fn linetype_manager_protects_dimension_style_names_with_whitespace() {
+        let mut s = Session::new();
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR"] {
+            s.execute("linetype", &json!({"define":{"name":name,"pattern":[2,-1]}})).unwrap();
+        }
+        let d = s.doc_mut().unwrap();
+        d.dim_styles[0].dim_linetype = " CUSTOM_DIM ".into();
+        d.dim_styles[0].ext_linetype1 = " CUSTOM_EXT1 ".into();
+        d.dim_styles[0].ext_linetype2 = " CUSTOM_EXT2 ".into();
+        d.header.set_str("DIMLTYPE", " CUSTOM_VAR ");
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR"] {
+            let before = s.doc().unwrap().clone();
+            assert!(s.execute("linetype", &json!({"delete":name})).is_err(), "{name}");
+            assert!(s.execute("linetype", &json!({"rename":{"from":name,"to":"FREE"}})).is_err(), "{name}");
+            assert_eq!(s.doc().unwrap(), &before);
+        }
+        s.execute("purge", &json!({"type":"linetypes"})).unwrap();
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR"] {
+            assert!(s.doc().unwrap().linetype(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
     fn linetype_manager_protects_dimension_variables_and_plot_styles() {
         let mut s = Session::new();
         for (var, name) in [("DIMLTYPE", "CUSTOM_DIM"), ("DIMLTEX1", "CUSTOM_EXT1"), ("DIMLTEX2", "CUSTOM_EXT2")] {

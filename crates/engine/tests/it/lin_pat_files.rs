@@ -90,6 +90,46 @@ fn dash_linetype_loads_from_a_file_and_the_library_at_the_command_line() {
     assert!(linetype_pattern(&s, "DASHED").is_some());
 }
 
+#[test]
+fn dash_linetype_refuses_a_reload_confirmed_after_the_definition_changed() {
+    let dir = TempDir::new("lin-pat-stale");
+    let changed = dir.file("changed.lin", "*MYDASH,Changed\nA,2,-2\n");
+    for recreate in [false, true] {
+        let mut s = Session::new();
+        let definition = json!({"define":{"name":"MYDASH","description":"Original","pattern":[1,-1]}});
+        s.execute("linetype", &definition).unwrap();
+        s.cmdline("-linetype").unwrap();
+        for line in ["l", "MYDASH", changed.as_str()] {
+            s.cmdline(line).unwrap();
+        }
+        assert!(s.current_prompt().unwrap().message.contains("Reload it?"));
+        s.execute("linetype", &json!({"delete":"MYDASH"})).unwrap();
+        if recreate {
+            s.execute("linetype", &definition).unwrap();
+        }
+        s.cmdline("y").unwrap();
+        assert_eq!(linetype_pattern(&s, "MYDASH"), recreate.then(|| vec![1.0, -1.0]));
+        assert!(s.log.iter().any(|l| l.contains("Load the linetypes again")), "{:?}", s.log);
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none());
+    }
+}
+
+#[test]
+fn dash_linetype_can_confirm_several_reloads_after_adding_a_new_type() {
+    let dir = TempDir::new("lin-pat-many");
+    let changed = dir.file("many.lin", "*ONE,New one\nA,3,-3\n*TWO,New two\nA,4,-4\n*THREE,Added\nA,5,-5\n");
+    let mut s = Session::new();
+    s.execute("linetype", &json!({"text":"*ONE,One\nA,1,-1\n*TWO,Two\nA,2,-2\n"})).unwrap();
+    s.cmdline("-linetype").unwrap();
+    for line in ["l", "*", changed.as_str(), "y", "y", ""] {
+        s.cmdline(line).unwrap();
+    }
+    assert_eq!(linetype_pattern(&s, "ONE"), Some(vec![3.0, -3.0]));
+    assert_eq!(linetype_pattern(&s, "TWO"), Some(vec![4.0, -4.0]));
+    assert_eq!(linetype_pattern(&s, "THREE"), Some(vec![5.0, -5.0]));
+}
+
 const PAT: &str = "*MYGRID,My grid\n0,0,0,0,.5\n90,0,0,0,.5\n*MYSTEPS,My steps\n0,0,0,.25,.25,.25,-.25\n";
 
 fn hatches(s: &Session) -> Vec<Hatch> {

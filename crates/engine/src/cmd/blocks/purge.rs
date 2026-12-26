@@ -256,13 +256,14 @@ fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     });
     let inside = entities(d).flat_map(|e| linetypes_inside(e));
     let layers = d.layers.iter().map(|l| l.linetype.clone());
-    let dims = d.dim_styles.iter().flat_map(|t| [t.dim_linetype.clone(), t.ext_linetype1.clone(), t.ext_linetype2.clone()]);
+    // The dimension renderer trims these names before looking them up.
+    let dims = d.dim_styles.iter().flat_map(|t| [&t.dim_linetype, &t.ext_linetype1, &t.ext_linetype2].map(|name| name.trim().to_string()));
     let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.clone()));
-    // Restoring layers skips names no longer in the drawing, so orphaned snapshots cannot
-    // bring a linetype back. In particular PURGE All can free a layer and then its linetype.
+    // Orphaned snapshots do not protect a linetype: PURGE All can free a layer and then
+    // its linetype. Removing the definition retires those saved references too.
     let saved_layers = d.layer_states.iter().flat_map(|s| s.layers.iter()).filter(|l| d.layer(&l.name).is_some()).map(|l| l.linetype.clone());
     let copies = super::super::layer::linetypes_in_copies(d);
-    let dim_vars = ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"].into_iter().map(|key| d.header.str(key, ""));
+    let dim_vars = ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"].into_iter().map(|key| d.header.str(key, "").trim().to_string());
     let plot_styles = d.plot_style_tables.iter().flat_map(|t| t.styles.iter()).filter_map(|style| style.linetype.clone());
     objects.chain(graphics).chain(inside).chain(layers).chain(saved_layers).chain(copies).chain(dims).chain(mlines).chain(dim_vars).chain(plot_styles)
 }
@@ -384,7 +385,7 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
         Kind::Layers => return Ok(call(s, "layer.delete", &json!({ "name": n })).is_ok()),
         Kind::TextStyles => return Ok(call(s, "style.delete", &json!({ "name": n })).is_ok()),
         Kind::Blocks => d.blocks.remove(name).is_some(),
-        Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, name),
+        Kind::Linetypes => remove_linetype(d, name),
         Kind::Dimstyles => retain(&mut d.dim_styles, |t| &t.name, name),
         Kind::MleaderStyles => retain(&mut d.mleader_styles, |t| &t.name, name),
         Kind::MlineStyles => retain(&mut d.mline_styles, |t| &t.name, name),
@@ -393,6 +394,22 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
         Kind::ZeroLength | Kind::EmptyText | Kind::Absent | Kind::All => false,
     };
     Ok(gone)
+}
+
+/// A deleted layer can later be recreated under the same name. Retire references to the
+/// purged definition in its saved settings so restoring them cannot revive a missing linetype.
+/// Keep the other layer properties, and make this part of the same undoable purge.
+fn remove_linetype(d: &mut Drawing, name: &str) -> bool {
+    if !retain(&mut d.linetypes, |t| &t.name, name) {
+        return false;
+    }
+    for layer in d.layer_states.iter_mut().flat_map(|state| state.layers.iter_mut()) {
+        if layer.linetype.eq_ignore_ascii_case(name) {
+            layer.linetype = "Continuous".into();
+        }
+    }
+    super::super::layer::rename_linetype_in_copies(d, name, "Continuous");
+    true
 }
 
 fn retain<T>(v: &mut Vec<T>, name: impl Fn(&T) -> &String, n: &str) -> bool {
@@ -417,7 +434,7 @@ pub(in crate::cmd) fn purge_unused(d: &mut Drawing) {
                     Kind::Blocks => d.blocks.remove(&name).is_some(),
                     Kind::Layers => retain(&mut d.layers, |l| &l.name, &name),
                     Kind::TextStyles => retain(&mut d.text_styles, |t| &t.name, &name),
-                    Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, &name),
+                    Kind::Linetypes => remove_linetype(d, &name),
                     Kind::Dimstyles => retain(&mut d.dim_styles, |t| &t.name, &name),
                     Kind::MleaderStyles => retain(&mut d.mleader_styles, |t| &t.name, &name),
                     Kind::MlineStyles => retain(&mut d.mline_styles, |t| &t.name, &name),

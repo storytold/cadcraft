@@ -1,6 +1,8 @@
 //! Linetypes from the user's own `.lin` files: LINETYPE `{load, file | text}` and the
 //! command-line -LINETYPE (`?`, `Load` from the built-in library or a file, `Set`).
 
+use std::sync::{Arc, Weak};
+
 use cadcraft_doc::library::files::parse_lin;
 use cadcraft_doc::{Drawing, Linetype};
 use serde_json::{Value, json};
@@ -153,11 +155,14 @@ pub(super) struct DashLinetype {
     names: String,
     /// Linetypes from the file that are already loaded, asked about one at a time.
     reloads: Vec<Linetype>,
+    /// Drawing on which the pending confirmations were based. A weak reference distinguishes
+    /// even a deleted and identically recreated definition, without keeping a drawing alive.
+    reload_doc: Weak<Drawing>,
 }
 
 impl DashLinetype {
     pub(super) fn new() -> Self {
-        DashLinetype { ask: Ask::Option, names: String::new(), reloads: Vec::new() }
+        DashLinetype { ask: Ask::Option, names: String::new(), reloads: Vec::new(), reload_doc: Weak::new() }
     }
 
     fn list(s: &mut Session) {
@@ -215,6 +220,7 @@ impl DashLinetype {
         }
         // `reloads` is asked from its end: reversed, the questions follow the file's order.
         self.reloads.reverse();
+        self.reload_doc = Arc::downgrade(&s.state()?.doc);
         self.ask = if self.reloads.is_empty() { Ask::Option } else { Ask::Reload };
         Ok(())
     }
@@ -269,6 +275,12 @@ impl Interactive for DashLinetype {
             }
             Ask::LoadFile => self.load(s, &t)?,
             Ask::Reload => {
+                if !self.reload_doc.ptr_eq(&Arc::downgrade(&s.state()?.doc)) {
+                    self.reloads.clear();
+                    self.ask = Ask::Option;
+                    s.echo("The drawing changed. Load the linetypes again to confirm reloading.");
+                    return Ok(Step::Continue);
+                }
                 let yes = !t.to_ascii_lowercase().starts_with('n');
                 if let Some(lt) = self.reloads.pop() {
                     let name = lt.name.clone();
@@ -276,6 +288,8 @@ impl Interactive for DashLinetype {
                         if needs_put(s.doc()?, &lt, true) {
                             let mut out = Loaded::default();
                             put(s.doc_mut()?, lt, true, &mut out);
+                            // Our own confirmed edit does not invalidate the next question.
+                            self.reload_doc = Arc::downgrade(&s.state()?.doc);
                             s.echo(format!("Linetype {name} reloaded."));
                         } else {
                             s.echo(format!("Linetype {name} unchanged."));
