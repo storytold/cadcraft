@@ -42,7 +42,7 @@ fn ok_waits_for_the_printer_list_then_prints() {
     // The page setup names a user plotter; a printer of its name is listed later.
     let mut s = Session::new();
     s.execute("plottermanager", &json!({ "action": "new", "name": "Office" })).unwrap();
-    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office" })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office", "paper": "A4" })).unwrap();
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
     set_system_printers(SystemPrinters {
         list: printers,
