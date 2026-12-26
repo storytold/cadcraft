@@ -331,3 +331,40 @@ fn names_outside_the_code_page_keep_a_tables_styles_and_formulas() {
         }
     }
 }
+
+/// One object of a DWG holds a limited amount of CADCraft's data, so a large table can lose its
+/// formulas there: the save then names that table, and only then.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_note_names_the_table_whose_formulas_are_not_kept() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let formulas = |t: &Table| t.cells.iter().flatten().filter(|c| c.formula.is_some()).count();
+    for version in [Version::R2000, Version::R2004, Version::R2007, Version::R2018] {
+        // Down to the last row that still fits: the note must agree with the file on both sides.
+        let (mut kept, mut lost) = (0, 2000);
+        while lost - kept > 1 {
+            let rows = usize::midpoint(kept, lost);
+            let row =
+                |r: usize| vec![TableCell::default(), TableCell { formula: Some(format!("=3.14*(A{}/2)^2&\"Ø门\"", r + 1)), ..Default::default() }];
+            let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; rows], cells: (0..rows).map(row).collect(), ..Table::default() };
+            let small = Table { row_heights: vec![8.0; 3], cells: (0..3).map(row).collect(), ..table.clone() };
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), EntityKind::Table(small)).unwrap();
+            let large = d.add(&Space::Model, Common::default(), EntityKind::Table(table)).unwrap();
+            let bytes = cadcraft_io::write_with(&d, "t.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
+            let back = cadcraft_io::read(&bytes, "t.dwg").unwrap();
+            let read: Vec<usize> =
+                back.model.iter().filter_map(|e| if let EntityKind::Table(t) = &e.kind { Some(formulas(t)) } else { None }).collect();
+            let notes = cadcraft_io::dwg_notes(&d, version);
+            if read == [3, rows] {
+                assert_eq!(notes, Vec::<String>::new(), "{version:?} {rows}");
+                kept = rows;
+            } else {
+                assert_eq!(read, [3, 0], "{version:?} {rows}");
+                assert!(matches!(notes.as_slice(), [n] if n.contains(&format!(": {}.", large.hex()))), "{version:?} {rows}: {notes:?}");
+                lost = rows;
+            }
+        }
+        assert!(kept > 3 && lost < 2000, "{version:?}: {kept}");
+    }
+}

@@ -9,7 +9,7 @@
 
 use cadcraft_color::Color;
 use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, Table, TableBreak, TableStyle};
-use craft_dxf::Tag;
+use craft_dxf::{Tag, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::dxf_ext::{APP, xdata, xdata_chunks};
@@ -249,6 +249,34 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
     }
     let Ok(json) = serde_json::to_string(&x) else { return Vec::new() };
     std::iter::once(TABLEX.to_string()).chain(xdata_chunks(&json)).collect()
+}
+
+/// Most bytes of one application's extended data on one object of a DWG: its size is a signed 16-bit
+/// number, and acadrust leaves out the whole of a larger one.
+pub(crate) const DWG_MAX_XDATA: usize = 32_767;
+
+/// Whether a table's xdata may take more than [`DWG_MAX_XDATA`] bytes in some DWG version. A byte of
+/// UTF-8 takes at most four there: two in UTF-16, and a character's escapes seven or fourteen.
+pub(crate) fn may_exceed_dwg(t: &Table) -> bool {
+    (table_xdata(t).iter().map(|s| s.len() + 1).sum::<usize>() + t.style.len() + 16) * 4 > DWG_MAX_XDATA
+}
+
+/// The handles of the tables among the written `tags` whose CADCraft xdata takes more than
+/// [`DWG_MAX_XDATA`] bytes in a DWG of `version`, which before 2007 stores it in `code_page`.
+pub(crate) fn tables_exceeding_dwg(tags: &[Tag], version: Version, code_page: &str) -> Vec<String> {
+    let encoded = |s: &str| craft_dxf::write_ascii_in_page(&[Tag::s(1000, s)], code_page).len();
+    let empty = encoded("");
+    let size = |t: &Tag| match t.code {
+        1000 if version >= Version::R2007 => 3 + 2 * t.str().encode_utf16().count(),
+        1000 => 4 + encoded(&t.str()) - empty,
+        1040 => 9,
+        _ => 3,
+    };
+    tags.chunk_by(|_, next| next.code != 0)
+        .filter(|r| r.first().is_some_and(|t| t.code == 0 && t.str() == "ACAD_TABLE"))
+        .filter(|r| xdata(r, APP).iter().map(size).sum::<usize>() > DWG_MAX_XDATA)
+        .filter_map(|r| r.iter().find(|t| t.code == 5).map(|t| t.str().to_string()))
+        .collect()
 }
 
 /// Apply a table's extra data from its xdata.

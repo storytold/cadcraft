@@ -1039,8 +1039,9 @@ fn json_chunks(json: &str) -> Vec<String> {
     chars.chunks(250).map(|c| c.iter().collect()).collect()
 }
 
-/// JSON text, escaped as by [`json_chunks`], split into `1000` strings that stay within the 255 bytes of a DWG before 2007 even when
-/// characters outside its code page are written as `\U+XXXX` escapes.
+/// JSON text, escaped as by [`json_chunks`], split into `1000` strings that stay within the 255
+/// bytes of a DWG before 2007 even when characters outside its code page are written as
+/// `\U+XXXX` escapes.
 pub(crate) fn xdata_chunks(json: &str) -> Vec<String> {
     let mut out = Vec::new();
     let (mut cur, mut cost) = (String::new(), 0usize);
