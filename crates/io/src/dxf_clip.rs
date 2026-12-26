@@ -16,8 +16,8 @@
 //! written. The record goes through DWG as it is.
 //!
 //! Reading takes the planar filters the model can hold out of the kept foreign data and puts them
-//! on the references ([`read`]); others (front/back clipping, non-planar extrusion, sheared boundary transform) stay
-//! foreign and are written back untouched. Writing adds the dictionaries and the filter of every
+//! on the references ([`read`]); others (front/back clipping, non-planar extrusion, a boundary transform that
+//! flattens the outline) stay foreign and are written back untouched. Writing adds the dictionaries and the filter of every
 //! clipped reference to a copy of the drawing's foreign data ([`prepare`]), which the raw-data
 //! writer (#528) then places on the reference.
 
@@ -242,15 +242,13 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
         0 => (Mat3::IDENTITY, Mat3::IDENTITY),
         _ => return None,
     };
-    // Reject sheared/skewed boundary transforms that cannot be losslessly represented.
-    // Scale-independent orthogonality check: |u . v| > 1e-4 * |u| * |v|
+    // A transform that flattens the outline has no usable inverse; how flat is judged without its scale.
     let u_len = (boundary_xf.a * boundary_xf.a + boundary_xf.b * boundary_xf.b).sqrt();
     let v_len = (boundary_xf.c * boundary_xf.c + boundary_xf.d * boundary_xf.d).sqrt();
     if u_len <= 1e-9 || v_len <= 1e-9 {
         return None;
     }
-    let dot = boundary_xf.a * boundary_xf.c + boundary_xf.b * boundary_xf.d;
-    if dot.abs() > 1e-4 * u_len * v_len {
+    if boundary_xf.det().abs() <= 1e-9 * u_len * v_len {
         return None;
     }
     let verts = vertices(&o.tags, count)?;
@@ -260,7 +258,7 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     }
     let net = boundary_xf.inverse()?.then(inverse);
     // Expand a 2-corner rectangle to 4 corners whenever the net transform from boundary space
-    // to block space introduces rotation, preserving its rotated orientation in block space.
+    // to block space turns or shears it: in the block it is not a rectangle along the axes.
     let rotated_rect;
     let net_rotated = net.b.abs() > 1e-9 || net.c.abs() > 1e-9;
     let outline = match raw_outline {
@@ -745,14 +743,33 @@ mod tests {
         assert!(clip.points[2].near(Vec2::new(-15.0, 15.0), 1e-9));
         assert!(clip.points[3].near(Vec2::new(-15.0, 20.0), 1e-9));
     }
-    /// Verifies `parse_filter` rejects sheared boundary matrices to preserve foreign data.
+    /// A sheared boundary transform gives the slanted outline, at any scale.
     #[test]
-    fn parse_filter_rejects_sheared_boundary_transform() {
-        let inverse = Mat3::IDENTITY;
-        // Non-orthogonal shear matrix: (x' = x + 0.5y, y' = y)
-        let shear = Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 };
-        let filter = make_test_filter(&inverse, &shear);
-        assert!(parse_filter(&filter, None).is_none(), "Sheared transforms must be rejected to stay foreign");
+    fn parse_filter_slants_the_outline_of_a_sheared_boundary_transform() {
+        for scale in [1.0, 1e-3, 1e3] {
+            let shear = Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 }.then(Mat3::scale(scale, scale));
+            let mut two = make_test_filter(&Mat3::IDENTITY, &shear);
+            let four = parse_filter(&two, None).unwrap();
+            for (p, q) in four.points.iter().zip([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]) {
+                assert!(shear.apply(*p).near(Vec2::new(q.0, q.1), 1e-9), "{scale}: {p:?}");
+            }
+            // The same rectangle by two opposite corners.
+            let corners = [70, 10, 20, 10, 20].into_iter().zip(["2", "0", "0", "10", "10"]).map(|(c, v)| raw(c, v));
+            two.tags.retain(|t| !matches!(t.code, 70 | 10 | 20));
+            two.tags.splice(2..2, corners);
+            let clip = parse_filter(&two, None).unwrap();
+            assert_eq!(clip.points.len(), four.points.len());
+            assert!(clip.points.iter().zip(&four.points).all(|(p, q)| p.near(*q, 1e-9)), "{scale}");
+        }
+    }
+
+    /// A transform that flattens the outline to a line stays foreign, at any scale.
+    #[test]
+    fn parse_filter_refuses_a_flattening_boundary_transform() {
+        for scale in [1.0, 1e-3, 1e3] {
+            let flat = Mat3 { a: scale, b: scale, c: scale, d: scale * (1.0 + 1e-12), e: 0.0, f: 0.0 };
+            assert!(parse_filter(&make_test_filter(&Mat3::IDENTITY, &flat), None).is_none(), "{scale}");
+        }
     }
 
     /// Verifies that an explicit boundary slice (e.g. inverted clip) is transformed correctly.
@@ -773,20 +790,6 @@ mod tests {
         assert!(clip.points[1].near(Vec2::new(-50.0, 0.0), 1e-9));
         assert!(clip.points[2].near(Vec2::new(-50.0, 10.0), 1e-9));
     }
-    /// Verifies that small-scale sheared transforms are rejected by the scale-independent guard.
-    #[test]
-    fn parse_filter_rejects_small_scale_sheared_boundary_transform() {
-        // WHY:
-        // A sheared transform with tiny scale factors (e.g. u = (0.001, 0), v = (0.0005, 0.001))
-        // yields a small absolute dot product (5e-7), which would bypass a naive absolute tolerance.
-        // The orthogonality guard is scale-independent (|u . v| > 1e-4 * |u| * |v|) so that
-        // non-orthogonal shears are consistently rejected across all coordinate scales.
-        let inverse = Mat3::IDENTITY;
-        let small_shear = Mat3 { a: 0.001, b: 0.0, c: 0.0005, d: 0.001, e: 0.0, f: 0.0 };
-        let filter = make_test_filter(&inverse, &small_shear);
-        assert!(parse_filter(&filter, None).is_none(), "Small-scale sheared transform must be rejected");
-    }
-
     fn with_normal(n: [&str; 3]) -> ForeignObject {
         let mut filter = make_test_filter(&Mat3::IDENTITY, &Mat3::IDENTITY);
         for (code, v) in [210, 220, 230].into_iter().zip(n) {
