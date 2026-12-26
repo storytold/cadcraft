@@ -1345,6 +1345,11 @@ fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     format!("{}: {} · {orientation} · {style}", shown(name), page.paper)
 }
 
+/// Whether a layout's page setup has a plot window, which SVG places and fits like PDF and PNG.
+fn plots_window(d: &cadcraft_doc::Drawing, layout: &str) -> bool {
+    d.layout(layout).is_some_and(|l| cadcraft_render::paper::saved_plot(&l.page).window.is_some())
+}
+
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
@@ -1365,6 +1370,10 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("device".into(), json!("None"));
                 o.insert("output".into(), json!("png"));
                 o.insert("resolution".into(), json!(dpi));
+                // A layout's SVG has no fit, centring or offset, except over a saved window.
+                if output == "svg" && st.target != "Model" {
+                    o.insert("previewOf".into(), json!("svg"));
+                }
                 o.insert("width".into(), json!(page.width_mm));
                 o.insert("height".into(), json!(page.height_mm));
                 o.insert("margins".into(), json!(page.margins_mm));
@@ -1793,6 +1802,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             Ok(d) if export && st.sheets.len() < 2 => export_params(d, &st, Some(dpi)),
             _ => preview_params(&st, dpi),
         };
+        // The preview shows it, but not why the ticked box does nothing.
+        if params.get("previewOf").is_some() && st.page.scale_to_fit && !app.session.doc().is_ok_and(|d| plots_window(d, &st.target)) {
+            info = format!("{info} · {}", crate::tl!("SVG draws the sheet at 1:1: Fit to paper does not apply"));
+        }
         crate::exchange::preview_plot(app, ctx, params, info, plot_dialog(export));
         return action;
     }
@@ -2083,6 +2096,13 @@ mod plot_dialog_tests {
             preview.get("center").is_none() && preview.get("offset").is_none(),
             "disabled SVG placement controls cannot affect preview output either"
         );
+        assert!(preview.get("previewOf").is_none(), "only a layout's sheet has a place in the SVG");
+        // A layout's preview is asked for as its SVG has the sheet (#5063), on an SVG device only.
+        st.target = "Layout1".into();
+        assert_eq!(plot_params(&st, Some(150.0))["previewOf"], json!("svg"));
+        assert!(plot_params(&st, None).get("previewOf").is_none());
+        apply_page_change(&mut st.page, "device", &json!("None"));
+        assert!(plot_params(&st, Some(150.0)).get("previewOf").is_none());
 
         st.target = "Layout1".into();
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
