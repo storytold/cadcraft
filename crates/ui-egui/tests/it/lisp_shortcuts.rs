@@ -5,7 +5,8 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::lisp::value::Value;
-use cadcraft_ui_egui::{CadApp, Services};
+use cadcraft_ui_egui::menus::Entry;
+use cadcraft_ui_egui::{CadApp, Services, context_menu};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -76,13 +77,20 @@ fn the_routine_runs_even_when_a_built_in_command_has_its_name() {
     // Enter repeats the routine, not LINE.
     press(&mut h, Key::Enter);
     assert_eq!((circles(h.state()), running(h.state())), (2, None));
+    // So does the shortcut menu's Repeat.
+    let repeat = context_menu::entries(h.state()).into_iter().flatten().find_map(|e| match e {
+        Entry::Item { label, id, .. } if label == "Repeat LINE" => Some(id),
+        _ => None,
+    });
+    context_menu::choose(h.state_mut(), &repeat.expect("a Repeat row"));
+    assert_eq!((circles(h.state()), running(h.state())), (3, None));
     // LINE itself is still LINE, and then the one Enter repeats, also with the routine gone.
     let app = h.state_mut();
     app.start("line");
     app.session.cancel();
     define(app, "(setq c:line nil)");
     press(&mut h, Key::Enter);
-    assert_eq!((circles(h.state()), running(h.state())), (2, Some("line")));
+    assert_eq!((circles(h.state()), running(h.state())), (3, Some("line")));
 }
 
 #[test]
@@ -100,7 +108,9 @@ fn a_cancelled_routine_that_switches_drawings_stops_the_key() {
     let mut h = harness(app);
     press(&mut h, Key::F4);
     assert!(h.state().session.lisp_running());
+    h.state_mut().cmd.buffer = "10,2".into();
     press(&mut h, Key::F6);
+    assert_eq!(h.state().cmd.buffer, "10,2", "no command started, so what was typed stays");
     assert_eq!(h.state().session.active, other, "the handler switched drawings");
     assert_eq!(circles(h.state()), 0, "the other drawing's routine does not run");
 }

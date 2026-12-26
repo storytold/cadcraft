@@ -819,8 +819,8 @@ impl CadApp {
     }
 
     /// Start the command `name` the drawing's LISP defines, for the shortcut a user gave it. In a
-    /// drawing that doesn't define it, nothing runs or is cancelled, the command line says why and this
-    /// is `false`.
+    /// drawing that doesn't define it, nothing runs or is cancelled and the command line says why.
+    /// `false` when the routine did not start.
     pub(crate) fn start_lisp(&mut self, name: &str) -> bool {
         // An expression still being worked out comes first: it can define the command, or drop it.
         self.session.lisp_settle_answer();
@@ -833,10 +833,11 @@ impl CadApp {
             self.paste.cancel();
         }
         self.sync_bars();
-        if let Err(e) = self.session.start_lisp(name) {
+        let started = self.session.start_lisp(name);
+        if let Err(e) = &started {
             self.session.echo(e.to_string());
         }
-        true
+        started.is_ok()
     }
 
     /// [`CadApp::start`], also returning the error echoed when the command is refused.
