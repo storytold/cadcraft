@@ -153,7 +153,7 @@ fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
 /// What the status bar says when [`place_by_corner`] took the drawing's corner.
 pub(crate) fn far_message(name: &str) -> String {
     crate::tf!(
-        "{name} is drawn far from its base point, so its lower left corner goes where you click. To keep its own coordinates, type 0,0.",
+        "{name} is drawn far from its base point, so its lower left corner goes where you click. To have it at its own coordinates, use INSERT with this name at 0,0 afterwards.",
         name = name
     )
     .to_string()
