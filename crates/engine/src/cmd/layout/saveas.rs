@@ -65,14 +65,14 @@ fn template_path(path: &str) -> Result<String> {
     }
 }
 
-/// The drawing a template of `layout` holds: `d` with that layout alone, an empty model space,
+/// The drawing a template of `layouts` holds: `d` with those layouts alone, an empty model space,
 /// and without the named objects nothing left in it uses.
-fn template_of(d: &Drawing, layout: &str) -> Result<Drawing> {
+pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
     t.detach_floor();
-    t.layouts.retain(|l| l.name == layout);
-    t.active_layout = Some(layout.to_string());
+    t.layouts.retain(|l| layouts.contains(&l.name));
+    t.active_layout = layouts.first().cloned();
     t.model = EntityStore::new();
     t.hidden_objects.clear();
     let gone: Vec<u32> = t.constraints.iter().filter(|c| c.refs.iter().any(|r| t.entity(r.handle).is_none())).map(|c| c.id).collect();
@@ -95,7 +95,7 @@ fn template_of(d: &Drawing, layout: &str) -> Result<Drawing> {
     }
     // PURGE runs on a session of its own, so the open drawing keeps everything.
     let mut scratch = Session::empty();
-    scratch.open_drawing(t, layout, None);
+    scratch.open_drawing(t, "template", None);
     for _ in 0..MAX_PURGE_PASSES {
         let r = super::super::blocks::purge::run(&mut scratch, &json!({ "type": "all" }))?;
         let purged = r.get("purged").and_then(Value::as_object).is_some_and(|o| o.values().any(|v| v.as_array().is_some_and(|a| !a.is_empty())));
@@ -122,7 +122,7 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     // A file is the drawing outside the Block Editor.
     let d = s.state()?.drawing();
     let name = layout_name("layout.saveas", d, &name)?;
-    let t = template_of(d, &name)?;
+    let t = template_of(d, std::slice::from_ref(&name))?;
     let hooks = io().ok_or_else(|| bad("layout.saveas", "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&t, &path).map_err(|e| bad("layout.saveas", e))?;
     let folder = super::super::file::new_folder(&path);
@@ -213,12 +213,13 @@ mod template_tests {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         };
         d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(viewport)).unwrap();
         let next = d.next_handle();
-        template_of(&d, "Layout1").unwrap();
+        template_of(&d, &["Layout1".to_string()]).unwrap();
         assert_eq!(d.next_handle(), next);
     }
 }
