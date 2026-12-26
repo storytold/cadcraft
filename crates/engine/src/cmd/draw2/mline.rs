@@ -306,9 +306,6 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(styles_value(d));
     }
     let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return Ok(styles_value(s.doc()?)) };
-    if !usable_mline_style_name(name) {
-        return Err(bad("mlstyle", "style names have up to 31 characters and none of <>/\\\":;?*|,=`"));
-    }
     if let Some(to) = str_param(p, "rename").map(str::trim) {
         if !usable_mline_style_name(to) {
             return Err(bad("mlstyle", "`rename` needs a name of up to 31 characters and none of <>/\\\":;?*|,=`"));
@@ -319,7 +316,9 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         if from.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) {
             return Err(other("The STANDARD multiline style can't be renamed."));
         }
-        if d.mline_style(to).is_some_and(|x| !x.name.eq_ignore_ascii_case(&from)) {
+        // STANDARD is there even when the file came without it.
+        let taken = to.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) || d.mline_style(to).is_some();
+        if taken && !to.eq_ignore_ascii_case(&from) {
             return Err(other(format!("A multiline style named {to} already exists.")));
         }
         if mline_style_in_use(d, &from) {
@@ -337,6 +336,10 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
     let elements = elements_param(p)?;
     let d = s.doc()?;
     let existing = d.mline_style(name).cloned();
+    // Only a new name: a style read from a file may have one that could not be typed here.
+    if existing.is_none() && !usable_mline_style_name(name) {
+        return Err(bad("mlstyle", "style names have up to 31 characters and none of <>/\\\":;?*|,=`"));
+    }
     let base = match (&existing, str_param(p, "copyFrom")) {
         (Some(st), _) => st.clone(),
         (None, Some(from)) => style_named(s, from)?,

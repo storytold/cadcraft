@@ -184,6 +184,8 @@ fn list_page(
             }
             if button(ui, !standard && !is_current, crate::tl!("Delete")) {
                 *action = Some(json!({ "delete": chosen.name }));
+                // A rename left open may be of this style.
+                next = Some(Page::List);
             }
         });
     });
@@ -196,10 +198,11 @@ fn list_page(
 
 fn rename_row(ui: &mut egui::Ui, d: &Drawing, from: &str, to: &mut String, st: &mut State, action: &mut Option<Value>) -> Option<Page> {
     let mut next = None;
+    let refused = name_refused(d, to, Some(from));
     ui.horizontal(|ui| {
         let r = ui.add(egui::TextEdit::singleline(to).desired_width(100.0)).accessible_name(crate::tl!("Name"));
         let name = to.trim();
-        let usable = usable_mline_style_name(name) && d.mline_style(name).is_none_or(|s| s.name.eq_ignore_ascii_case(from));
+        let usable = !name.is_empty() && refused.is_none();
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() || enter && usable {
             if name == from {
@@ -210,17 +213,42 @@ fn rename_row(ui: &mut egui::Ui, d: &Drawing, from: &str, to: &mut String, st: &
             }
         }
     });
+    if let Some(why) = refused {
+        notice(ui, why, Tokens::get().text_dim);
+    }
     next
 }
 
-/// "Copy of <style>", numbered when that is taken and cut to the 31 characters a name can have.
+/// Why a style can't be called `name`; `from` is the name of the one being renamed. An empty name
+/// is refused without a word.
+fn name_refused(d: &Drawing, name: &str, from: Option<&str>) -> Option<&'static str> {
+    let name = name.trim();
+    if name.is_empty() || from == Some(name) {
+        None
+    } else if !usable_mline_style_name(name) {
+        Some(crate::tl!("A name has up to 31 characters and none of < > / \\ \" : ; ? * | , = `"))
+    } else if listed(d, name) && !from.is_some_and(|f| f.eq_ignore_ascii_case(name)) {
+        Some(crate::tl!("A multiline style with this name already exists."))
+    } else {
+        None
+    }
+}
+
+/// Whether the list has a style called `name`: STANDARD always, also when the file came without it.
+fn listed(d: &Drawing, name: &str) -> bool {
+    name.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) || d.mline_style(name).is_some()
+}
+
+/// "Copy of <style>", numbered when that is taken, cut to the 31 characters a name can have and
+/// without those it can't (a style read from a file may have them).
 fn new_name(d: &Drawing, base: &str) -> String {
+    let base: String = base.chars().filter(|c| usable_mline_style_name(&format!("a{c}a"))).collect();
     let name = |i: usize| {
         let end = if i == 1 { String::new() } else { format!(" ({i})") };
         let start: String = format!("Copy of {base}").chars().take(31 - end.len()).collect();
         start.trim_end().to_string() + &end
     };
-    (1..1000).map(name).find(|n| d.mline_style(n).is_none()).unwrap_or_default()
+    (1..1000).map(name).find(|n| !listed(d, n)).unwrap_or_default()
 }
 
 /// The fields of the style being modified or created, beside its preview; returns the page to go to.
@@ -237,10 +265,10 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
         ui.end_row();
     });
     if e.create {
-        let taken = d.mline_style(&e.style.name).is_some();
-        usable = !taken && usable_mline_style_name(&e.style.name);
-        if taken {
-            notice(ui, crate::tl!("A multiline style with this name already exists."), Tokens::get().text_dim);
+        let refused = name_refused(d, &e.style.name, None);
+        usable = !e.style.name.trim().is_empty() && refused.is_none();
+        if let Some(why) = refused {
+            notice(ui, why, Tokens::get().text_dim);
         }
     }
     if e.in_use {
@@ -340,24 +368,25 @@ fn elements(ui: &mut egui::Ui, d: &Drawing, style: &mut MLineStyle, typed: &mut 
                 let n = i + 1;
                 let id = egui::Id::unique(("mlstyle_offset", i));
                 if let Some(text) =
-                    crate::parametric::named_expr_field(ui, id, &super::fmt_num(x.offset), &crate::tf!("Offset, element {number}", number = n), 70.0)
+                    crate::parametric::named_expr_commit(ui, id, &super::fmt_num(x.offset), &crate::tf!("Offset, element {number}", number = n), 70.0)
                 {
                     number(&text, |v| v.abs() < 1e12, crate::tl!("Offset: enter a valid number"), typed, |v| x.offset = v);
                 }
                 color(ui, egui::Id::unique(("mlstyle_color", i)), &mut x.color, &crate::tf!("Color, element {number}", number = n));
                 let names = ["ByLayer", "ByBlock"].into_iter().chain(d.linetypes.iter().map(|l| l.name.as_str()).filter(|n| !by_name(n)));
+                let shown = linetype_label(&x.linetype).to_string();
                 egui::ComboBox::from_id_salt(("mlstyle_linetype", i))
                     .width(100.0)
-                    .selected_text(x.linetype.clone())
+                    .selected_text(&shown)
                     .show_ui(ui, |ui| {
                         for name in names {
-                            if ui.selectable_label(x.linetype.eq_ignore_ascii_case(name), name).clicked() {
+                            if ui.selectable_label(x.linetype.eq_ignore_ascii_case(name), linetype_label(name)).clicked() {
                                 x.linetype = name.to_string();
                             }
                         }
                     })
                     .response
-                    .accessible_name(crate::tf!("Linetype, element {number}", number = n));
+                    .accessible_name(format!("{}: {shown}", crate::tf!("Linetype, element {number}", number = n)));
                 // A style has one element at least.
                 let button = ui.add_enabled(count > 1, egui::Button::new(crate::tl!("Remove")));
                 if button.accessible_name(crate::tf!("Remove, element {number}", number = n)).clicked() {
@@ -377,6 +406,17 @@ fn elements(ui: &mut egui::Ui, d: &Drawing, style: &mut MLineStyle, typed: &mut 
 
 fn by_name(linetype: &str) -> bool {
     linetype.eq_ignore_ascii_case("ByLayer") || linetype.eq_ignore_ascii_case("ByBlock")
+}
+
+/// A linetype's name as shown: ByLayer and ByBlock translated, the drawing's own as they are.
+fn linetype_label(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("ByLayer") {
+        crate::tl!("ByLayer")
+    } else if name.eq_ignore_ascii_case("ByBlock") {
+        crate::tl!("ByBlock")
+    } else {
+        name
+    }
 }
 
 /// What a number field was left with in this pass: a value it took, or why it was refused.
@@ -445,7 +485,7 @@ fn caps(ui: &mut egui::Ui, style: &mut MLineStyle, typed: &mut Typed) {
         for (i, (end, c)) in ends.into_iter().zip([&mut style.start_caps, &mut style.end_caps]).enumerate() {
             let id = egui::Id::unique(("mlstyle_angle", i));
             let shown = super::fmt_num(degrees(c.angle));
-            if let Some(text) = crate::parametric::named_expr_field(ui, id, &shown, &format!("{label}, {end}"), 50.0) {
+            if let Some(text) = crate::parametric::named_expr_commit(ui, id, &shown, &format!("{label}, {end}"), 50.0) {
                 let why = crate::tl!("Angle: enter 10 to 170 degrees");
                 number(&text, |v| CAP_ANGLES.contains(&v), why, typed, |v| c.angle = v.to_radians());
             }

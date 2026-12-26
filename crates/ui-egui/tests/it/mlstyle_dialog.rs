@@ -51,6 +51,7 @@ fn type_into(h: &mut Harness<'static, CadApp>, label: &str, text: &str) {
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(1);
+    h.key_press(Key::Backspace);
     h.get(by().label(label).role(Role::TextInput)).type_text(text);
     h.run_steps(2);
 }
@@ -103,11 +104,13 @@ fn a_refused_value_keeps_the_page_and_cancel_changes_nothing() {
     click(&mut h, "Wall");
     click(&mut h, "Modify...");
     check(&mut h, "Display joints");
-    // Leaving the field and OK are one click.
-    type_into(&mut h, "Angle, Start", "5");
-    click(&mut h, "OK");
-    h.get_by_label("Angle: enter 10 to 170 degrees");
-    assert_eq!(style(&h, "Wall"), before);
+    // Leaving the field and OK are one click. An emptied field is refused too.
+    for typed in ["5", ""] {
+        type_into(&mut h, "Angle, Start", typed);
+        click(&mut h, "OK");
+        h.get_by_label("Angle: enter 10 to 170 degrees");
+        assert_eq!(style(&h, "Wall"), before);
+    }
     click(&mut h, "Cancel");
     assert_eq!(style(&h, "Wall"), before);
     h.get_by_label("Modify...");
@@ -128,6 +131,30 @@ fn a_style_in_use_changes_only_its_description() {
     type_into(&mut h, "Description", "outer walls");
     click(&mut h, "OK");
     assert_eq!(style(&h, "Wall").unwrap().description, "outer walls");
+}
+
+/// A file can come without STANDARD, which the list shows all the same, and with a style whose
+/// name could not be typed.
+#[test]
+fn names_of_a_file() {
+    let mut h = manager(|app| {
+        app.session.doc_mut().unwrap().mline_styles = vec![MLineStyle { name: "a|b".into(), ..MLineStyle::default() }];
+    });
+    click(&mut h, "a|b");
+    click(&mut h, "New...");
+    let ok = |h: &Harness<'static, CadApp>| !h.get(by().label("OK").role(Role::Button)).accesskit_node().is_disabled();
+    assert!(ok(&h), "the name offered can be used");
+    type_into(&mut h, "Name", "standard");
+    assert!(!ok(&h));
+    h.get_by_label("A multiline style with this name already exists.");
+    click(&mut h, "Cancel");
+    click(&mut h, "Rename");
+    type_into(&mut h, "Name", "Standard");
+    assert!(!ok(&h));
+    // Deleting the style ends its rename.
+    click(&mut h, "Delete");
+    assert!(style(&h, "a|b").is_none());
+    assert!(h.query(by().label("OK").role(Role::Button)).is_none());
 }
 
 #[test]
