@@ -203,12 +203,30 @@ impl std::fmt::Debug for LispState {
     }
 }
 
+/// Where an input goes, as a paused routine counts it: noted before the input is fed, as a transparent command may
+/// end with it.
+#[derive(Clone, Copy)]
+pub(crate) struct InputTarget {
+    /// It is for a transparent command.
+    nested: bool,
+    /// [`Session::refusals`] before it.
+    refusals: u64,
+    /// The selection at the prompt kept it as a corner (of a window, a polygon or a fence).
+    pub(crate) corner: bool,
+}
+
 /// A routine on its way: the machine, what it waits for, and its undo step.
 struct Run {
     machine: Machine,
     /// The drawing it runs in.
     uid: u64,
     waiting: Option<Need>,
+    /// How many point modifiers were pending when the `pause` it waits at began.
+    pause_mods: usize,
+    /// Whether the `pause` it waits at began inside a transparent command.
+    pause_nested: bool,
+    /// Whether the `pause` it waits at began with a selection waiting for a corner (`"_W" pause pause`).
+    pause_corner: bool,
     /// A command-line expression: its value is printed at the end.
     print: bool,
     /// Undo label: the command (`c:` function) or "LISP".
@@ -364,6 +382,9 @@ impl Session {
             machine,
             uid,
             waiting: None,
+            pause_mods: 0,
+            pause_nested: false,
+            pause_corner: false,
             print,
             label,
             before,
@@ -552,6 +573,10 @@ impl Session {
                         continue;
                     }
                     run.waiting = Some(Need::Pause);
+                    run.pause_mods = self.pending_mods();
+                    run.pause_nested = self.suspended.is_some();
+                    // (the corner a transparent command of the routine's works out is for the selection it put aside)
+                    run.pause_corner = self.awaits_corner() || self.suspended_input.awaits_corner();
                     self.lisp.run = Some(run);
                     return;
                 }
@@ -836,14 +861,36 @@ impl Session {
         true
     }
 
-    /// After the running command took an input: a routine paused for it carries on.
-    pub(crate) fn lisp_after_command_input(&mut self) {
-        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause))) {
-            if let Some(r) = self.lisp.run.as_mut() {
-                r.waiting = None;
-                r.machine.resume(Value::Nil);
-            }
+    /// Where an input is about to go, for [`Self::lisp_after_command_input`].
+    pub(crate) fn input_target(&self) -> InputTarget {
+        InputTarget { nested: self.suspended.is_some(), refusals: self.refusals, corner: false }
+    }
+
+    /// After an input at the running command: a routine paused for it carries on. `to` is where the input went
+    /// ([`Self::input_target`], taken before it) and `taken` is what took it ([`Self::modifier_input`]). The pause
+    /// goes on waiting after an input the command refused, and after one for a transparent command started during the
+    /// pause. A point modifier the routine gave itself (`"_from" pause`) is what the pause waits for; one the user
+    /// added at the pause only helps to make its point, so it goes on waiting then too. In the same way a corner
+    /// answers a pause for a window the routine began, and not one for a whole selection.
+    pub(crate) fn lisp_after_command_input(&mut self, to: InputTarget, taken: Option<usize>) {
+        let pending = self.pending_mods();
+        let nested = self.suspended.is_some();
+        let refused = self.refusals != to.refusals;
+        let awaits_corner = self.awaits_corner();
+        let Some(r) = self.lisp.run.as_mut().filter(|r| matches!(r.waiting, Some(Need::Pause))) else { return };
+        let awaited = !to.nested || r.pause_nested;
+        let given = taken.is_some_and(|depth| depth <= r.pause_mods) || (to.corner && r.pause_corner);
+        if !refused && awaited && given {
+            r.waiting = None;
+            r.machine.resume(Value::Nil);
             self.lisp_drive();
+        } else {
+            // A modifier or a transparent command of the routine's own that is gone (a snap that found nothing,
+            // CAL ending with a value) is no longer waited for.
+            r.pause_mods = r.pause_mods.min(pending);
+            r.pause_nested &= nested;
+            // (inside a transparent command the selection is put aside, and comes back when that ends)
+            r.pause_corner &= nested || awaits_corner;
         }
     }
 

@@ -857,3 +857,44 @@ fn imlock_refuses_a_block_that_is_not_a_string_and_changes_nothing() {
         assert_eq!(stacks(&s), history, "{params} changed history");
     }
 }
+
+#[test]
+fn imlock_refuses_host_layout_image_during_bedit_and_keeps_block_and_current_drawing_edits() {
+    hooks();
+    let mut s = Session::new();
+    let (leaf, _) = block_with_image(&mut s, false);
+    let (common, kind) = image((10.0, 20.0), false);
+    let layout_img = s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), common, kind).unwrap();
+
+    // While BEDIT edits a block definition, host layouts are restored on BSAVE/BCLOSE, so
+    // changing a host layout image's lock must be refused without altering state or history.
+    s.execute("bedit", &json!({ "name": "TITLE" })).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let history = stacks(&s);
+    let e = s
+        .execute("imagepositionlock", &json!({ "handle": layout_img.hex(), "locked": true }))
+        .expect_err("host layout image lock change must be refused during BEDIT")
+        .to_string();
+    assert!(e.contains("BCLOSE"), "refusal tells the user to close the Block Editor: {e}");
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "refused IMLOCK changed the drawing");
+    assert_eq!(stacks(&s), history, "refused IMLOCK changed history");
+    assert_eq!(query(&mut s, layout_img)["locked"], json!(false), "read-only query still reports state");
+
+    // Locking the image inside the edited block still succeeds and survives BSAVE + BCLOSE.
+    let r = s.execute("imagepositionlock", &json!({ "handle": leaf.hex(), "locked": true })).unwrap();
+    assert_eq!((r["locked"].clone(), r["changed"].clone()), (json!(true), json!(true)));
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert!(locked(&s, leaf), "edited block image kept its lock after BCLOSE");
+    assert!(!locked(&s, layout_img), "host layout image stayed unlocked after BCLOSE");
+
+    // Once BEDIT is closed, locking the layout image succeeds; in BEDIT <Current Drawing>
+    // (where BSAVE keeps layouts), changing its lock also succeeds and survives BCLOSE.
+    let r = set_lock(&mut s, layout_img, true);
+    assert_eq!((r["locked"].clone(), r["changed"].clone()), (json!(true), json!(true)));
+    assert!(locked(&s, layout_img));
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    let r = set_lock(&mut s, layout_img, false);
+    assert_eq!((r["locked"].clone(), r["changed"].clone()), (json!(false), json!(true)));
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert!(!locked(&s, layout_img), "BEDIT <Current Drawing> keeps layout lock edits on save");
+}

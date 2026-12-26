@@ -1,6 +1,6 @@
 use super::{
     Accept, EntityKind, HAlign, Input, Interactive, MText, PolyVertex, Prompt, Result, Session, Step, Text, VAlign, Value, Vec2, added, bad, bool_or,
-    f64_or, lwpoly, number, point_req, str_param, v3,
+    f64_or, lwpoly, number, point_req, raised, str_param, v3,
 };
 
 /// Justification code → (halign, valign).
@@ -150,6 +150,8 @@ enum TextAsk {
 
 pub(super) struct TextM {
     at: Option<Vec2>,
+    /// The Z of the start point ([`Session::point_z`]): every line lies at it, as in AutoCAD.
+    z: f64,
     height: Option<f64>,
     rotation: Option<f64>,
     justify: (HAlign, VAlign),
@@ -166,6 +168,7 @@ impl TextM {
     pub(super) fn new(s: &Session) -> Self {
         TextM {
             at: None,
+            z: 0.0,
             height: None,
             rotation: None,
             justify: (HAlign::Left, VAlign::Baseline),
@@ -237,6 +240,7 @@ impl TextM {
             return false;
         }
         self.at = Some(at);
+        self.z = if t.insert.z.is_finite() { t.insert.z } else { 0.0 };
         self.height = Some(h);
         self.rotation = Some(r);
         self.justify = j;
@@ -327,6 +331,7 @@ impl Interactive for TextM {
             (None, _, _, Input::Keyword(k)) if k == "Style" => self.ask = Some(TextAsk::Style),
             (None, _, _, Input::Point(p)) => {
                 self.at = Some(p);
+                self.z = s.point_z();
                 // A fixed-height style isn't asked for a height.
                 self.height = fixed_height(s.doc()?, &self.style(s));
             }
@@ -355,7 +360,7 @@ impl Interactive for TextM {
                     return Err(crate::EngineError::Other("The next line would be placed beyond the drawing's limits.".into()));
                 }
                 let k = make_text(s, &self.style(s), at, &t, h, r, self.justify);
-                s.add_entity(k)?;
+                s.add_entity(raised(k, self.z))?;
                 self.line += 1;
                 if self.single_line {
                     return Ok(Step::Done);

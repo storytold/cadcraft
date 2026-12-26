@@ -773,20 +773,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         if !(pt_per_unit.is_finite() && pt_per_unit > 0.0) {
             return gen_window;
         }
-        // PDF strokes keep their paper-point width independent of the plot mapping; ordinary
-        // strokes therefore reach `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the
-        // generation view.
-        let stroke_reach = max_lineweight_mm * PT_PER_MM / pt_per_unit;
-        // Why: layout paper-space pens are converted to fills while the layout is built, at
-        // `sheet.unit_mm` per paper unit, and the plot mapping scales them afterwards; their
-        // full lineweight reach is therefore in paper-space units, not divided by plot scale.
-        // Use the larger of pen-fill and stroke reach so a downscaled layout keeps ordinary
-        // stroke hatch edges as well as pen-fill ones.
-        let reach = if space.is_paper() {
-            (max_lineweight_mm / unit_mm).max(stroke_reach) + STROKE_MARGIN_PT / pt_per_unit
-        } else {
-            stroke_reach + STROKE_MARGIN_PT / pt_per_unit
-        };
+        // PDF strokes keep their paper-point width independent of the plot mapping, and layout
+        // pens are laid out at the same plot scale (`Options::plot_scale`, #3944): both reach
+        // `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the generation view.
+        let reach = max_lineweight_mm * PT_PER_MM / pt_per_unit + STROKE_MARGIN_PT / pt_per_unit;
         gen_window.expand(reach)
     });
     let mut ropts = cadcraft_render::Options {
@@ -800,6 +790,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         lineweights,
         view_height: 0.0,
         plot_style_table,
+        plot_scale: 1.0,
         view: gen_view,
         on_screen: false,
         skip_viewport: None,
@@ -819,7 +810,9 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
+    // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
+    let pen_scale = if fit && window.is_none() { 1.0 } else { est };
+    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts });
     let b = window_bounds.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, o.scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
@@ -2415,8 +2408,8 @@ mod saved_setup_tests {
         );
     }
 
-    /// A pen fill on a layout is already converted to paper-space geometry before the plot
-    /// mapping, so its generation margin must be in layout units, not divided by plot scale.
+    /// A pen fill on a layout is laid out at the plot scale (#3944): at 10:1 a 1 mm pen is 0.1
+    /// layout units wide, so a hatch just outside the window still reaches it and is generated.
     #[test]
     fn a_layout_pen_fill_with_a_saved_scale_still_generates_its_hatch() {
         let mut d = Drawing::new_metric();
@@ -2439,7 +2432,7 @@ mod saved_setup_tests {
         });
         d.plot_style_tables.push(table);
         d.layers[0].lineweight = Lineweight::Mm100(100);
-        let square = [(0.0, 10.2), (10.0, 10.2), (10.0, 10.4), (0.0, 10.4)];
+        let square = [(0.0, 10.02), (10.0, 10.02), (10.0, 10.04), (0.0, 10.04)];
         let hatch = cadcraft_doc::Hatch {
             pattern: "_USER".into(),
             solid: false,
@@ -2459,7 +2452,7 @@ mod saved_setup_tests {
             background: None,
             pattern_lines: vec![cadcraft_doc::library::PatternLine {
                 angle: 0.0,
-                origin: (0.0, 10.3),
+                origin: (0.0, 10.03),
                 delta: (0.0, 1000.0),
                 dashes: Vec::new(),
                 file: None,
