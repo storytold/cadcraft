@@ -8,7 +8,7 @@ use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{HatchSettings, boundary_loops, boundary_object, boundary_objects_kept, loops_at};
+use super::{HatchSettings, MAX_OPEN_CURVES, boundary_loops, boundary_object, boundary_objects_kept, counts_as_open, loops_at};
 use crate::cmd::{bad, points_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -230,12 +230,24 @@ impl Interactive for HatchPickM {
                 }
             }
             (PickMode::Objects, Input::Pick(hs)) => {
-                let room = MAX_PICKS.saturating_sub(self.count());
                 let picked: HashSet<Handle> = self.objects().into_iter().collect();
-                // Closed objects, and open curves that may close a boundary with other picks.
+                // Closed objects, and open curves that may close a boundary with other picks. Each
+                // kind has its own limit, so many LINEs leave the room closed objects need.
                 let taken: Vec<Handle> = {
                     let d = s.doc()?;
-                    hs.iter().copied().filter(|h| !picked.contains(h) && d.entity(*h).is_some_and(|e| boundary_object(d, e))).take(room).collect()
+                    let open_before = picked.iter().filter(|h| d.entity(**h).is_some_and(|e| counts_as_open(d, e))).count();
+                    let mut room = [MAX_PICKS.saturating_sub(picked.len() - open_before), MAX_OPEN_CURVES.saturating_sub(open_before)];
+                    let mut taken = Vec::new();
+                    for h in &hs {
+                        let Some(e) = d.entity(*h).filter(|e| !picked.contains(h) && boundary_object(d, e)) else { continue };
+                        let [closed_room, open_room] = &mut room;
+                        let room = if counts_as_open(d, e) { open_room } else { closed_room };
+                        if *room > 0 {
+                            *room -= 1;
+                            taken.push(*h);
+                        }
+                    }
+                    taken
                 };
                 let kept: HashSet<Handle> = taken.iter().copied().collect();
                 let others = hs.iter().filter(|h| !kept.contains(h) && !picked.contains(h)).count();

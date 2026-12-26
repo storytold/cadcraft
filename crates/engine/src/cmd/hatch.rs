@@ -2623,6 +2623,33 @@ mod tests {
         assert!(r.is_ok(), "{r:?}");
     }
 
+    /// Review of #3916: as many separate LINEs as HATCHPICK takes leave room for a closed object,
+    /// picked with them or after them.
+    #[test]
+    fn hatchpick_keeps_a_closed_object_beside_as_many_lines_as_it_takes() {
+        for together in [true, false] {
+            let mut s = Session::new();
+            for i in 0..MAX_OPEN_CURVES {
+                let x = 100.0 + 3.0 * i as f64;
+                s.execute("line", &json!({ "points": [[x, 0], [x + 1.0, 0]] })).unwrap();
+            }
+            let lines = s.doc().unwrap().model.handles();
+            s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+            let rect = *s.doc().unwrap().model.handles().last().unwrap();
+            s.start("hatchpick").unwrap();
+            s.input(Input::Text("Objects".into())).unwrap();
+            if together {
+                s.input(Input::Pick(lines.iter().copied().chain([rect]).collect())).unwrap();
+            } else {
+                s.input(Input::Pick(lines)).unwrap();
+                s.input(Input::Pick(vec![rect])).unwrap();
+            }
+            s.input(Input::Enter).unwrap();
+            let kept = s.hatch_picks.as_ref().map(|p| p.handles.clone()).unwrap_or_default();
+            assert_eq!(kept, [rect], "together: {together}");
+        }
+    }
+
     /// Review of #3916: open curves in Model and in a layout don't make one boundary.
     #[test]
     fn open_curves_in_two_spaces_are_refused() {
