@@ -198,6 +198,7 @@ mod multiline_attributes;
 mod named_viewports;
 mod named_views;
 mod ncopy_keeps_z;
+mod ncopy_stretched;
 mod non_finite_edits;
 mod number_case_text;
 mod off_layer_reference;

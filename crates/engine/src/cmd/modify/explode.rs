@@ -19,7 +19,7 @@ fn placed_ellipse(ell: GEllipse, m: &Mat3, z: f64) -> Option<EntityKind> {
 /// reference whose X and Y scales differ), where its own kind can't hold the result: a circle
 /// or an arc becomes an ellipse or an elliptical arc, a polyline with arc segments (and no
 /// widths) its lines and elliptical arcs. `None`: the object transforms as itself.
-fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
+pub(crate) fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
     let circular = |center: Vec2, radius: f64, start: f64, end: f64| GEllipse { center, major: Vec2::X * radius, ratio: 1.0, start, end };
     let kinds = match &be.kind {
         EntityKind::Circle(c) => vec![placed_ellipse(GEllipse::full(c.center.xy(), Vec2::X * c.radius, 1.0), m, c.center.z)?],

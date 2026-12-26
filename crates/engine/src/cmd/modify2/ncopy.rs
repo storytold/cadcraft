@@ -2,7 +2,7 @@ use super::{
     Accept, Common, EntityKind, Handle, Input, Interactive, MAX_BLOCK_DEPTH, MAX_GEN, Mat3, Prompt, Result, Session, Step, Value, Vec2, bad, curves,
     json, other, point_param, push_entity, targets,
 };
-use crate::cmd::modify::place_at;
+use crate::cmd::modify::{place_at, stretched_pieces};
 use crate::snap::plan_z;
 
 // =====================================================================================
@@ -12,6 +12,10 @@ use crate::snap::plan_z;
 /// Block entities one NCOPY may visit in all, leaves or not: references to shared, empty or
 /// repeated sub-blocks multiply the visits (not the leaves) with each level of nesting.
 const MAX_VISITS: usize = 1_000_000;
+
+/// A nested object as its block reference draws it: more than one piece where the reference scales
+/// it unevenly and its own kind can't hold the result (a polyline with arcs).
+type Leaf = Vec<(Common, EntityKind)>;
 
 /// The leaf objects of a block reference in world coordinates (nested references expanded). `z` is
 /// the height of the insertion point and the Z scale, as [`plan_z`] gives them; `None` leaves the
@@ -23,13 +27,14 @@ fn nested_leaves(
     z: Option<(f64, f64)>,
     depth: usize,
     visits: &mut usize,
-    out: &mut Vec<(Common, EntityKind)>,
+    out: &mut Vec<Leaf>,
 ) -> Result<()> {
     if depth >= MAX_BLOCK_DEPTH || out.len() >= MAX_GEN {
         return Ok(());
     }
     let Some(b) = d.block(&ins.block) else { return Ok(()) };
     let mm = m.then_before(ins.transform(b.base.xy()));
+    let stretched = mm.similarity_scale().is_none();
     // The block's own coordinates, where the references nested in it are placed.
     let inside = z.map(|(at, f)| (at - f * b.base.z, f));
     for e in b.entities.iter() {
@@ -44,19 +49,24 @@ fn nested_leaves(
             }
             EntityKind::AttDef(_) => {}
             k => {
-                let mut copy = (**e).clone();
-                copy.kind.transform(&mm);
+                let mut pieces = stretched.then(|| stretched_pieces(e, &mm)).flatten().unwrap_or_else(|| {
+                    let mut copy = (**e).clone();
+                    copy.kind.transform(&mm);
+                    vec![copy]
+                });
                 if let Some(z) = z {
-                    place_at(z, b.base.z, k, &mut copy);
+                    pieces.iter_mut().for_each(|copy| place_at(z, b.base.z, k, copy));
                 }
-                out.push((copy.common, copy.kind));
+                // The pieces count too: a file can repeat a polyline with many arcs.
+                *visits = visits.saturating_add(pieces.len().saturating_sub(1));
+                out.push(pieces.into_iter().map(|copy| (copy.common, copy.kind)).collect());
             }
         }
     }
     Ok(())
 }
 
-fn leaves_of(s: &Session, h: Handle, visits: &mut usize) -> Result<Vec<(Common, EntityKind)>> {
+fn leaves_of(s: &Session, h: Handle, visits: &mut usize) -> Result<Vec<Leaf>> {
     let e = curves::entity(s, h)?;
     let EntityKind::Insert(ins) = &e.kind else { return Err(other("Select a block reference.")) };
     let mut out = Vec::new();
@@ -64,8 +74,9 @@ fn leaves_of(s: &Session, h: Handle, visits: &mut usize) -> Result<Vec<(Common, 
     Ok(out)
 }
 
-fn nearest_leaf(leaves: Vec<(Common, EntityKind)>, p: Vec2) -> Option<(Common, EntityKind)> {
-    leaves.into_iter().min_by(|a, b| curves::kind_distance(&a.1, p).total_cmp(&curves::kind_distance(&b.1, p)))
+fn nearest_leaf(leaves: Vec<Leaf>, p: Vec2) -> Option<Leaf> {
+    let distance = |leaf: &Leaf| leaf.iter().map(|(_, k)| curves::kind_distance(k, p)).fold(f64::INFINITY, f64::min);
+    leaves.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 fn place_copies(s: &mut Session, items: &[(Common, EntityKind)], delta: Vec2) -> Result<Vec<Handle>> {
@@ -84,8 +95,8 @@ pub(super) fn run_ncopy(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("ncopy", "`handle` (block reference) is required"))?;
     let leaves = leaves_of(s, h, &mut 0)?;
     let items: Vec<(Common, EntityKind)> = match point_param(p, "pick") {
-        Some(q) => nearest_leaf(leaves, q).into_iter().collect(),
-        None => leaves,
+        Some(q) => nearest_leaf(leaves, q).unwrap_or_default(),
+        None => leaves.into_iter().flatten().collect(),
     };
     if items.is_empty() {
         return Err(other("The block reference has no nested objects."));
@@ -133,9 +144,11 @@ impl Interactive for NcopyM {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
                     let leaf = nearest_leaf(leaves_of(s, h, &mut self.visits)?, p).ok_or_else(|| other("Nothing nested there."))?;
-                    s.echo(format!("Nested object: {}", leaf.1.type_name()));
+                    if let Some((_, kind)) = leaf.first() {
+                        s.echo(format!("Nested object: {}", kind.type_name()));
+                    }
                     if self.items.len() < MAX_GEN {
-                        self.items.push(leaf);
+                        self.items.extend(leaf);
                     }
                     Ok(Step::Continue)
                 }
