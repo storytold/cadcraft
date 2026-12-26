@@ -183,6 +183,7 @@ mod mirror_degenerate_line;
 mod mirror_hatch_direction;
 mod mirror_text;
 mod mleader_content;
+mod mleader_entmod;
 mod mleader_properties;
 mod mleader_remember;
 mod mleader_text_edit;

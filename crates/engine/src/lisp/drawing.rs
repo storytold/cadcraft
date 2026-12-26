@@ -1286,6 +1286,53 @@ fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
     listed.len() > 1 && listed.len() == own.len() && listed.iter().zip(own).all(|(l, o)| l.code == o.code && same(l.f64(), o.f64()))
 }
 
+/// The groups of a MULTILEADER that hold a handle: styles (340, 343) and block content (341,
+/// 344).
+fn mleader_handles(list: &Value) -> Result<Vec<(i32, String)>, LispError> {
+    Ok(list_to_groups(list)?.1.iter().filter(|t| matches!(t.code, 340 | 341 | 343 | 344)).map(|t| (t.code, t.str())).collect())
+}
+
+/// A multileader's list names no multileader style, text style or block, so what is read from
+/// `list` has defaults there (#1662's lists are built without the file's handle tables). Where
+/// the read value equals what the object's own `entget` list reads as, the caller changed
+/// nothing and the object's value stays. False when `list` gives a handle that `entget` did not:
+/// it can't be looked up, so the change is refused rather than dropped.
+fn keep_unlisted_mleader(
+    ctx: &Ctx<'_>,
+    list: &Value,
+    old: &Entity,
+    new: &mut cadcraft_doc::MLeader,
+    was: &cadcraft_doc::MLeader,
+) -> Result<bool, LispError> {
+    let Ok(d) = ctx.s.doc() else { return Ok(false) };
+    let (kind, mut tags) = (codec()?.groups)(d, old);
+    convert_angles(&kind, &mut tags, f64::to_radians);
+    let mut items = vec![Value::cons(Value::Int(0), Value::str(&kind))];
+    items.extend(groups_to_list(&tags));
+    let own = Value::list(items);
+    let given = mleader_handles(&own)?;
+    if mleader_handles(list)?.iter().any(|h| !given.contains(h)) {
+        return Ok(false);
+    }
+    let (_, _, cadcraft_doc::EntityKind::MLeader(base), _) = entity_from_list(ctx, &own)? else { return Ok(false) };
+    macro_rules! keep {
+        ($new:expr, $base:expr, $was:expr, $($field:ident),+) => {
+            $(if $new.$field == $base.$field {
+                $new.$field.clone_from(&$was.$field);
+            })+
+        };
+    }
+    // Text and block are one content: a list that leaves it alone keeps all of it.
+    if new.text == base.text && new.block == base.block {
+        new.text.clone_from(&was.text);
+        new.block.clone_from(&was.block);
+    } else if let (Some(n), Some(b), Some(w)) = (&mut new.text, &base.text, &was.text) {
+        keep!(n, b, w, insert, height, width, attach, rotation, style, contents, line_spacing, line_spacing_exact, columns, background);
+    }
+    keep!(new, base, was, leaders, landing, dogleg, style, arrow_size, spline);
+    Ok(true)
+}
+
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
@@ -1347,6 +1394,11 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             return Ok(Flow::Value(Value::Nil));
         }
         common.set_image_position_locked(true);
+    }
+    if let (cadcraft_doc::EntityKind::MLeader(new), cadcraft_doc::EntityKind::MLeader(was)) = (&mut kind, &old.kind)
+        && !keep_unlisted_mleader(ctx, list, &old, new, was)?
+    {
+        return Ok(Flow::Value(Value::Nil));
     }
     // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
     // tables, which a list has not: they are kept from the leader, and a list that gives a

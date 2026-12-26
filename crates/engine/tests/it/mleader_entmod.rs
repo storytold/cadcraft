@@ -1,0 +1,104 @@
+//! `entmod` of a multileader's own `entget` list keeps what the list names by handle: the
+//! multileader style, the text style, the content block and its attribute values.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::doc::{EntityKind, MLeader};
+use serde_json::json;
+
+/// A session with `entget` / `entmod` and a current multileader style "Callout" that writes in
+/// the text style "Notes".
+fn session() -> Session {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    s.execute("style", &json!({"name": "Notes"})).unwrap();
+    s.execute("mleaderstyle", &json!({"name": "Callout", "textStyle": "Notes", "current": true})).unwrap();
+    s
+}
+
+fn last_mleader(s: &Session) -> MLeader {
+    match &s.doc().unwrap().model.iter().last().unwrap().kind {
+        EntityKind::MLeader(m) => m.clone(),
+        other => panic!("not a multileader: {other:?}"),
+    }
+}
+
+/// `entmod` of the last object's list as `entget` gave it, which must be accepted.
+fn put_back(s: &mut Session) {
+    let r = s.execute("lisp", &json!({"code": "(if (entmod (entget (entlast))) 1 0)"})).unwrap();
+    assert_eq!(r["value"], json!("1"), "{r}");
+}
+
+#[test]
+fn entmod_keeps_a_multileaders_style_and_text_style() {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    put_back(&mut s);
+    let m = last_mleader(&s);
+    let t = m.text.expect("text content");
+    assert_eq!((m.style.as_str(), t.style.as_str(), t.contents.as_str()), ("Callout", "Notes", "note"));
+}
+
+fn lisp(s: &mut Session, code: &str) -> serde_json::Value {
+    s.execute("lisp", &json!({ "code": code })).unwrap()["value"].clone()
+}
+
+#[test]
+fn entmod_takes_new_text_and_keeps_the_rest() {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    let mut expected = last_mleader(&s);
+    expected.text.as_mut().unwrap().contents = "changed".into();
+    let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 304 \"changed\") (assoc 304 e) e)) 1 0)";
+    assert_eq!(lisp(&mut s, code), json!("1"));
+    assert_eq!(last_mleader(&s), expected);
+}
+
+#[test]
+fn entmod_refuses_a_handle_that_entget_did_not_give() {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    let before = last_mleader(&s);
+    let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 340 \"1F\") (assoc 340 e) e)) 1 0)";
+    assert_eq!(lisp(&mut s, code), json!("0"));
+    assert_eq!(last_mleader(&s), before);
+}
+
+#[test]
+fn entmod_keeps_a_multileaders_block_and_attribute_values() {
+    let mut s = session();
+    s.execute("attdef", &json!({"tag": "NO", "default": "1", "at": [0, 0], "height": 1})).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({"name": "TAG", "base": [0, 0], "handles": hs, "keep": "delete"})).unwrap();
+    // A reference of the block gives the attribute as the content holds it; it is then removed.
+    s.execute("insert", &json!({"name": "TAG", "at": [10, 5], "attribs": {"NO": "42"}})).unwrap();
+    let (reference, attribs) = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some((e.handle, i.attribs.clone())) } else { None })
+        .unwrap();
+    s.execute("erase", &json!({"handles": [reference.hex()]})).unwrap();
+    s.execute("mleader", &json!({"points": [[0, 0], [10, 5]], "block": "TAG", "blockAttach": "insertion"})).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::MLeader(m) = &mut e.kind
+                && let Some(b) = &mut m.block
+            {
+                b.attribs = attribs;
+            }
+        })
+        .unwrap();
+    let values = |m: &MLeader| {
+        m.block.as_ref().map(|b| (b.block.clone(), b.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<Vec<_>>()))
+    };
+    let expected = Some(("TAG".to_string(), vec![("NO".to_string(), "42".to_string())]));
+    let before = last_mleader(&s);
+    assert_eq!(values(&before), expected, "before entmod");
+    put_back(&mut s);
+    assert_eq!(values(&last_mleader(&s)), expected);
+    assert_eq!(last_mleader(&s), before);
+}

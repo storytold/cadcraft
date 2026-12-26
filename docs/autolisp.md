@@ -176,7 +176,10 @@ the list has, so call `entget` again before the next `entmod` of that hatch: giv
 once more, `entmod` draws the lines in it. A hatch's list doesn't hold the objects its loops
 were made from, so `entmod` keeps them while the list leaves the hatch associative (71), every
 loop with its outline and role (92) and the elevation it had; a list that changes any of those
-leaves the hatch not associative. A hatch made by `entmake` is not associative either. `(regapp "APP")` returns the name
+leaves the hatch not associative. A hatch made by `entmake` is not associative either. A
+multileader's list names no multileader style, text style or block and holds no attribute
+values, so `entmod` keeps the ones the multileader has; it answers nil when the list gives a
+handle for one (340, 341, 343 or 344) that `entget` did not. `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
