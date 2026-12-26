@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignKey, ForeignObject};
 use cadcraft_doc::geom::{Vec2, Vec3, norm_angle};
-use cadcraft_doc::{AnnoScale, Attrib, Drawing, Entity, EntityKind, Handle, MText, MTextColumns, RawTag, Text};
+use cadcraft_doc::{AnnoScale, Attrib, Drawing, Entity, EntityKind, HAlign, Handle, MText, MTextColumns, RawTag, Text};
 use craft_dxf::Tag;
 
 use super::{Recs, handle, head, is_default, raw, top_owner, up, written_scale};
@@ -301,7 +301,10 @@ fn text_context(d: &Drawing, old: &[RawTag], then: &Text, (now, drawn): (&Text, 
         let repeated = point(old, 11).is_some_and(|p| p != Vec2::ZERO);
         // The baseline of aligned and fit text can be longer at that scale: it changes as the
         // text's own did.
-        let read = then.align_pt.zip(point(old, 11)).filter(|(_, q)| !by_alignment(then) && *q != Vec2::ZERO).map(|(p, q)| (p.xy() - from, q - was));
+        // Such text always has a second point, so 0,0 is one like any other.
+        let two_points = matches!(then.halign, HAlign::Aligned | HAlign::Fit);
+        let read = then.align_pt.zip(point(old, 11)).filter(|(_, q)| two_points || !by_alignment(then) && *q != Vec2::ZERO);
+        let read = read.map(|(p, q)| (p.xy() - from, q - was));
         let second = now.align_pt.map(|p| {
             let line = p.xy() - to;
             let line = match read.filter(|(a, b)| a.len() > 1e-9 && b.len() > 1e-9) {

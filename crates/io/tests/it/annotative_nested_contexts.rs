@@ -305,6 +305,25 @@ fn a_fit_text_s_baseline_keeps_its_length_at_every_scale() {
     }
 }
 
+/// The baseline of fit text can end at 0,0: that is its second point, not a missing one.
+#[test]
+fn a_fit_text_ending_at_the_origin_keeps_its_length() {
+    let source = fixture()
+        .replace("\n72\n2\n", "\n72\n5\n")
+        .replace("\n70\n2\n50\n0\n", "\n70\n5\n50\n0\n")
+        .replace("\n10\n16\n20\n0\n", "\n10\n-14\n20\n0\n")
+        .replace("\n10\n-40\n20\n0\n", "\n10\n-70\n20\n0\n")
+        .replace("\n11\n30\n21\n0\n", "\n11\n0\n21\n0\n");
+    let was = both(&source, RIGHT);
+    assert!(was.iter().all(|t| at(t, 11) == Vec2::ZERO && at(t, 10) != Vec2::ZERO));
+    let by = Vec2::new(1.0, 2.0);
+    let text = edited_in(read_dxf(source.as_bytes()).unwrap(), RIGHT, |k| k.transform(&Mat3::translate(by)));
+    for (t, was) in both(&text, RIGHT).iter().zip(&was) {
+        close(at(t, 11), by);
+        close(at(t, 10), at(was, 10) + by);
+    }
+}
+
 #[test]
 fn text_whose_default_scale_was_deleted_is_no_longer_annotative() {
     let without = |name: &str| {
