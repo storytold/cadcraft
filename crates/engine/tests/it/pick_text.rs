@@ -8,11 +8,12 @@ use cadcraft_engine::render;
 use cadcraft_engine::select::pick;
 use serde_json::json;
 
-/// The last entity of `kind` and the box (centre, half size along the text, angle) of its words.
+/// The last entity of `kind` and the box (centre, half size along the text, angle) of its words, as
+/// drawn at the current annotation scale.
 fn text_of(s: &Session, kind: &str) -> (Handle, Vec2, Vec2, f64) {
     let d = s.doc().unwrap();
     let e = d.model.iter().filter(|e| format!("{:?}", e.kind).starts_with(kind)).last().unwrap();
-    let (pts, angle): (Vec<Vec2>, f64) = match &e.kind {
+    let (pts, angle): (Vec<Vec2>, f64) = match &d.anno_shown(e) {
         EntityKind::Dimension(dm) => {
             let g = render::dimension_in(d, dm);
             (g.text.iter().flatten().chain(g.text_glyphs.iter().flatten().flatten()).copied().collect(), g.text_angle)
@@ -51,6 +52,38 @@ fn dimension_and_multileader_text_is_picked_anywhere_on_its_words() {
     for (u, v) in [(0.0, 0.0), (0.4, 0.2), (-0.8, -0.6)] {
         assert_eq!(pick(d, &Space::Model, at(c, half, angle, u, v), half.y * 0.01), Some(h), "leader text ({u}, {v})");
     }
+}
+
+/// An annotative dimension or multileader is picked on its words at the size the annotation scale
+/// draws them, not at their paper size. A dimension's stored block, which is not drawn then, does
+/// not matter.
+#[test]
+fn annotative_text_is_picked_at_the_size_it_draws() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({"name": "Anno", "annotative": true, "current": true})).unwrap();
+    s.execute("mleaderstyle", &json!({"name": "Anno", "annotative": true, "current": true})).unwrap();
+    s.execute("setvar", &json!({"name": "CANNOSCALE", "value": "1:50"})).unwrap();
+    s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [5000, 0], "at": [2500, 1500], "text": "TWO WORDS HERE"})).unwrap();
+    s.execute("mleader", &json!({"points": [[10000, 0], [11000, 1000]], "text": "LEADER NOTE"})).unwrap();
+    let words = |s: &Session, kind: &str, what: &str| {
+        let (h, c, half, angle) = text_of(s, kind);
+        let d = s.doc().unwrap();
+        for (u, v) in [(0.0, 0.0), (0.33, 0.1), (-0.9, -0.8), (0.9, 0.8)] {
+            assert_eq!(pick(d, &Space::Model, at(c, half, angle, u, v), half.y * 0.01), Some(h), "{what} ({u}, {v})");
+        }
+        assert_eq!(pick(d, &Space::Model, at(c, half, angle, 0.0, 3.0), half.y * 0.01), None, "{what}: above the words");
+        h
+    };
+    words(&s, "MLeader", "multileader");
+    let h = words(&s, "Dimension", "dimension");
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(cadcraft_engine::doc::Block::new("*D1")));
+    d.modify_entity(h, |e| {
+        let EntityKind::Dimension(dm) = &mut e.kind else { panic!() };
+        dm.block = Some("*D1".into());
+    })
+    .unwrap();
+    words(&s, "Dimension", "dimension with a block");
 }
 
 #[test]
