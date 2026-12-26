@@ -264,6 +264,11 @@ pub(super) struct AnnoOthers {
 }
 
 impl AnnoOthers {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
     pub(super) fn update(&mut self, session: &cadcraft_engine::Session, sel: &[Handle], scale: f64) -> &DisplayList {
         let tolerance = viewport_highlight_tolerance(scale);
         let key = session.state().ok().map(|st| {
@@ -309,6 +314,11 @@ pub(super) struct OnlyList {
 }
 
 impl OnlyList {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
     /// `outline`: a clipped viewport's outline (model units) the preview is clipped to.
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, only: &cadcraft_engine::DisplayOnly, scale: f64, outline: Option<&[Vec2]>) {
         let band = (1.0 / scale.max(1e-300)).log2().floor() as i32;

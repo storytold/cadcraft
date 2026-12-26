@@ -84,12 +84,17 @@ pub fn refusal(handles: &[Handle]) -> EngineError {
 /// The explanation [`refusal`] gives, for a caller that must add what the refusal means for its
 /// own command.
 pub(crate) fn refusal_text(handles: &[Handle]) -> String {
+    let list = name_list(handles);
+    let (what, them) = if handles.len() == 1 { ("image", "it") } else { ("images", "them") };
+    format!("The position of {what} {list} is locked. Unlock {them} with IMAGEPOSITIONLOCK before changing the placement.")
+}
+
+/// The first few of `handles`, and how many more there are.
+pub(crate) fn name_list(handles: &[Handle]) -> String {
     let mut names: Vec<String> = handles.iter().take(3).map(|h| h.hex()).collect();
     names.sort();
     let more = handles.len().saturating_sub(names.len());
-    let list = if more > 0 { format!("{} and {more} more", names.join(", ")) } else { names.join(", ") };
-    let (what, them) = if handles.len() == 1 { ("image", "it") } else { ("images", "them") };
-    format!("The position of {what} {list} is locked. Unlock {them} with IMAGEPOSITIONLOCK before changing the placement.")
+    if more > 0 { format!("{} and {more} more", names.join(", ")) } else { names.join(", ") }
 }
 
 /// Every store of the drawing, in a fixed order: model space, each layout, then each block
@@ -148,6 +153,14 @@ pub fn set_locked(d: &mut Drawing, store: &ImageStore, h: Handle, locked: bool) 
     }
     entities.modify(h, |e| e.common.set_image_position_locked(locked));
     Some(true)
+}
+
+/// Whether a lock on `e` is still there after a save: the lock comes after the other
+/// applications' xdata, and reading a drawing stops at [`cadcraft_doc::MAX_XDATA_GROUPS`].
+pub fn has_room_for_lock(e: &Entity) -> bool {
+    let mut common = e.common.clone();
+    common.set_image_position_locked(true);
+    common.xdata.len() <= cadcraft_doc::MAX_XDATA_GROUPS
 }
 
 /// Refuse the whole edit when any of `handles` is an image whose position is locked. `copy` edits

@@ -37,6 +37,8 @@ enum Piece {
     Char,
     /// A character only a code can write (`%%c`, `\~`, `\{`).
     Code,
+    /// A letter in a symbol font, where it is the code of a symbol.
+    Symbol,
     /// The end of a line.
     Break,
     /// An end of a stacked fraction or the mark between its two parts: the text on the two sides is
@@ -87,6 +89,16 @@ fn escape(s: &str, markup: Markup) -> Option<(usize, char, Piece)> {
     })
 }
 
+/// The font the `\f` or `\F` code `s` starts with switches to; an empty name keeps the font.
+fn font_switch(s: &str, markup: Markup) -> Option<&str> {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    if markup != Markup::MText || !(s.starts_with("\\f") || s.starts_with("\\F")) {
+        return None;
+    }
+    let Some(Token::Argument(_, arg)) = Tokens::new(s, StackMode::Structured).next() else { return None };
+    arg.split('|').next().map(str::trim).filter(|name| !name.is_empty())
+}
+
 /// The `%%` code `s` starts with: its length, and what it shows (nothing for the codes that turn a
 /// line under or over the text on and off). A letter given by its number is a letter as any other.
 fn percent(s: &str) -> Option<(usize, Option<(char, Piece)>)> {
@@ -107,9 +119,21 @@ fn percent(s: &str) -> Option<(usize, Option<(char, Piece)>)> {
     })
 }
 
+/// Whether `font`, a file or a family as a text style or a `\F` code names it, draws symbols in the
+/// place of letters.
+fn symbol_font(font: &str) -> bool {
+    let file = font.rsplit(['/', '\\']).next().unwrap_or_default().trim().to_ascii_lowercase();
+    let name = [".shx", ".ttf"].iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file);
+    ["gdt", "amgdt", "wingding", "wingdng"].iter().any(|start| name.starts_with(start))
+        || ["syastro", "symap", "symath", "symeteo", "symusic", "symbol", "webdings"].contains(&name)
+}
+
 impl Scan {
-    fn new(s: &str, markup: Markup) -> Scan {
+    /// Read `s`, whose text style has a symbol font when `symbols`.
+    fn new(s: &str, markup: Markup, symbols: bool) -> Scan {
         let mut scan = Scan::default();
+        // Whether the font is a symbol font, here and outside each open group.
+        let (mut symbols, mut outside) = (symbols, Vec::new());
         let mut first = None;
         let mut depth = 0usize;
         // The end of the last code that is not a closing brace, and the groups open there.
@@ -120,9 +144,22 @@ impl Scan {
             let len = scan.read(rest, at, markup);
             let Some(len) = len else { break };
             match rest.chars().next() {
-                Some('{') if markup == Markup::MText => depth += 1,
-                Some('}') if markup == Markup::MText => depth = depth.saturating_sub(1),
+                Some('{') if markup == Markup::MText => {
+                    depth += 1;
+                    outside.push(symbols);
+                }
+                Some('}') if markup == Markup::MText => {
+                    depth = depth.saturating_sub(1);
+                    symbols = outside.pop().unwrap_or(symbols);
+                }
                 _ => inside = (at + len, depth),
+            }
+            if let Some(font) = font_switch(rest, markup) {
+                symbols = symbol_font(font);
+            }
+            if symbols {
+                let new = scan.shown.iter_mut().skip(before);
+                new.filter(|p| p.piece == Piece::Char && p.c.is_alphabetic()).for_each(|p| p.piece = Piece::Symbol);
             }
             if scan.shown.get(before..).is_some_and(|new| new.iter().any(|p| p.piece != Piece::Break)) {
                 if first.is_none() {
@@ -290,6 +327,16 @@ enum Slot<'a> {
 }
 
 impl Slot<'_> {
+    /// The text style the text names, for a text with a style of its own.
+    fn style(&self) -> Option<&str> {
+        match self {
+            Slot::Single(_, Some(m)) => Some(&m.mtext.style),
+            Slot::Single(t, None) => Some(&t.style),
+            Slot::Multi(m) => Some(&m.style),
+            Slot::Raw(_) => None,
+        }
+    }
+
     /// Change the text to what `f` gives for it; whether it changed.
     fn edit(self, f: impl FnOnce(&str, Markup) -> Option<String>) -> bool {
         let change = |t: &mut String, markup| match f(t, markup).filter(|n| n != t) {
@@ -353,12 +400,12 @@ fn tagged<'a>(ins: &'a mut Insert, tag: &str, attmode: i64) -> Option<Slot<'a>> 
 
 /// Whether a reference's attribute is drawn: as the renderer has it, ATTMODE 0 shows none and 1 the
 /// visible ones, 2 the invisible ones too, and one hidden by a visibility state is never drawn.
-fn drawn(a: &Attrib, attmode: i64) -> bool {
+pub(super) fn drawn(a: &Attrib, attmode: i64) -> bool {
     !a.modes.hidden && cadcraft_render::attribute_shown(a.invisible, attmode)
 }
 
 /// ATTMODE, which says what attributes are drawn.
-fn attmode_of(d: &Drawing) -> i64 {
+pub(super) fn attmode_of(d: &Drawing) -> i64 {
     d.header.i64("ATTMODE", 1)
 }
 

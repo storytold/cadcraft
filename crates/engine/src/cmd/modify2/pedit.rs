@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{
     Accept, Chain, Entity, EntityKind, Handle, Input, Interactive, Line, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, Segment, SelOutcome,
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
@@ -536,7 +538,29 @@ fn coplanar(pts: &[Vec3]) -> bool {
     pts.iter().all(|p| n.dot(*p - p0).abs() < 1e-6)
 }
 
-pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
+/// The polylines among `hs`, as they are before a step for [`crate::assoc::follow_step`].
+pub(super) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolyline> {
+    let Some(d) = s.try_doc() else { return HashMap::new() };
+    let polyline = |h: &Handle| match &d.entity(*h)?.kind {
+        EntityKind::LwPolyline(p) => Some((*h, p.clone())),
+        _ => None,
+    };
+    hs.iter().filter_map(polyline).collect()
+}
+
+/// Apply option `opt` to each of `hs`, up to the first that refuses it. The dimensions on their
+/// arcs go along.
+pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -> Result<Vec<Value>> {
+    let was = polylines(s, hs);
+    let done = hs.iter().map(|h| pedit_apply(s, *h, opt, p)).collect();
+    // Break moved the dimensions to its pieces.
+    if !(matches!(opt, "vertex" | "e") && str_param(p, "action") == Some("break")) {
+        crate::assoc::follow_step(s, &was, matches!(opt, "reverse" | "r"))?;
+    }
+    done
+}
+
+fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
     let e = curves::entity(s, h)?;
     if curves::is_locked(s, h) {
         return Err(other("The object is on a locked layer."));
@@ -640,10 +664,7 @@ pub(super) fn run_pedit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("pedit", "`handle` is required"));
     }
     let opt = str_param(p, "option").ok_or_else(|| bad("pedit", "`option` is required"))?.to_ascii_lowercase();
-    let mut out = Vec::new();
-    for h in hs {
-        out.push(pedit_apply(s, h, &opt, p)?);
-    }
+    let mut out = pedit_each(s, &hs, &opt, p)?;
     Ok(if out.len() == 1 { out.pop().unwrap_or(Value::Null) } else { json!({ "results": out }) })
 }
 
@@ -681,7 +702,8 @@ pub(super) enum PPhase {
 pub(super) struct PeditM {
     pub(super) phase: PPhase,
     pub(super) h: Option<Handle>,
-    pub(super) history: Vec<EntityKind>,
+    /// What Undo puts back: the object before each option, and the links of the dimensions on its arcs.
+    pub(super) history: Vec<(EntityKind, crate::assoc::Links)>,
     original: Option<Vec<PolyVertex>>,
     join: SelectPhase,
     pub(super) vertex: usize,
@@ -702,14 +724,14 @@ pub(super) struct PeditM {
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
     pub(super) msel: SelectPhase,
-    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, std::collections::HashMap<Handle, Vec<PolyVertex>>)>,
+    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, HashMap<Handle, Vec<PolyVertex>>)>,
     /// Multiple: splines accepted at the convert question, waiting for the precision that turns
     /// them into straight segments.
     pub(super) msplines: Vec<Handle>,
     /// Multiple: how Join closes a gap.
     pub(super) join_type: JoinType,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
-    pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
+    pub(super) morig: HashMap<Handle, Vec<PolyVertex>>,
 }
 
 /// A Yes/No answer: Enter is Yes, anything but Y/Yes/N/No is refused so the question is asked again.
@@ -756,9 +778,10 @@ impl PeditM {
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
         if let Some(h) = self.h
-            && let Ok(e) = curves::entity(s, h)
+            && let Some(d) = s.try_doc()
+            && let Some(e) = d.entity(h)
         {
-            self.history.push(e.kind);
+            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, h)));
         }
     }
     pub(super) fn apply(&mut self, s: &mut Session, opt: &str, p: Value) -> Result<()> {
@@ -766,7 +789,7 @@ impl PeditM {
         // The polyline may be gone, and then no step is added: a `pop` would take the one before.
         let before = self.history.len();
         self.snapshot(s);
-        if let Err(e) = pedit_apply(s, h, opt, &p) {
+        if let Err(e) = pedit_each(s, &[h], opt, &p) {
             self.history.truncate(before);
             return Err(e);
         }
@@ -974,14 +997,15 @@ impl Interactive for PeditM {
                             return Err(other("An object that was joined cannot come back, so the Join is kept."));
                         }
                         self.undo_split(s)?;
-                        if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
+                        if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
                             if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
                             {
-                                self.history.push(k);
+                                self.history.push((k, links));
                                 s.echo("Nothing to undo.");
                             } else {
                                 set_kind(s, h, k)?;
+                                crate::assoc::restore_links(s.doc_mut()?, links);
                                 if let Some((_, joined)) = self.joined.pop_if(|j| j.0 == at) {
                                     joined.bring_back(s.doc_mut()?);
                                 }
@@ -1019,6 +1043,7 @@ impl Interactive for PeditM {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
                     let before = self.history.len();
                     self.snapshot(s);
+                    let was = polylines(s, &[h]);
                     let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
                         Ok(joined) => joined,
                         Err(e) => {
@@ -1027,6 +1052,7 @@ impl Interactive for PeditM {
                         }
                     };
                     let n = joined.len();
+                    crate::assoc::follow_step(s, &was, false)?;
                     if n > 0 {
                         self.joined.push((self.history.len(), joined));
                     } else {

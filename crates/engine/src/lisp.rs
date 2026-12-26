@@ -671,9 +671,10 @@ impl Session {
             if starts == self.person_starts {
                 self.last_command = Some(name.clone());
                 self.repeat_lisp = Some((name, run.uid));
-            } else if let Some(last) = self.person_last.clone() {
+            } else if let Some((last, number)) = self.person_last.clone() {
                 // The routine's own commands ran after it: the person's command is the repeat.
                 self.last_command = Some(last);
+                self.last_command_number = number;
             }
         }
         let (deferred, handler) = (run.deferred, run.handler);
