@@ -396,7 +396,8 @@ impl EntityKind {
                     i.col_spacing = -i.col_spacing;
                 }
                 for a in &mut i.attribs {
-                    transform_text(&mut a.text, m, s, rot, false);
+                    // Attribute text keeps reading forward, as TEXT and ATTDEF do.
+                    transform_text(&mut a.text, m, s, rot, mirror);
                     a.transform_multiline(m);
                 }
                 i.col_spacing *= s;
