@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use cadcraft_geom::{Ellipse as GEllipse, Mat3};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc, json, line, lwpoly, targets, v3};
@@ -31,7 +33,8 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
                 && p.const_width == 0.0
                 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0) =>
         {
-            let z = p.elevation;
+            // The pieces hold world heights; a polyline facing down has its elevation along -Z.
+            let z = if crate::cmd::curves::faces_down(be) { -p.elevation } else { p.elevation };
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             pl.segments()
                 .into_iter()
@@ -43,12 +46,53 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
         }
         _ => return None,
     };
-    // The pieces of a polyline are new objects, as when it explodes itself: its xdata goes.
-    let mut common = be.common.clone();
+    // The pieces of a polyline are new objects, as when it explodes itself: its xdata goes, and no
+    // piece stands for it. An ellipse does stand for its circle or arc: links to that follow.
+    let (mut handle, mut common) = (be.handle, be.common.clone());
     if matches!(be.kind, EntityKind::LwPolyline(_)) {
+        handle = Handle(0);
         common.xdata.clear();
     }
-    Some(kinds.into_iter().map(|kind| Entity { handle: Handle(0), common: common.clone(), kind }).collect())
+    Some(kinds.into_iter().map(|kind| Entity { handle, common: common.clone(), kind }).collect())
+}
+
+/// Put `piece`, made from the object `from` of block `blk` and already placed in plan, at the
+/// heights the reference `ins` (with properties `common`) draws it at: Z from the block's base
+/// point, times the reference's Z scale, from its insertion point. A reference in a tilted or
+/// mirrored plane leaves the heights alone, as [`crate::snap::plan_z`] does; splines, regions,
+/// wipeouts and proxies hold no height.
+pub(crate) fn place_in_z(
+    common: &cadcraft_doc::Common,
+    ins: &cadcraft_doc::Insert,
+    blk: &cadcraft_doc::Block,
+    from: &EntityKind,
+    piece: &mut Entity,
+) {
+    if let Some(z) = crate::snap::plan_z(common, ins, (0.0, 1.0)) {
+        place_at(z, blk.base.z, from, piece);
+    }
+}
+
+/// [`place_in_z`] with the reference's height already worked out: `base_z`, the Z of the block's
+/// base point, lands at `at`, and heights from there are times `f`.
+pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piece: &mut Entity) {
+    // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
+    // height's negative, so the heights it is placed by are negated too.
+    let down = piece.common.extrusion.z < 0.0 && matches!(piece.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+    let up = if down { -1.0 } else { 1.0 };
+    piece.kind.place_heights(up * base_z, f, up * at);
+    piece.common.thickness *= f;
+    // Sizes along Z, which the plan transform scaled by the X and Y scale.
+    match (from, &mut piece.kind) {
+        (EntityKind::Helix(h), EntityKind::Helix(p)) => p.height = h.height * f,
+        (EntityKind::Insert(i), EntityKind::Insert(p)) => p.scale.z = i.scale.z * f,
+        (EntityKind::MLeader(m), EntityKind::MLeader(p)) => {
+            if let (Some(b), Some(pb)) = (&m.block, &mut p.block) {
+                pb.scale.z = b.scale.z * f;
+            }
+        }
+        _ => {}
+    }
 }
 
 fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::Insert) -> Option<Vec<Entity>> {
@@ -66,11 +110,15 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         blk.entities
             .iter()
             .flat_map(|be| {
-                stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
+                let mut pieces = stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
                     let mut ne = (**be).clone();
                     ne.kind.transform(&m);
                     vec![ne]
-                })
+                });
+                for ne in &mut pieces {
+                    place_in_z(&e.common, ins, blk, &be.kind, ne);
+                }
+                pieces
             })
             .map(|mut ne| {
                 inherit_from_reference(d, e, &mut ne, is_proxy_block(blk));
@@ -168,22 +216,34 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
     let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
-    let line_entity = |l: &Vec<Vec2>| {
+    // Each piece in the style colour it is drawn in (DIMCLRD, DIMCLRE, DIMCLRT, DIMTFILLCLR),
+    // ByBlock being the dimension's own colour.
+    let in_color = |color: cadcraft_doc::color::Color| {
+        let color = if color == cadcraft_doc::color::Color::ByBlock { e.common.color } else { color };
+        cadcraft_doc::Common { color, ..e.common.clone() }
+    };
+    let (dim_c, ext_c, text_c) = (in_color(style.dim_line_color), in_color(style.ext_line_color), in_color(style.text_color));
+    let line_entity = |(i, l): (usize, &Vec<Vec2>)| {
+        let common = match g.line_roles.get(i) {
+            Some(cadcraft_render::LineRole::Ext) => &ext_c,
+            _ => &dim_c,
+        }
+        .clone();
         if l.len() == 2 {
-            Some(Entity { handle: Handle(0), common: e.common.clone(), kind: line(*l.first()?, *l.get(1)?) })
+            Some(Entity { handle: Handle(0), common, kind: line(*l.first()?, *l.get(1)?) })
         } else {
-            Some(Entity { handle: Handle(0), common: e.common.clone(), kind: lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false) })
+            Some(Entity { handle: Handle(0), common, kind: lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false) })
         }
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) go after the text background.
     let text_marks = &g.text_marks;
-    let marks = |want: bool| g.lines.iter().enumerate().filter(move |(i, _)| text_marks.contains(i) == want).map(|(_, l)| l);
+    let marks = |want: bool| g.lines.iter().enumerate().filter(move |(i, _)| text_marks.contains(i) == want);
     let mut v: Vec<Entity> = marks(false).filter_map(&line_entity).collect();
     for t in &g.fills {
         if let [a, b, c] = t.as_slice() {
             v.push(Entity {
                 handle: Handle(0),
-                common: e.common.clone(),
+                common: dim_c.clone(),
                 kind: EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*a), v3(*b), v3(*c), v3(*c)] }),
             });
         }
@@ -193,27 +253,31 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     if style.text_fill == 2
         && let [p0, p1, p2, p3] = g.text_fill.as_slice()
     {
-        let fill = style.text_fill_color;
-        let color = if fill == cadcraft_doc::color::Color::ByBlock { e.common.color } else { fill };
         v.push(Entity {
             handle: Handle(0),
-            common: cadcraft_doc::Common { color, ..e.common.clone() },
+            common: in_color(style.text_fill_color),
             kind: EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*p0), v3(*p1), v3(*p3), v3(*p2)] }),
         });
     }
     v.extend(marks(true).filter_map(&line_entity));
-    if !g.value.is_empty() {
+    // The text, and the part after `\X` below the dimension line as an MTEXT of its own, as the
+    // dimension's `*D` block has them (#4861). The text above is the geometry's MTEXT contents,
+    // so it follows what that method gives; the part below is plain text, whose braces and
+    // backslashes are text in its MTEXT too.
+    let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
+    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (cadcraft_render::DimGeometry::mtext_plain(t), *at));
+    for (contents, at) in above.into_iter().chain(below) {
         v.push(Entity {
             handle: Handle(0),
-            common: e.common.clone(),
+            common: text_c.clone(),
             kind: EntityKind::MText(cadcraft_doc::MText {
-                insert: v3(g.text_pos),
+                insert: v3(at),
                 height: g.text_height,
                 width: 0.0,
                 attach: 5,
                 rotation: g.text_angle,
                 style: style.text_style.clone(),
-                contents: g.mtext_contents(),
+                contents,
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
@@ -408,28 +472,54 @@ fn explode_in(
             continue;
         }
         let Some(e) = s.doc()?.entity(*h).map(|e| (**e).clone()) else { continue };
-        let Some(parts) = pieces(s.doc()?, &e) else { continue };
+        let Some(mut parts) = pieces(s.doc()?, &e) else { continue };
         // The pieces of an object are new objects: its xdata goes with it. A block reference's
         // pieces are copies of the block's objects and keep theirs.
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
         let Some(removed) = d.remove_entity(*h) else { continue };
-        for mut p in parts {
-            if own_pieces {
-                p.common.xdata.clear();
-            }
-            p.handle = d.new_handle();
-            out.push(p.handle);
-            if let Some(st) = d.space_mut(space) {
-                st.push(p);
-            }
+        if own_pieces {
+            parts.iter_mut().for_each(|p| p.common.xdata.clear());
         }
+        out.extend(push_pieces(d, space, parts));
         if !own_pieces && let Some(names) = s.record_names() {
             names.erased(&removed);
         }
     }
     s.set_selection(Vec::new());
     Ok(out)
+}
+
+/// Put `pieces`, the placed copies of a block's objects that still have those objects' handles, in
+/// `space` with new handles. Dimensions, hatches and room labels follow the pieces their own
+/// objects became. Returns the new handles.
+pub(crate) fn push_pieces(d: &mut cadcraft_doc::Drawing, space: &cadcraft_doc::Space, mut pieces: Vec<Entity>) -> Vec<Handle> {
+    let mut items = Vec::new();
+    let mut rest = pieces.as_mut_slice();
+    while !rest.is_empty() {
+        // An associative array gives its source objects once for each item: each item has its own
+        // links. A piece without a handle stands for no object of the block.
+        let mut seen = HashSet::new();
+        let n = rest.iter().take_while(|p| p.handle == Handle(0) || seen.insert(p.handle)).count();
+        let (item, others) = rest.split_at_mut(n);
+        items.push(crate::cmd::blocks::renumber(d, item));
+        crate::assoc::resnap(d, item);
+        rest = others;
+    }
+    let mut out = Vec::new();
+    for mut p in pieces {
+        crate::cmd::blocks::roomtag::cut(&mut p);
+        out.push(p.handle);
+        if let Some(st) = d.space_mut(space) {
+            st.push(p);
+        }
+    }
+    // Room labels of a file inserted exploded: its block still has their links. Each item of an
+    // array follows its own copies of the outlines.
+    for copies in &items {
+        crate::cmd::blocks::roomtag::relink(d, copies);
+    }
+    out
 }
 
 pub(super) fn run_explode(s: &mut Session, p: &Value) -> Result<Value> {

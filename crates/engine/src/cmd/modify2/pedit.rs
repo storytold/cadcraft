@@ -1,8 +1,11 @@
+use std::collections::HashMap;
+
 use super::{
     Accept, Chain, Entity, EntityKind, Handle, Input, Interactive, Line, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, Segment, SelOutcome,
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
+use crate::cmd::modify::Erased;
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
@@ -152,9 +155,10 @@ fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
 /// meets it there; AutoCAD's polyline then lies in the lines' plane, CADCraft's keeps the source's
 /// elevation and runs through the objects' points seen from above.
 ///
-/// With a fuzz, two lines joined across a gap are extended or trimmed to where they cross
-/// ([`meet_lines_at_corners`]).
-pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, same_height: bool) -> Result<usize> {
+/// With a fuzz, `kind` says how two objects are joined across a gap.
+///
+/// Returns the objects that went into the polyline.
+pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, kind: JoinType, same_height: bool) -> Result<Erased> {
     let e = curves::entity(s, h)?;
     let mut base = as_lwpoly(&e.kind).ok_or_else(|| other("Select a polyline."))?;
     if base.closed {
@@ -201,6 +205,8 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     }
     let (mut st_h, mut en_h) = curves::end_heights(&e);
     let mut joined = Vec::new();
+    // The segments of the chain that start where two objects were joined.
+    let mut joints: Vec<usize> = Vec::new();
     while let (Some(st), Some(en)) = (chain.start(), chain.end()) {
         let meets = |c: &Chain, (ah, bh): (f64, f64)| {
             c.start().zip(c.end()).is_some_and(|(a, b)| at(a, ah, en, en_h) || at(b, bh, en, en_h) || at(a, ah, st, st_h) || at(b, bh, st, st_h))
@@ -214,6 +220,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         // of the chain goes on by the nearer one, not by whichever way it was drawn. Ends that meet
         // only within the 1e-6 floor (always so with no fuzz) go on as drawn, as before.
         let nearer = |drawn: Vec2, other: Vec2, end: Vec2| fuzz > 0.0 && drawn.dist(end) <= fuzz && other.dist(end) < drawn.dist(end);
+        let (before, added) = (chain.segs.len(), c.segs.len());
         let (a_en, b_en, a_st, b_st) = (at(a, ah, en, en_h), at(b, bh, en, en_h), at(a, ah, st, st_h), at(b, bh, st, st_h));
         if a_en && !(b_en && nearer(a, b, en)) {
             chain.segs.extend(c.segs);
@@ -232,24 +239,103 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
             chain.segs = v;
             st_h = bh;
         }
+        if a_en || b_en {
+            joints.push(before);
+        } else {
+            joints.iter_mut().for_each(|j| *j += added);
+            joints.push(added);
+        }
         joined.push(oh);
     }
     if joined.is_empty() {
-        return Ok(0);
+        return Ok(Erased::default());
     }
     chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
     // The requested fuzz, not `tol`: below 1e-6 no end moves further than ten of it.
     if fuzz > 0.0 {
-        meet_lines_at_corners(&mut chain, fuzz);
+        if kind == JoinType::Both {
+            trim_overlaps(&mut chain, fuzz);
+        }
+        if kind != JoinType::Add {
+            meet_lines_at_corners(&mut chain, fuzz, kind);
+        }
+        if kind != JoinType::Extend {
+            bridge_gaps(&mut chain, &joints);
+        }
     }
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(base))?;
-    for o in &joined {
-        d.remove_entity(*o);
+    Ok(Erased::take(d, &joined))
+}
+
+/// How Join closes a gap that a fuzz distance bridges (Autodesk's help, PEDIT, 2D polyline,
+/// Jointype).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum JoinType {
+    /// Two lines are extended or trimmed to their corner ([`meet_lines_at_corners`]); across any
+    /// other gap the segment before it runs on to the next one's start.
+    #[default]
+    Extend,
+    /// A straight segment between the two ends, which stay where they are.
+    Add,
+    /// Extend where two lines have a corner, Add across every other gap.
+    Both,
+}
+
+impl JoinType {
+    pub(super) const NAMES: [&str; 3] = ["Extend", "Add", "Both"];
+
+    /// The join type called `name`, or by its first letter.
+    pub(super) fn named(name: &str) -> Option<JoinType> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "extend" | "e" => Some(JoinType::Extend),
+            "add" | "a" => Some(JoinType::Add),
+            "both" | "b" => Some(JoinType::Both),
+            _ => None,
+        }
     }
-    Ok(joined.len())
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            JoinType::Extend => "Extend",
+            JoinType::Add => "Add",
+            JoinType::Both => "Both",
+        }
+    }
+}
+
+/// Put a straight segment across every gap left in `chain` before the segments `joints`, where two
+/// objects were joined, and where it closes, so each segment keeps its own ends. Ends within 1e-6
+/// meet with no fuzz at all, so they are no gap. Inside an object there is none either: a nearly
+/// flat arc of a polyline only rounds its end by more than that.
+fn bridge_gaps(chain: &mut Chain, joints: &[usize]) {
+    let first = chain.start().filter(|_| chain.closed);
+    let mut segs: Vec<Segment> = Vec::with_capacity(chain.segs.len());
+    let mut joint = vec![false; chain.segs.len()];
+    for j in joints {
+        if let Some(at) = joint.get_mut(*j) {
+            *at = true;
+        }
+    }
+    for (seg, joint) in std::mem::take(&mut chain.segs).into_iter().zip(joint) {
+        if joint {
+            add_across(&mut segs, seg.start());
+        }
+        segs.push(seg);
+    }
+    if let Some(start) = first {
+        add_across(&mut segs, start);
+    }
+    chain.segs = segs;
+}
+
+/// End `segs` with a line to `next` when its last segment stops short of it.
+fn add_across(segs: &mut Vec<Segment>, next: Vec2) {
+    if let Some(end) = segs.last().map(Segment::end).filter(|end| end.dist(next) > 1e-6) {
+        segs.push(Segment::Line(Line::new(end, next)));
+    }
 }
 
 /// How far, in fuzz distances, an end may move to the crossing in [`meet_lines_at_corners`]. Two
@@ -285,7 +371,12 @@ const SHORTEST: f64 = 1e-9;
 /// drawn its own way; two lines in a row that both keep their ends are joined by a segment across
 /// the gap, as the polyline runs from each segment's start to the next one's and would otherwise
 /// drop the first line's end (#4151 review).
-pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
+///
+/// With the join type Both, the gaps left over get a segment ([`bridge_gaps`]), so a side of a line
+/// without a corner keeps its end and a line that keeps its ends moves no neighbour. Lines along
+/// one line have been trimmed before ([`trim_overlaps`]).
+pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType) {
+    let both = kind == JoinType::Both;
     let n = chain.segs.len();
     let pairs = if chain.closed { n } else { n.saturating_sub(1) };
     let line = |k: usize| if let Some(Segment::Line(l)) = chain.segs.get(k) { Some(*l) } else { None };
@@ -296,10 +387,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
             if a.b == b.a || a.b.dist(b.a) > fuzz {
                 return None;
             }
-            let x = crossing(a, b)?;
-            // The end `near` moves to the crossing, within reach and on the same side of `far`.
-            let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
-            (keeps(a.a, a.b) && keeps(b.b, b.a)).then_some(x)
+            crossing(a, b).filter(|x| meet_at(a, b, *x, fuzz))
         })
         .collect();
     let corner = |i: usize| corners.get(i).copied().flatten();
@@ -312,6 +400,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         let (a, b) = (line(i)?, line(j)?);
         Some(match (kept(whole, i), kept(whole, j)) {
             (false, false) => (x, x),
+            _ if both => (a.b, b.a),
             (true, false) => (a.b, a.b),
             (false, true) => (b.a, b.a),
             (true, true) => (a.b, b.a),
@@ -330,7 +419,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         if before.is_none() && after.is_none() {
             return false;
         }
-        let neighbour = |has: bool, i: usize| if has { chain.segs.get(i) } else { None };
+        let neighbour = |has: bool, i: usize| if has && !both { chain.segs.get(i) } else { None };
         let on = after.or_else(|| neighbour(has_after, (k + 1) % n).map(Segment::start)).unwrap_or(l.b);
         let from = before.or_else(|| neighbour(has_before, (k + n - 1) % n).map(Segment::end)).unwrap_or(l.a);
         [(before.unwrap_or(l.a), on), (from, after.unwrap_or(l.b))].iter().any(|(p, q)| (*q - *p).dot(l.b - l.a) <= SHORTEST * (l.b - l.a).len2())
@@ -361,13 +450,64 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         if let Some(Segment::Line(l)) = chain.segs.get_mut((i + 1) % n) {
             l.a = q;
         }
-        if p != q {
+        if p != q && !both {
             bridges.push((i, p, q));
         }
     }
     for (i, p, q) in bridges.into_iter().rev() {
         chain.segs.insert(i + 1, Segment::Line(Line::new(p, q)));
     }
+}
+
+/// Whether `b`, starting within `fuzz` of `a`'s end, can meet it at `x`: neither end moves further
+/// than [`CORNER_REACH`] allows, and each stays on its own side of the line's far end.
+fn meet_at(a: Line, b: Line, x: Vec2, fuzz: f64) -> bool {
+    let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
+    keeps(a.a, a.b) && keeps(b.b, b.a)
+}
+
+/// Make two lines in a row along one line meet at an end of one of them, so that no segment has to
+/// run back across their overlap. The lines of a run are taken one after the other, each as the one
+/// before left it, so none is turned round. Whichever way the chain runs they are taken the same
+/// way, to the right (or up), meeting at the first end that will do, which leaves the most of the
+/// lines after it.
+fn trim_overlaps(chain: &mut Chain, fuzz: f64) {
+    let n = chain.segs.len();
+    // The two lines at the gap after segment i, and whether they run to the right.
+    let pair = |segs: &[Segment], i: usize| {
+        let (Some(Segment::Line(a)), Some(Segment::Line(b))) = (segs.get(i).copied(), segs.get((i + 1) % n).copied()) else { return None };
+        let along = (a.b - a.a) + (b.b - b.a);
+        along_one_line(a, b).then_some((a, b, along, along.x > 0.0 || (along.x == 0.0 && along.y > 0.0)))
+    };
+    // An open chain starts after its last segment; a closed one after a corner, so that no run of
+    // lines is cut in two. One all along one line has no corner: the gap left out is the one that
+    // closes it, back over the whole run.
+    let corner = (0..n).find(|i| pair(&chain.segs, *i).is_none()).filter(|_| chain.closed);
+    let last = corner.unwrap_or(n.saturating_sub(1));
+    let gaps: Vec<usize> = (1..n).map(|k| (last + k) % n).collect();
+    for (i, right) in gaps.iter().map(|i| (*i, true)).chain(gaps.iter().rev().map(|i| (*i, false))) {
+        let Some((a, b, along, _)) = pair(&chain.segs, i).filter(|p| p.3 == right) else { continue };
+        if a.b == b.a || a.b.dist(b.a) > fuzz {
+            continue;
+        }
+        let ends = if (along.dot(b.a - a.b) > 0.0) == right { [a.b, b.a] } else { [b.a, a.b] };
+        let Some(x) = ends.into_iter().find(|x| meet_at(a, b, *x, fuzz)) else { continue };
+        if let Some(seg) = chain.segs.get_mut(i) {
+            *seg = Segment::Line(Line::new(a.a, x));
+        }
+        if let Some(seg) = chain.segs.get_mut((i + 1) % n) {
+            *seg = Segment::Line(Line::new(x, b.b));
+        }
+    }
+}
+
+/// Whether `a` and `b` lie along one line and run the same way.
+fn along_one_line(a: Line, b: Line) -> bool {
+    let holds = |l: Line, m: Line| {
+        let along = (l.b - l.a).normalized();
+        [m.a, m.b].iter().all(|p| along.cross(*p - l.a).abs() <= 1e-6)
+    };
+    holds(a, b) && holds(b, a) && (a.b - a.a).dot(b.b - b.a) > 0.0
 }
 
 /// Where the lines through `a` and `b` cross, worked out from their points taken in one order
@@ -398,7 +538,29 @@ fn coplanar(pts: &[Vec3]) -> bool {
     pts.iter().all(|p| n.dot(*p - p0).abs() < 1e-6)
 }
 
-pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
+/// The polylines among `hs`, as they are before a step for [`crate::assoc::follow_step`].
+pub(super) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolyline> {
+    let Some(d) = s.try_doc() else { return HashMap::new() };
+    let polyline = |h: &Handle| match &d.entity(*h)?.kind {
+        EntityKind::LwPolyline(p) => Some((*h, p.clone())),
+        _ => None,
+    };
+    hs.iter().filter_map(polyline).collect()
+}
+
+/// Apply option `opt` to each of `hs`, up to the first that refuses it. The dimensions on their
+/// arcs go along.
+pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -> Result<Vec<Value>> {
+    let was = polylines(s, hs);
+    let done = hs.iter().map(|h| pedit_apply(s, *h, opt, p)).collect();
+    // Break moved the dimensions to its pieces.
+    if !(matches!(opt, "vertex" | "e") && str_param(p, "action") == Some("break")) {
+        crate::assoc::follow_step(s, &was, matches!(opt, "reverse" | "r"))?;
+    }
+    done
+}
+
+fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
     let e = curves::entity(s, h)?;
     if curves::is_locked(s, h) {
         return Err(other("The object is on a locked layer."));
@@ -431,6 +593,10 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
         "reverse" | "r" => pl.vertices = curves::reverse_vertices(&pl.vertices, pl.closed),
         "ltypegen" | "l" => pl.plinegen = bool_or(p, "on", !pl.plinegen),
         "join" | "j" => {
+            let kind = match p.get("joinType") {
+                None | Some(Value::Null) => JoinType::default(),
+                Some(v) => v.as_str().and_then(JoinType::named).ok_or_else(|| bad("pedit", "`joinType` must be extend, add or both"))?,
+            };
             set_polyline(s, h, pl, normal)?;
             let others: Vec<Handle> = p
                 .get("handles2")
@@ -438,7 +604,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
                 .and_then(Value::as_array)
                 .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
                 .unwrap_or_default();
-            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?;
+            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), kind, true)?.len();
             return Ok(json!({ "handle": h.hex(), "joined": n }));
         }
         "vertex" | "e" => {
@@ -498,10 +664,7 @@ pub(super) fn run_pedit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("pedit", "`handle` is required"));
     }
     let opt = str_param(p, "option").ok_or_else(|| bad("pedit", "`option` is required"))?.to_ascii_lowercase();
-    let mut out = Vec::new();
-    for h in hs {
-        out.push(pedit_apply(s, h, &opt, p)?);
-    }
+    let mut out = pedit_each(s, &hs, &opt, p)?;
     Ok(if out.len() == 1 { out.pop().unwrap_or(Value::Null) } else { json!({ "results": out }) })
 }
 
@@ -521,20 +684,26 @@ pub(super) enum PPhase {
     /// The second marker of Break / Straighten.
     VMark,
     VTangent,
-    /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines and arcs, the
-    /// options, the width for all, Join's fuzz distance.
+    /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines, arcs and splines,
+    /// the precision of a spline's straight segments, the options, the width for all, Join's fuzz
+    /// distance and join type. One spline uses [`PPhase::SPrecision`] after the usual convert question.
     MSelect,
     MConvert,
+    MPrecision,
     MMain,
     MWidth,
     MFuzz,
+    MJoinType,
+    /// One spline, after Yes: how many straight segments replace it.
+    SPrecision,
 }
 
 #[derive(Default)]
 pub(super) struct PeditM {
     pub(super) phase: PPhase,
     pub(super) h: Option<Handle>,
-    pub(super) history: Vec<EntityKind>,
+    /// What Undo puts back: the object before each option, and the links of the dimensions on its arcs.
+    pub(super) history: Vec<(EntityKind, crate::assoc::Links)>,
     original: Option<Vec<PolyVertex>>,
     join: SelectPhase,
     pub(super) vertex: usize,
@@ -546,13 +715,23 @@ pub(super) struct PeditM {
     pub(super) tangents: Vec<(Vec2, Vec2)>,
     /// Pieces split off by Break, with the history length after it (erased again by Undo).
     pub(super) split_off: Vec<(usize, Vec<Handle>)>,
+    /// The objects each Join took in, with the history length after it (put back by Undo).
+    joined: Vec<(usize, Erased)>,
+    /// The straight polyline a single spline was turned into, so Undo does not write the spline
+    /// back over a later edit of that polyline.
+    converted: Option<LwPolyline>,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
     pub(super) msel: SelectPhase,
-    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, std::collections::HashMap<Handle, Vec<PolyVertex>>)>,
+    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, HashMap<Handle, Vec<PolyVertex>>)>,
+    /// Multiple: splines accepted at the convert question, waiting for the precision that turns
+    /// them into straight segments.
+    pub(super) msplines: Vec<Handle>,
+    /// Multiple: how Join closes a gap.
+    pub(super) join_type: JoinType,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
-    pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
+    pub(super) morig: HashMap<Handle, Vec<PolyVertex>>,
 }
 
 /// A Yes/No answer: Enter is Yes, anything but Y/Yes/N/No is refused so the question is asked again.
@@ -566,6 +745,19 @@ pub(super) fn yes_no(i: &Input) -> Result<bool> {
         },
         _ => Err(other("Enter Yes or No.")),
     }
+}
+
+/// Precision for replacing a spline with straight segments: a whole number from 0 to 99, as typed
+/// (AutoCAD 2024 takes `+5` and `05` and refuses `5.0`). Enter keeps 10, the prompt's default.
+/// The same rule as SPLINEDIT's "convert to Polyline".
+pub(super) fn spline_precision(i: &Input) -> Result<usize> {
+    let n = match i {
+        Input::Text(t) => t.trim().parse::<u64>().ok().filter(|n| *n <= 99),
+        Input::Enter => Some(10),
+        _ => None,
+    }
+    .ok_or_else(|| other("Requires an integer between 0 and 99."))?;
+    Ok(n as usize)
 }
 
 /// Width sets one width for the whole polyline, so the vertices Decurve gives back take it too.
@@ -586,16 +778,19 @@ impl PeditM {
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
         if let Some(h) = self.h
-            && let Ok(e) = curves::entity(s, h)
+            && let Some(d) = s.try_doc()
+            && let Some(e) = d.entity(h)
         {
-            self.history.push(e.kind);
+            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, h)));
         }
     }
     pub(super) fn apply(&mut self, s: &mut Session, opt: &str, p: Value) -> Result<()> {
         let h = self.h.ok_or_else(|| other("No polyline."))?;
+        // The polyline may be gone, and then no step is added: a `pop` would take the one before.
+        let before = self.history.len();
         self.snapshot(s);
-        if let Err(e) = pedit_apply(s, h, opt, &p) {
-            self.history.pop();
+        if let Err(e) = pedit_each(s, &[h], opt, &p) {
+            self.history.truncate(before);
             return Err(e);
         }
         Ok(())
@@ -620,7 +815,7 @@ impl Interactive for PeditM {
                     self.original = self.poly(s).map(|p| p.vertices);
                     self.phase = PPhase::Main;
                 }
-                EntityKind::Line(_) | EntityKind::Arc(_) => {
+                EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => {
                     self.h = Some(*h);
                     self.phase = PPhase::Convert;
                 }
@@ -631,11 +826,14 @@ impl Interactive for PeditM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_prompt(),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz | PPhase::MJoinType => {
+                self.multi_prompt()
+            }
             PPhase::Select => Prompt::new("Select polyline", Accept::POINT).kw(&["Multiple"]),
             PPhase::Convert => {
                 Prompt::new("Object selected is not a polyline. Do you want to turn it into one?", curves::KW).kw(&["Yes", "No"]).default("Y")
             }
+            PPhase::SPrecision => Prompt::new("Specify a precision", Accept::NUMBER).default("10"),
             PPhase::Main => {
                 let closed = self.poly(s).is_some_and(|p| p.closed);
                 let first = if closed { "Open" } else { "Close" };
@@ -672,7 +870,9 @@ impl Interactive for PeditM {
             _ => None,
         };
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_input(s, i),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz | PPhase::MJoinType => {
+                self.multi_input(s, i)
+            }
             PPhase::Select => match i {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
@@ -683,7 +883,7 @@ impl Interactive for PeditM {
                             self.original = Some(pl.vertices);
                             self.phase = PPhase::Main;
                         }
-                        EntityKind::Line(_) | EntityKind::Arc(_) => self.phase = PPhase::Convert,
+                        EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => self.phase = PPhase::Convert,
                         _ => {
                             self.h = None;
                             return Err(other("Object selected is not a polyline."));
@@ -702,9 +902,36 @@ impl Interactive for PeditM {
                     return Ok(Step::Done);
                 }
                 let h = self.h.ok_or_else(|| other("No object."))?;
-                let (pl, normal) = polyline_of(&curves::entity(s, h)?).ok_or_else(|| other("Cannot convert."))?;
+                let e = curves::entity(s, h)?;
+                if matches!(e.kind, EntityKind::Spline(_)) {
+                    self.phase = PPhase::SPrecision;
+                    return Ok(Step::Continue);
+                }
+                let (pl, normal) = polyline_of(&e).ok_or_else(|| other("Cannot convert."))?;
                 self.original = Some(pl.vertices.clone());
                 set_polyline(s, h, pl, normal)?;
+                self.phase = PPhase::Main;
+                Ok(Step::Continue)
+            }
+            PPhase::SPrecision => {
+                let h = self.h.ok_or_else(|| other("No object."))?;
+                // Same refusal as later polyline edits and as SPLINEDIT: do not sample or replace a
+                // spline on a locked layer.
+                if curves::is_locked(s, h) {
+                    return Err(other("The object is on a locked layer."));
+                }
+                let precision = spline_precision(&i)?;
+                let e = curves::entity(s, h)?;
+                let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
+                let pl = super::splinedit::spline_to_poly(sp, precision);
+                self.original = Some(pl.vertices.clone());
+                // The menu's Undo restores this kind, including the spline the conversion replaced.
+                self.snapshot(s);
+                if let Err(err) = set_polyline(s, h, pl.clone(), e.common.extrusion) {
+                    self.history.pop();
+                    return Err(err);
+                }
+                self.converted = Some(pl);
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
             }
@@ -733,6 +960,11 @@ impl Interactive for PeditM {
                     "decurve" | "d" => {
                         // Within the session, Decurve restores the frame before Fit/Spline.
                         let h = self.h.ok_or_else(|| other("No polyline."))?;
+                        // Only the spline this command converted: other polylines keep the old path.
+                        if self.converted.is_some() && curves::is_locked(s, h) {
+                            return Err(other("The object is on a locked layer."));
+                        }
+                        let before = self.history.len();
                         self.snapshot(s);
                         match (self.poly(s), self.original.clone()) {
                             (Some(mut pl), Some(orig)) => {
@@ -740,7 +972,7 @@ impl Interactive for PeditM {
                                 set_kind(s, h, EntityKind::LwPolyline(pl))?;
                             }
                             _ => {
-                                self.history.pop();
+                                self.history.truncate(before);
                                 self.apply(s, "decurve", json!({}))?;
                             }
                         }
@@ -748,9 +980,42 @@ impl Interactive for PeditM {
                     "ltype gen" | "l" => self.apply(s, "ltypegen", json!({}))?,
                     "reverse" | "r" => self.apply(s, "reverse", json!({}))?,
                     "undo" | "u" => {
+                        if self.converted.is_some()
+                            && let Some(h) = self.h
+                            && curves::is_locked(s, h)
+                        {
+                            return Err(other("The object is on a locked layer."));
+                        }
+                        // Refused before any step is taken off, so Undo still fits the polyline later.
+                        if let Some(h) = self.h {
+                            curves::entity(s, h)?;
+                        }
+                        let at = self.history.len();
+                        if let Some((_, joined)) = self.joined.last().filter(|j| j.0 == at)
+                            && !joined.can_all_return(s)?
+                        {
+                            return Err(other("An object that was joined cannot come back, so the Join is kept."));
+                        }
                         self.undo_split(s)?;
-                        if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
-                            set_kind(s, h, k)?;
+                        if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {
+                            let spline = matches!(k, EntityKind::Spline(_));
+                            if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
+                            {
+                                self.history.push((k, links));
+                                s.echo("Nothing to undo.");
+                            } else {
+                                set_kind(s, h, k)?;
+                                crate::assoc::restore_links(s.doc_mut()?, links);
+                                if let Some((_, joined)) = self.joined.pop_if(|j| j.0 == at) {
+                                    joined.bring_back(s.doc_mut()?);
+                                }
+                                // A restored spline is not a polyline; the convert question can run again.
+                                // A restored polyline stays on the option menu.
+                                if spline {
+                                    self.converted = None;
+                                    self.phase = PPhase::Convert;
+                                }
+                            }
                         }
                     }
                     _ => return Err(other("Invalid option keyword.")),
@@ -776,8 +1041,24 @@ impl Interactive for PeditM {
                 }
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
+                    let before = self.history.len();
                     self.snapshot(s);
-                    let n = pedit_join(s, h, &hs, 0.0, true)?;
+                    let was = polylines(s, &[h]);
+                    let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
+                        Ok(joined) => joined,
+                        Err(e) => {
+                            self.history.truncate(before);
+                            return Err(e);
+                        }
+                    };
+                    let n = joined.len();
+                    crate::assoc::follow_step(s, &was, false)?;
+                    if n > 0 {
+                        self.joined.push((self.history.len(), joined));
+                    } else {
+                        // Nothing changed, so there is no step to undo.
+                        self.history.truncate(before);
+                    }
                     s.echo(format!("{n} segments added to polyline"));
                     s.set_selection(vec![h]);
                     self.phase = PPhase::Main;

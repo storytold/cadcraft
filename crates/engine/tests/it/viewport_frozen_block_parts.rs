@@ -338,11 +338,9 @@ fn clicks_and_the_select_command_see_the_parts_the_viewport_draws() {
 /// a window must hold the whole boundary. The viewport draws the frame and nothing else of the
 /// reference. The viewport that draws the layer selects it on its part too.
 ///
-/// With the frames hidden (XCLIPFRAME 0) the boundary is not drawn, and a reference is hit on
-/// what is drawn (#3445), in any viewport: a pick, a crossing window and a fence on the boundary
-/// take nothing, in the viewport that draws the layer as in the one that freezes it, and the
-/// window around the boundary still takes the reference. AutoCAD 2022 selected it by the hidden
-/// boundary too; that answer is not matched since #3445, here or outside a viewport.
+/// With the frames hidden (XCLIPFRAME 0) the boundary is not drawn, but AutoCAD 2022 selects the
+/// reference by it all the same (#3157), in the viewport that draws the layer as in the one that
+/// freezes it.
 #[test]
 fn a_clipped_reference_with_no_part_drawn_is_selected_by_its_boundary() {
     /// [`parts`] with one more reference to the block of `h`, at (20, 20), where its line runs
@@ -391,12 +389,16 @@ fn a_clipped_reference_with_no_part_drawn_is_selected_by_its_boundary() {
             assert!(!drawn.verts.is_empty(), "the frame is drawn (indexed: {crowded})");
             assert!(drawn.verts.iter().all(|v| on_the_frame(Vec2::new(v.x, v.y))), "nothing but the frame is drawn (indexed: {crowded})");
         }
-        // With the frames hidden nothing of the reference is drawn here, so nothing of it is hit;
-        // the boundary is hit in neither viewport, and the window around it holds in both.
+        // With the frames hidden nothing of the reference is drawn here, yet its boundary is hit
+        // in both viewports, as is its part where the layer is drawn.
         s.execute("xclipframe", &json!({ "value": 0 })).unwrap();
-        assert_eq!(found(&s), [vec![], vec![], vec![], vec![], vec![c], vec![]], "with the frames hidden (indexed: {crowded})");
+        assert_eq!(found(&s), by_its_boundary, "with the frames hidden (indexed: {crowded})");
         enter(&mut s, &b);
-        assert_eq!(found(&s), [vec![c], vec![], vec![], vec![], vec![c], vec![]], "the frames hidden, where the layer is drawn (indexed: {crowded})");
+        assert_eq!(
+            found(&s),
+            [vec![c], vec![c], vec![c], vec![c], vec![c], vec![]],
+            "the frames hidden, where the layer is drawn (indexed: {crowded})"
+        );
     }
 }
 

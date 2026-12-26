@@ -357,15 +357,117 @@ fn text_metrics_follow_the_font() {
         let sh = crate::shape_line(&f, s, h, 0.8, 0.2);
         assert!((sh.width - crate::text_width(&f, s, h, 0.8)).abs() < 1e-9, "{s}");
     }
-    // Placement: centred text sits on the alignment point by the font's own width.
+    // Placement: centred text has its ink centred on the alignment point. AutoCAD justifies SHX
+    // text to the right edge of its ink, not to the last pen advance: "AB" spans 0..5 (B's ink
+    // ends 4 units, 2 world units, into its advance of 3), so it starts at 7.5, not at 7.
     let p = TextParams { h: crate::Align::Center, align_pt: Some(Vec2::new(10.0, 0.0)), ..TextParams::new(Vec2::ZERO, h) };
-    let (_, bb) = crate::place(&f, "AB", &p);
-    assert!((bb.center().x - 10.0).abs() < 1e-9 && (bb.width() - 6.0).abs() < 1e-9);
+    let (sh, _) = crate::place(&f, "AB", &p);
+    let (lo, hi) = sh.strokes.iter().flatten().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.x), b.max(q.x)));
+    assert!((f64::midpoint(lo, hi) - 10.0).abs() < 1e-9 && (hi - lo - 5.0).abs() < 1e-9, "{lo} {hi}");
+    let start = crate::baseline_start(&f, "AB", &p);
+    assert!((start.x - 7.5).abs() < 1e-9, "{start:?}");
+    // Right-justified: the ink ends on the alignment point.
+    let pr = TextParams { h: crate::Align::Right, ..p };
+    assert!((crate::baseline_start(&f, "AB", &pr).x - 5.0).abs() < 1e-9);
     // MTEXT with the style's SHX font, and its \U+ escape.
     let mp = crate::MTextParams { font: f.clone(), ..crate::MTextParams::new(Vec2::ZERO, h) };
     let m = crate::layout_mtext_with("\\U+0041B", &mp);
     assert_eq!(m.lines, vec!["AB".to_string()]);
     assert_eq!(crate::space_width(&f, h, 1.0), 3.0);
+}
+
+/// A font whose glyphs keep a left bearing, as Hershey Roman Simplex does: "1" draws its ink 6..11
+/// of a 20-unit advance, "7" 3..17, under a cap of 21.
+const LEFT_BEARING_FONT: &str = "\
+;; CADCraft test font with left bearings (written for the tests)
+*0,4,cadcraft bearing test
+21,7,0,0
+*49,16,c49
+2,8,(6,0),1,8,(0,21),8,(5,0),2,8,(9,-21),0
+*55,16,c55
+2,8,(3,21),1,8,(14,0),8,(-10,-21),2,8,(13,0),0
+; I: one vertical stroke, 4 into an advance of 8
+*73,14,UCI
+2,8,(4,0),1,8,(0,21),2,8,(4,-21),0
+*32,5,SPACE
+2,8,(10,0),0
+";
+
+/// The left and right ends of what a line draws.
+fn ink_ends(sh: &crate::Shaped) -> (f64, f64) {
+    sh.strokes.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), q| (l.min(q.x), r.max(q.x)))
+}
+
+#[test]
+fn centred_shx_text_centres_its_ink_when_glyphs_keep_a_left_bearing() {
+    // From the start of the line to the middle and to the right edge of its ink, by the bearings
+    // of the font above. AutoCAD justifies SHX text so (see `justify_ends`).
+    reg("cadcraft-test-bearing.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-BEARING", "", false);
+    assert!(f.is_shx());
+    let h = 21.0;
+    let at = Vec2::new(100.0, 0.0);
+    for (s, middle, right) in [("1", 8.5, 11.0), ("7", 10.0, 17.0), ("71", 17.0, 31.0)] {
+        for a in [crate::Align::Center, crate::Align::Middle] {
+            let p = TextParams { h: a, align_pt: Some(at), ..TextParams::new(Vec2::ZERO, h) };
+            let start = crate::baseline_start(&f, s, &p);
+            assert!((at.x - start.x - middle).abs() < 1e-9, "{s} {a:?}: {start:?}");
+        }
+        let p = TextParams { h: crate::Align::Right, align_pt: Some(at), ..TextParams::new(Vec2::ZERO, h) };
+        assert!((at.x - crate::baseline_start(&f, s, &p).x - right).abs() < 1e-9, "{s} right");
+    }
+}
+
+#[test]
+fn centred_shx_text_of_one_stroke_or_leaning_back_has_its_ink_on_the_point() {
+    reg("cadcraft-test-stroke.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-STROKE", "", false);
+    for a in [crate::Align::Center, crate::Align::Middle] {
+        // "I" is as wide as its one stroke; the others lean back over their start.
+        for (s, oblique) in [("I", 0.0_f64), ("I", -45.0), ("7", -45.0), ("71", 30.0)] {
+            let p = TextParams { h: a, align_pt: Some(Vec2::new(100.0, 0.0)), oblique: oblique.to_radians(), ..TextParams::new(Vec2::ZERO, 21.0) };
+            let (l, r) = ink_ends(&crate::place(&f, s, &p).0);
+            assert!((f64::midpoint(l, r) - 100.0).abs() < 1e-9, "{s} {oblique} {a:?}: ink {l}..{r}");
+        }
+    }
+}
+
+#[test]
+fn spaces_around_justified_shx_text_do_not_move_its_ink() {
+    reg("cadcraft-test-spaces.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-SPACES", "", false);
+    let at = |h, s: &str| {
+        let p = TextParams { h, align_pt: Some(Vec2::new(100.0, 0.0)), ..TextParams::new(Vec2::ZERO, 21.0) };
+        ink_ends(&crate::place(&f, s, &p).0)
+    };
+    for h in [crate::Align::Center, crate::Align::Middle, crate::Align::Right] {
+        let (l, r) = at(h, "71");
+        for s in ["71  ", "  71"] {
+            let (sl, sr) = at(h, s);
+            assert!((sl - l).abs() < 1e-9 && (sr - r).abs() < 1e-9, "{h:?} {s:?}: {sl}..{sr}, not {l}..{r}");
+        }
+    }
+    // Nothing drawn, nothing to go by: the advance.
+    let p = TextParams { h: crate::Align::Right, align_pt: Some(Vec2::new(100.0, 0.0)), ..TextParams::new(Vec2::ZERO, 21.0) };
+    assert!((crate::baseline_start(&f, "  ", &p).x - 80.0).abs() < 1e-9);
+}
+
+#[test]
+fn fitted_shx_text_ends_its_ink_on_the_second_point() {
+    reg("cadcraft-test-fit.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-FIT", "", false);
+    for h in [crate::Align::Fit, crate::Align::Aligned] {
+        let p = TextParams { h, align_pt: Some(Vec2::new(100.0, 0.0)), ..TextParams::new(Vec2::ZERO, 21.0) };
+        for s in ["71", "I"] {
+            let upright = crate::fit_params(&f, s, &p);
+            // The line starts at the first point, its left bearing after it, as left-justified text does.
+            let (l, r) = ink_ends(&crate::place(&f, s, &p).0);
+            assert!((r - 100.0).abs() < 1e-9 && l > 1.0, "{h:?} {s}: ink {l}..{r}");
+            // Obliqued text takes the size upright text has, and leans past the point.
+            let leaning = crate::fit_params(&f, s, &TextParams { oblique: 0.3, ..p });
+            assert!((leaning.height - upright.height).abs() < 1e-9 && (leaning.width_factor - upright.width_factor).abs() < 1e-9, "{h:?} {s}");
+        }
+    }
 }
 
 #[test]
@@ -498,4 +600,55 @@ fn hebrew_letters_draw_from_their_one_byte_places() {
     assert_eq!(cyr.hebrew_places(), (false, false));
     let stroke = crate::stroke_advance('ב', 6.0, 1.0);
     assert!((draws(cyr, 'ב') - stroke).abs() < 1e-9);
+}
+
+/// A one-byte font, 6 units high, whose shapes advance by the given number of units, so a
+/// line's width names the shapes that drew it.
+fn advancing_font(shapes: &[(u16, u8)]) -> ShxText {
+    let mut src = String::from("*0,4,advancing\n6,2,0,0\n");
+    for (number, advance) in shapes {
+        src.push_str(&format!("*0{number:X},3,s\n8,({advance},0),0\n"));
+    }
+    ShxText::new(Some(std::sync::Arc::new(font(&src))), None, "", false)
+}
+
+/// The width of `s` in `t` at one drawing unit per font unit, measured and shaped alike.
+fn units(t: &ShxText, s: &str) -> f64 {
+    let w = super::text::width(t, s, 6.0, 1.0);
+    let shaped = super::text::shape(t, s, 6.0, 1.0, 0.0).width;
+    assert!((w - shaped).abs() < 1e-9, "{s:?}: width {w}, shaped {shaped}");
+    w
+}
+
+/// Byte 0x80, which Windows-1252 reads as the euro sign, is a character of the font when the
+/// font keeps plus/minus at shape 257; in an older font, 128 is its plus/minus sign (#3205).
+#[test]
+fn byte_128_draws_its_shape_beside_the_special_shapes() {
+    let t = advancing_font(&[(128, 11), (257, 13)]);
+    assert_eq!((units(&t, "\u{20AC}"), units(&t, "%%p")), (11.0, 13.0));
+    // An older font: its signs are at 127-129, and the euro sign is not one of them.
+    let old = advancing_font(&[(127, 9), (128, 11), (129, 12)]);
+    assert_eq!((units(&old, "%%d"), units(&old, "%%p"), units(&old, "%%c")), (9.0, 11.0, 12.0));
+    assert!((units(&old, "\u{20AC}") - crate::stroke_advance('\u{20AC}', 6.0, 1.0)).abs() < 1e-9);
+    // Numbers 128 and 129 typed as codes still name the shapes there.
+    assert_eq!((units(&old, "%%128"), units(&old, "%%129"), units(&old, "\u{81}")), (11.0, 12.0, 12.0));
+    // In a DOS 862 Hebrew font 128 is a letter (alef), with or without shape 257.
+    for extra in [None, Some(257)] {
+        let f = hebrew_font((0x80..=0x9A).chain(extra));
+        let hebrew = ShxText::new(Some(std::sync::Arc::new(f)), None, "", false);
+        assert!((units(&hebrew, "\u{20AC}") - crate::stroke_advance('\u{20AC}', 6.0, 1.0)).abs() < 1e-9);
+    }
+}
+
+/// U+0080..U+009F are codes rather than printable characters: a byte Windows-1252 leaves
+/// unassigned, or `%%nnn`. A one-byte font draws the shape of that number (#3205).
+#[test]
+fn codes_128_to_159_draw_the_shape_of_that_number() {
+    let t = advancing_font(&[(128, 11), (129, 12), (130, 13), (159, 14)]);
+    assert_eq!((units(&t, "%%128"), units(&t, "%%129"), units(&t, "%%130"), units(&t, "%%159")), (11.0, 12.0, 13.0, 14.0));
+    // Windows-1252 reads byte 0x81 as U+0081.
+    assert_eq!(units(&t, "\u{81}"), 12.0);
+    // A DOS 862 Hebrew font: code 130 is gimel's place (its shape advances 0x82 & 0x1F = 2).
+    let hebrew = ShxText::new(Some(std::sync::Arc::new(hebrew_font(0x80..=0x9A))), None, "", false);
+    assert_eq!((units(&hebrew, "%%130"), units(&hebrew, "\u{05D2}")), (2.0, 2.0));
 }

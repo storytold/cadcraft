@@ -4,19 +4,20 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{Attrib, Block, Drawing, EntityKind, EntityStore, Handle};
 use serde_json::{Value, json};
 
-use super::attribs::{blocks_with_attdefs, entry, has_attdefs, reference_count, rename_tag, sync};
+use super::attribs::{attdefs, blocks_with_attdefs, check_sync, entry, flag, has_attdefs, reference_count, rename_tag, sync};
+use super::block_entry;
 use crate::cmd::curves::KW;
-use crate::cmd::{CommandSpec, bad, bool_or, str_param};
+use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn battman_spec() -> CommandSpec {
     CommandSpec::new("battman", "Block Attribute Manager...", run)
         .menu(&["Modify", "Object", "Attribute", "Block Attribute Manager..."])
         .params(
-            "{name, action?: \"list\" (default) | \"edit\" | \"remove\" | \"up\" | \"down\" | \"order\" | \"sync\", tag? (the definition to edit, remove or move; any case), newTag?, prompt?, default?, invisible?, constant?, height?, layer?, order?: [every tag, in the new order], sync?: bool (default true: existing references follow, as with ATTSYNC)} → {block, attributes: [{tag, prompt, default, invisible, constant, height, layer}], references, synced?}",
+            "{name, action?: \"list\" (default) | \"edit\" | \"remove\" | \"up\" | \"down\" | \"order\" | \"sync\", tag? (the definition to edit, remove or move; any case), newTag?, prompt?, default?, invisible?, constant?, height?, layer?, order?: [every tag, in the new order], sync?: bool (default true: existing references follow, as with ATTSYNC), check?: bool (with \"sync\": change nothing, only report the conflicts with the current definitions; refused with the actions that change them)} → {block, attributes: [{tag, prompt, default, invisible, constant, height, layer}], references, synced?, checked?, conflicts?: [{reference, tags}] (as for ATTSYNC: references where different values of a repeated tag are dropped)}",
         )
         .interactive(|s| Ok(Box::new(BattmanM::new(s))))
 }
@@ -66,10 +67,10 @@ fn listing(s: &Session, name: &str) -> Result<Value> {
 }
 
 /// Replace block `name` with `f` applied to a copy of it; nothing changes when `f` fails.
-fn update_block(s: &mut Session, name: &str, f: impl FnOnce(&mut Block) -> Result<()>) -> Result<()> {
+fn update_block(s: &mut Session, name: &str, f: impl FnOnce(&Drawing, &mut Block) -> Result<()>) -> Result<()> {
     let (key, b) = entry(s, name)?;
     let mut b = (*b).clone();
-    f(&mut b)?;
+    f(s.doc()?, &mut b)?;
     s.doc_mut()?.blocks.insert(key, Arc::new(b));
     Ok(())
 }
@@ -83,9 +84,20 @@ fn valid_tag(tag: &str) -> Result<String> {
     Ok(t.to_ascii_uppercase())
 }
 
-/// Apply `c` to the definition tagged `tag` of block `name`. Returns the tag it has afterwards.
-fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<String> {
+/// Apply `c` to the definition tagged `tag`. Returns its new tag and whether it owned a reference attribute.
+fn edit(s: &mut Session, name: &str, tag: &str, c: &Change, sync: bool) -> Result<(String, bool)> {
     let new_tag = c.tag.as_deref().map(valid_tag).transpose()?;
+    let tag = tag.trim();
+    if let Some(editor) = &s.state()?.block_edit
+        && !editor.current
+        && new_tag.as_ref().is_some_and(|new| !new.eq_ignore_ascii_case(tag))
+        && super::roomtag::has_protected_labels(&editor.host.doc, name)
+    {
+        return Err(bad("battman", "close the Block Editor (BCLOSE) before renaming attributes of this drawing's room labels"));
+    }
+    if (c.constant == Some(true) || c.invisible == Some(true)) && super::roomtag::protects_field(s.doc()?, name, tag) {
+        return Err(bad("battman", format!("attribute {tag} must be visible and not constant to show the linked room area")));
+    }
     if let Some(h) = c.height
         && !(h.is_finite() && h > 0.0)
     {
@@ -98,7 +110,8 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<String> {
         None => None,
     };
     let mut result = String::new();
-    update_block(s, name, |b| {
+    let mut was_editable = false;
+    update_block(s, name, |d, b| {
         let h = find(b, tag)?;
         if let Some(t) = &new_tag
             && defs(b).iter().any(|(o, a, _)| *o != h && a.tag.eq_ignore_ascii_case(t))
@@ -110,6 +123,7 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<String> {
                 e.common.layer = l.clone();
             }
             if let EntityKind::AttDef(a) = &mut e.kind {
+                was_editable = !a.constant;
                 if let Some(t) = &new_tag {
                     a.tag = t.clone();
                 }
@@ -131,9 +145,12 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<String> {
                 result = a.tag.clone();
             }
         });
+        let rename = (was_editable && !tag.eq_ignore_ascii_case(&result)).then_some((tag, result.as_str()));
+        super::roomtag::check_sync_tags(d, name, &attdefs(b), rename, "battman")?;
+        super::roomtag::check_unit_change(d, name, b, rename, sync, "battman")?;
         Ok(())
     })?;
-    Ok(result)
+    Ok((result, was_editable))
 }
 
 /// Put the attribute definitions of `b` in the order `order` (handles of all of them), leaving
@@ -152,7 +169,7 @@ fn reorder(b: &mut Block, order: &[Handle]) {
 
 /// Move the definition tagged `tag` one place up (`by` -1) or down (+1); at either end nothing moves.
 fn shift(s: &mut Session, name: &str, tag: &str, by: isize) -> Result<()> {
-    update_block(s, name, |b| {
+    update_block(s, name, |_, b| {
         let h = find(b, tag)?;
         let mut order: Vec<Handle> = defs(b).iter().map(|(h, ..)| *h).collect();
         let Some(i) = order.iter().position(|o| *o == h) else { return Ok(()) };
@@ -166,7 +183,7 @@ fn shift(s: &mut Session, name: &str, tag: &str, by: isize) -> Result<()> {
 
 /// Put the definitions in the order of `tags`, which must name each of them once.
 fn set_order(s: &mut Session, name: &str, tags: &[String]) -> Result<()> {
-    update_block(s, name, |b| {
+    update_block(s, name, |_, b| {
         let all = defs(b).len();
         let mut order: Vec<Handle> = Vec::with_capacity(all);
         for t in tags.iter().take(all.saturating_add(1)) {
@@ -184,21 +201,28 @@ fn set_order(s: &mut Session, name: &str, tags: &[String]) -> Result<()> {
     })
 }
 
-fn remove(s: &mut Session, name: &str, tag: &str) -> Result<()> {
-    update_block(s, name, |b| {
+fn remove(s: &mut Session, name: &str, tag: &str, sync_now: bool) -> Result<()> {
+    let host = s.state()?.block_edit.as_ref().filter(|editor| !editor.current).map(|editor| editor.host.doc.clone());
+    update_block(s, name, |d, b| {
         let h = find(b, tag)?;
+        super::roomtag::check_removal(d, name, tag.trim(), sync_now)?;
         b.entities.remove(h);
+        super::roomtag::check_unit_change(d, name, b, None, sync_now, "battman")?;
+        if let Some(why) = host.as_ref().and_then(|host| super::roomtag::invalid_host_redefinition(host, d, Some((name, b)))) {
+            return Err(bad("battman", why));
+        }
         Ok(())
     })
 }
 
 /// Existing references follow the definitions: attributes renamed from `renamed` (old, new) keep
-/// their values. Returns how many references were updated.
-fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<usize> {
-    if let Some((old, new)) = renamed.filter(|(o, n)| !o.eq_ignore_ascii_case(n)) {
-        rename_tag(s, name, old, new)?;
+/// their values. Returns how many references were updated and the conflicts [`sync`] found.
+fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<(usize, Vec<Value>)> {
+    if let Some((old, new)) = renamed.filter(|(o, n)| !o.trim().eq_ignore_ascii_case(n)) {
+        rename_tag(s, name, old, new, true)?;
     }
-    Ok(sync(s, name)?.1)
+    let (_, n, lost) = sync(s, name)?;
+    Ok((n, lost))
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -206,9 +230,23 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, _) = entry(s, &name)?;
     let action = str_param(p, "action").unwrap_or("list").to_ascii_lowercase();
     let tag = || str_param(p, "tag").map(str::to_string).ok_or_else(|| bad("battman", format!("`tag` is required for \"{action}\"")));
+    let (follow, check) = (flag("battman", p, "sync", true)?, flag("battman", p, "check", false)?);
+    let sync_now = action == "sync" || follow;
+    if check && matches!(action.as_str(), "edit" | "remove" | "up" | "down" | "order") {
+        return Err(bad("battman", format!("`check` works only with \"sync\"; it can't report what \"{action}\" would drop")));
+    }
     let mut renamed = None;
     match action.as_str() {
         "list" => return listing(s, &name),
+        "sync" if check => {
+            let (_, _, lost) = check_sync(s, &name)?;
+            let mut r = listing(s, &name)?;
+            r["checked"] = json!(true);
+            if !lost.is_empty() {
+                r["conflicts"] = json!(lost);
+            }
+            return Ok(r);
+        }
         "sync" => {}
         "edit" => {
             let opt_str = |k| str_param(p, k).map(str::to_string);
@@ -227,10 +265,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 layer: opt_str("layer"),
             };
             let old = tag()?;
-            let new = edit(s, &name, &old, &c)?;
-            renamed = Some((old, new));
+            let (new, was_editable) = edit(s, &name, &old, &c, sync_now)?;
+            renamed = was_editable.then_some((old, new));
         }
-        "remove" => remove(s, &name, &tag()?)?,
+        "remove" => remove(s, &name, &tag()?, sync_now)?,
         "up" => shift(s, &name, &tag()?, -1)?,
         "down" => shift(s, &name, &tag()?, 1)?,
         "order" => {
@@ -245,14 +283,21 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         other => return Err(bad("battman", format!("unknown action \"{other}\" (list, edit, remove, up, down, order or sync)"))),
     }
-    let synced = if action == "sync" || bool_or(p, "sync", true) {
-        Some(apply(s, &name, renamed.as_ref().map(|(o, n)| (o.as_str(), n.as_str())))?)
+    let renamed = renamed.as_ref().map(|(o, n)| (o.as_str(), n.as_str()));
+    let synced = if sync_now {
+        Some(apply(s, &name, renamed)?)
     } else {
+        if let Some((old, new)) = renamed.filter(|(o, n)| !o.trim().eq_ignore_ascii_case(n)) {
+            rename_tag(s, &name, old, new, false)?;
+        }
         None
     };
     let mut r = listing(s, &name)?;
-    if let (Some(n), Some(o)) = (synced, r.as_object_mut()) {
+    if let (Some((n, lost)), Some(o)) = (synced, r.as_object_mut()) {
         o.insert("synced".into(), json!(n));
+        if !lost.is_empty() {
+            o.insert("conflicts".into(), json!(lost));
+        }
     }
     Ok(r)
 }
@@ -303,7 +348,7 @@ impl BattmanM {
     fn new(s: &Session) -> Self {
         // A selected block reference with attributes names the block.
         let picked = s.selection().into_iter().find_map(|h| match s.doc().ok()?.entity(h).map(|e| &e.kind) {
-            Some(EntityKind::Insert(i)) if has_attdefs(s, &i.block) => Some(i.block.clone()),
+            Some(EntityKind::Insert(i)) if has_attdefs(s, &i.block) => Some(block_entry(s.doc().ok()?, &i.block)?.0.clone()),
             _ => None,
         });
         match picked {
@@ -352,8 +397,8 @@ impl BattmanM {
     fn change(&mut self, s: &mut Session, c: Change) -> Result<()> {
         let old = self.tag.clone();
         let name = self.block.clone();
-        let new = edit(s, &name, &old, &c)?;
-        apply(s, &name, Some((&old, &new)))?;
+        let (new, was_editable) = edit(s, &name, &old, &c, true)?;
+        apply(s, &name, was_editable.then_some((&old, &new)))?;
         self.tag = new;
         Ok(())
     }
@@ -440,7 +485,7 @@ impl Interactive for BattmanM {
                     "moveUp" => self.stage = Stage::Tag(Op::Up),
                     "moveDown" => self.stage = Stage::Tag(Op::Down),
                     "Sync" => {
-                        let (name, n) = sync(s, &self.block)?;
+                        let (name, n, _) = sync(s, &self.block)?;
                         s.echo(format!("ATTSYNC block {name}: {n} reference{} synchronized.", if n == 1 { "" } else { "s" }));
                     }
                     "List" => self.list(s)?,
@@ -461,7 +506,7 @@ impl Interactive for BattmanM {
                             self.stage = Stage::Prop;
                             return Ok(Step::Continue);
                         }
-                        Op::Remove => remove(s, &name, &tag)?,
+                        Op::Remove => remove(s, &name, &tag, true)?,
                         Op::Up => shift(s, &name, &tag, -1)?,
                         Op::Down => shift(s, &name, &tag, 1)?,
                     }

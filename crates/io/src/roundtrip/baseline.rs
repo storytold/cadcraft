@@ -28,9 +28,9 @@ fn counts(t: Tally) -> Counts {
     [t.lost, t.added, t.changed]
 }
 
-/// The categories with any difference.
+/// The categories with differences that count toward the regression budget.
 fn totals(m: &BTreeMap<Category, Tally>) -> BTreeMap<Category, Counts> {
-    m.iter().filter(|(_, t)| t.total() > 0).map(|(c, t)| (*c, counts(*t))).collect()
+    m.iter().filter(|&(c, t)| *c != Category::Representation && t.total() > 0).map(|(c, t)| (*c, counts(*t))).collect()
 }
 
 /// What one round trip (one route of one file) may do.
@@ -280,6 +280,10 @@ fn not_written(scope: &str, base: &RouteBaseline, r: &RouteReport, v: &mut Verdi
 
 fn diff_counts(scope: &str, base: &BTreeMap<Category, Counts>, now: &BTreeMap<Category, Counts>, v: &mut Verdict) {
     for cat in Category::ALL {
+        // Equivalent encodings are visible in reports but are not fidelity regressions.
+        if cat == Category::Representation {
+            continue;
+        }
         let (b, n) = (base.get(&cat).copied().unwrap_or_default(), now.get(&cat).copied().unwrap_or_default());
         for ((kind, b), n) in KINDS.iter().zip(b).zip(n) {
             note(scope, &format!("{} {kind}", cat.label()), b, n, v);

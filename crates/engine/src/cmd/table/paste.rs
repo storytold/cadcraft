@@ -116,25 +116,20 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
     let col_widths: Vec<f64> =
         col_chars.into_iter().map(|chars| (0.95 * cell_th * chars as f64 + 2.0 * margin_h + 0.5 * cell_th).max(min_col_w)).collect();
 
-    let mut row_heights = Vec::with_capacity(cells.len());
-    for row in &cells {
-        let mut max_lines = 1usize;
-        for (c, cell) in row.iter().enumerate() {
-            if cell.text.is_empty() {
-                continue;
-            }
-            // Why: share the renderer's resolved MTEXT sizing inputs (named font, width_factor,
-            // oblique) so pasted row heights match how `cadcraft_render::table::draw` wraps cells.
-            let inner_w = col_widths.get(c).copied().unwrap_or(0.0) - 2.0 * margin_h;
-            let wrap_w = if inner_w.is_finite() && inner_w > 0.0 { inner_w } else { 0.0 };
-            let mp = cadcraft_render::table_text_mtext_params(doc, &data_cs.text_style, Vec2::ZERO, cell_th, data_cs.align.clamp(1, 9), wrap_w);
-            let line_count = cadcraft_fonts::layout_mtext_with(&cell.text, &mp).lines.len().max(1);
-            max_lines = max_lines.max(line_count);
-        }
-        row_heights.push(cell_th * (max_lines as f64 * 5.0 / 3.0) + 2.0 * margin_v);
-    }
-
-    Table { insert: v3(at), col_widths, row_heights, cells, style: st.name.clone(), text_height: th, title: false, header: false, ..Table::default() }
+    let row_heights = vec![cell_th * (5.0 / 3.0) + 2.0 * margin_v; cells.len()];
+    let mut table = Table {
+        insert: v3(at),
+        col_widths,
+        row_heights,
+        cells,
+        style: st.name.clone(),
+        text_height: th,
+        title: false,
+        header: false,
+        ..Table::default()
+    };
+    super::fit_all_rows(doc, &mut table);
+    table
 }
 
 fn parse_text_height(p: &Value) -> Result<Option<f64>> {
@@ -407,6 +402,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pastetable_contains_an_overwide_word_in_its_cell() {
+        let mut s = Session::new();
+        let word = "W".repeat(120);
+        let res = s.execute("pastetable", &json!({ "tsv": format!("Label\t{word}"), "at": [10, 20] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        let doc = s.doc().unwrap();
+        let EntityKind::Table(t) = &doc.entity(h).unwrap().kind else { panic!("expected table") };
+
+        let g = cadcraft_render::table_geometry(doc, t);
+        let tx = g.texts.iter().find(|tx| tx.row == 0 && tx.col == 1).unwrap();
+        let laid = cadcraft_render::layout_table_text(doc, tx);
+        assert!(laid.lines.len() > 1, "a pasted overwide word must wrap onto multiple lines");
+
+        let left = t.insert.x + t.col_widths[0];
+        let right = left + t.col_widths[1];
+        assert!(!laid.strokes.is_empty(), "the pasted word must draw glyphs");
+        for p in laid.strokes.iter().flatten() {
+            assert!((left - 1e-6..=right + 1e-6).contains(&p.x), "pasted glyph spilled outside column [{left}, {right}]: {p:?}");
+        }
+        let st = style_of(&s);
+        let margin_v = st.cell_style(CellStyle::DATA).margin_v * (t.text_height / st.text_height);
+        let required_height = laid.lines.len() as f64 * tx.height * 5.0 / 3.0 + 2.0 * margin_v;
+        assert!(
+            t.row_heights[0] + 1e-6 >= required_height,
+            "pasted row height {} must cover all wrapped lines and margins ({required_height})",
+            t.row_heights[0]
+        );
     }
 
     #[test]

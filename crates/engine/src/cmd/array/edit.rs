@@ -294,7 +294,7 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     let first_new = d.handseed;
     let mut b = (*blk).clone();
     if let Some(a) = &mut b.array {
-        a.editing = Some(SourceEdit { array: h, item, objects: out.clone(), first_new });
+        a.editing = Some(SourceEdit { array: h, item, objects: out.clone(), first_new, ..SourceEdit::default() });
     }
     d.blocks.insert(b.name.clone(), Arc::new(b));
     s.set_selection(out.clone());
@@ -307,6 +307,11 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
 fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let d = s.doc()?;
     let (blk_name, ed) = open_edit(d).ok_or_else(|| other("No array is being edited."))?;
+    if let Some(block) = crate::blockedit::edited_in(d, ed.array).filter(|_| save) {
+        return Err(other(format!(
+            "The array being edited is in block \"{block}\": open it with BEDIT to save the changes, or enter ARRAYCLOSE No to discard them."
+        )));
+    }
     let space = d.space_of(ed.array).unwrap_or_default();
     let names: Vec<String> = {
         let b = d.block(&blk_name);
@@ -317,7 +322,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     if let Some(st) = d.space(&space) {
         let fresh: Vec<Handle> = st
             .iter()
-            .filter(|e| e.handle.0 >= ed.first_new && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
+            .filter(|e| ed.is_new(e.handle) && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
             .map(|e| e.handle)
             .collect();
         objs.extend(fresh);

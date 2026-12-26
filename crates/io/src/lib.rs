@@ -41,7 +41,7 @@ pub use cadcraft_doc::Format;
 pub use craft_dxf::Version;
 pub use dxf_raw::{ObjectRecord, object_records};
 pub use dxf_read::entity_from_groups;
-pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, entity_groups, entity_sub_record, proxies_lost};
+pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, dxf_compat_lost, entity_groups, entity_sub_record, proxies_lost};
 pub use pdf::{PdfOptions, pdf, plot};
 
 /// How a drawing is saved as DXF or DWG.
@@ -165,6 +165,17 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
     write_framed(d, name, None)
 }
 
+/// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
+/// but with what a save of that version leaves out where the file can hold it all the same (#4870).
+pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
+    let version = save_version(d);
+    match dxf_write::recovery_tags(d, version) {
+        Some(tags) if version.utf8() => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        Some(tags) => Ok(craft_dxf::write_ascii_in(&tags, &dxf_write::code_page(d, version))),
+        None => write(d, "recovery.dxf"),
+    }
+}
+
 /// Like [`write`], with the DXF/DWG version and binary DXF chosen by `opts`. Binary applies to
 /// DXF only; asking for it with another format is an error.
 pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<Vec<u8>> {
@@ -185,7 +196,9 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
         // The DWG bridge reads our R2000 DXF and writes the DWG at the version asked for. Without
         // one, at least 2004: R2000 DWG has no true colours, transparency, table styles or
         // gradients, so a drawing from an R2000 DXF doesn't lose them by default.
-        Some(Format::Dwg) if !opts.binary => write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg),
+        Some(Format::Dwg | Format::Dwt) if !opts.binary => {
+            write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg)
+        }
         _ if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{}`", ext(name)))),
         _ => write_framed(d, name, None),
     }
@@ -196,7 +209,7 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
 /// objects); for other formats, nothing.
 pub fn write_noted(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
     let name = name.as_ref();
-    if matches!(Format::from_path(name), Some(Format::Dwg)) && !opts.binary {
+    if matches!(Format::from_path(name), Some(Format::Dwg | Format::Dwt)) && !opts.binary {
         return write_dwg(d, opts.version.unwrap_or_else(|| save_version(d).max(Version::R2004)));
     }
     write_with(d, name, opts).map(|b| (b, craft_dwg::Unwritten::new()))
@@ -224,9 +237,9 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning what an image (PNG, SVG, PDF) draws short of the drawing
-/// because of a render limit, one note each: the dashed runs drawn continuous
-/// ([`undashed_note`]). DXF and DWG have none.
+/// [`write_framed`], also returning notes about dashed runs drawn continuous
+/// ([`undashed_note`]) and SVGs with no geometry despite a populated model.
+/// DXF and DWG have no image notes.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
     write_framed_noted_with_background(d, name, window, svg::SvgBackground::White)
 }
@@ -239,24 +252,41 @@ pub fn write_framed_noted_with_background(
     window: Option<Bounds2>,
     background: svg::SvgBackground,
 ) -> Result<(Vec<u8>, Vec<String>)> {
+    write_framed_noted_with_svg(d, name, window, svg::SvgOptions { background, true_size: None })
+}
+
+/// Like [`write_framed_noted`], with the options of an SVG output. Other formats ignore them.
+pub fn write_framed_noted_with_svg(
+    d: &Drawing,
+    name: impl AsRef<Path>,
+    window: Option<Bounds2>,
+    options: svg::SvgOptions,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
-        return write_framed_noted_with_background(d, PathBuf::from(dwg), None, background);
+        return write_framed_noted_with_svg(d, PathBuf::from(dwg), None, options);
     }
     if let Some(w) = &window
         && is_image(name)
     {
         check_window(w)?;
     }
+    let mut notes = Vec::new();
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let (svg, undashed) = svg::export_noted_with(d, &Space::Model, window, true, background);
-            (svg.into_bytes(), undashed)
+            let output = match options.true_size {
+                Some(mm) => svg::render_true_size(d, &Space::Model, window, true, options.background, mm)?,
+                None => svg::render(d, &Space::Model, window, true, options.background),
+            };
+            if !d.model.is_empty() && !output.has_geometry {
+                notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
+            }
+            (output.svg.into_bytes(), output.undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
         // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
@@ -267,7 +297,8 @@ pub fn write_framed_noted_with_background(
         }
         _ => return Err(IoError::Unsupported(ext(name))),
     };
-    Ok((bytes, undashed_note(undashed).into_iter().collect()))
+    notes.extend(undashed_note(undashed));
+    Ok((bytes, notes))
 }
 
 /// [`write_framed_noted_with_background`], without the notes.
