@@ -29,7 +29,11 @@ fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
 
 /// Two frames (windows fade in), returning the painted text of the last.
 fn render(app: &mut CadApp, ctx: &egui::Context) -> String {
-    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+    render_sized(app, ctx, egui::vec2(1600.0, 1000.0))
+}
+
+fn render_sized(app: &mut CadApp, ctx: &egui::Context, size: egui::Vec2) -> String {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
     let mut text = String::new();
     for _ in 0..2 {
         app.logic(ctx);
@@ -193,6 +197,27 @@ fn every_tab_renders() {
     assert!(render(&mut a, &ctx).contains("Crosshair size"));
     assert_eq!(options::PROFILE_KEY, "cadcraft.profile");
     let _: Value = serde_json::from_str(&a.profile_json()).unwrap();
+}
+
+/// The greyed-out width field, brought into its range, is no choice of the user's.
+#[test]
+fn showing_the_display_tab_over_a_narrow_drawing_keeps_the_command_line_width_automatic() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    a.ui.show_palettes = false;
+    a.ui.show_toolsets = false;
+    for docked in [false, true] {
+        a.run("options", json!({ "dockCommandLine": docked })).unwrap();
+        a.ui.dialog = None;
+        render_sized(&mut a, &ctx, egui::vec2(340.0, 900.0));
+        assert!(a.canvas.rect.unwrap().width() < 360.0, "narrower than the least width to set");
+        a.ui.dialog = Some("options:display".into());
+        for _ in 0..2 {
+            assert!(render_sized(&mut a, &ctx, egui::vec2(340.0, 900.0)).contains("Automatic"));
+        }
+        assert_eq!(a.ui.cmdline_width, None, "docked: {docked}");
+    }
 }
 
 #[test]

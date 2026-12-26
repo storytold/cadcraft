@@ -35,8 +35,9 @@ pub struct CmdLine {
     pub expanded: bool,
     /// Dragging the history's top edge: (pointer y, line count) when the drag started.
     resize_from: Option<(f32, usize)>,
-    /// Dragging a side edge of the floating bar: how far outside the edge the pointer took hold.
-    widen_from: Option<f32>,
+    /// Dragging a side edge of the floating bar: which one (-1 the left, 1 the right) and how far
+    /// outside it the pointer took hold.
+    widen_from: Option<(f32, f32)>,
     /// The Dynamic Input options menu at the cursor (Down Arrow at a prompt with keywords).
     pub options: Option<crate::dyninput::OptionsMenu>,
     /// The text whose second Dynamic Input value Tab locked; the lock holds while it is unchanged.
@@ -865,10 +866,15 @@ pub fn valid_width(width: f64) -> Option<f32> {
     width.is_finite().then(|| (width as f32).round().clamp(*BAR_WIDTHS.start(), *BAR_WIDTHS.end()))
 }
 
+/// The width of a floating command line that follows `canvas`: 48 % of it, 360 to 760 points.
+pub(crate) fn automatic_width(canvas: Rect) -> f32 {
+    (canvas.width() * 0.48).clamp(360.0, 760.0)
+}
+
 /// The floating command bar at the bottom-centre of `canvas`: as wide as the user made it, or else
-/// 48 % of the canvas (360 to 760 points), and never wider than the canvas minus 8 points.
+/// its [`automatic_width`], and never wider than the canvas minus 8 points.
 fn floating_bar(app: &CadApp, canvas: Rect) -> Rect {
-    let width = app.ui.cmdline_width.and_then(|w| valid_width(w.into())).unwrap_or_else(|| (canvas.width() * 0.48).clamp(360.0, 760.0));
+    let width = app.ui.cmdline_width.and_then(|w| valid_width(w.into())).unwrap_or_else(|| automatic_width(canvas));
     let w = width.min((canvas.width() - 8.0).max(0.0));
     Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - BAR_H - 10.0), vec2(w, BAR_H))
 }
@@ -1178,17 +1184,19 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
         let bar = app.cmd.strip.map_or(bar, |s| s.with_min_y(s.bottom() - BAR_H));
         app.cmd.resize_from = Some((o.y, visible_lines(app, canvas, bar)));
     }
-    // The bar stays centred, so both edges move and the dragged one keeps to the pointer.
-    let from_middle = |p: Pos2| (p.x - bar.center().x).abs();
+    // The bar stays centred, so both edges move and the dragged one keeps to the pointer; past the
+    // middle the bar stays at its narrowest.
+    let from_middle = |p: Pos2, side: f32| (p.x - bar.center().x) * side;
     if resp.drag_started()
         && let Some(o) = ui.input(|i| i.pointer.press_origin())
         && on_side(o)
     {
-        app.cmd.widen_from = Some(from_middle(o) - bar.width() / 2.0);
+        let side = if o.x < bar.center().x { -1.0 } else { 1.0 };
+        app.cmd.widen_from = Some((side, from_middle(o, side) - bar.width() / 2.0));
     }
-    if let Some(outside) = app.cmd.widen_from {
+    if let Some((side, outside)) = app.cmd.widen_from {
         if let (true, Some(p)) = (resp.dragged() && z.sides.is_some(), resp.interact_pointer_pos()) {
-            let _ = app.run("ui.cmdline.width", serde_json::json!({ "width": ((from_middle(p) - outside) * 2.0).min(canvas.width() - 8.0) }));
+            let _ = app.run("ui.cmdline.width", serde_json::json!({ "width": ((from_middle(p, side) - outside) * 2.0).min(canvas.width() - 8.0) }));
         } else {
             app.cmd.widen_from = None;
         }
@@ -1639,6 +1647,17 @@ mod tests {
         let narrower = shown(&app);
         assert!((narrower.left() - wide.left() - 40.0).abs() < 1.0, "{wide:?} {narrower:?}");
         assert!(app.session.pending_window.is_none(), "the drags stayed on the command line");
+        // Past the middle it stays at its narrowest, from either side.
+        for from in [Rect::right_center, Rect::left_center] {
+            app.run("ui.cmdline.width", serde_json::json!({ "width": 700 })).unwrap();
+            frame(&mut app, &ctx, Vec::new());
+            let bar = shown(&app);
+            let from = from(&bar);
+            drag(&mut app, from, from + (bar.center() - from) * 1.9);
+            assert_eq!(shown(&app).width(), *BAR_WIDTHS.start(), "{bar:?}");
+        }
+        app.run("ui.cmdline.width", serde_json::json!({ "width": narrower.width() })).unwrap();
+        frame(&mut app, &ctx, Vec::new());
         // However far it is dragged, or whatever is asked for, it stays inside the drawing.
         drag(&mut app, narrower.right_center(), canvas.right_center() + vec2(500.0, 0.0));
         assert!(shown(&app).width() > narrower.width() && canvas.contains_rect(shown(&app)));

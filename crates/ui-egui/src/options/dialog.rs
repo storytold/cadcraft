@@ -274,15 +274,16 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         let width_caption = ui.add_enabled(!docked, egui::Label::new(crate::tl!("Command line width")));
         ui.add_enabled_ui(!docked, |ui| {
             ui.horizontal(|ui| {
-                let drawn = app.cmd.ime_rect.map_or(*crate::cmdline::BAR_WIDTHS.start(), |(bar, _)| bar.width().round());
                 let mut follows = app.ui.cmdline_width.is_none();
-                let mut width = app.ui.cmdline_width.unwrap_or(drawn);
+                let automatic = || app.canvas.rect.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
+                let mut width = app.ui.cmdline_width.unwrap_or_else(automatic);
                 if ui.checkbox(&mut follows, crate::tl!("Automatic")).changed() {
                     let set = crate::cmdline::valid_width(width.into()).filter(|_| !follows);
                     changes.insert("commandLineWidth".into(), json!(set));
                 }
                 let field = egui::DragValue::new(&mut width).range(crate::cmdline::BAR_WIDTHS).max_decimals(0);
-                if ui.add_enabled(!follows, field).labelled_by(width_caption.id).changed() {
+                // A field also reports a change when it brings its value into range, even disabled.
+                if ui.add_enabled(!follows, field).labelled_by(width_caption.id).changed() && !docked && !follows {
                     changes.insert("commandLineWidth".into(), json!(width));
                 }
             });

@@ -263,6 +263,7 @@ mod tests {
         assert!(error.is_none());
         let restored = restored.unwrap();
         assert_eq!(snapshot(&restored).unwrap(), snapshot(&ui).unwrap());
+        assert_eq!(restored.cmdline_width, Some(900.0));
         assert!(restored.dialog.is_none() && !restored.start_tab);
         let mut transient_only = ui.clone();
         transient_only.dialog = None;
