@@ -400,12 +400,12 @@ fn tagged<'a>(ins: &'a mut Insert, tag: &str, attmode: i64) -> Option<Slot<'a>> 
 
 /// Whether a reference's attribute is drawn: as the renderer has it, ATTMODE 0 shows none and 1 the
 /// visible ones, 2 the invisible ones too, and one hidden by a visibility state is never drawn.
-fn drawn(a: &Attrib, attmode: i64) -> bool {
+pub(super) fn drawn(a: &Attrib, attmode: i64) -> bool {
     !a.modes.hidden && cadcraft_render::attribute_shown(a.invisible, attmode)
 }
 
 /// ATTMODE, which says what attributes are drawn.
-fn attmode_of(d: &Drawing) -> i64 {
+pub(super) fn attmode_of(d: &Drawing) -> i64 {
     d.header.i64("ATTMODE", 1)
 }
 
