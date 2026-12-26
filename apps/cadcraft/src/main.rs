@@ -38,6 +38,7 @@ mod renderer;
 mod sheet;
 mod single_instance;
 mod spacemouse;
+mod start_failure;
 mod system_animations;
 mod workspace;
 
@@ -916,6 +917,10 @@ fn main() -> eframe::Result {
     // a quit never reaches here, and the exit hook above has done it. No window ran, so no notice was
     // shown: pass false and an unclean record survives for the next launch to report.
     nightly_session::finish_once(&nightly_watch, false);
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &result {
+        start_failure::report(e);
+    }
     result
 }
 
