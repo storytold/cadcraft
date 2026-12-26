@@ -7,7 +7,7 @@ use cadcraft_geom::{
 };
 use serde_json::{Value, json};
 
-use super::helpers::{arc, circle, line, lwpoly, v3};
+use super::helpers::{arc, arc_at, circle, line, lwpoly, v3};
 
 use super::machines::{SelOutcome, SelectPhase, number};
 use super::trimextend::{self, TrimM};

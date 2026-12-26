@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use cadcraft_geom::{Ellipse as GEllipse, Mat3};
 
-use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc, json, line, lwpoly, targets, v3};
+use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc_at, json, line, lwpoly, targets, v3};
 
 // ---------------- explode / array / order / break / join ----------------
 
@@ -181,7 +181,7 @@ fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
                 handle: Handle(0),
                 common: e.common.clone(),
                 kind: EntityKind::Text(cadcraft_doc::Text {
-                    insert: v3(at),
+                    insert: at.to3(m.insert.z),
                     align_pt: None,
                     height: m.height,
                     value: l.into(),
@@ -199,13 +199,15 @@ fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
         .collect()
 }
 
-/// The entities of a boundary's lines and arcs, on the object's layer and style.
+/// The entities of a boundary's lines and arcs, on the object's layer and style and at its height
+/// (0 for a region, which holds none).
 fn segment_entities(e: &Entity, segs: impl IntoIterator<Item = Segment>) -> Vec<Entity> {
+    let (z, _) = crate::cmd::curves::end_heights(e);
     segs.into_iter()
         .map(|s| {
             let k = match s {
-                Segment::Line(l) => line(l.a, l.b),
-                Segment::Arc { arc: a, .. } => arc(&a),
+                Segment::Line(l) => EntityKind::Line(cadcraft_doc::Line { a: l.a.to3(z), b: l.b.to3(z) }),
+                Segment::Arc { arc: a, .. } => arc_at(&a, z),
             };
             Entity { handle: Handle(0), common: e.common.clone(), kind: k }
         })
@@ -367,15 +369,18 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         EntityKind::Insert(ins) => explode_block_ref(d, e, ins),
         // A helix explodes into its spline (seen from above).
         EntityKind::Helix(h) => Some(vec![Entity { handle: Handle(0), common: e.common.clone(), kind: EntityKind::Spline(h.spline()) }]),
-        EntityKind::Polyline3d(p) => Some(
-            p.points
-                .windows(2)
-                .filter_map(|w| {
-                    let kind = EntityKind::Line(cadcraft_doc::Line { a: *w.first()?, b: *w.get(1)? });
-                    Some(Entity { handle: Handle(0), common: e.common.clone(), kind })
-                })
-                .collect(),
-        ),
+        EntityKind::Polyline3d(p) => {
+            // A closed one has a side back to its start, unless its points already end there.
+            let closing = p.points.last().copied().zip(p.points.first().copied()).filter(|(a, b)| p.closed && a != b);
+            Some(
+                p.points
+                    .windows(2)
+                    .filter_map(|w| Some((*w.first()?, *w.get(1)?)))
+                    .chain(closing)
+                    .map(|(a, b)| Entity { handle: Handle(0), common: e.common.clone(), kind: EntityKind::Line(cadcraft_doc::Line { a, b }) })
+                    .collect(),
+            )
+        }
         // A polyface mesh explodes into its 3D faces; one without any stays as it is.
         EntityKind::PolyfaceMesh(m) => {
             let faces = m.faces3d();
