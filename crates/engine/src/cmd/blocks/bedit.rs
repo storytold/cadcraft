@@ -258,6 +258,9 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("bsaveas", "`name` is required"))?.trim().to_string();
     check_save_as(s, &name, bool_or(p, "replace", false))?;
     s.state_mut()?.save_block_editor(Some(&name))?;
+    // DIMCONTINUE and DIMBASELINE go on from the last dimension.
+    let last = s.last_dim.and_then(|h| Some(s.state().ok()?.block_edit.as_ref()?.handle_now(h)));
+    s.last_dim = last;
     let name = s.state()?.block_editor().unwrap_or_default().to_string();
     s.echo(format!("Block \"{name}\" saved; the Block Editor now edits it."));
     Ok(json!({ "block": name }))

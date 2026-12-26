@@ -55,6 +55,17 @@ pub(super) struct VpContent {
 }
 
 impl VpContent {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+        (self.mesh_key, self.mask_key) = (None, None);
+        for slot in [&self.mesh_slot, &self.mask_slot] {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = None;
+            }
+        }
+    }
     /// Where the contents are on paper at the viewport's current view.
     pub(super) fn paper_bounds(&self) -> Option<Bounds2> {
         let (k, b) = self.motion?;
@@ -298,6 +309,12 @@ pub(super) struct VpHighlight {
 }
 
 impl VpHighlight {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
+
     /// The objects are drawn as `doc` has them: the drawing on show, which a running command may
     /// put in place of the one being edited ([`cadcraft_engine::Session::shown_doc`]).
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, doc: &std::sync::Arc<cadcraft_doc::Drawing>, handles: &[Handle], scale: f64) {
@@ -333,6 +350,11 @@ pub(super) struct HoverPart {
 }
 
 impl HoverPart {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = None;
+    }
     /// What a running command will change wherever the cursor is (TRIM's Fence and Crossing,
     /// [`cadcraft_engine::Session::highlight_all`]) comes first; otherwise the part of the object
     /// under the cursor ([`cadcraft_engine::Session::highlight`]).

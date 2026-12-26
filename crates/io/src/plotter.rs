@@ -172,7 +172,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         // A window is placed like model space, whatever the space (as in PDF).
         pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
     } else {
-        (Vec2::ZERO, Vec2::ZERO)
+        (Vec2::ZERO, paper::layout_offset(&page, sheet.unit_mm))
     };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;
@@ -806,19 +806,43 @@ mod tests {
         assert!(!inked(&png, 140.0, 280.0, 55.0), "it ends at 133 mm");
     }
 
-    /// The plain 1:1 plot of the sheet (`fit: false` with no scale) and the layout plot area keep
-    /// the layout's own origin, whatever the centre flag says.
     #[test]
-    fn png_keeps_the_sheet_origin_for_the_plain_plot_and_the_layout_area() {
+    fn layout_offset_clips_the_frame_at_the_sheet_edge_without_fitting() {
+        let mut d = Drawing::new_metric();
+        let sp = Space::Paper("Layout1".into());
+        let p = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        p.landscape = true;
+        p.paper = "A4".into();
+        (p.width_mm, p.height_mm) = (210.0, 297.0);
+        p.file_paper = Some((297.0, 210.0, 0));
+        p.plot_offset = [17.0, 9.0];
+        let corners = [(30.0, 20.0), (290.0, 20.0), (290.0, 160.0), (30.0, 160.0), (30.0, 20.0)];
+        for pair in corners.windows(2) {
+            let point = |(x, y)| Vec3::new(x, y, 0.0);
+            d.add(&sp, Common::default(), EntityKind::Line(Line { a: point(pair[0]), b: point(pair[1]) })).unwrap();
+        }
+        let png = plot(&d, &sp, &json!({"output": "png", "resolution": 72})).unwrap();
+        // Left side x=47, right side x=307 off the page. Both rails reach the edge.
+        assert!(inked(&png, 46.0, 48.0, 90.0));
+        for y in [29.0, 169.0] {
+            assert!(inked(&png, 295.0, 296.0, y));
+            assert!(!inked(&png, 0.0, 44.0, y));
+        }
+        assert!(!inked(&png, 48.0, 296.0, 90.0));
+    }
+
+    #[test]
+    fn png_moves_the_layout_area_but_keeps_the_plain_extents_plot_at_the_origin() {
         let sp = Space::Paper("L1".into());
         let plain = plot(&extents_layout(true, [0.0; 2]), &sp, &json!({"output": "png", "resolution": 100, "fit": false})).unwrap();
         let mut by_area = extents_layout(true, [20.0, 15.0]);
         by_area.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
         let area = plot(&by_area, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
-        for png in [plain, area] {
-            assert!(inked(&png, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&png));
-            assert!(!inked(&png, 140.0, 160.0, 105.0));
-        }
+        assert!(inked(&plain, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&plain));
+        assert!(!inked(&plain, 140.0, 160.0, 105.0));
+        assert!(inked(&area, 110., 114., 50.), "quarter turn moves the line by 15,20 mm");
+        assert!(!inked(&area, 20., 90., 30.));
+        assert!(!inked(&area, 140., 160., 105.));
     }
 
     /// An explicit scale overrides a saved scale to fit, and the PNG uses it.

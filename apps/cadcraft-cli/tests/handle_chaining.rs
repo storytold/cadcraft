@@ -420,6 +420,45 @@ fn audit_keeps_last() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `drawing.inspect` lists the selection, and the drawing's first objects on request (#5062).
+#[test]
+fn drawing_inspect_keeps_last() {
+    let circle = r#"circle {"center":[0,0],"radius":5}"#;
+    assert_report_keeps_last(&[circle], |_| r#"drawing.inspect {"entities":true,"limit":1}"#.to_string());
+    assert_report_keeps_last(&[circle, r#"select {"handles":["{last}"]}"#], |_| "drawing.inspect {}".to_string());
+}
+
+/// Steps that leave one reference of a block in the drawing.
+const REFERENCE: [&str; 3] = [
+    r#"circle {"center":[0,0],"radius":5}"#,
+    r#"block {"name":"B","base":[0,0],"handles":["{last}"],"keep":"delete"}"#,
+    r#"insert {"name":"B","at":[0,0]}"#,
+];
+
+/// XCLIP only reports on a reference when it queries the clip, asked to or by default (#5062).
+#[test]
+fn xclip_query_keeps_last() {
+    for option in ["", r#","option":"query""#, r#","option":"Query""#, r#","option":"?""#] {
+        assert_report_keeps_last(&REFERENCE, |h| format!(r#"xclip {{"handles":["{h}"]{option}}}"#));
+    }
+}
+
+/// The options of XCLIP that change the reference return it, so they do set `{last}`.
+#[test]
+fn xclip_change_sets_last() {
+    let before = results(&[&REFERENCE[..], &["entities {}"]].concat());
+    let reference = entity_handles(before.last().expect("the entities")).pop().expect("the reference");
+    let clip = r#""rectangle":[[-1,-1],[1,1]]"#;
+    for change in [clip.to_string(), format!(r#"{clip},"option":"new""#), r#""option":"delete""#.to_string()] {
+        let xclip = format!(r#"xclip {{"handles":["{reference}"],{change}}}"#);
+        let steps = [&REFERENCE[..], &[r#"point {"at":[500,500]}"#, &xclip, r#"erase {"handles":["{last}"]}"#, "entities {}"]].concat();
+        let after = results(&steps);
+        let left = after.last().expect("the entities");
+        assert_eq!(left["count"].as_u64(), Some(1), "one object was erased: {left}");
+        assert!(!entity_handles(left).contains(&reference), "`{xclip}` returned the reference, which was erased: {left}");
+    }
+}
+
 /// A query finds objects to act on next, so it does set `{last}`.
 #[test]
 fn a_query_sets_last() {

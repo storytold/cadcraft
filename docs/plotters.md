@@ -160,8 +160,11 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     bounded to ±100,000 mm. PDF and PNG support these controls. SVG plots keep their extents view;
     an active offset is rejected rather than ignored. A layout's saved plot window or extents sit by its
     page setup's centring and plot offset, or by the call's `center` and `offset` (an `offset` without
-    `center` places the plot there); its whole-sheet plots take neither. An SVG plot places a saved
-    window the same way, but shows the whole sheet for saved extents.
+    `center` places the plot there). For the Layout area, PDF, PNG and preview use the saved offset
+    from the sheet corner, ignoring margins, centring and the call's offset. The move stays in
+    millimetres at any scale. Quarter turns exchange the axes. The paper edge clips the result.
+    Explicit `fit: true` still centres the fitted drawing. SVG places a saved window as above
+    and shows the unshifted sheet for Layout and saved extents.
   - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
     `twist` (degrees) is the twist of the view the window was picked in: the window is square to
     that view, where it must have a width and a height, and the plot is turned with it alone,
@@ -201,9 +204,10 @@ above with the answers and add no plot behaviour of their own.
      the scripted `plot` command `fit: false` without a `scale` for the plain sheet). An SVG device
      plots the whole sheet for saved extents, so it offers `Layout` there;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
-  9. the offset, as `x,y`, or `Center` (the Model tab, and a layout that plots its stored window or extents, where the
-     default is the stored placement; an SVG device on the Model tab takes only `Center`,
-     its default: an SVG plot of model space keeps its extents view);
+  9. the offset in the chosen paper units. For the Layout area, PDF and PNG show the stored
+     offset. Press Enter or type the displayed pair to confirm it. A fitted sheet or an SVG
+     sheet shows only `0,0`. Model and stored windows or extents take `x,y` or `Center`, with
+     the stored placement as the default for windows and extents. Model SVG takes only `Center`;
   10. whether to plot with plot styles, then the plot style table (`.` for none);
   11. whether to plot with lineweights;
   12. on the Model tab the shade plot setting; on a layout whether lineweights scale with the
@@ -220,6 +224,8 @@ answered Yes: the command tells why and ends, and the page setup stays as it was
 `-PAGESETUP` asks the layout and then questions 2 to 12 as on a layout, and stores the answers.
 Its plot area question shows the area the page setup stores, which a drawing file may have set to
 another one than the sheet; Enter keeps it and `Layout` sets it back to the sheet.
+When you choose or keep `Layout`, the offset question shows the saved pair. Enter keeps it.
+Typing a pair stores it, including `0,0` to clear a previous offset.
 
 - Enter takes the default the question shows; on a layout the defaults are its page setup.
 - `?` at the layout, device, paper and plot style table questions lists the choices.
@@ -228,7 +234,7 @@ another one than the sheet; Enter keeps it and `Layout` sets it back to the shee
 - A wrong answer is told and the question is asked again. So is an answer that is not available
   yet, which is never accepted without effect: a named page setup, plotting upside down, a
   hidden, shaded or rendered plot, a plot area other than the one a plot of the layout covers
-  or an offset other than `0,0` on a layout that plots its sheet, an offset for an SVG plot of model space, drawing
+  or a different offset from the one shown for a whole sheet in `-PLOT`, an offset for an SVG plot of model space, drawing
   limits without an area, a twisted view, a file name whose type is not the one the device
   writes, scaling lineweights, plotting paper space first, hiding paper space objects, and
   saving a page setup on the Model tab (model space stores none).

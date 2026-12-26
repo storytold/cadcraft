@@ -42,6 +42,7 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
     let Some(store) = d.space(&space) else { return hs };
     let frozen = s.viewport_frozen();
     let mut seen: HashSet<Handle> = hs.iter().copied().collect();
+    let shown = crate::select::Shown::new(d, frozen);
     let mut out = hs.clone();
     if s.settings.pickstyle & 1 != 0 && d.groups.iter().any(|g| g.selectable) {
         // Member → its selectable groups, built once (window selections may hold many objects).
@@ -59,7 +60,7 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
                 }
                 let Some(g) = d.groups.get(*gi) else { continue };
                 for m in &g.members {
-                    if store.get(*m).is_some_and(|e| crate::select::selectable(d, &space, e, frozen)) && seen.insert(*m) {
+                    if store.get(*m).is_some_and(|e| shown.selectable(&space, e)) && seen.insert(*m) {
                         out.push(*m);
                     }
                 }
@@ -94,7 +95,7 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
                 }
             }
             for m in related {
-                if store.get(m).is_some_and(|e| crate::select::selectable(d, &space, e, frozen)) && seen.insert(m) {
+                if store.get(m).is_some_and(|e| shown.selectable(&space, e)) && seen.insert(m) {
                     out.push(m);
                 }
             }
