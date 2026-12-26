@@ -167,7 +167,8 @@ The messages and both transports are the shared contract of [`craft-web-host`](h
 Every CADCraft web build puts `window.cadcraft` on the page, from [`craft-web-api`](https://github.com/storytold/craft-libs/tree/main/crates/web-api) (storytold/craft-libs#413), the same shape in every Craft app. `cadcraft.request(method, params)` calls any method of the control channel the desktop app serves (`docs/control-protocol.md`), and `execute(command, params)`, `commands()`, `docInspect(params)`, `uiInspect(params)` and `screenshot(params)` are shortcuts for the common ones. Each returns a Promise that resolves with the method's result and rejects with an `Error`; a call the app does not answer within 30 seconds rejects, and the app drops it unrun if it had not started it.
 
 ```js
-const drawing = await cadcraft.docInspect();             // counts, extents, layers, styles, selection
+const drawing = await cadcraft.docInspect();             // summary: counts, extents, list sizes, selection
+const layers = await cadcraft.docInspect({ layers: true, textStyles: true, dimStyles: true }); // full lists on request
 await cadcraft.execute("ui.theme", { theme: "dark" });
 const { data } = await cadcraft.screenshot();            // the canvas as PNG (base64)
 ```

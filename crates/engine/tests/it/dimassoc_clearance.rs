@@ -336,6 +336,65 @@ fn the_measurement_has_dimlfac_applied_as_in_the_file() {
     }
 }
 
+/// A STRETCH ended at the prompt leaves no dimension whose measurement overflowed once DIMLFAC is
+/// applied: it is refused as the programmatic command is, and the drawing stays as it was.
+#[test]
+fn an_interactive_stretch_refuses_a_measurement_that_overflows_dimlfac() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points":[[0,0],[100,0]]})).unwrap();
+    // 100 long is still finite with this factor, 140 long is not.
+    s.execute("setvar", &json!({"name":"DIMLFAC", "value":1.5e306})).unwrap();
+    let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+    let before = dim(&s, h).clone();
+    assert!(before.measurement.is_finite() && before.measurement > 1e308, "measurement {}", before.measurement);
+    s.start("stretch").unwrap();
+    for (x, y) in [(110.0, 20.0), (90.0, -5.0)] {
+        s.input(cadcraft_engine::Input::Point(Vec2::new(x, y))).unwrap();
+    }
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    for (x, y) in [(0.0, 0.0), (40.0, 0.0)] {
+        s.input(cadcraft_engine::Input::Point(Vec2::new(x, y))).unwrap();
+    }
+    let after = dim(&s, h);
+    assert!(after.measurement.is_finite(), "measurement {}", after.measurement);
+    assert_eq!(after.p14, before.p14, "the refused stretch left the dimension as it was");
+}
+
+/// A dimension whose measurement would overflow once DIMLFAC is applied is refused before it is
+/// added: the drawing and the dimension DIMCONTINUE goes on from stay as they were.
+#[test]
+fn a_dimension_that_overflows_dimlfac_is_refused_and_continue_still_has_its_anchor() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMLFAC", "value":1.5e306})).unwrap();
+    let first = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+    let count = s.doc().unwrap().model.iter().count();
+    assert!(s.execute("dimlinear", &json!({"p1":[0,0], "p2":[140,0], "at":[70,15]})).is_err());
+    assert_eq!(s.doc().unwrap().model.iter().count(), count);
+    assert_eq!(s.last_dim, Some(first));
+    let r = s.execute("dimcontinue", &json!({"points":[[120,0]]})).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+}
+
+/// A STRETCH refused for its overflowing measurement keeps an edit a program made while it waited.
+#[test]
+fn a_refused_interactive_stretch_keeps_an_edit_made_meanwhile() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points":[[0,0],[100,0]]})).unwrap();
+    s.execute("setvar", &json!({"name":"DIMLFAC", "value":1.5e306})).unwrap();
+    let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+    let before = dim(&s, h).clone();
+    s.start("stretch").unwrap();
+    for (x, y) in [(110.0, 20.0), (90.0, -5.0)] {
+        s.input(cadcraft_engine::Input::Point(Vec2::new(x, y))).unwrap();
+    }
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    s.execute("layer.new", &json!({"name": "Meanwhile"})).unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::new(40.0, 0.0))).unwrap();
+    assert_eq!(dim(&s, h).p14, before.p14, "the refused stretch left the dimension as it was");
+    assert!(s.doc().unwrap().layer("Meanwhile").is_some(), "the layer made meanwhile is still there");
+}
+
 /// The stored measurement follows a change of the DIMLFAC applied, by the dimension's own
 /// overrides or its style, as the file does; UNDO and REDO bring each value back.
 #[test]

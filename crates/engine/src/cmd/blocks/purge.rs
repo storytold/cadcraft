@@ -580,7 +580,7 @@ impl Interactive for PurgeM {
                 let kws: Vec<&str> = KINDS.iter().map(|(k, _, _)| *k).collect();
                 Prompt::new("Enter type of unused objects to purge", KW).kw(&kws)
             }
-            Stage::Names(_) => Prompt::new("Enter name(s) to purge", NAME).default("*"),
+            Stage::Names(_) => Prompt::new("Enter name(s) to purge", NAME).quoted_names().default("*"),
             Stage::Verify(..) => Prompt::new("Verify each name to be purged?", KW).kw(&["Yes", "No"]).default("Y"),
             Stage::Confirm { kind, queue, .. } => {
                 let n = queue.front().map(String::as_str).unwrap_or("");

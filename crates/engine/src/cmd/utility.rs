@@ -109,7 +109,14 @@ fn run_cal(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// CAL at the command line: one expression, its value echoed.
+/// A value CAL gives a prompt: more digits than the text it shows, but not those that only hold
+/// the error of the sum (0.1*3*10 is 3, for a prompt that takes a whole number).
+fn answer_text(n: f64) -> String {
+    format!("{n:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(n).to_string()
+}
+
+/// CAL at the command line: one expression, its value echoed. Run inside another command (`'CAL`),
+/// the value answers that command's prompt.
 struct CalM;
 
 impl Interactive for CalM {
@@ -125,7 +132,13 @@ impl Interactive for CalM {
             return Ok(Step::Done);
         }
         match calc::eval_val(&t, &serde_json::Map::new()) {
-            Ok(v) => s.echo(v.text()),
+            Ok(v) => {
+                s.echo(v.text());
+                s.cal_answer = Some(match v {
+                    calc::Val::Num(n) => answer_text(n),
+                    calc::Val::Pt(p) => format!("{},{}", answer_text(p.x), answer_text(p.y)),
+                });
+            }
             Err(m) => s.echo(format!("CAL: {m}")),
         }
         Ok(Step::Done)
@@ -306,7 +319,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         // The first hit's surroundings, taken before a replacement rewrites the text.
         let mut snippet: Option<(String, usize, usize)> = None;
         let r = rep.as_deref().unwrap_or(&find);
-        let mut apply = |t: &mut String| {
+        let mut apply = |t: &mut String| -> bool {
             let (nt, n) = replace_in(t, &find, r, case, whole);
             if n > 0 {
                 hits += n;
@@ -317,19 +330,31 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     *t = nt;
                 }
             }
+            n > 0
         };
         match &mut k {
-            EntityKind::Text(t) => apply(&mut t.value),
-            EntityKind::MText(t) => apply(&mut t.contents),
-            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| apply(&mut a.text.value)),
-            EntityKind::Dimension(dm) => apply(&mut dm.text),
+            EntityKind::Text(t) => _ = apply(&mut t.value),
+            EntityKind::MText(t) => _ = apply(&mut t.contents),
+            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| _ = apply(&mut a.text.value)),
+            EntityKind::Dimension(dm) => _ = apply(&mut dm.text),
             EntityKind::MLeader(m) => {
                 if let Some(t) = &mut m.text {
-                    apply(&mut t.contents)
+                    _ = apply(&mut t.contents);
                 }
             }
             // A formula cell's text is computed, so recalculation would discard a replacement in it.
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
+            EntityKind::Table(t) => {
+                let mut rows = Vec::new();
+                for (r, row) in t.cells.iter_mut().enumerate() {
+                    if row.iter_mut().filter(|c| rep.is_none() || c.formula.is_none()).fold(false, |hit, c| hit | apply(&mut c.text)) && rep.is_some()
+                    {
+                        rows.push(r);
+                    }
+                }
+                if !rows.is_empty() {
+                    super::table::fit_rows(d, t, rows);
+                }
+            }
             _ => {}
         }
         if hits > 0 {
