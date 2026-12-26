@@ -11,7 +11,8 @@ use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{
-    Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, RawTag, TextStyle, XrefStatus,
+    ArrayKind, Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, RawTag, TextStyle,
+    XrefStatus,
 };
 use serde_json::json;
 
@@ -782,6 +783,126 @@ fn xbind_block_reuses_an_equal_copy_across_commands_and_reopening() {
     let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
     assert_eq!(r["bound"], json!(["site$1$Grove"]));
     assert!(s.doc().unwrap().block("site$2$Tree").is_some());
+}
+
+/// Block Grid, holding an array of lines whose items were all replaced and which was then made
+/// smaller: no object refers to its source block or to the block of the item outside it.
+fn replaced_array() -> Drawing {
+    let mut s = Session::new();
+    let line = s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+    let array = s.execute("arrayrect", &json!({ "handles": line["handles"], "cols": 2, "rows": 1, "colSpacing": 5, "rowSpacing": 5 })).unwrap();
+    let array = &array["handle"];
+    for (i, radius) in [(0, 1), (1, 2)] {
+        let circle = s.execute("circle", &json!({ "center": [0, 20], "radius": radius })).unwrap();
+        s.execute("arrayedit", &json!({ "handle": array, "replace": { "handles": [circle["handle"]], "items": [[i, 0, 0]] } })).unwrap();
+    }
+    s.execute("arrayedit", &json!({ "handle": array, "cols": 1 })).unwrap();
+    s.execute("block", &json!({ "name": "Grid", "handles": [array], "base": [0, 0] })).unwrap();
+    let mut d = s.doc().unwrap().clone();
+    let grid = Arc::make_mut(d.blocks.get_mut("Grid").unwrap());
+    (grid.annotative, grid.scale_uniformly) = (true, true);
+    d
+}
+
+/// The array in block `grid`: its own block.
+fn array_in(d: &Drawing, grid: &str) -> Arc<Block> {
+    let e = d.block(grid).unwrap().entities.iter().next().unwrap();
+    let EntityKind::Insert(i) = &e.kind else { panic!("not a block reference") };
+    d.block(&i.block).unwrap().clone()
+}
+
+#[test]
+fn xbind_keeps_an_array_editable_across_undo_and_reopening() {
+    hooks();
+    let dir = folder("xbind-array");
+    let source = replaced_array();
+    save(&source, &dir.join("site.dxf"));
+    let params = array_in(&source, "Grid").array.clone().unwrap();
+    // The radii an array block's items have, 0 for a line.
+    let items = |s: &Session, h: &serde_json::Value| -> Vec<f64> {
+        let d = s.doc().unwrap();
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        let EntityKind::Insert(i) = &d.entity(h).unwrap().kind else { panic!("not a block reference") };
+        let item = |e: &Entity| {
+            let EntityKind::Insert(i) = &e.kind else { panic!("not an item") };
+            match &d.block(&i.block).unwrap().entities.iter().next().unwrap().kind {
+                EntityKind::Circle(c) => c.radius,
+                _ => 0.0,
+            }
+        };
+        d.block(&i.block).unwrap().entities.iter().map(|e| item(e)).collect()
+    };
+    let edit = |s: &mut Session, name: &str| {
+        let r = s.execute("insert", &json!({ "name": name, "at": [50, 50] })).unwrap();
+        let r = s.execute("explode", &json!({ "handles": [r["handle"]] })).unwrap();
+        let array = &r["handles"][0];
+        assert_eq!(items(s, array), [1.0]);
+        s.execute("arrayedit", &json!({ "handle": array, "cols": 3 })).unwrap();
+        assert_eq!(items(s, array), [1.0, 2.0, 0.0], "the item outside came back, and the source");
+        s.execute("arrayedit", &json!({ "handle": array, "reset": true })).unwrap();
+        assert_eq!(items(s, array), [0.0; 3]);
+        s.execute("undo", &json!({})).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(items(s, array), [1.0]);
+    };
+
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        let mut host = host_with(&[("site.dxf", false)]);
+        // Different local blocks have the names the array's own blocks would take first.
+        for n in [&params.source, &params.replaced[1].block] {
+            let n = format!("site$0${n}");
+            host.blocks.insert(n.clone(), Arc::new(Block::new(&n)));
+        }
+        save(&host, &path);
+        let bind = |s: &mut Session| {
+            let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grid" })).unwrap();
+            (r["bound"][0].as_str().unwrap().to_string(), s.doc().unwrap().blocks.len())
+        };
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let before = s.doc().unwrap().blocks.len();
+        bind(&mut s);
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().blocks.len(), before, "{ext}: one undo takes every copy out");
+        let first = bind(&mut s);
+        let grid = s.doc().unwrap().block(&first.0).unwrap().clone();
+        assert!(grid.annotative && grid.scale_uniformly, "{ext}");
+        assert_eq!(bind(&mut s), first, "{ext}: nothing added");
+        s.execute("qsave", &json!({})).unwrap();
+        edit(&mut s, &first.0);
+
+        let mut reopened = Session::new();
+        open(&mut reopened, &path);
+        assert_eq!(bind(&mut reopened), first, "{ext}: nothing added after reopening");
+        // The copy needs nothing of the xref.
+        reopened.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        edit(&mut reopened, &first.0);
+    }
+}
+
+#[test]
+fn xbind_reuses_an_array_only_with_equal_parameters() {
+    hooks();
+    let dir = folder("xbind-array-equal");
+    save(&replaced_array(), &dir.join("site.dxf"));
+    save(&host_with(&[("site.dxf", false)]), &dir.join("host.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &dir.join("host.dxf"));
+    let mut bind = |change: f64| {
+        let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grid" })).unwrap();
+        let name = r["bound"][0].as_str().unwrap().to_string();
+        let d = s.doc_mut().unwrap();
+        let array = array_in(d, &name).name.clone();
+        let array = Arc::make_mut(d.blocks.get_mut(&array).unwrap()).array.as_mut().unwrap();
+        // The array has one item, so its objects are the same whatever the spacing.
+        let ArrayKind::Rect(r) = &mut array.kind else { panic!("not rectangular") };
+        r.col_spacing += change;
+        name
+    };
+    let first = bind(1e-12);
+    assert_eq!(bind(1.0), first, "rounding");
+    assert_ne!(bind(0.0), first, "another spacing");
 }
 
 #[test]
