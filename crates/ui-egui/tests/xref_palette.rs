@@ -123,6 +123,19 @@ fn a_typed_path_stays_with_its_reference() {
     attach(h.state_mut(), "tower", "tower.dxf");
     h.run_steps(3);
     assert_eq!(shown(&h), saved(&h, "tower"), "a new reference of the same name");
+    // The same with the palette closed while the reference is replaced.
+    h.get_by_role_and_label(Role::TextInput, "Saved Path").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Saved Path").type_text("typed");
+    h.run_steps(3);
+    assert_ne!(shown(&h), saved(&h, "tower"));
+    h.state_mut().run("ui.dock", json!({ "operation": "close", "panel": "externalReferences" })).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("-xref", json!({ "option": "detach", "names": "tower" })).unwrap();
+    attach(h.state_mut(), "tower", "taller.dxf");
+    assert!(h.state_mut().cmdline("XR").is_none());
+    h.run_steps(3);
+    assert_eq!(shown(&h), saved(&h, "tower"), "a new reference attached while the palette was closed");
 }
 
 /// Window ▸ Reference Manager closes the palette when it is open, like Window ▸ QuickCalc; typed,

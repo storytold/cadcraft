@@ -107,3 +107,40 @@ fn drawing_units_start_again_from_the_drawing_in_front() {
     h.run_steps(3);
     assert_eq!(h.state().session.docs[0].doc.header.i64("LUNITS", 2), 4, "OK gave this drawing the other one's units");
 }
+
+/// The Plot Style Manager's New and Rename windows act on the drawing in front.
+#[test]
+fn a_new_or_renamed_plot_style_table_stays_out_of_the_other_drawing() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let table = [
+        ("stylesmanager", json!({ "action": "new", "name": "T.ctb", "kind": "colorDependent", "where": "drawing" })),
+        ("pagesetup", json!({ "layout": "Model", "plotStyleTable": "T.ctb" })),
+    ];
+    let tables = |h: &Harness<'_, CadApp>, i: usize| -> Vec<String> {
+        h.state().session.docs[i].doc.plot_style_tables.iter().map(|t| t.name.clone()).collect()
+    };
+    for (button, field) in [("New...", "Name"), ("Rename...", "New name")] {
+        for switch in [false, true] {
+            let mut h = harness("stylesmanager", &table);
+            let before = [tables(&h, 0), tables(&h, 1)];
+            h.get_by_label(button).click();
+            h.run_steps(3);
+            if button == "New..." {
+                h.get_by_label("This drawing only").click();
+                h.run_steps(2);
+            }
+            h.get_by_role_and_label(Role::TextInput, field).focus();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::TextInput, field).type_text("other");
+            h.run_steps(2);
+            if switch {
+                other_drawing(&mut h);
+            }
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            assert_eq!(tables(&h, 0), before[0], "{button} changed the other drawing");
+            assert_eq!(tables(&h, 1) != before[1], !switch, "{button} works in its own drawing");
+        }
+    }
+}
