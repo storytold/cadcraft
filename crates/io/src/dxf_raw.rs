@@ -712,8 +712,8 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
 
 /// What each text whose field has no cached text read as at load, the empty
 /// text too: the field shows only while its text still reads so
-/// ([`cadcraft_doc::field::TextField::loaded`]), and an edited text is saved without it. A text
-/// longer than the field code limit is not recorded.
+/// ([`cadcraft_doc::field::TextField::loaded`]), and an edited text is saved without it. The code expansion limit
+/// does not apply to literal values already read from the file.
 fn keep_text_values(f: &mut Foreign, d: &Drawing) {
     let mut values = Vec::new();
     for e in all_entities(d) {
@@ -724,7 +724,7 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
             EntityKind::AttDef(a) => &a.text.value,
             _ => continue,
         };
-        if value.len() <= cadcraft_doc::field::MAX_CODE && f.text_field_uncached(e.handle) {
+        if f.text_field_uncached(e.handle) {
             values.push((e.handle, value.clone()));
             if let EntityKind::AttDef(a) = &e.kind
                 && let Some(contents) = embedded_contents(a)
@@ -736,7 +736,7 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
     f.text_values.extend(values);
     let mut values = Vec::new();
     for_each_attrib(d, |insert, a, nth| {
-        if a.text.value.len() <= cadcraft_doc::field::MAX_CODE && f.attrib_field_uncached(insert, &a.tag, nth) {
+        if f.attrib_field_uncached(insert, &a.tag, nth) {
             let key = cadcraft_doc::field::attrib_key(insert, &a.tag, nth);
             if let Some(contents) = embedded_contents(a) {
                 f.attrib_contents.insert(key.clone(), contents.into());
@@ -747,10 +747,8 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
     f.attrib_values.extend(values);
 }
 
-/// Keep the same baseline size limit for formatted contents and plain values.
 fn embedded_contents(a: &cadcraft_doc::Attrib) -> Option<&str> {
-    let contents = &a.multiline.as_ref()?.mtext.contents;
-    (contents.len() <= cadcraft_doc::field::MAX_CODE).then_some(contents)
+    Some(&a.multiline.as_ref()?.mtext.contents)
 }
 
 /// Each attribute and its place among those with the same tag in its reference.
@@ -776,17 +774,18 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
     let edited: Vec<Handle> = all_entities(d)
         .filter_map(|e| match &e.kind {
             EntityKind::Text(t) if f.text_values.get(&e.handle).is_some_and(|v| *v != t.value) => Some(e.handle),
-            // Leave unfamiliar MTEXT fields alone. Only a CTAB expression we can
-            // evaluate would replace the edit when the drawing is opened again.
+            // Leave recognized non-CTAB expressions alone. A field omitted from
+            // the expansion cache can fit again after another field is removed.
             EntityKind::MText(t)
-                if f.text_values.get(&e.handle).is_some_and(|v| *v != t.contents) && f.text_field(e.handle)?.text_on("").is_some() =>
+                if f.text_values.get(&e.handle).is_some_and(|v| *v != t.contents)
+                    && f.text_field(e.handle).is_none_or(|field| field.text_on("").is_some()) =>
             {
                 Some(e.handle)
             }
             EntityKind::AttDef(a)
                 if f.text_values.get(&e.handle).is_some_and(|v| *v != a.text.value)
                     || (f.attdef_contents.get(&e.handle).is_some_and(|raw| Some(raw.as_ref()) != embedded_contents(a))
-                        && f.text_field(e.handle)?.text_on("").is_some()) =>
+                        && f.text_field(e.handle).is_none_or(|field| field.text_on("").is_some())) =>
             {
                 Some(e.handle)
             }
@@ -799,7 +798,7 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
         let key = cadcraft_doc::field::attrib_key(insert, &a.tag, nth);
         if f.attrib_values.get(&key).is_some_and(|v| *v != a.text.value)
             || (f.attrib_contents.get(&key).is_some_and(|raw| Some(raw.as_ref()) != embedded_contents(a))
-                && f.attrib_field(insert, &a.tag, nth).and_then(|field| field.text_on("")).is_some())
+                && f.attrib_field(insert, &a.tag, nth).is_none_or(|field| field.text_on("").is_some()))
         {
             attribs.push((insert, a.tag.clone(), nth));
         }

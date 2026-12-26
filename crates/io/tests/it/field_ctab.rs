@@ -546,7 +546,7 @@ fn shows_edit(d: &Drawing, h: Handle) -> bool {
     d.foreign.text_field(h).is_none() && matches!(&d.entity(h).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO")
 }
 
-/// A field too large to take whole (very many children it owns) stays on its text, whole: taken
+/// A field too large to take whole (very many children it owns) stays whole but inactive: taken
 /// apart from its dictionary it would not be written.
 #[test]
 fn a_field_with_very_many_children_is_left_as_it_is() {
@@ -565,13 +565,12 @@ fn a_field_with_very_many_children_is_left_as_it_is() {
     o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
 
     let (saved, again, texts) = saved_after_an_edit(&d);
-    assert!(again.foreign.text_field(texts[0]).is_some(), "the field stays attached");
+    assert!(shows_edit(&again, texts[0]), "the edit survives reopening");
     assert_eq!(fields_written(&saved), 2);
     assert_eq!(again.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
 }
 
-/// A field with very many links to nothing is looked at within bounds, and stays on its text,
-/// whole.
+/// A field with very many links to nothing is looked at within bounds, and stays whole but inactive.
 #[test]
 fn a_field_with_very_many_dangling_links_is_left_as_it_is() {
     let (mut d, _, _) = one_field();
@@ -581,7 +580,7 @@ fn a_field_with_very_many_dangling_links_is_left_as_it_is() {
     o.tags.splice(at..at, (0..100_000u64).map(|n| tag(360, &format!("{:X}", 0x900_000 + n))));
 
     let (saved, again, texts) = saved_after_an_edit(&d);
-    assert!(again.foreign.text_field(texts[0]).is_some(), "the field stays attached");
+    assert!(shows_edit(&again, texts[0]), "the edit survives reopening");
     assert_eq!(fields_written(&saved), 2);
 }
 
@@ -1031,22 +1030,27 @@ fn held_by_a_record(d: &mut Drawing, linked: Handle) {
     f.objects.push(ForeignObject { handle: x, kind: "XRECORD".into(), tags: vec![tag(5, &x.hex()), tag(330, &root.hex()), tag(360, &linked.hex())] });
 }
 
-/// The known limit: the edit of the first text of `d` is saved, and its field is still there
-/// after reading the file, with everything it links.
-fn assert_the_field_stays(d: &Drawing) {
+/// Keep linked objects without letting the field replace the edit, even after rebuilding the index.
+fn assert_linked_objects_survive(d: &Drawing) {
     let (saved, again, texts) = saved_after_an_edit(d);
-    assert!(again.foreign.text_field(texts[0]).is_some(), "the field stays attached");
+    assert!(shows_edit(&again, texts[0]), "the edit survives reopening");
     assert_eq!(fields_written(&saved), 2, "the linked field is written");
+    let rebuilt = (*again.foreign).clone();
+    assert!(rebuilt.text_field(texts[0]).is_none());
+    let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&again).as_bytes()).unwrap();
+    assert!(shows_edit(&reopened, texts_of(&reopened)[0]));
+    assert_eq!(fields_left(&reopened), 2);
+    assert_eq!(dangling(&reopened), []);
     assert_eq!(dangling(&again), []);
 }
 
-/// A field under the dictionary that something else links is left as it is, text and all.
+/// A field under the dictionary that something else links stays intact but inactive.
 #[test]
 fn a_child_field_linked_from_elsewhere_is_kept() {
     let (mut d, _, _) = one_field();
     let linked = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.code == 1 && t.value == "AcVar")).unwrap().handle;
     held_by_a_record(&mut d, linked);
-    assert_the_field_stays(&d);
+    assert_linked_objects_survive(&d);
 }
 
 #[test]
@@ -1055,7 +1059,7 @@ fn a_shared_field_keeps_the_dictionary_its_xdata_names() {
     let b = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
     let (_, fields) = name_the_same_fields(&mut d, b, dict);
     object_mut(&mut d, fields).tags.extend([tag(1001, "MYAPP"), tag(1005, &dict.hex())]);
-    assert_the_field_stays(&d);
+    assert_linked_objects_survive(&d);
 }
 
 /// An edited text looked at later can turn out to keep the shared field; the dictionary the
@@ -1092,21 +1096,21 @@ fn a_nested_dictionary_survives_removing_the_last_named_field() {
 
 /// An extension dictionary something else owns too is left as it is, with its text's link.
 #[test]
-fn an_extension_dictionary_linked_from_elsewhere_is_left_as_it_is() {
+fn a_linked_extension_dictionary_survives_without_overriding_the_edit() {
     let (mut d, _, dict) = one_field();
     held_by_a_record(&mut d, dict);
-    assert_the_field_stays(&d);
+    assert_linked_objects_survive(&d);
 }
 
 #[test]
 fn an_edited_text_keeps_the_dictionary_its_xdata_names() {
     let (mut d, h, dict) = one_field();
     d.modify_entity(h, |e| e.common.xdata = vec![tag(1001, "MYAPP"), tag(1005, &dict.hex())]).unwrap();
-    assert_the_field_stays(&d);
+    assert_linked_objects_survive(&d);
 }
 
 /// A field linked from a group an entity keeps (a table cell of an entity CADCraft doesn't model,
-/// or a handle in another application's extended data) stays on its edited text.
+/// or a handle in another application's extended data) survives without evaluating over the edit.
 #[test]
 fn a_field_an_entity_links_is_kept() {
     let table = |field: Handle| {
@@ -1122,7 +1126,7 @@ fn a_field_an_entity_links_is_kept() {
         let (mut d, _, _) = one_field();
         let (common, kind) = link(top_of(&d));
         d.add(&Space::Paper("S1".into()), common, kind).unwrap();
-        assert_the_field_stays(&d);
+        assert_linked_objects_survive(&d);
     }
 }
 
@@ -1475,12 +1479,12 @@ fn a_field_its_own_text_links_again_is_kept() {
     let top = top_of(&d);
     let o = object_mut(&mut d, dict);
     o.tags.extend([tag(3, "MYKEY"), tag(350, &top.hex())]);
-    assert_the_field_stays(&d);
+    assert_linked_objects_survive(&d);
 
     let (mut d, h, _) = one_field();
     let xdata = vec![tag(1001, "MYAPP"), tag(1005, &top_of(&d).hex())];
     d.modify_entity(h, |e| e.common.xdata = xdata).unwrap();
-    assert_the_field_stays(&d);
+    assert_linked_objects_survive(&d);
 }
 
 /// A field dictionary that names no owner, hard-linked by the edited text, goes to the text that
@@ -1541,7 +1545,8 @@ fn a_chain_of_kept_fields_does_not_keep_the_others() {
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
     let texts = texts_of(&again);
     assert!(shows_edit(&again, texts[10]), "the text nothing links lets go");
-    assert!(texts.iter().take(10).all(|&h| again.foreign.text_field(h).is_some()), "the linked fields stay");
+    assert!(texts.iter().take(10).all(|&h| shows_edit(&again, h)), "the linked fields are inactive");
+    assert_eq!(fields_left(&again), 20);
     assert_eq!(dangling(&again), []);
 }
 
@@ -1727,4 +1732,48 @@ fn distinct_dictionaries_sharing_one_field_take_linear_work() {
         let (few, many) = (work(100, ownerless), work(200, ownerless));
         assert!(many <= 2 * few + 16, "{few} {many}");
     }
+}
+
+#[test]
+fn detaching_a_linked_field_preserves_other_dictionary_keys() {
+    let (mut d, _, dict) = one_field();
+    let top = top_of(&d);
+    object_mut(&mut d, dict).tags.extend([tag(3, "cadcraft_detached_field_0"), tag(350, &top.hex())]);
+    let (_, again, texts) = saved_after_an_edit(&d);
+    assert!(shows_edit(&again, texts[0]));
+    let xdict = again.foreign.entities[&texts[0]].xdict.unwrap();
+    let root = again.foreign.objects.iter().find(|o| o.handle == xdict).unwrap();
+    assert!(root.tags.iter().any(|t| t.code == 3 && t.value == "cadcraft_detached_field_0"));
+    assert!(root.tags.iter().any(|t| t.code == 3 && t.value == "CADCRAFT_DETACHED_FIELD_1"));
+    assert_eq!(dangling(&again), []);
+}
+
+#[test]
+fn literals_longer_than_the_field_code_limit_still_protect_edits() {
+    let long = "X".repeat(cadcraft_doc::field::MAX_CODE + 1);
+    let (mut d, h) = loaded_text(CODE, &long);
+    assert_eq!(d.foreign.text_field(h).unwrap().text_for("HELLO", "S1"), None);
+    edit(&mut d, h, "HELLO");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert!(shows_edit(&again, texts_of(&again)[0]));
+
+    let (mut d, h, _) = attribute_sheet(0);
+    let set = |d: &mut Drawing, h, value: &str| {
+        d.modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs[0].text.value = value.into();
+            }
+        })
+        .unwrap();
+    };
+    set(&mut d, h, &long);
+    let file = owned_by_the_attribute(&cadcraft_io::write_dxf(&d));
+    let mut loaded = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
+    let insert = |d: &Drawing| d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+    let ih = insert(&loaded);
+    assert_eq!(loaded.foreign.attrib_field(ih, "Sheet", 0).unwrap().text_for("HELLO", "S1"), None);
+    set(&mut loaded, ih, "HELLO");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&loaded).as_bytes()).unwrap();
+    assert!(again.foreign.attrib_field(insert(&again), "Sheet", 0).is_none());
+    assert!(matches!(&again.entity(insert(&again)).unwrap().kind, EntityKind::Insert(i) if i.attribs[0].text.value == "HELLO"));
 }

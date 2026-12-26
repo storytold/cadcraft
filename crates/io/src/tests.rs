@@ -1101,6 +1101,42 @@ fn an_edit_over_the_budget_still_shows_once_the_field_fits() {
     assert!(field.text_for("MODEL", "Model").is_some(), "unedited, it is evaluated");
 }
 
+/// An edited MTEXT saved while its field is over budget must not acquire a
+/// fresh baseline when earlier fields are removed and the cache is rebuilt.
+#[test]
+fn over_budget_mtext_keeps_the_edit_on_reopen_and_rebuild() {
+    let file = differing_fields_file(101, |i| format!("{i} ")).replacen("301\nMODEL\n0\nENDSEC", "301\n\n0\nENDSEC", 1).replacen(
+        "0\nTEXT\n5\n9063\n",
+        "0\nMTEXT\n5\n9063\n",
+        1,
+    );
+    let mut d = read(file.as_bytes(), "x.dxf").unwrap();
+    let texts: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    let over = texts[99];
+    assert!(d.foreign.text_field_uncached(over));
+    assert!(d.foreign.text_field(over).is_none());
+    d.modify_entity(over, |e| {
+        if let EntityKind::MText(m) = &mut e.kind {
+            m.contents = "HELLO".into();
+        }
+    })
+    .unwrap();
+    let free_budget = |f: &mut cadcraft_doc::foreign::Foreign| f.drop_fields(&texts[1..61], &[], [], None);
+    let mut control = (*d.foreign).clone();
+    free_budget(&mut control);
+    let field = control.text_field(over).expect("the field now fits");
+    assert!(field.in_contents("MODEL", "Model").is_some());
+    assert!(field.in_contents("HELLO", "Model").is_none());
+
+    let mut again = read(crate::write_dxf(&d).as_bytes(), "x.dxf").unwrap();
+    assert!(matches!(&again.entity(over).unwrap().kind, EntityKind::MText(m) if m.contents == "HELLO"));
+    free_budget(std::sync::Arc::make_mut(&mut again.foreign));
+    assert!(again.foreign.text_field(over).is_none());
+    let reopened = read(crate::write_dxf(&again).as_bytes(), "x.dxf").unwrap();
+    assert!(reopened.foreign.text_field(over).is_none());
+    assert!(matches!(&reopened.entity(over).unwrap().kind, EntityKind::MText(m) if m.contents == "HELLO"));
+}
+
 /// Every field a linked one reaches counts for the budget, so a file that fits it exactly still
 /// does.
 #[test]
