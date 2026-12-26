@@ -11,6 +11,7 @@ mod temp_dir;
 mod alias_file;
 mod alias_prefix;
 mod greek_keyboard_aliases;
+mod lisp_over_alias;
 
 /// Held by every test here while it changes the aliases.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

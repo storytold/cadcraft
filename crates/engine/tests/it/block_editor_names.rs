@@ -87,6 +87,10 @@ fn a_rename_in_the_editor_reaches_the_drawing() {
             rename(&mut s, table, from, to);
             let edited = if from == "DOOR" { to } else { "DOOR" };
             assert_eq!(s.state().unwrap().block_editor(), Some(edited));
+            for id in ["layout.new", "vpclip"] {
+                let refused = s.execute(id, &json!({})).unwrap_err().to_string();
+                assert!(refused.contains(&format!("\"{edited}\"")), "{id}: {refused}");
+            }
             if bsave {
                 run(&mut s, "bsave", json!({}));
             }

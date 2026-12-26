@@ -487,6 +487,58 @@ fn a_room_label_on_the_sheet_follows_its_outline() {
     assert!(refused.is_err() && names(s.doc().unwrap()) == before, "{refused:?}");
 }
 
+/// A text another program typed over the area of a room label stays, and the command says that the label no longer
+/// follows its outline. A label like that on a sheet that is not asked for is not reported.
+#[test]
+fn an_area_another_program_typed_on_a_room_label_stays_and_is_reported() {
+    hooks();
+    let dir = TempDir::new("layout-template-typed");
+    let areas = |s: &Session| -> Vec<String> {
+        let sheet = &s.doc().unwrap().layout("Sheet").unwrap().entities;
+        let labels = sheet.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None });
+        labels.flat_map(|i| &i.attribs).filter(|a| a.tag == "AREA").map(|a| a.text.value.clone()).collect()
+    };
+    let mut t = Session::new();
+    run(&mut t, "setvar", json!({ "name": "INSUNITS", "value": 6 }));
+    run(&mut t, "layout.new", json!({ "name": "Other" }));
+    run(&mut t, "layout.new", json!({ "name": "Sheet" }));
+    run(&mut t, "layout.set", json!({ "name": "Sheet" }));
+    for (x, width) in [(0, 5), (10, 3)] {
+        let room = run(&mut t, "pline", json!({ "points": [[x, 0], [x + width, 0], [x + width, 4], [x, 4]], "closed": true }));
+        let outline = room["handle"].as_str().or_else(|| room["handles"][0].as_str()).unwrap().to_string();
+        run(&mut t, "roomtag", json!({ "block": "Starter", "height": 0.3, "outline": outline }));
+    }
+    let shown = areas(&t);
+    let path = save(&mut t, &dir, "rooms.dxf");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let typed: Vec<&str> = text.split('\n').map(|l| if l.trim_end() == shown[0] { "TBD" } else { l }).collect();
+    std::fs::write(&path, typed.join("\n")).unwrap();
+
+    let mut s = Session::new();
+    run(&mut s, "setvar", json!({ "name": "INSUNITS", "value": 6 }));
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["Sheet"] }));
+    assert_eq!(areas(&s), ["TBD", shown[1].as_str()], "only the typed one is kept");
+    let said = |r: &Value| r["notes"].as_array().unwrap().iter().filter(|n| n.as_str().is_some_and(|n| n.contains("room label"))).count();
+    assert_eq!(said(&r), 1, "{r}");
+    let other = run(&mut Session::new(), "layout.template", json!({ "path": path, "layouts": ["Other"] }));
+    assert_eq!(said(&other), 0, "{other}");
+    // It no longer follows its outline; the other one does.
+    let rooms: Vec<String> = s
+        .doc()
+        .unwrap()
+        .layout("Sheet")
+        .unwrap()
+        .entities
+        .iter()
+        .filter(|e| matches!(e.kind, EntityKind::LwPolyline(_)))
+        .map(|e| e.handle.hex())
+        .collect();
+    run(&mut s, "layout.set", json!({ "name": "Sheet" }));
+    run(&mut s, "scale", json!({ "handles": rooms, "base": [0, 0], "factor": 2 }));
+    let after = areas(&s);
+    assert!(after[0] == "TBD" && after[1].starts_with("48"), "{after:?}");
+}
+
 /// Layouts whose names differ only in letter case are asked for by their own spelling: ticking one brings that one.
 #[test]
 fn layouts_named_in_other_letter_case_come_as_asked() {
