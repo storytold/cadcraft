@@ -206,6 +206,34 @@ impl Session {
         self.last_command_number
     }
 
+    /// Whether the active drawing's LISP defines the command `name` (`(defun c:NAME …)`), also
+    /// while a routine runs.
+    pub fn defines_lisp_command(&self, name: &str) -> bool {
+        self.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name))
+    }
+
+    /// Start the command `name` the active drawing's LISP defines, and only that: a built-in
+    /// command or alias of the same name is never run instead. A command or routine that waits is
+    /// cancelled first, as any command start does; a name the drawing doesn't define cancels nothing.
+    pub fn start_lisp(&mut self, name: &str) -> Result<()> {
+        self.lisp_settle_answer();
+        if !self.defines_lisp_command(name) {
+            return Err(EngineError::UnknownCommand(name.to_string()));
+        }
+        self.last_polar = None;
+        self.pick_hint = None;
+        // Only with something to cancel: with nothing running, a cancel clears the selection.
+        if self.running.is_some() || self.lisp_waiting() {
+            self.cancel();
+        }
+        // The cancelled routine's `*error*` handler can itself wait, or drop the command.
+        if self.lisp_running() {
+            return Err(EngineError::Other("a LISP routine is already running".into()));
+        }
+        let f = self.lisp_command(name).ok_or_else(|| EngineError::UnknownCommand(name.to_string()))?;
+        self.start_lisp_command(&name.to_ascii_lowercase(), f)
+    }
+
     /// Run the LISP-defined command `lower` (`f` is its `c:` function) as a command start.
     fn start_lisp_command(&mut self, lower: &str, f: crate::lisp::value::Value) -> Result<()> {
         self.commands_started = self.commands_started.wrapping_add(1);

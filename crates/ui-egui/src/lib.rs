@@ -818,6 +818,23 @@ impl CadApp {
         self.start_or_error(name);
     }
 
+    /// Start the command `name` the drawing's LISP defines, for the shortcut a user gave it. In a
+    /// drawing that doesn't define it, nothing runs or is cancelled and the command line says why.
+    pub(crate) fn start_lisp(&mut self, name: &str) {
+        if !self.session.defines_lisp_command(name) {
+            self.session.echo(crate::tf!("{command} is not defined in this drawing. Load its LISP file first.", command = name.to_ascii_uppercase()));
+            return;
+        }
+        // As for any command started: a paste still waiting for the clipboard is dropped.
+        if !self.paste.running {
+            self.paste.cancel();
+        }
+        self.sync_bars();
+        if let Err(e) = self.session.start_lisp(name) {
+            self.session.echo(e.to_string());
+        }
+    }
+
     /// [`CadApp::start`], also returning the error echoed when the command is refused.
     fn start_or_error(&mut self, name: &str) -> Option<String> {
         // A LISP `c:` command beats the alias a dialog or clipboard route would take (also for a
