@@ -143,6 +143,13 @@ pub struct LispState {
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
+    /// The name a routine started by typing its `c:` command repeats as: once the routine ends, that
+    /// is the last command again, whatever commands the routine ran, unless a person started one
+    /// meanwhile (#4193).
+    ///
+    /// Only handed to the routine that starts next ([`Session::lisp_start`] moves it into the
+    /// [`Run`]), so it lives and dies with that run.
+    pub(crate) repeat_as: Option<String>,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
@@ -245,6 +252,10 @@ struct Run {
     deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
+    /// The command name this run repeats as when it ends (a `c:` command typed at the command line).
+    repeat_as: Option<(String, u64)>,
+    /// The commands a person had started when this run began (`Session::person_starts`).
+    person_starts: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
     /// A file loaded by [`Session::lisp_load`] that was still waiting when the load call returned:
@@ -305,6 +316,11 @@ impl Session {
     /// A routine is running (possibly waiting for input).
     pub fn lisp_running(&self) -> bool {
         self.lisp.active
+    }
+
+    /// The person's command count when the run on its way began.
+    pub(crate) fn lisp_person_starts(&self) -> Option<u64> {
+        self.lisp.run.as_ref().map(|r| r.person_starts)
     }
 
     /// A prompt waits for input: a command's, or a LISP routine's `get…` function. Clicks and
@@ -393,6 +409,8 @@ impl Session {
             answer,
             deferred: false,
             steps: 0,
+            repeat_as: self.lisp.repeat_as.take().map(|name| (name, self.person_starts)),
+            person_starts: self.person_starts,
             handler: false,
             load: None,
             stopped: None,
@@ -648,6 +666,16 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
+        // A command a person started while the routine waited is the newer one: it stays.
+        if let Some((name, starts)) = run.repeat_as.take() {
+            if starts == self.person_starts {
+                self.last_command = Some(name.clone());
+                self.repeat_lisp = Some((name, run.uid));
+            } else if let Some(last) = self.person_last.clone() {
+                // The routine's own commands ran after it: the person's command is the repeat.
+                self.last_command = Some(last);
+            }
+        }
         let (deferred, handler) = (run.deferred, run.handler);
         let loaded = run.load.take();
         self.lisp.active = false;
