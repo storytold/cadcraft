@@ -418,6 +418,18 @@ fn an_empty_line_after_a_tab_adds_little_to_a_wrapped_mtext_box() {
     assert!(tabbed - plain < 10.0, "{plain} without the tab, {tabbed} with it");
 }
 
+/// A tab moves the text on, but the line stays as tall as its characters.
+#[test]
+fn a_tall_tab_does_not_make_an_mtext_box_taller() {
+    for width in [0.0, 30.0] {
+        for (tabbed, plain) in [("A\\H10x;\t", "A"), ("A{\\H10x;\t}B", "A B"), ("{\\H10x;\t}A", "A")] {
+            let height = |s: &str| the_box(&mtext(s, 1.0, 1, 1.0, false, width)).height();
+            let (with, without) = (height(tabbed), height(plain));
+            assert!(with < without + 1.0, "{tabbed:?} in {width}: {with} tall, {without} without the tab");
+        }
+    }
+}
+
 /// Lines break only between words, so a word wider than its column is drawn past it: to the side, or
 /// sides, that the attachment or the paragraph's alignment leaves free.
 #[test]

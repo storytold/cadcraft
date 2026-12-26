@@ -604,10 +604,11 @@ impl Lines {
     /// A tab: past the last tab stop it moves the text on by up to a whole default interval. A line
     /// can't wrap before its first word, so tabs there carry the word along, past the column too.
     fn tab(&mut self, height: f64) {
-        let last = self.last;
+        // A tab has no height: lines take that of their characters, and an empty line after the tab
+        // that of the text before it.
+        let heights = (self.last, self.tallest, self.wrap.word_tallest);
         self.word_char(None, height, 0.0);
-        // An empty line after the tab takes the height of the text before it.
-        self.last = last;
+        (self.last, self.tallest, self.wrap.word_tallest) = heights;
         let interval = self.base * DEFAULT_TAB;
         self.width += interval;
         if !self.end_word() {
