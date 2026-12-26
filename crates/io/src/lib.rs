@@ -251,13 +251,23 @@ pub fn write_framed_noted_with_background(
     window: Option<Bounds2>,
     background: svg::SvgBackground,
 ) -> Result<(Vec<u8>, Vec<String>)> {
+    write_framed_noted_with_svg(d, name, window, svg::SvgOptions { background, true_size: None })
+}
+
+/// Like [`write_framed_noted`], with the options of an SVG output. Other formats ignore them.
+pub fn write_framed_noted_with_svg(
+    d: &Drawing,
+    name: impl AsRef<Path>,
+    window: Option<Bounds2>,
+    options: svg::SvgOptions,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
-        return write_framed_noted_with_background(d, PathBuf::from(dwg), None, background);
+        return write_framed_noted_with_svg(d, PathBuf::from(dwg), None, options);
     }
     if let Some(w) = &window
         && is_image(name)
@@ -268,7 +278,10 @@ pub fn write_framed_noted_with_background(
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let output = svg::render(d, &Space::Model, window, true, background);
+            let output = match options.true_size {
+                Some(mm) => svg::render_true_size(d, &Space::Model, window, true, options.background, mm)?,
+                None => svg::render(d, &Space::Model, window, true, options.background),
+            };
             if !d.model.is_empty() && !output.has_geometry {
                 notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
             }

@@ -36,6 +36,16 @@ impl SvgBackground {
     }
 }
 
+/// How an SVG export is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgOptions {
+    pub background: SvgBackground,
+    /// Millimetres per drawing unit, to write the picture at its true size for a cutter: `width`
+    /// and `height` in millimetres, no margin around the drawing, only the layers that plot.
+    /// `None` writes a picture for the screen, 1600 px wide with a margin.
+    pub true_size: Option<f64>,
+}
+
 /// Export with a white background (colour 7 prints black), fitted to the extents.
 pub fn export(d: &Drawing, space: &Space) -> String {
     export_window(d, space, None)
@@ -88,7 +98,48 @@ pub(super) struct Output {
 
 pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    render_list(&list, window, None, background, None)
+    render_list(&list, window, None, background, None, None)
+}
+
+/// The export at its true size, `mm` millimetres per drawing unit ([`SvgOptions::true_size`]), or
+/// an error when the picture has no size or one that numbers can't hold.
+pub(super) fn render_true_size(
+    d: &Drawing,
+    space: &Space,
+    window: Option<Bounds2>,
+    transparency: bool,
+    background: SvgBackground,
+    mm: f64,
+) -> crate::Result<Output> {
+    /// 1000 km: no part is as large, and the numbers still hold a hundredth of a millimetre.
+    const MAX_MM: f64 = 1e9;
+    let window = window.filter(|w| !w.is_empty());
+    // Curves within 0.01 mm of their true shape. The curves keep their own limit of a millionth of
+    // the radius (more than that only on one over 10 m) and of the points along a spline.
+    let default = cadcraft_render::Options::default();
+    let tolerance = default.tolerance.min(0.01 / mm);
+    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency, tolerance, ..default });
+    // A cutter would make a part with pieces missing, or cut dashes as one line.
+    if list.truncated {
+        return Err(crate::IoError::Format("the drawing has too much detail to write all of it at its true size".into()));
+    }
+    let area = window.unwrap_or(list.bounds);
+    if area.is_empty() {
+        return Err(crate::IoError::Format("nothing that plots has a size, so there is no true size to write".into()));
+    }
+    // A viewer draws nothing of a picture without a height, such as that of one horizontal line.
+    let least = 1.0 / mm;
+    let grow = Vec2::new((least - area.width()).max(0.0) / 2.0, (least - area.height()).max(0.0) / 2.0);
+    let area = Bounds2 { min: area.min - grow, max: area.max + grow };
+    let (short, long) = (area.width().min(area.height()), area.width().max(area.height()));
+    // The writer takes sides under 1e-9 units as none; far from the origin the numbers are too
+    // coarse to widen a short side.
+    if !(short > 1e-8 && short * mm > 0.999 && long * mm <= MAX_MM) {
+        return Err(crate::IoError::Format(
+            "the drawing is too large, too small or too far from the origin for its true size in millimetres; check its unit (UNITS)".into(),
+        ));
+    }
+    Ok(render_list(&list, Some(area), None, background, None, Some(mm)))
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -138,7 +189,7 @@ pub fn export_list_with(
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
 ) -> String {
-    render_list(list, window, polygon, background, None).svg
+    render_list(list, window, polygon, background, None, None).svg
 }
 
 /// Write a plot. Pass millimetres per display-list unit when plotting with lineweights,
@@ -150,15 +201,17 @@ pub(crate) fn export_plot_list(
     background: SvgBackground,
     mm_per_unit: Option<f64>,
 ) -> String {
-    render_list(list, window, polygon, background, mm_per_unit).svg
+    render_list(list, window, polygon, background, mm_per_unit, None).svg
 }
 
+/// `true_size` is millimetres per display-list unit when the picture states its size.
 fn render_list(
     list: &cadcraft_render::DisplayList,
     window: Option<Bounds2>,
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
     mm_per_unit: Option<f64>,
+    true_size: Option<f64>,
 ) -> Output {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
@@ -182,6 +235,8 @@ fn render_list(
     let vw = w + 2.0 * m;
     let vh = h + 2.0 * m;
     let stroke = vw.max(vh) / 1500.0;
+    // On a large part at its true size that would be a band, not a line.
+    let stroke = true_size.map_or(stroke, |mm| stroke.min(0.1 / mm));
     // Decimals: at least 6, more when the stroke would otherwise lose its leading digits.
     let dp = (3.0 - stroke.log10().floor()).clamp(6.0, 15.0) as usize;
     use craft_svg::write::{SvgWriter, num};
@@ -189,8 +244,8 @@ fn render_list(
     writer
         .root()
         .attr("viewBox", format!("0 0 {} {}", num(vw, dp), num(vh, dp)))
-        .attr("width", format!("{:.0}", 1600.0))
-        .attr("height", format!("{:.0}", 1600.0 * (vh / vw)))
+        .attr("width", true_size.map_or_else(|| "1600".to_owned(), |mm| format!("{}mm", num(vw * mm, 6))))
+        .attr("height", true_size.map_or_else(|| format!("{:.0}", 1600.0 * (vh / vw)), |mm| format!("{}mm", num(vh * mm, 6))))
         .open();
     if background == SvgBackground::White {
         writer.tag("rect").attr("width", "100%").attr("height", "100%").attr("fill", "white").empty();
@@ -420,6 +475,97 @@ mod tests {
         assert!(!svg.contains(PAGE_RECT), "{svg}");
         assert!(!svg.contains(r#"fill="white""#), "no white page fill in the transparent export: {svg}");
         assert!(svg.contains("<polyline"), "the drawing is still written");
+    }
+
+    fn true_size(d: &Drawing, mm: f64) -> String {
+        render_true_size(d, &Space::Model, None, true, SvgBackground::Transparent, mm).unwrap().svg
+    }
+
+    /// The numbers of the root's `width`, `height` (millimetres) and `viewBox` size.
+    fn sizes(svg: &str) -> [f64; 4] {
+        let attr = |name: &str| svg.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap();
+        let view: Vec<f64> = attr("viewBox").split(' ').map(|v| v.parse().unwrap()).collect();
+        let mm = |name| attr(name).strip_suffix("mm").unwrap().parse().unwrap();
+        [mm("width"), mm("height"), view[2], view[3]]
+    }
+
+    #[test]
+    fn a_true_size_export_states_the_drawings_millimetres() {
+        let mut d = Drawing::new_metric();
+        let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::new(500.0, 500.0, 0.0), radius: 2.0 });
+        d.add(&Space::Model, Common::default(), circle).unwrap();
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02);
+        assert!(near(sizes(&true_size(&d, 1.0)), [4.0, 4.0, 4.0, 4.0]), "no margin");
+        let inches = true_size(&d, 25.4);
+        assert!(near(sizes(&inches), [101.6, 101.6, 4.0, 4.0]), "{:?}", sizes(&inches));
+        assert!(!inches.contains("rect"));
+    }
+
+    #[test]
+    fn a_true_size_export_of_a_flat_drawing_has_a_height() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
+        let [w, h, vw, vh] = sizes(&true_size(&d, 1.0));
+        assert!(w == vw && h == vh && h > 0.0 && (w - 100.0).abs() < 1e-6, "{w} {h} {vw} {vh}");
+    }
+
+    #[test]
+    fn a_drawing_without_a_true_size_is_refused() {
+        let refused = |d: &Drawing, mm: f64| render_true_size(d, &Space::Model, None, true, SvgBackground::White, mm).is_err();
+        assert!(refused(&Drawing::new_metric(), 1.0), "empty");
+        assert!(refused(&drawing(), 3e19), "ten parsecs");
+        let line = |y: f64, x: f64| {
+            let mut d = Drawing::new_metric();
+            let line = EntityKind::Line(Line { a: Vec3::new(-x, y, 0.0), b: Vec3::new(x, y, 0.0) });
+            d.add(&Space::Model, Common::default(), line).unwrap();
+            d
+        };
+        assert!(refused(&line(1e17, 100.0), 1.0), "no room for a height that far away");
+        assert!(refused(&line(0.0, 1e308), 1.0), "overflow");
+    }
+
+    /// Dashes past the limit are drawn as one line, which a cutter would cut.
+    #[test]
+    fn a_true_size_export_with_detail_left_out_is_refused() {
+        let export = |x: f64| {
+            let mut d = Drawing::new_metric();
+            d.linetypes.push(cadcraft_doc::Linetype::simple("PERFORATED", "", &[2.0, -1.0]));
+            let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(x, 0.0, 0.0) });
+            d.add(&Space::Model, Common { linetype: "PERFORATED".into(), ..Common::default() }, line).unwrap();
+            render_true_size(&d, &Space::Model, None, true, SvgBackground::White, 1.0)
+        };
+        assert!(export(100.0).is_ok());
+        assert!(export(3e7).is_err());
+    }
+
+    #[test]
+    fn a_layer_that_does_not_plot_leaves_true_size_curves_as_fine() {
+        let points = |far: bool| {
+            let mut d = Drawing::new_metric();
+            let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 1.0 });
+            d.add(&Space::Model, Common::default(), circle).unwrap();
+            if far {
+                add_unplotted(&mut d, 1e6);
+            }
+            true_size(&d, 1000.0).matches(',').count()
+        };
+        assert_eq!(points(true), points(false));
+    }
+
+    /// A line to `x` on a layer that does not plot.
+    fn add_unplotted(d: &mut Drawing, x: f64) {
+        let mut layer = d.layer("0").unwrap().clone();
+        (layer.name, layer.plot) = ("Notes".into(), false);
+        d.layers.push(layer);
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(x, 5.0, 0.0) });
+        d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, line).unwrap();
+    }
+
+    #[test]
+    fn a_true_size_export_leaves_out_layers_that_do_not_plot() {
+        let mut d = drawing();
+        add_unplotted(&mut d, 900.0);
+        assert!((sizes(&true_size(&d, 1.0))[0] - 10.0).abs() < 1e-6);
     }
 
     #[test]
