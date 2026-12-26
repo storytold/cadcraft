@@ -45,19 +45,6 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     if matches!(space, Space::Model) && output.as_deref() == Some("svg") && opts.get("center").and_then(Value::as_bool) == Some(false) {
         return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG or center the plot".into()));
     }
-    let margins = pdf::margins(opts.get("margins"));
-    let with_margins;
-    let d = match (space, margins) {
-        (Space::Paper(n), Some(m)) => {
-            let mut c = d.clone();
-            if let Some(l) = c.layouts.by_name_mut(n) {
-                l.page.margins_mm = m;
-            }
-            with_margins = c;
-            &with_margins
-        }
-        _ => d,
-    };
     let mut resolution = None;
     let (bytes, undashed) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,

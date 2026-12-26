@@ -76,6 +76,8 @@ pub struct PdfOptions {
     /// Device media name for a layout plotted with the device's resolved `paper_mm`.
     pub device_paper: Option<String>,
     pub landscape: Option<bool>,
+    /// Device orientation for Model in a multi-sheet plot with no explicit orientation.
+    pub model_landscape: Option<bool>,
     /// Fit the drawing to the printable area. Default: on for model space, off for layouts (1:1).
     pub fit: Option<bool>,
     /// Plot scale in paper units per drawing unit (when not fitting).
@@ -113,9 +115,13 @@ pub struct PdfOptions {
     /// embedded font subset (like AutoCAD's PDFSHX for its own fonts). Stroke-font text is
     /// always geometry.
     pub text_as_geometry: bool,
-    /// Margins (left, bottom, right, top; mm) of the plot device's paper, bounding the printable
-    /// area of a model-space plot. `None` keeps the page setup's (none for model space).
+    /// Margins (left, bottom, right, top; mm) bounding the printable area of the plot.
+    /// `None` keeps the page setup's (none for model space).
     pub margins: Option<[f64; 4]>,
+    /// Device defaults on a list of sheets apply to Model, leaving the layouts' margins alone.
+    pub keep_layout_margins: bool,
+    /// Driver margins are measured on the portrait sheet, not the oriented sheet.
+    pub portrait_margins: bool,
     /// Entity hyperlinks read from a drawing file (`PE_URL` extended data) become link
     /// annotations too, after [`PdfOptions::links`]. Default on.
     pub hyperlinks: bool,
@@ -144,6 +150,7 @@ impl Default for PdfOptions {
             paper_mm: None,
             device_paper: None,
             landscape: None,
+            model_landscape: None,
             fit: None,
             scale: None,
             center: None,
@@ -159,6 +166,8 @@ impl Default for PdfOptions {
             links: Vec::new(),
             text_as_geometry: false,
             margins: None,
+            keep_layout_margins: false,
+            portrait_margins: false,
             hyperlinks: true,
             portrait_media: false,
             plot_transparency: None,
@@ -192,6 +201,7 @@ impl PdfOptions {
             paper_mm,
             device_paper: v.get("devicePaper").and_then(Value::as_str).map(str::to_string),
             landscape: v.get("landscape").and_then(Value::as_bool),
+            model_landscape: v.get("modelLandscape").and_then(Value::as_bool),
             fit: v.get("fit").and_then(Value::as_bool),
             scale: num("scale").filter(|s| *s > 0.0),
             center: v.get("center").and_then(Value::as_bool),
@@ -203,6 +213,8 @@ impl PdfOptions {
             twist: num("twist").map(f64::to_radians),
             window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
+            keep_layout_margins: v.get("keepLayoutMargins").and_then(Value::as_bool).unwrap_or(false),
+            portrait_margins: v.get("portraitMargins").and_then(Value::as_bool).unwrap_or(false),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
@@ -297,7 +309,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 let mut po = PdfOptions::from_json(&serde_json::json!({
                     "paper": pg.get("paper"), "landscape": pg.get("landscape"), "scale": pg.get("scale"),
                     "plotStyleTable": opts.get("plotStyleTable"), "lineweights": opts.get("lineweights"),
-                    "margins": opts.get("margins"), "text": opts.get("text"),
+                    "margins": opts.get("margins"), "portraitMargins": opts.get("portraitMargins"), "text": opts.get("text"),
                 }));
                 po.window = Some(w);
                 po.fit = Some(true);
@@ -358,6 +370,7 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         // Model space has no stored page setup: ISO A4 in a metric drawing, ANSI A otherwise.
         None => paper::model_page(d),
     };
+    let original_sheet = (page.width_mm, page.height_mm, page.landscape);
     if let Some(name) = &o.paper {
         let ps = paper::paper_size(name).ok_or_else(|| IoError::Format(format!("unknown paper size `{name}`")))?;
         page.paper = ps.name.into();
@@ -377,15 +390,16 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         page.width_mm = w.min(MAX_SHEET_MM);
         page.height_mm = h.min(MAX_SHEET_MM);
     }
-    if let Some(l) = o.landscape {
+    let orientation = if matches!(space, Space::Model) { o.landscape.or(o.model_landscape) } else { o.landscape };
+    if let Some(l) = orientation {
+        if l != page.landscape {
+            let [left, bottom, right, top] = page.margins_mm;
+            page.margins_mm = if l { [top, left, bottom, right] } else { [bottom, right, top, left] };
+        }
         page.landscape = l;
     }
     if let Some(t) = &o.plot_style_table {
         page.plot_style_table = t.clone();
-    }
-    // The plot device's margins bound a model-space plot (a layout's come with its page setup).
-    if let (Space::Model, Some(m)) = (space, o.margins) {
-        page.margins_mm = m;
     }
     // A model-space plot takes its units from the paper it was given; a layout keeps its page setup's.
     if matches!(space, Space::Model) {
@@ -393,6 +407,27 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
     }
     page.width_mm = page.width_mm.clamp(1.0, MAX_SHEET_MM);
     page.height_mm = page.height_mm.clamp(1.0, MAX_SHEET_MM);
+    // Every selected sheet receives explicit margins, after its actual size and orientation
+    // have been resolved. Invalid requested margins must not fall back to the whole sheet.
+    if let Some(m) = o.margins
+        && (matches!(space, Space::Model) || !o.keep_layout_margins)
+    {
+        let m = if o.portrait_margins && page.landscape {
+            let [l, b, r, t] = m;
+            [t, l, b, r]
+        } else {
+            m
+        };
+        if !paper::valid_page_margins(m, page.width_mm, page.height_mm, page.landscape) {
+            return Err(IoError::Format("Plot margins must leave a printable area".into()));
+        }
+        page.margins_mm = m;
+    } else if space.layout().is_some()
+        && original_sheet != (page.width_mm, page.height_mm, page.landscape)
+        && !paper::valid_page_margins(page.margins_mm, page.width_mm, page.height_mm, page.landscape)
+    {
+        return Err(IoError::Format("Plot margins must leave a printable area".into()));
+    }
     Ok(page)
 }
 
