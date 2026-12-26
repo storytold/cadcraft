@@ -63,11 +63,20 @@ fn overrides(d: &Drawing) -> Vec<serde_json::Map<String, serde_json::Value>> {
         .collect()
 }
 
+/// The files to try. The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+fn files() -> Vec<(&'static str, Version)> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut files = vec![("t.dxf", Version::R2000), ("t.dxf", Version::R2018)];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        files.extend([("t.dwg", Version::R2000), ("t.dwg", Version::R2018)]);
+    }
+    files
+}
+
 #[test]
 fn true_colours_of_dimensions_survive_two_saves() {
-    cadcraft_io::dwg_worker::allow_in_process();
     let d = drawing();
-    for (file, version) in [("t.dxf", Version::R2000), ("t.dxf", Version::R2018), ("t.dwg", Version::R2000), ("t.dwg", Version::R2018)] {
+    for (file, version) in files() {
         let save = |d: &Drawing| read(&write_with(d, file, &SaveOptions { version: Some(version), binary: false }).unwrap(), file).unwrap();
         let once = save(&d);
         for back in [&once, &save(&once)] {
@@ -77,6 +86,24 @@ fn true_colours_of_dimensions_survive_two_saves() {
             // The header's index of the current style's colour is not an override of it.
             let current = back.dim_overrides();
             assert!(!current.contains_key("dimLineColor") && !current.contains_key("textFillColor"), "{file} {version:?}: {current:?}");
+        }
+    }
+}
+
+/// A colour set for new dimensions stays, also when it is the index the style's own true colour is
+/// written as.
+#[test]
+fn an_override_with_the_index_of_the_true_colour_stays() {
+    let mut d = drawing();
+    d.header.set_i64("DIMCLRD", i64::from(LINE.to_aci()));
+    let set = d.dim_overrides().get("dimLineColor").cloned();
+    assert!(set.is_some());
+    for (file, version) in files() {
+        let mut back = d.clone();
+        for _ in 0..2 {
+            back = read(&write_with(&back, file, &SaveOptions { version: Some(version), binary: false }).unwrap(), file).unwrap();
+            assert_eq!(back.dim_overrides().get("dimLineColor"), set.as_ref(), "{file} {version:?}");
+            assert_eq!(back.dim_style("Site").unwrap().dim_line_color, LINE, "{file} {version:?}");
         }
     }
 }

@@ -729,14 +729,48 @@ pub(crate) fn restore_true_colors(tags: &[Tag], fields: &mut serde_json::Map<Str
     }
 }
 
+/// Xdata list on the current dimension style: the codes of the colours the drawing overrides it with
+/// that its header holds as the index of the style's own true colour.
+const DIMSET_LIST: &str = "DIMSET";
+
+/// `1000 DIMSET`, `1002 {`, `1070 code`…, `1002 }`: the colours among the drawing's overrides of its
+/// current style that [`drop_rounded_dim_colors`] would take for the style's. Nothing without one.
+pub(crate) fn set_dim_colors_xdata(d: &cadcraft_doc::Drawing, style: &DimStyle) -> Vec<Tag> {
+    let Ok(own) = serde_json::to_value(style) else { return Vec::new() };
+    let mut list = Vec::new();
+    for (field, value) in d.dim_overrides() {
+        let Some((code, K::Color)) = dim_code(&field) else { continue };
+        let Ok(color) = serde_json::from_value::<Color>(value) else { continue };
+        if own.get(&field).and_then(true_color).is_some_and(|rgb| i64::from(nearest_aci(rgb)) == i64::from(color.to_aci())) {
+            list.push(Tag::i(1070, i64::from(code)));
+        }
+    }
+    if list.is_empty() {
+        return list;
+    }
+    [Tag::s(1000, DIMSET_LIST), Tag::s(1002, "{")].into_iter().chain(list).chain([Tag::s(1002, "}")]).collect()
+}
+
+/// The fields in a style's [`set_dim_colors_xdata`].
+pub(crate) fn read_set_dim_colors(tags: &[Tag]) -> Vec<&'static str> {
+    let list = xdata_list(xdata(tags, APP), DIMSET_LIST).iter().take(DIM_CODES.len());
+    list.filter(|t| t.code == 1070).filter_map(|t| Some(dim_field(i32::try_from(t.i64()).ok()?)?.0)).collect()
+}
+
 /// Remove the header's dimension colours that are the index nearest to the current style's true
 /// colour: the header has no room for the true colour, and the index would read as an override of
-/// the style ([`Drawing::dim_overrides`]).
+/// the style ([`Drawing::dim_overrides`]). Not those in `set`, by the style's name in upper case:
+/// they are overrides ([`set_dim_colors_xdata`]).
 ///
 /// [`Drawing::dim_overrides`]: cadcraft_doc::Drawing::dim_overrides
-pub(crate) fn drop_rounded_dim_colors(d: &mut cadcraft_doc::Drawing) {
-    let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")).and_then(|st| serde_json::to_value(st).ok()) else { return };
+pub(crate) fn drop_rounded_dim_colors(d: &mut cadcraft_doc::Drawing, set: &HashMap<String, Vec<&'static str>>) {
+    let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")) else { return };
+    let set = set.get(&style.name.to_uppercase());
+    let Ok(style) = serde_json::to_value(style) else { return };
     for (var, field) in cadcraft_doc::DIMVARS {
+        if set.is_some_and(|s| s.contains(field)) {
+            continue;
+        }
         let Some(rgb) = style.get(*field).and_then(true_color) else { continue };
         if d.header.get(var).and_then(cadcraft_doc::HVal::as_i64) == Some(i64::from(nearest_aci(rgb))) {
             d.header.vars.remove(*var);
