@@ -177,6 +177,17 @@ impl Found {
     }
 }
 
+/// The tag of an attribute, in upper case.
+fn tag_of(body: &[Tag]) -> Option<String> {
+    body.iter().find(|t| t.code == 2).map(|t| up(&t.str()))
+}
+
+/// Whether `line` is the tag of a line of the attribute `tag`: `<tag>_001` and so on.
+fn numbered(line: &str, tag: &str) -> bool {
+    let number = line.strip_prefix(&up(tag)).and_then(|rest| rest.strip_prefix('_'));
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The handles a record names, without its owner, its reactors and, for an `ACAD_MLATT` record,
 /// the other lines. A block's draw order names all it sorts, and does without one.
 fn pointers(kind: &str, body: &[Tag]) -> Vec<String> {
@@ -222,10 +233,9 @@ struct Line {
 }
 
 impl Line {
-    /// Whether this is a line of the attribute `tag` in `place`: `<tag>_002` and so on.
+    /// Whether this is a line of the attribute `tag` in `place`.
     fn is_of(&self, tag: &str, place: (bool, usize)) -> bool {
-        let number = self.tag.strip_prefix(&up(tag)).and_then(|rest| rest.strip_prefix('_'));
-        self.place == place && number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        self.place == place && numbered(&self.tag, tag)
     }
 }
 
@@ -250,7 +260,7 @@ fn firsts<'a>(recs: &Recs<'a>, found: &Found) -> Vec<First<'a>> {
         }
         let body = recs.get(at).map_or(&[][..], |r| r.2);
         if let Some(handle) = named(head(body).handle) {
-            let tag = body.iter().find(|t| t.code == 2).map(|t| up(&t.str())).unwrap_or_default();
+            let tag = tag_of(body).unwrap_or_default();
             lines.entry(handle).or_insert(Line { at, place, tag });
         }
     }
@@ -262,6 +272,11 @@ fn firsts<'a>(recs: &Recs<'a>, found: &Found) -> Vec<First<'a>> {
         }
     }
     firsts.retain(|f| f.others.iter().flatten().all(|l| claims.get(l) == Some(&1)));
+    // A tag given since, by a program that knows nothing of the record, is not to be undone.
+    firsts.retain(|f| {
+        let tag = recs.get(f.at).and_then(|r| tag_of(r.2));
+        tag.is_none_or(|t| t == up(&f.stored.tag) || numbered(&t, &f.stored.tag))
+    });
     firsts
 }
 
@@ -270,13 +285,23 @@ fn joined(tags: &[Tag]) -> Changes {
     let found = Found::new(&recs);
     let body = |i: usize| recs.get(i).map_or(&[][..], |r| r.2);
     let mut changes = Changes::new();
-    for First { at, place, dictionary, keys, record, stored, others } in firsts(&recs, &found) {
+    let mut whole = Vec::new();
+    for first in firsts(&recs, &found) {
+        let (at, others) = (first.at, &first.others);
         // What one attribute has no place for stays with the lines.
         if others.iter().flatten().any(|&l| found.has_data(&recs, body(l)) || properties(body(l)) != properties(body(at))) {
             continue;
         }
         let lines: Vec<Option<&[Tag]>> = std::iter::once(Some(at)).chain(others.iter().copied()).map(|l| l.map(body)).collect();
-        let Some(text) = stored.text(&lines) else { continue };
+        if let Some(text) = first.stored.text(&lines) {
+            whole.push((first, text));
+        }
+    }
+    let apart = apart(&recs, &found, &whole.iter().map(|(f, _)| (f.place, up(&f.stored.tag))).collect());
+    for (First { at, place, dictionary, keys, record, stored, others }, text) in whole {
+        if block_of(&recs, place).is_some_and(|b| apart.contains(&(b, up(&stored.tag)))) {
+            continue;
+        }
         let kept = without_record(&recs, &found, dictionary, &keys, &mut changes);
         changes.insert(record_start(&recs, record), Vec::new());
         changes.insert(record_start(&recs, at), stored.attribute(body(at), place.0, text, kept));
@@ -289,6 +314,32 @@ fn joined(tags: &[Tag]) -> Changes {
         }
     }
     changes
+}
+
+/// The block an attribute in `place` is of: the one its definition is in, or its reference names.
+fn block_of(recs: &Recs, (_, holder): (bool, usize)) -> Option<String> {
+    let (kind, _, body) = recs.get(holder)?;
+    if matches!(*kind, "BLOCK" | "INSERT") { tag_of(body) } else { None }
+}
+
+/// The blocks and tags of attributes that stay lines in the definition or in a reference: that have
+/// lines there and are not in `joined`. ATTSYNC finds a reference's values by the tags of the
+/// definition, so the two are lines or one attribute together.
+fn apart(recs: &Recs, found: &Found, joined: &HashSet<((bool, usize), String)>) -> HashSet<(String, String)> {
+    let mut out = HashSet::new();
+    for &(at, place) in &found.attributes {
+        let tag = recs.get(at).and_then(|r| tag_of(r.2)).unwrap_or_default();
+        if let Some((whole, number)) = tag.rsplit_once('_')
+            // The lines are numbered with three digits: `ROOM_2` is an attribute of its own.
+            && number.len() >= 3
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && !joined.contains(&(place, whole.to_string()))
+            && let Some(block) = block_of(recs, place)
+        {
+            out.insert((block, whole.to_string()));
+        }
+    }
+    out
 }
 
 fn record_start(recs: &Recs, i: usize) -> usize {
@@ -352,7 +403,8 @@ fn with_height(body: &[Tag], height: &[Tag]) -> Vec<Tag> {
     out
 }
 
-/// The layer, the colour and the other properties a line has as an object, where it names them.
+/// The layer, the colour and the other properties a line has as an object, where it names them,
+/// and its attribute flags (hidden, constant).
 fn properties(body: &[Tag]) -> Vec<(i32, String)> {
     let mut group = false;
     let mut out = Vec::new();
@@ -375,8 +427,30 @@ fn properties(body: &[Tag]) -> Vec<(i32, String)> {
             out.push((t.code, value));
         }
     }
+    let class = body.iter().skip_while(|t| !(t.code == 100 && up(&t.str()).starts_with("ACDBATTRIBUTE")));
+    let flags = class.take_while(|t| t.code < 1000).find(|t| t.code == 70).map_or(0, Tag::i64);
+    if flags != 0 {
+        out.push((70, flags.to_string()));
+    }
     out.sort();
     out
+}
+
+/// Whether the lines have the same width, slant and direction of their characters. Codes in the
+/// text can give each line its own width and slant.
+fn same_shape(lines: &[&[Tag]], contents: &str) -> bool {
+    let coded = |code: char| {
+        let mut chars = contents.chars();
+        std::iter::from_fn(|| chars.find(|c| *c == '\\').and_then(|_| chars.next())).any(|c| c == code)
+    };
+    [(41, 1.0, coded('W')), (51, 0.0, coded('Q')), (71, 0.0, false)].into_iter().all(|(code, default, coded)| {
+        let mut own = lines.iter().map(|l| {
+            let text = l.iter().skip_while(|t| !is(t, 100, "AcDbText")).skip(1).take_while(|t| t.code != 100);
+            text.into_iter().find(|t| t.code == code).map_or(default, Tag::f64)
+        });
+        let first = own.next().unwrap_or(default);
+        coded || own.all(|v| (v - first).abs() <= 1e-6)
+    })
 }
 
 /// The characters of the MTEXT `contents` that are drawn, as [`paragraphs`] has them, each with its
@@ -616,6 +690,9 @@ impl<'a> Stored<'a> {
         }
         let first = there.first()?;
         let mut m = embedded_mtext(&tags);
+        if !same_shape(&there, &m.contents) {
+            return None;
+        }
         let (scale, style) = look(&there, &written, &m)?;
         let scaled = scale != 1.0;
         if scaled {

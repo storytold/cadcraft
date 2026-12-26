@@ -396,7 +396,8 @@ fn a_damaged_record_loses_no_attribute() {
         assert!(file.contains(from), "{what}");
         let d = read(&file.replacen(from, to, 1));
         assert_eq!(texts(&d), expected, "{what}");
-        assert_eq!(definitions(&d).len(), 1, "{what}");
+        // The definition is lines where the reference's attribute is.
+        assert_eq!(definitions(&d).len(), if expected[0] == label { 1 } else { 2 }, "{what}");
         assert_eq!(texts(&read(&saved(&d, Version::R2013))), expected, "{what}, saved");
     }
 }
@@ -409,6 +410,8 @@ fn what_is_not_of_the_lines_stays() {
     let group = "102\n{ACME\n1\nacme text\n102\n}\n";
     // Where the groups of the first and of the second line end.
     let (first_end, second_end) = ("280\n1\n0\nATTRIB\n5\n42\n", "280\n1\n0\nATTRIB\n5\n43\n");
+    let second_flags = "LABEL_002\n70\n0\n280\n1\n0\nATTRIB\n";
+    let second_text = "1\nWELL 7\n7\nStandard\n";
     let with_xdata = |end: &str| end.replace("280\n1\n", &format!("280\n1\n{xdata}"));
     let all = vec![("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")];
     let one = vec![("LABEL", "NORTH\nWELL 7"), ("ROOM", "B2")];
@@ -440,7 +443,7 @@ fn what_is_not_of_the_lines_stays() {
             &all,
             "ACAD_MLATT",
         ),
-        ("a height two dictionaries name", vec![("360\n601\n", "360\n7FF\n".into()), ("360\n602\n", "360\n702\n".into())], &one, "ACAD_MATT_HEIGHT"),
+        ("a height two dictionaries name", vec![("360\n602\n", "360\n702\n".into())], &one, "ACAD_MATT_HEIGHT"),
         (
             "data with a line",
             vec![(second, second.to_string() + &xdict("80")), (own_dictionary, other_dictionary.to_string() + own_dictionary)],
@@ -449,6 +452,10 @@ fn what_is_not_of_the_lines_stays() {
         ),
         ("another line's layer", vec![(second, second.to_string() + "8\nACME\n")], &all, "ACME"),
         ("another line's colour", vec![(second, second.to_string() + "62\n3\n")], &all, "ACAD_MLATT"),
+        ("another line's visibility", vec![(second_flags, second_flags.replacen("70\n0\n", "70\n1\n", 1))], &all, "ACAD_MLATT"),
+        ("another line's width", vec![(second_text, format!("{second_text}41\n0.5\n"))], &all, "ACAD_MLATT"),
+        ("another line's slant", vec![(second_text, format!("{second_text}51\n15\n"))], &all, "ACAD_MLATT"),
+        ("another line's mirroring", vec![(second_text, format!("{second_text}71\n2\n"))], &all, "ACAD_MLATT"),
         ("another line's extended data", vec![(second_end, with_xdata(second_end))], &all, "acme text"),
         ("the record's extended data", vec![("44\n1\n0\nXRECORD\n5\n702\n", format!("44\n1\n{xdata}0\nXRECORD\n5\n702\n"))], &all, "acme text"),
         ("another program's group in the record", vec![("5\n701\n", format!("5\n701\n{group}"))], &all, "acme text"),
@@ -469,14 +476,37 @@ fn what_is_not_of_the_lines_stays() {
         }
     }
     // A height two dictionaries name is not written over.
-    let shared =
-        lines_file().replace("360\n601\n", "360\n7FF\n").replace("360\n602\n", "360\n702\n").replace(height, "102\nACAD_MATT_HEIGHT\n140\n9\n");
+    let shared = lines_file().replace("360\n602\n", "360\n702\n").replace(height, "102\nACAD_MATT_HEIGHT\n140\n9\n");
     let text = saved(&read(&shared), Version::R2013);
     assert!(records_of(&text, "XRECORD").iter().any(|r| values(r, "140").iter().any(|h| h.parse() == Ok(9.0))));
     // A dictionary with a group alone is not saved, but the lines of the open drawing stay.
     let other = format!("0\nDICTIONARY\n5\n80\n{group}330\n42\n100\nAcDbDictionary\n281\n1\n{own_dictionary}");
     let file = lines_file().replacen(second, &(second.to_string() + &xdict("80")), 1).replacen(own_dictionary, &other, 1);
     assert_eq!(texts(&read(&file)), all);
+}
+
+/// ATTSYNC finds a reference's values by the definition's tags, so with one of the two read as one
+/// attribute and the other as lines it lost the reference's text.
+#[test]
+fn a_definition_and_its_references_are_joined_together() {
+    let coloured = |handle: &str| lines_file().replacen(&format!("5\n{handle}\n"), &format!("5\n{handle}\n62\n1\n"), 1);
+    for (what, file) in [("the definition's lines differ", coloured("32")), ("the reference's lines differ", coloured("42"))] {
+        let d = read(&file);
+        let defined: Vec<&str> = definitions(&d).iter().map(|a| a.tag.as_str()).collect();
+        assert_eq!(defined, ["LABEL_001", "LABEL_002"], "{what}");
+        assert_eq!(texts(&d), [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")], "{what}");
+    }
+}
+
+/// A program that does not know the record can rename a line; the record's tag is then the old one.
+#[test]
+fn a_renamed_first_line_keeps_its_tag() {
+    let file = lines_file();
+    let (at, _) = file.match_indices("2\nLABEL_001\n").nth(1).expect("the reference's first line");
+    let renamed = format!("{}{}", &file[..at], file[at..].replacen("LABEL_001", "SITE", 1));
+    let d = read(&renamed);
+    assert_eq!(texts(&d), [("SITE", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
+    assert_eq!(texts(&read(&saved(&d, Version::R2013))), texts(&d), "saved");
 }
 
 /// Text that differs from its lines in how it is written only, and is far from the first one
