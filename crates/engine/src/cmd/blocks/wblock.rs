@@ -174,6 +174,8 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     d.scales = src.scales.clone();
     d.blocks = src.blocks.clone();
     d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::ZERO));
+    // No new handle is one of the source's: a link to an object that is not written names nothing.
+    d.bump_handseed(Handle(src.handseed.saturating_sub(1)));
     // The copied blocks keep their objects' handles, so the new ones start above them.
     let kept: Vec<Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.handle)).collect();
     for h in kept {
@@ -187,6 +189,8 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     }
     super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
+    let links = copies.into_iter().collect();
+    crate::cmd::xdata_links::follow(&mut d.model, &links, |h| !links.contains_key(&h));
     d
 }
 

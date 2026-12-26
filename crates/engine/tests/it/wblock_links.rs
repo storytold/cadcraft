@@ -129,3 +129,20 @@ fn a_hatch_follows_the_written_boundary_or_is_unlinked() {
         }
     }
 }
+
+/// A handle in xdata (group 1005) names the written copy; saved as 0, the link was lost, and
+/// -WBLOCK erases the original.
+#[test]
+fn a_link_in_xdata_follows_the_written_line() {
+    let mut s = session();
+    // The written copies get other handles than these.
+    line(&mut s, [0.0, 0.0], [9.0, 0.0]);
+    let [first, second, third] = [1.0, 2.0, 3.0].map(|length| line(&mut s, [0.0, 0.0], [length, 0.0]));
+    s.execute("properties.set", &json!({ "handles": [first], "xdata": { "ACME": [[1005, second], [1005, third]] } })).unwrap();
+    for (from, d) in written(&mut s, &json!({ "handles": [first, second] })) {
+        let length = |h| if let Some(EntityKind::Line(l)) = d.entity(h).map(|e| &e.kind) { Some((l.b - l.a).len().round()) } else { None };
+        let linked = d.model.iter().find(|e| length(e.handle) == Some(1.0)).unwrap();
+        let named = linked.common.xdata.iter().filter(|t| t.code == 1005).map(|t| length(Handle::parse_hex(&t.value).unwrap()));
+        assert_eq!(named.collect::<Vec<_>>(), [Some(2.0), None], "{from}");
+    }
+}

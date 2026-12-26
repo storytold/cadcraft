@@ -10,7 +10,7 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use super::merge::Renames;
@@ -18,6 +18,7 @@ use super::merge::Renames;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
+use super::xdata_links::follow;
 use super::{bad, has_doc};
 use crate::{Result, Session};
 
@@ -123,11 +124,24 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
     }
     super::blocks::roomtag::relink(&mut d, &copies);
+    if let Some(st) = d.space_mut(&space) {
+        follow_links(s, st, copies)?;
+    }
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
+}
+
+/// Point the xdata handles of the pasted objects in `store` at the `copies` (old and new handle of
+/// each) of what they named, so that none names an unrelated object of another drawing. In the
+/// drawing they were copied from, they keep naming what is still there, as COPY has it.
+fn follow_links(s: &Session, store: &mut cadcraft_doc::EntityStore, copies: Vec<(Handle, Handle)>) -> Result<()> {
+    let (same, here) = (from_active(s), s.doc()?);
+    let links: BTreeMap<Handle, Handle> = copies.into_iter().collect();
+    follow(store, &links, |h| same && (!links.contains_key(&h) || here.entity(h).is_some()));
+    Ok(())
 }
 
 /// PASTEBLOCK: the clipboard becomes a new block (named `A$C…`, base point = the clipboard's), and
@@ -146,12 +160,16 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
+    let mut copies = Vec::new();
     for e in ents {
+        let old_h = e.handle;
         let e = adopt(&mut d, e, &renames);
+        copies.push((old_h, e.handle));
         super::blocks::roomtag::check_transfer(&d, "pasteblock", [&e])?;
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
+    follow_links(s, &mut b.entities, copies)?;
     d.blocks.insert(name.clone(), Arc::new(b));
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
@@ -191,6 +209,7 @@ pub fn system_text(s: &Session) -> Option<String> {
         d.model.push(e);
     }
     super::blocks::roomtag::relink(&mut d, &copies);
+    follow(&mut d.model, &copies.into_iter().collect(), |_| false);
     // Labels as a paste here shows them: one copied without its outline shows no area for another program.
     let mut d = Arc::new(d);
     super::blocks::roomtag::refresh(&mut d);
@@ -430,6 +449,12 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
     }
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
+    let links = copies.into_iter().collect();
+    for to in renames.exact.values() {
+        if let Some(b) = d.blocks.get_mut(to) {
+            follow(&mut Arc::make_mut(b).entities, &links, |_| false);
+        }
+    }
     renames
 }
 
