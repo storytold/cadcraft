@@ -572,6 +572,8 @@ impl Interactive for ExtractM {
             }
             Stage::Title => {
                 match &i {
+                    // `<none>` is the shown default: typed, it means no title.
+                    Input::Text(t) if t.trim().eq_ignore_ascii_case("none") => self.title = None,
                     Input::Text(t) if !t.trim().is_empty() => self.title = Some(t.trim().to_string()),
                     Input::Text(_) | Input::Enter => {}
                     _ => return Ok(Step::Continue),
