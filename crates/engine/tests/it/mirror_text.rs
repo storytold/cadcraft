@@ -384,3 +384,85 @@ fn typed_mirror_previews_the_annotative_mtext_box_at_the_view_scale() {
     check_preview(&preview, &after);
     check_preview(&drag, &after);
 }
+
+#[test]
+fn mirrored_dynamic_columns_reflow_at_each_annotation_scale() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let mut args = dynamic_columns();
+    args["at"] = json!([0, 0]);
+    // The inline height stays fixed while the columns grow, so three columns become one.
+    args["text"] = json!(r"\H1;A\PB\PC");
+    let h = handle(&s.execute("mtext", &args).unwrap());
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    let paper = extent_of(s.doc().unwrap(), &shown(&s, &h, 1.0));
+    let large = extent_of(s.doc().unwrap(), &shown(&s, &h, 50.0));
+    assert!(large.1 - large.0 < (paper.1 - paper.0) * 50.0);
+    s.set_selection(vec![cadcraft_doc::Handle::parse_hex(&h).unwrap()]);
+    s.cmdline("MIRROR 10,0").unwrap();
+    let preview = s.preview(cadcraft_geom::Vec2::new(10.0, 100.0));
+    s.cmdline("10,100").unwrap();
+    s.cmdline("Y").unwrap();
+    for (factor, (lo, hi)) in [(1.0, paper), (50.0, large)] {
+        let (left, right) = extent_of(s.doc().unwrap(), &shown(&s, &h, factor));
+        assert!((left + hi - 20.0).abs() < 1e-9 && (right + lo - 20.0).abs() < 1e-9, "1:{factor}: {left}..{right}, before {lo}..{hi}");
+    }
+    check_preview(&preview, &shown(&s, &h, 50.0));
+}
+
+#[test]
+fn mirror_previews_annotative_text_at_its_moved_position_and_size() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let h = handle(&s.execute("text", &json!({ "at": [0, 0], "text": "A", "height": 0.25 })).unwrap());
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    s.execute("grip.move", &json!({ "handle": h, "index": 0, "to": [5, 0] })).unwrap();
+    let id = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    s.set_selection(vec![id]);
+    s.cmdline("MIRROR 10,0").unwrap();
+    let cursor = cadcraft_geom::Vec2::new(10.0, 100.0);
+    let preview = s.preview(cursor);
+    let (_, drag) = s.drag(cursor).unwrap();
+    s.cmdline("10,100").unwrap();
+    s.cmdline("Y").unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Text(after) = d.anno_shown(d.entity(id).unwrap()) else { panic!("expected TEXT") };
+    for view in [preview, drag] {
+        assert!(view.iter().any(
+            |e| matches!(&e.kind, EntityKind::Text(t) if t.insert.xy().dist(after.insert.xy()) < 1e-9 && (t.height - after.height).abs() < 1e-9)
+        ));
+    }
+}
+
+#[test]
+fn grip_mirror_scales_the_style_height_before_flowing_columns() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true, "height": 1 })).unwrap();
+    let h = handle(&s.execute("mtext", &dynamic_columns()).unwrap());
+    let id = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    // An imported MTEXT without a height takes its text style's height.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(id, |e| {
+            let EntityKind::MText(t) = &mut e.kind else { panic!("expected MTEXT") };
+            t.height = 0.0;
+        })
+        .unwrap();
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::MText(before) = d.anno_scaled(d.entity(id).unwrap(), 50.0).kind else { panic!("expected MTEXT") };
+    let (_, right) = extent_of(d, &before);
+    assert!(right - before.insert.x > before.width);
+    s.start_grip_edit(&[(id, 0)]).unwrap();
+    for _ in 0..4 {
+        s.cmdline("").unwrap();
+    }
+    let preview = s.preview(cadcraft_geom::Vec2::new(10.0, 100.0));
+    s.cmdline("10,100").unwrap();
+    let after = shown(&s, &h, 50.0);
+    assert!((after.insert.x + right - 20.0).abs() < 1e-9, "reflected insert {}, original right {right}", after.insert.x);
+    check_preview(&preview, &after);
+}

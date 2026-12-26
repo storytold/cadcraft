@@ -23,8 +23,9 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     let spans = mirror_spans(s.doc()?, hs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
-        let shift = transform_reading_forward(&mut e.kind, m, spans.get(&e.handle).copied());
-        transform_positions(e, m, shift);
+        let columns = spans.get(&e.handle);
+        let shift = transform_reading_forward(&mut e.kind, m, columns.map(|c| c.paper));
+        transform_positions(e, m, shift, columns);
     })
 }
 
@@ -175,7 +176,7 @@ fn mirror_kind(k: &mut EntityKind, m: &Mat3, span: Option<f64>) -> Vec2 {
 /// upside-down flags, so a reflection keeps its angle and it reads forward like a TEXT (#1169).
 /// A reflected block reference is another matter: its contents turn with it (EXPLODE), so this
 /// belongs to the commands and not to `EntityKind::transform`. `span` is the width of an MTEXT's
-/// columns as laid out ([`mtext_span`]), for the box shift of [`keep_mirrored_mtext_box`].
+/// columns as laid out ([`mtext_span`]), for the box shift of [`mirrored_mtext_shift`].
 /// Returns the shift already applied at paper size, for the other annotation scales.
 fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, span: Option<f64>) -> Vec2 {
     let angle = match k {
@@ -185,21 +186,27 @@ fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, span: Option<f64>) ->
     k.transform(m);
     if let (EntityKind::MText(t), Some(angle)) = (k, angle) {
         t.rotation = angle;
-        return keep_mirrored_mtext_box(t, m, span);
+        let shift = mirrored_mtext_shift(t, m, span);
+        t.insert.x += shift.x;
+        t.insert.y += shift.y;
+        return shift;
     }
     Vec2::ZERO
 }
 
 /// The shared insertion point already moved by one paper width. After reflecting any
 /// grip offsets, give each scale only the remaining part of its own box shift.
-fn transform_positions(e: &mut Entity, m: &Mat3, shift: Vec2) {
+fn transform_positions(e: &mut Entity, m: &Mat3, shift: Vec2, columns: Option<&ColumnSpans>) {
     e.common.transform_moves(m);
     if shift == Vec2::ZERO {
         return;
     }
     for i in 0..e.common.anno_scales.len().min(cadcraft_doc::MAX_SCALES) {
         let scale = &e.common.anno_scales[i];
-        let by = shift * (scale.factor() - 1.0);
+        let by = match columns.and_then(|c| c.shifts.get(i)) {
+            Some(&at_scale) => at_scale - shift,
+            None => shift * (scale.factor() - 1.0),
+        };
         if by != Vec2::ZERO {
             let name = scale.name.clone();
             e.common.move_at(&name, by);
@@ -207,9 +214,12 @@ fn transform_positions(e: &mut Entity, m: &Mat3, shift: Vec2) {
     }
 }
 
-/// Preview entities have no annotation scales: mirror the MTEXT box visible in this view.
+/// Preview entities have no annotation scales: mirror the geometry visible in this view.
 pub(crate) fn mirror_preview(d: &Drawing, e: &Entity, m: &Mat3, view: Option<f64>) -> EntityKind {
-    let mut k = if matches!(e.kind, EntityKind::MText(_)) { d.anno_shown_in(e, view) } else { e.kind.clone() };
+    let mut k = match d.anno_draw_in(e, view) {
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by).kind,
+        _ => e.kind.clone(),
+    };
     let span = if m.is_mirroring() { mtext_span(d, &k) } else { None };
     mirror_kind(&mut k, m, span);
     k
@@ -231,13 +241,38 @@ fn mtext_span(d: &Drawing, k: &EntityKind) -> Option<f64> {
     Some(if lo <= hi { hi - lo } else { columns.total_width(t.width) })
 }
 
-/// The [`mtext_span`] of each MTEXT among `hs` that a reflection `m` moves, by handle. Read before
-/// an edit takes the drawing for writing, for the edit's closure to look up.
-pub(crate) fn mirror_spans(d: &Drawing, hs: &[Handle], m: &Mat3) -> std::collections::HashMap<Handle, f64> {
+struct ColumnSpans {
+    paper: f64,
+    /// Dynamic columns only, in the object's annotation scale order.
+    shifts: Vec<Vec2>,
+}
+
+/// Measure before the edit takes the drawing for writing. Absolute inline text heights
+/// stay fixed when a column grows, so dynamic columns can reflow to a different count.
+fn mirror_spans(d: &Drawing, hs: &[Handle], m: &Mat3) -> std::collections::HashMap<Handle, ColumnSpans> {
+    let mut spans = std::collections::HashMap::new();
     if !m.is_mirroring() {
-        return std::collections::HashMap::new();
+        return spans;
     }
-    hs.iter().filter_map(|h| Some((*h, mtext_span(d, &d.entity(*h)?.kind)?))).collect()
+    for &h in hs {
+        let Some(e) = d.entity(h) else { continue };
+        let Some(paper) = mtext_span(d, &e.kind) else { continue };
+        let mut shifts = Vec::new();
+        if let EntityKind::MText(t) = &e.kind
+            && !e.common.anno_scales.is_empty()
+            && t.columns.as_ref().is_some_and(|c| c.kind == cadcraft_doc::MTextColumnType::Dynamic)
+            && mirrored_mtext_shift(t, m, Some(paper)) != Vec2::ZERO
+        {
+            // Scale just the text, without cloning the object's scale list for every layout.
+            let text = Entity::new(h, e.kind.clone());
+            for scale in e.common.anno_scales.iter().take(cadcraft_doc::MAX_SCALES) {
+                let span = if scale.factor() == 1.0 { Some(paper) } else { mtext_span(d, &d.anno_scaled(&text, scale.factor()).kind) };
+                shifts.push(mirrored_mtext_shift(t, m, span));
+            }
+        }
+        spans.insert(h, ColumnSpans { paper, shifts });
+    }
+    spans
 }
 
 /// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the
@@ -253,7 +288,7 @@ pub(crate) fn mirror_spans(d: &Drawing, hs: &[Handle], m: &Mat3) -> std::collect
 ///
 /// A line along the text or at any other angle keeps the mirrored insertion point, and so does an
 /// MTEXT without a defined width: only the font can measure that width.
-fn keep_mirrored_mtext_box(t: &mut MText, m: &Mat3, span: Option<f64>) -> Vec2 {
+fn mirrored_mtext_shift(t: &MText, m: &Mat3, span: Option<f64>) -> Vec2 {
     if !(t.width.is_finite() && t.width > 0.0) {
         return Vec2::ZERO;
     }
@@ -267,10 +302,7 @@ fn keep_mirrored_mtext_box(t: &mut MText, m: &Mat3, span: Option<f64>) -> Vec2 {
     // a whole width for a left or right attachment and stays for a centred one.
     let column = f64::from((t.attach.clamp(1, 9) - 1) % 3);
     let across = (dir - mirrored) * 0.5;
-    let shift = across * (width * (column - 1.0));
-    t.insert.x += shift.x;
-    t.insert.y += shift.y;
-    shift
+    across * (width * (column - 1.0))
 }
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
@@ -284,8 +316,9 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     let pairs = clip_pairs(s, hs);
     let spans = mirror_spans(s.doc()?, hs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
-        let shift = mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied());
-        transform_positions(e, m, shift);
+        let columns = spans.get(&e.handle);
+        let shift = mirror_kind(&mut e.kind, m, columns.map(|c| c.paper));
+        transform_positions(e, m, shift, columns);
     })
 }
 
