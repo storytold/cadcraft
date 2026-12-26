@@ -8,7 +8,8 @@ use cadcraft_doc::{EntityKind, Handle, LwPolyline};
 use cadcraft_geom::{Circle, Line, PolyVertex, Polyline, Segment, Vec2, arc_to_bulge, bulge_to_arc, line_circle, line_line_infinite};
 
 use super::{curves, other, push_entity, set_kind};
-use crate::cmd::helpers::{arc, line};
+use crate::cmd::helpers::arc_at;
+use crate::cmd::inquiry::entity_z;
 use crate::{Result, Session};
 
 /// CHAMFER's distances back from a corner along the first and second picked objects, given the
@@ -69,9 +70,10 @@ fn picked_segment(segs: &[Segment], p: Vec2) -> Option<usize> {
 fn add_loose(s: &mut Session, near: Handle, c: &Corner) -> Result<Option<Handle>> {
     let e = curves::entity(s, near)?;
     let space = s.doc()?.space_of(near).unwrap_or_else(|| s.space());
+    let z = entity_z(&e, c.t1).unwrap_or(0.0);
     let k = match bulge_to_arc(c.t1, c.t2, c.bulge) {
-        Some((a, _)) => arc(&a),
-        None if !c.t1.near(c.t2, 1e-12) => line(c.t1, c.t2),
+        Some((a, _)) => arc_at(&a, z),
+        None if !c.t1.near(c.t2, 1e-12) => EntityKind::Line(cadcraft_doc::Line { a: c.t1.to3(z), b: c.t2.to3(z) }),
         None => return Ok(None),
     };
     Ok(Some(push_entity(s, &space, e.common.clone(), k)?))
