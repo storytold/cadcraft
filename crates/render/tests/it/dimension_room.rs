@@ -1,6 +1,8 @@
 //! The room a dimension's box keeps for its text and arrows, against what is drawn of it.
 
-use cadcraft_doc::{Common, DimKind, Dimension, Drawing, EntityKind, Space, Viewport, entity_bounds};
+use std::sync::Arc;
+
+use cadcraft_doc::{Block, Common, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, Insert, Space, Viewport, entity_bounds};
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use cadcraft_render::{Options, VIEWPORT_CONTENT, build, dimension_in};
 
@@ -94,12 +96,18 @@ fn a_viewport_showing_only_part_of_a_long_text_draws_the_dimension() {
     let at = Vec2::new(text.max.x - text.width() / 5.0, (text.min.y + text.max.y) / 2.0);
     let window = Bounds2::new(at - Vec2::new(text.height(), text.height()), at + Vec2::new(text.height(), text.height()));
     assert!(text.contains_box(&Bounds2::new(at, at)) && !window.expand(window.width()).intersects(&kept), "{window:?} misses {kept:?}");
+    assert!(draws_through_viewport(&mut d, at, text.height()), "the text seen through the viewport is drawn");
+}
+
+/// Whether a layout viewport of `d` whose window, `height` high, is centred on model point `at`
+/// draws anything of model space.
+fn draws_through_viewport(d: &mut Drawing, at: Vec2, height: f64) -> bool {
     let vp = Viewport {
         center: Vec3::new(5.0, 4.0, 0.0),
         width: 8.0,
         height: 6.0,
         view_center: at,
-        view_height: text.height(),
+        view_height: height,
         id: 2,
         locked: false,
         frozen_layers: Vec::new(),
@@ -110,9 +118,45 @@ fn a_viewport_showing_only_part_of_a_long_text_draws_the_dimension() {
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        from_below: false,
     };
     let paper = Space::Paper("Layout1".into());
     d.add(&paper, Common::default(), EntityKind::Viewport(vp)).unwrap();
-    let l = build(&d, &paper, &Options::default());
-    assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT), "the text seen through the viewport is drawn");
+    let l = build(d, &paper, &Options::default());
+    l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT)
+}
+
+/// A block reference, scaled, whose block holds the same short dimension with its long text in
+/// another block is drawn in a layout viewport whose window shows only the far end of that
+/// text, well clear of the box the document gives the reference.
+#[test]
+fn a_viewport_showing_only_part_of_a_long_text_in_a_block_draws_the_reference() {
+    let mut d = drawing(125.0);
+    let h = d.model.iter().next().unwrap().handle;
+    let e = Entity::clone(&d.model.remove(h).unwrap());
+    let EntityKind::Dimension(mut dm) = e.kind.clone() else { panic!("a dimension") };
+    (dm.kind, dm.measurement, dm.text) = (DimKind::Linear { rotation: 0.0 }, 400.0, "400 AS SHOWN ON PLAN".into());
+    (dm.defpt, dm.text_mid, dm.p14) = (Vec3::new(400.0, 700.0, 0.0), Vec3::ZERO, Vec3::new(400.0, 0.0, 0.0));
+    let g = dimension_in(&d, &dm);
+    let mut dims = Block::new("DIM");
+    dims.entities.push(Entity { kind: EntityKind::Dimension(dm), ..e });
+    d.blocks.insert(dims.name.clone(), Arc::new(dims));
+    let place = |block: &str, x: f64, scale: f64| Insert {
+        block: block.into(),
+        insert: Vec3::new(x, 0.0, 0.0),
+        scale: Vec3::new(scale, scale, 1.0),
+        ..Default::default()
+    };
+    let (inner, outer) = (place("DIM", 1000.0, 1.0), place("PLAN", 5000.0, 2.0));
+    let to_model = outer.transform(Vec2::ZERO).then_before(inner.transform(Vec2::ZERO));
+    let mut plan = Block::new("PLAN");
+    plan.entities.push(Entity::new(Handle(0x20), EntityKind::Insert(inner)));
+    d.blocks.insert(plan.name.clone(), Arc::new(plan));
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(outer)).unwrap();
+    let kept = entity_bounds(&d, d.model.get(h).unwrap(), 0);
+    let text = Bounds2::from_points(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().map(|p| to_model.apply(*p)));
+    let at = Vec2::new(text.max.x - text.width() / 5.0, (text.min.y + text.max.y) / 2.0);
+    let window = Bounds2::new(at - Vec2::new(text.height(), text.height()), at + Vec2::new(text.height(), text.height()));
+    assert!(text.contains_box(&Bounds2::new(at, at)) && !window.expand(window.width()).intersects(&kept), "{window:?} misses {kept:?}");
+    assert!(draws_through_viewport(&mut d, at, text.height()), "the text seen through the viewport is drawn");
 }

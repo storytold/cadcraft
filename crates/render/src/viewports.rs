@@ -258,7 +258,8 @@ fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_
 /// annotation scale `view`: never a viewport, always a ray or construction line and a dimension
 /// drawn from its definition whose text can stand past its box
 /// ([`crate::dimension_past_its_box`], as selection measures), otherwise when its box reaches the
-/// window or isn't known.
+/// window or isn't known, or for a block reference when what such dimensions in its blocks draw
+/// past that box reaches it ([`crate::dimension_room`]).
 fn seen(cull: &Cull, me: &Entity, win: &Bounds2, view: f64) -> bool {
     if matches!(me.kind, EntityKind::Viewport(_)) {
         return false;
@@ -270,7 +271,21 @@ fn seen(cull: &Cull, me: &Entity, win: &Bounds2, view: f64) -> bool {
         return true;
     }
     let eb = cull.bounds(me, 0);
-    eb.is_empty() || eb.intersects(win)
+    eb.is_empty() || eb.intersects(win) || reference_room(cull, me, view).intersects(win)
+}
+
+/// What the dimensions in the blocks of top-level block reference `me` draw past its box
+/// ([`crate::dimension_room`]), with the reference as it draws at annotation scale `view`; empty
+/// for any other object.
+fn reference_room(cull: &Cull, me: &Entity, view: f64) -> Bounds2 {
+    let EntityKind::Insert(stored) = &me.kind else { return Bounds2::EMPTY };
+    let shown = cadcraft_doc::is_annotative(me).then(|| shown_at(cull.d, me, view));
+    let ins = match &shown {
+        Some(EntityKind::Insert(scaled)) => scaled,
+        Some(_) => return Bounds2::EMPTY,
+        None => stored,
+    };
+    crate::dimension_room(cull.d, ins, false, &mut cull.room.borrow_mut())
 }
 
 /// Top-level object `e` of `d` as it draws at annotation scale `view` (as `draw` scales it in a
