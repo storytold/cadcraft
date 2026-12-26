@@ -105,8 +105,14 @@ fn current_table_style_round_trips_through_dwg() {
     let var = |style: &str| format!("DictionaryVariables\r\n280\r\n0\r\n  1\r\n{style}\r\n");
     let dxf = written.replace(&var("Rooms"), &var("Doors"));
     assert_ne!(dxf, written);
-    for dxf in [dxf.replace("$CTABLESTYLE", "$ctablestyle"), dxf] {
+    for dxf in [dxf.replace("$CTABLESTYLE", "$ctablestyle"), dxf.clone()] {
         assert_eq!(read_dxf(dxf.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Rooms");
+    }
+    // A header that names no style of the file leaves it to the dictionary.
+    let at = dxf.find("$CTABLESTYLE").expect("header variable");
+    for name in ["", "Windows"] {
+        let unknown = format!("{}{}", &dxf[..at], dxf[at..].replacen("Rooms", name, 1));
+        assert_eq!(read_dxf(unknown.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Doors", "{name:?}");
     }
 }
 
