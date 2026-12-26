@@ -3,6 +3,8 @@
 # Written from CADCraft's English strings; no proprietary translations were copied.
 # UTF-8: context<TAB>English source<TAB>Arabic (العربية) translation.
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
+# "added as {name}" is wrapped in U+2067 and U+2069 (invisible): its line starts with a Latin paper name, and
+# without them {name} is shown away from its words.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
@@ -2700,7 +2702,7 @@ menu	View	عرض
 	Xref Clip Frame	إطار اقتصاص المرجع الخارجي
 	Z	Z
 	Zero suppression	إخفاء الأصفار
-	added as {name}	سيُضاف باسم {name}
+	added as {name}	⁧سيُضاف باسم {name}⁩
 	drawing	رسم
 	drawing units	وحدات الرسم
 	folder	مجلد
