@@ -319,3 +319,63 @@ fn the_json_point_follows_ortho() {
     s.execute("change", &json!({ "handles": [a], "point": [60, 10] })).unwrap();
     assert_eq!(line(&s, 0)[1], [60.0, 0.0, 0.0]);
 }
+
+/// A polyline and a hatch facing down Z (normal 0 0 -1, as in a mirrored drawing) at world height
+/// 2: their stored elevation runs along the normal, so it is -2. A circle at the same height.
+fn face_down_and_circle() -> (Session, Vec<String>) {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+    s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31" })).unwrap();
+    s.execute("circle", &json!({ "center": [30, 30, 2], "radius": 5 })).unwrap();
+    let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    for &h in &handles {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| match &mut e.kind {
+                EntityKind::LwPolyline(p) => {
+                    e.common.extrusion.z = -1.0;
+                    p.elevation = -2.0;
+                }
+                EntityKind::Hatch(x) => {
+                    e.common.extrusion.z = -1.0;
+                    x.elevation = -2.0;
+                }
+                EntityKind::Circle(c) => c.center.z = 2.0,
+                _ => {}
+            })
+            .unwrap();
+    }
+    (s, handles.iter().map(|h| h.hex()).collect())
+}
+
+/// The height in the world of each object of the model.
+fn world_heights(s: &Session) -> Vec<f64> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .map(|e| match &e.kind {
+            EntityKind::LwPolyline(p) => p.elevation * e.common.extrusion.z,
+            EntityKind::Hatch(h) => h.elevation * e.common.extrusion.z,
+            EntityKind::Circle(c) => c.center.z,
+            other => panic!("unexpected: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn elev_puts_a_face_down_object_at_the_height_asked() {
+    let (mut s, handles) = face_down_and_circle();
+    assert_eq!(world_heights(&s), vec![2.0, 2.0, 2.0]);
+    s.execute("change", &json!({ "handles": handles, "elevation": 5.0 })).unwrap();
+    assert_eq!(world_heights(&s), vec![5.0, 5.0, 5.0]);
+}
+
+#[test]
+fn elev_offers_the_world_height_face_down_objects_share() {
+    let (mut s, handles) = face_down_and_circle();
+    let picked: String = handles.iter().map(|h| format!(r#"(handent "{h}") "#)).collect();
+    s.cmdline(&format!(r#"(command "_.CHANGE" {picked}"" "_P" "_E")"#)).unwrap();
+    assert!(s.prompt_text().contains("Specify new elevation <2.0000>"), "{}", s.prompt_text());
+}

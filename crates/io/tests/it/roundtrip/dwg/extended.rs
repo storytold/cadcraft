@@ -244,7 +244,6 @@ fn mtext_long() {
     check(geometry::mtext_long());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: MTEXT columns disappear"]
 fn mtext_columns() {
     since_2007(geometry::mtext_columns());
 }

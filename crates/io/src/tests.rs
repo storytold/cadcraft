@@ -1163,6 +1163,7 @@ fn pdf_layout_one_to_one_with_viewport() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -1541,6 +1542,7 @@ fn viewport_frozen_layers_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -1732,6 +1734,7 @@ fn frozen_vp_dxf() -> (Drawing, Vec<(String, String)>) {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     });
@@ -1879,6 +1882,7 @@ fn viewport_layer_colors_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -5629,19 +5633,46 @@ fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
 }
 
+/// New CLASS records name the application of their type in DXF (raster images; multileaders and
+/// wipeouts, #4450), and the generic one in the text for the DWG writer.
 #[test]
-fn raster_class_applications_in_dxf_and_dwg_bridge() {
+fn class_applications_in_dxf_and_dwg_bridge() {
     let mut d = Drawing::new_imperial();
     let image = Image { path: "logo.png".into(), ..Image::default() };
-    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0)];
+    let mleader = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        landing: Vec3::new(10.0, 5.0, 0.0),
+        dogleg: 2.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: None,
+    };
+    for kind in [EntityKind::Image(image), EntityKind::Wipeout(Wipeout { boundary }), EntityKind::MLeader(mleader)] {
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    d.header.set_i64("WIPEOUTFRAME", 0);
 
+    let wipeout = "WipeOut|ACAD Express Tool|www.autodesk.com";
+    let applications = [
+        ("IMAGE", "ISM"),
+        ("IMAGEDEF", "ISM"),
+        ("IMAGEDEF_REACTOR", "ISM"),
+        ("RASTERVARIABLES", "ISM"),
+        ("MULTILEADER", "ACDB_MLEADER_CLASS"),
+        ("MLEADERSTYLE", "ACDB_MLEADERSTYLE_CLASS"),
+        ("WIPEOUT", wipeout),
+        ("WIPEOUTVARIABLES", wipeout),
+    ];
     let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
-    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+    for (text, to_dwg) in [(dxf_2018(&d), false), (bridge, true)] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
-        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
-            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        for (name, application) in applications {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap_or_else(|| panic!("no CLASS {name}"));
+            assert_eq!(group(class, "3"), Some(if to_dwg { "ObjectDBX Classes" } else { application }), "CLASS {name}");
         }
     }
 }
@@ -5725,6 +5756,71 @@ fn proxy_file() -> Vec<u8> {
         ],
     );
     pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes()
+}
+
+/// #4449: a raster class read with the generic application is saved to DXF with `ISM` instead. The
+/// places of the classes, which number the proxies' classes, and every other record stay as read.
+#[test]
+fn source_raster_classes_name_the_imaging_module() {
+    const RASTER: [&str; 4] = ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"];
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    // Each record as (type, application), then the class each proxy numbers.
+    let table = |pairs: &[(String, String)]| -> (Vec<(String, String)>, Vec<String>) {
+        let classes: Vec<(String, String)> =
+            dxf_records(pairs, "CLASS").iter().map(|r| (group(r, "1").unwrap().to_string(), group(r, "3").unwrap().to_string())).collect();
+        let number =
+            |r: &[(String, String)]| r.iter().skip_while(|q| !q.1.starts_with("AcDbProxy")).find(|q| q.0 == "91").unwrap().1.parse::<usize>();
+        let proxies = ["ACAD_PROXY_OBJECT", "ACAD_PROXY_ENTITY"].iter().flat_map(|k| dxf_records(pairs, k));
+        let of = proxies.map(|r| classes[number(r).unwrap() - 500].0.clone()).collect();
+        (classes, of)
+    };
+    for (source, saved) in [("ObjectDBX Classes", "ISM"), ("ACME Imaging", "ACME Imaging")] {
+        // The raster classes go between VISUALSTYLE and WIDGETX, whose proxies then number 505.
+        let mut pairs = dxf_pairs(&String::from_utf8(proxy_file()).unwrap());
+        let widget = pairs.iter().position(|q| q.0 == "1" && q.1 == "WIDGETX").unwrap() - 1;
+        let raster = RASTER
+            .iter()
+            .flat_map(|n| [p("0", "CLASS"), p("1", n), p("2", "AcDbRaster"), p("3", source), p("90", "0"), p("280", "0"), p("281", "0")]);
+        pairs.splice(widget..widget, raster);
+        pairs.iter_mut().filter(|q| q.0 == "91" && q.1 == "501").for_each(|q| q.1 = "505".to_string());
+        let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+        let d = read(&bytes, "p.dxf").unwrap();
+        let (classes, proxies) = table(&dxf_pairs(&write_dxf(&d)));
+        let app = |n: &str| if RASTER.contains(&n) { saved } else { "ObjectDBX Classes" };
+        let want: Vec<(String, String)> =
+            ["VISUALSTYLE"].iter().chain(&RASTER).chain(&["WIDGETX"]).map(|n| (n.to_string(), app(n).to_string())).collect();
+        assert_eq!(classes[..want.len()], want, "source application {source}");
+        assert_eq!(proxies, ["VISUALSTYLE", "WIDGETX", "WIDGETX"], "source application {source}");
+        // What goes to the DWG writer keeps the names as read.
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+        let kept = table(&dxf_pairs(&bridge)).0;
+        let applications: Vec<&str> = kept.iter().filter(|c| RASTER.contains(&c.0.as_str())).map(|c| c.1.as_str()).collect();
+        assert_eq!(applications, [source; 4], "for the DWG writer");
+    }
+}
+
+/// #4449: the same without proxies, when the class comes with a kept object: an IMAGEDEF that no
+/// image uses, in a dictionary entry CADCraft doesn't model.
+#[test]
+fn a_kept_image_definition_names_the_imaging_module() {
+    let mut pairs = dxf_pairs(&write_dxf(&Drawing::new_metric()));
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    let classes = pairs.iter().position(|q| q.1 == "CLASSES").unwrap() + 1;
+    pairs.splice(classes..classes, [p("0", "CLASS"), p("1", "IMAGEDEF"), p("2", "AcDbRasterImageDef"), p("3", "ObjectDBX Classes")]);
+    let nod = pairs.iter().position(|q| q.1 == "OBJECTS").unwrap() + 1;
+    let nod_handle = pairs[nod + 1].1.clone();
+    let entries = nod + pairs[nod..].iter().position(|q| q.0 == "281").unwrap() + 1;
+    pairs.splice(entries..entries, [p("3", "SCANS"), p("350", "AAA1")]);
+    let end = nod + pairs[nod..].iter().position(|q| q.1 == "ENDSEC").unwrap();
+    pairs.splice(end..end, [p("0", "IMAGEDEF"), p("5", "AAA1"), p("330", &nod_handle), p("100", "AcDbRasterImageDef"), p("1", "scan.png")]);
+    let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+    let saved = dxf_pairs(&write_dxf(&read(&bytes, "scan.dxf").unwrap()));
+    assert_eq!(dxf_records(&saved, "IMAGEDEF").len(), 1, "the definition is kept");
+    let applications: Vec<_> =
+        dxf_records(&saved, "CLASS").iter().filter(|r| group(r, "1") == Some("IMAGEDEF")).map(|r| group(r, "3").unwrap().to_string()).collect();
+    assert_eq!(applications, ["ISM"]);
 }
 
 /// #3229: a file with a proxy object in the 2010 layout (as the DWG bridge brings it from a 2010
@@ -6499,7 +6595,7 @@ fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
 
 /// A loop flagged as not closed may come first and carry source objects: skipping it consumes
 /// its edges and its 97/330 groups, so the closed loop after it is read whole, with its own
-/// source. Only bit 32 drops a loop: 32 alone too; other flags (outermost 16, none) keep it.
+/// source. Only bit 32 drops an open loop: 32 alone too; other flags (outermost 16, none) keep it.
 #[test]
 fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
@@ -6536,9 +6632,147 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     assert!(h.iter().all(|h| h.loops.is_empty()), "{h:?}");
 
     // Bit 32 alone drops a loop; 16 (outermost) and 0 keep theirs.
-    let h = read_hatches(&[hatch(&[(32, square(0.0, 1.0), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
+    let h = read_hatches(&[hatch(&[(32, open.clone(), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
     let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
     assert_eq!(firsts, [2.0, 4.0]);
+}
+
+/// A loop flagged as not closed whose edges do meet (#4907) is read as a closed one: also when its
+/// corners differ by rounding, its edges are out of order, turned around or curved, or it crosses
+/// itself. One edge short, or running back along itself, it encloses nothing and is left out.
+#[test]
+fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let d = 1e-7;
+    let sides = [line(0.0, 0.0, 2.0, d), line(2.0, 0.0, 2.0 + d, 1.0), line(2.0, 1.0, 0.0, 1.0 - d), line(0.0, 1.0, d, 0.0)];
+    let mixed = [line(2.0, 1.0, 0.0, 1.0), line(0.0, 0.0, 2.0, 0.0), line(0.0, 0.0, 0.0, 1.0), line(2.0, 0.0, 2.0, 1.0)];
+    // The left half of a circle of radius 1 as an elliptic edge, and its diameter.
+    let half = ["72\n3\n10\n0\n20\n0\n11\n0\n21\n1\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string(), line(0.0, -1.0, 0.0, 1.0)];
+    let there_and_back = [line(0.0, 0.0, 2.0, 1.0), line(2.0, 1.0, 0.0, 0.0)];
+    let half_circle = std::f64::consts::FRAC_PI_2;
+    // A spline whose control points start and end at (0,0) and (2,2), and the curve at (1,0) and (2,1).
+    let unclamped =
+        "72\n4\n94\n2\n73\n0\n74\n0\n95\n6\n96\n3\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n10\n0\n20\n0\n10\n2\n20\n0\n10\n2\n20\n2\n".to_string();
+    let past_its_ends = [unclamped.clone(), line(2.0, 2.0, 0.0, 0.0)];
+    let at_its_ends = [unclamped, line(2.0, 1.0, 1.0, 0.0)];
+    // Two equal triangles, turning opposite ways: their signed areas cancel out.
+    let bow_tie = [line(0.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 1.0, 0.0), line(1.0, 0.0, 0.0, 1.0), line(0.0, 1.0, 0.0, 0.0)];
+    // A spline from (0,0) to (1,2), with (1,0) and (0,1) between: that outline encloses as much on
+    // each side of the line, the curve does not.
+    let uneven = [
+        "72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n10\n-1\n20\n0\n10\n1\n20\n0\n10\n0\n20\n1\n10\n2\n20\n3\n".to_string(),
+        line(1.0, 2.0, 0.0, 0.0),
+    ];
+    let bent = [line(0.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 2.0, 0.0), line(2.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 0.0, 0.0)];
+    let arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
+    let arc_twice = [arc.clone(), arc];
+    let spur = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 3.0, 0.0), line(3.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)];
+    // A curve from (0,0) to (10,0) that rises about a unit, with a control point of next to no
+    // weight a million units away, and a line that starts half a unit from its end.
+    let far_control = [
+        "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n10\n20\n0\n42\n1\n"
+            .to_string(),
+        line(10.0, 0.5, 0.0, 0.0),
+    ];
+    // Two curves between (0,0) and (2,0) with the same control points and different weights: the
+    // lens between them. Read coarsely they are the same points.
+    let rational = |weight: u8| {
+        format!(
+            "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n1\n20\n1\n42\n{weight}\n10\n2\n20\n0\n42\n1\n"
+        )
+    };
+    let lens = [rational(1), rational(3)];
+    // Three paths of three edges between (0,0) and (4,0), the top one also listed back. Every
+    // end has an even number of edges, so the runs all close; without the repeat two paths close
+    // and the third stays open.
+    let path = |y: f64| [line(0.0, 0.0, 1.0, y), line(1.0, y, 3.0, y), line(3.0, y, 4.0, 0.0)];
+    let top_back = [line(4.0, 0.0, 3.0, 2.0), line(3.0, 2.0, 1.0, 2.0), line(1.0, 2.0, 0.0, 0.0)];
+    let three_paths = [path(1.0), path(-1.0), path(2.0), top_back].concat();
+    // An outer square, a cut line out to a smaller square turned the other way and back along the
+    // same line: the edges run on, so they are published as listed.
+    let cut_to_inner = [
+        line(0.0, 0.0, 4.0, 0.0),
+        line(4.0, 0.0, 4.0, 4.0),
+        line(4.0, 4.0, 0.0, 4.0),
+        line(0.0, 4.0, 0.0, 0.0),
+        line(0.0, 0.0, 1.0, 1.0),
+        line(1.0, 1.0, 1.0, 2.0),
+        line(1.0, 2.0, 2.0, 2.0),
+        line(2.0, 2.0, 2.0, 1.0),
+        line(2.0, 1.0, 1.0, 1.0),
+        line(1.0, 1.0, 0.0, 0.0),
+    ];
+    let diagonal_there_and_back = [
+        line(0.0, 0.0, 2.0, 0.0),
+        line(2.0, 0.0, 2.0, 2.0),
+        line(2.0, 2.0, 0.0, 2.0),
+        line(0.0, 2.0, 0.0, 0.0),
+        line(0.0, 0.0, 1.0, 1.0),
+        line(1.0, 1.0, 0.0, 0.0),
+    ];
+    // Two straight sides and an arc between their ends, each listed twice: the arc twice is kept
+    // as two edges, so what is left of the loop is open and a straight segment would close it.
+    let side_arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
+    let sides_and_arc =
+        [line(-1.0, 0.0, 0.0, -1.0), line(-1.0, 0.0, 0.0, -1.0), line(0.0, -1.0, 1.0, 0.0), line(0.0, -1.0, 1.0, 0.0), side_arc.clone(), side_arc];
+    // The same spline listed from each end (degree 1, controls (0,0) (1,1) (2,0), then reversed).
+    let spline_from = |controls: [(u8, u8); 3]| {
+        let groups: String = controls.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+        format!("72\n4\n94\n1\n73\n0\n74\n0\n95\n5\n96\n3\n40\n0\n40\n0\n40\n1\n40\n2\n40\n2\n{groups}")
+    };
+    let spline_there_and_back = [spline_from([(0, 0), (1, 1), (2, 0)]), spline_from([(2, 0), (1, 1), (0, 0)])];
+    // A curve of degree 2 and the same curve listed from its other end: its knots, written as 1
+    // less each, are 0.7 where the curve has 0.3, and 1 - 0.7 is not exactly 0.3.
+    let quadratic = |knot: f64, controls: [(u8, u8); 4]| {
+        let groups: String = controls.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+        format!("72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n0\n40\n0\n40\n{knot}\n40\n1\n40\n1\n40\n1\n{groups}")
+    };
+    let rounded_there_and_back = [quadratic(0.3, [(0, 0), (0, 2), (2, 1), (2, 0)]), quadratic(1.0 - 0.3, [(2, 0), (2, 1), (0, 2), (0, 0)])];
+    // Two runs that each go out and back along a line, one above the other.
+    let two_flat_runs = [
+        line(0.0, 0.0, 1.0, 0.0),
+        line(1.0, 0.0, 2.0, 0.0),
+        line(2.0, 0.0, 0.0, 0.0),
+        line(0.0, 1.0, 1.0, 1.0),
+        line(1.0, 1.0, 2.0, 1.0),
+        line(2.0, 1.0, 0.0, 1.0),
+    ];
+    for (name, edges, kept, area) in [
+        ("a loop that crosses itself", &bow_tie[..], true, 0.0),
+        ("splines with other weights", &lens[..], true, 0.2246),
+        ("three paths, one listed back", &three_paths[..], false, 0.0),
+        ("a cut line out to an inner square and back", &cut_to_inner[..], true, 15.0),
+        ("a diagonal out and back", &diagonal_there_and_back[..], true, 4.0),
+        ("sides and an arc, each twice", &sides_and_arc[..], false, 0.0),
+        ("a spline there and back", &spline_there_and_back[..], false, 0.0),
+        ("a spline there and back, knots rounded", &rounded_there_and_back[..], false, 0.0),
+        ("two runs that are each a line there and back", &two_flat_runs[..], false, 0.0),
+        ("a bent line there and back", &bent, false, 0.0),
+        ("an arc listed twice", &arc_twice, false, 0.0),
+        ("a triangle with a line out and back", &spur, true, 2.0),
+        ("a gap that is small next to a far control point", &far_control, false, 0.0),
+        ("rounded corners", &sides[..], true, 2.0),
+        ("mixed edges", &mixed, true, 2.0),
+        ("half a circle", &half, true, half_circle),
+        ("three sides", &sides[..3], false, 0.0),
+        ("a line there and back", &there_and_back, false, 0.0),
+        ("a line between the ends of a spline's control points", &past_its_ends, false, 0.0),
+        ("a line between the ends of the spline", &at_its_ends, true, 1.0 / 3.0),
+        ("a line across the outline of a spline's control points", &uneven, true, 1.0 / 12.0),
+    ] {
+        let text = |flags: i32| {
+            format!(
+                "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n2\nSOLID\n70\n1\n91\n1\n92\n{flags}\n93\n{}\n{}97\n0\n75\n0\n98\n0\n0\nENDSEC\n0\nEOF\n",
+                edges.len(),
+                edges.concat()
+            )
+        };
+        let loops = |flags: i32| hatches(&read(text(flags).as_bytes(), "h.dxf").unwrap())[0].loops.clone();
+        let flagged = loops(33);
+        let got = cadcraft_doc::Region { loops: flagged.clone() }.area();
+        assert!((got - area).abs() < 0.01, "{name}: area {got}");
+        assert_eq!(flagged, if kept { loops(1) } else { Vec::new() }, "{name}");
+    }
 }
 
 /// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record
