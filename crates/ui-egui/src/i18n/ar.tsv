@@ -3,8 +3,8 @@
 # Written from CADCraft's English strings; no proprietary translations were copied.
 # UTF-8: context<TAB>English source<TAB>Arabic (العربية) translation.
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
-# "added as {name}" is wrapped in U+2067 and U+2069 (invisible): its line starts with a Latin paper name, and
-# without them {name} is shown away from its words.
+# "added as {name}" is wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT ISOLATE and U+2069 POP
+# DIRECTIONAL ISOLATE: its line starts with a Latin paper name, and without them {name} is shown away from its words.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
@@ -2576,7 +2576,7 @@ menu	View	عرض
 	Specify total width	حدد العرض الكلي
 	Specify upper right corner	حدد الركن الأيمن العلوي
 	Specify upper right corner of window	حدد الركن الأيمن العلوي للنافذة
-	Specify vertex to add or remove	حدد نقطة لإضافتها أو إزالتها
+	Specify vertex to add or remove	حدد نقطة لإضافتها إلى التحديد أو إزالتها منه
 	Specify view twist angle	حدد زاوية التفاف العرض
 	Specify width	حدد العرض
 	Specify width factor	حدد معامل العرض
