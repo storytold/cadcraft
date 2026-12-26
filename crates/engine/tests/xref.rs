@@ -253,6 +253,38 @@ fn reload_unload_path_and_detach() {
     assert!(s.execute("-xref", &json!({ "option": "reload", "names": "site" })).is_err(), "nothing left to reload");
 }
 
+/// A block of the drawing named like an xref in another case is not the xref: detaching the xref
+/// leaves the block's references, in the drawing and in its other blocks.
+#[test]
+fn detaching_an_xref_keeps_the_references_of_a_block_named_alike() {
+    hooks();
+    let dir = folder("detach-alike");
+    save(&site(), &dir.join("site.dxf"));
+    let mut s = Session::new();
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    open(&mut s, &host);
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("SITE".into(), Arc::new(Block::new("SITE")));
+    let insert = |name: &str| EntityKind::Insert(Insert { block: name.into(), ..Insert::default() });
+    d.add(&Space::Model, Common::default(), insert("SITE")).unwrap();
+    let mut plan = Block::new("Plan");
+    for name in ["SITE", "site"] {
+        plan.entities.push(Entity::new(d.new_handle(), insert(name)));
+    }
+    d.blocks.insert("Plan".into(), Arc::new(plan));
+
+    let list = s.execute("-xref", &json!({ "option": "?" })).unwrap();
+    assert_eq!(list["xrefs"][0]["references"], 2, "{list}");
+    s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let names = |st: &cadcraft_engine::doc::EntityStore| -> Vec<String> {
+        st.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).collect()
+    };
+    assert_eq!((names(&d.model), names(&d.blocks["Plan"].entities)), (vec!["SITE".to_string()], vec!["SITE".to_string()]));
+    assert!(!d.blocks.contains_key("site") && d.blocks.contains_key("SITE"));
+}
+
 /// An xref can have two xrefs whose names differ only by case. Only the first loads, as in the host,
 /// and it keeps the blocks it brought.
 #[test]

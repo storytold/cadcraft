@@ -747,6 +747,14 @@ pub(crate) fn unload(d: &mut Drawing, key: &str) {
 pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
+    // Found while the definition is there: a block of its name in another case has its own references.
+    let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
+        st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if super::refers_to(d, &i.block, key))).map(|e| e.handle).collect()
+    };
+    let mut hs = refs(&d.model);
+    hs.extend(d.layouts.iter().flat_map(|l| refs(&l.entities)));
+    let nested: Vec<(String, Vec<cadcraft_doc::Handle>)> =
+        d.blocks.iter().map(|(name, b)| (name.clone(), refs(&b.entities))).filter(|(name, hs)| name != key && !hs.is_empty()).collect();
     d.blocks.remove(key);
     crate::cmd::image::let_go(d, pictures);
     let prefix = format!("{key}|");
@@ -758,23 +766,16 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     d.mleader_styles.retain(|t| !mine(&t.name));
     d.table_styles.retain(|t| !mine(&t.name));
     Foreign::forget_shared(&mut d.foreign, &["LAYER", "LTYPE", "STYLE", "DIMSTYLE"], mine);
-    let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
-        st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(key))).map(|e| e.handle).collect()
-    };
-    let mut hs = refs(&d.model);
-    hs.extend(d.layouts.iter().flat_map(|l| refs(&l.entities)));
     let mut n = hs.len();
     for h in hs {
         d.remove_entity(h);
     }
-    for b in d.blocks.values_mut() {
-        let hs = refs(&b.entities);
-        if !hs.is_empty() {
-            n += hs.len();
-            let b = Arc::make_mut(b);
-            for h in hs {
-                b.entities.remove(h);
-            }
+    for (name, hs) in nested {
+        let Some(b) = d.blocks.get_mut(&name) else { continue };
+        n += hs.len();
+        let b = Arc::make_mut(b);
+        for h in hs {
+            b.entities.remove(h);
         }
     }
     n
