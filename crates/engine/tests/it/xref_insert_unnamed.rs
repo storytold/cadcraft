@@ -17,13 +17,14 @@ fn save(d: &Drawing, path: &Path) {
     std::fs::write(path, cadcraft_io::write(d, path).unwrap()).unwrap();
 }
 
-/// A drawing whose objects all show `size`: an array of lines whose items were replaced with
-/// circles, a circle, a dimension and a block Part. Another size gives other blocks with the same names.
+/// A drawing whose objects show `size`: an array of lines whose items were replaced with circles, a
+/// circle, a dimension and a block Part. The first two circles are one larger, to tell them from the
+/// array's lines. Another size gives other blocks with the same names.
 fn drawing(size: i32) -> Drawing {
     let mut s = Session::new();
     let line = run(&mut s, "line", json!({ "points": [[0, 0], [size, 0]] }));
     let array = run(&mut s, "arrayrect", json!({ "handles": line["handles"], "cols": 2, "rows": 1, "colSpacing": 50, "rowSpacing": 50 }));
-    let circle = run(&mut s, "circle", json!({ "center": [0, 20], "radius": size }));
+    let circle = run(&mut s, "circle", json!({ "center": [0, 20], "radius": size + 1 }));
     let items = [[0, 0, 0], [1, 0, 0]];
     run(&mut s, "arrayedit", json!({ "handle": array["handle"], "replace": { "handles": [circle["handle"]], "items": items } }));
     run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [size, 0], "at": [1, 30] }));
@@ -72,10 +73,10 @@ fn the_insert_type_keeps_the_xrefs_unnamed_blocks() {
         run(&mut s, "open", json!({ "path": path.to_string_lossy() }));
         let site = run(&mut s, "xattach", json!({ "path": "site.dxf" }))["handle"].clone();
         let before = shown(&s);
-        let host = vec![vec![7.0, 7.0], vec![7.0], vec![7.0], vec![7.0]];
-        assert_eq!(before, [host.clone(), vec![vec![3.0; 5]]].concat(), "{ext}");
+        let host = vec![vec![8.0, 8.0], vec![8.0], vec![7.0], vec![7.0]];
+        assert_eq!(before, [host.clone(), vec![vec![4.0, 4.0, 4.0, 3.0, 3.0]]].concat(), "{ext}");
         // Part is the drawing's own; the rest stays the xref's.
-        let bound = [host, vec![vec![3.0, 3.0, 3.0, 3.0, 7.0]]].concat();
+        let bound = [host, vec![vec![4.0, 4.0, 4.0, 3.0, 7.0]]].concat();
 
         let bind = json!({ "option": "bind", "names": "site", "insert": true });
         run(&mut s, "-xref", bind.clone());
