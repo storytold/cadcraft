@@ -379,48 +379,90 @@ fn properties(body: &[Tag]) -> Vec<(i32, String)> {
     out
 }
 
-/// The text heights in the MTEXT `contents` of height `base`: that one, then those its codes set.
-fn heights(contents: &str, base: f64) -> Vec<f64> {
-    let (mut now, mut outer, mut out) = (base, Vec::new(), vec![base]);
+/// The characters of the MTEXT `contents` that are drawn, as [`paragraphs`] has them, each with its
+/// height: `base`, or the one the codes set. `None` when no code sets one.
+fn sized(contents: &str, base: f64) -> Option<Vec<(char, f64)>> {
+    let (mut now, mut outer, mut out) = (base, Vec::new(), Vec::new());
+    let (mut run, mut coded) = (String::new(), false);
     let mut chars = contents.chars();
-    while let Some(c) = chars.next() {
+    loop {
+        let c = chars.next();
+        let next = if c == Some('\\') { chars.next() } else { None };
+        if matches!((c, next), (Some('\\'), n) if n != Some('H')) || !matches!(c, None | Some('{' | '}' | '\\')) {
+            run.extend(c.into_iter().chain(next));
+            continue;
+        }
+        out.extend(paragraphs(&std::mem::take(&mut run)).iter().flat_map(|p| shown(p)).map(|c| (c, now)));
         match c {
-            '{' => outer.push(now),
-            '}' => now = outer.pop().unwrap_or(now),
-            '\\' if chars.next() == Some('H') => {
+            None => return coded.then_some(out),
+            Some('{') => outer.push(now),
+            Some('}') => now = outer.pop().unwrap_or(now),
+            _ => {
+                coded = true;
                 let value: String = chars.by_ref().take_while(|c| *c != ';').collect();
                 let factor = value.trim().strip_suffix(['x', 'X']);
                 if let Ok(v) = factor.unwrap_or(value.trim()).parse::<f64>() {
                     now = if factor.is_some() { now * v } else { v };
-                    out.push(now);
                 }
             }
-            _ => {}
         }
     }
-    out
+}
+
+/// The height each of `lines` has in the text `sized`: that of its first character, as a line has
+/// one height only; `None` for a blank line. `None` for all when they are not the text's lines.
+fn line_heights(lines: &[impl AsRef<str>], sized: Vec<(char, f64)>) -> Option<Vec<Option<f64>>> {
+    let mut sized = sized.into_iter();
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut height = None;
+        for c in shown(line.as_ref()) {
+            let mut at = sized.next()?;
+            if at.0 == STACKED && !matches!(c, '/' | '#' | '^' | STACKED) {
+                at = sized.next()?;
+            }
+            if at.0 != c && at.0 != STACKED {
+                return None;
+            }
+            height.get_or_insert(at.1);
+        }
+        out.push(height);
+    }
+    sized.all(|(c, _)| c == STACKED).then_some(out)
 }
 
 /// How many times the height of the text `m` that of its `lines` is, and their text style when it
-/// is another one: a program that knows nothing of the record leaves these behind too. `None` when
-/// one attribute cannot have what the lines have: they differ, and not as the codes in it say.
-fn look(lines: &[&[Tag]], m: &MText) -> Option<(f64, Option<String>)> {
+/// is another one: a program that knows nothing of the record leaves these behind too. `texts` are
+/// the lines' own. `None` when one attribute cannot have what the lines have: they differ, and not
+/// as the codes in it say, each line at its own place in the text.
+fn look(lines: &[&[Tag]], texts: &[&str], m: &MText) -> Option<(f64, Option<String>)> {
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b.abs();
     let of = |l: &[Tag], c: i32| l.iter().skip_while(|t| !is(t, 100, "AcDbText")).find(|t| t.code == c).cloned();
     let tall: Vec<f64> = lines.iter().map(|l| of(l, 40).map_or(m.height, |t| t.f64())).collect();
-    let known = heights(&m.contents, m.height);
     let first = *tall.first()?;
-    let scale = if tall.iter().all(|h| known.iter().any(|k| same(*h, *k))) {
+    let scale = if let Some(sized) = sized(&m.contents, m.height) {
+        let own = line_heights(texts, sized)?;
+        if !tall.iter().zip(own).all(|(h, own)| own.is_none_or(|own| same(*h, own))) {
+            return None;
+        }
         1.0
-    } else if known.len() == 1 && tall.iter().all(|h| same(*h, first)) {
-        Some(first / m.height).filter(|s| s.is_finite() && *s > 0.0)?
-    } else {
+    } else if !tall.iter().all(|h| same(*h, first)) {
         return None;
+    } else if same(first, m.height) {
+        1.0
+    } else {
+        Some(first / m.height).filter(|s| s.is_finite() && *s > 0.0)?
     };
-    let mut styles = lines.iter().map(|l| of(l, 7).map_or_else(|| "Standard".to_string(), |t| t.str().trim().to_string()));
+    let mut styles = lines.iter().map(|l| style_of(l));
     let style = styles.next()?;
     let one = styles.all(|s| s.eq_ignore_ascii_case(&style));
     one.then(|| (scale, Some(style).filter(|s| !s.eq_ignore_ascii_case(m.style.trim()))))
+}
+
+/// The text style of a line.
+fn style_of(line: &[Tag]) -> String {
+    let style = line.iter().skip_while(|t| !is(t, 100, "AcDbText")).find(|t| t.code == 7);
+    style.map_or_else(|| "Standard".to_string(), |t| t.str().trim().to_string())
 }
 
 /// A line's text as an attribute shows it.
@@ -574,7 +616,7 @@ impl<'a> Stored<'a> {
         }
         let first = there.first()?;
         let mut m = embedded_mtext(&tags);
-        let (scale, style) = look(&there, &m)?;
+        let (scale, style) = look(&there, &written, &m)?;
         let scaled = scale != 1.0;
         if scaled {
             // The height, the width of the box, the size of the text and the columns.
@@ -606,6 +648,9 @@ impl<'a> Stored<'a> {
         let dictionary = if keep_dictionary { None } else { dictionary_group(own) };
         let class = own.iter().position(|t| t.code == 100 && up(&t.str()).starts_with("ACDBATTRIBUTE")).unwrap_or(0);
         let mut out = vec![Tag::s(0, if definition { "ATTDEF" } else { "ATTRIB" })];
+        // Its first line can be of another height, which the codes in the text set.
+        let height = mtext.iter().find(|t| t.code == 40).cloned();
+        let height_at = own.iter().position(|t| is(t, 100, "AcDbText")).and_then(|s| Some(s + own.get(s..)?.iter().position(|t| t.code == 40)?));
         let mut tagged = false;
         let mut locked = self.locked;
         for (i, t) in own.iter().enumerate() {
@@ -614,6 +659,7 @@ impl<'a> Stored<'a> {
             }
             // The groups after the tag have the Lock position (280); before it, 280 is a version.
             match t.code {
+                40 if Some(i) == height_at => out.push(height.clone().unwrap_or_else(|| t.clone())),
                 2 if i >= class && !tagged => {
                     tagged = true;
                     out.push(Tag::s(2, self.tag.clone()));
@@ -786,12 +832,17 @@ fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
             continue;
         }
         let texts = whole.lines(d);
-        // [`joined`] takes lines away from their text for moved ones, and their height and style for
-        // newer ones.
+        // [`joined`] takes lines away from their text for moved ones, and their style for a newer
+        // one.
         let placed = whole.at_its_text(texts.len());
         let whole = placed.as_deref().and_then(Whole::read).unwrap_or(whole);
         let alike = whole.like_its_text();
         let whole = alike.as_deref().and_then(Whole::read).unwrap_or(whole);
+        let heights = whole.heights(&texts);
+        let height_of = |n: usize| heights.get(n).copied().unwrap_or(whole.mtext.height);
+        // MTEXT lines are 5/3 of the text height apart, times the spacing factor.
+        let pitch = whole.mtext.line_spacing * 5.0 / 3.0;
+        let mut down = 0.0;
         let kind = if definition { "ATTDEF" } else { "ATTRIB" };
         let mut handles = Vec::new();
         let mut records = Vec::new();
@@ -799,7 +850,8 @@ fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
             let h = hex(fresh);
             records.push(Tag::s(0, kind));
             records.push(Tag::s(5, h.clone()));
-            records.extend(whole.line(n, text));
+            down += height_of(n) * pitch;
+            records.extend(whole.line(n, text, height_of(n), down));
             handles.push(h);
         }
         let (record, height) = (hex(fresh), [Tag::s(102, HEIGHT), Tag::f(140, whole.mtext.height)]);
@@ -843,7 +895,7 @@ fn lines_of(tags: &[Tag], d: &Drawing, fresh: &mut Fresh) -> Changes {
         }
         let first = texts.first().map_or("", String::as_str);
         let mut all = vec![Tag::s(0, kind)];
-        all.extend(whole.first_line(first, new.as_deref()));
+        all.extend(whole.first_line(first, height_of(0), new.as_deref()));
         all.extend(records);
         changes.insert(record_start(&recs, i), all);
     }
@@ -882,6 +934,7 @@ struct Whole<'a> {
     text_at: usize,
     tag_at: usize,
     lock_at: Option<usize>,
+    height_at: Option<usize>,
 }
 
 impl<'a> Whole<'a> {
@@ -906,6 +959,7 @@ impl<'a> Whole<'a> {
             text_at: after(text_at, 1)?,
             tag_at,
             lock_at: after(tag_at, 280),
+            height_at: after(text_at, 40),
         })
     }
 
@@ -931,25 +985,30 @@ impl<'a> Whole<'a> {
         Some(out)
     }
 
-    /// The attribute's groups with its own height and style those of its MTEXT, when they differ.
+    /// The attribute's groups with its own text style that of its MTEXT, when they differ.
     fn like_its_text(&self) -> Option<Vec<Tag>> {
-        let start = self.own.iter().position(|t| is(t, 100, "AcDbText"))?;
-        let end = start + 1 + self.own.get(start + 1..)?.iter().position(|t| t.code == 100)?;
-        if look(&[self.own.get(start..end)?], &self.mtext).is_some_and(|(scale, style)| scale == 1.0 && style.is_none()) {
+        if style_of(self.own).eq_ignore_ascii_case(self.mtext.style.trim()) {
             return None;
         }
+        let start = self.own.iter().position(|t| is(t, 100, "AcDbText"))?;
+        let end = start + 1 + self.own.get(start + 1..)?.iter().position(|t| t.code == 100)?;
         let mut out = Vec::with_capacity(self.body.len() + 1);
         for (i, t) in self.body.iter().enumerate() {
-            match t.code {
-                40 if (start..end).contains(&i) => out.push(Tag::f(40, self.mtext.height)),
-                7 if (start..end).contains(&i) => {}
-                _ => out.push(t.clone()),
+            if t.code != 7 || !(start..end).contains(&i) {
+                out.push(t.clone());
             }
             if i == self.text_at {
                 out.push(Tag::s(7, self.mtext.style.clone()));
             }
         }
         Some(out)
+    }
+
+    /// The height of each of its lines `texts`.
+    fn heights(&self, texts: &[String]) -> Vec<f64> {
+        let base = self.mtext.height;
+        let own = sized(&self.mtext.contents, base).and_then(|s| line_heights(texts, s)).unwrap_or_default();
+        own.into_iter().map(|h| h.unwrap_or(base)).collect()
     }
 
     /// The plain text of each line, as the text is wrapped.
@@ -968,9 +1027,10 @@ impl<'a> Whole<'a> {
     }
 
     /// The group at `i` of line `n`'s record, when it differs from the attribute's own.
-    fn changed(&self, i: usize, n: usize, text: &str) -> Option<Tag> {
+    fn changed(&self, i: usize, n: usize, text: &str, height: f64) -> Option<Tag> {
         match i {
             _ if i == self.text_at => Some(Tag::s(1, mtext_dxf::encode_line(text))),
+            _ if Some(i) == self.height_at => Some(Tag::f(40, height)),
             _ if i == self.tag_at => Some(Tag::s(2, format!("{}_{:03}", self.tag, n + 1))),
             _ if Some(i) == self.lock_at => Some(Tag::i(280, 1)),
             _ => None,
@@ -978,14 +1038,14 @@ impl<'a> Whole<'a> {
     }
 
     /// The groups of the attribute as its first line; `dictionary` is its new extension dictionary.
-    fn first_line(&self, text: &str, dictionary: Option<&str>) -> Vec<Tag> {
+    fn first_line(&self, text: &str, height: f64, dictionary: Option<&str>) -> Vec<Tag> {
         // After the reactors, else after the handle.
         let handle = self.own.iter().position(|t| t.code == 5);
         let reactors = self.own.iter().position(|t| is(t, 102, "{ACAD_REACTORS"));
         let reactors_end = reactors.and_then(|s| Some(s + self.own.get(s..)?.iter().position(|t| is(t, 102, "}"))?));
         let mut out = Vec::new();
         for (i, t) in self.own.iter().enumerate() {
-            out.push(self.changed(i, 0, text).unwrap_or_else(|| t.clone()));
+            out.push(self.changed(i, 0, text, height).unwrap_or_else(|| t.clone()));
             if let Some(h) = dictionary
                 && Some(i) == reactors_end.or(handle)
             {
@@ -996,11 +1056,9 @@ impl<'a> Whole<'a> {
         out
     }
 
-    /// The groups after the handle of the attribute's line `n`, under the first one.
-    fn line(&self, n: usize, text: &str) -> Vec<Tag> {
+    /// The groups after the handle of the attribute's line `n`, `down` under the first one.
+    fn line(&self, n: usize, text: &str, height: f64, down: f64) -> Vec<Tag> {
         let turn = self.own.iter().skip(self.text_at).find(|t| t.code == 50).map_or(0.0, Tag::f64).to_radians();
-        // MTEXT lines are 5/3 of the text height apart, times the spacing factor.
-        let down = self.mtext.height * self.mtext.line_spacing * 5.0 / 3.0 * n as f64;
         let mut out = Vec::new();
         let mut in_group = false;
         for (i, t) in self.own.iter().enumerate() {
@@ -1011,7 +1069,7 @@ impl<'a> Whole<'a> {
                 _ if in_group => {}
                 10 | 11 => out.push(Tag::f(t.code, t.f64() + turn.sin() * down)),
                 20 | 21 => out.push(Tag::f(t.code, t.f64() - turn.cos() * down)),
-                _ => out.push(self.changed(i, n, text).unwrap_or_else(|| t.clone())),
+                _ => out.push(self.changed(i, n, text, height).unwrap_or_else(|| t.clone())),
             }
         }
         out

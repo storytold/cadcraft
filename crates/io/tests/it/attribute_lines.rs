@@ -252,15 +252,28 @@ fn lines_scaled_or_restyled_without_their_record_keep_their_look() {
         let d = read(&look(&[second]));
         assert_eq!(texts(&d), [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")]);
     }
-    // Heights set in the text are no change, and neither is a height the attribute itself has.
-    let coded = look(&[("NORTH", "6", "Standard")]).replace("{\\C1;NORTH}", "{\\H3x;NORTH}");
-    let mut d = read(&coded);
-    assert_eq!(attributes(&d)[0].multiline.as_ref().expect("multiline").mtext.height, 2.0);
+    // Heights set in the text are no change, when each line has that of its own part.
+    let coded = |first: &str, second: &str| {
+        let file = look(&[("NORTH", first, "Standard"), ("WELL 7", second, "Standard")]);
+        file.replace("{\\C1;NORTH}", "{\\H2x;NORTH}")
+    };
+    for (first, second) in [("2", "4"), ("2", "2"), ("4", "4")] {
+        let d = read(&coded(first, second));
+        assert_eq!(texts(&d), [("LABEL_001", "NORTH"), ("LABEL_002", "WELL 7"), ("ROOM", "B2")], "{first} and {second}");
+        assert_eq!(attributes(&d)[0].text.height.to_string(), first);
+    }
+    let mut d = read(&coded("4", "2"));
+    let label = &attributes(&d)[0];
+    assert_eq!((label.text.height, label.multiline.as_ref().expect("multiline").mtext.height), (2.0, 2.0));
     edit(&mut d, |a| {
         let m = &mut a.multiline.as_mut().unwrap().mtext;
         (m.height, m.style) = (3.0, "Notes".into());
     });
-    let again = read(&saved(&d, Version::R2013));
+    let file = saved(&d, Version::R2013);
+    let lines = records_of(&file, "ATTRIB");
+    let tall = |text: &str| lines.iter().find(|r| values(r, "1") == [text]).map(|r| values(r, "40")[0].parse::<f64>().unwrap());
+    assert_eq!((tall("NORTH"), tall("WELL 7")), (Some(6.0), Some(3.0)));
+    let again = read(&file);
     let [m, was] = [&again, &d].map(|d| &attributes(d)[0].multiline.as_ref().expect("multiline").mtext);
     assert_eq!((m.height, &m.style, &m.contents), (was.height, &was.style, &was.contents));
 }
@@ -471,14 +484,14 @@ fn what_is_not_of_the_lines_stays() {
 #[test]
 fn an_unedited_text_keeps_its_format_and_place() {
     let blank = "\\P".repeat(12);
-    for (what, first, second, handle, contents, y) in [
-        ("tall lines", "A", "B", "42", "{\\H9x;A}\\P{\\H9x;B}".to_string(), 26.0),
-        ("missing lines", "NORTH", "WELL 7", "4F", format!("{{\\C1;NORTH}}{blank}WELL 7"), 16.0),
-        ("a character by its code", "\\M+5BCFE", "WELL 7", "42", "{\\C1;\\M+5BCFE}\\PWELL 7".to_string(), 56.0),
+    for (what, first, second, height, handle, contents, y) in [
+        ("tall lines", "A", "B", 18, "42", "{\\H9x;A}\\P{\\H9x;B}".to_string(), 26.0),
+        ("missing lines", "NORTH", "WELL 7", 2, "4F", format!("{{\\C1;NORTH}}{blank}WELL 7"), 16.0),
+        ("a character by its code", "\\M+5BCFE", "WELL 7", 2, "42", "{\\C1;\\M+5BCFE}\\PWELL 7".to_string(), 56.0),
     ] {
         let file = lines_file()
-            .replace("\nNORTH\n7\n", &format!("\n{first}\n7\n"))
-            .replace("\nWELL 7\n7\n", &format!("\n{second}\n7\n"))
+            .replace("40\n2\n1\nNORTH\n7\n", &format!("40\n{height}\n1\n{first}\n7\n"))
+            .replace("40\n2\n1\nWELL 7\n7\n", &format!("40\n{height}\n1\n{second}\n7\n"))
             .replace("340\n42\n", &format!("340\n{handle}\n"))
             .replace("Embedded Object\n10\n2\n20\n56\n", &format!("Embedded Object\n10\n2\n20\n{y}\n"))
             .replace("\n{\\C1;NORTH}\\PWELL 7\n", &format!("\n{contents}\n"));
