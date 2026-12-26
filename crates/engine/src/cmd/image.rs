@@ -30,7 +30,7 @@ const MAX_IMAGE_BASE64: u64 = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 /// here, which also bounds what decoding sets aside.
 const MAX_IMAGE_TEXT: u64 = MAX_IMAGE_BASE64 + MAX_IMAGE_BASE64 / 16;
 /// Most decoded pixel bytes kept per drawing; images past it stay unloaded.
-const MAX_LOADED_BYTES: u64 = 2 << 30;
+const MAX_LOADED_BYTES: u64 = cadcraft_doc::MAX_RASTER_BYTES;
 /// Most bytes one decoded image takes: the image reader decodes at most 128 million pixels, four
 /// bytes each (`cadcraft_io::raster::MAX_IMAGE_PIXELS`).
 const MAX_DECODED_BYTES: u64 = 512_000_000;
@@ -496,7 +496,6 @@ fn load_missing(files: &[(&str, Option<&str>)], rasters: &mut cadcraft_doc::Rast
     let decoded = decode_files(&missing, already, searches);
     // Kept in the order the drawing uses them, up to the memory limit.
     let mut kept_bytes = already;
-    let mut kept = Vec::new();
     for ((path, _), result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
@@ -505,29 +504,12 @@ fn load_missing(files: &[(&str, Option<&str>)], rasters: &mut cadcraft_doc::Rast
                     notes.push(over_limit(path));
                     break;
                 }
-                kept.push((*path, r));
+                rasters.insert(path, Arc::new(r));
             }
             Err(e) => notes.push(format!("Image {path}: {e}")),
         }
     }
-    let room = MAX_LOADED_BYTES.saturating_sub(kept_bytes).saturating_sub(rasters.jpeg_bytes());
-    for (path, r) in jpegs_within(kept, room) {
-        rasters.insert(path, Arc::new(r));
-    }
     notes
-}
-
-/// The images with only as many of their JPEG files as fit in `room` bytes. The files just make PDF output smaller, so
-/// they get what the pixels of every image leave, and never keep an image from being loaded.
-fn jpegs_within(images: Vec<(&str, Raster)>, mut room: u64) -> Vec<(&str, Raster)> {
-    let mut within = |r: Raster| match room.checked_sub(r.jpeg_bytes()) {
-        Some(left) => {
-            room = left;
-            r
-        }
-        None => r.without_jpeg(),
-    };
-    images.into_iter().map(|(path, r)| (path, within(r))).collect()
 }
 
 fn over_limit(path: &str) -> String {
@@ -1327,14 +1309,6 @@ mod tests {
     }
 
     /// Files that fail still let the other loaders go on: every file gets a result.
-    #[test]
-    fn jpegs_past_the_room_are_dropped_but_no_image_is() {
-        let image = |jpeg: usize| Raster::new(1, 1, vec![255; 4]).unwrap().with_jpeg(vec![0; jpeg]);
-        let out = jpegs_within(vec![("a", image(60)), ("b", image(60)), ("c", image(40))], 100);
-        let kept: Vec<_> = out.iter().map(|(path, r)| (*path, r.jpeg().is_some())).collect();
-        assert_eq!(kept, [("a", true), ("b", false), ("c", true)]);
-    }
-
     #[test]
     fn decode_files_finishes_when_every_file_fails() {
         let paths = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png"];
