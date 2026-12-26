@@ -89,6 +89,14 @@ impl ImageBackground {
     }
 }
 
+/// How an SVG export is written (`EXPORT`'s `background` and `trueSize` options).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImageOptions {
+    pub background: ImageBackground,
+    /// Millimetres per drawing unit for a picture at its true size; `None` for one to look at.
+    pub true_size: Option<f64>,
+}
+
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
@@ -97,7 +105,7 @@ impl ImageBackground {
 /// report them; without the hooks they write through [`IoHooks`] with no such notes. The app
 /// installs the same writers as its [`IoHooks`].
 pub struct NotedIo {
-    pub write: fn(&Drawing, &str, ImageBackground) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+    pub write: fn(&Drawing, &str, ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
     pub plot: fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
 }
 
@@ -107,18 +115,13 @@ pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
 }
 
-/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and page `background` for an
+/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and the `options` of an
 /// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
-pub(crate) fn write_noted(
-    hooks: &IoHooks,
-    d: &Drawing,
-    name: &str,
-    background: ImageBackground,
-) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str, options: ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
     match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name, background),
-        None if background == ImageBackground::White => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
-        None => Err("the SVG background option is not available in this build".into()),
+        Some(n) => (n.write)(d, name, options),
+        None if options == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        None => Err("the SVG options are not available in this build".into()),
     }
 }
 
@@ -230,6 +233,33 @@ static DWG_COMPAT_LOST: OnceLock<DwgCompatLost> = OnceLock::new();
 
 pub fn set_dwg_compat_lost(f: DwgCompatLost) {
     let _ = DWG_COMPAT_LOST.set(f);
+}
+
+/// Version-specific DXF omissions of kept objects, counted by the host's actual writer (see
+/// `cadcraft_io::dxf_compat_lost`).
+pub type DxfCompatLost = fn(&Drawing, Version) -> std::collections::BTreeMap<String, usize>;
+
+static DXF_COMPAT_LOST: OnceLock<DxfCompatLost> = OnceLock::new();
+
+pub fn set_dxf_compat_lost(f: DxfCompatLost) {
+    let _ = DXF_COMPAT_LOST.set(f);
+}
+
+/// Writes a drawing as a DXF to recover it from after a crash (see `cadcraft_io::write_recovery`).
+pub type RecoveryWrite = fn(&Drawing) -> std::result::Result<Vec<u8>, String>;
+
+static RECOVERY_WRITE: OnceLock<RecoveryWrite> = OnceLock::new();
+
+pub fn set_recovery_write(f: RecoveryWrite) {
+    let _ = RECOVERY_WRITE.set(f);
+}
+
+/// The drawing as autosave writes it: by [`set_recovery_write`]'s writer, else as a DXF save.
+/// `None` when the build has no file formats.
+pub(crate) fn recovery_writer() -> Option<RecoveryWrite> {
+    let as_saved: RecoveryWrite =
+        |d| io().map_or_else(|| Err("file formats are not available in this build".into()), |h| (h.write)(d, "autosave.dxf"));
+    RECOVERY_WRITE.get().copied().or_else(|| io().map(|_| as_saved))
 }
 
 /// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
@@ -388,7 +418,7 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
     let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
-        write_noted(hooks, d, path, ImageBackground::White)
+        write_noted(hooks, d, path, ImageOptions::default())
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
         w(d, path, opts).map(|bytes| (bytes, Vec::new()))
@@ -581,7 +611,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 /// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
 /// index building since it opened measured it without them; where they changed what it measures it
 /// is no longer used, and one is started with them (otherwise this starts nothing).
-fn load_referenced(s: &mut Session, i: usize) {
+pub(super) fn load_referenced(s: &mut Session, i: usize) {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
     #[cfg(not(target_arch = "wasm32"))]
@@ -1340,7 +1370,7 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
-    let lost = not_saved_as(s.doc()?, version);
+    let lost = host_dwg_lost(s, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     refresh_output(s, &name)?;
@@ -1455,7 +1485,13 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
+    host_dwg_lost(s, version)
+}
+
+/// What a DWG of `version` leaves out of the drawing a save writes: the host while the Block
+/// Editor is open ([`not_saved_as`]).
+fn host_dwg_lost(s: &Session, version: Version) -> std::collections::BTreeMap<String, usize> {
+    s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
@@ -1466,11 +1502,13 @@ fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<St
 
 /// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
 /// version has no place for (#2334: SAT text alone from 2013, data store geometry alone before),
-/// and before 2007 proxies whose strings it can't hold, with the objects that go with them
-/// (#3229). The two never name the same record: a solid lost before 2013 is lost in 2007 too.
+/// before 2007 proxies whose strings it can't hold, with the objects that go with them (#3229),
+/// and from 2013 visual styles that came in the layout of an earlier file (#4785). The first two
+/// never name the same record: a solid lost before 2013 is lost in 2007 too.
 fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut lost = cadcraft_doc::foreign::acis_dropped(d, version >= Version::R2013);
-    for (kind, n) in proxies_lost(d, version) {
+    let styles = DXF_COMPAT_LOST.get().map(|f| f(d, version)).unwrap_or_default();
+    for (kind, n) in proxies_lost(d, version).into_iter().chain(styles) {
         let m = lost.entry(kind).or_insert(0);
         *m = m.saturating_add(n);
     }
@@ -1542,7 +1580,8 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     if lost.is_empty() {
         return None;
     }
-    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
+    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229) or, from 2013, visual
+    // styles (#4785), each with its reason.
     let list = |solids: bool| -> Vec<String> {
         lost.iter()
             .filter(|(t, _)| t.as_str() != "attribute lock position")
@@ -1562,10 +1601,12 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     }
     let others = list(false);
     if !others.is_empty() {
-        parts.push(format!(
-            "Not saved in the DXF file (proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them): {}",
-            others.join(", ")
-        ));
+        let why = if version >= Version::R2013 {
+            "visual styles in the layout of 2010 and earlier files, and the objects that go with them; views open in the default style; save as 2010 or earlier to keep them"
+        } else {
+            "proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them"
+        };
+        parts.push(format!("Not saved in the DXF file ({why}): {}", others.join(", ")));
     }
     if let Some(n) = lost.get("attribute lock position") {
         parts.push(format!("Not saved in the DXF file (the lock-position flag of attributes exists only in 2007 and later; save as 2007 or later to keep it): {n} attribute lock position"));
@@ -1626,7 +1667,7 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     // QSAVE takes no `version` and keeps the drawing's own; SAVEAS writes the one asked for.
     let path = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone())).unwrap_or_default();
     let version = asked.unwrap_or_else(|| drawing_version(s, &path));
-    let lost = s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default();
+    let lost = host_dwg_lost(s, version);
     let folder = new_folder(&path);
     let mut r = run(s, p)?;
     report_new_folder(s, &mut r, folder);

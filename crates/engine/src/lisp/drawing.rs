@@ -1003,10 +1003,19 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
-    let (_, common, kind, _) = match entity_from_list(ctx, list) {
+    let (_, common, mut kind, _) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    // A hatch's list does not hold the objects its loops were made from (`entget` shows
+    // `(97 . 0)`), so a hatch made from one has no link to any. It is not associative then, even
+    // when group 71 says so: HATCHEDIT would take the flag for links still to be filled in and
+    // attach the hatch to whatever has its outline.
+    if let cadcraft_doc::EntityKind::Hatch(h) = &mut kind
+        && (!h.associative || h.loops.iter().any(|l| l.sources.is_empty()))
+    {
+        crate::cmd::hatch::detach(h);
+    }
     if !known_linetype(ctx, &common.linetype) {
         return Ok(Flow::Value(Value::Nil));
     }
@@ -1238,6 +1247,45 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     Value::str(&name)
 }
 
+/// A hatch loop's vertices without the last ones that repeat the first. A loop made from a
+/// polyline drawn back to its start has them, and a list read back has one fewer.
+fn without_closing_vertex(v: &[cadcraft_geom::PolyVertex]) -> &[cadcraft_geom::PolyVertex] {
+    let Some((first, rest)) = v.split_first() else { return v };
+    let repeats = rest.iter().rev().take_while(|w| w.p.near(first.p, 1e-9)).count();
+    &v[..v.len() - repeats]
+}
+
+/// Whether two hatch loops have the same outline: the same vertices and bulges, within the
+/// rounding of a list that was read back. A vertex may be off by a billionth of the loop's size,
+/// and by the rounding of a coordinate as far from the origin as the loop is; the distance from
+/// the origin alone does not widen that, so a small edit of a far loop is still a change.
+fn same_outline(a: &[cadcraft_geom::PolyVertex], b: &[cadcraft_geom::PolyVertex]) -> bool {
+    let (a, b) = (without_closing_vertex(a), without_closing_vertex(b));
+    let Some(first) = b.first() else { return a.is_empty() };
+    let size = b.iter().map(|v| v.p.dist(first.p)).fold(0.0, f64::max);
+    let far = b.iter().map(|v| v.p.len()).fold(0.0, f64::max);
+    let tol = 1e-9 * size + 4.0 * f64::EPSILON * far;
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.p.near(q.p, tol) && (p.bulge - q.bulge).abs() <= 1e-9)
+}
+
+/// A hatch's pattern definition groups: the line count (78) and the groups of each line after
+/// it (angle 53, base point 43/44, offset 45/46, dash count 79 and dashes 49).
+fn pattern_line_groups(tags: &[Tag]) -> &[Tag] {
+    let Some(at) = tags.iter().position(|t| t.code == 78) else { return &[] };
+    let (_, from) = tags.split_at(at);
+    let lines = from.iter().skip(1).take_while(|t| matches!(t.code, 53 | 43 | 44 | 45 | 46 | 79 | 49)).count();
+    from.get(..=lines).unwrap_or(from)
+}
+
+/// Whether a hatch list (`listed`) holds the pattern lines the hatch itself is written with
+/// (`own`), and holds any: the same groups with the same values, within the rounding of an
+/// angle that a list has in radians.
+fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
+    let (listed, own) = (pattern_line_groups(listed), pattern_line_groups(own));
+    let same = |a: f64, b: f64| (a - b).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs());
+    listed.len() > 1 && listed.len() == own.len() && listed.iter().zip(own).all(|(l, o)| l.code == o.code && same(l.f64(), o.f64()))
+}
+
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
@@ -1305,6 +1353,67 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // DSTYLE list as raw xdata was refused above (`entity_from_list`).
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
+    }
+    // A hatch's list holds its pattern lines as they are drawn: at the hatch's scale and angle.
+    // A list that still holds the hatch's own lines, as `entget` gave them, means the pattern
+    // the hatch has, so the hatch keeps its definition and a new scale (41) or angle (52) in
+    // the list changes how it is drawn; read from the list, the old lines would be taken for
+    // lines of the new scale and drawn as before. Under another pattern name (2) the hatch
+    // takes that pattern's lines, as HATCHEDIT's pattern edit does: the library's, else the
+    // ones another hatch of the drawing carries under that name, else a loaded pattern's. A
+    // name none of them knows is a new name for the lines the hatch draws. A list with other
+    // lines defines them itself.
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
+        && !new.solid
+        && !was.solid
+    {
+        let groups = codec()?.groups;
+        let (name, mut listed) = list_to_groups(list)?;
+        convert_angles(&name, &mut listed, f64::to_degrees);
+        let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+        if same_pattern_lines(&listed, &(groups)(d, &old).1) {
+            use crate::cmd::hatch::{drawing_lines, user_pattern};
+            new.pattern_lines = if new.pattern.eq_ignore_ascii_case(&was.pattern) {
+                was.pattern_lines.clone()
+            } else if cadcraft_doc::library::pattern(&new.pattern).is_some() {
+                Vec::new()
+            } else if let Some(lines) = drawing_lines(d, &new.pattern).or_else(|| user_pattern(&new.pattern).map(|p| p.lines)) {
+                lines
+            } else if was.pattern_lines.is_empty() {
+                cadcraft_doc::library::pattern_for(d, &was.pattern).map(|p| p.lines).unwrap_or_default()
+            } else {
+                was.pattern_lines.clone()
+            };
+        }
+    }
+    // The objects a hatch's loops were made from are not in its list (which objects still
+    // stand by the hatch is the drawing's to say, not one entity's): they are kept while the
+    // list leaves every loop with the outline it had, so an associative hatch stays linked. A
+    // list that gives a loop another outline, or other loops, is a hatch reshaped on its own:
+    // it is unlinked, as the pass after a command unlinks one, since a later change of its
+    // objects would put their outline back. That pass does not run for an expression typed at
+    // the command line, so it is done here. The same goes for a list that turns associativity
+    // off (71), gives a loop the other role (outer or island, group 92) or moves the hatch to
+    // another elevation: none of those leaves the links the hatch had to follow.
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
+        && was.loops.iter().any(|l| !l.sources.is_empty())
+    {
+        // The elevation runs along the hatch's normal, and the list of a hatch facing down gives it
+        // along +Z, so the two are compared as heights in the world.
+        let height = |elevation: f64, normal_z: f64| if normal_z < 0.0 { -elevation } else { elevation };
+        let (now, before) = (height(new.elevation, common.extrusion.z), height(was.elevation, old.common.extrusion.z));
+        let same_elevation = (now - before).abs() <= 4.0 * f64::EPSILON * now.abs().max(before.abs());
+        let same = new.associative
+            && same_elevation
+            && new.loops.len() == was.loops.len()
+            && new.loops.iter().zip(&was.loops).all(|(l, kept)| l.outer == kept.outer && same_outline(&l.vertices, &kept.vertices));
+        if same {
+            for (l, kept) in new.loops.iter_mut().zip(&was.loops).filter(|(l, _)| l.sources.is_empty()) {
+                l.sources.clone_from(&kept.sources);
+            }
+        } else {
+            crate::cmd::hatch::detach(new);
+        }
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
@@ -1561,18 +1670,18 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             // same corners typed at either pick the same objects.
             let (p1, p2) = (point(0)?, point(1)?);
             let s = &*ctx.s;
-            let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+            let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
             let bx = cadcraft_geom::Bounds2::from_points([p1, p2]);
-            crate::select::select_window_in(d, &space, s.viewport_frozen(), bx, mode.as_deref() == Some("C"))
+            crate::select::select_window_in(&d, &space, s.viewport_frozen(), bx, mode.as_deref() == Some("C"))
         }
         Some("F") | Some("WP") | Some("CP") => {
             let poly: Vec<Vec2> =
                 pts.first().map(|l| l.iter().filter_map(|p| p.as_point().map(|q| frame.to_wcs(Vec2::new(q[0], q[1])))).collect()).unwrap_or_default();
             let s = &*ctx.s;
-            let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+            let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
             match mode.as_deref() {
-                Some("F") => crate::select::select_fence_in(d, &space, s.viewport_frozen(), &poly),
-                m => crate::select::select_polygon_in(d, &space, s.viewport_frozen(), &poly, m == Some("CP")),
+                Some("F") => crate::select::select_fence_in(&d, &space, s.viewport_frozen(), &poly),
+                m => crate::select::select_polygon_in(&d, &space, s.viewport_frozen(), &poly, m == Some("CP")),
             }
         }
         Some(":S") | Some("A") | None => {
@@ -1587,8 +1696,8 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 let p = point(0)?;
                 let s = &*ctx.s;
                 let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
-                let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
-                crate::select::pick_in(d, &space, s.viewport_frozen(), p, ap).into_iter().collect()
+                let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
+                crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).into_iter().collect()
             }
         }
         Some(m) => return Err(LispError::new(format!("bad argument value: ssget mode {m}"))),

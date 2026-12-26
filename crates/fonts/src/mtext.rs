@@ -6,47 +6,20 @@ use crate::{Shaped, TextFont, shape_line, text_width};
 
 pub(crate) mod para;
 
-/// Strip MTEXT formatting codes to plain text with `\n` paragraph breaks.
-/// Stacked fractions `\S1/2;` become `1/2`; `\~` is a space; braces are dropped.
-pub fn plain_mtext(s: &str) -> String {
-    let s = unescape_codes(s);
-    let s = s.as_ref();
-    let mut out = String::with_capacity(s.len());
-    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
-    for token in Tokens::new(s, StackMode::Plain) {
-        match token {
-            Token::Control('P' | 'N') => out.push('\n'),
-            Token::Control('~') => out.push(' '),
-            Token::Control(c @ ('\\' | '{' | '}')) => out.push(c),
-            Token::Stack(raw) => {
-                let stack: String = raw.chars().map(|c| if matches!(c, '^' | '#') { '/' } else { c }).collect();
-                if out.chars().last().is_some_and(|c| c.is_ascii_digit()) && stack.starts_with(|c: char| c.is_ascii_digit()) {
-                    out.push(' ');
-                }
-                out.push_str(stack.trim_end_matches('/'));
-            }
-            // An unknown code or a malformed `\U+` / `\M+` is shown as typed, as AutoCAD shows it:
-            // keep the backslash and read the code as text. A trailing lone backslash is dropped.
-            Token::Unknown(c) => {
-                out.push('\\');
-                if c != '\r' {
-                    out.push(c);
-                }
-            }
-            Token::Char('\r') => {}
-            Token::Char(c) => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
+pub use cadcraft_geom::plain_mtext;
 
-/// A colour set inline with `\C` (ACI) or `\c` (24-bit RGB as 0xRRGGBB).
+/// A colour set inline with `\C` (ACI) or `\c` (true colour, here as 0xRRGGBB; see [`swap_red_blue`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MTextColor {
     /// 1..=255, or 256 for ByLayer (`\C256;`): the layer's colour, whatever the object's own.
     Aci(u16),
     Rgb(u32),
+}
+
+/// Turns the number of a `\c` code into 0xRRGGBB, and back. The code has blue in the high byte and
+/// red in the low one, the other way round from DXF group 420: `\c255;` is red.
+pub fn swap_red_blue(v: u32) -> u32 {
+    (v << 8).swap_bytes()
 }
 
 /// MTEXT layout parameters.
@@ -368,7 +341,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
             }
             Token::Argument('c', a) => {
                 if let Ok(v) = a.trim().parse::<u32>() {
-                    derive(&mut fmts, &mut cur, &|f| f.color = Some(MTextColor::Rgb(v & 0xFF_FFFF)));
+                    derive(&mut fmts, &mut cur, &|f| f.color = Some(MTextColor::Rgb(swap_red_blue(v))));
                 }
             }
             Token::Argument('A', a) => {
@@ -1400,8 +1373,9 @@ mod tests {
         let cols: Vec<Option<MTextColor>> = l.pieces.iter().map(|p| p.color).collect();
         assert_eq!(cols.first(), Some(&Some(MTextColor::Aci(256))), "ByLayer is kept");
         assert!(cols.iter().skip(1).all(Option::is_none), "ByBlock and out of range use the object's colour: {cols:?}");
-        let l = lay("\\c16711680;R", 0.0);
-        assert_eq!(l.pieces.first().map(|p| p.color), Some(Some(MTextColor::Rgb(0x00FF_0000))));
+        // 33023 is 0x0080FF: blue 0, green 128, red 255.
+        let l = lay("\\c33023;O", 0.0);
+        assert_eq!(l.pieces.first().map(|p| p.color), Some(Some(MTextColor::Rgb(0x00FF_8000))));
     }
 
     #[test]

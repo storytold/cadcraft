@@ -1034,3 +1034,82 @@ fn a_tiny_spline_keeps_the_whole_spline_floor() {
     let pts = tiny.tessellate(1.0);
     assert!(pts.len() > 8 * tiny.degree, "{} points", pts.len());
 }
+
+/// How far the exact curve `d` to the left of `s` strays from `copy`.
+fn offset_error(s: &Spline, d: f64, copy: &Spline) -> f64 {
+    let (lo, hi) = s.domain();
+    let drawn = copy.tessellate(1e-6);
+    let far = |t: f64| {
+        let p = s.eval(t) + s.derivative(t).normalized().perp() * d;
+        drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+    };
+    (0..=500).map(|i| far(lo + (hi - lo) * f64::from(i) / 500.0)).fold(0.0, f64::max)
+}
+
+/// The offset takes the points the shape needs for the tolerance, whatever the size of the drawing.
+#[test]
+fn an_offset_spline_keeps_the_tolerance_with_few_points() {
+    let v = Vec2::new;
+    let arch = [v(0.0, 0.0), v(20.0, 30.0), v(50.0, 40.0), v(80.0, 30.0), v(100.0, 0.0)];
+    let ends = FitOptions { start_tangent: Some(v(0.0, 1.0)), ..FitOptions::default() };
+    for s in [
+        Spline::from_fit_points(&arch),
+        Spline::fit_with(&arch, false, ends),
+        Spline::from_fit_points_closed(&[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 60.0), v(0.0, 60.0)]),
+        Spline::from_control(arch.to_vec(), 3),
+        Spline::from_control(arch.to_vec(), 4),
+        Spline { weights: vec![1.0, 2.0, 1.0, 3.0, 1.0], ..Spline::from_control(arch.to_vec(), 3) },
+    ] {
+        for d in [5.0, -5.0] {
+            let [coarse, fine] = [1e-1, 1e-3].map(|tol| {
+                let copy = s.offset(d, tol).unwrap_or_else(|| panic!("no offset by {d} within {tol} of {s:?}"));
+                assert_eq!((copy.closed, copy.is_periodic()), (s.closed, s.is_periodic()));
+                let error = offset_error(&s, d, &copy);
+                assert!(error < 1.5 * tol, "{error} for {tol}, {d} from {s:?}");
+                copy.fit.len()
+            });
+            assert!(coarse < fine && fine < 60, "{coarse} and {fine} points, {d} from {s:?}");
+            let mut large = s.clone();
+            large.transform(&crate::Mat3::scale(1e4, 1e4));
+            assert_eq!(large.offset(d * 1e4, 1e3).unwrap().fit.len(), coarse);
+        }
+    }
+    // A long wavy one takes more points than a short one, not a looser fit.
+    let wave: Vec<Vec2> = (0..=200_u32).map(|i| v(f64::from(i) * 50.0, if i % 2 == 0 { 0.0 } else { 30.0 })).collect();
+    let wave = Spline::from_fit_points(&wave);
+    let error = offset_error(&wave, 0.5, &wave.offset(0.5, 0.01).unwrap());
+    assert!(error < 0.05, "{error}");
+}
+
+#[test]
+fn a_spline_with_no_smooth_offset_has_none() {
+    let v = Vec2::new;
+    // The bend at the top is sharper than the distance on its inside.
+    let bend = Spline::from_fit_points(&[v(0.0, 0.0), v(9.0, 30.0), v(10.0, 31.0), v(11.0, 30.0), v(20.0, 0.0)]);
+    assert!(bend.offset(-6.0, 1e-2).is_none() && bend.offset(6.0, 1e-2).is_some());
+    let corner = Spline::from_control(vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)], 1);
+    let line = Spline::from_control(vec![v(0.0, 0.0), v(10.0, 0.0)], 1);
+    assert!(line.offset(1.0, 1e-3).is_some());
+    // A corner, whether or not a loose tolerance or a short piece would hide it, and one where a
+    // closed curve starts.
+    let drop = Spline { closed: true, ..Spline::from_control(vec![v(0.0, 0.0), v(10.0, 20.0), v(-10.0, 20.0), v(0.0, 0.0)], 3) };
+    for (s, tol) in [(&corner, 1e-3), (&corner, 0.5), (&drop, 1e-3)] {
+        assert!(s.offset(1.0, tol).is_none() && s.offset(-1.0, tol).is_none(), "{s:?}");
+    }
+    // Nothing to offset, or nothing to measure with.
+    let still = Spline::from_control(vec![v(1.0, 1.0); 4], 3);
+    let flat = Spline { knots: vec![0.0; 8], ..cubic() };
+    let huge = Spline { knots: vec![-1e308, -1e308, -1e308, -1e308, 1e308, 1e308, 1e308, 1e308], ..cubic() };
+    // More points than a spline is fitted through, which would not follow them.
+    let circle = (0..5000).map(|i| Vec2::from_angle(f64::from(i) * crate::TAU / 5000.0) * 100.0).collect::<Vec<_>>();
+    for s in [still, flat, huge, Spline::default(), Spline::from_fit_points_closed(&circle)] {
+        assert!(s.offset(1.0, 1e-3).is_none(), "{} points", s.control.len());
+    }
+    for (d, tol) in [(f64::NAN, 1e-3), (f64::INFINITY, 1e-3), (1.0, 0.0), (1.0, f64::NAN), (1.0, f64::INFINITY)] {
+        assert!(line.offset(d, tol).is_none(), "{d} {tol}");
+    }
+}
+
+fn cubic() -> Spline {
+    Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 2.0), Vec2::new(4.0, 0.0)], 3)
+}

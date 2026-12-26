@@ -1,6 +1,7 @@
 //! ATTDISP (attribute display: ATTMODE) and ATTSYNC (block references brought in line with
 //! their block's attribute definitions).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cadcraft_doc::{Attrib, Block, Entity, EntityKind, Handle, Insert, TagKey};
@@ -37,7 +38,9 @@ pub(super) fn attdisp_menu_specs() -> Vec<CommandSpec> {
 pub(super) fn attsync_spec() -> CommandSpec {
     CommandSpec::new("attsync", "Synchronize Attributes", run_attsync)
         .menu(&["Modify", "Object", "Attribute", "Synchronize Attributes"])
-        .params("{name} or {handle} (a reference of the block) → {block, references}")
+        .params(
+            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that carry a tag the block defines more than once with different values: the first value is kept, the others are dropped; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
+        )
         .interactive(|_| Ok(Box::new(AttsyncM::default())))
 }
 
@@ -216,13 +219,43 @@ pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
         .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
 }
 
+/// The tags of `defs` that `ins` carries more than once with different values, of which
+/// [`synced`] keeps only the first.
+fn conflicting_tags(defs: &[&Attrib], ins: &Insert) -> Vec<String> {
+    let kept = ins.attribs_by_tag();
+    if kept.len() == ins.attribs.len() {
+        return Vec::new();
+    }
+    let differs = |a: &&Attrib| kept.get(&TagKey(&a.tag)).is_some_and(|k| k.text.value != a.text.value);
+    let mut tags: BTreeSet<TagKey<'_>> = ins.attribs.iter().filter(differs).map(|a| TagKey(&a.tag)).collect();
+    defs.iter().filter(|ad| tags.remove(&TagKey(&ad.tag))).map(|ad| ad.tag.clone()).collect()
+}
+
+/// The references of block `name` (in model space, layouts and other blocks) that lose values in
+/// a sync with `defs`, as `{reference, tags}`: see [`conflicting_tags`]. The key isn't `handle`, which
+/// marks what a command returns to act on next (`{last}` in `cadcraft-cli run`).
+fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Value> {
+    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
+    spaces
+        .chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(_, b)| &b.entities))
+        .flat_map(|st| references(d, st.iter(), name).into_iter().filter_map(move |h| st.get(h)))
+        .filter_map(|e| {
+            let EntityKind::Insert(ins) = &e.kind else { return None };
+            let tags = conflicting_tags(defs, ins);
+            (!tags.is_empty()).then(|| json!({ "reference": e.handle.hex(), "tags": tags }))
+        })
+        .collect()
+}
+
 /// Synchronize every reference of block `name` (in model space, layouts and other blocks).
-/// Returns the block's name in the block table and how many references were updated.
-pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
+/// Returns the block's name in the block table, how many references were updated and the
+/// [`conflicts`] there were, which are echoed too.
+pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Value>)> {
     let (key, blk) = entry(s, name)?;
     let defs = attdefs(&blk);
     super::roomtag::check_sync_tags(s.doc()?, &key, &defs, None, "attsync")?;
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
+    let lost = conflicts(s.doc()?, &key, &defs);
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &key, |e| {
         super::roomtag::prepare_field_sync(e);
@@ -233,7 +266,15 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
     });
     // The references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
-    Ok((key, n))
+    if !lost.is_empty() {
+        s.echo(format!(
+            "Different values for one tag, only the first kept, in {} reference{}: {}",
+            lost.len(),
+            if lost.len() == 1 { "" } else { "s" },
+            super::attin::listed(&lost, "; ")
+        ));
+    }
+    Ok((key, n, lost))
 }
 
 /// Whether block `name` has attribute definitions.
@@ -241,7 +282,25 @@ pub(super) fn has_attdefs(s: &Session, name: &str) -> bool {
     s.doc().ok().and_then(|d| d.block(name)).is_some_and(|b| b.entities.iter().any(|e| matches!(&e.kind, EntityKind::AttDef(a) if !a.constant)))
 }
 
+/// The boolean `key`, `default` when absent or null. Anything else is refused: taken as the
+/// default, it would run a sync that drops values the caller meant to keep or only check.
+pub(super) fn flag(cmd: &str, p: &Value, key: &str, default: bool) -> Result<bool> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, format!("`{key}` must be true or false, not {v}"))),
+    }
+}
+
+/// What [`sync`] would return for block `name`, changing nothing.
+pub(super) fn check_sync(s: &Session, name: &str) -> Result<(String, usize, Vec<Value>)> {
+    let (key, blk) = entry(s, name)?;
+    let d = s.doc()?;
+    let (n, lost) = (reference_count(d, &key), conflicts(d, &key, &attdefs(&blk)));
+    Ok((key, n, lost))
+}
+
 fn run_attsync(s: &mut Session, p: &Value) -> Result<Value> {
+    let check = flag("attsync", p, "check", false)?;
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
         None => {
@@ -252,8 +311,17 @@ fn run_attsync(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     };
-    let (block, n) = sync(s, &name)?;
-    Ok(json!({ "block": block, "references": n }))
+    let (mut r, lost) = if check {
+        let (block, n, lost) = check_sync(s, &name)?;
+        (json!({ "block": block, "references": n, "checked": true }), lost)
+    } else {
+        let (block, n, lost) = sync(s, &name)?;
+        (json!({ "block": block, "references": n }), lost)
+    };
+    if !lost.is_empty() {
+        r["conflicts"] = json!(lost);
+    }
+    Ok(r)
 }
 
 /// Names of the blocks with attribute definitions that match `spec` (comma-separated wildcards).
@@ -295,7 +363,7 @@ impl AttsyncM {
         if !has_attdefs(s, name) {
             return Err(EngineError::Other(format!("Block \"{name}\" has no attribute definitions.")));
         }
-        let (block, n) = sync(s, name)?;
+        let (block, n, _) = sync(s, name)?;
         s.echo(format!("ATTSYNC block {block}: {n} reference{} synchronized.", if n == 1 { "" } else { "s" }));
         Ok(Step::Done)
     }

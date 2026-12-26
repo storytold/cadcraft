@@ -338,7 +338,7 @@ fn in_use(ctx: &egui::Context, app: &CadApp) -> Arc<Used> {
 
 /// The installed fonts, listed again only when the font set changes (a font folder added or
 /// removed, a rescan).
-fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
+pub(crate) fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
     let id = egui::Id::unique("textstyle_fonts");
     let generation = cadcraft_fonts::ttf::generation();
     if let Some((g, v)) = ctx.data(|m| m.get_temp::<(u64, Arc<Vec<FontEntry>>)>(id))
@@ -517,7 +517,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     }
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
-    let mut keep = true;
+    // Asked to close from outside (⌘W): as its ×, which asks first when edits wait.
+    let mut keep = std::mem::replace(open, true);
     let page_before = page(&st);
     let shown = egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, EntityKind, Handle};
+use cadcraft_doc::{Attrib, EntityKind, Handle, TagKey};
 use cadcraft_engine::Session;
 use serde_json::json;
 
@@ -56,9 +56,13 @@ const N: usize = 4000;
 #[test]
 fn burst_matches_many_attributes_without_comparing_every_pair() {
     let (mut s, h) = reference(N);
-    let t = std::time::Instant::now();
-    s.execute("burst", &json!({"handles": [h.hex()]})).unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    // The tags differ first at byte 1000: `A` for an attribute, `D` for a definition.
+    let (_, [a_d, d_a, same]) = TagKey::with_cross_probes(1000, || s.execute("burst", &json!({"handles": [h.hex()]})).unwrap());
+    // Each attribute is looked up among the definitions: fewer comparisons than one each means a
+    // scan went past the index, N * N means every pair was compared, and more than N * N / 8 within
+    // one set means an index was built again for each item.
+    assert!((N..N * N / 8).contains(&(a_d + d_a)), "attributes against definitions: {a_d} + {d_a}");
+    assert!(same < N * N / 8, "within one set: {same}");
     assert_eq!(s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Text(_))).count(), N);
 }
 
