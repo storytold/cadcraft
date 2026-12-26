@@ -96,13 +96,15 @@ type TagsByBlock = HashMap<String, BTreeSet<String>>;
 
 /// The attributes defined on one of the `set` layers: an attribute with no layer of its own draws
 /// on its definition's. A block's first definition of a tag is the one that counts, as when it is
-/// drawn.
-fn defined_on(d: &Drawing, set: &HashSet<String>) -> TagsByBlock {
+/// drawn. `edited` is the block open in the Block Editor: its definition is the editor's model
+/// space, saved or not.
+fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>) -> TagsByBlock {
     let mut out = TagsByBlock::new();
     for block in d.blocks.values() {
         let mut seen = HashSet::new();
         let mut tags = BTreeSet::new();
-        for e in block.entities.iter() {
+        let entities = if edited == Some(block.name.as_str()) { &d.model } else { &block.entities };
+        for e in entities.iter() {
             if let EntityKind::AttDef(a) = &e.kind {
                 let tag = a.tag.to_ascii_lowercase();
                 if seen.insert(tag.clone()) && set.contains(&e.common.layer.to_ascii_lowercase()) {
@@ -269,7 +271,8 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     let sources = resolve_sources(s.doc()?, "laydel", &names, true)?;
     let set = lower_set(&sources);
     // Before the definitions on those layers are deleted.
-    let defined = defined_on(s.doc()?, &set);
+    let edited = s.state()?.edited_key().map(str::to_string);
+    let defined = defined_on(s.doc()?, &set, edited.as_deref());
     let d = s.doc_mut()?;
     let erased = for_each_store(d, &set, |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();

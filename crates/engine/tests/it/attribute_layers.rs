@@ -194,3 +194,37 @@ fn saved_and_purged_drawings_have_no_attribute_on_the_old_layer() {
         }
     }
 }
+
+#[test]
+fn laydel_in_the_block_editor_goes_by_the_definition_being_edited() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "TAGS" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "KEEP" })).unwrap();
+    for (layer, tag) in [("TAGS", "AWAY"), ("KEEP", "BACK")] {
+        s.execute("layer.current", &json!({ "name": layer })).unwrap();
+        s.execute("attdef", &json!({ "tag": tag, "at": [0, 1], "default": "v" })).unwrap();
+    }
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    s.execute("selectall", &json!({})).unwrap();
+    s.execute("block", &json!({ "name": "Part", "base": [0, 0], "keep": "delete" })).unwrap();
+    let nested = handle(&s.execute("insert", &json!({ "name": "Part", "at": [0, 0] })).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(nested, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.iter_mut().for_each(|a| a.props.layer = None);
+            }
+        })
+        .unwrap();
+    s.execute("block", &json!({ "name": "Assy", "base": [0, 0], "handles": [nested.hex()], "keep": "delete" })).unwrap();
+    s.execute("bedit", &json!({ "name": "Part" })).unwrap();
+    // Swap the layers of the two definitions and leave the change unsaved.
+    for (tag, layer) in [("AWAY", "KEEP"), ("BACK", "TAGS")] {
+        let h = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == tag)).unwrap().handle;
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "layer": layer })).unwrap();
+    }
+    let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+    assert_eq!(r["erasedAttributes"].as_u64(), Some(1), "{r}");
+    let left: Vec<String> = attribs(s.doc().unwrap()).into_iter().map(|a| a.tag).collect();
+    assert_eq!(left, ["AWAY"], "the attribute whose definition is now on TAGS is the one deleted");
+}
