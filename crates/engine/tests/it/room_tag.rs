@@ -1506,6 +1506,22 @@ fn a_new_look_or_sample_is_taken_and_the_link_stays() {
     assert_eq!(area(&mut s, t), "861,1 SQ.FT");
 }
 
+/// A label's block can get a new name in the Block Editor: the label follows, and its link stays.
+#[test]
+fn a_block_renamed_in_the_editor_keeps_its_labels() {
+    let (mut s, o, t) = tagged();
+    run(&mut s, "bedit", json!({ "name": "TAG" }));
+    run(&mut s, "rename", json!({ "table": "block", "from": "TAG", "to": "MARK" }));
+    let newtag = json!({ "name": "MARK", "action": "edit", "tag": "AREA", "newTag": "SIZE" });
+    assert!(s.execute("battman", &newtag).is_err(), "a label outside the editor shows this field");
+    let kept = s.state().unwrap().recovery_drawing().unwrap();
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_eq!(reference(&s, t).block, "MARK");
+    assert_eq!(kept.entity(t), s.doc().unwrap().entity(t));
+    double(&mut s, o);
+    assert_eq!(area(&mut s, t), "80.00 m²");
+}
+
 #[test]
 fn the_area_field_renamed_or_removed() {
     let rename = |sync: bool| json!({ "name": "TAG", "action": "edit", "tag": "AREA", "newTag": "SIZE", "sync": sync });

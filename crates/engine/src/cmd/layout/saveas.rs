@@ -71,6 +71,7 @@ pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
     t.detach_floor();
+    t.blocks.remove(crate::blockedit::OUTSIDE);
     t.layouts.retain(|l| layouts.contains(&l.name));
     t.active_layout = layouts.first().cloned();
     t.model = EntityStore::new();

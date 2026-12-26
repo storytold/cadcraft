@@ -948,7 +948,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
     } else {
-        write_bytes(s.doc()?, cmd, path, opts)?
+        write_bytes(&s.state()?.shown_drawing(), cmd, path, opts)?
     };
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
@@ -1374,8 +1374,9 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     refresh_output(s, &name)?;
-    let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
-    let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
+    let state = s.state()?;
+    let d = if is_drawing_file(&name) { state.drawing().clone() } else { state.shown_drawing() };
+    let (bytes, notes) = write_bytes(&d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
@@ -1546,7 +1547,8 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
 pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Some(d) = s.try_doc() else { return };
+    let Ok(d) = s.state().map(crate::DocState::shown_drawing) else { return };
+    let d = &*d;
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };

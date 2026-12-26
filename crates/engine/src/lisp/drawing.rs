@@ -1538,7 +1538,7 @@ fn block_slots(ctx: &mut Ctx<'_>) -> Arc<BlockSlots> {
         return v.clone();
     }
     let mut m = HashMap::new();
-    for b in st.doc.blocks.values() {
+    for b in crate::blockedit::blocks(&st.doc) {
         let mut it = b.entities.iter().peekable();
         while let Some(e) = it.next() {
             m.insert(e.handle, (e.clone(), it.peek().map(|n| n.handle)));
@@ -2045,9 +2045,7 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                 ])
             })
             .collect(),
-        "BLOCK" => d
-            .blocks
-            .values()
+        "BLOCK" => crate::blockedit::blocks(d)
             .map(|b| {
                 // Group 70: 4 = external reference, 8 = overlay, 32 = resolved (loaded).
                 let flags = match b.xref_path {
