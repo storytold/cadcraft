@@ -128,6 +128,7 @@ mod hidden_grip_targets;
 mod image_adjust;
 mod image_position_lock;
 mod import_block_xdict;
+mod import_gis;
 mod inquiry_keywords;
 mod inquiry_variables;
 mod inquiry_z;
