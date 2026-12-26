@@ -4,7 +4,7 @@
 use cadcraft_doc::{Common, EntityKind, Insert, Line, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::geom::{Vec2, Vec3};
-use cadcraft_engine::snap::tracking::{Acquired, CursorQuery, CursorSnap, DWELL, MAX_ACQUIRED, PathKind, polar_angles};
+use cadcraft_engine::snap::tracking::{Acquired, CursorQuery, CursorSnap, DWELL, MAX_ACQUIRED, PathKind, PathShape, polar_angles};
 use cadcraft_engine::snap::{self, mode};
 use serde_json::json;
 
@@ -423,8 +423,27 @@ fn a_tracking_path_does_not_pull_the_cursor_off_the_ortho_direction() {
     let r = at(&mut s, v(20.0, 0.05), Some(v(-8.0, 0.0)));
     assert!(r.point.near(v(20.0, 0.0), 1e-9) && r.track.is_some_and(|t| t.along().is_some()));
     // At map coordinates, a path a millimetre beside the ortho direction is not along it.
-    let base = v(500_000.0, 500_000.0);
-    s.tracking.toggle(Acquired::Point { at: base + v(-10.0, 0.001), name: "Endpoint", ext: None });
-    let r = at(&mut s, base + v(20.0, 0.0), Some(base));
-    assert!(r.point.near(base + v(20.0, 0.0), 1e-6), "{r:?}");
+    for far in [5e5, 1e9] {
+        let base = v(far, far);
+        s.tracking.toggle(Acquired::Point { at: base + v(-10.0, 0.001), name: "Endpoint", ext: None });
+        let r = at(&mut s, base + v(20.0, 0.0), Some(base));
+        assert!(r.point.near(base + v(20.0, 0.0), 1e-6), "{far}: {r:?}");
+    }
+}
+
+/// Every acquired path that crosses the ortho direction counts, not only the one the cursor is on.
+#[test]
+fn ortho_stops_at_a_crossing_of_a_path_beside_the_nearest_one() {
+    let mut s = session(mode::END | mode::EXT);
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    let dir = v(1.0, 0.1).normalized();
+    s.tracking.toggle(Acquired::Point { at: v(-1.0, 0.3), name: "Endpoint", ext: None });
+    s.tracking.toggle(Acquired::Point { at: v(9.3, -0.1), name: "Endpoint", ext: Some(PathShape::Ray { origin: v(9.3, -0.1), dir }) });
+    let q = CursorQuery { aperture: 0.5, tol: 0.3, ..query(Some(Vec2::ZERO), 100.0) };
+    let r = s.snap_cursor(v(10.0, 0.3), &q);
+    assert!(r.point.near(v(10.3, 0.0), 1e-9), "{r:?}");
+    assert!(s.tracking.last.is_some());
+    // Also where no path is close enough to slide on.
+    let r = s.snap_cursor(v(10.35, -0.35), &CursorQuery { tol: 0.01, ..q });
+    assert!(r.point.near(v(10.3, 0.0), 1e-9), "{r:?}");
 }

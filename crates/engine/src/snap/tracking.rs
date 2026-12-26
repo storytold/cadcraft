@@ -892,26 +892,25 @@ impl crate::Session {
             return CursorSnap { point: h.point, snap: Some(h), track: None, wait, grid };
         }
         let mut p = grid.unwrap_or(raw);
-        if let Some(mut t) = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, q.base, &frozen) {
-            // Ortho holds the cursor to its direction from the base point; only an object snap
-            // leaves it. A path counts where it crosses that direction, or when it runs along it.
-            if let Some(base) = q.base
-                && s.orthomode
-                && !q.corner
-                && t.object.is_none()
-                && let dir = (super::iso::constrain(&s, base, p) - base).normalized()
-                && dir != Vec2::ZERO
+        let mut track = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, q.base, &frozen);
+        // Ortho holds the cursor to its direction from the base point; only an object snap leaves
+        // it. A path counts where it crosses that direction, or when it runs along it.
+        if let Some(base) = q.base
+            && s.orthomode
+            && !q.corner
+            && let dir = (super::iso::constrain(&s, base, p) - base).normalized()
+            && dir != Vec2::ZERO
+            && track.as_ref().is_none_or(|t| {
                 // Only rounding: at map coordinates a path a millimetre beside the direction is another one.
-                && dir.cross(t.point - base).abs() > 1e-12 * (1.0 + t.point.len() + base.len())
-            {
-                let along = Path { shape: PathShape::Ray { origin: base, dir }, kind: PathKind::Alignment, from: base, name: "Ortho" };
-                let Some(crossing) = crossing_of(&t.paths, along, p, q) else {
-                    self.tracking.last = None;
-                    return CursorSnap { point: super::iso::ortho(&s, base, p), snap: None, track: None, wait, grid };
-                };
-                t = crossing;
-                self.tracking.last = Some(t.clone());
-            }
+                let rounding = 16.0 * f64::EPSILON * (1.0 + t.point.len() + base.len());
+                t.object.is_none() && dir.cross(t.point - base).abs() > rounding
+            })
+        {
+            let along = Path { shape: PathShape::Ray { origin: base, dir }, kind: PathKind::Alignment, from: base, name: "Ortho" };
+            track = crossing_of(&self.tracking.paths(&cfg, q.base), along, p, q);
+            self.tracking.last = track.clone();
+        }
+        if let Some(mut t) = track {
             // PolarSnap (SNAPTYPE 1): steps of POLARDIST, or of the snap X spacing when it is 0.
             let step = if s.polardist > 0.0 { s.polardist } else { s.snapunit.x };
             if s.snapmode
