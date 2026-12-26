@@ -160,19 +160,23 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     bounded to ±100,000 mm. PDF and PNG support these controls. SVG plots keep their extents view;
     an active offset is rejected rather than ignored. A layout's saved plot window or extents sit by its
     page setup's centring and plot offset, or by the call's `center` and `offset` (an `offset` without
-    `center` places the plot there); its whole-sheet and SVG plots take neither.
+    `center` places the plot there); its whole-sheet plots take neither. An SVG plot places a saved
+    window the same way, but shows the whole sheet for saved extents.
   - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
     `twist` (degrees) is the twist of the view the window was picked in: the window is square to
     that view, where it must have a width and a height, and the plot is turned with it alone,
     whatever view is current. Without `twist` the corners are taken as given and turned with the
     current view. A `window` sent with its `twist` needs no `plotArea`.
-  - `exportpdf` takes the same options and always writes PDF.
+  - `exportpdf` takes the same options and always writes PDF. Typed, or chosen from the **File** menu,
+    it opens the Plot dialog without a printer; its OK asks for the PDF file.
 - `plotwindow {p1, p2}` takes two corners (drawing coordinates) picked in the current view and
   returns `{window, twist}`. Pass both to `plot`: in a turned view the corners alone are another
   rectangle.
 
 Model-space PDF plots apply the device paper's margins as the printable area (#633; `io/src/pdf.rs`),
-as PNG plots do. SVG plots show a layout's whole sheet, or the model-space extents or window.
+as PNG plots do. SVG plots show a layout's whole sheet. If the page setup has a saved window, SVG
+places it on the printable area as PDF and PNG do. The drawing is clipped to the window and the
+printable area. In model space, SVG shows the extents or the window given.
 
 ## At the command line: -PLOT and -PAGESETUP
 
@@ -193,8 +197,9 @@ above with the answers and add no plot behaviour of their own.
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
      then asks two corners, `View` a model space view's name); on a layout, what a plot of it
      covers: `Layout`, its sheet, or `Window` or `Extents` when its page setup stores a plot window
-     or the extents (`Layout` is then refused, except on an SVG device, which plots the whole sheet: change the stored area with `-PAGESETUP`, or give
-     the scripted `plot` command `fit: false` without a `scale` for the plain sheet);
+     or the extents (`Layout` is then refused: change the stored area with `-PAGESETUP`, or give
+     the scripted `plot` command `fit: false` without a `scale` for the plain sheet). An SVG device
+     plots the whole sheet for saved extents, so it offers `Layout` there;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
   9. the offset, as `x,y`, or `Center` (the Model tab, and a layout that plots its stored window or extents, where the
      default is the stored placement; an SVG device on the Model tab takes only `Center`,
@@ -252,6 +257,20 @@ N Y
 (command "_-PAGESETUP" "Layout1" "CADCraft PDF" "A3" "_M" "_L" "_N" "_L" "1=1" "0,0"
          "_Y" "monochrome.ctb" "_Y" "_N" "_N" "_N")
 ```
+
+## The scale in the dialogs
+
+With Fit to paper off, the Page Setup Manager and, for Model, the Plot and Export to PDF dialogs
+take the scale in two ways:
+
+- **Scale** lists the drawing's scales (`SCALELISTEDIT`) and the usual reductions the list lacks, to
+  1:5000. It shows `Custom` for any other scale.
+- Under it stands the same scale as a length on paper and the drawing units it shows, `1 mm = 50
+  drawing units`. A drawing in metres at 1:50 is `1000 mm = 50 drawing units`. A ratio typed in
+  either field (`1:50`) sets both; inches on paper also take a fraction, `1/4`.
+
+The length is in the layout's paper units; on Model it is in inches for an ANSI, ARCH or Legal sheet
+and in millimetres for any other. `pagesetup` and `plot` keep taking `scale` as one number or a ratio.
 
 ## Plot transparency
 

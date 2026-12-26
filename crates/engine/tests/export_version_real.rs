@@ -163,3 +163,19 @@ fn wblock_from_a_2004_drawing_keeps_its_multileader() {
     assert_eq!(header_version(&std::fs::read_to_string(&out).unwrap()), "AC1018");
     assert_eq!(mleaders_and_pieces(&out), [1, 0, 0]);
 }
+
+#[test]
+fn a_2013_drawing_saves_as_a_2000_dwt() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("dwt-version");
+    let (file, tmpl) = (dir.path_str("plan.dxf"), dir.path_str("plan-2000.dwt"));
+    let mut s = Session::new();
+    s.cmdline("circle 0,0 5").unwrap();
+    s.execute("saveas", &json!({ "path": file, "version": "2013" })).unwrap();
+    s.execute("open", &json!({ "path": file })).unwrap();
+
+    let r = s.execute("saveas", &json!({ "path": tmpl, "version": "2000" })).unwrap();
+    assert_eq!(r["version"], json!("2000"));
+    assert_eq!(dwg_version(&std::fs::read(&tmpl).unwrap()), "AC1015");
+}

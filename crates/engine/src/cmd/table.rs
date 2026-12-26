@@ -155,25 +155,13 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("table", format!("unknown parameter `{k}` (at, rows, cols, rowHeight, colWidth, cells, title, header)")));
     }
     let at = point_req("table", p, "at")?;
-    let cells: Vec<Vec<String>> = p
-        .get("cells")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .take(MAX_ROWS)
-                .map(|r| {
-                    r.as_array()
-                        .map(|a| a.iter().take(MAX_COLS).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect())
-                        .unwrap_or_default()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Counted as given and copied only once they fit: cutting them to the limits would lose text without a word.
+    let given = p.get("cells").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let header: Option<Vec<String>> =
         p.get("header").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect());
-    let rows = usize_param(p, "rows").unwrap_or(cells.len().max(1));
+    let rows = usize_param(p, "rows").unwrap_or(given.len().max(1));
     let col_width = col_width_param(p)?;
-    let data_cols = cells.iter().map(Vec::len).chain(header.as_ref().map(Vec::len)).max().unwrap_or(0);
+    let data_cols = given.iter().filter_map(Value::as_array).map(Vec::len).chain(header.as_ref().map(Vec::len)).max().unwrap_or(0);
     let cols = match usize_param(p, "cols") {
         Some(c) => c,
         None if data_cols > 0 => data_cols,
@@ -185,6 +173,9 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
     if rows > MAX_ROWS || cols > MAX_COLS || cols == 0 {
         return Err(bad("table", format!("rows must be ≤ {MAX_ROWS} and columns 1..={MAX_COLS}")));
     }
+    if given.len() > rows {
+        return Err(bad("table", format!("`cells` has {} rows, exceeding `rows` ({rows})", given.len())));
+    }
     if data_cols > cols {
         return Err(bad("table", format!("`cells` or `header` has {data_cols} columns, exceeding `cols` ({cols})")));
     }
@@ -193,6 +184,8 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad("table", format!("`colWidth` gives {} widths but the table has {cols} columns", w.len())));
     }
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let cells: Vec<Vec<String>> = given.iter().map(|r| r.as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default()).collect();
     let row_height = size_param("table", p, "rowHeight", false)?;
     let col_widths_slice: Option<&[f64]> = match &col_width {
         None => None,

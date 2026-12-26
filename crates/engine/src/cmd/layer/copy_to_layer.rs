@@ -43,7 +43,10 @@ pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
         Some(l) => l.name.clone(),
         None if !create => return Err(bad("copytolayer", format!("no layer `{name}`"))),
         None if !valid_name(name) || xref_layer(name) => return Err(bad("copytolayer", "invalid layer name")),
-        None => name.to_string(),
+        None => match d.layers.colliding(name) {
+            Some(l) => return Err(bad("copytolayer", format!("layer `{}` already exists", l.name))),
+            None => name.to_string(),
+        },
     };
     // Nothing the copy can make: refuse before a layer is created.
     if !hs.iter().any(|h| d.entity(*h).is_some_and(|e| e.kind.transforms())) {
@@ -150,7 +153,13 @@ impl CopyToLayer {
                 s.echo(format!("Invalid layer name \"{}\".", name.chars().take(60).collect::<String>()));
                 self.stage = Stage::Target;
             }
-            None => self.stage = Stage::Create(name.to_string()),
+            None => match d.layers.colliding(name).map(|l| l.name.clone()) {
+                Some(l) => {
+                    s.echo(format!("Layer \"{l}\" already exists."));
+                    self.stage = Stage::Target;
+                }
+                None => self.stage = Stage::Create(name.to_string()),
+            },
         }
         Ok(())
     }

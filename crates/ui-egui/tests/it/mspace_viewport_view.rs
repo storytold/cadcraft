@@ -9,8 +9,9 @@ use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Line, Space, Vie
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::render::VIEWPORT_CONTENT;
 use cadcraft_ui_egui::{CadApp, Services};
-use egui::vec2;
+use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use crate::gpu_origin_stability::{SETTLE_ATTEMPTS, font_stamp};
@@ -41,6 +42,7 @@ fn harness(clipped: bool) -> Harness<'static, CadApp> {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -53,13 +55,17 @@ fn harness(clipped: bool) -> Harness<'static, CadApp> {
     session.execute("mspace", &json!({})).unwrap();
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     // The first view change after opening copies the drawing, still shared with its saved
     // state; the copy is a new document to the canvas and builds once. Get it out of the way.
@@ -214,4 +220,42 @@ fn without_a_stencil_buffer_a_clipped_viewport_follows_realtime_navigation_in_th
     }
     let b = in_layout_list(&h);
     assert!(spans(b, 4.1, 7.1), "{b:?}");
+}
+
+/// A viewport that shows the model from below can't be entered. A double-click on one leaves the
+/// active viewport and the selection as they are, and a viewport turned to that side while it is
+/// active is not shown as open (#4437).
+#[test]
+fn a_viewport_seen_from_below_is_never_shown_as_open() {
+    let mut h = harness(false);
+    let (active, line) = {
+        let st = h.state().session.state().unwrap();
+        (st.active_viewport().unwrap(), st.doc.model.iter().next().unwrap().handle)
+    };
+    let below = Viewport { center: Vec3::new(9.6, 4.0, 0.0), width: 1.0, id: 3, from_below: true, ..active.1 };
+    h.state_mut().session.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(below)).unwrap();
+    h.state_mut().session.set_selection(vec![line]);
+    h.run_steps(2);
+    let pos = {
+        let st = h.state().session.state().unwrap();
+        h.state().canvas.xf.unwrap().to_screen(st.active_viewport().unwrap().1.paper_to_model(Vec2::new(9.6, 5.0)))
+    };
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false, true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    let st = h.state().session.state().unwrap();
+    assert_eq!(st.active_viewport().map(|(v, _)| v), Some(active.0));
+    assert_eq!(h.state().session.selection(), vec![line]);
+    assert!(h.query_by_label("MODEL").is_some());
+    let turn = |e: &mut cadcraft_engine::doc::Entity| {
+        if let EntityKind::Viewport(v) = &mut e.kind {
+            v.from_below = true;
+        }
+    };
+    h.state_mut().session.doc_mut().unwrap().modify_entity(active.0, turn).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("MODEL").is_none() && h.query_by_label("PAPER").is_some());
 }

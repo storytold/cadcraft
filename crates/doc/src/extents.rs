@@ -765,9 +765,9 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, its shown runs (each at its own inline
-/// height, width and obliquing) and where its paragraphs are aligned in the wrap width, at the height
-/// it is laid out at ([`Drawing::mtext_height`]).
+/// Approximate box of an MTEXT, from its attachment point, its shown runs (each at its own height,
+/// width, tracking and obliquing, by its style and inline codes) and where its paragraphs are aligned
+/// in the wrap width, at the height it is laid out at ([`Drawing::mtext_height`]).
 fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     let sized;
     let t = match d.mtext_height(t) {
@@ -786,10 +786,11 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height). It covers every glyph's ink:
     // the widest stroke glyph ('m') plus its gap is over one cap-height, so anything less cuts the
     // widest glyphs out of the box, and spatial picking then rejects points on those strokes
-    // before testing glyph geometry. Inline `\H` and `\W` codes scale the runs after them, as the
+    // before testing glyph geometry. The style's width factor and inline codes scale the runs, as the
     // layout does. East Asian wide characters take more ([`cadcraft_geom::mtext_size`]).
-    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
-        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact);
+    let (width_factor, oblique) = d.text_style(&t.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
+        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact, width_factor, oblique);
     if t.width > 0.0 {
         // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
         // line per shown line, whatever heights its inline codes set.
@@ -797,12 +798,14 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         h = h.max(t.height * 1.66 * lines as f64);
     }
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
-    // Indents and tab stops add to the text's own width.
+    // Indents and tab stops add to the text's own width. A word wider than the column is drawn past it.
     let shown = estimate + offset;
     let mut w = match t.width {
-        column if column > 0.0 => column.min(shown),
+        column if column > 0.0 => column.max(word + offset).min(shown),
         _ => shown,
-    };
+    }
+    // Finite, so that a share of 0 of it is 0.
+    .min(f64::MAX);
     // How far the attachment point is along the box, as a share of its width.
     let anchor = match t.attach {
         2 | 5 | 8 => 0.5,
@@ -816,16 +819,22 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // anchor, a line that stays on the attachment's side is free of the column's width.
     if let Some((low, high)) = placed.filter(|_| t.width > 0.0 && t.width.is_finite()) {
         let (low, high) = if attached { (low.min(anchor), high.max(anchor)) } else { (low, high) };
-        x0 = (low - anchor) * t.width - low * w;
-        x1 = (high - anchor) * t.width + (1.0 - high) * w;
+        // The left end of a line as wide as the box, by its share of the spare width; a line wider
+        // than its column has none, and reaches past it the other way.
+        let start = |share: f64| (share - anchor) * t.width - share * w;
+        x0 = start(low).min(start(high));
+        x1 = start(low).max(start(high)) + w;
     }
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
-        // Columns side by side, the text flowing down each in turn.
+        // Columns side by side, the text flowing down each in turn; a word wider than its column is
+        // drawn past the first or the last one as it is past a single one.
+        let left = (-anchor * t.width - x0).max(0.0);
+        let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);
-        x0 = -anchor * w;
-        x1 = x0 + w;
+        x0 = -anchor * w - left;
+        x1 = (1.0 - anchor) * w + right;
     }
     // Oblique ink leans past the ends of its line.
     x0 -= lean_left;
@@ -1153,8 +1162,7 @@ fn bounds_in<'a>(
             let h: f64 = t.row_heights.iter().sum();
             Bounds2::new(t.insert.xy(), t.insert.xy() + Vec2::new(w, -h))
         }
-        // Text widths estimated like `text_box`; the renderer measures the font.
-        EntityKind::Tolerance(t) => t.layout(d, &|s, h| h * 0.9 * s.chars().count() as f64).bounds,
+        EntityKind::Tolerance(t) => tolerance_box(d, t),
         EntityKind::Image(i) => {
             let o = i.insert.xy();
             let u = i.u.xy() * i.size.x;
@@ -1186,6 +1194,17 @@ fn bounds_in<'a>(
             b
         }
     }
+}
+
+/// The box of a feature control frame, each character of its text given the room an MTEXT's gets
+/// ([`mtext_box`]) at the width factor of the text style: the renderer measures the font.
+fn tolerance_box(d: &Drawing, t: &crate::Tolerance) -> Bounds2 {
+    let style = d.dim_style(&t.style).map_or("Standard", |s| s.text_style.as_str());
+    let factor = d.text_style(style).map(|s| s.width_factor.abs()).filter(|w| w.is_finite() && *w > 1e-6).unwrap_or(1.0);
+    let room = (STROKE_ADV_MAX + 1.6) / 6.0;
+    // An East Asian wide character takes at least 1.6, as in an MTEXT ([`cadcraft_geom::mtext_size`]).
+    let advance = |c: char| if cadcraft_geom::is_wide(c) { room.max(1.6) } else { room };
+    t.layout(d, &|s, h| h * factor * s.chars().map(advance).sum::<f64>()).bounds
 }
 
 /// The polyline's drawn extent: its centre line, widened by the filled band of every segment,
@@ -1335,11 +1354,11 @@ mod tests {
         assert!(width("{\\fSimSun|b0|i0|c134|p2;\u{6280}\u{672f}\u{8981}\u{6c42}}") > width("{\\fSimSun|b0|i0|c134|p2;ABCD}"));
     }
 
-    /// A wrap width narrower than the text still bounds the box to that width.
+    /// A wrap width narrower than the text, but not than its words, still bounds the box to that width.
     #[test]
     fn a_narrow_mtext_wrap_width_still_sets_the_box_width() {
-        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 5.0)));
-        assert!((b.max.x - b.min.x - 5.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
+        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 30.0)));
+        assert!((b.max.x - b.min.x - 30.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
     }
 
     #[test]
