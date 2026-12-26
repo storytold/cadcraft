@@ -10,6 +10,7 @@ mod annotative_positions;
 mod arc_ctrl_direction;
 mod array_commands;
 mod array_counts;
+mod array_dwg_source;
 mod array_key_point;
 mod array_live;
 mod assoc_array;

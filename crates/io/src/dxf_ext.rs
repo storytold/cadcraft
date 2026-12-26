@@ -1017,8 +1017,10 @@ fn json_chunks(json: &str) -> Vec<String> {
 
 /// An associative array's parameters as CADCraft xdata on its block record: `1000 ARRAY`,
 /// `1002 {`, the JSON text in `1000` strings short enough for the 255-byte limit even when
-/// characters are written as `\U+XXXX` escapes, `1002 }`.
-pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
+/// characters are written as `\U+XXXX` escapes, the handles of the blocks it names (`1005`, in the
+/// order of [`array_blocks`], `0` for one that `handle` doesn't find), `1002 }`. A DWG keeps the
+/// handles but not the numbers of unnamed blocks (`*U4`), which it is given anew when opened.
+pub(crate) fn array_xdata(p: &ArrayParams, handle: impl Fn(&str) -> Option<String>) -> Vec<Tag> {
     let Ok(json) = serde_json::to_string(p) else { return Vec::new() };
     let safe = json_chunks(&json).concat();
     let mut v = vec![Tag::s(1000, "ARRAY"), Tag::s(1002, "{")];
@@ -1035,20 +1037,53 @@ pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
     if !cur.is_empty() {
         v.push(Tag::s(1000, cur));
     }
+    v.extend(array_blocks(p).into_iter().map(|n| Tag::s(1005, handle(n).unwrap_or_else(|| "0".into()))));
     v.push(Tag::s(1002, "}"));
     v
 }
 
-/// The array parameters written by [`array_xdata`]; `None` for other records and for
-/// parameters that are not usable.
-pub(crate) fn read_array(tags: &[Tag]) -> Option<ArrayParams> {
+/// The blocks array parameters name, each once: the source, then those of the replaced items.
+fn array_blocks(p: &ArrayParams) -> Vec<&str> {
+    let mut seen = std::collections::HashSet::new();
+    std::iter::once(&p.source)
+        .chain(p.replaced.iter().map(|r| &r.block))
+        .map(String::as_str)
+        .filter(|n| seen.insert(n.to_ascii_uppercase()))
+        .collect()
+}
+
+/// Give the unnamed blocks that array parameters `p` name the names they have in this file:
+/// `handles` are those [`array_xdata`] wrote, `name` finds a block by its handle. A block it doesn't
+/// find keeps its name, and so do all of them in a file saved without the handles.
+pub(crate) fn follow_array_blocks<'a>(p: &mut ArrayParams, handles: &[String], name: impl Fn(&str) -> Option<&'a String>) {
+    let blocks = array_blocks(p);
+    if blocks.len() != handles.len() {
+        return;
+    }
+    let now: HashMap<String, String> = blocks
+        .iter()
+        .zip(handles)
+        .filter(|(old, _)| old.starts_with('*'))
+        .filter_map(|(old, h)| Some((old.to_ascii_uppercase(), name(h).filter(|n| n.starts_with('*'))?.clone())))
+        .collect();
+    for n in std::iter::once(&mut p.source).chain(p.replaced.iter_mut().map(|r| &mut r.block)) {
+        if let Some(to) = now.get(&n.to_ascii_uppercase()) {
+            n.clone_from(to);
+        }
+    }
+}
+
+/// The array parameters written by [`array_xdata`] and the handles of the blocks they name; `None`
+/// for other records and for parameters that are not usable.
+pub(crate) fn read_array(tags: &[Tag]) -> Option<(ArrayParams, Vec<String>)> {
     let list = xdata_list(xdata(tags, APP), "ARRAY");
     let mut text = String::new();
     for t in list.iter().take(MAX_XDATA_ITEMS).filter(|t| t.code == 1000) {
         text.push_str(&t.str());
     }
     let p: ArrayParams = serde_json::from_str(&text).ok()?;
-    p.is_valid().then_some(p)
+    let handles = list.iter().filter(|t| t.code == 1005).map(|t| t.str().trim().to_ascii_uppercase()).collect();
+    p.is_valid().then_some((p, handles))
 }
 
 /// The saved layer states stored in the `CADCRAFT_LAYERSTATES` XRECORD.
