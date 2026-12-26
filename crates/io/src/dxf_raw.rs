@@ -1715,8 +1715,9 @@ fn refreshed_contexts(
     let mut contexts = block_contexts(f, d, owners);
     let attribute = attribute_contexts(f, d, owners, &contexts);
     contexts.extend(attribute);
-    contexts.extend(current_scale(f, d));
     contexts.extend(current_table_style(f, d));
+    // Last: in a file that has one record for both, the scale is the one kept up to date before.
+    contexts.extend(current_scale(f, d));
     let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
     for o in &rec.added {
         if let Some(parent) = o.tags.iter().find(|t| t.code == 330) {

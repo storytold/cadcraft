@@ -545,7 +545,7 @@ fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
 /// `$CTABLESTYLE` in a DXF's header, which CADCraft writes, comes before it. A name that is no
 /// table style's is passed over.
 fn current_table_style(secs: &[SectionRef<'_>], objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
-    if secs.iter().any(|s| s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str_ref() == Some("$CTABLESTYLE"))) {
+    if secs.iter().any(|s| s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str().trim().eq_ignore_ascii_case("$CTABLESTYLE"))) {
         return;
     }
     let Some(name) = drawing_variable(objs, "CTABLESTYLE") else { return };
