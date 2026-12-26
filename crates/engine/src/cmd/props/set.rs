@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Line, Lineweight, MText,
     Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
@@ -295,13 +295,19 @@ impl LeftOut {
     /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
     /// and not counted, so an empty answer means the command has nothing to change.
     pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_)))
+    }
+
+    /// [`LeftOut::split_dimensions`] for a command that changes images only (IMAGEADJUST).
+    pub(in crate::cmd) fn split_images(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Image(_)))
+    }
+
+    fn split_kind(s: &Session, hs: Vec<Handle>, takes: impl Fn(&EntityKind) -> bool) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut out = LeftOut::default();
-        let free = hs
-            .into_iter()
-            .filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Dimension(_)) && !out.leaves(d, working.as_ref(), *h, e)))
-            .collect();
+        let free = hs.into_iter().filter(|h| d.entity(*h).is_some_and(|e| takes(&e.kind) && !out.leaves(d, working.as_ref(), *h, e))).collect();
         Ok((free, out))
     }
 
@@ -557,6 +563,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("properties.set", format!("layer `{}` already exists", other.name)));
         }
     }
+    let before = s.state()?.doc.clone();
     let d = s.doc_mut()?;
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
@@ -597,6 +604,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 EntityKind::Viewport(v) => viewport(v, &c, took),
+                EntityKind::Image(i) => image(i, &c, took),
                 _ => {}
             }
             if let Some(changes) = &xd {
@@ -606,6 +614,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
+    }
+    if changed == 0 {
+        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
+        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+        s.state_mut()?.doc = before;
     }
     let ignored: Vec<&str> = p
         .as_object()
@@ -1174,6 +1187,16 @@ fn dimension_posts(dm: &mut Dimension, c: &Call<'_>, used: &mut Used<'_>) {
             let (pre0, suf0) = split_post(template);
             set_override(dm, field, json!(join_post(pre.unwrap_or(&pre0), suf.unwrap_or(&suf0))));
             used.extend(keys.into_iter().filter(|k| str_param(c.p, k).is_some()));
+        }
+    }
+}
+
+/// An image's brightness, contrast and fade, as IMAGEADJUST sets them.
+fn image(i: &mut Image, c: &Call<'_>, used: &mut Used<'_>) {
+    for (key, to) in [("brightness", &mut i.brightness), ("contrast", &mut i.contrast), ("fade", &mut i.fade)] {
+        if let Some(v) = c.p.get(key).and_then(crate::cmd::image::adjust::percent) {
+            *to = v;
+            used.insert(key);
         }
     }
 }

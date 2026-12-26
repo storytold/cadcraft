@@ -216,22 +216,34 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
     let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
-    let line_entity = |l: &Vec<Vec2>| {
+    // Each piece in the style colour it is drawn in (DIMCLRD, DIMCLRE, DIMCLRT, DIMTFILLCLR),
+    // ByBlock being the dimension's own colour.
+    let in_color = |color: cadcraft_doc::color::Color| {
+        let color = if color == cadcraft_doc::color::Color::ByBlock { e.common.color } else { color };
+        cadcraft_doc::Common { color, ..e.common.clone() }
+    };
+    let (dim_c, ext_c, text_c) = (in_color(style.dim_line_color), in_color(style.ext_line_color), in_color(style.text_color));
+    let line_entity = |(i, l): (usize, &Vec<Vec2>)| {
+        let common = match g.line_roles.get(i) {
+            Some(cadcraft_render::LineRole::Ext) => &ext_c,
+            _ => &dim_c,
+        }
+        .clone();
         if l.len() == 2 {
-            Some(Entity { handle: Handle(0), common: e.common.clone(), kind: line(*l.first()?, *l.get(1)?) })
+            Some(Entity { handle: Handle(0), common, kind: line(*l.first()?, *l.get(1)?) })
         } else {
-            Some(Entity { handle: Handle(0), common: e.common.clone(), kind: lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false) })
+            Some(Entity { handle: Handle(0), common, kind: lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false) })
         }
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) go after the text background.
     let text_marks = &g.text_marks;
-    let marks = |want: bool| g.lines.iter().enumerate().filter(move |(i, _)| text_marks.contains(i) == want).map(|(_, l)| l);
+    let marks = |want: bool| g.lines.iter().enumerate().filter(move |(i, _)| text_marks.contains(i) == want);
     let mut v: Vec<Entity> = marks(false).filter_map(&line_entity).collect();
     for t in &g.fills {
         if let [a, b, c] = t.as_slice() {
             v.push(Entity {
                 handle: Handle(0),
-                common: e.common.clone(),
+                common: dim_c.clone(),
                 kind: EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*a), v3(*b), v3(*c), v3(*c)] }),
             });
         }
@@ -241,11 +253,9 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     if style.text_fill == 2
         && let [p0, p1, p2, p3] = g.text_fill.as_slice()
     {
-        let fill = style.text_fill_color;
-        let color = if fill == cadcraft_doc::color::Color::ByBlock { e.common.color } else { fill };
         v.push(Entity {
             handle: Handle(0),
-            common: cadcraft_doc::Common { color, ..e.common.clone() },
+            common: in_color(style.text_fill_color),
             kind: EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*p0), v3(*p1), v3(*p3), v3(*p2)] }),
         });
     }
@@ -259,7 +269,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     for (contents, at) in above.into_iter().chain(below) {
         v.push(Entity {
             handle: Handle(0),
-            common: e.common.clone(),
+            common: text_c.clone(),
             kind: EntityKind::MText(cadcraft_doc::MText {
                 insert: v3(at),
                 height: g.text_height,
