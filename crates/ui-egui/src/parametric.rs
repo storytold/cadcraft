@@ -611,7 +611,7 @@ fn p_line(p: &egui::Painter, a: Pos2, b: Pos2, s: Stroke) {
     p.line_segment([a, b], s);
 }
 
-fn trim_num(v: f64, prec: usize) -> String {
+pub(crate) fn trim_num(v: f64, prec: usize) -> String {
     let s = format!("{v:.prec$}");
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
@@ -775,6 +775,19 @@ fn rename_field(ui: &mut egui::Ui, id: egui::Id, old: &str, buf: &mut String) ->
 /// that label instead of an unnamed text box.
 pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
     expr_commit(ui, id, value, label).filter(|t| !t.is_empty())
+}
+
+/// [`expr_field`] in a line of several, `width` points wide at most, where no label of its own
+/// stands before it: `name` is what a screen reader calls it.
+pub(crate) fn named_expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
+    let typed = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            expr_field(ui, id, value, None)
+        })
+        .inner;
+    ui.ctx().accesskit_node_builder(id.with("te"), |node| node.set_label(name));
+    typed
 }
 
 /// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses

@@ -153,11 +153,10 @@ fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
 /// meets it there; AutoCAD's polyline then lies in the lines' plane, CADCraft's keeps the source's
 /// elevation and runs through the objects' points seen from above.
 ///
-/// With a fuzz, two lines joined across a gap are extended or trimmed to where they cross
-/// ([`meet_lines_at_corners`]).
+/// With a fuzz, `kind` says how two objects are joined across a gap.
 ///
 /// Returns the objects that went into the polyline.
-pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, same_height: bool) -> Result<Erased> {
+pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, kind: JoinType, same_height: bool) -> Result<Erased> {
     let e = curves::entity(s, h)?;
     let mut base = as_lwpoly(&e.kind).ok_or_else(|| other("Select a polyline."))?;
     if base.closed {
@@ -204,6 +203,8 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     }
     let (mut st_h, mut en_h) = curves::end_heights(&e);
     let mut joined = Vec::new();
+    // The segments of the chain that start where two objects were joined.
+    let mut joints: Vec<usize> = Vec::new();
     while let (Some(st), Some(en)) = (chain.start(), chain.end()) {
         let meets = |c: &Chain, (ah, bh): (f64, f64)| {
             c.start().zip(c.end()).is_some_and(|(a, b)| at(a, ah, en, en_h) || at(b, bh, en, en_h) || at(a, ah, st, st_h) || at(b, bh, st, st_h))
@@ -217,6 +218,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         // of the chain goes on by the nearer one, not by whichever way it was drawn. Ends that meet
         // only within the 1e-6 floor (always so with no fuzz) go on as drawn, as before.
         let nearer = |drawn: Vec2, other: Vec2, end: Vec2| fuzz > 0.0 && drawn.dist(end) <= fuzz && other.dist(end) < drawn.dist(end);
+        let (before, added) = (chain.segs.len(), c.segs.len());
         let (a_en, b_en, a_st, b_st) = (at(a, ah, en, en_h), at(b, bh, en, en_h), at(a, ah, st, st_h), at(b, bh, st, st_h));
         if a_en && !(b_en && nearer(a, b, en)) {
             chain.segs.extend(c.segs);
@@ -235,6 +237,12 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
             chain.segs = v;
             st_h = bh;
         }
+        if a_en || b_en {
+            joints.push(before);
+        } else {
+            joints.iter_mut().for_each(|j| *j += added);
+            joints.push(added);
+        }
         joined.push(oh);
     }
     if joined.is_empty() {
@@ -243,13 +251,89 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
     // The requested fuzz, not `tol`: below 1e-6 no end moves further than ten of it.
     if fuzz > 0.0 {
-        meet_lines_at_corners(&mut chain, fuzz);
+        if kind == JoinType::Both {
+            trim_overlaps(&mut chain, fuzz);
+        }
+        if kind != JoinType::Add {
+            meet_lines_at_corners(&mut chain, fuzz, kind);
+        }
+        if kind != JoinType::Extend {
+            bridge_gaps(&mut chain, &joints);
+        }
     }
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(base))?;
     Ok(Erased::take(d, &joined))
+}
+
+/// How Join closes a gap that a fuzz distance bridges (Autodesk's help, PEDIT, 2D polyline,
+/// Jointype).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum JoinType {
+    /// Two lines are extended or trimmed to their corner ([`meet_lines_at_corners`]); across any
+    /// other gap the segment before it runs on to the next one's start.
+    #[default]
+    Extend,
+    /// A straight segment between the two ends, which stay where they are.
+    Add,
+    /// Extend where two lines have a corner, Add across every other gap.
+    Both,
+}
+
+impl JoinType {
+    pub(super) const NAMES: [&str; 3] = ["Extend", "Add", "Both"];
+
+    /// The join type called `name`, or by its first letter.
+    pub(super) fn named(name: &str) -> Option<JoinType> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "extend" | "e" => Some(JoinType::Extend),
+            "add" | "a" => Some(JoinType::Add),
+            "both" | "b" => Some(JoinType::Both),
+            _ => None,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            JoinType::Extend => "Extend",
+            JoinType::Add => "Add",
+            JoinType::Both => "Both",
+        }
+    }
+}
+
+/// Put a straight segment across every gap left in `chain` before the segments `joints`, where two
+/// objects were joined, and where it closes, so each segment keeps its own ends. Ends within 1e-6
+/// meet with no fuzz at all, so they are no gap. Inside an object there is none either: a nearly
+/// flat arc of a polyline only rounds its end by more than that.
+fn bridge_gaps(chain: &mut Chain, joints: &[usize]) {
+    let first = chain.start().filter(|_| chain.closed);
+    let mut segs: Vec<Segment> = Vec::with_capacity(chain.segs.len());
+    let mut joint = vec![false; chain.segs.len()];
+    for j in joints {
+        if let Some(at) = joint.get_mut(*j) {
+            *at = true;
+        }
+    }
+    for (seg, joint) in std::mem::take(&mut chain.segs).into_iter().zip(joint) {
+        if joint {
+            add_across(&mut segs, seg.start());
+        }
+        segs.push(seg);
+    }
+    if let Some(start) = first {
+        add_across(&mut segs, start);
+    }
+    chain.segs = segs;
+}
+
+/// End `segs` with a line to `next` when its last segment stops short of it.
+fn add_across(segs: &mut Vec<Segment>, next: Vec2) {
+    if let Some(end) = segs.last().map(Segment::end).filter(|end| end.dist(next) > 1e-6) {
+        segs.push(Segment::Line(Line::new(end, next)));
+    }
 }
 
 /// How far, in fuzz distances, an end may move to the crossing in [`meet_lines_at_corners`]. Two
@@ -285,7 +369,12 @@ const SHORTEST: f64 = 1e-9;
 /// drawn its own way; two lines in a row that both keep their ends are joined by a segment across
 /// the gap, as the polyline runs from each segment's start to the next one's and would otherwise
 /// drop the first line's end (#4151 review).
-pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
+///
+/// With the join type Both, the gaps left over get a segment ([`bridge_gaps`]), so a side of a line
+/// without a corner keeps its end and a line that keeps its ends moves no neighbour. Lines along
+/// one line have been trimmed before ([`trim_overlaps`]).
+pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType) {
+    let both = kind == JoinType::Both;
     let n = chain.segs.len();
     let pairs = if chain.closed { n } else { n.saturating_sub(1) };
     let line = |k: usize| if let Some(Segment::Line(l)) = chain.segs.get(k) { Some(*l) } else { None };
@@ -296,10 +385,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
             if a.b == b.a || a.b.dist(b.a) > fuzz {
                 return None;
             }
-            let x = crossing(a, b)?;
-            // The end `near` moves to the crossing, within reach and on the same side of `far`.
-            let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
-            (keeps(a.a, a.b) && keeps(b.b, b.a)).then_some(x)
+            crossing(a, b).filter(|x| meet_at(a, b, *x, fuzz))
         })
         .collect();
     let corner = |i: usize| corners.get(i).copied().flatten();
@@ -312,6 +398,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         let (a, b) = (line(i)?, line(j)?);
         Some(match (kept(whole, i), kept(whole, j)) {
             (false, false) => (x, x),
+            _ if both => (a.b, b.a),
             (true, false) => (a.b, a.b),
             (false, true) => (b.a, b.a),
             (true, true) => (a.b, b.a),
@@ -330,7 +417,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         if before.is_none() && after.is_none() {
             return false;
         }
-        let neighbour = |has: bool, i: usize| if has { chain.segs.get(i) } else { None };
+        let neighbour = |has: bool, i: usize| if has && !both { chain.segs.get(i) } else { None };
         let on = after.or_else(|| neighbour(has_after, (k + 1) % n).map(Segment::start)).unwrap_or(l.b);
         let from = before.or_else(|| neighbour(has_before, (k + n - 1) % n).map(Segment::end)).unwrap_or(l.a);
         [(before.unwrap_or(l.a), on), (from, after.unwrap_or(l.b))].iter().any(|(p, q)| (*q - *p).dot(l.b - l.a) <= SHORTEST * (l.b - l.a).len2())
@@ -361,13 +448,64 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         if let Some(Segment::Line(l)) = chain.segs.get_mut((i + 1) % n) {
             l.a = q;
         }
-        if p != q {
+        if p != q && !both {
             bridges.push((i, p, q));
         }
     }
     for (i, p, q) in bridges.into_iter().rev() {
         chain.segs.insert(i + 1, Segment::Line(Line::new(p, q)));
     }
+}
+
+/// Whether `b`, starting within `fuzz` of `a`'s end, can meet it at `x`: neither end moves further
+/// than [`CORNER_REACH`] allows, and each stays on its own side of the line's far end.
+fn meet_at(a: Line, b: Line, x: Vec2, fuzz: f64) -> bool {
+    let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
+    keeps(a.a, a.b) && keeps(b.b, b.a)
+}
+
+/// Make two lines in a row along one line meet at an end of one of them, so that no segment has to
+/// run back across their overlap. The lines of a run are taken one after the other, each as the one
+/// before left it, so none is turned round. Whichever way the chain runs they are taken the same
+/// way, to the right (or up), meeting at the first end that will do, which leaves the most of the
+/// lines after it.
+fn trim_overlaps(chain: &mut Chain, fuzz: f64) {
+    let n = chain.segs.len();
+    // The two lines at the gap after segment i, and whether they run to the right.
+    let pair = |segs: &[Segment], i: usize| {
+        let (Some(Segment::Line(a)), Some(Segment::Line(b))) = (segs.get(i).copied(), segs.get((i + 1) % n).copied()) else { return None };
+        let along = (a.b - a.a) + (b.b - b.a);
+        along_one_line(a, b).then_some((a, b, along, along.x > 0.0 || (along.x == 0.0 && along.y > 0.0)))
+    };
+    // An open chain starts after its last segment; a closed one after a corner, so that no run of
+    // lines is cut in two. One all along one line has no corner: the gap left out is the one that
+    // closes it, back over the whole run.
+    let corner = (0..n).find(|i| pair(&chain.segs, *i).is_none()).filter(|_| chain.closed);
+    let last = corner.unwrap_or(n.saturating_sub(1));
+    let gaps: Vec<usize> = (1..n).map(|k| (last + k) % n).collect();
+    for (i, right) in gaps.iter().map(|i| (*i, true)).chain(gaps.iter().rev().map(|i| (*i, false))) {
+        let Some((a, b, along, _)) = pair(&chain.segs, i).filter(|p| p.3 == right) else { continue };
+        if a.b == b.a || a.b.dist(b.a) > fuzz {
+            continue;
+        }
+        let ends = if (along.dot(b.a - a.b) > 0.0) == right { [a.b, b.a] } else { [b.a, a.b] };
+        let Some(x) = ends.into_iter().find(|x| meet_at(a, b, *x, fuzz)) else { continue };
+        if let Some(seg) = chain.segs.get_mut(i) {
+            *seg = Segment::Line(Line::new(a.a, x));
+        }
+        if let Some(seg) = chain.segs.get_mut((i + 1) % n) {
+            *seg = Segment::Line(Line::new(x, b.b));
+        }
+    }
+}
+
+/// Whether `a` and `b` lie along one line and run the same way.
+fn along_one_line(a: Line, b: Line) -> bool {
+    let holds = |l: Line, m: Line| {
+        let along = (l.b - l.a).normalized();
+        [m.a, m.b].iter().all(|p| along.cross(*p - l.a).abs() <= 1e-6)
+    };
+    holds(a, b) && holds(b, a) && (a.b - a.a).dot(b.b - b.a) > 0.0
 }
 
 /// Where the lines through `a` and `b` cross, worked out from their points taken in one order
@@ -431,6 +569,10 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
         "reverse" | "r" => pl.vertices = curves::reverse_vertices(&pl.vertices, pl.closed),
         "ltypegen" | "l" => pl.plinegen = bool_or(p, "on", !pl.plinegen),
         "join" | "j" => {
+            let kind = match p.get("joinType") {
+                None | Some(Value::Null) => JoinType::default(),
+                Some(v) => v.as_str().and_then(JoinType::named).ok_or_else(|| bad("pedit", "`joinType` must be extend, add or both"))?,
+            };
             set_polyline(s, h, pl, normal)?;
             let others: Vec<Handle> = p
                 .get("handles2")
@@ -438,7 +580,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
                 .and_then(Value::as_array)
                 .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
                 .unwrap_or_default();
-            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?.len();
+            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), kind, true)?.len();
             return Ok(json!({ "handle": h.hex(), "joined": n }));
         }
         "vertex" | "e" => {
@@ -523,13 +665,14 @@ pub(super) enum PPhase {
     VTangent,
     /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines, arcs and splines,
     /// the precision of a spline's straight segments, the options, the width for all, Join's fuzz
-    /// distance. One spline uses [`PPhase::SPrecision`] after the usual convert question.
+    /// distance and join type. One spline uses [`PPhase::SPrecision`] after the usual convert question.
     MSelect,
     MConvert,
     MPrecision,
     MMain,
     MWidth,
     MFuzz,
+    MJoinType,
     /// One spline, after Yes: how many straight segments replace it.
     SPrecision,
 }
@@ -563,6 +706,8 @@ pub(super) struct PeditM {
     /// Multiple: splines accepted at the convert question, waiting for the precision that turns
     /// them into straight segments.
     pub(super) msplines: Vec<Handle>,
+    /// Multiple: how Join closes a gap.
+    pub(super) join_type: JoinType,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
     pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
 }
@@ -658,7 +803,9 @@ impl Interactive for PeditM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_prompt(),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz | PPhase::MJoinType => {
+                self.multi_prompt()
+            }
             PPhase::Select => Prompt::new("Select polyline", Accept::POINT).kw(&["Multiple"]),
             PPhase::Convert => {
                 Prompt::new("Object selected is not a polyline. Do you want to turn it into one?", curves::KW).kw(&["Yes", "No"]).default("Y")
@@ -700,7 +847,9 @@ impl Interactive for PeditM {
             _ => None,
         };
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_input(s, i),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz | PPhase::MJoinType => {
+                self.multi_input(s, i)
+            }
             PPhase::Select => match i {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
@@ -870,7 +1019,7 @@ impl Interactive for PeditM {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
                     let before = self.history.len();
                     self.snapshot(s);
-                    let joined = match pedit_join(s, h, &hs, 0.0, true) {
+                    let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
                         Ok(joined) => joined,
                         Err(e) => {
                             self.history.truncate(before);

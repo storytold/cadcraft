@@ -42,8 +42,10 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
 /// Named-object-dictionary key of the XRECORD an autosave has when its visual styles in the older
-/// layout came from a file before 2013 ([`cadcraft_doc::foreign::Foreign::older_styles`]).
+/// layout came from a file before 2013 ([`cadcraft_doc::foreign::Foreign::older_styles`]), or, with
+/// the text [`OLDER_STYLES_LISTED`], when only those its 340 groups name did.
 pub(crate) const OLDER_STYLES_KEY: &str = "CADCRAFT_OLDERSTYLES";
+pub(crate) const OLDER_STYLES_LISTED: &str = "LISTED";
 /// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
 /// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
 /// meaning of its own, and a drawing that stores none is written without it.
@@ -1365,6 +1367,19 @@ pub(crate) fn dcs_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: ca
 pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
     let c = m.rotate(twist);
     if c.is_finite() { c } else { m }
+}
+
+/// [`dcs_center_to_model`] for a view from below, direction (0,0,-1): its display x axis runs
+/// along -X of the drawing. Turning by the twist and then mirroring is mirroring and then
+/// turning the other way.
+pub(crate) fn below_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: cadcraft_geom::Vec2) -> cadcraft_geom::Vec2 {
+    dcs_center_to_model(cadcraft_geom::Vec2::new(-c.x, c.y), -twist, target)
+}
+
+/// [`model_center_to_dcs`] for a view from below (the inverse of [`below_center_to_model`]).
+pub(crate) fn model_center_to_below(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
+    let c = model_center_to_dcs(m, -twist);
+    cadcraft_geom::Vec2::new(-c.x, c.y)
 }
 
 #[cfg(test)]

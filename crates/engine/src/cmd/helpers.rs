@@ -15,6 +15,22 @@ pub fn circle(c: Vec2, r: f64) -> EntityKind {
     EntityKind::Circle(cadcraft_doc::Circle { center: v3(c), radius: r.abs() })
 }
 
+/// A circle, arc or text, drawn at z = 0, moved to height `z`. Other objects are left alone.
+pub fn raised(mut k: EntityKind, z: f64) -> EntityKind {
+    match &mut k {
+        EntityKind::Circle(c) => c.center.z = z,
+        EntityKind::Arc(a) => a.center.z = z,
+        EntityKind::Text(t) => {
+            t.insert.z = z;
+            if let Some(p) = &mut t.align_pt {
+                p.z = z;
+            }
+        }
+        _ => {}
+    }
+    k
+}
+
 pub fn arc(a: &cadcraft_geom::Arc) -> EntityKind {
     arc_at(a, 0.0)
 }

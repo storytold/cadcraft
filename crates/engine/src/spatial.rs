@@ -101,7 +101,7 @@ struct Context {
     textsize: u64,
     text_styles: Vec<TextStyle>,
     /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension that moves its text off the
-    /// line measures as drawn ([`crate::select::pick_bounds`]).
+    /// line, and a tolerance frame, measure as drawn ([`crate::select::pick_bounds`]).
     fonts: [u64; 3],
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
@@ -426,11 +426,12 @@ fn cached(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
     Some(ix)
 }
 
-/// An index of `store` built afresh. The most recent index is the likeliest ancestor of this
-/// store (one edit ago): its unchanged chunks are reused. Built outside the lock so other
+/// An index of `store` built afresh. The most recent index that measures as `d` does is the
+/// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. The very last
+/// one may measure at another annotation scale ([`crate::DocState::pick_doc`]). Built outside the lock so other
 /// threads aren't blocked.
 fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last().cloned();
+    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d)).cloned();
     SpatialIndex::build_from(d, store, prev.as_deref())
 }
 

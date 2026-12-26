@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, TextStyle, XrefStatus};
 use serde::Serialize;
 use serde_json::Value;
@@ -72,6 +73,26 @@ fn names(d: &Drawing, sym: Sym) -> Vec<String> {
     }
 }
 
+/// What the host's file keeps for dependent symbol `old` (xdata, extension dictionary, reactors)
+/// follows it to `new`. With `merge` the kept data of the host's own `new` stays and `old`'s goes;
+/// kept references to `old` name `new` either way.
+fn rename_kept(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
+    let kind = match sym {
+        Sym::Layer => "LAYER",
+        Sym::Linetype => "LTYPE",
+        Sym::Style => "STYLE",
+        Sym::DimStyle => "DIMSTYLE",
+        // A block's contents come from the referenced file on every load, so the host's data for
+        // it doesn't describe them; multileader and table styles aren't table records.
+        Sym::Block | Sym::MLeaderStyle | Sym::TableStyle => return,
+    };
+    let key = (kind.to_string(), old.trim().to_ascii_uppercase());
+    if merge && d.foreign.records.contains_key(&key) {
+        Arc::make_mut(&mut d.foreign).records.remove(&key);
+    }
+    Foreign::rename_shared(&mut d.foreign, &[kind], old, new);
+}
+
 /// Rename symbol `old` of table `sym` to `new`, or drop it (`merge`: `new` already exists, Insert type).
 fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     macro_rules! table {
@@ -83,6 +104,7 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
             }
         }};
     }
+    rename_kept(d, sym, old, new, merge);
     match sym {
         Sym::Layer => {
             table!(d.layers);
@@ -178,6 +200,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
             l.linetype = n;
         }
     }
+    // The copies of the layers LAYERP and LAYUNISO keep name the linetypes too.
+    crate::cmd::layer::rename_linetypes_in_copies(d, |name| get(Sym::Linetype, name));
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;

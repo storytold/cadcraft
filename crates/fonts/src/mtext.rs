@@ -8,12 +8,18 @@ pub(crate) mod para;
 
 pub use cadcraft_geom::plain_mtext;
 
-/// A colour set inline with `\C` (ACI) or `\c` (24-bit RGB as 0xRRGGBB).
+/// A colour set inline with `\C` (ACI) or `\c` (true colour, here as 0xRRGGBB; see [`swap_red_blue`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MTextColor {
     /// 1..=255, or 256 for ByLayer (`\C256;`): the layer's colour, whatever the object's own.
     Aci(u16),
     Rgb(u32),
+}
+
+/// Turns the number of a `\c` code into 0xRRGGBB, and back. The code has blue in the high byte and
+/// red in the low one, the other way round from DXF group 420: `\c255;` is red.
+pub fn swap_red_blue(v: u32) -> u32 {
+    (v << 8).swap_bytes()
 }
 
 /// MTEXT layout parameters.
@@ -335,7 +341,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
             }
             Token::Argument('c', a) => {
                 if let Ok(v) = a.trim().parse::<u32>() {
-                    derive(&mut fmts, &mut cur, &|f| f.color = Some(MTextColor::Rgb(v & 0xFF_FFFF)));
+                    derive(&mut fmts, &mut cur, &|f| f.color = Some(MTextColor::Rgb(swap_red_blue(v))));
                 }
             }
             Token::Argument('A', a) => {
@@ -1367,8 +1373,9 @@ mod tests {
         let cols: Vec<Option<MTextColor>> = l.pieces.iter().map(|p| p.color).collect();
         assert_eq!(cols.first(), Some(&Some(MTextColor::Aci(256))), "ByLayer is kept");
         assert!(cols.iter().skip(1).all(Option::is_none), "ByBlock and out of range use the object's colour: {cols:?}");
-        let l = lay("\\c16711680;R", 0.0);
-        assert_eq!(l.pieces.first().map(|p| p.color), Some(Some(MTextColor::Rgb(0x00FF_0000))));
+        // 33023 is 0x0080FF: blue 0, green 128, red 255.
+        let l = lay("\\c33023;O", 0.0);
+        assert_eq!(l.pieces.first().map(|p| p.color), Some(Some(MTextColor::Rgb(0x00FF_8000))));
     }
 
     #[test]

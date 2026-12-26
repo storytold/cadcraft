@@ -1,9 +1,9 @@
 //! TOLERANCE (#420): feature control frames from the JSON form and the command line, edited by
 //! MOVE / ROTATE / MIRROR, exploded into plain geometry and text, hostile input refused.
 
-use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Tolerance};
-use cadcraft_engine::geom::Vec3;
+use cadcraft_engine::doc::{EntityKind, Space, Tolerance};
+use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
+use cadcraft_engine::{Session, render, select};
 use serde_json::json;
 
 fn tolerance(s: &Session) -> (String, Tolerance) {
@@ -149,4 +149,81 @@ fn hostile_params_are_refused_without_panicking() {
             let _ = s.execute("explode", &json!({ "handles": [tolerance(&s).0] }));
         }
     }
+}
+
+/// A drawing with one frame placed by `p` over the default ones, with the text style's width factor.
+fn framed(width_factor: f64, p: serde_json::Value) -> Session {
+    let mut s = Session::new();
+    for st in &mut *s.doc_mut().unwrap().text_styles {
+        st.width_factor = width_factor;
+    }
+    let mut params = json!({ "at": [0, 0], "symbol": "position", "tol1": "0.1" });
+    params.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+    s.execute("tolerance", &params).unwrap();
+    s
+}
+
+/// The upright box around the frame as it is drawn.
+fn drawn(s: &Session) -> Bounds2 {
+    let d = s.doc().unwrap();
+    let list = render::build_entities(d, d.model.iter().map(|e| &**e), &render::Options::default());
+    Bounds2::from_points(list.prims.iter().flat_map(|p| list.points(p).iter().copied()))
+}
+
+fn fenced(s: &Session, a: (f64, f64), b: (f64, f64)) -> bool {
+    let d = s.doc().unwrap();
+    !select::select_fence(d, &Space::Model, &[Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)]).is_empty()
+}
+
+fn clicked(s: &Session, x: f64, y: f64) -> bool {
+    select::pick(s.doc().unwrap(), &Space::Model, Vec2::new(x, y), 0.01).is_some()
+}
+
+/// A fence, a click and a window take a frame where it is drawn, whatever its text style's width
+/// factor and however wide its letters are (#4095).
+#[test]
+fn a_frame_is_selected_where_it_is_drawn() {
+    for (width_factor, tol1) in [(1.0, "0.1"), (2.0, "0.1"), (0.5, "0.1"), (1.0, "MMMMMM"), (1.0, "iiiiii")] {
+        let s = framed(width_factor, json!({ "tol1": tol1 }));
+        let (case, b) = (format!("factor {width_factor}, {tol1}"), drawn(&s));
+        let (x, y) = (b.max.x, b.center().y);
+        assert!(fenced(&s, (x, y - 1.0), (x, y + 1.0)), "{case}: along the right side");
+        assert!(fenced(&s, (x - 0.02, y - 1.0), (x - 0.02, y + 1.0)), "{case}: across it");
+        assert!(!fenced(&s, (x + 0.02, y), (x + 1.0, y)), "{case}: beside it");
+        assert!(clicked(&s, x - 0.05, y) && !clicked(&s, x + 0.05, y), "{case}: a click");
+        let window = |right: f64| {
+            select::select_window(s.doc().unwrap(), &Space::Model, Bounds2::new(b.min - Vec2::new(0.1, 0.1), Vec2::new(right, b.max.y + 0.1)), false)
+        };
+        assert_eq!((window(x + 0.01).len(), window(x - 0.01).len()), (1, 0), "{case}: a window");
+    }
+}
+
+/// The empty corners of the upright box around a turned frame, and the room beside a line shorter
+/// than the next, are not the frame.
+#[test]
+fn a_frame_is_not_selected_beside_its_lines() {
+    let s = framed(1.0, json!({ "rotation": 45, "datums": ["A", "B"] }));
+    let b = drawn(&s);
+    let (mid, corner) = (b.center(), Vec2::new(b.max.x, b.min.y));
+    assert!(clicked(&s, mid.x, mid.y));
+    assert!(!clicked(&s, corner.x, corner.y) && !fenced(&s, (corner.x - 0.1, corner.y - 1.0), (corner.x - 0.1, corner.y + 0.1)));
+
+    let s = framed(1.0, json!({ "line2": { "symbol": "flatness", "tol1": "0.1", "tol2": "0.2", "datums": ["A"] } }));
+    let b = drawn(&s);
+    let (x, h) = (b.max.x - 0.05, b.height());
+    assert!(clicked(&s, x, b.min.y + h * 0.25), "on the longer line");
+    assert!(!clicked(&s, x, b.max.y - h * 0.25), "over it, beside the shorter one");
+    assert!(!fenced(&s, (x, b.max.y - h * 0.25), (x, b.max.y + 1.0)));
+}
+
+/// A block reference finds the frame in it at the same width.
+#[test]
+fn a_wide_frame_in_a_block_is_selected() {
+    let mut s = framed(2.0, json!({ "tol1": "MMMM" }));
+    let h = tolerance(&s).0;
+    s.execute("block", &json!({ "name": "F", "base": [0, 0], "handles": [h], "keep": "convert" })).unwrap();
+    let b = drawn(&s);
+    let (x, y) = (b.max.x, b.center().y);
+    assert!(fenced(&s, (x, y - 1.0), (x, y + 1.0)));
+    assert!(!fenced(&s, (x + 0.02, y), (x + 1.0, y)));
 }

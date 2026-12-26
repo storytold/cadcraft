@@ -43,6 +43,7 @@ const NO_OR: &[&str] = &[
     "Enter an option",
     "Enter an option to change",
     "Enter attribute visibility setting",
+    "Enter join type",
     "Enter justification",
     "Enter layout option",
     "Enter leader format option",
@@ -383,6 +384,11 @@ pub trait Interactive: Send {
     }
     /// Whether the pending point identifies a vertex directly under the pointer.
     fn picks_raw_vertex(&self) -> bool {
+        false
+    }
+
+    /// This command has an open undo batch: independent undoable edits must wait until it ends.
+    fn exclusive_undo_batch(&self) -> bool {
         false
     }
 

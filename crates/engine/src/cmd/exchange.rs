@@ -19,7 +19,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
-use super::file::ImageBackground;
+use super::file::{ImageBackground, ImageOptions};
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
 
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -145,14 +145,25 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if asked_background.is_some() && format != "svg" {
         return Err(bad("export", "`background` applies to SVG files only"));
     }
+    let true_size = match p.get("trueSize").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("export", "`trueSize` must be true or false"))?,
+    };
+    if true_size && format != "svg" {
+        return Err(bad("export", "`trueSize` applies to SVG files only"));
+    }
     super::file::update_room_labels(s)?;
-    let (bytes, notes) = if opts.version.is_some() || opts.binary {
+    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(s.doc()?)) } else { None } };
+    let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
         (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file, background).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, s.doc()?, &file, image).map_err(|e| bad("export", e))?
     };
+    if true_size && s.doc()?.header.i64("INSUNITS", 0) == 0 {
+        notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
+    }
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
         Some(path) => {
@@ -381,7 +392,9 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     // After the model space's objects: a dictionary's link to one of them follows it to its copy.
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &placed);
     roomtag::relink(&mut d, &placed.into_iter().collect::<Vec<_>>());
+    let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
+    notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
