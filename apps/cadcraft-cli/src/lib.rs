@@ -281,6 +281,37 @@ mod tests {
         assert_eq!(returned_handle(&s, &json!({"handles": [ha.hex(), hb.hex()]})), Some(hb));
     }
 
+    /// The references a sync reports as conflicts are a diagnosis, not what the command returned to
+    /// act on: `{last}` stays with the handle before it (#4403).
+    #[test]
+    fn attribute_conflicts_are_not_returned_handles() {
+        let mut s = Session::empty();
+        s.new_drawing(false);
+        let def = s.execute("attdef", &json!({"tag": "A", "default": "a", "at": [0, 0], "height": 1.0})).unwrap();
+        let def = returned_handle(&s, &def).expect("ATTDEF returns its handle");
+        s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [def.hex()], "keep": "delete"})).unwrap();
+        let r = s.execute("insert", &json!({"name": "B", "at": [0, 0], "attribs": {"A": "one"}})).unwrap();
+        let h = returned_handle(&s, &r).expect("INSERT returns its handle");
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let cadcraft_engine::doc::EntityKind::Insert(i) = &mut e.kind else { panic!("not an insert") };
+                let mut a = i.attribs[0].clone();
+                a.text.value = "other".into();
+                i.attribs.push(a);
+            })
+            .unwrap();
+        for (id, p) in [
+            ("attsync", json!({"name": "B", "check": true})),
+            ("battman", json!({"name": "B", "action": "sync", "check": true})),
+            ("attsync", json!({"name": "B"})),
+        ] {
+            let r = s.execute(id, &p).unwrap();
+            assert!(r["conflicts"].to_string().contains(&h.hex()), "{id} names the reference: {r}");
+            assert_eq!(returned_handle(&s, &r), None, "{id}: {r}");
+        }
+    }
+
     #[test]
     fn default_framing_is_extents() {
         // convert: nothing ran, always the extents.
