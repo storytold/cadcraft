@@ -467,3 +467,31 @@ fn what_is_told_of_a_placement_is_what_shows() {
     app.logic(&egui::Context::default());
     assert!((shown(&app), app.session.state().unwrap().view()) == before, "{}", shown(&app));
 }
+
+/// Review of #4532: a reference inside the file, on a layer turned off, still shows its objects on
+/// other layers.
+#[test]
+fn a_nested_reference_on_a_layer_turned_off_still_counts() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let handles = |app: &CadApp| -> Vec<String> { app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect() };
+    app.session.execute("layer.new", &json!({ "name": "walls", "current": true })).unwrap();
+    app.session.execute("line", &json!({ "points": [[0, 0], [5, 5]] })).unwrap();
+    let h = handles(&app);
+    app.session.execute("block", &json!({ "name": "inner", "base": [0, 0], "handles": h, "keep": "delete" })).unwrap();
+    app.session.execute("layer.new", &json!({ "name": "refs", "current": true })).unwrap();
+    app.session.execute("insert", &json!({ "name": "inner", "at": [0, 0] })).unwrap();
+    let h = handles(&app);
+    app.session.execute("block", &json!({ "name": "part", "base": [0, 0], "handles": h, "keep": "delete" })).unwrap();
+    app.session.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    app.session.execute("layer.set", &json!({ "name": "refs", "on": false })).unwrap();
+    let dir = TempDir::new("insert-drawing-nested");
+    app.run("ui.insert.drawing", json!({ "path": dir.file("part.dwg", b"") })).unwrap();
+    app.session.input(Input::Point(Vec2::ZERO)).unwrap();
+    defaults(&mut app);
+    assert!(!shown(&app).contains("off or frozen"), "{}", shown(&app));
+    app.session.execute("layer.set", &json!({ "name": "walls", "on": false })).unwrap();
+    app.run("ui.insert.drawing", json!({ "path": dir.file("part.dwg", b"") })).unwrap();
+    app.session.input(Input::Point(Vec2::ZERO)).unwrap();
+    defaults(&mut app);
+    assert!(shown(&app).contains("off or frozen"), "{}", shown(&app));
+}

@@ -4,7 +4,7 @@
 //! far from everything else put it out of sight or make it a speck, and the command then ended as
 //! if it had done nothing.
 
-use cadcraft_engine::doc::{Block, BlockBoundsCache, Drawing, EntityKind, Insert, entity_bounds_cached};
+use cadcraft_engine::doc::{Block, BlockBoundsCache, Drawing, EntityKind, Insert, entity_bounds_cached, extent_bounds_cached};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 
 use crate::CadApp;
@@ -99,8 +99,14 @@ pub(crate) fn main_bounds(d: &Drawing, block: &Block, on_zero: bool) -> Bounds2 
     let boxes: Vec<Bounds2> = block
         .entities
         .iter()
-        .filter(|e| if e.common.layer == "0" { on_zero && e.common.visible && !d.is_hidden_object(e.handle) } else { d.is_visible(e) })
-        .map(|e| entity_bounds_cached(d, e, 0, &mut cache))
+        .filter(|e| match &e.kind {
+            _ if e.common.layer == "0" => on_zero && e.common.visible && !d.is_hidden_object(e.handle),
+            // A reference on a layer turned off still draws its objects on other layers.
+            EntityKind::Insert(_) => d.in_extents(e),
+            _ => d.is_visible(e),
+        })
+        // What is drawn leaves out nested layers turned off, the extents a clip's hidden frame.
+        .map(|e| if extent_bounds_cached(d, e, &mut cache).is_empty() { Bounds2::EMPTY } else { entity_bounds_cached(d, e, 0, &mut cache) })
         .filter(|b| !b.is_empty())
         .collect();
     without_strays(&boxes)
