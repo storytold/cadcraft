@@ -258,6 +258,29 @@ fn a_refused_command_does_not_take_the_window_from_the_repeat() {
     assert!(shown(&h) && h.state().session.image_adjust().is_some());
 }
 
+/// A LISP routine that waited while the window was used, and ran a command of its own after it, leaves
+/// the window to the repeat.
+#[test]
+fn a_routine_that_ends_later_does_not_take_the_window_from_the_repeat() {
+    let (mut h, [a, _]) = harness();
+    h.state_mut().cmdline("(defun c:waits () (getpoint \"Point: \") (command \"_.CIRCLE\" '(5 5) 1) (princ))");
+    h.state_mut().cmdline("waits");
+    h.state_mut().session.set_selection(vec![a]);
+    h.state_mut().start("imageadjust");
+    h.run_steps(3);
+    assert!(shown(&h));
+    assert!(h.state_mut().session.commit_image_adjust().unwrap());
+    h.run_steps(3);
+    h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::ZERO)).unwrap();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!((app.session.prompting(), app.session.doc().unwrap().model.len()), (false, 3), "the routine drew its circle and ended");
+    app.session.set_selection(vec![a]);
+    app.cmdline("");
+    h.run_steps(3);
+    assert!(shown(&h));
+}
+
 /// Reset wins over an answer that is still being worked out, also when everything was reset before.
 #[test]
 fn a_second_reset_wins_over_an_answer_still_worked_out() {

@@ -124,6 +124,15 @@ pub struct Session {
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
+    /// How many commands a person started ([`Origin::Person`], transparent ones left out): a
+    /// routine that waits for an answer while one starts does not take Repeat back at its end.
+    person_starts: u64,
+    /// The command the latest of those starts ran: Repeat goes back to it when a routine that
+    /// waited meanwhile ends. With its number in `commands_started`.
+    person_last: Option<(String, u64)>,
+    /// The LISP command `last_command` names and the drawing that defines it: another drawing's
+    /// routine of that name is not what Repeat runs ([`Session::repeat_command`]).
+    repeat_lisp: Option<(String, u64)>,
     /// How many inputs the session was given ([`Session::input`]): answers to a running command or
     /// to a LISP routine waiting for one, and the Enter that repeats the last command.
     pub inputs: u64,
@@ -160,6 +169,8 @@ pub struct Session {
     echoed: u64,
     /// The message of the first input a running command refused ([`Session::take_refusal`]).
     refusal: Option<String>,
+    /// How many inputs a running command has refused, whoever gave them ([`Session::refuse`]).
+    refusals: u64,
     pub last_command: Option<String>,
     /// The number in `commands_started` of the start that set `last_command`: a command that was refused is counted
     /// there too, but Enter does not repeat it.
@@ -301,6 +312,9 @@ impl Session {
             room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
+            person_starts: 0,
+            person_last: None,
+            repeat_lisp: None,
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,
@@ -313,6 +327,7 @@ impl Session {
             log: Vec::new(),
             echoed: 0,
             refusal: None,
+            refusals: 0,
             last_command: None,
             last_command_number: 0,
             last_paste_table: None,
@@ -448,6 +463,7 @@ impl Session {
     /// Report an input the running command does not take; the command keeps asking.
     pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
         let m = msg.into();
+        self.refusals = self.refusals.wrapping_add(1);
         // What a LISP routine feeds a command itself is not an input of the person or client.
         if !self.program_input {
             self.refusal.get_or_insert_with(|| m.clone());

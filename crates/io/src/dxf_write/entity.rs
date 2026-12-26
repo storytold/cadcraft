@@ -586,7 +586,7 @@ fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
-        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+        if let Some(k) = cx.kept_table(d, e, t) {
             // As read, but for the handles of the style and the block, which are this file's.
             for g in &k.groups {
                 match g.code {
@@ -882,7 +882,12 @@ fn write_viewport_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper:
         // Within one turn, so a hostile twist (from JSON or MCP) writes a sane angle.
         let twist = cadcraft_geom::norm_angle(v.view_twist());
         // The view centre in display coordinates (turned by the twist).
-        w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        if v.from_below {
+            w.p2(12, dxf_ext::model_center_to_below(v.view_center, twist));
+            w.p(16, Vec3::new(0.0, 0.0, -1.0));
+        } else {
+            w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        }
         w.f(45, v.view_height);
         // View twist (degrees), when the viewport has one.
         if twist != 0.0 {

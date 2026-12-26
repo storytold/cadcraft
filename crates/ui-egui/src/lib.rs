@@ -50,6 +50,7 @@ mod panel_state;
 mod renamedlg;
 pub mod spacemouse;
 pub mod switch;
+mod tab_wheel;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
 pub mod textdlg;
 // The External References palette.
@@ -441,6 +442,8 @@ pub struct CadApp {
     shown_animations: Option<bool>,
     pub frame_ms: f64,
     pub quit_requested: bool,
+    /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
+    pub(crate) close_dialog: dialogs::Close,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -588,6 +591,7 @@ impl CadApp {
             shown_animations: None,
             frame_ms: 0.0,
             quit_requested: false,
+            close_dialog: dialogs::Close::No,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -815,20 +819,49 @@ impl CadApp {
 
     /// [`CadApp::start`], also returning the error echoed when the command is refused.
     fn start_or_error(&mut self, name: &str) -> Option<String> {
-        if clipboard::defer(self, name, None) {
+        // A LISP `c:` command beats the alias a dialog or clipboard route would take (also for a
+        // repeated command: `last_command` can now be such an alias).
+        // The app's own commands (ui.quit…) are not aliases: a routine of that name does not take them.
+        let lower = name.to_ascii_lowercase();
+        let own = app_owns_name(&lower);
+        let lisp_wins = !own && self.session.lisp_command_beats_alias(name);
+        if !lisp_wins && clipboard::defer(self, name, None) {
             return None;
         }
         // Starting another command drops a paste still waiting for the clipboard.
         if !self.paste.running {
             self.paste.cancel();
         }
-        if menus::run_ui_command(self, name, &Value::Null).is_some() {
+        // The app's own names answer in any case here, as they do typed.
+        let ui_name = if own { lower.as_str() } else { name };
+        if !lisp_wins && menus::run_ui_command(self, ui_name, &Value::Null).is_some() {
             return None;
+        }
+        if unknown_app_name(&lower) {
+            let error = cadcraft_engine::EngineError::UnknownCommand(name.to_string()).to_string();
+            self.session.echo(error.clone());
+            return Some(error);
         }
         self.sync_bars();
         let error = self.session.start(name).err()?.to_string();
         self.session.echo(error.clone());
         Some(error)
+    }
+
+    /// Run again what Repeat offers. A routine of the drawing goes to the engine as it is: one
+    /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler.
+    pub(crate) fn repeat(&mut self, name: &str) {
+        let routine = cadcraft_engine::cmd::find_command(name).is_none() && self.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name));
+        if !routine {
+            return self.start(name);
+        }
+        if !self.paste.running {
+            self.paste.cancel();
+        }
+        self.sync_bars();
+        if let Err(e) = self.session.start(name) {
+            self.session.echo(e.to_string());
+        }
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -850,11 +883,12 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
-            && let Some(name) = self.session.last_command.clone()
+            && let Some(name) = self.session.repeat_command().map(str::to_string)
             && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
             return self.start_or_error(&name);
         }
+        let mut unknown = None;
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
@@ -865,6 +899,9 @@ impl CadApp {
             let name = cadcraft_engine::keyboard::latin_keys(first)
                 .filter(|_| !self.session.greek_word_is_a_command(first))
                 .unwrap_or_else(|| first.to_ascii_lowercase());
+            // A command the drawing's LISP defines beats an alias of its name, here as in the engine:
+            // the interface's dialogs and the clipboard must not take the alias first.
+            let lisp_wins = !first.starts_with('\'') && !app_owns_name(&name.to_ascii_lowercase()) && self.session.lisp_command_beats_alias(&name);
             // A typed command drops a paste still waiting for the clipboard (a typed paste is held anew below).
             if !first.is_empty() && !self.paste.running {
                 self.paste.cancel();
@@ -881,7 +918,7 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
                 // say the name was not used rather than drop it unseen. `name` is the command as it
                 // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
@@ -893,12 +930,18 @@ impl CadApp {
                 }
                 return None;
             }
+            if !json_form && unknown_app_name(&name) {
+                unknown = Some(cadcraft_engine::EngineError::UnknownCommand(first.to_string()));
+            }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
-            if text.trim() == first && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {
+            if text.trim() == first && !lisp_wins && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {
                 return None;
             }
         }
-        let r = self.session.cmdline(text);
+        let r = match unknown {
+            Some(e) => Err(e),
+            None => self.session.cmdline(text),
+        };
         self.sync_bars();
         let e = match (r, fallback) {
             (Ok(()), _) => return None,
@@ -1721,6 +1764,18 @@ impl CadApp {
         capture::note_identity(self, ctx);
         ctx.request_repaint();
     }
+}
+
+/// A name the app itself handles (`ui.*` commands and the few UI-only names without that prefix):
+/// a routine of that name does not take it, as it does not take a built-in command's own name.
+fn app_owns_name(lower: &str) -> bool {
+    lower.starts_with("ui.") || lower == "textscr"
+}
+
+/// A `ui.` name no command has: it is still the app's, so the engine is not asked for a routine
+/// of that name (`_ui.name` runs one).
+fn unknown_app_name(lower: &str) -> bool {
+    lower.starts_with("ui.") && cadcraft_engine::cmd::find_command(lower).is_none()
 }
 
 /// Ask for a painted frame while no frame is being painted. Native eframe honours the viewport
