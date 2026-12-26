@@ -1077,8 +1077,8 @@ fn insert_fill_hits_polygon(d: &Drawing, e: &Entity, poly: &[Vec2], tol: f64, fr
 /// Whether a turned crossing window (`poly`, its box `pb`) lies inside what `e` fills without
 /// touching its outline: plain text, a blank MTEXT's frame, a SOLID or a TRACE, as the box of
 /// [`in_window_in`] does.
-fn turned_window_inside(d: &Drawing, e: &Entity, eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
-    if blank_mtext_box(d, e).is_some_and(|frame| frame.contains_box(pb)) {
+fn turned_window_inside(d: &Drawing, e: &Entity, tab: Option<&str>, eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
+    if blank_mtext_box(d, e, tab).is_some_and(|frame| frame.contains_box(pb)) {
         return true;
     }
     if !eb.contains_box(pb) {
@@ -1146,7 +1146,7 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
         Some(outline) => point_in_polygon(outline, p),
         None => filled && view.entity_bounds(d, e).contains(p),
     };
-    if inside || in_blank_mtext(d, e, p) || in_text(d, e, view, tol, p) {
+    if inside || in_blank_mtext(d, e, p, view.tab()) || in_text(d, e, view, tol, p) {
         best = 0.0;
     }
     // A solid hatch fills its loops with odd parity under its island style, as it is drawn, not
@@ -1689,14 +1689,19 @@ fn is_blank_mtext(t: &cadcraft_doc::MText) -> bool {
 /// multileader's text about its landing). `None` for any other entity, a multileader without text
 /// content, a blank MTEXT without a usable position, or an annotative one the current annotation
 /// scale hides.
-fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
+fn blank_mtext_frame(d: &Drawing, e: &Entity, tab: Option<&str>) -> Option<(Vec2, f64, [f64; 4])> {
     // Kind and blankness first: scaling clones the entity, so only blank text pays for it.
     let text = match &e.kind {
         EntityKind::MText(t) => t,
         EntityKind::MLeader(m) => m.text.as_ref()?,
         _ => return None,
     };
-    if !is_blank_mtext(text) {
+    if !is_blank_mtext(text)
+        || (matches!(e.kind, EntityKind::MText(_))
+            && tab
+                .and_then(|tab| d.foreign.text_field(e.handle)?.in_contents(&text.contents, tab))
+                .is_some_and(|s| !cadcraft_geom::is_blank_mtext(&s)))
+    {
         return None;
     }
     // As it is drawn: at the current scale, where that scale places it.
@@ -1747,16 +1752,16 @@ fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
 /// The box around a blank MTEXT's turned frame (a top-level MTEXT or a multileader's MTEXT
 /// content), for the spatial index and windows (a crossing window may catch a little extra near a
 /// corner, as it does for other text).
-fn blank_mtext_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-    let (o, rot, [x0, x1, y0, y1]) = blank_mtext_frame(d, e)?;
+fn blank_mtext_box(d: &Drawing, e: &Entity, tab: Option<&str>) -> Option<Bounds2> {
+    let (o, rot, [x0, x1, y0, y1]) = blank_mtext_frame(d, e, tab)?;
     let corners = [Vec2::new(x0, y1), Vec2::new(x1, y1), Vec2::new(x1, y0), Vec2::new(x0, y0)];
     Some(Bounds2::from_points(corners.map(|c| o + c.rotate(rot))))
 }
 
 /// Whether `p` is on a blank MTEXT or a multileader's blank MTEXT content: inside its box turned
 /// with the text, not the larger box around it.
-fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
-    let Some((o, rot, [x0, x1, y0, y1])) = blank_mtext_frame(d, e) else { return false };
+fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2, tab: Option<&str>) -> bool {
+    let Some((o, rot, [x0, x1, y0, y1])) = blank_mtext_frame(d, e, tab) else { return false };
     let q = (p - o).rotate(-rot);
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
@@ -1799,7 +1804,7 @@ pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
         return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
     }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
-    match blank_mtext_box(d, e) {
+    match blank_mtext_box(d, e, None) {
         Some(frame) => drawn.union(&frame),
         None => drawn,
     }
@@ -1939,7 +1944,7 @@ fn drawn_text_box(d: &Drawing, e: &Entity, tab: Option<&str>) -> Option<Vec<Vec2
 fn drawn_text_placed(d: &Drawing, e: &Entity, tab: Option<&str>) -> Option<(Vec<Vec<Vec2>>, f64, Option<Vec2>)> {
     match &e.kind {
         EntityKind::Text(_) | EntityKind::AttDef(_) => {}
-        EntityKind::MText(t) if !is_blank_mtext(t) => {}
+        EntityKind::MText(_) => {}
         _ => return None,
     }
     let scaled;
@@ -1979,7 +1984,11 @@ fn drawn_text_placed(d: &Drawing, e: &Entity, tab: Option<&str>) -> Option<(Vec<
                 contents: shown.unwrap_or_else(|| t.contents.clone()),
                 ..t.clone()
             });
-            let strokes = cadcraft_render::layout_mtext_entity(d, changed.as_ref().unwrap_or(t)).strokes;
+            let shown = changed.as_ref().unwrap_or(t);
+            if is_blank_mtext(shown) {
+                return None;
+            }
+            let strokes = cadcraft_render::layout_mtext_entity(d, shown).strokes;
             (strokes, if rotation.is_finite() { rotation } else { 0.0 }, None)
         }
         _ => return None,
@@ -2258,7 +2267,7 @@ fn in_window_in<'a>(
         return true;
     }
     // Likewise inside a blank MTEXT's frame (a multileader's too), where picking also selects it.
-    if blank_mtext_box(d, e).is_some_and(|frame| frame.contains_box(bx)) {
+    if blank_mtext_box(d, e, view.tab()).is_some_and(|frame| frame.contains_box(bx)) {
         return true;
     }
     // SOLID/TRACE are filled polygons. A crossing window wholly within the
@@ -2555,7 +2564,7 @@ fn polygon_hits(d: &Drawing, space: &Space, sight: Sight<'_>, poly: &[Vec2], cro
             hit = window_drawn_polylines(d, e, &view, tol).is_some_and(|polys| test(&polys));
         }
         if !hit && turned_window && crossing {
-            hit = turned_window_inside(d, e, &eb, &pb, poly)
+            hit = turned_window_inside(d, e, view.tab(), &eb, &pb, poly)
                 || (boxed && matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_polygon(d, e, poly, tol, view.frozen(), view.tab()));
         }
         if hit {
@@ -3318,7 +3327,7 @@ mod tests {
         let blank = d.add(&Space::Model, common(), mtext_at(" ", 1, 0.0)).unwrap();
         for (h, framed) in [(text, false), (line, false), (blank, true)] {
             let e = d.entity(h).unwrap();
-            assert_eq!(blank_mtext_frame(&d, e).is_some(), framed);
+            assert_eq!(blank_mtext_frame(&d, e, None).is_some(), framed);
         }
     }
 
@@ -4066,7 +4075,7 @@ mod hatch_pattern_pick_tests {
             .unwrap();
             let d = &*d;
             let e = d.entity(h).unwrap();
-            let frame = blank_mtext_box(d, e).expect("a blank multileader has a frame");
+            let frame = blank_mtext_box(d, e, None).expect("a blank multileader has a frame");
             let bx = entity_bounds(d, e, 0).union(&frame).expand(0.01);
             assert!(select_window(d, &Space::Model, bx, false).contains(&h), "scale {scale}");
         }

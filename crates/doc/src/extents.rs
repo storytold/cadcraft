@@ -1178,7 +1178,6 @@ fn bounds_in<'a>(
 ) -> Bounds2 {
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
-        EntityKind::MText(t) if cadcraft_geom::is_blank_mtext(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) => {
             // A CTAB field takes the room of the name it shows on the tab measured.
@@ -1196,6 +1195,9 @@ fn bounds_in<'a>(
             let shown = scope.tab.and_then(|tab| d.foreign.text_field(e.handle)?.in_contents(&t.contents, tab));
             let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
             let contents = shown.unwrap_or_else(|| t.contents.clone());
+            if cadcraft_geom::is_blank_mtext(&contents) {
+                return Bounds2::EMPTY;
+            }
             mtext_box(d, &crate::MText { rotation, contents, ..t.clone() })
         }
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),

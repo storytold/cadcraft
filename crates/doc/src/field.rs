@@ -16,7 +16,7 @@ use crate::{Handle, RawTag};
 pub const MAX_CODE: usize = 64 * 1024;
 /// The most objects taken out with one field ([`Foreign::drop_text_field`]).
 const MAX_GONE: usize = 4 * MAX_CHILDREN;
-/// The most child fields of one field read.
+/// The most child fields expanded into one field code.
 const MAX_CHILDREN: usize = 64;
 /// The most places in an MTEXT's contents tried for the one that displays the cached text.
 const MAX_PLACES: usize = 8;
@@ -241,7 +241,7 @@ impl Links {
 
     /// Whether the field of `t` can still be taken from its text; a text that has to keep it is
     /// counted as staying ([`Self::keep`]).
-    fn still_drops(&mut self, t: &mut Target) -> bool {
+    fn still_drops(&mut self, t: &mut Target, protected: &mut HashSet<Handle>) -> bool {
         // A dictionary another text keeps: this one only lets go of it.
         let shared = self.staying.get(&t.xdict).is_some_and(|&n| n > 0);
         // The field dictionary's links back to its owner and reactors go with it, or are
@@ -250,6 +250,7 @@ impl Links {
         let back = !t.orphans || t.handed_over;
         let keeps = !shared && self.linked_outside(t, back);
         if keeps {
+            protected.insert(t.xdict);
             self.keep(&t.owner);
         }
         !keeps
@@ -463,19 +464,16 @@ impl Foreign {
             }
             let uncached = self.object(field).is_some_and(|o| {
                 o.tags.iter().find(|t| t.code == 301).is_none_or(|t| t.value.is_empty())
-                    && !child_handles(o).any(|c| *cache.child_shows.entry(c).or_insert_with(|| self.has_cached_text(c)))
+                    // Expansion stops at MAX_CHILDREN, but any child can hold cached text.
+                    // Scan each parent once and memoize only actual fields, never dangling links.
+                    && !child_handles(o).any(|c| {
+                        let Some(child) = self.object(c).filter(|o| o.kind.eq_ignore_ascii_case("FIELD")) else { return false };
+                        *cache.child_shows.entry(c).or_insert_with(|| child.tags.iter().find(|t| t.code == 301).is_some_and(|t| !t.value.is_empty()))
+                    })
             });
             cache.uncached.insert(field, uncached);
             uncached
         })
-    }
-
-    /// Whether the field object `h` has cached text, read or not: a code this reader refuses
-    /// does not take the text away.
-    fn has_cached_text(&self, h: Handle) -> bool {
-        self.object(h)
-            .filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
-            .is_some_and(|o| o.tags.iter().find(|t| t.code == 301).is_some_and(|t| !t.value.is_empty()))
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
@@ -498,8 +496,8 @@ impl Foreign {
     /// A field another text's extension dictionary names too stays for that text, which then owns
     /// it. Otherwise the field objects (and an emptied dictionary) go only when nothing else links
     /// any of them (a handle group of an object, of an entity or a record, a named object
-    /// dictionary entry; the drawing's field list only indexes); when something does, nothing
-    /// changes, the text's field included.
+    /// dictionary entry; the drawing's field list only indexes); when something does, keep the tree under an
+    /// inactive dictionary key so it cannot replace the edit when the file is reopened.
     ///
     /// Of the field, [`Self::field_objects_under`] takes the owned tree when it is within bounds
     /// ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at; a child whose owner group names
@@ -524,9 +522,8 @@ impl Foreign {
     /// When another entity links the same extension dictionary and the unlinked entity owned
     /// it, that entity becomes its owner.
     ///
-    /// Known limit: a text whose field something else links (an entity's groups, a record, a
-    /// named dictionary) keeps it unchanged, so its edit shows until the drawing is read again,
-    /// and then the field's text is back.
+    /// A field tree needed by another object stays reachable under an inactive
+    /// dictionary entry. The edited value then survives a save and reopen.
     pub fn drop_fields<'a>(
         &mut self,
         texts: &[Handle],
@@ -544,10 +541,15 @@ impl Foreign {
         let mut targets: Vec<Target> = edited.into_iter().filter_map(|owner| self.target(owner, &mut found, &mut links)).collect();
         // A text that must keep its field counts for the others as one not edited, which only
         // ever frees them (the field stays with it).
-        targets.retain_mut(|t| links.still_drops(t));
-        // One looked at before the text that keeps its field was: the field tree now survives,
-        // so what it links counts after all.
-        targets.retain_mut(|t| t.handed_over || links.sharer(t.fields, t.xdict).is_none() || links.still_drops(t));
+        let mut protected = HashSet::new();
+        targets.retain_mut(|t| links.still_drops(t, &mut protected));
+        // A later owner may have kept the tree, making its outgoing links count.
+        targets.retain_mut(|t| t.handed_over || links.sharer(t.fields, t.xdict).is_none() || links.still_drops(t, &mut protected));
+        // A live unedited sharer would have made still_drops unlink only the edited
+        // owner. Here the tree must stay for some other link, not as an active field.
+        for xdict in protected {
+            self.deactivate_field(xdict);
+        }
         let mut gone = HashSet::new();
         let mut handoff = HashMap::new();
         for t in targets {
@@ -587,6 +589,23 @@ impl Foreign {
             o.tags.splice(entries, kept);
             if let Some(c) = o.tags.get_mut(count) {
                 c.value = n;
+            }
+        }
+    }
+
+    /// Preserve every link and owner in a protected tree. Only ACAD_FIELD activates
+    /// the field, so choose a different unused dictionary key, ignoring case.
+    fn deactivate_field(&mut self, xdict: Handle) {
+        let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
+        let Some(o) = self.objects.get_mut(at) else { return };
+        self.object_index.count_save_work(o.tags.len());
+        let Some((key, _, _)) = acad_entry(&o.tags, "ACAD_FIELD") else { return };
+        let keys: HashSet<_> = o.tags.iter().filter(|t| t.code == 3).map(|t| t.value.trim().to_ascii_uppercase()).collect();
+        for i in 0..=keys.len() {
+            let name = format!("CADCRAFT_DETACHED_FIELD_{i}");
+            if !keys.contains(&name) {
+                o.tags[key].value = name;
+                break;
             }
         }
     }
@@ -938,7 +957,7 @@ impl Foreign {
         if own.len() > MAX_CODE {
             return None;
         }
-        let children = child_handles(field).collect();
+        let children = child_handles(field).take(MAX_CHILDREN).collect();
         Some(Parsed { code: code.into(), own: own.into(), children })
     }
 
@@ -967,7 +986,6 @@ fn child_handles(field: &ForeignObject) -> impl Iterator<Item = Handle> + '_ {
         .take_while(|t| t.code != 97)
         .filter(|t| t.code == 360)
         .filter_map(|t| Handle::parse_hex(t.value.trim()))
-        .take(MAX_CHILDREN)
 }
 
 /// The dictionary entry `key` of a dictionary's groups: the places of the key (group 3) and of
@@ -1105,7 +1123,8 @@ fn mark_pieces<S: AsRef<str>>(template: &str, pick: impl Fn(usize) -> Option<S>,
 impl TextField {
     /// The text the field shows on the layout named `tab` (`Model` for model space), or `None`
     /// when the field is anything but literal text and `CTAB` variables: then its cached text
-    /// stays.
+    /// stays. An unknown CTAB format preserves cached text when present. Without a cache,
+    /// the layout name is shown as written. [`Self::text_for`] separately protects edits.
     pub fn text_on(&self, tab: &str) -> Option<String> {
         let code = self.code.trim();
         // With cached text, a format that is not known leaves that text; without, it shows the tab.
@@ -1131,7 +1150,7 @@ impl TextField {
     }
 
     /// The text to show for a text whose value is `value`, on `tab`: the field's, while the
-    /// value is still the one the field cached. A text edited since keeps what it was edited to.
+    /// value still matches the cached text or, without a cache, the value loaded from the file.
     pub fn text_for(&self, value: &str, tab: &str) -> Option<String> {
         // The text the field started from: the cached text, else what the text read as when
         // loaded. Edited since, it keeps what it was edited to. With neither known, the field is
@@ -1188,8 +1207,7 @@ fn ctab(expr: &str, tab: &str, strict: bool) -> Option<String> {
     }
     let format = rest.get(name_end..)?.trim();
     // `%tc1`: upper case, `%tc2`: lower case, `%tc3`: first capital, `%tc4`: title case (the file
-    // saved from `Model` caches `MODEL` or the like). A format that is not known shows the tab as
-    // it is named.
+    // saved from `Model` caches `MODEL` or the like). Only uncached fields fall back to the raw tab name.
     // Each `%tc` token is read whole: `%tc10` is not `%tc1`.
     let code = |n: &str| {
         format.starts_with("\\f") && format.split("%tc").skip(1).any(|rest| rest.split(|c: char| !c.is_ascii_alphanumeric()).next() == Some(n))
@@ -1336,6 +1354,35 @@ mod tests {
         assert_eq!(code_of(&object(&[MAX_CODE - 1, 1])).map(|c| c.len()), Some(MAX_CODE));
         assert!(code_of(&object(&[MAX_CODE - 1, 2])).is_none());
         assert!(code_of(&object(&[MAX_CODE + 1])).is_none());
+    }
+
+    #[test]
+    fn a_cache_beyond_the_expansion_limit_still_protects_the_field() {
+        use super::{MAX_CHILDREN, MAX_GONE};
+        use crate::foreign::{Foreign, ForeignObject};
+        use crate::{Handle, RawTag};
+
+        let uncached = |count: usize, last: &str| {
+            let mut f = Foreign::default();
+            let tag = |code, value: &str| RawTag { code, value: value.into() };
+            let dict = |h, key, target| ForeignObject { handle: Handle(h), kind: "DICTIONARY".into(), tags: vec![tag(3, key), tag(360, target)] };
+            f.objects.push(dict(1, "ACAD_FIELD", "2"));
+            f.objects.push(dict(2, "TEXT", "3"));
+            let mut tags = vec![tag(90, &count.to_string())];
+            for i in 1..=count {
+                let h = i as u64 + 3;
+                tags.push(tag(360, &format!("{h:X}")));
+                let shown = if i == count { last } else { "" };
+                f.objects.push(ForeignObject { handle: Handle(h), kind: "FIELD".into(), tags: vec![tag(301, shown)] });
+            }
+            tags.push(tag(97, "0"));
+            f.objects.push(ForeignObject { handle: Handle(3), kind: "FIELD".into(), tags });
+            f.uncached(Handle(1))
+        };
+        assert!(uncached(MAX_CHILDREN + 1, ""));
+        assert!(!uncached(MAX_CHILDREN + 1, "MODEL"));
+        assert!(uncached(MAX_GONE + 1, ""));
+        assert!(!uncached(MAX_GONE + 1, "MODEL"));
     }
 
     #[test]

@@ -218,3 +218,37 @@ fn a_reference_is_picked_by_the_tail_of_its_constant_attribute_field() {
     let tail = Vec2::new(long.max.x - 1.0, (long.min.y + long.max.y) * 0.5);
     assert_eq!(select::pick_in(&d, &space, Sight::default(), tail, 0.5), Some(h), "pick");
 }
+
+#[test]
+fn an_empty_mtext_with_a_field_is_picked_by_its_letters_not_its_empty_frame() {
+    let space = Space::Paper(LONG.into());
+    let (mut d, h) = drawing_with_field_text(&space);
+    let mut m = cadcraft_engine::doc::MText {
+        insert: Vec3::new(10.0, 20.0, 0.0),
+        height: 2.5,
+        width: 500.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: String::new(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    d.modify_entity(h, |e| e.kind = EntityKind::MText(m.clone())).unwrap();
+    let f = Arc::make_mut(&mut d.foreign);
+    f.text_values.insert(h, String::new());
+    for o in f.objects.iter_mut().filter(|o| o.kind == "FIELD") {
+        for t in o.tags.iter_mut().filter(|t| t.code == 301) {
+            t.value.clear();
+        }
+    }
+    let b = entity_bounds_cached(&d, d.entity(h).unwrap(), 0, &mut BlockBoundsCache::on_tab(LONG));
+    assert!(!b.is_empty());
+    m.contents = LONG.into();
+    let strokes = cadcraft_engine::render::layout_mtext_entity(&d, &m).strokes;
+    let p = strokes.iter().flatten().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert_eq!(select::pick_in(&d, &space, Sight::default(), *p, 0.1), Some(h));
+    assert_eq!(select::pick_in(&d, &space, Sight::default(), Vec2::new(490.0, 19.0), 0.1), None);
+}
