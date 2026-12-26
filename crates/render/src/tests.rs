@@ -1939,6 +1939,53 @@ fn mtext_inline_bylayer_takes_the_layer_colour() {
     assert!(colours.contains(&Rgb(0, 0, 255)), "plain run in the object's blue: {colours:?}");
 }
 
+/// Colours typed in a dimension's text show while it is edited as they do in its saved `*D` block
+/// (#4970), for stroke fonts and for the filled glyphs of outline fonts, on screen and in a plot.
+#[test]
+fn a_dimension_draws_the_colours_typed_in_its_text() {
+    let magenta = Color::Index(6);
+    let drawing = |font: &str, text: &str| {
+        let mut d = Drawing::new_imperial();
+        d.layers.push(cadcraft_doc::Layer { name: "Yellow".into(), color: Color::Index(2), ..Default::default() });
+        d.text_styles.iter_mut().for_each(|s| s.font = font.into());
+        for s in d.dim_styles.iter_mut() {
+            (s.dim_line_color, s.ext_line_color, s.text_color) = (magenta, magenta, Color::Index(4));
+        }
+        let EntityKind::Dimension(dm) = dimension_of_p() else { panic!("a dimension") };
+        (d, cadcraft_doc::Dimension { text: text.into(), block: None, ..dm })
+    };
+    // The text's colour and points, in drawing order: all that isn't magenta.
+    let drawn = |mut d: Drawing, dm: cadcraft_doc::Dimension, plot: bool| {
+        d.add(&Space::Model, Common { layer: "Yellow".into(), ..Common::default() }, EntityKind::Dimension(dm)).unwrap();
+        let l = if plot { build_plot(&d, &Space::Model, &Options::default()) } else { build(&d, &Space::Model, &Options::default()) };
+        let text: Vec<(Rgb, Vec<Vec2>)> = l.prims.iter().filter(|p| p.color != Rgb(255, 0, 255)).map(|p| (p.color, l.points(p).to_vec())).collect();
+        (text, l.texts.len())
+    };
+    // Red, the style's cyan, a true colour (green) and the layer's yellow.
+    let text = "{\\C1;OO}O{\\c65280;O}{\\C256;O}";
+    for (font, plot) in [("CADCraft Stroke", false), (fixture_font(), false), (fixture_font(), true)] {
+        let (d, dm) = drawing(font, text);
+        let live = drawn(d.clone(), dm.clone(), plot);
+        let mut colours: Vec<Rgb> = live.0.iter().map(|(c, _)| *c).collect();
+        colours.dedup();
+        assert_eq!(colours, [Rgb(255, 0, 0), Rgb(0, 255, 255), Rgb(0, 255, 0), Rgb(255, 255, 0)], "{font}");
+
+        let mut saved = d;
+        let mut blk = cadcraft_doc::Block::new("*D1");
+        for (e, i) in dim_block_entities(&saved, &dm, "Yellow", false).into_iter().zip(1..) {
+            blk.entities.push(block_entity(i, e.common, e.kind));
+        }
+        saved.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+        let reopened = drawn(saved, cadcraft_doc::Dimension { block: Some("*D1".into()), ..dm }, plot);
+        assert!(live == reopened, "{font}, plot {plot}: drawn as in the block");
+    }
+    // The part below the dimension line has colours of its own.
+    let (d, dm) = drawing("CADCraft Stroke", "{\\C1;O}\\X{\\C5;O}");
+    let (text, _) = drawn(d, dm, false);
+    let low = |colour: Rgb| text.iter().filter(|(c, _)| *c == colour).flat_map(|(_, p)| p).map(|p| p.y).fold(f64::INFINITY, f64::min);
+    assert!(low(Rgb(0, 0, 255)) < 1.0 && low(Rgb(255, 0, 0)) > 1.0 && low(Rgb(255, 0, 0)).is_finite(), "red above the line, blue below");
+}
+
 fn bylayer_run_mtext() -> EntityKind {
     EntityKind::MText(cadcraft_doc::MText {
         insert: Vec3::ZERO,

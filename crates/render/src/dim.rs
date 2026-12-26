@@ -56,6 +56,9 @@ pub struct DimGeometry {
     pub text_glyphs: Vec<Vec<Vec<Vec2>>>,
     /// The font glyphs of `text_glyphs` (outline indices into it).
     pub text_runs: Vec<cadcraft_fonts::TextGlyph>,
+    /// The colours typed in the text (`\C`, `\c`): the runs that together make up `text` and
+    /// `text_glyphs`, in their order.
+    pub text_colors: Vec<TextColorRun>,
     pub text_pos: Vec2,
     /// The measured value (DXF group 42): a length, or the angle in radians.
     pub measurement: f64,
@@ -82,7 +85,39 @@ pub struct DimGeometry {
     text_moved_off_line: bool,
 }
 
+/// A run of a dimension's text in one colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextColorRun {
+    /// The colour typed in the text; `None` is the dimension text's own (DIMCLRT).
+    pub color: Option<cadcraft_fonts::MTextColor>,
+    /// Its strokes, as indices into [`DimGeometry::text`].
+    pub strokes: std::ops::Range<usize>,
+    /// Its glyphs, as indices into [`DimGeometry::text_glyphs`].
+    pub glyphs: std::ops::Range<usize>,
+}
+
 impl DimGeometry {
+    /// Add laid out text, one colour run per piece.
+    fn add_text(&mut self, pieces: Vec<cadcraft_fonts::MTextPiece>) {
+        for p in pieces {
+            let (strokes, glyphs) = (self.text.len(), self.text_glyphs.len());
+            self.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + glyphs, ..t }));
+            self.text.extend(p.shaped.strokes);
+            self.text_glyphs.extend(p.shaped.glyphs);
+            self.text_colors.push(TextColorRun { color: p.color, strokes: strokes..self.text.len(), glyphs: glyphs..self.text_glyphs.len() });
+        }
+    }
+    /// The geometry of one run of [`Self::text_colors`], ready to draw.
+    pub(crate) fn shaped_run(&self, run: &TextColorRun) -> cadcraft_fonts::Shaped {
+        let from = self.text_runs.partition_point(|t| t.outline < run.glyphs.start);
+        let glyphs = self.text_runs.iter().skip(from).take_while(|t| t.outline < run.glyphs.end);
+        cadcraft_fonts::Shaped {
+            strokes: self.text.get(run.strokes.clone()).unwrap_or_default().to_vec(),
+            glyphs: self.text_glyphs.get(run.glyphs.clone()).unwrap_or_default().to_vec(),
+            width: 0.0,
+            text: glyphs.map(|t| cadcraft_fonts::TextGlyph { outline: t.outline - run.glyphs.start, ..t.clone() }).collect(),
+        }
+    }
     /// The contents of the MTEXT that stands for the dimension's text in its `*D` block and its
     /// EXPLODE pieces: `mtext`, the formatted text the dimension itself is drawn from, so stacks,
     /// heights and the other codes look the same there. Built from the plain `value`, a reopened
@@ -576,12 +611,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
             // Horizontal text on a vertical or sloped line is on the line, which goes round it.
             g.cut_under_text([(text_mid, (wa, ha)), (below_mid, (wb, hb))], text_angle, gap);
             let l = cadcraft_fonts::layout_mtext_with(&below, &params(below_mid, text_angle));
-            for p in l.pieces {
-                let base = g.text_glyphs.len();
-                g.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + base, ..t }));
-                g.text.extend(p.shaped.strokes);
-                g.text_glyphs.extend(p.shaped.glyphs);
-            }
+            g.add_text(l.pieces);
             g.below = Some((decode_value(&cadcraft_fonts::plain_mtext(&below)), below_mid));
         }
         g.mtext = above;
@@ -612,12 +642,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     g.value = decode_value(&cadcraft_fonts::plain_mtext(&g.mtext));
     if !g.mtext.is_empty() {
         let l = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(text_mid, text_angle));
-        for p in l.pieces {
-            let base = g.text_glyphs.len();
-            g.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + base, ..t }));
-            g.text.extend(p.shaped.strokes);
-            g.text_glyphs.extend(p.shaped.glyphs);
-        }
+        g.add_text(l.pieces);
     }
     g.text_pos = text_mid;
     g.text_angle = text_angle;
