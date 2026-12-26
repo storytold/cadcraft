@@ -1,5 +1,6 @@
 //! WBLOCK gives the written objects new handles: associative dimensions and hatches follow the
-//! written copies of their objects, and let go of objects that are not written (#4500).
+//! written copies of their objects, and let go of objects that are not written (#4500). So do pasted
+//! ones, in another drawing and in the same one.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::assoc::def_point;
@@ -128,4 +129,77 @@ fn a_hatch_follows_the_written_boundary_or_is_unlinked() {
             assert!(sources.iter().all(|x| d.entity(*x).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)))), "{from}");
         }
     }
+}
+
+/// A square of four lines and an associative hatch in it: the hatch, then the lines.
+fn hatched_square(s: &mut Session) -> Vec<Value> {
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+    let sides: Vec<Value> = corners.windows(2).map(|c| line(s, c[0], c[1])).collect();
+    let h = s.execute("hatch", &json!({ "points": [[5, 5]] })).unwrap()["handle"].clone();
+    std::iter::once(h).chain(sides).collect()
+}
+
+/// A drawing with only the objects `cmd` pastes of `handles`, after `others` lines were drawn in it.
+/// They come from `s` over the clipboard, or with `text` as the text for another program.
+fn pasted(s: &mut Session, handles: &[Value], cmd: &str, others: usize, text: bool) -> Drawing {
+    s.execute("copyclip", &json!({ "handles": handles })).unwrap();
+    if text {
+        let t = cadcraft_engine::cmd::clipboard::system_text(s).unwrap();
+        assert!(cadcraft_engine::cmd::clipboard::load_system_text(s, &t));
+    }
+    let from = s.active;
+    s.new_drawing(true);
+    let own: Vec<Value> = (0..others).map(|i| line(s, [i as f64, -50.0], [i as f64, -40.0])).collect();
+    s.execute(cmd, &json!({})).unwrap();
+    if !own.is_empty() {
+        s.execute("erase", &json!({ "handles": own })).unwrap();
+    }
+    let mut d = s.doc().unwrap().clone();
+    s.active = from;
+    if cmd == "pasteblock" {
+        let b = d.blocks.values().find(|b| b.name.starts_with("A$C")).unwrap().clone();
+        d.model = b.entities.clone();
+    }
+    d
+}
+
+#[test]
+fn pasted_dimensions_and_hatches_follow_the_pasted_objects() {
+    for (cmd, others, text) in [("pasteorig", 0, false), ("pasteorig", 30, false), ("pasteblock", 30, false), ("pasteorig", 30, true)] {
+        let from = format!("{cmd}, {others} lines there before, text {text}");
+        let mut s = session();
+        let objects = dimensioned_lines(&mut s);
+        assert_attached(&pasted(&mut s, &objects, cmd, others, text), &["p13", "p14"], &from);
+        // Without the second line only the end on the first stays attached.
+        assert_attached(&pasted(&mut s, &objects[..2], cmd, others, text), &["p13"], &from);
+
+        let mut s = session();
+        let objects = hatched_square(&mut s);
+        for missing in [false, true] {
+            let d = pasted(&mut s, &objects[..objects.len() - usize::from(missing)], cmd, others, text);
+            let sources: Vec<Handle> = hatch(&d).loops.iter().flat_map(|l| l.sources.iter().copied()).collect();
+            assert_eq!(hatch(&d).associative, !missing, "{from}");
+            assert_eq!(sources.len(), if missing { 0 } else { 4 }, "{from}: its boundary objects");
+            assert!(sources.iter().all(|x| d.entity(*x).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)))), "{from}");
+        }
+    }
+}
+
+#[test]
+fn a_hatch_pasted_beside_the_original_follows_its_own_boundary() {
+    let mut s = session();
+    let objects = hatched_square(&mut s);
+    s.execute("copyclip", &json!({ "handles": objects })).unwrap();
+    let new = s.execute("pasteclip", &json!({ "at": [100, 0] })).unwrap()["handles"].as_array().unwrap().clone();
+    let extent = |s: &Session, h: &Value| {
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("no hatch") };
+        let xs = || h.loops.iter().flat_map(|l| &l.vertices).map(|v| v.p.x);
+        xs().fold(f64::MIN, f64::max) - xs().fold(f64::MAX, f64::min)
+    };
+    let before = extent(&s, &new[0]);
+    // The right side of the pasted square is moved outwards.
+    s.execute("stretch", &json!({ "window": [[105, -5], [115, 15]], "delta": [5, 0] })).unwrap();
+    assert!(extent(&s, &new[0]) > before + 1.0, "the pasted hatch fills the wider square");
+    assert!((extent(&s, &objects[0]) - before).abs() < 1e-6, "the original stays");
 }
