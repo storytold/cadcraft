@@ -1106,8 +1106,9 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
     let mut out = Vec::new();
     for loops in groups.into_iter().filter(|g| !g.is_empty()) {
         // Read before the hatch is made: one that is not associative keeps no sources.
-        let place = order.hatch_place(&loops);
-        let h = s.add_entity(st.hatch(loops))?;
+        let kind = st.hatch(loops.clone());
+        let place = if let EntityKind::Hatch(h) = &kind { order.hatch_place(&loops, h) } else { None };
+        let h = s.add_entity(kind)?;
         if let Some(store) = s.doc_mut()?.space_mut(&space) {
             match place {
                 Some(backdrop) => store.move_next_to(h, backdrop, true),
@@ -1123,7 +1124,8 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
 struct DrawOrder {
     /// The place of each object.
     index: HashMap<Handle, usize>,
-    /// What would hide a hatch under it (images, wipeouts, solid and gradient fills), from the back.
+    /// What is displayed and would hide a hatch under it (images, wipeouts, solid, gradient and
+    /// background fills), from the back.
     backdrops: Vec<(usize, Handle, Bounds2)>,
     images: HashSet<Handle>,
 }
@@ -1136,33 +1138,63 @@ impl DrawOrder {
             let hides = match &e.kind {
                 EntityKind::Image(_) => order.images.insert(e.handle),
                 EntityKind::Wipeout(_) => true,
-                EntityKind::Hatch(h) => h.solid || h.gradient.is_some(),
+                EntityKind::Hatch(h) => h.solid || h.gradient.is_some() || h.background.is_some(),
                 _ => false,
             };
-            if hides {
+            if hides && d.is_visible(e) {
                 order.backdrops.push((i, e.handle, entity_bounds(d, e, 0)));
             }
         }
         order
     }
 
-    /// The object a new hatch goes directly above: the highest backdrop that lies under the lowest
-    /// object of its boundary (islands included) and reaches into it. `None` for the back, where
-    /// the hatch hides no text or line drawn before its boundary. An image whose frame closes the
-    /// boundary is a backdrop, not an outline.
-    fn hatch_place(&self, loops: &[HatchLoop]) -> Option<Handle> {
+    /// The object the new hatch `h` goes directly above: the highest backdrop that lies under the
+    /// lowest object of its boundary `loops` (islands included) and under its fill. `None` for the
+    /// back, where the hatch hides no text or line drawn before its boundary. An image whose frame
+    /// closes the boundary is a backdrop, not an outline.
+    fn hatch_place(&self, loops: &[HatchLoop], h: &Hatch) -> Option<Handle> {
         let sources = || loops.iter().flat_map(|l| &l.sources).filter_map(|h| Some((*self.index.get(h)?, h)));
         sources().next()?;
         let lowest = sources().filter(|(_, h)| !self.images.contains(h)).map(|(i, _)| i).min().unwrap_or(usize::MAX);
-        let segments = loops.iter().flat_map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.segments());
-        let area = segments.fold(Bounds2::EMPTY, |b, s| b.union(&s.bounds()));
-        // One that only touches the boundary, such as the fill next to it, is not under the hatch.
-        let gap = 1e-6 * area.width().max(area.height());
-        let reaches = |b: &Bounds2| {
-            let over = |a0: f64, a1: f64, b0: f64, b1: f64| a1.min(b1) - a0.max(b0) > gap;
-            over(b.min.x, b.max.x, area.min.x, area.max.x) && over(b.min.y, b.max.y, area.min.y, area.max.y)
-        };
-        self.backdrops.iter().rev().find(|(i, _, b)| *i < lowest && reaches(b)).map(|(_, h, _)| *h)
+        let mut below = self.backdrops.iter().rev().filter(|(i, _, _)| *i < lowest).peekable();
+        below.peek()?;
+        let fill = FillArea::of(h);
+        below.find(|(_, _, b)| fill.reaches(b)).map(|(_, h, _)| *h)
+    }
+}
+
+/// The area a hatch fills, without the islands its style leaves empty.
+struct FillArea {
+    loops: Vec<Vec<Vec2>>,
+    bounds: Bounds2,
+}
+
+impl FillArea {
+    fn of(h: &Hatch) -> Self {
+        let segments = h.loops.iter().flat_map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.segments());
+        let bounds = segments.fold(Bounds2::EMPTY, |b, s| b.union(&s.bounds()));
+        let tol = 1e-4 * bounds.width().max(bounds.height());
+        Self { loops: cadcraft_render::hatch_fill_loops(h, tol), bounds }
+    }
+
+    /// Whether some of the box `b` is filled. A box that only touches the fill, such as that of the
+    /// fill next to it, is not.
+    fn reaches(&self, b: &Bounds2) -> bool {
+        let (min, max) = (
+            Vec2::new(b.min.x.max(self.bounds.min.x), b.min.y.max(self.bounds.min.y)),
+            Vec2::new(b.max.x.min(self.bounds.max.x), b.max.y.min(self.bounds.max.y)),
+        );
+        let gap = Vec2::new(self.bounds.width(), self.bounds.height()) * 1e-6;
+        // Also false for a box that is empty or beside the fill.
+        let overlap = max.x - min.x > gap.x && max.y - min.y > gap.y;
+        if !overlap {
+            return false;
+        }
+        let inner = Bounds2 { min: min + gap * 0.5, max: max - gap * 0.5 };
+        // Without an edge of the fill in it, the box is filled as a whole or not at all.
+        let edges = || self.loops.iter().flat_map(|l| l.iter().zip(l.iter().cycle().skip(1)));
+        edges().any(|(p, q)| cadcraft_render::clip::clip_segment(*p, *q, &inner).is_some())
+            || self.loops.iter().filter(|l| point_in_polygon(l, inner.center())).count() % 2 == 1
     }
 }
 

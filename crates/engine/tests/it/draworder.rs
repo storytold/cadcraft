@@ -1,7 +1,8 @@
 //! Draw order (#439): DRAWORDER's Above objects / Under objects / Front / Back, typed and as JSON,
 //! TEXTTOFRONT and HATCHTOBACK, and where a new hatch goes.
 
-use cadcraft_engine::doc::{Common, EntityKind, Handle, Image, Space};
+use cadcraft_engine::doc::color::Color;
+use cadcraft_engine::doc::{Common, EntityKind, Handle, Image, Layer, Space};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
@@ -325,6 +326,93 @@ fn a_new_hatch_hides_no_label_drawn_before_its_boundary() {
         let hatch = made(&mut s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
         assert_eq!(order(&s), [hatch, text, img, boundary], "image at {x}");
     }
+}
+
+/// What is not displayed is not under the hatch: a label that shows now stays visible.
+#[test]
+fn a_new_hatch_hides_no_label_over_a_backdrop_that_is_not_displayed() {
+    for how in ["off", "frozen", "hidden"] {
+        let mut s = Session::new();
+        let text = made(&mut s, "text", json!({ "at": [20, 25], "height": 5, "text": "R1" }))[0];
+        let img = image(&mut s, 0.0);
+        let boundary = rect(&mut s, [10, 10], [40, 40]);
+        let d = s.doc_mut().unwrap();
+        if how == "hidden" {
+            d.hidden_objects.insert(img);
+        } else {
+            d.layers.push(Layer { name: "IMG".into(), on: how != "off", frozen: how == "frozen", ..Layer::default() });
+            d.modify_entity(img, |e| e.common.layer = "IMG".into()).unwrap();
+        }
+        let hatch = made(&mut s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
+        assert_eq!(order(&s), [hatch, text, img, boundary], "{how}");
+    }
+}
+
+/// A backdrop where the hatch is empty (in an island, or beside a round outline) is not under it.
+#[test]
+fn a_new_hatch_hides_no_label_over_a_backdrop_outside_its_fill() {
+    // The island is larger than the image, or its frame.
+    for island in [[[-5, -5], [105, 105]], [[0, 0], [100, 100]]] {
+        // (island style, the hatch fills the image's place)
+        for (style, filled) in [("normal", false), ("outer", false), ("ignore", true)] {
+            let mut s = Session::new();
+            let text = made(&mut s, "text", json!({ "at": [150, 20], "height": 5, "text": "R1" }))[0];
+            let img = image(&mut s, 0.0);
+            let inner = rect(&mut s, island[0], island[1]);
+            let outer = rect(&mut s, [-20, -20], [200, 200]);
+            let hatch = made(&mut s, "hatch", json!({ "handles": hex(&[inner, outer]), "pattern": "SOLID", "style": style }))[0];
+            let want = if filled { [text, img, hatch, inner, outer] } else { [hatch, text, img, inner, outer] };
+            assert_eq!(order(&s), want, "{style}, island {island:?}");
+        }
+    }
+    // An island in the island is filled again, and the image reaches under it.
+    let mut s = Session::new();
+    let img = image(&mut s, 0.0);
+    let rects = [[[40, 40], [60, 60]], [[-5, -5], [105, 105]], [[-20, -20], [200, 200]]].map(|[a, b]| rect(&mut s, a, b));
+    let hatch = made(&mut s, "hatch", json!({ "handles": hex(&rects), "pattern": "SOLID", "style": "normal" }))[0];
+    assert_eq!(order(&s), [img, hatch, rects[0], rects[1], rects[2]]);
+    // The image is in the corner of the circle's box, or reaches into the circle.
+    for (radius, reaches) in [(110, false), (150, true)] {
+        let mut s = Session::new();
+        let text = made(&mut s, "text", json!({ "at": [180, 180], "height": 5, "text": "R1" }))[0];
+        let img = image(&mut s, 0.0);
+        let round = made(&mut s, "circle", json!({ "center": [180, 180], "radius": radius }))[0];
+        let hatch = made(&mut s, "hatch", json!({ "handles": [round.hex()], "pattern": "SOLID" }))[0];
+        let want = if reaches { [text, img, hatch, round] } else { [hatch, text, img, round] };
+        assert_eq!(order(&s), want, "radius {radius}");
+    }
+}
+
+/// A long, thin outline reaches over an image by its small height only.
+#[test]
+fn a_new_hatch_in_a_long_thin_outline_goes_over_the_image_under_it() {
+    let mut s = Session::new();
+    let img = image(&mut s, 0.0);
+    let boundary = rect(&mut s, [0, 0], [2_000_000, 1]);
+    let hatch = made(&mut s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
+    assert_eq!(order(&s), [img, hatch, boundary]);
+}
+
+/// A pattern with a background colour is filled, so it would hide a hatch under it.
+#[test]
+fn a_new_hatch_goes_over_a_pattern_with_a_background() {
+    let mut s = Session::new();
+    let outer = rect(&mut s, [0, 0], [100, 100]);
+    let below = made(&mut s, "hatch", json!({ "handles": [outer.hex()], "pattern": "ANSI31" }))[0];
+    let boundary = rect(&mut s, [10, 10], [40, 40]);
+    let new = |s: &mut Session| made(s, "hatch", json!({ "handles": [boundary.hex()], "pattern": "SOLID" }))[0];
+    let first = new(&mut s);
+    assert_eq!(order(&s), [first, below, outer, boundary]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(below, |e| {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.background = Some(Color::Index(2));
+            }
+        })
+        .unwrap();
+    let second = new(&mut s);
+    assert_eq!(order(&s), [first, below, second, outer, boundary]);
 }
 
 #[test]
