@@ -60,7 +60,7 @@ fn convert_long_about() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         format!(
-            "{}\n\nImage output (png 2400x1600, svg, pdf) shows model space, fitted to the drawing extents unless\n--window or --view says otherwise.",
+            "{}\n\nImage output (png or jpg 2400x1600, svg, pdf) shows model space, fitted to the drawing extents unless\n--window or --view says otherwise.",
             convert_about()
         )
     })
@@ -220,7 +220,7 @@ impl Background {
 /// handle array. Only placeholders written directly in the template are replaced; parameter
 /// values from --param / --params-file stay literal and are forwarded unchanged even if their
 /// text is "{last}" or "{ref:name}".
-/// An image --export (png 2400x1600, svg, pdf) shows model space:
+/// An image --export (png or jpg 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
 #[derive(Args)]
@@ -509,7 +509,7 @@ pub(crate) enum ValueError {
 #[derive(Debug, thiserror::Error)]
 enum UsageError {
     /// The framing flags choose what an image shows; a drawing file has nothing to frame.
-    #[error("{flag} only applies to image output (png, svg, pdf), not `{}`", .out.display())]
+    #[error("{flag} only applies to image output (png, jpg, svg, pdf), not `{}`", .out.display())]
     FramingNeedsImage { flag: &'static str, out: PathBuf },
     /// `--background` only changes SVG output.
     #[error("--background only applies to SVG output, not `{}`", .out.display())]

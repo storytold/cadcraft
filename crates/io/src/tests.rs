@@ -1008,6 +1008,10 @@ fn image_export_frames_window() {
     let png_framed = write_framed(&d, "a.png", Some(win)).unwrap();
     assert_eq!(&png_framed[1..4], b"PNG");
     assert_ne!(png_framed, write(&d, "a.png").unwrap());
+    // JPEG shows what PNG does.
+    let jpeg_framed = write_framed(&d, "a.jpeg", Some(win)).unwrap();
+    assert!(jpeg_framed.starts_with(&[0xff, 0xd8, 0xff]));
+    assert_ne!(jpeg_framed, write(&d, "a.jpg").unwrap());
     // PDF: the window is fitted to the sheet instead of the extents.
     let pdf_framed = write_framed(&d, "a.pdf", Some(win)).unwrap();
     check_pdf(&pdf_framed);

@@ -57,7 +57,7 @@ fn system_printers_are_devices_and_plot_prints_on_them() {
     let mut s = session();
     let r = s.execute("plottermanager", &json!({})).unwrap();
     let names: Vec<&str> = r["devices"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG", "Office_T120"]);
+    assert_eq!(names, ["CADCraft PDF", "CADCraft PNG", "CADCraft JPEG", "CADCraft SVG", "Office_T120"]);
 
     let r = s.execute("plot", &json!({ "layout": "Model", "device": "office_t120", "paper": "Roll 24 in", "copies": 2 })).unwrap();
     assert_eq!(r["job"], "Office_T120-7");

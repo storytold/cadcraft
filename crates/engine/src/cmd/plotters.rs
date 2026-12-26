@@ -1,7 +1,7 @@
 //! Plotter configurations: PLOTTERMANAGER / -PLOTTERMANAGER, and the device and paper a page
 //! setup or a plot uses.
 //!
-//! The built-in devices (`CADCraft PDF`, `CADCraft PNG`, `CADCraft SVG`) come first. They offer
+//! The built-in devices (`CADCraft PDF`, `CADCraft PNG`, `CADCraft JPEG`, `CADCraft SVG`) come first. They offer
 //! the standard ISO and ANSI/ARCH paper sizes with 5 mm (ISO) or quarter-inch (inch sizes)
 //! margins. User devices are `*.plotter.json` files ([`cadcraft_doc::PlotterConfig`],
 //! `docs/plotters.md`) in a folder the host provides through [`set_plotter_store`]. Without
@@ -304,9 +304,10 @@ pub(crate) fn print_pdf(cmd: &str, printer: &str, paper: &str, copies: u64, titl
 const MAX_DEVICES: usize = 1000;
 
 /// The built-in devices: name, output, description.
-const BUILTIN: [(&str, PlotOutput, &str); 3] = [
+const BUILTIN: [(&str, PlotOutput, &str); 4] = [
     ("CADCraft PDF", PlotOutput::Pdf, "Vector PDF"),
     ("CADCraft PNG", PlotOutput::Png, "Raster PNG image"),
+    ("CADCraft JPEG", PlotOutput::Jpg, "Raster JPEG image"),
     ("CADCraft SVG", PlotOutput::Svg, "Vector SVG image"),
 ];
 
@@ -521,7 +522,7 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     Ok(false)
 }
 
-/// The output a path's extension (any case) asks for: png, svg or pdf; other extensions ask for none.
+/// The output a path's extension (any case) asks for: png, jpg, svg or pdf; other extensions ask for none.
 fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
@@ -536,7 +537,7 @@ pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
 
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
-/// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
+/// png, jpg or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
 /// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Plots
 /// without a device are unchanged.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
@@ -576,7 +577,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     {
         return Err(bad(
             cmd,
-            format!("can't tell the format of `{path}`: give a path ending in .png, .svg or .pdf, or set `output` to png, svg or pdf"),
+            format!("can't tell the format of `{path}`: give a path ending in .png, .jpg, .svg or .pdf, or set `output` to png, jpg, svg or pdf"),
         ));
     }
     if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
@@ -785,7 +786,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("plottermanager", "Plotter Manager...", run_plottermanager)
             .menu(&["File", "Plotter Manager..."])
             .params(
-                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
+                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|jpg|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
             )
             .enabled(always)
             .noundo()
@@ -843,7 +844,7 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
         c.description = d.chars().take(1000).collect();
     }
     if let Some(o) = p.get("output") {
-        c.output = o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png or svg"))?;
+        c.output = o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png, jpg or svg"))?;
     }
     if let Some(r) = p.get("resolution") {
         let r = r.as_u64().filter(|r| (50..=2400).contains(r)).ok_or_else(|| bad(cmd, "`resolution` must be 50-2400 dpi"))?;
@@ -948,7 +949,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 None => {
                     // A copy of the built-in device for the output: the standard papers.
                     let output = match p.get("output") {
-                        Some(o) => o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png or svg"))?,
+                        Some(o) => o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png, jpg or svg"))?,
                         None => PlotOutput::Pdf,
                     };
                     let (b, o, _) = BUILTIN.iter().find(|(_, o, _)| *o == output).copied().unwrap_or(("CADCraft PDF", PlotOutput::Pdf, ""));
@@ -1075,7 +1076,7 @@ impl Interactive for PlotterManagerM {
         match &self.stage {
             Stage::Option => Prompt::new("Enter a plotter option", KW).kw(OPTIONS).default("?"),
             Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT),
-            Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Svg"]).default("Pdf"),
+            Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Jpg", "Svg"]).default("Pdf"),
             Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT),
             Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT),
             Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT),

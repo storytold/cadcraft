@@ -567,7 +567,9 @@ fn plot_goes_through_the_hook() {
         let e = s.execute("plot", &json!({"path": out, "layouts": ["Layout1", "Layout2"]})).unwrap_err();
         assert!(e.to_string().contains("layouts"), "{e}");
     }
-    assert!(s.execute("plot", &json!({"output": "png", "layouts": ["Layout1", "Layout2"]})).is_err());
+    for output in ["png", "jpg", "JPEG"] {
+        assert!(s.execute("plot", &json!({"output": output, "layouts": ["Layout1", "Layout2"]})).is_err(), "{output} holds one sheet");
+    }
     // `layout` and `layouts` naming different sheets are refused (the reply would name one sheet and the render another); agreeing ones pass.
     for p in
         [json!({"output": "png", "layout": "Model", "layouts": ["Layout1"]}), json!({"output": "pdf", "layout": "Layout1", "layouts": ["Model"]})]
@@ -652,7 +654,7 @@ fn plot_help_names_the_device_and_the_built_in_devices() {
         assert!(help.contains("device?"), "{id}: {help}");
     }
     let help = crate::find_command("plot").map(|c| c.params).unwrap_or_default();
-    for name in ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"] {
+    for name in ["CADCraft PDF", "CADCraft PNG", "CADCraft JPEG", "CADCraft SVG"] {
         assert!(super::super::plotters::find_device(name).is_some(), "{name} is not a device");
         assert!(help.contains(name), "plot help lacks {name}");
     }

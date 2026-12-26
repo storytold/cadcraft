@@ -1,4 +1,4 @@
-//! CPU rasteriser: draws a display list with tiny-skia (PNG export, plot preview, tests).
+//! CPU rasteriser: draws a display list with tiny-skia (PNG and JPEG export, plot preview, tests).
 
 use cadcraft_color::Rgb;
 use cadcraft_geom::{Bounds2, Vec2};
@@ -437,6 +437,21 @@ pub fn encode_png(pixmap: &Pixmap) -> Option<Vec<u8>> {
     }
     encoder.finish().ok()?;
     Some(out)
+}
+
+/// Encode an opaque pixmap as JPEG, with `dpi` as its resolution. The colours are stored at full
+/// resolution: chroma subsampling would smear thin coloured lines.
+pub fn encode_jpeg(pixmap: &Pixmap, dpi: Option<f64>) -> Option<Vec<u8>> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let rgb = pixmap.pixels().iter().flat_map(|p| [p.red(), p.green(), p.blue()]).collect();
+    let mut img = Image::from_u8(pixmap.width(), pixmap.height(), ChannelLayout::Rgb, rgb).ok()?;
+    img.meta.dpi = dpi.map(|v| (v as f32, v as f32));
+    craft_image_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_chroma_subsampling: false, ..EncodeOptions::default() }).ok()
+}
+
+/// Render and encode as JPEG.
+pub fn render_jpeg(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Vec<u8>> {
+    encode_jpeg(&render(list, view, o)?, None)
 }
 
 /// Render and encode as PNG.
