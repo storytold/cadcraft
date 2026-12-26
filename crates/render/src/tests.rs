@@ -4626,6 +4626,22 @@ fn an_array_draws_its_attributes_at_every_copy() {
     assert!(widths[1] < widths[0], "the clip cuts the attribute: {widths:?}");
 }
 
+/// A build without text (a fence that asks for straight edges) spends nothing on the attributes of
+/// an array, so what comes after it in a block is still reached.
+#[test]
+fn an_arrays_attributes_cost_nothing_without_text() {
+    let expanded = |attribs: usize, text: bool| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+        let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+        (ins.rows, ins.cols, ins.attribs) = (4, 5, vec![attrib("V"); attribs]);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        build(&d, &Space::Model, &Options { text, ..Options::default() }).expanded
+    };
+    assert_eq!(expanded(3, false), expanded(0, false));
+    assert!(expanded(3, true) > expanded(0, true));
+}
+
 /// A block of `objects` placed by a reference at the origin, and that reference.
 fn block_drawing(objects: Vec<EntityKind>) -> (Drawing, Entity) {
     let mut d = Drawing::new_metric();
