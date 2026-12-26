@@ -262,6 +262,10 @@ fn the_window_and_the_command_line_agree() {
     assert_eq!(h.get_by_label("L02").accesskit_node().is_selected(), Some(true));
     h.state_mut().cmdline("'ZOOM");
     h.run_steps(3);
+    // Cmd+W does not take the window from the walk that goes on later.
+    let ctx = h.ctx.clone();
+    crate::menus::activate_native(h.state_mut(), &ctx, "close");
+    h.run_steps(3);
     h.state_mut().cmdline("E");
     h.run_steps(3);
     assert_eq!(shown(&h), ["L01", "L02"], "a transparent command leaves the walk as it was");

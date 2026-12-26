@@ -134,6 +134,25 @@ impl DimGeometry {
         }
         out
     }
+    /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
+    /// its codes. None of it is read back as a code or as formatting: a backslash and braces are
+    /// written as the characters they are, a line break as `\P`, and a `%` that would run into a
+    /// code as `%%%`, so `%%c6` stays those four characters. The diameter sign is written `%%c`,
+    /// as [`Self::mtext_code`] writes it.
+    pub fn mtext_plain(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 2);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' | '{' | '}' => out.extend(['\\', c]),
+                '\n' => out.push_str("\\P"),
+                '⌀' => out.push_str("%%c"),
+                '%' if matches!(chars.peek(), Some('%' | '⌀')) => out.push_str("%%%"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
     /// A dimension line that is a curve sampled into points: drawn as the run, but not a
     /// straight piece of the dimension.
     fn curve(&mut self, l: Vec<Vec2>) {

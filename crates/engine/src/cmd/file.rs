@@ -608,7 +608,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 /// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
 /// index building since it opened measured it without them; where they changed what it measures it
 /// is no longer used, and one is started with them (otherwise this starts nothing).
-fn load_referenced(s: &mut Session, i: usize) {
+pub(super) fn load_referenced(s: &mut Session, i: usize) {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
     #[cfg(not(target_arch = "wasm32"))]
@@ -1367,7 +1367,7 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
-    let lost = not_saved_as(s.doc()?, version);
+    let lost = host_dwg_lost(s, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     refresh_output(s, &name)?;
@@ -1482,7 +1482,13 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
+    host_dwg_lost(s, version)
+}
+
+/// What a DWG of `version` leaves out of the drawing a save writes: the host while the Block
+/// Editor is open ([`not_saved_as`]).
+fn host_dwg_lost(s: &Session, version: Version) -> std::collections::BTreeMap<String, usize> {
+    s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
@@ -1658,7 +1664,7 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     // QSAVE takes no `version` and keeps the drawing's own; SAVEAS writes the one asked for.
     let path = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone())).unwrap_or_default();
     let version = asked.unwrap_or_else(|| drawing_version(s, &path));
-    let lost = s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default();
+    let lost = host_dwg_lost(s, version);
     let folder = new_folder(&path);
     let mut r = run(s, p)?;
     report_new_folder(s, &mut r, folder);

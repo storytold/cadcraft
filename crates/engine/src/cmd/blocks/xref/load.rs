@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
@@ -724,7 +725,8 @@ pub(crate) fn unload(d: &mut Drawing, key: &str) {
     crate::cmd::image::let_go(d, pictures);
 }
 
-/// Detach xref `key`: its definition, every reference to it and every symbol it brought go.
+/// Detach xref `key`: its definition, every reference to it and every symbol it brought go, with
+/// what the host's file keeps for those symbols: a file attached later under this name must not get it.
 /// Returns how many references were erased.
 pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
@@ -739,6 +741,7 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     d.dim_styles.retain(|t| !mine(&t.name));
     d.mleader_styles.retain(|t| !mine(&t.name));
     d.table_styles.retain(|t| !mine(&t.name));
+    Foreign::forget_shared(&mut d.foreign, &["LAYER", "LTYPE", "STYLE", "DIMSTYLE"], mine);
     let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
         st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(key))).map(|e| e.handle).collect()
     };

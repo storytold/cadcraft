@@ -369,8 +369,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let here = app.session.state().is_ok_and(|s| s.uid == st.uid);
     let Some(walk) = app.session.layer_walk().filter(|_| here) else {
-        // A transparent command ('ZOOM) interrupted it: the window comes back after it.
+        // A transparent command ('ZOOM) interrupted it: the window comes back after it, whatever
+        // was asked to close meanwhile.
         if here && app.session.suspended.as_ref().is_some_and(|r| r.id == "laywalk") {
+            *open = true;
             return;
         }
         // Ended at the command line, or the drawing changed.

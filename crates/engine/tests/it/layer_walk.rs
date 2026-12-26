@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::Drawing;
+use cadcraft_engine::doc::{Drawing, Layer};
 use serde_json::json;
 
 /// Layers A-WALL (two lines), A-DOOR (one line, frozen), B-TEXT (off, with nothing on it) and 0
@@ -295,7 +295,9 @@ fn a_name_is_looked_up_as_it_is_first() {
 fn names_are_told_apart_as_the_drawing_does() {
     let mut s = session();
     for name in ["Ä", "ä"] {
-        s.execute("layer.new", &json!({ "name": name, "current": true })).unwrap();
+        // `layer.new` refuses the second, but a file can hold both.
+        s.doc_mut().unwrap().layers.push(Layer::new(name));
+        s.execute("layer.current", &json!({ "name": name })).unwrap();
         s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
     }
     let r = s.execute("laywalk", &json!({})).unwrap();
