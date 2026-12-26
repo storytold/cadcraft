@@ -390,3 +390,36 @@ fn hostile_inputs_never_panic() {
     assert!(polar_angles(1e-9, &[f64::NAN], f64::NAN).len() <= 360);
     assert!(polar_angles(1e-4, &[], 0.0).len() <= 360);
 }
+
+/// With ortho on, the path of an acquired point never takes the cursor off the ortho direction: it
+/// snaps where the two cross, and elsewhere ortho projects the cursor (#3200).
+#[test]
+fn a_tracking_path_does_not_pull_the_cursor_off_the_ortho_direction() {
+    let base = Some(v(10.0, 5.0));
+    let mut s = session(mode::END | mode::EXT);
+    line(&mut s, (0.0, 0.0), (-3.0, -2.0));
+    line(&mut s, (3.0, 5.2), (3.0, 9.0));
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    rest(&mut s, Vec2::ZERO, base);
+    for (what, cursor, expected) in
+        [("horizontal", v(20.0, 0.05), v(20.0, 5.0)), ("vertical", v(0.05, 20.0), v(10.0, 20.0)), ("extension", v(3.0, 2.05), v(3.0, 5.0))]
+    {
+        let r = at(&mut s, cursor, base);
+        assert!(r.point.near(expected, 1e-9), "{what}: {r:?}");
+        assert!(r.track.is_none() && s.tracking.last.is_none(), "{what}: a typed distance follows ortho");
+        let free = s.snap_cursor(cursor, &CursorQuery { shift: true, ..query(base, 101.0) });
+        assert!(free.track.is_some() && free.point.dist(cursor) < 0.1, "{what}: Shift lets go of ortho: {free:?}");
+    }
+    for (what, cursor, expected) in [("vertical", v(0.05, 4.9), v(0.0, 5.0)), ("extension", v(7.45, 4.95), v(7.5, 5.0))] {
+        let r = at(&mut s, cursor, base);
+        assert!(r.point.near(expected, 1e-9), "{what}: {r:?}");
+        assert!(r.track.is_some_and(|t| t.along().is_none()), "{what}: no path for a typed distance to follow");
+    }
+    // Two acquired points whose paths cross beside the ortho direction.
+    rest(&mut s, v(3.0, 5.2), base);
+    let r = at(&mut s, v(0.05, 5.15), base);
+    assert!(r.point.near(v(0.0, 5.0), 1e-9), "{r:?}");
+    // A path along the ortho direction is followed as before.
+    let r = at(&mut s, v(20.0, 0.05), Some(v(-8.0, 0.0)));
+    assert!(r.point.near(v(20.0, 0.0), 1e-9) && r.track.is_some_and(|t| t.along().is_some()));
+}
