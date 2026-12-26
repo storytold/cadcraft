@@ -577,3 +577,48 @@ fn attedit_among_several_handles_does_not_spread_a_replacement_with_line_breaks(
     s.execute("attedit", &json!({"handle": a.hex(), "values": {"T": "one\ntwo"}})).unwrap();
     assert_eq!(value(&s, a, "T"), "one\ntwo");
 }
+
+/// "Only attributes visible on screen" and one at a time take the attributes the drawing shows:
+/// none while ATTDISP is Off, and none hidden with its definition by a visibility state.
+#[test]
+fn dash_attedit_takes_only_the_attributes_that_are_drawn() {
+    let mut s = with_block();
+    let h = handle(&insert(&mut s, 100.0, json!({"T": "A-1", "U": "A-2"})));
+    let change = |s: &mut Session, f: &dyn Fn(&mut cadcraft_doc::Insert)| {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Insert(i) = &mut e.kind else { panic!("not an insert") };
+                f(i);
+            })
+            .unwrap();
+    };
+    let selected = |s: &mut Session, one_at_a_time: bool| {
+        s.log.clear();
+        s.script(if one_at_a_time { "-attedit\ny\n\n\n\n100,0\n\n" } else { "-attedit\nn\ny\n\n\n\n100,0\n\n" }).unwrap();
+        s.cancel();
+        s.log.iter().find_map(|l| l.split_once(" attribute").filter(|(_, r)| r.contains("selected")).map(|(n, _)| n.to_string()))
+    };
+    for one_at_a_time in [false, true] {
+        for (mode, hidden, invisible, expected) in [
+            ("normal", false, false, "2"),
+            ("off", false, false, "0"),
+            ("normal", true, false, "1"),
+            ("normal", false, true, "1"),
+            ("on", false, true, "2"),
+            ("on", true, true, "1"),
+        ] {
+            s.execute("attdisp", &json!({"mode": mode})).unwrap();
+            change(&mut s, &|i| {
+                i.attribs[0].modes.hidden = hidden;
+                i.attribs[1].invisible = invisible && !hidden;
+            });
+            assert_eq!(selected(&mut s, one_at_a_time).as_deref(), Some(expected), "{mode} {hidden} {invisible} {one_at_a_time}");
+        }
+    }
+    // Asked for the ones not on screen too, and in the JSON form, they are all changed.
+    s.execute("attdisp", &json!({"mode": "off"})).unwrap();
+    s.script("-attedit\nn\nn\n\n\n\nA-\nX-\n").unwrap();
+    assert_eq!((value(&s, h, "T"), value(&s, h, "U")), ("X-1".into(), "X-2".into()));
+    assert_eq!(s.execute("-attedit", &json!({"find": "X", "replace": "Y"})).unwrap()["changed"], 2);
+}

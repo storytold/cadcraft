@@ -318,11 +318,12 @@ impl LeftOut {
 
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
 /// index), and how many references with a matching attribute were left out. A reference given more
-/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
-/// shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
+/// than once is taken once. The attributes that are not drawn (every one with ATTMODE 0, Invisible
+/// ones with 1, and those a visibility state hides) count only with `undrawn`.
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, undrawn: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
-    let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
+    let attmode = d.header.i64("ATTMODE", 1);
+    let drawn = |a: &Attrib| !a.modes.hidden && cadcraft_render::attribute_shown(a.invisible, attmode);
     let mut out = Vec::new();
     let mut left = LeftOut::default();
     let mut seen = std::collections::HashSet::new();
@@ -331,9 +332,10 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
         if !spec_matches(&specs.block, &ins.block) {
             continue;
         }
-        let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
-            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
-        });
+        let found =
+            ins.attribs.iter().enumerate().filter(|(_, a)| {
+                !a.constant && (undrawn || drawn(a)) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+            });
         match barred(d, *h) {
             Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
             Some(Barred::Locked) => left.locked += usize::from(found.count() > 0),
