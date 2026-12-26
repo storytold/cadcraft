@@ -106,6 +106,14 @@ fn existing(d: &Drawing, hs: &[Handle]) -> Vec<Handle> {
     hs.iter().copied().filter(|h| d.entity(*h).is_some() && seen.insert(*h)).collect()
 }
 
+/// Tell the commands waiting in this drawing that the group `old` is now `new`, or no longer theirs.
+fn tell_waiting(s: &mut Session, old: &str, new: Option<&str>) {
+    let Some(uid) = s.try_state().map(|st| st.uid) else { return };
+    for run in [&mut s.running, &mut s.suspended].into_iter().flatten().filter(|r| r.doc_uid == uid) {
+        run.machine.group_named(old, new);
+    }
+}
+
 /// Make a group of `hs`. `name` None (or empty) makes an unnamed group. Returns its name.
 pub(crate) fn create(s: &mut Session, name: Option<&str>, description: &str, hs: &[Handle], selectable: bool) -> Result<String> {
     let d = s.doc()?;
@@ -123,6 +131,8 @@ pub(crate) fn create(s: &mut Session, name: Option<&str>, description: &str, hs:
         None => next_unnamed(d),
     };
     s.doc_mut()?.groups.push(Group { name: name.clone(), description: description.to_string(), selectable, members });
+    // A group that had this name is gone.
+    tell_waiting(s, &name, None);
     Ok(name)
 }
 
@@ -139,6 +149,9 @@ pub(crate) fn ungroup(s: &mut Session, idx: &[usize]) -> Result<Vec<String>> {
         i += 1;
         keep
     });
+    for name in &names {
+        tell_waiting(s, name, None);
+    }
     Ok(names)
 }
 
@@ -190,7 +203,8 @@ pub(crate) fn rename(s: &mut Session, i: usize, new: &str) -> Result<()> {
         return Err(bad("groupedit", format!("a group named \"{new}\" already exists")));
     }
     if let Some(g) = s.doc_mut()?.groups.get_mut(i) {
-        g.name = new.to_string();
+        let old = std::mem::replace(&mut g.name, new.to_string());
+        tell_waiting(s, &old, Some(new));
     }
     Ok(())
 }

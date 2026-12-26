@@ -392,6 +392,10 @@ pub trait Interactive: Send {
         false
     }
 
+    /// While this command waited, the group `old` got the name `new`, or none: it was ungrouped, or
+    /// the name now belongs to another group.
+    fn group_named(&mut self, _old: &str, _new: Option<&str>) {}
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
