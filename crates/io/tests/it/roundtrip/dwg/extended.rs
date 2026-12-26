@@ -219,6 +219,41 @@ fn fit_spline_knot_spacing() {
         }
     }
 }
+// Before R2013 the record has no knot-parameter field, so a square-root or uniform fit spline is
+// written as control points and knots: the curve is kept, the fit data is not.
+#[test]
+fn a_sqrt_or_uniform_fit_spline_keeps_its_curve_before_r2013() {
+    let spline = |d: &cadcraft_doc::Drawing| {
+        let found = d.model.iter().find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Spline(s) => Some(s.clone()),
+            _ => None,
+        });
+        found.expect("a spline")
+    };
+    for case in geometry::spline_fit_spacing().into_iter().chain(geometry::spline_fit_spacing_tangents()) {
+        for version in Version::ALL.into_iter().filter(|v| *v < Version::R2013) {
+            super::check_version_using(&case.name, &case.drawing, &case.drawing, version, |expected, actual, context| {
+                let (e, a) = (spline(expected), spline(actual));
+                assert!(a.fit.is_empty(), "{context}: fit points");
+                assert_eq!((e.degree, e.closed, e.is_periodic()), (a.degree, a.closed, a.is_periodic()), "{context}");
+                let ((e0, e1), (a0, a1)) = (e.domain(), a.domain());
+                // Control points and knots go through the bridge's text and the DWG record as doubles,
+                // so what differs is rounding, a few ulps of the largest coordinate: 1e-12 of it is
+                // thousands of ulps and far below anything drawn. A unit tangent has no size.
+                let size = e.control.iter().fold(1.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
+                for i in 0..=64 {
+                    let f = f64::from(i) / 64.0;
+                    let (p, q) = (e.eval(e0 + (e1 - e0) * f), a.eval(a0 + (a1 - a0) * f));
+                    assert!(p.near(q, 1e-12 * size), "{context}: at {f} of the curve {p:?} read back as {q:?}");
+                }
+                for (t, u) in [(e0, a0), (e1, a1)] {
+                    let (p, q) = (e.unit_tangent(t), a.unit_tangent(u));
+                    assert!(p.near(q, 1e-12), "{context}: end tangent {p:?} read back as {q:?}");
+                }
+            });
+        }
+    }
+}
 #[test]
 fn points_and_rays() {
     check(geometry::points_and_rays());

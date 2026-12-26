@@ -6527,6 +6527,53 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     assert!(own > 100 && given > 100, "{own} {given}");
 }
 
+/// Before R2013 a DWG record has no field for knot spacing, so the DWG bridge gets a square-root or
+/// uniform fit spline as control points and knots, with no fit data. Chord spacing, R2013 or later
+/// and DXF files at any release keep the fit points.
+#[test]
+fn the_dwg_bridge_gets_a_sqrt_or_uniform_fit_spline_before_r2013_as_control_points() {
+    let pts = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0)];
+    // The SPLINE record's groups, as (code, value).
+    let record = |text: &str| -> Vec<(i32, String)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let groups = lines.chunks(2).filter_map(|p| Some((p.first()?.trim().parse::<i32>().ok()?, p.get(1)?.trim().to_string())));
+        groups.skip_while(|(c, v)| !(*c == 0 && v == "SPLINE")).skip(1).take_while(|(c, _)| *c != 0).collect()
+    };
+    for knots in cadcraft_geom::KnotParam::ALL {
+        for closed in [false, true] {
+            let mut d = Drawing::new_imperial();
+            let s = cadcraft_geom::Spline::fit_with(&pts, closed, cadcraft_geom::FitOptions { knots, ..Default::default() });
+            let (knot_count, control_count) = (s.knots.len(), s.control.len());
+            d.add(&Space::Model, Common::default(), EntityKind::Spline(s)).unwrap();
+            for version in [Version::R2000, Version::R2004, Version::R2007, Version::R2010, Version::R2013, Version::R2018] {
+                let bridge = crate::dxf_write::dwg_bridge(&d, version).0;
+                let dxf = String::from_utf8(write_with(&d, "a.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap()).unwrap();
+                let as_control = knots != cadcraft_geom::KnotParam::Chord && version < Version::R2013;
+                for (to, text, fit_dropped) in [("DWG bridge", &bridge, as_control), ("DXF", &dxf, false)] {
+                    let context = format!("{knots:?} closed={closed} {version:?} ({to})");
+                    let groups = record(text);
+                    let count = |code: i32| groups.iter().filter(|(c, _)| *c == code).count();
+                    let value = |code: i32| groups.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<i64>().ok());
+                    // A closed fit list ends with its first point again.
+                    let fit_points = if fit_dropped { 0 } else { pts.len() + usize::from(closed) };
+                    assert_eq!(count(11), fit_points, "{context}: fit points");
+                    assert_eq!(value(74), Some(fit_points as i64), "{context}: fit point count");
+                    assert_eq!(count(40), knot_count, "{context}: knots");
+                    assert_eq!(count(10), control_count, "{context}: control points");
+                    let spacing = match knots {
+                        _ if fit_dropped => 0,
+                        cadcraft_geom::KnotParam::Chord => 0,
+                        cadcraft_geom::KnotParam::SqrtChord => 64,
+                        cadcraft_geom::KnotParam::Uniform => 128,
+                    };
+                    assert_eq!(value(70).map(|f| f & (64 | 128)), Some(spacing), "{context}: spacing bits");
+                    assert_eq!(count(44), usize::from(!fit_dropped), "{context}: fit tolerance");
+                }
+            }
+        }
+    }
+}
+
 /// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
 /// application, strings, integers and reals, and a handle group, in the file's order.
 #[test]

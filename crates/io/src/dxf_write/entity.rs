@@ -102,6 +102,15 @@ fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, 
     w.s(8, &e.common.layer);
 }
 
+/// The fit points a SPLINE record carries. A DWG fit-point record keeps fit data without knots,
+/// and before R2013 it has no field for how they were spaced: a square-root or uniform fit spline
+/// would come back with chord-length knots, a different curve. There the DWG bridge gets none, and
+/// so the control points and knots, which keep the curve and give up the fit data.
+fn fit_points<'a>(s: &'a cadcraft_geom::Spline, cx: &Ctx) -> &'a [Vec2] {
+    let as_control = cx.bridge && cx.target < Version::R2013 && s.fit_opts.knots != cadcraft_geom::KnotParam::Chord && s.is_valid();
+    if as_control { &[] } else { &s.fit }
+}
+
 pub(super) fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     write_basic_entity(w, d, e, owner, paper, cx);
     write_text_entity(w, d, e, owner, paper, cx);
@@ -228,10 +237,11 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
+            let fit = fit_points(s, cx);
             // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
             // without knots, so the DWG writer stores it from here (chord, 0, is its default).
             let spacing = match s.fit_opts.knots {
-                _ if s.fit.is_empty() => 0,
+                _ if fit.is_empty() => 0,
                 cadcraft_geom::KnotParam::Chord => 0,
                 cadcraft_geom::KnotParam::SqrtChord => 64,
                 cadcraft_geom::KnotParam::Uniform => 128,
@@ -245,17 +255,17 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             // curve's own. The reader drops one closing point, so it goes after a list that ends
             // with the first point already (a kink where it closes) too; only three points ending
             // so, which the reader keeps as they are, go without it.
-            let ends_at_first = s.fit.first().zip(s.fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
-            let closing = s.closed && s.fit.len() > 2 && !(s.fit.len() == 3 && ends_at_first);
+            let ends_at_first = fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
+            let closing = s.closed && fit.len() > 2 && !(fit.len() == 3 && ends_at_first);
             w.i(70, flags);
             w.i(71, s.degree as i64);
             w.i(72, s.knots.len() as i64);
             w.i(73, s.control.len() as i64);
-            w.i(74, (s.fit.len() + usize::from(closing)) as i64);
+            w.i(74, (fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
             // Fit data: tolerance and end tangents (the knot spacing is in group 70).
-            if !s.fit.is_empty() {
+            if !fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
                 let seam = |t: f64| Some(s.unit_tangent(t)).filter(|d| *d != Vec2::ZERO);
@@ -277,7 +287,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(41, *wt);
                 }
             }
-            for f in s.fit.iter().chain(s.fit.first().filter(|_| closing)) {
+            for f in fit.iter().chain(fit.first().filter(|_| closing)) {
                 w.p(11, f.to3(0.0));
             }
         }
