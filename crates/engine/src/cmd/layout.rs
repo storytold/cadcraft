@@ -613,6 +613,9 @@ fn printable(s: &Session, layout: &str) -> Result<Bounds2> {
 
 /// The layout a viewport command acts on: `layout` param or the current layout.
 fn target_layout(s: &Session, cmd: &str, p: &Value) -> Result<Space> {
+    if let Some(why) = super::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     if let Some(n) = str_param(p, "layout") {
         return Ok(Space::Paper(layout_name(cmd, s.doc()?, n)?));
     }
@@ -974,6 +977,9 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
             "devices": super::plotters::device_names(),
         }));
     };
+    if changes && let Some(why) = super::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
     // The standard size the layout had before this call, so that resubmitting it (the Plot
     // dialog's Apply to Layout always sends `paper`) keeps the layout's paper units.

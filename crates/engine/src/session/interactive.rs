@@ -73,7 +73,7 @@ impl Session {
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
-        if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, id) {
+        if let Some(why) = cmd::blocks::bedit::refused_interactive_in_editor(self, id) {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
@@ -221,7 +221,7 @@ impl Session {
             self.command_origin = origin;
         }
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
-        if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
+        if let Some(why) = cmd::blocks::bedit::refused_interactive_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
         if nested {
