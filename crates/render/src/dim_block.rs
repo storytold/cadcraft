@@ -2,7 +2,7 @@
 
 use cadcraft_doc::{Common, Dimension, Line, MText, Solid};
 
-use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dimension_in_space};
+use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dim_draw::styled_dimension};
 
 /// Anonymous dimension blocks (`*D1`…) with the rendered geometry, as consumers expect.
 ///
@@ -12,7 +12,8 @@ use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, V
 pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in_space(d, dm, paper);
+    // DXF and DWG reopen with filled glyphs even when this view has TEXTFILL off.
+    let g = styled_dimension(d, dm, style.clone(), paper, true);
     let mut out = Vec::new();
     // Each part in its style colour (DIMCLRD, DIMCLRE, DIMCLRT), ByBlock when the style says so,
     // as AutoCAD writes them: readers that draw the block drew every part ByBlock, i.e. in the
