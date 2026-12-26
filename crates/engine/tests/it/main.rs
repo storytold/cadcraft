@@ -297,6 +297,7 @@ mod stretch_select;
 mod stretch_window_ortho;
 mod table_formulas;
 mod table_malformed_handle;
+mod table_row_heights;
 mod table_styles;
 mod temp_tracking;
 mod text_commands;

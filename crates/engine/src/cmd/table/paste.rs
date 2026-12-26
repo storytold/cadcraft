@@ -116,25 +116,20 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
     let col_widths: Vec<f64> =
         col_chars.into_iter().map(|chars| (0.95 * cell_th * chars as f64 + 2.0 * margin_h + 0.5 * cell_th).max(min_col_w)).collect();
 
-    let mut row_heights = Vec::with_capacity(cells.len());
-    for row in &cells {
-        let mut max_lines = 1usize;
-        for (c, cell) in row.iter().enumerate() {
-            if cell.text.is_empty() {
-                continue;
-            }
-            // Why: share the renderer's resolved MTEXT sizing inputs (named font, width_factor,
-            // oblique) so pasted row heights match how `cadcraft_render::table::draw` wraps cells.
-            let inner_w = col_widths.get(c).copied().unwrap_or(0.0) - 2.0 * margin_h;
-            let wrap_w = if inner_w.is_finite() && inner_w > 0.0 { inner_w } else { 0.0 };
-            let mp = cadcraft_render::table_text_mtext_params(doc, &data_cs.text_style, Vec2::ZERO, cell_th, data_cs.align.clamp(1, 9), wrap_w);
-            let line_count = cadcraft_fonts::layout_mtext_with(&cell.text, &mp).lines.len().max(1);
-            max_lines = max_lines.max(line_count);
-        }
-        row_heights.push(cell_th * (max_lines as f64 * 5.0 / 3.0) + 2.0 * margin_v);
-    }
-
-    Table { insert: v3(at), col_widths, row_heights, cells, style: st.name.clone(), text_height: th, title: false, header: false, ..Table::default() }
+    let row_heights = vec![cell_th * (5.0 / 3.0) + 2.0 * margin_v; cells.len()];
+    let mut table = Table {
+        insert: v3(at),
+        col_widths,
+        row_heights,
+        cells,
+        style: st.name.clone(),
+        text_height: th,
+        title: false,
+        header: false,
+        ..Table::default()
+    };
+    super::fit_all_rows(doc, &mut table);
+    table
 }
 
 fn parse_text_height(p: &Value) -> Result<Option<f64>> {
