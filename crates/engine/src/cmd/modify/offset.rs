@@ -3,6 +3,13 @@ use super::{
     Value, Vec2, arc, bad, bool_or, ccw_sweep, circle, f64_req, intersect_ext, json, line, lwpoly, number, point_req, str_param, targets, v3,
 };
 
+/// How far the offset copy of a spline of this `size` may be from the exact parallel curve at
+/// `dist`: a hundredth of the distance, within what can be told apart at the size of the copy.
+fn spline_offset_tol(size: f64, dist: f64) -> f64 {
+    let size = size + dist.abs();
+    (dist.abs() * 1e-2).max(size * 1e-8).min(size * 1e-4)
+}
+
 /// Whether OFFSET can work on this kind of object at all.
 fn offsettable(k: &EntityKind) -> bool {
     matches!(
@@ -79,9 +86,16 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
             let mid = pts.get(n / 2).copied()?;
             let next = pts.get((n / 2 + 1).min(n.saturating_sub(1))).copied()?;
             let left = (next - mid).cross(side - mid) > 0.0;
-            let off = offset_points(&pts, if left { dist } else { -dist }, sp.closed);
-            // A closed spline stays closed (periodic), smooth across its start point.
-            Some(EntityKind::Spline(cadcraft_geom::Spline::from_fit(&decimate(&off, 40), sp.closed)))
+            let d = if left { dist } else { -dist };
+            // As few fit points as keep the copy this close to the exact parallel curve.
+            let size = sp.bounds();
+            let tol = spline_offset_tol(size.min.dist(size.max), dist);
+            // At a corner, or past the centre of a bend, the parallel curve is not smooth: a
+            // spline through evenly spread points of it smooths it over. A closed spline stays
+            // closed (periodic) both ways, smooth across its start point.
+            Some(EntityKind::Spline(
+                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), 40), sp.closed)),
+            ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
             let ln = Line::new(r.base.xy(), r.base.xy() + r.dir.xy());
@@ -412,7 +426,7 @@ impl Interactive for OffsetM {
             (false, _) => Prompt::new("Specify offset distance", Accept::POINT_OR_NUMBER).kw(&["Through", "Erase", "Layer"]).default(if last < 0.0 {
                 "Through".to_string()
             } else {
-                format!("{last:.4}")
+                crate::cmd::inquiry::fmt_d(s, last)
             }),
             (true, None) => Prompt::new("Select object to offset", Accept::POINT).kw(&["Exit", "Undo"]).default("Exit"),
             (true, Some(_)) if self.multiple => {

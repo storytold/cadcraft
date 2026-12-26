@@ -36,6 +36,11 @@ fn references(s: &Session, hs: &[Handle]) -> Vec<Handle> {
     hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))).collect()
 }
 
+/// Refuse unless every reference can be changed: one on a locked layer leaves them all as they are.
+fn changeable(s: &Session, hs: &[Handle]) -> Result<()> {
+    hs.iter().try_for_each(|h| super::attedit::editable(s, *h))
+}
+
 /// A rectangle's two corners as a closed outline.
 fn rectangle(a: Vec2, b: Vec2) -> Vec<Vec2> {
     vec![
@@ -87,6 +92,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let has_boundary = ["rectangle", "points", "polyline"].iter().any(|k| p.get(*k).is_some());
     let option = str_param(p, "option").map(str::to_ascii_lowercase).unwrap_or_else(|| if has_boundary { "new".into() } else { "query".into() });
+    if matches!(option.as_str(), "new" | "n" | "on" | "off" | "invert" | "i" | "delete" | "d") {
+        changeable(s, &hs)?;
+    }
     match option.as_str() {
         "new" | "n" => {
             let (world, rect) = world_boundary(s, p)?;
@@ -396,6 +404,12 @@ impl Interactive for XclipM {
                     Some(k) if k.starts_with('d') => self.delete(s),
                     Some(k) if k.starts_with('p') || k.starts_with('g') => self.apply(s, json!({ "option": "polyline" })),
                     Some(k) if k.starts_with('n') => {
+                        // Before a boundary is asked for.
+                        if let Err(e) = changeable(s, &self.refs) {
+                            s.set_selection(Vec::new());
+                            s.echo(e.to_string());
+                            return Ok(Step::Done);
+                        }
                         self.stage = if self.any_clipped(s) { Stage::DeleteOld } else { Stage::Boundary };
                         Ok(Step::Continue)
                     }

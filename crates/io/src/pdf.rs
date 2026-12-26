@@ -663,6 +663,15 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
     }
 }
 
+/// Whether the file's opposite plot direction still describes the current paper. Saving the
+/// drawing uses the same rule as plotting it, so the direction a plot uses survives reopening.
+pub(crate) fn saved_half_turn_fits(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> bool {
+    matches!(rotation, 2 | 3)
+        && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+        && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+        && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
+}
+
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
@@ -672,12 +681,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     // opposite directions the file requested. Match the short and long sides independently of
     // dimension order, allowing small device-reported size differences but not a change of
     // paper or orientation.
-    let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
-        matches!(rotation, 2 | 3)
-            && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
-            && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
-            && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
-    });
+    let half_turn = page.file_paper.is_some_and(|kept| saved_half_turn_fits(&page, kept));
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -693,6 +697,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         lineweights,
         view_height: 0.0,
         plot_style_table,
+        plot_scale: 1.0,
         view: None,
         on_screen: false,
         skip_viewport: None,
@@ -719,7 +724,9 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
+    // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
+    let pen_scale = if fit && window.is_none() { 1.0 } else { est };
+    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts });
     let b = window_bounds.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, o.scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
@@ -1081,7 +1088,7 @@ struct StrokeStyle {
 
 /// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
 /// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
-fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+pub(crate) fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
     let (w, h) = (r.width(), r.height());
     let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
@@ -1436,7 +1443,7 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     if !det.is_finite() || det == 0.0 {
         return;
     }
-    let text = g.ch.to_string();
+    let text = format!("{}{}", g.ch, t.joined);
     let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(g.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
     // The writer sets glyphs upright on a y-down surface: flip the em's y axis back.
     s.push_transform(&Transform::from_row(a, b, -c, -d, e, f));

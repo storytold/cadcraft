@@ -85,6 +85,8 @@ pub(super) struct Ctx {
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// The MTEXTs that are a column of another.
+    pub(super) linked_texts: std::collections::HashSet<Handle>,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).
@@ -92,9 +94,9 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
-    /// What another program's file held for table `t` (on `layer`), while it is unchanged since it
-    /// was read and its cells are in the form this file writes them in (#4178).
-    pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
+    /// What another program's file held for the table `t` of entity `e`, while it is unchanged since
+    /// it was read and its cells are in the form this file writes them in (#4178).
+    pub(super) fn kept_table<'a>(&self, d: &Drawing, e: &Entity, t: &'a cadcraft_doc::Table) -> Option<&'a cadcraft_doc::KeptTable> {
         let uses_known = |k: &cadcraft_doc::KeptTable| {
             k.block.iter().all(|e| {
                 use cadcraft_doc::EntityKind as K;
@@ -130,7 +132,9 @@ impl Ctx {
                     }
             })
         };
-        t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
+        let has_xdict = || d.foreign.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some());
+        t.kept_for(&e.common.layer, d.table_styles.by_name(&t.style))
+            .filter(|k| (self.bridge || k.modern == self.modern_table_values) && (!k.rows_in_xdict || has_xdict()) && uses_known(k))
     }
     /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
     /// older files get LEADER + MTEXT/INSERT.
