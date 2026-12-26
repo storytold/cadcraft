@@ -335,6 +335,12 @@ fn refill(
     }
 }
 
+/// Whether tracing a new loop's objects again gives the loop back, as the check of a new hatch
+/// does ([`update`]); a loop that doesn't would lose its link at once.
+pub(super) fn reproduces(d: &Drawing, l: &HatchLoop) -> bool {
+    matches!(refill(d, d, l, None, true, &mut HashSet::new(), Trace::default()), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
+}
+
 fn region_of(d: &Drawing, h: Handle) -> Option<&cadcraft_doc::Region> {
     match d.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Region(r)) => Some(r),

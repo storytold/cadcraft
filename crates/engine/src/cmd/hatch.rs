@@ -1,4 +1,4 @@
-//! HATCH, GRADIENT, BOUNDARY, REGION: boundaries from pick points or selected closed objects.
+//! HATCH, GRADIENT, BOUNDARY, REGION: boundaries from pick points or selected objects.
 //! HATCHGENERATEBOUNDARY: polylines around existing hatches.
 
 mod capture;
@@ -35,7 +35,7 @@ pub(crate) use assoc::update as refill_associative;
 pub use pick::{HatchPicks, PickMode};
 
 /// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).
-const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
+const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects, or curves such as LINEs that close a boundary together), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -71,7 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(has_doc)
             .noundo(),
         CommandSpec::new("hatchpick", "Hatch Pick", pick::run_hatchpick)
-            .params("{points?: [[x,y]] (internal points), handles?: [hex] (closed objects)} (typed: Points, Objects, oRigin or Hatch, then the picks): the Hatch and Gradient dialog's picks, kept in the session; changes nothing")
+            .params("{points?: [[x,y]] (internal points), handles?: [hex] (closed objects, or curves that close a boundary together)} (typed: Points, Objects, oRigin or Hatch, then the picks): the Hatch and Gradient dialog's picks, kept in the session; changes nothing")
             .enabled(has_doc)
             .noundo()
             .interactive(|_| Ok(Box::new(pick::HatchPickM::default()))),
@@ -227,6 +227,22 @@ fn island_curve(d: &Drawing, e: &Entity) -> bool {
             | EntityKind::Spline(_)
             | EntityKind::MLine(_)
     ) && closed_loop(d, e).is_none()
+}
+
+/// A closed 3D polyline's loop as seen from above, for a selection: it closes a boundary on its
+/// own, so it is not traced with the open curves. (`closed_loop` leaves it out: REGION and point
+/// picks don't take 3D polylines.)
+fn closed_3d_loop(e: &Entity) -> Option<Vec<PolyVertex>> {
+    match &e.kind {
+        EntityKind::Polyline3d(p) if p.closed && p.points.len() >= 3 => Some(p.points.iter().map(|q| PolyVertex::new(q.xy())).collect()),
+        _ => None,
+    }
+}
+
+/// An open curve as the limit on tracing counts it: a closed 3D polyline closes a boundary on its
+/// own ([`closed_3d_loop`]), so it doesn't count.
+pub(crate) fn counts_as_open(d: &Drawing, e: &Entity) -> bool {
+    closed_loop(d, e).is_none() && closed_3d_loop(e).is_none()
 }
 
 /// HPGAPTOL: the widest gap between curve ends that still closes a boundary (0–5000).
@@ -827,16 +843,149 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
     Ok(loops)
 }
 
-pub(crate) fn loops_from_handles(s: &Session, hs: &[Handle]) -> Result<Vec<HatchLoop>> {
-    let d = s.doc()?;
+/// Whether a selected object can bound a hatch: a closed object on its own, or an open curve
+/// that may close a boundary with others (a figure drawn as separate LINEs).
+pub(crate) fn boundary_object(d: &Drawing, e: &Entity) -> bool {
+    closed_loop(d, e).is_some() || island_curve(d, e)
+}
+
+/// Most open curves traced together into boundaries: each outline is traced again to check its
+/// link, so a whole drawing of lines selected at once would keep the command busy.
+pub(crate) const MAX_OPEN_CURVES: usize = pick::MAX_PICKS;
+
+/// The boundary loops of selected objects: each closed object's own loop, then the outline of
+/// each group of open curves that closes an area together (four LINEs around a square, an arc
+/// and a line), gaps up to HPGAPTOL closed. Also the objects that are part of a loop. More than
+/// [`MAX_OPEN_CURVES`] open curves, or open curves in more than one space, are refused. An
+/// outline that is a selected closed object's loop again (LINEs drawn over a closed polyline)
+/// is left to that object. A loop is an island when it lies inside an odd number of the others,
+/// whatever order the objects were selected in.
+pub(crate) fn boundary_loops(d: &Drawing, hs: &[Handle]) -> Result<(Vec<HatchLoop>, HashSet<Handle>)> {
     let mut loops = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut used = HashSet::new();
+    let mut open = Vec::new();
+    let mut seen = HashSet::new();
     // An object selected twice is one boundary.
-    for h in hs.iter().filter(|h| seen.insert(**h)) {
-        if let Some(vs) = d.entity(*h).and_then(|e| closed_loop(d, e)) {
-            loops.push(HatchLoop { vertices: vs, outer: loops.is_empty(), boundary_flags: None, sources: vec![*h] });
+    for (h, e) in hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| Some((*h, d.entity(*h)?))) {
+        if let Some(vs) = closed_loop(d, e).or_else(|| closed_3d_loop(e)) {
+            loops.push(HatchLoop { vertices: vs, outer: true, boundary_flags: None, sources: vec![h] });
+            used.insert(h);
+        } else if island_curve(d, e) {
+            open.push(e);
         }
     }
+    let counted = open.iter().filter(|e| counts_as_open(d, e)).count();
+    if counted > MAX_OPEN_CURVES {
+        return Err(EngineError::Other(format!(
+            "{counted} open curves selected: at most {MAX_OPEN_CURVES} can close boundaries together. Select fewer."
+        )));
+    }
+    // One space's coordinates: Model and a layout don't make one outline.
+    let space = open.first().and_then(|e| d.space_of(e.handle));
+    if open.iter().any(|e| d.space_of(e.handle) != space) {
+        return Err(EngineError::Other("The open curves of a boundary must all be in one space.".into()));
+    }
+    let closed = loops.len();
+    // The tracing precision comes from the drawing's extents, as for a picked point, not from
+    // the objects selected: a stray object in the selection must not close a gap that stays
+    // open once it is left out.
+    let ext = match space {
+        Some(space) => d.extents(&space),
+        None => Bounds2::EMPTY,
+    };
+    let ext = if ext.is_empty() { open.iter().fold(Bounds2::EMPTY, |b, e| b.union(&entity_bounds(d, e, 0))) } else { ext };
+    if !open.is_empty() && !ext.is_empty() {
+        let ftol = outline_tol(ext);
+        let tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
+        let (mut polys, mut owners, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
+        // Selected objects are traced whole: no viewport's frozen layers apply to a selection.
+        let mut view = ViewportBounds::new(&[]);
+        for e in open {
+            let ps = object_polys(d, e, &mut view, ftol, ext);
+            owners.extend(std::iter::repeat_n(e.handle, ps.len()));
+            pieces.extend(arcs::pieces_of(e, ps.len()));
+            polys.extend(ps);
+        }
+        // A line that ends on a flattened curve can stop short of its chords.
+        let polys = cadcraft_geom::region::snap_ends(&polys, ftol, tol);
+        for (outline, edges) in cadcraft_geom::region::outlines_edges(&polys, tol, gap_tolerance(d)) {
+            let idx: Vec<usize> = edges.iter().flatten().copied().collect();
+            let sources = handles_of(&owners, &idx);
+            // Traced from flattened curves: circular runs become arcs again (#1167).
+            let vertices = arcs::with_arcs(&outline, &edges, &pieces, ftol);
+            let joined = joined_vertices(&HatchLoop { vertices: vertices.clone(), outer: true, boundary_flags: None, sources: Vec::new() });
+            if loops[..closed].iter().any(|c| same_joined(&joined_vertices(c), &joined)) {
+                continue;
+            }
+            used.extend(sources.iter().copied());
+            let mut l = HatchLoop { vertices, outer: true, boundary_flags: None, sources };
+            // Linked only when tracing its objects again gives it back (two squares joined by a
+            // line trace again as one square): otherwise the hatch keeps its shape, unlinked.
+            if !assoc::reproduces(d, &l) {
+                l.sources.clear();
+            }
+            loops.push(l);
+        }
+    }
+    dedup_loops(&mut loops);
+    nest_roles(&mut loops);
+    Ok((loops, used))
+}
+
+/// Mark each loop outer or island by how many of the others it lies inside (even: outer), as
+/// HATCHEDIT's separate does. A loop counts as inside another only when that one is larger, its
+/// extents hold it, a vertex lies inside it and no edges of the two cross: loops that share an
+/// edge or a corner stay side by side, and one that crosses a notch isn't taken for an island.
+fn nest_roles(loops: &mut [HatchLoop]) {
+    let polys: Vec<Vec<Vec2>> = loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.tessellate(1e-3)).collect();
+    let bounds: Vec<Bounds2> = polys.iter().map(|p| Bounds2::from_points(p.iter().copied())).collect();
+    let area: Vec<f64> = polys.iter().map(|p| cadcraft_geom::shoelace(p).abs()).collect();
+    for (i, l) in loops.iter_mut().enumerate() {
+        let Some(q) = l.vertices.first().map(|v| v.p) else { continue };
+        let depth = (0..polys.len())
+            .filter(|&j| {
+                j != i
+                    && area[j] > area[i]
+                    && bounds[j].contains_box(&bounds[i])
+                    && point_in_polygon(&polys[j], q)
+                    && !edges_cross(&polys[i], &polys[j])
+            })
+            .count();
+        l.outer = depth % 2 == 0;
+    }
+}
+
+/// Whether an edge of closed polygon `a` properly crosses one of `b` (touching doesn't count).
+/// Polygons too long to compare edge by edge are taken as not crossing.
+fn edges_cross(a: &[Vec2], b: &[Vec2]) -> bool {
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        return false;
+    }
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    let edges = |poly: &[Vec2]| -> Vec<(Vec2, Vec2)> { poly.iter().zip(poly.iter().cycle().skip(1)).map(|(p, q)| (*p, *q)).collect() };
+    let eb = edges(b);
+    edges(a).iter().any(|&(p, q)| eb.iter().any(|&(r, t)| side(p, q, r) * side(p, q, t) < 0.0 && side(r, t, p) * side(r, t, q) < 0.0))
+}
+
+/// The selected objects to keep for a later HATCH: those part of a loop, so a stray line is left
+/// out. When the kept ones alone trace other loops (a curve left out can take an end's HPGAPTOL
+/// partner, so the ends pair differently without it), every boundary object is kept instead, so
+/// the hatch is the boundary that was shown.
+pub(crate) fn boundary_objects_kept(d: &Drawing, hs: &[Handle]) -> Result<Vec<Handle>> {
+    let (loops, used) = boundary_loops(d, hs)?;
+    let mut seen = HashSet::new();
+    let all: Vec<Handle> = hs.iter().copied().filter(|h| seen.insert(*h) && d.entity(*h).is_some_and(|e| boundary_object(d, e))).collect();
+    let kept: Vec<Handle> = all.iter().copied().filter(|h| used.contains(h)).collect();
+    if kept.len() == all.len() || kept.is_empty() {
+        return Ok(kept);
+    }
+    let (again, _) = boundary_loops(d, &kept)?;
+    let same = again.len() == loops.len() && again.iter().zip(&loops).all(|(a, b)| a.vertices == b.vertices);
+    Ok(if same { kept } else { all })
+}
+
+pub(crate) fn loops_from_handles(s: &Session, hs: &[Handle]) -> Result<Vec<HatchLoop>> {
+    let (loops, _) = boundary_loops(s.doc()?, hs)?;
     if loops.is_empty() {
         return Err(EngineError::Other("No closed boundary objects selected.".into()));
     }
@@ -1264,8 +1413,17 @@ struct HatchM {
     /// objects) rather than a boundary picked first, as a person and a script's own HATCH line do.
     legacy: bool,
     settings: HatchSettings,
-    /// Loops by pick (one hatch each when separate).
+    /// Loops by picked point (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
+    /// Boundary objects selected so far, in pick order: separate LINEs close a boundary only
+    /// together, so their loops are traced from all of them.
+    objects: Vec<Handle>,
+    /// The same objects, to find one picked again.
+    object_set: HashSet<Handle>,
+    /// How many of them are open curves (at most [`MAX_OPEN_CURVES`]).
+    open_curves: usize,
+    /// The loops of `objects` ([`boundary_loops`]).
+    object_loops: Vec<HatchLoop>,
     asking: Option<HatchAsk>,
     /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
     /// -HATCH Properties.
@@ -1282,6 +1440,10 @@ impl HatchM {
             legacy: legacy && !gradient,
             settings: HatchSettings::from(s, &Value::Null, gradient),
             loops: Vec::new(),
+            objects: Vec::new(),
+            object_set: HashSet::new(),
+            open_curves: 0,
+            object_loops: Vec::new(),
             asking: None,
             properties: false,
             selecting: s.person_input() && s.last_used.hatch_select,
@@ -1295,8 +1457,42 @@ impl HatchM {
             s.last_used.hatch_select = selecting;
         }
     }
+    /// Add selected objects to the boundary objects: every closed one, and open curves up to
+    /// [`MAX_OPEN_CURVES`] in all. The number of them taken, and how many open curves were left
+    /// out at the limit.
+    fn add_objects(&mut self, s: &Session, hs: &[Handle]) -> Result<(usize, usize)> {
+        let d = s.doc()?;
+        let (mut taken, mut left_out) = (0, 0);
+        for h in hs {
+            let Some(e) = d.entity(*h).filter(|e| boundary_object(d, e)) else { continue };
+            let open = counts_as_open(d, e);
+            if self.object_set.contains(h) {
+                taken += 1;
+            } else if !open || self.open_curves < MAX_OPEN_CURVES {
+                taken += 1;
+                self.open_curves += usize::from(open);
+                self.object_set.insert(*h);
+                self.objects.push(*h);
+            } else {
+                left_out += 1;
+            }
+        }
+        self.object_loops = boundary_loops(d, &self.objects)?.0;
+        Ok((taken, left_out))
+    }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
-        add_hatches(s, &self.settings, std::mem::take(&mut self.loops))?;
+        let mut groups = std::mem::take(&mut self.loops);
+        let object_loops = std::mem::take(&mut self.object_loops);
+        if self.settings.separate {
+            groups.extend(object_loops.into_iter().map(|l| vec![HatchLoop { outer: true, ..l }]));
+        } else if !object_loops.is_empty() {
+            groups.push(object_loops);
+        }
+        let made = add_hatches(s, &self.settings, groups)?;
+        // Objects were selected but close no boundary: say so rather than end in silence.
+        if !self.objects.is_empty() && made.is_empty() {
+            s.echo("No closed boundary objects selected.");
+        }
         Ok(Step::Done)
     }
     fn set_origin(&mut self, s: &mut Session, origin: Option<Vec2>, mode: OriginMode) -> Result<()> {
@@ -1523,24 +1719,30 @@ impl Interactive for HatchM {
                 Ok(Step::Continue)
             }
             Input::Pick(hs) => {
-                match loops_from_handles(s, &hs) {
-                    Ok(l) => {
-                        s.echo(format!("{} found", hs.len()));
-                        if self.settings.separate {
-                            self.loops.extend(l.into_iter().map(|l| vec![HatchLoop { outer: true, ..l }]));
-                        } else {
-                            self.loops.push(l);
-                        }
-                    }
-                    Err(e) => s.echo(e.to_string()),
+                // Loops are traced from every object selected so far: the four LINEs of a
+                // rectangle are picked one at a time and close the boundary together.
+                let (taken, left_out) = self.add_objects(s, &hs)?;
+                if left_out > 0 {
+                    s.echo(format!("At most {MAX_OPEN_CURVES} open curves trace boundaries together; {left_out} more are left out."));
                 }
+                s.echo(match (taken, self.object_loops.len()) {
+                    (0, _) => "No closed boundary objects selected.".to_string(),
+                    (n, 0) => format!("{n} found; they close no boundary yet"),
+                    (n, l) => format!("{n} found, {l} boundary loop(s)"),
+                });
                 Ok(Step::Continue)
             }
             Input::Keyword(k) => {
                 match k.as_str() {
                     "Select objects" => self.set_mode(s, true),
                     "picK internal point" => self.set_mode(s, false),
-                    "Undo" => self.loops.clear(),
+                    "Undo" => {
+                        self.loops.clear();
+                        self.objects.clear();
+                        self.object_set.clear();
+                        self.open_curves = 0;
+                        self.object_loops.clear();
+                    }
                     "Pattern" | "seTtings" => {
                         self.asking = Some(HatchAsk::Pattern);
                         self.properties = !self.gradient;
@@ -1571,10 +1773,10 @@ impl Interactive for HatchM {
         }
     }
     fn preview(&self, _s: &Session, _c: Vec2) -> Vec<EntityKind> {
-        if self.loops.is_empty() {
+        if self.loops.is_empty() && self.object_loops.is_empty() {
             return Vec::new();
         }
-        vec![self.settings.hatch(self.loops.iter().flatten().cloned().collect())]
+        vec![self.settings.hatch(self.loops.iter().flatten().chain(&self.object_loops).cloned().collect())]
     }
 }
 
@@ -2284,6 +2486,338 @@ mod tests {
         s.execute("gradient", &json!({ "points": [[2, 2], [8, 8]], "color1": "1", "color2": "3" })).unwrap();
         let (_, hg) = only_hatch(&s);
         assert_eq!(hg.loops.len(), 1, "gradient with repeated picks in same region must deduplicate loops");
+    }
+
+    /// A 10 × 10 square drawn as four separate LINEs, and their handles.
+    fn line_square(s: &mut Session) -> Vec<Handle> {
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]] })).unwrap();
+        let hs = s.doc().unwrap().model.handles();
+        assert_eq!(hs.len(), 4);
+        hs
+    }
+
+    /// The area a hatch's loops cover (even-odd).
+    fn hatched_area(h: &Hatch) -> f64 {
+        h.loops.iter().map(|l| cadcraft_geom::shoelace(&l.vertices.iter().map(|v| v.p).collect::<Vec<_>>()).abs()).sum()
+    }
+
+    /// Picked one at a time at "Select objects", the four LINEs of a square close its boundary
+    /// together; three of them close none and Enter says so.
+    #[test]
+    fn a_figure_drawn_as_lines_bounds_a_hatch_when_its_lines_are_selected() {
+        let mut s = Session::new();
+        let lines = line_square(&mut s);
+        s.cmdline("-hatch").unwrap();
+        s.cmdline("S").unwrap();
+        for h in &lines {
+            s.input(Input::Pick(vec![*h])).unwrap();
+        }
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        let (_, h) = only_hatch(&s);
+        assert!((hatched_area(&h) - 100.0).abs() < 1e-6, "{}", hatched_area(&h));
+        let mut sources = h.loops[0].sources.clone();
+        sources.sort_unstable();
+        assert_eq!(sources, lines, "the hatch follows the lines it was traced from");
+
+        let mut s = Session::new();
+        let lines = line_square(&mut s);
+        s.cmdline("-hatch").unwrap();
+        s.cmdline("S").unwrap();
+        s.input(Input::Pick(lines[..3].to_vec())).unwrap();
+        s.input(Input::Enter).unwrap();
+        assert_eq!(hatch_count(&s), 0);
+        assert!(s.log.iter().any(|l| l.contains("No closed boundary objects selected")), "{:?}", s.log);
+
+        // The JSON form and the dialog's picks take the lines too, and refuse a lone line.
+        let mut s = Session::new();
+        let lines = line_square(&mut s);
+        let hex: Vec<String> = lines.iter().map(|h| h.hex()).collect();
+        s.execute("hatchpick", &json!({ "handles": hex })).unwrap();
+        assert!(s.execute("hatchpick", &json!({ "handles": [hex[0]] })).is_err());
+        s.execute("hatch", &json!({ "handles": hex })).unwrap();
+        assert!((hatched_area(&only_hatch(&s).1) - 100.0).abs() < 1e-6);
+    }
+
+    /// A rectangle drawn as four LINEs from `a` to `b`: their handles.
+    fn line_rect(s: &mut Session, a: [f64; 2], b: [f64; 2]) -> Vec<Handle> {
+        let before = s.doc().unwrap().model.handles();
+        s.execute("line", &json!({ "points": [a, [b[0], a[1]], b, [a[0], b[1]], a] })).unwrap();
+        s.doc().unwrap().model.handles().into_iter().filter(|h| !before.contains(h)).collect()
+    }
+
+    /// Review of #3916: two squares joined by a line are hatched as one outline; tracing their
+    /// objects again gives a single square, so the loop is not linked rather than unlinked at once.
+    /// A lone square stays linked.
+    #[test]
+    fn an_outline_its_objects_do_not_trace_again_is_not_linked() {
+        let mut s = Session::new();
+        let mut hs = line_rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
+        hs.extend(line_rect(&mut s, [20.0, 0.0], [30.0, 10.0]));
+        let before = s.doc().unwrap().model.handles();
+        s.execute("line", &json!({ "points": [[10, 5], [20, 5]] })).unwrap();
+        hs.extend(s.doc().unwrap().model.handles().into_iter().filter(|h| !before.contains(h)));
+        let made: Vec<HatchLoop> = boundary_loops(s.doc().unwrap(), &hs).unwrap().0;
+        assert_eq!(made.len(), 1);
+        assert!(made[0].sources.is_empty());
+        let one = line_rect(&mut s, [40.0, 0.0], [50.0, 10.0]);
+        assert_eq!(boundary_loops(s.doc().unwrap(), &one).unwrap().0[0].sources.len(), 4);
+    }
+
+    /// Review of #3916: a stray far line in the selection doesn't change whether the figure's own
+    /// lines close: what HATCHPICK keeps, HATCH hatches. The JSON picks leave the stray line out.
+    #[test]
+    fn what_hatchpick_keeps_hatch_hatches() {
+        let mut s = Session::new();
+        // A square whose last side stops 0.1 short of its start.
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0.1]] })).unwrap();
+        let mut hs: Vec<String> = s.doc().unwrap().model.handles().iter().map(|h| h.hex()).collect();
+        s.execute("line", &json!({ "points": [[1e9, 0], [1e9, 1]] })).unwrap();
+        hs.push(s.doc().unwrap().model.handles().last().unwrap().hex());
+        // The drawing's extents (the far line included) set a precision the 0.1 gap is within.
+        let v = s.execute("hatchpick", &json!({ "handles": hs })).expect("the square's lines close at the drawing's precision");
+        let kept = v["handles"].clone();
+        assert_eq!((kept.as_array().map(Vec::len), v["leftOut"].as_u64()), (Some(4), Some(1)), "{v}");
+        assert!(s.execute("hatch", &json!({ "handles": kept })).is_ok(), "the kept lines hatch");
+        // A closed object and a lone line: the object is kept, the line counted.
+        let mut s = Session::new();
+        let r = s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap()["handle"].as_str().unwrap().to_string();
+        s.execute("line", &json!({ "points": [[20, 0], [30, 0]] })).unwrap();
+        let l = s.doc().unwrap().model.handles().last().unwrap().hex();
+        let v = s.execute("hatchpick", &json!({ "handles": [r.clone(), l.clone()] })).unwrap();
+        assert_eq!((v["handles"].clone(), v["leftOut"].as_u64()), (json!([r]), Some(1)));
+        assert!(s.execute("hatchpick", &json!({ "handles": [l] })).is_err());
+    }
+
+    /// Review of #3916: with HPGAPTOL 1, a line that is part of no loop pairs with one square's
+    /// tail, so the two tails don't pair. Without it they would, and the two squares would trace
+    /// as one outline. HATCHPICK keeps the line, so its handles trace the loops it showed.
+    #[test]
+    fn a_curve_left_out_that_takes_a_gap_is_kept_so_the_hatch_is_what_was_shown() {
+        let mut s = Session::new();
+        s.doc_mut().unwrap().header.set_f64("HPGAPTOL", 1.0);
+        s.execute("pline", &json!({ "vertices": [[0, 0], [10, 0], [10, -10], [0, -10], [0, 0], [-1, 0]] })).unwrap();
+        s.execute("pline", &json!({ "vertices": [[0, 0.5], [10, 0.5], [10, 10.5], [0, 10.5], [0, 0.5], [-1, 0.5]] })).unwrap();
+        s.execute("line", &json!({ "points": [[-100, -100], [-1.1, 0]] })).unwrap();
+        let all = s.doc().unwrap().model.handles();
+        let shown = boundary_loops(s.doc().unwrap(), &all).unwrap().0;
+        let hex: Vec<String> = all.iter().map(|h| h.hex()).collect();
+        let v = s.execute("hatchpick", &json!({ "handles": hex })).unwrap();
+        let kept: Vec<Handle> = v["handles"].as_array().unwrap().iter().filter_map(|h| h.as_str().and_then(Handle::parse_hex)).collect();
+        let traced = boundary_loops(s.doc().unwrap(), &kept).unwrap().0;
+        assert_eq!(traced.len(), shown.len(), "{v}");
+    }
+
+    /// Review of #3916: a closed 3D polyline is traced with the open curves but, closed, doesn't
+    /// count toward their limit.
+    #[test]
+    fn closed_3d_polylines_do_not_count_toward_the_open_curve_limit() {
+        let mut s = Session::new();
+        for i in 0..MAX_OPEN_CURVES {
+            let x = 100.0 + 3.0 * i as f64;
+            s.execute("3dpoly", &json!({ "points": [[x, 0, 0], [x + 1.0, 0, 0], [x + 1.0, 1, 0]], "closed": true })).unwrap();
+        }
+        let mut hs = s.doc().unwrap().model.handles();
+        hs.extend(line_rect(&mut s, [-20.0, 0.0], [-10.0, 10.0]));
+        let hex: Vec<String> = hs.iter().map(|h| h.hex()).collect();
+        let r = s.execute("hatch", &json!({ "handles": hex }));
+        assert!(r.is_ok(), "{r:?}");
+    }
+
+    /// Review of #3916: as many separate LINEs as HATCHPICK takes leave room for a closed object,
+    /// picked with them or after them.
+    #[test]
+    fn hatchpick_keeps_a_closed_object_beside_as_many_lines_as_it_takes() {
+        for together in [true, false] {
+            let mut s = Session::new();
+            for i in 0..MAX_OPEN_CURVES {
+                let x = 100.0 + 3.0 * i as f64;
+                s.execute("line", &json!({ "points": [[x, 0], [x + 1.0, 0]] })).unwrap();
+            }
+            let lines = s.doc().unwrap().model.handles();
+            s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+            let rect = *s.doc().unwrap().model.handles().last().unwrap();
+            s.start("hatchpick").unwrap();
+            s.input(Input::Text("Objects".into())).unwrap();
+            if together {
+                s.input(Input::Pick(lines.iter().copied().chain([rect]).collect())).unwrap();
+            } else {
+                s.input(Input::Pick(lines)).unwrap();
+                s.input(Input::Pick(vec![rect])).unwrap();
+            }
+            s.input(Input::Enter).unwrap();
+            let kept = s.hatch_picks.as_ref().map(|p| p.handles.clone()).unwrap_or_default();
+            assert_eq!(kept, [rect], "together: {together}");
+        }
+    }
+
+    /// Review of #3916: open curves in Model and in a layout don't make one boundary.
+    #[test]
+    fn open_curves_in_two_spaces_are_refused() {
+        let mut s = Session::new();
+        let mut hs = line_rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
+        hs.pop();
+        let layout = s.doc().unwrap().layouts[0].name.clone();
+        s.execute("layout", &json!({ "option": "set", "name": layout })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 10], [0, 0]] })).unwrap();
+        hs.extend(s.doc().unwrap().layouts[0].entities.handles());
+        let err = boundary_loops(s.doc().unwrap(), &hs).unwrap_err().to_string();
+        assert!(err.contains("one space"), "{err}");
+    }
+
+    /// Review of #3916: LINEs drawn over a closed polyline that is selected too add no second
+    /// loop, so the square isn't cancelled out: it is hatched once, by the polyline.
+    #[test]
+    fn lines_over_a_selected_closed_object_add_no_second_loop() {
+        let mut s = Session::new();
+        let r = s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap()["handle"].as_str().and_then(Handle::parse_hex).unwrap();
+        let mut hs = vec![r];
+        hs.extend(line_rect(&mut s, [0.0, 0.0], [10.0, 10.0]));
+        let (loops, used) = boundary_loops(s.doc().unwrap(), &hs).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert!(loops[0].outer && loops[0].sources == vec![r]);
+        assert_eq!(used, HashSet::from([r]));
+    }
+
+    /// Review of #3916: a loop's role follows nesting, not selection order. Squares side by side
+    /// are both outer, and a circle selected before the square around it is its island; so a
+    /// point picked in a square and the same square selected later make one loop, not a pair
+    /// that cancels out.
+    #[test]
+    fn selected_loops_take_their_role_from_nesting() {
+        let mut s = Session::new();
+        let handle = |v: Value| v["handle"].as_str().and_then(Handle::parse_hex).unwrap();
+        s.execute("circle", &json!({ "center": [5, 5], "radius": 2 })).unwrap();
+        let c = s.doc().unwrap().model.handles()[0];
+        let a = handle(s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap());
+        let b = handle(s.execute("rectang", &json!({ "p1": [20, 0], "p2": [30, 10] })).unwrap());
+        let (loops, _) = boundary_loops(s.doc().unwrap(), &[c, a, b]).unwrap();
+        let role = |h: Handle| loops.iter().find(|l| l.sources == vec![h]).map(|l| l.outer);
+        assert_eq!((role(c), role(a), role(b)), (Some(false), Some(true), Some(true)));
+
+        s.cmdline("-hatch").unwrap();
+        s.input(Input::Point(Vec2::new(25.0, 5.0))).unwrap();
+        s.cmdline("S").unwrap();
+        s.input(Input::Pick(vec![a])).unwrap();
+        s.input(Input::Pick(vec![b])).unwrap();
+        s.input(Input::Enter).unwrap();
+        let d = s.doc().unwrap();
+        let made = d.model.iter().find_map(|e| match &e.kind {
+            EntityKind::Hatch(h) => Some(h.clone()),
+            _ => None,
+        });
+        let made = made.expect("a hatch");
+        assert!(made.loops.iter().all(|l| l.outer), "{:?}", made.loops);
+        assert_eq!(made.loops.len(), 2, "the square picked twice is one loop: {:?}", made.loops);
+    }
+
+    /// Review of #3916: closed 3D polylines are loops of their own, not traced with the open
+    /// curves, so more of them than tracing keeps all bound the hatch.
+    #[test]
+    fn closed_3d_polylines_are_loops_of_their_own() {
+        let mut s = Session::new();
+        let n = cadcraft_geom::region::MAX_OUTLINES + 1;
+        for i in 0..n {
+            let x = 3.0 * i as f64;
+            s.execute("3dpoly", &json!({ "points": [[x, 0, 0], [x + 1.0, 0, 0], [x + 1.0, 1, 0]], "closed": true })).unwrap();
+        }
+        let hs = s.doc().unwrap().model.handles();
+        let (loops, used) = boundary_loops(s.doc().unwrap(), &hs).unwrap();
+        assert_eq!((loops.len(), used.len()), (n, n));
+    }
+
+    /// Review of #3916: a loop that crosses another's notch is not its island, though that one is
+    /// larger, holds its extents and one of its vertices.
+    #[test]
+    fn a_loop_crossing_a_notch_is_not_an_island() {
+        let mut s = Session::new();
+        let notched = [[0, 0], [10, 0], [10, 10], [7, 10], [7, 3], [3, 3], [3, 10], [0, 10]];
+        s.execute("pline", &json!({ "vertices": notched, "closed": true })).unwrap();
+        s.execute("pline", &json!({ "vertices": [[1, 5], [9, 5], [9, 6], [1, 6]], "closed": true })).unwrap();
+        let hs = s.doc().unwrap().model.handles();
+        let (loops, _) = boundary_loops(s.doc().unwrap(), &hs).unwrap();
+        assert!(loops.len() == 2 && loops.iter().all(|l| l.outer), "{loops:?}");
+    }
+
+    /// Review of #3916: internal points sent with an empty `handles` are kept, as before open
+    /// curves were taken; nothing at all to bound a hatch is still refused.
+    #[test]
+    fn hatchpick_keeps_points_given_with_no_handles() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        let v = s.execute("hatchpick", &json!({ "points": [[5, 5]], "handles": [] })).unwrap();
+        assert_eq!(v["points"], json!([[5.0, 5.0]]));
+        assert!(s.execute("hatchpick", &json!({ "handles": [] })).is_err());
+    }
+
+    /// Review of #3916: too many open curves at once are refused with the reason, at the JSON
+    /// form and at Select objects, instead of tracing them all.
+    #[test]
+    fn too_many_open_curves_are_refused_with_the_reason() {
+        let mut s = Session::new();
+        let pts: Vec<[f64; 2]> = (0..=MAX_OPEN_CURVES + 1).map(|i| [i as f64, (i % 2) as f64]).collect();
+        s.execute("line", &json!({ "points": pts })).unwrap();
+        let lines = s.doc().unwrap().model.handles();
+        assert!(lines.len() > MAX_OPEN_CURVES);
+        let hex: Vec<String> = lines.iter().map(|h| h.hex()).collect();
+        let err = s.execute("hatch", &json!({ "handles": hex })).unwrap_err().to_string();
+        assert!(err.contains(&MAX_OPEN_CURVES.to_string()), "{err}");
+        s.cmdline("-hatch").unwrap();
+        s.cmdline("S").unwrap();
+        s.input(Input::Pick(lines)).unwrap();
+        assert!(s.log.iter().any(|l| l.contains("more are left out")), "{:?}", s.log);
+    }
+
+    /// Review of #3916: closed objects don't count toward the open-curve limit at Select objects:
+    /// with that many circles picked first, a square of LINEs still closes.
+    #[test]
+    fn closed_objects_do_not_count_toward_the_open_curve_limit() {
+        let mut s = Session::new();
+        for i in 0..MAX_OPEN_CURVES {
+            s.execute("circle", &json!({ "center": [100.0 + 3.0 * i as f64, 0], "radius": 1 })).unwrap();
+        }
+        let circles = s.doc().unwrap().model.handles();
+        let lines = line_rect(&mut s, [-20.0, 0.0], [-10.0, 10.0]);
+        s.cmdline("-hatch").unwrap();
+        s.cmdline("S").unwrap();
+        s.input(Input::Pick(circles)).unwrap();
+        s.input(Input::Pick(lines.clone())).unwrap();
+        assert!(!s.log.iter().any(|l| l.contains("left out")), "{:?}", s.log);
+        s.input(Input::Enter).unwrap();
+        let (_, h) = only_hatch(&s);
+        assert!(
+            h.loops.iter().any(|l| {
+                let mut src = l.sources.clone();
+                src.sort_unstable();
+                src == lines
+            }),
+            "the square is hatched"
+        );
+    }
+
+    /// Review of #3916: HATCHEDIT's add Object takes a figure's lines picked one at a time, and its
+    /// JSON form refuses a lone line instead of dropping it.
+    #[test]
+    fn hatchedit_adds_a_figure_of_lines_picked_one_at_a_time() {
+        let mut s = Session::new();
+        let r = s.execute("rectang", &json!({ "p1": [-10, -10], "p2": [20, 20] })).unwrap()["handle"].as_str().unwrap().to_string();
+        let hx = s.execute("hatch", &json!({ "handles": [r.clone()] })).unwrap()["handle"].as_str().unwrap().to_string();
+        let island = line_rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
+        let hatch_loops = |s: &Session| match &s.doc().unwrap().entity(Handle::parse_hex(&hx).unwrap()).unwrap().kind {
+            EntityKind::Hatch(h) => h.loops.len(),
+            _ => 0,
+        };
+        s.set_selection(vec![Handle::parse_hex(&hx).unwrap()]);
+        s.start("hatchedit").unwrap();
+        s.input(Input::Keyword("add Object".into())).unwrap();
+        for h in &island {
+            s.input(Input::Pick(vec![*h])).unwrap();
+        }
+        assert_eq!(hatch_loops(&s), 2, "{:?}", s.log);
+        s.execute("line", &json!({ "points": [[30, 0], [40, 0]] })).unwrap();
+        let lone = s.doc().unwrap().model.handles().last().unwrap().hex();
+        let r2 = s.execute("rectang", &json!({ "p1": [2, 2], "p2": [3, 3] })).unwrap()["handle"].as_str().unwrap().to_string();
+        assert!(s.execute("hatchedit", &json!({ "handles": [hx], "addBoundary": [r2, lone] })).is_err());
     }
 
     #[test]
