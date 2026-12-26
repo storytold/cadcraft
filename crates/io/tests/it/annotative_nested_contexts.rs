@@ -324,6 +324,33 @@ fn a_fit_text_ending_at_the_origin_keeps_its_length() {
     }
 }
 
+/// BSAVEAS gives the objects of the new block handles of their own: each block's text has its own
+/// contexts, which follow it alone.
+#[test]
+fn contexts_of_a_copied_text_follow_the_copy() {
+    let mut d = read();
+    let (from, to) = (Handle::parse_hex(RIGHT).unwrap(), d.new_handle());
+    let by = Vec2::new(100.0, 0.0);
+    let mut copy = (**d.block("LABEL").unwrap().entities.get(from).unwrap()).clone();
+    copy.handle = to;
+    copy.kind.transform(&Mat3::translate(by));
+    let mut other = cadcraft_doc::Block::new("OTHER");
+    other.entities.push(copy);
+    d.blocks.insert("OTHER".into(), std::sync::Arc::new(other));
+    let mut foreign = (*d.foreign).clone();
+    foreign.keep_for_copies(&mut std::collections::BTreeMap::from([(from, to)]), || d.new_handle());
+    d.foreign = std::sync::Arc::new(foreign);
+
+    let text = save(&d);
+    let was = both(&fixture(), RIGHT);
+    for (h, by) in [(RIGHT, Vec2::ZERO), (&to.hex(), by)] {
+        for (t, was) in both(&text, h).iter().zip(&was) {
+            close(at(t, 11), at(was, 11) + by);
+            close(at(t, 10), at(was, 10) + by);
+        }
+    }
+}
+
 #[test]
 fn text_whose_default_scale_was_deleted_is_no_longer_annotative() {
     let without = |name: &str| {
