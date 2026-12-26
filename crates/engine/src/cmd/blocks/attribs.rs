@@ -104,6 +104,10 @@ impl Interactive for AttdispM {
 /// shown as defined, keeping the values of attributes whose tag (any case) is still defined.
 /// Properties set on single attributes (layer, colour, …) go back to the definitions', as in AutoCAD.
 pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib> {
+    synced_with_fields(blk, defs, ins, |_, _| false)
+}
+
+fn synced_with_fields(blk: &Block, defs: &[&Attrib], ins: &Insert, keep_contents: impl Fn(&str, usize) -> bool) -> Vec<Attrib> {
     let m = ins.transform(blk.base.xy());
     // The reference's attributes by tag, gathered once for all the definitions (#1923).
     // DXF fields belong to an occurrence of a tag. Copying the first value to every
@@ -111,7 +115,7 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
     let mut carried = std::collections::BTreeMap::new();
     for a in &ins.attribs {
         let (values, _) = carried.entry(TagKey(&a.tag)).or_insert_with(|| (Vec::new(), 0usize));
-        values.push(&a.text.value);
+        values.push(a);
     }
     #[cfg(test)]
     let mut carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
@@ -123,9 +127,19 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
             let key = TagKey(&ad.tag);
             #[cfg(test)]
             let key = tests::MeasuredTag(key);
+            let mut multiline = ad.multiline.as_ref().map(|ml| ml.transformed(&m));
             if let Some((values, next)) = carried.get_mut(&key) {
                 // A new definition without a matching occurrence still inherits the first value.
-                t.value.clone_from(values.get(*next).copied().unwrap_or(values[0]));
+                let old = values.get(*next).copied().unwrap_or(values[0]);
+                t.value.clone_from(&old.text.value);
+                // Refresh placement from the definition without turning a field into a literal on save.
+                if *next < values.len()
+                    && let (Some(src), Some(dst)) = (&old.multiline, &mut multiline)
+                    && keep_contents(&old.tag, *next)
+                {
+                    dst.mtext.contents.clone_from(&src.mtext.contents);
+                    dst.read_as.clone_from(&src.read_as);
+                }
                 *next += 1;
             }
             Attrib {
@@ -135,7 +149,7 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
                 constant: false,
                 prompt: String::new(),
                 props: Default::default(),
-                multiline: ad.multiline.as_ref().map(|ml| ml.transformed(&m)),
+                multiline,
                 modes: ad.modes.for_reference(),
             }
         })
@@ -280,10 +294,13 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
     let lost = conflicts(s.doc()?, &key, &defs);
     let d = s.doc_mut()?;
+    let foreign = Arc::clone(&d.foreign);
     let n = update_reference_entities(d, &key, |e| {
         super::roomtag::prepare_field_sync(e);
         if let EntityKind::Insert(ins) = &mut e.kind {
-            ins.attribs = synced(&blk, &defs, ins);
+            ins.attribs = synced_with_fields(&blk, &defs, ins, |tag, nth| {
+                !foreign.attrib_contents.is_empty() && foreign.attrib_contents.contains_key(&cadcraft_doc::field::attrib_key(e.handle, tag, nth))
+            });
             super::roomtag::complete_field_sync(e);
         }
     });

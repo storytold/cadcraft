@@ -201,7 +201,12 @@ mod tests {
         f.attrib_contents.insert(key(Handle(2)), "{Sheet}".into());
 
         let mut copies = BTreeMap::from([(Handle(1), Handle(10)), (Handle(2), Handle(11))]);
-        f.keep_for_copies(&mut copies, || unreachable!());
+        let mut next = 12;
+        f.keep_for_copies(&mut copies, || {
+            next += 1;
+            Handle(next)
+        });
+        assert_eq!(next, 12);
 
         for def in [Handle(1), Handle(10)] {
             assert_eq!(f.text_values[&def], "MODEL");
