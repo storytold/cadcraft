@@ -295,3 +295,39 @@ fn breaks_and_data_links_roundtrip_and_the_block_draws_the_parts() {
     let end = start + pairs[start..].iter().position(|pair| *pair == ("0", "ENDSEC")).unwrap();
     assert_eq!(pairs[start..end].iter().filter(|pair| **pair == ("1", "Item")).count(), 2, "one header per table part in the block");
 }
+
+/// A DWG before 2007 holds 255 bytes in an extended-data string, and a character outside the
+/// drawing's code page takes seven of them. Text like the format's own escapes stays as typed.
+#[test]
+fn names_outside_the_code_page_keep_a_tables_styles_and_formulas() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["Doors", "Uși și ferestre", "门窗表", r"\U+00E9", "2^3^ 4^J"] {
+        let mut d = Drawing::new_metric();
+        let mut st = TableStyle { name: "Schedule".into(), ..TableStyle::default() };
+        for n in 0..4 {
+            st.set_cell_style(CellStyle { name: format!("{name} {n}"), fill: Some(Color::Index(2)), ..st.cell_style(CellStyle::DATA) });
+        }
+        d.table_styles.push(st.clone());
+        let cell = |n: usize| TableCell {
+            text: "3".into(),
+            style: format!("{name} {n}"),
+            formula: Some(format!("=CONCAT(\"{name}\", 1)")),
+            ..Default::default()
+        };
+        let cells: Vec<_> = (0..16).map(|r| vec![cell(r % 4), cell((r + 1) % 4)]).collect();
+        let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; 16], cells, style: st.name.clone(), title: false, ..Table::default() };
+        d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+        let mut files = vec![("t.dxf", Version::R2000), ("t.dxf", Version::R2004)];
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            files.extend([("t.dwg", Version::R2004), ("t.dwg", Version::R2018)]);
+        }
+        for (file, version) in files {
+            let options = SaveOptions { version: Some(version), binary: false };
+            let back = cadcraft_io::read(&cadcraft_io::write_with(&d, file, &options).unwrap(), file).unwrap();
+            let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+            assert_eq!(read.cell_styles, st.cell_styles, "{file} {version:?} {name}");
+            assert_eq!(first_table(&back).cells, table.cells, "{file} {version:?} {name}");
+        }
+    }
+}

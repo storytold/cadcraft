@@ -1014,7 +1014,8 @@ pub(crate) fn constraint_chunks(constraints: &[Constraint], parametric: &Paramet
 }
 
 /// JSON text split into XRECORD strings of at most 250 characters. Backslashes are written as
-/// `\u005c` so no chunk contains a DXF `\U+` escape.
+/// `\u005c` so no chunk contains a DXF `\U+` escape, and carets as `\u005e` so none is read as a
+/// control character's.
 fn json_chunks(json: &str) -> Vec<String> {
     let mut safe = String::with_capacity(json.len());
     let mut it = json.chars().peekable();
@@ -1028,6 +1029,8 @@ fn json_chunks(json: &str) -> Vec<String> {
                 }
                 None => safe.push('\\'),
             }
+        } else if c == '^' {
+            safe.push_str("\\u005e");
         } else {
             safe.push(c);
         }
@@ -1036,26 +1039,32 @@ fn json_chunks(json: &str) -> Vec<String> {
     chars.chunks(250).map(|c| c.iter().collect()).collect()
 }
 
-/// An associative array's parameters as CADCraft xdata on its block record: `1000 ARRAY`,
-/// `1002 {`, the JSON text in `1000` strings short enough for the 255-byte limit even when
-/// characters are written as `\U+XXXX` escapes, `1002 }`.
-pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
-    let Ok(json) = serde_json::to_string(p) else { return Vec::new() };
-    let safe = json_chunks(&json).concat();
-    let mut v = vec![Tag::s(1000, "ARRAY"), Tag::s(1002, "{")];
+/// JSON text, escaped as by [`json_chunks`], split into `1000` strings that stay within the 255 bytes of a DWG before 2007 even when
+/// characters outside its code page are written as `\U+XXXX` escapes.
+pub(crate) fn xdata_chunks(json: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let (mut cur, mut cost) = (String::new(), 0usize);
-    for c in safe.chars() {
+    for c in json_chunks(json).concat().chars() {
         let n = if c.is_ascii() { 1 } else { 7 * c.len_utf16() };
         if cost + n > 240 {
-            v.push(Tag::s(1000, std::mem::take(&mut cur)));
+            out.push(std::mem::take(&mut cur));
             cost = 0;
         }
         cur.push(c);
         cost += n;
     }
     if !cur.is_empty() {
-        v.push(Tag::s(1000, cur));
+        out.push(cur);
     }
+    out
+}
+
+/// An associative array's parameters as CADCraft xdata on its block record: `1000 ARRAY`,
+/// `1002 {`, the JSON text in `1000` strings ([`xdata_chunks`]), `1002 }`.
+pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
+    let Ok(json) = serde_json::to_string(p) else { return Vec::new() };
+    let mut v = vec![Tag::s(1000, "ARRAY"), Tag::s(1002, "{")];
+    v.extend(xdata_chunks(&json).into_iter().map(|c| Tag::s(1000, c)));
     v.push(Tag::s(1002, "}"));
     v
 }

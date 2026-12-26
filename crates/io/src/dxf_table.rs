@@ -12,7 +12,7 @@ use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES,
 use craft_dxf::Tag;
 use serde::{Deserialize, Serialize};
 
-use crate::dxf_ext::{APP, xdata};
+use crate::dxf_ext::{APP, xdata, xdata_chunks};
 
 /// Marker of the cell styles in a TABLESTYLE's xdata.
 pub(crate) const CELLSTYLES: &str = "CELLSTYLES";
@@ -22,22 +22,6 @@ pub(crate) const TABLEX: &str = "TABLEX";
 const MAX_PAYLOAD: usize = 8 << 20;
 /// The documented cell types of a TABLESTYLE, in file order.
 pub(crate) const CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE];
-
-/// `text` cut into xdata strings of at most 250 bytes (at character boundaries).
-pub(crate) fn chunks(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for ch in text.chars() {
-        if cur.len() + ch.len_utf8() > 250 {
-            out.push(std::mem::take(&mut cur));
-        }
-        cur.push(ch);
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
 
 /// The `1000` strings after `marker` in our xdata, joined; `None` without the marker.
 fn payload(tags: &[Tag], marker: &str) -> Option<String> {
@@ -69,7 +53,7 @@ pub(crate) fn cell_styles_xdata(s: &TableStyle) -> Vec<String> {
         return Vec::new();
     }
     let Ok(json) = serde_json::to_string(&CellStylesPayload { v: 1, styles: s.cell_styles.clone() }) else { return Vec::new() };
-    std::iter::once(CELLSTYLES.to_string()).chain(chunks(&json)).collect()
+    std::iter::once(CELLSTYLES.to_string()).chain(xdata_chunks(&json)).collect()
 }
 
 /// A colour from an ACI group value.
@@ -264,7 +248,7 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
         return Vec::new();
     }
     let Ok(json) = serde_json::to_string(&x) else { return Vec::new() };
-    std::iter::once(TABLEX.to_string()).chain(chunks(&json)).collect()
+    std::iter::once(TABLEX.to_string()).chain(xdata_chunks(&json)).collect()
 }
 
 /// Apply a table's extra data from its xdata.
@@ -293,7 +277,7 @@ mod tests {
     #[test]
     fn chunks_respect_byte_limit_and_characters() {
         let s = "é".repeat(300);
-        let c = chunks(&s);
+        let c = xdata_chunks(&s);
         assert!(c.iter().all(|x| x.len() <= 250));
         assert_eq!(c.concat(), s);
     }
