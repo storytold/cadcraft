@@ -611,7 +611,8 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        let points_in = Some((st.uid, st.editor_epoch, st.edit_space()));
+        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid, points_in });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

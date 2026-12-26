@@ -86,7 +86,7 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid });
+        self.running = Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid, points_in: None });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -333,7 +333,7 @@ impl Session {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input();
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
+                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid, points_in: None });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -671,7 +671,38 @@ impl Session {
         Ok(None)
     }
 
+    /// The coordinates a point given now is in.
+    fn points_in(&self) -> Option<crate::running::PointsIn> {
+        let st = self.state().ok()?;
+        Some((st.uid, st.editor_epoch, st.edit_space()))
+    }
+
+    /// Whether the running command has points from another space of the drawing shown: the layout
+    /// tab, MSPACE or PSPACE, or the Block Editor changed it while the command waited.
+    /// In a space that is gone, the command refuses its points itself.
+    pub(crate) fn points_left_behind(&self) -> bool {
+        let Some(was) = self.running.as_ref().and_then(|r| r.points_in.as_ref()) else { return false };
+        self.points_in().is_some_and(|now| now.0 == was.0 && now != *was && self.doc().is_ok_and(|d| d.space(&now.2).is_some()))
+    }
+
+    /// The running command now has a point in the space shown, though a point modifier keeps it.
+    pub(crate) fn note_point_space(&mut self) {
+        let points_in = self.points_in();
+        if let Some(run) = &mut self.running {
+            run.points_in = points_in;
+        }
+    }
+
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
+        // A text being typed in place is kept: ending the command would lose it.
+        let input = match input {
+            Some(i) if i != Input::Cancel && self.points_left_behind() && self.editing_mtext().is_none() && self.text_editor().is_none() => {
+                self.echo("The space changed since the last point was given; the command ended.");
+                Some(Input::Cancel)
+            }
+            i => i,
+        };
+        let point = matches!(input, Some(Input::Point(_) | Input::Deferred(_)));
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
@@ -720,6 +751,10 @@ impl Session {
         }
         match step {
             Ok(Step::Continue) => {
+                // A command that changes the space itself knows what its points mean there.
+                if point || run.points_in.is_some() {
+                    run.points_in = self.points_in();
+                }
                 self.running = Some(run);
                 Ok(())
             }
@@ -1072,6 +1107,7 @@ impl Session {
         let mut common = self.current_common();
         let (kinds, mut out) = match (self.lisp_preview(cursor), &self.running) {
             (Some(k), _) => (k, Vec::new()),
+            (None, Some(_)) if self.points_left_behind() => (Vec::new(), Vec::new()),
             (None, Some(r)) => (r.machine.preview(self, cursor), r.machine.preview_objects(self, cursor)),
             (None, None) => (Vec::new(), Vec::new()),
         };

@@ -345,18 +345,17 @@ fn a_pause_begun_inside_cal_is_not_answered_by_a_later_transparent_command() {
 #[test]
 fn a_tab_switch_inside_a_transparent_command_drops_the_pending_points() {
     use cadcraft_engine::{doc::EntityKind, doc::Space, geom::Vec2};
-    // The switch is made while ZOOM runs, and `end` is the line drawn or left on the layout.
+    // The switch is made while ZOOM runs, and `end` is the line left on the layout.
     for (pending, then, end) in [
         ("ERASE -100,-100", "5,5\n\n", (3.0, 3.0)),
         ("ERASE W -100,-100", "5,5\n\n\n", (3.0, 3.0)),
-        ("LINE 0,0 M2P 10,10", "20,20\n\n", (20.0, 20.0)),
+        // LINE has a point of the Model tab, so it ends (#5072).
+        ("LINE 0,0 M2P 10,10", "20,20\n", (3.0, 3.0)),
     ] {
         let mut s = Session::new();
         let layout = serde_json::json!({ "name": "Layout1" });
         s.execute("layout.set", &layout).unwrap();
-        if pending.starts_with("ERASE") {
-            s.script("LINE 2,2 3,3\n\n").unwrap();
-        }
+        s.script("LINE 2,2 3,3\n\n").unwrap();
         s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
         s.script(&format!("{pending} 'ZOOM\n")).unwrap();
         s.execute("layout.set", &layout).unwrap();
@@ -459,7 +458,8 @@ fn the_block_editor_inside_a_transparent_command_drops_the_pending_points() {
         for (pending, then, end) in [
             ("ERASE -100,-100", "5,5\n\n", (3.0, 3.0)),
             ("ERASE W -100,-100", "5,5\n\n\n", (3.0, 3.0)),
-            ("LINE 0,0 M2P 10,10", "20,20\n\n", (20.0, 20.0)),
+            // LINE has a point of the other drawing, so it ends (#5072).
+            ("LINE 0,0 M2P 10,10", "20,20\n", (3.0, 3.0)),
         ] {
             let mut s = Session::new();
             s.script("LINE 2,2 3,3\n\n").unwrap();

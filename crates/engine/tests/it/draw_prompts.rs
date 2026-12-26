@@ -222,6 +222,55 @@ fn line_continuation_ends_when_the_space_changes() {
     assert_eq!(drawn_lines(&s).len(), 1);
 }
 
+/// A command given a point on the Model tab ends at its next input on a layout: nothing is drawn or
+/// moved by a point of the other space (#5072). Going back to the Model tab first, it carries on.
+#[test]
+fn a_command_with_a_point_ends_when_the_space_changes() {
+    let show = |s: &mut Session, name: &str| s.execute("layout.set", &serde_json::json!({ "name": name })).unwrap();
+    let paper = cadcraft_doc::Space::Paper("Layout1".into());
+    for (begun, next) in [
+        ("LINE 5,5", "50,50\n"),
+        ("LINE 5,5 6,6 7,5", "C\n"),
+        ("PLINE 5,5", "50,50\n"),
+        ("CIRCLE 5,5", "10\n"),
+        ("RECTANG 5,5", "50,50\n"),
+        ("MOVE L  5,5", "50,50\n"),
+        // The point a modifier keeps is one of the command's too.
+        ("LINE M2P 5,5", "50,50\n"),
+        ("LINE FROM 5,5", "@50,50\n"),
+        ("LINE .X 5,5", "50,50\n"),
+        ("LINE TK 5,5", "50,50\n"),
+        ("LINE TK 5,5", "\n"),
+        ("LINE TT 5,5", "50,50\n"),
+    ] {
+        let mut s = Session::new();
+        s.script("LINE 0,0 10,0\n\n").unwrap();
+        s.script(&format!("{begun}\n")).unwrap();
+        assert!(s.running.is_some(), "{begun}: waits");
+        let model: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+        show(&mut s, "Layout1");
+        assert!(s.preview(cadcraft_geom::Vec2::new(50.0, 50.0)).is_empty(), "{begun}: a preview from the other space");
+        s.script(next).unwrap();
+        assert!(s.running.is_none(), "{begun}: ends");
+        assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), 0, "{begun}: drew on the layout");
+        assert_eq!(s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), model, "{begun}: changed the model");
+    }
+
+    let mut s = Session::new();
+    s.script("LINE 5,5\n").unwrap();
+    show(&mut s, "Layout1");
+    show(&mut s, "Model");
+    s.script("50,50\n\n").unwrap();
+    assert_eq!(drawn_lines(&s).len(), 1, "back in the space of its point, LINE goes on");
+
+    // With no point given yet, the command goes on in the space shown.
+    let mut s = Session::new();
+    s.script("LINE\n").unwrap();
+    show(&mut s, "Layout1");
+    s.script("0,0 5,5\n\n").unwrap();
+    assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), 1);
+}
+
 /// The Block Editor shows another drawing as model space: a LINE continued before it opens or
 /// closes ends instead of drawing there.
 #[test]
