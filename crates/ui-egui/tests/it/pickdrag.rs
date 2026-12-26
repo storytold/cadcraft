@@ -8,17 +8,26 @@ use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
 fn harness() -> Harness<'static, CadApp> {
+    harness_stepping(0.25)
+}
+
+/// [`harness`] with each frame advancing egui's clock by `step` seconds.
+fn harness_stepping(step: f32) -> Harness<'static, CadApp> {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.canvas.zoom_pending = false;
     app.session.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
     app.session.execute("view.set", &json!({"center":[5,0],"height":30})).unwrap();
-    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(step)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     h
 }
@@ -155,6 +164,107 @@ fn with_pickdeselect_only_a_plain_idle_click_on_the_spot_clears_the_selection() 
         }
         assert_eq!(s.selection().len(), 1, "{case}");
     }
+}
+
+/// Two selected lines with PICKDESELECT on, then a click at `at` with no command running whose
+/// Shift is let go just before the button.
+fn shift_click_let_go_early(at: Vec2) -> Harness<'static, CadApp> {
+    let mut h = harness();
+    h.state_mut().session.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+    h.state_mut().run("options", json!({"PICKDESELECT":1})).unwrap();
+    for y in [0.0, 5.0] {
+        h.state_mut().session.idle_click(Vec2::new(5.0, y), false).unwrap();
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().session.selection().len(), 2);
+    let p = h.state().canvas.xf.unwrap().to_screen(at);
+    button_with(&mut h, p, true, Modifiers::SHIFT);
+    button_with(&mut h, p, false, Modifiers::NONE);
+    h.run_steps(5);
+    h
+}
+
+#[test]
+fn a_shift_click_let_go_early_still_removes_a_selected_line() {
+    let h = shift_click_let_go_early(Vec2::new(7.5, 0.0));
+    assert_eq!(h.state().session.selection().len(), 1);
+}
+
+#[test]
+fn a_shift_click_let_go_early_on_empty_space_keeps_the_selection() {
+    let h = shift_click_let_go_early(Vec2::new(-2.0, -4.0));
+    assert_eq!(h.state().session.selection().len(), 2);
+    assert!(h.state().session.pending_window.is_some(), "the click still opens a window");
+}
+
+/// A drag with Shift let go before egui calls it one is no Zoom Window, and no click where it
+/// began either.
+#[test]
+fn a_drag_that_lost_its_shift_before_it_began_clicks_nothing() {
+    let mut h = harness();
+    let xf = h.state().canvas.xf.unwrap();
+    button_with(&mut h, xf.to_screen(Vec2::new(-2.0, -4.0)), true, Modifiers::SHIFT);
+    for x in [2.0, 7.0, 12.0] {
+        h.event(Event::PointerMoved(xf.to_screen(Vec2::new(x, -4.0))));
+        h.run_steps(1);
+    }
+    button_with(&mut h, xf.to_screen(Vec2::new(12.0, -4.0)), false, Modifiers::NONE);
+    h.run_steps(5);
+    assert!(h.state().session.pending_window.is_none());
+}
+
+/// egui calls a press held longer than 0.8 s a drag (#2813): with the pointer still it is a
+/// Shift click, not a Zoom Window of no size.
+#[test]
+fn a_long_held_shift_click_still_removes_a_selected_line() {
+    let mut h = harness();
+    h.state_mut().session.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    h.run_steps(2);
+    let p = h.state().canvas.xf.unwrap().to_screen(Vec2::new(7.5, 0.0));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    button_with(&mut h, p, true, Modifiers::SHIFT);
+    h.run_steps(8);
+    button_with(&mut h, p, false, Modifiers::SHIFT);
+    h.run_steps(5);
+    assert!(h.state().session.selection().is_empty());
+}
+
+/// The second click of a Shift+double-click lands in the view Zoom Previous brought back: it must
+/// not pick there, or close the window the first click opened.
+#[test]
+fn a_shift_double_click_with_no_command_keeps_the_selection_and_leaves_no_window() {
+    let mut h = harness_stepping(0.05);
+    h.state_mut().session.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+    h.state_mut().run("zoom", json!({"mode":"in"})).unwrap();
+    for y in [0.0, 5.0] {
+        h.state_mut().session.idle_click(Vec2::new(5.0, y), false).unwrap();
+    }
+    h.run_steps(20);
+    assert_eq!(h.state().session.selection().len(), 2);
+    // At (4, 3) in this view; the same pixel is (3, 6) in the one before.
+    let p = h.state().canvas.xf.unwrap().to_screen(Vec2::new(4.0, 3.0));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    for pressed in [true, false, true, false] {
+        button_with(&mut h, p, pressed, Modifiers::SHIFT);
+    }
+    h.run_steps(5);
+    assert_eq!(h.state().session.selection().len(), 2);
+    assert!(h.state().session.pending_window.is_none());
+}
+
+/// A Shift press held for a running command is not an idle click when the command ends before the
+/// button comes up.
+#[test]
+fn a_shift_click_of_a_cancelled_command_opens_no_window() {
+    let mut h = harness();
+    h.state_mut().session.start("line").unwrap();
+    h.run_steps(2);
+    let p = h.state().canvas.xf.unwrap().to_screen(Vec2::new(-2.0, -4.0));
+    button_with(&mut h, p, true, Modifiers::SHIFT);
+    h.state_mut().session.cancel();
+    button_with(&mut h, p, false, Modifiers::SHIFT);
+    h.run_steps(5);
+    assert!(h.state().session.pending_window.is_none());
 }
 
 #[test]

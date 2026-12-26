@@ -46,10 +46,10 @@ pub(crate) struct Press {
     /// The press went down on a grip with no command running, with these modifiers: it is a click
     /// on the grip if the button comes up near it ([`Self::grip_click`]).
     on_grip: Option<Modifiers>,
-    /// A Shift+left press held while a command runs, with the modifiers of the press: on release
-    /// it is a Shift click for the command unless it became a Shift+drag Zoom Window
-    /// ([`Self::shift_modifiers`]).
-    shift_click: Option<Modifiers>,
+    /// A held Shift+left press, with the modifiers of the press and whether a command was
+    /// prompting then: on release it is a Shift click unless it was a drag
+    /// ([`Self::shift_press`]).
+    shift_click: Option<(Modifiers, bool)>,
 }
 
 impl Press {
@@ -68,11 +68,11 @@ impl Press {
         Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers), shift_click: None }
     }
 
-    /// A Shift+left press while a command runs, held until the button comes up: if the gesture
-    /// became a Shift+drag Zoom Window it is dropped, and otherwise the release is a Shift click for
-    /// the command at the press point with the modifiers of the press.
-    pub(crate) fn shift_click(origin: Pos2, modifiers: Modifiers) -> Self {
-        Self { origin, left_at: None, opened_window: false, on_grip: None, shift_click: Some(modifiers) }
+    /// A Shift+left press, held until the button comes up: a drag (the Shift+drag Zoom Window, or
+    /// one that did not become it) drops it, and otherwise the release is a Shift click at the
+    /// press point with the modifiers of the press.
+    pub(crate) fn shift_click(origin: Pos2, modifiers: Modifiers, prompting: bool) -> Self {
+        Self { origin, left_at: None, opened_window: false, on_grip: None, shift_click: Some((modifiers, prompting)) }
     }
 
     /// Where the primary button went down.
@@ -80,8 +80,9 @@ impl Press {
         self.origin
     }
 
-    /// The modifiers of the Shift press held for a running command, when it is one.
-    pub(crate) fn shift_modifiers(&self) -> Option<Modifiers> {
+    /// The modifiers of a held Shift press and whether a command was prompting when it went down,
+    /// when it is one.
+    pub(crate) fn shift_press(&self) -> Option<(Modifiers, bool)> {
         self.shift_click
     }
 

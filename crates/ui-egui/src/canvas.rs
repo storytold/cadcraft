@@ -226,11 +226,8 @@ pub struct CanvasState {
     /// A Shift+left-drag Zoom Window in progress: its two world corners (start, current). The
     /// gesture is transparent and never disturbs a running command.
     zoom_window: Option<(Vec2, Vec2)>,
-    /// Shift was held when the primary button went down: the release still belongs to the zoom
-    /// gesture even if Shift is let go first.
-    shift_press: bool,
     /// The Shift+drag ended as a Zoom Window this frame (taken by [`navigate_canvas`]): the held
-    /// Shift press released with it is dropped instead of clicking the running command.
+    /// Shift press released with it is dropped instead of clicking.
     zoom_drag_stopped: bool,
     /// The right-click that opened the shortcut menu held Shift or Ctrl: it is the object snap
     /// menu ([`crate::context_menu`]).
@@ -419,8 +416,11 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     // A Shift drag can end after Shift itself was let go: the release belongs to the zoom, not to
     // the command. The held Shift press released with it is dropped instead of clicking the
     // command (see `handle_presses`), and the completed region runs the transparent Zoom Window.
+    // egui also calls a press a drag when it is only held long (#2813): a region no bigger than a
+    // click is one, and its press is left to click.
     if nav.response.drag_stopped_by(egui::PointerButton::Primary)
         && let Some((start, end)) = app.canvas.zoom_window.take()
+        && nav.xf.to_screen(start).distance(nav.xf.to_screen(end)) > press::TOLERANCE
     {
         app.canvas.zoom_drag_stopped = true;
         if (start.x - end.x).abs() > 1e-9 && (start.y - end.y).abs() > 1e-9 {
@@ -1123,10 +1123,6 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
-                // Shift+left over the drawing area is the zoom gesture: remember the modifier from
-                // the press, not from the release (Shift may be let go first).
-                let shift = m.shift && !m.ctrl && !m.alt;
-                app.canvas.shift_press = shift && inside && rect.contains(pos);
                 if !inside || !rect.contains(pos) || middle_down || layout_mode {
                     continue;
                 }
@@ -1138,19 +1134,18 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     }
                     app.cmd.options = None;
                 }
-                // Shift+left is the zoom gesture: the press never opens a selection window or
-                // picks. While a command prompts it is held until the button comes up: a Shift+drag
-                // Zoom Window drops it, and anything else is a Shift click placed where the button
-                // went down with the modifiers of this press (see the Up step below); the second
-                // click of a Shift+double-click Zoom Previous is dropped there. A Shift press on a
-                // grip with no command running keeps its grip click on release.
-                if app.canvas.shift_press {
-                    if app.session.prompting() {
-                        app.canvas.press = Some(press::Press::shift_click(pos, m));
-                    } else {
-                        let on_grip = crate::dyngrips::at(app, &xf, Some(pos)).is_some() || grip_at(app, &xf, Some(pos)).is_some();
-                        app.canvas.press = Some(if on_grip { press::Press::on_grip(pos, m) } else { press::Press::new(pos, false) });
-                    }
+                // Shift+left is the zoom gesture: the press is held until the button comes up. A
+                // Shift+drag Zoom Window drops it, and anything else is a Shift click placed where
+                // the button went down with the modifiers of this press (Shift may be let go first;
+                // see the Up step below). A press on a grip with no command running is the grip's
+                // click, as without Shift.
+                if m.shift && !m.ctrl && !m.alt {
+                    let prompting = app.session.prompting();
+                    // An open cycling list, or a Shift+Space highlight, takes the click before a
+                    // grip under it.
+                    let cycling = app.canvas.cycle.is_some() || app.canvas.hover_cycle.is_some();
+                    let grip = !prompting && !cycling && !press_takes(app, &xf, pos);
+                    app.canvas.press = Some(if grip { press::Press::on_grip(pos, m) } else { press::Press::shift_click(pos, m, prompting) });
                     continue;
                 }
                 // Selection cycling: the press picks a row of the open list, or opens the list over
@@ -1178,28 +1173,33 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 releases_left -= 1;
                 let last_release = releases_left == 0;
                 let Some(mut p) = app.canvas.press.take() else { continue };
-                // A Shift+left press held for a running command: a Shift+drag Zoom Window drops
-                // it, and so does the second click of a Shift+double-click Zoom Previous (the
-                // first click still places its point, as on main). Any other release is a Shift
-                // click the command gets where the button went down with the modifiers of the
-                // press (Shift may have been let go before the button).
-                if let Some(modifiers) = p.shift_modifiers() {
+                // A held Shift+left press: a drag, whether or not it became a Zoom Window, drops
+                // it. Any other release is a Shift click where the button went down, with the
+                // modifiers of the press (Shift may have been let go before the button). It is
+                // dropped when a command started or ended while the button was down: the press was
+                // not meant for what is there now. The second click of a Shift+double-click Zoom
+                // Previous is not delivered (the first click still counts, as on main); with no
+                // command running it also closes the window that first click may have opened.
+                if let Some((modifiers, prompting)) = p.shift_press() {
                     click_used = true;
                     let second_click = last_release && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
-                    if !app.canvas.zoom_drag_stopped && app.session.prompting() && !second_click {
-                        // The command reads Shift from the session (TRIM/EXTEND pick the opposite
-                        // edit with it) as well as from the modifiers passed to `press_at`.
-                        app.session.shift_down = modifiers.shift;
-                        press_at(app, &xf, ui.ctx(), p.origin(), modifiers);
+                    let at = p.origin();
+                    let dragged = p.released_as_drag(pos, now);
+                    if !app.canvas.zoom_drag_stopped && !dragged && app.session.prompting() == prompting {
+                        if second_click {
+                            if !prompting {
+                                app.session.pending_window = None;
+                            }
+                        } else if prompting {
+                            // The command reads Shift from the session (TRIM/EXTEND pick the
+                            // opposite edit with it) as well as from the modifiers passed to
+                            // `press_at`.
+                            app.session.shift_down = modifiers.shift;
+                            press_at(app, &xf, ui.ctx(), at, modifiers);
+                        } else if !cycle_click(app, &xf, Some(at), Some(xf.to_world(at)), modifiers.shift) {
+                            press_at(app, &xf, ui.ctx(), at, modifiers);
+                        }
                     }
-                    app.canvas.shift_press = false;
-                    continue;
-                }
-                // With no command running a Shift press stays an ordinary idle click, left to the
-                // release path in `show` (a drag reports no click there, so only the zoom window
-                // applies).
-                if app.canvas.shift_press && !p.is_on_grip() {
-                    app.canvas.shift_press = false;
                     continue;
                 }
                 click_used = true;
