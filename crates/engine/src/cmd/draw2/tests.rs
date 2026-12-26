@@ -143,6 +143,171 @@ fn arc_continue_from_last_picked_end_of_three_point_arc() {
     }
 }
 
+#[test]
+fn arc_continuation_after_a_typed_angle_or_chord_uses_the_geometric_end() {
+    // Both end with LASTPOINT at the start. A negative chord selects the major CCW arc.
+    for (draw, y, x) in [("ARC C 0,0 5,0 A 90", 5.0, -3.0), ("arc.csl 0,0 5,0 -7.0710678118654755", -5.0, 3.0)] {
+        let mut s = Session::new();
+        s.cmdline(draw).unwrap();
+        s.script("LINE\n\n3\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+        assert!(near(l.a.xy(), 0.0, y) && near(l.b.xy(), x, y), "{draw}: {l:?}");
+    }
+}
+
+#[test]
+fn arc_continuation_keeps_clockwise_direction_after_an_unrelated_point() {
+    let mut s = Session::new();
+    s.cmdline("arc 0,0 1,1 2,0").unwrap();
+    s.cmdline("point 8,9").unwrap();
+    s.script("ARC\n\n3,-1\n").unwrap();
+    let a = as_arc(&last(&s));
+    assert!(near(a.center, 3.0, 0.0) && (a.sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "{a:?}");
+}
+
+#[test]
+fn arc_continuation_json_keeps_the_direction_of_each_clockwise_arc() {
+    let mut s = Session::new();
+    s.execute("arc.sca", &json!({"center": [0, 0], "start": [5, 0], "angle": -90})).unwrap();
+    s.execute("arc.continue", &json!({"end": [-5, 0]})).unwrap();
+    let a = as_arc(&last(&s));
+    assert!(near(a.end_point(), 0.0, -5.0) && near(a.start_point(), -5.0, 0.0), "{a:?}");
+    s.cmdline("point 8,9").unwrap();
+    s.script("LINE\n\n2\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), -5.0, 0.0) && near(l.b.xy(), -5.0, 2.0), "{l:?}");
+}
+
+#[test]
+fn arc_continuation_after_undo_uses_the_earlier_arcs_direction() {
+    let mut s = Session::new();
+    s.execute("arc", &json!({"p1": [0, 0], "p2": [1, 1], "p3": [2, 0]})).unwrap();
+    s.cmdline("arc 10,0 11,1 12,0").unwrap();
+    s.undo().unwrap();
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 2.0, 0.0) && near(l.b.xy(), 2.0, -3.0), "{l:?}");
+}
+
+/// The drawn end stays at (2,0) as the arc turns or flips; its tangent turns with it.
+fn check_arc_edit(command: &str, params: serde_json::Value, tangent: Vec2) {
+    let mut s = Session::new();
+    s.cmdline("ARC 0,0 1,1 2,0").unwrap();
+    let handle = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let mut p = params;
+    p["handle"] = json!(handle);
+    p["handles"] = json!([handle]);
+    s.execute(command, &p).unwrap();
+    let check = |s: &Session, dir: Vec2| {
+        let end = super::curves::last_curve_end(s).unwrap();
+        assert!(near(end.at.xy(), 2.0, 0.0) && end.dir.near(dir, 1e-6), "{command}: {:?}, {:?}", end.at, end.dir);
+    };
+    check(&s, tangent);
+    s.undo().unwrap().unwrap();
+    check(&s, -Vec2::Y);
+    s.redo().unwrap().unwrap();
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 2.0, 0.0) && l.b.xy().near(l.a.xy() + tangent * 3.0, 1e-6), "{command}: {l:?}");
+}
+
+#[test]
+fn arc_continuation_after_mirror_follows_the_reflected_end() {
+    check_arc_edit("mirror", json!({"p1":[0,0], "p2":[1,0], "erase":true}), Vec2::Y);
+}
+
+#[test]
+fn arc_continuation_after_a_midpoint_grip_crosses_the_chord() {
+    check_arc_edit("grip.move", json!({"index":1, "to":[1,-1]}), Vec2::Y);
+}
+
+#[test]
+fn arc_continuation_after_rotate_copy_follows_the_copy() {
+    check_arc_edit("rotate", json!({"base":[2,0], "angle":90, "copy":true}), Vec2::X);
+}
+
+fn explode_last(s: &mut Session) {
+    let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("explode", &json!({"handles": [h]})).unwrap();
+}
+
+#[test]
+fn arc_continuation_after_exploding_a_polyline_follows_the_segment() {
+    for (angle, y) in [(90, -3.0), (-90, 3.0)] {
+        let mut s = Session::new();
+        s.script(&format!("PLINE 0,0 A D {angle} 10,0\n\n")).unwrap();
+        explode_last(&mut s);
+        s.script("LINE\n\n3\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+        assert!(near(l.a.xy(), 10.0, 0.0) && near(l.b.xy(), 10.0, y), "{angle}: {l:?}");
+    }
+}
+
+#[test]
+fn arc_continuation_after_exploding_a_block_follows_the_placed_arc() {
+    for sx in [1, -1] {
+        let mut s = Session::new();
+        s.cmdline("ARC C 0,0 5,0 A -90").unwrap();
+        let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("block", &json!({"name":"B", "base":[0,0], "handles":[h], "keep":"delete"})).unwrap();
+        s.execute("insert", &json!({"name":"B", "at":[0,0], "scale":[sx,1]})).unwrap();
+        explode_last(&mut s);
+        s.script("LINE\n\n3\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+        assert!(near(l.a.xy(), 0.0, -5.0) && near(l.b.xy(), -3.0 * f64::from(sx), -5.0), "{sx}: {l:?}");
+    }
+}
+
+#[test]
+fn arc_continuation_from_a_downward_dxf_arc_uses_the_file_end() {
+    let dxf = b"0\nSECTION\n2\nENTITIES\n0\nARC\n8\n0\n10\n-10\n20\n10\n30\n-7\n40\n5\n210\n0\n220\n0\n230\n-1\n50\n0\n51\n90\n0\nENDSEC\n0\nEOF\n";
+    let mut s = Session::new();
+    s.open_drawing(cadcraft_io::read_dxf(dxf).unwrap(), "down.dxf", None);
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 10.0, 15.0) && near(l.b.xy(), 13.0, 15.0), "{l:?}");
+    assert!((l.a.z - 7.0).abs() < 1e-6 && (l.b.z - 7.0).abs() < 1e-6, "{l:?}");
+}
+
+#[test]
+fn arc_continuation_from_a_fillet_does_not_inherit_the_first_arcs_direction() {
+    let mut s = Session::new();
+    s.cmdline("ARC C 0,4 3,4 A -180").unwrap();
+    let a = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("line", &json!({"points":[[-10,0],[10,0]]})).unwrap();
+    let l = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("fillet", &json!({"h1": a, "p1":[3,4], "h2":l, "p2":[8,0], "radius":1})).unwrap();
+    let fillet = as_arc(&last(&s));
+    let end = super::curves::last_curve_end(&s).unwrap();
+    assert!(end.at.xy().near(fillet.end_point(), 1e-6), "{:?}, {fillet:?}", end.at);
+}
+
+#[test]
+fn arc_continuation_after_stretching_both_ends_past_the_middle() {
+    for (i, j) in [(0, 2), (2, 0)] {
+        let mut s = Session::new();
+        s.cmdline("ARC C 0,0 1,0 A 180").unwrap();
+        let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("grip.stretch", &json!({"grips":[[h,i],[h,j]], "delta":[0,2]})).unwrap();
+        let g = as_arc(&last(&s));
+        let end = super::curves::last_curve_end(&s).unwrap();
+        assert!(near(end.at.xy(), -1.0, 2.0) && near(g.end_point(), 1.0, 2.0), "{i}: {:?}, {g:?}", end.at);
+    }
+}
+
+#[test]
+fn arc_continuation_is_session_history_for_equal_entities() {
+    let draw = |cmd: &str| {
+        let mut s = Session::new();
+        s.cmdline(cmd).unwrap();
+        s.doc().unwrap().model.last().unwrap().clone()
+    };
+    let clockwise = draw("ARC 0,0 1,1 2,0");
+    let counterclockwise = draw("ARC 2,0 1,1 0,0");
+    assert_eq!(clockwise, counterclockwise);
+    assert_eq!(json!(&*clockwise), json!(&*counterclockwise));
+}
+
 // ---------------- CIRCLE ----------------
 
 #[test]

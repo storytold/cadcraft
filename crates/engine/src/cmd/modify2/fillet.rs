@@ -113,7 +113,10 @@ pub(crate) fn fillet_curves(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p
         Some(a) => {
             let z = touch_z(s, (h1, t1), (h2, t2))?;
             let space = s.doc()?.space_of(h1).unwrap_or_else(|| s.space());
-            Ok(Some(push_entity(s, &space, e1.common.clone(), arc_at(&a, z))?))
+            // The new fillet takes the first object's properties, but has its own endpoints.
+            let mut common = e1.common.clone();
+            common.arc_continuation = Default::default();
+            Ok(Some(push_entity(s, &space, common, arc_at(&a, z))?))
         }
         None => Ok(None),
     }

@@ -323,7 +323,11 @@ pub(super) fn entity_with_table_budget(
         "LINE" => EntityKind::Line(Line { a: t.p(10), b: t.p(11) }),
         "POINT" => EntityKind::Point(Point { p: t.p(10), angle: t.fd(50, 0.0).to_radians() }),
         "CIRCLE" => EntityKind::Circle(Circle { center: ocs(&c, t.p(10)), radius: t.fd(40, 1.0).abs() }),
-        "ARC" => EntityKind::Arc(arc(&c, &t)),
+        "ARC" => {
+            // The angle swap in arc() puts a downward-facing arc's DXF end at the stored start.
+            c.arc_continuation.clockwise = c.extrusion.z < 0.0;
+            EntityKind::Arc(arc(&c, &t))
+        }
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
         "SPLINE" => EntityKind::Spline(spline(&t, from_dwg)),

@@ -82,6 +82,7 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         d.modify_entity(*o, |e| {
             e.kind = k.clone();
             e.common.anno_moves = moves.clone();
+            e.common.arc_continuation = ne.common.arc_continuation;
         })?;
     }
     Ok(json!({ "handle": h.hex(), "handles": edits.iter().map(|(o, _)| o.hex()).collect::<Vec<_>>() }))
@@ -312,6 +313,16 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit keeps them.
         let own = e.kind.grips().len();
         let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
+        if let EntityKind::Arc(arc) = &e.kind
+            && mv.len() > 1
+            && mv.iter().all(|(i, _)| *i < 3)
+        {
+            if let Some(kind) = crate::grips::stretch_arc(arc, &mv, &mut ne.common.arc_continuation.clockwise) {
+                ne.kind = kind;
+                out.push((h, ne));
+            }
+            continue;
+        }
         for (i, to) in mv {
             if let Some(n) = stretch_shown(d, &ne, i, to, view) {
                 ne = n;
@@ -362,6 +373,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             d.modify_entity(h, |e| {
                 e.kind = ne.kind;
                 e.common.anno_moves = ne.common.anno_moves;
+                e.common.arc_continuation = ne.common.arc_continuation;
             })?;
             out.push(h);
         }

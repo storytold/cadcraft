@@ -27,7 +27,9 @@ pub(super) fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn run_arc(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut clockwise = false;
     let a = if let (Some(a), Some(b), Some(c)) = (point_param(p, "p1"), point_param(p, "p2"), point_param(p, "p3")) {
+        clockwise = crate::cmd::curves::clockwise_turn(a, b - a, c);
         Arc::from_3_points(a, b, c).ok_or_else(|| bad("arc", "points are collinear"))?
     } else if let (Some(st), Some(c), Some(e)) = (point_param(p, "start"), point_param(p, "center"), point_param(p, "end")) {
         Arc::from_start_center_end(st, c, e)
@@ -45,7 +47,7 @@ pub(super) fn run_arc(s: &mut Session, p: &Value) -> Result<Value> {
     // Zero or non-finite radius (e.g. start == center): refuse, like the interactive ARC and the
     // arc.* variants, before anything is added (#85).
     let a = crate::cmd::curves::finite_arc(a).ok_or_else(|| bad("arc", "these values do not define an arc"))?;
-    added(s.add_entity(arc(&a))?)
+    added(crate::cmd::curves::add_drawn_arc(s, arc(&a), clockwise)?)
 }
 
 #[derive(Default)]
