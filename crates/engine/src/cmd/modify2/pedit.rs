@@ -263,10 +263,14 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
             bridge_gaps(&mut chain, &joints);
         }
     }
+    // The dimensions on the arcs of the polyline and of those that go into it.
+    let mut was = polylines(s, &joined);
+    was.insert(h, base.clone());
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(base))?;
+    crate::assoc::follow_join(d, &was, h);
     Ok(Erased::take(d, &joined))
 }
 
@@ -538,8 +542,9 @@ fn coplanar(pts: &[Vec3]) -> bool {
     pts.iter().all(|p| n.dot(*p - p0).abs() < 1e-6)
 }
 
-/// The polylines among `hs`, as they are before a step for [`crate::assoc::follow_step`].
-pub(super) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolyline> {
+/// The polylines among `hs`, as they are before a step for [`crate::assoc::follow_step`] or
+/// [`crate::assoc::follow_join`].
+pub(crate) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolyline> {
     let Some(d) = s.try_doc() else { return HashMap::new() };
     let polyline = |h: &Handle| match &d.entity(*h)?.kind {
         EntityKind::LwPolyline(p) => Some((*h, p.clone())),
@@ -553,8 +558,8 @@ pub(super) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolylin
 pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -> Result<Vec<Value>> {
     let was = polylines(s, hs);
     let done = hs.iter().map(|h| pedit_apply(s, *h, opt, p)).collect();
-    // Break moved the dimensions to its pieces.
-    if !(matches!(opt, "vertex" | "e") && str_param(p, "action") == Some("break")) {
+    // Break moved the dimensions to its pieces, and Join to the joined polyline.
+    if !(matches!(opt, "join" | "j") || matches!(opt, "vertex" | "e") && str_param(p, "action") == Some("break")) {
         crate::assoc::follow_step(s, &was, matches!(opt, "reverse" | "r"))?;
     }
     done
@@ -1043,7 +1048,10 @@ impl Interactive for PeditM {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
                     let before = self.history.len();
                     self.snapshot(s);
-                    let was = polylines(s, &[h]);
+                    // The dimensions of the objects that go into it come back with them.
+                    if let (Some((_, links)), Ok(d)) = (self.history.last_mut(), s.doc()) {
+                        links.extend(hs.iter().filter(|o| **o != h).flat_map(|o| crate::assoc::arc_links(d, *o)));
+                    }
                     let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
                         Ok(joined) => joined,
                         Err(e) => {
@@ -1052,7 +1060,6 @@ impl Interactive for PeditM {
                         }
                     };
                     let n = joined.len();
-                    crate::assoc::follow_step(s, &was, false)?;
                     if n > 0 {
                         self.joined.push((self.history.len(), joined));
                     } else {

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::curves;
 use super::super::machines::{SelOutcome, SelectPhase, number};
-use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_each, pedit_join, polylines, spline_precision, yes_no};
+use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_each, pedit_join, spline_precision, yes_no};
 use super::{other, polyline_of, set_kind, set_polyline};
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -289,7 +289,6 @@ impl PeditM {
         let mut rest: Vec<Handle> = self.multi.iter().copied().filter(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some())).collect();
         let before = rest.len();
         let mut kept = Vec::new();
-        let was = polylines(s, &rest);
         while !rest.is_empty() {
             let h = rest.remove(0);
             let open = matches!(curves::entity(s, h)?.kind, EntityKind::LwPolyline(p) if !p.closed);
@@ -302,7 +301,6 @@ impl PeditM {
             }
             kept.push(h);
         }
-        crate::assoc::follow_step(s, &was, false)?;
         let added = before - kept.len();
         s.echo(format!("{added} segments added to polyline"));
         self.multi = kept;

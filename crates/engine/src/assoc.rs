@@ -320,6 +320,22 @@ fn polyline(d: &Drawing, h: Handle) -> Option<&LwPolyline> {
     }
 }
 
+/// JOIN, PEDIT Join and FILLET or CHAMFER of two objects put the polylines `was` together into the
+/// polyline `to`: move the attachments on their arc segments to what is left of each arc there. An
+/// attachment whose arc is gone is released.
+pub(crate) fn follow_join(d: &mut Drawing, was: &HashMap<Handle, LwPolyline>, to: Handle) {
+    relink(d, |d, dm| {
+        let joined = polyline(d, to)?;
+        let arrow = arrow_angle(&dm.assoc);
+        let moved = |a: &DimAssoc| {
+            let Some((segment, p)) = segment_of(&a.snap).zip(was.get(&a.handle)) else { return Some(a.clone()) };
+            let (_, at) = find_segment(joined, &segment_arc(p, segment)?, arrow)?;
+            Some(DimAssoc { handle: to, snap: on_segment(&a.snap, at), ..a.clone() })
+        };
+        dm.assoc.iter().any(|a| was.contains_key(&a.handle)).then(|| dm.assoc.iter().filter_map(moved).collect())
+    });
+}
+
 /// The piece attachment `a` moves to when its object became `pieces` (see [`follow_pieces`]).
 /// `arrow` is the angle of the dimension's arrow on a polyline arc.
 fn on_piece(d: &Drawing, old: &EntityKind, pieces: &[Handle], a: &DimAssoc, arrow: Option<f64>) -> Option<DimAssoc> {

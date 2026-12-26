@@ -620,8 +620,7 @@ fn radius_dimensions_stay_on_their_arcs_through_a_pedit_join_and_its_undo() {
         let joined = radius_at(&mut s, front, [-40.0, -10.0]);
         s.script(if undo { "PEDIT 5,0 J -15,0  U \n" } else { "PEDIT 5,0 J -15,0  \n" }).unwrap();
         assert_eq!(s.doc().unwrap().entity(front).is_some(), undo, "the front polyline is joined on, and comes back with Undo");
-        let dims = if undo { vec![own, joined] } else { vec![own] };
-        stay_on_their_arcs(&mut s, &dims, if undo { "Join, Undo" } else { "Join" });
+        stay_on_their_arcs(&mut s, &[own, joined], if undo { "Join, Undo" } else { "Join" });
     }
 }
 
@@ -632,10 +631,42 @@ fn a_radius_dimension_is_released_when_a_fillet_drops_its_end_of_the_polyline() 
     let mut s = Session::new();
     mode(&mut s, 2);
     let pl = handle(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0], [20, 0], [50, 0]]})).unwrap());
-    s.execute("pline", &json!({"vertices": [{"p": [30, 50], "bulge": 1}, [30, 40], [30, -20]]})).unwrap();
+    let other = handle(&s.execute("pline", &json!({"vertices": [{"p": [30, 50], "bulge": 1}, [30, 40], [30, -20]]})).unwrap());
     let (d, before) = radius_at(&mut s, pl, [5.0, -5.0]);
+    let kept = radius_at(&mut s, other, [25.0, 45.0]);
     s.script("FILLET R 0 45,0 30,20\n").unwrap();
+    stay_on_their_arcs(&mut s, &[kept], "the arc of the other polyline");
     let after = dimension(&s, d);
     assert!(after.assoc.is_empty(), "{after:?}");
     assert_eq!((after.defpt, after.p15), (before.defpt, before.p15));
+}
+
+/// The lower half of a circle of radius 5 and its radius dimension, as handles 100 and 101.
+fn half_circle(s: &mut Session) -> (Handle, Handle) {
+    mode(s, 2);
+    let pl = handle(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0]]})).unwrap());
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "at": [5, -8]})).unwrap());
+    (pl, d)
+}
+
+/// PEDIT Join and JOIN take the dimension of an arc along, whichever polyline is picked first.
+#[test]
+fn a_radius_dimension_goes_into_the_joined_polyline() {
+    for (cmd, arc_first) in [("pedit", true), ("pedit", false), ("join", true), ("join", false), ("multiple", false)] {
+        let what = format!("{cmd}, arc first: {arc_first}");
+        let mut s = Session::new();
+        let (pl, d) = half_circle(&mut s);
+        let line = handle(&s.execute("pline", &json!({"points": [[-10, 0], [0, 0]]})).unwrap());
+        let (a, b) = if arc_first { (pl, line) } else { (line, pl) };
+        match cmd {
+            "pedit" => drop(s.execute("pedit", &json!({"handle": a.hex(), "option": "join", "join": [b.hex()]})).unwrap()),
+            "join" => drop(s.execute("join", &json!({"handles": [a.hex(), b.hex()]})).unwrap()),
+            _ => s.script("pedit m -5,0 1.4644661,-3.5355339  j 0  \n").unwrap(),
+        }
+        let left: Vec<Handle> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::LwPolyline(_))).map(|e| e.handle).collect();
+        let [joined] = left[..] else { panic!("{what}: not joined: {left:?}") };
+        s.execute("scale", &json!({"handles": [joined.hex()], "base": [0, 0], "factor": 2})).unwrap();
+        let after = dimension(&s, d);
+        assert!((after.measurement - 10.0).abs() < 1e-6, "{what}: {after:?}");
+    }
 }
