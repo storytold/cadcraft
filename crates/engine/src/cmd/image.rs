@@ -12,6 +12,7 @@ use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 mod paste;
+mod world;
 
 use super::blocks::xref::load::Outcome;
 use super::file::base64_decode;
@@ -44,8 +45,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("imageattach", "Raster Image Reference...", run_imageattach).alias(&["iat"]).params(
             "{path: PNG/JPEG/BMP/TIFF file (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
              (instead of reading `path`), at?: [x,y] lower-left corner (default 0,0), scale?: number (default 1: the image is one drawing unit \
-             wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
-             path, pixels: [w, h], size: [w, h]}",
+             wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), worldFile?: true (the .jgw, .pgw, .tfw, .bpw or .wld file \
+             beside the image) | path of a world file (instead of `at`, `scale`, `width` and `rotation`: places the image by its coordinates, as they \
+             are, with no change of coordinate system), name? (default: the file name)} → {name, handle, path, pixels: [w, h], size: [w, h], \
+             worldFile?: the file read, at?: [x,y] the lower-left corner it gives, warnings?}",
         ),
         paste::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
@@ -736,25 +739,29 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     if path.len() > MAX_PATH {
         return Err(bad(ID, "`path` is too long"));
     }
+    let world = p.get("worldFile").filter(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    if world.is_some()
+        && let Some(key) = ["at", "scale", "width", "rotation"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+    {
+        return Err(bad(ID, format!("`{key}` can't be given with `worldFile`, which places the image")));
+    }
     let place = placement(p)?;
     if p.get("name").is_some_and(|n| !(n.is_null() || n.is_string())) {
         return Err(bad(ID, "`name` must be text"));
     }
     let raster = pixels(s, p, &path)?;
     let (w, h) = (f64::from(raster.width()), f64::from(raster.height()));
-    // One pixel in drawing units, along the image's bottom edge (`u`) and its left edge (`v`).
-    let pixel = place.width / w;
-    let u = Vec2::from_angle(place.rotation) * pixel;
-    let v = u.perp();
-    if !(pixel.is_normal() && (pixel * h).is_normal() && u.x.is_finite() && u.y.is_finite()) {
-        return Err(bad(ID, "the image would be too small or too large to draw"));
-    }
+    let placed = world.map(|which| world::place(s.state()?.path.as_deref(), &path, which, w, h)).transpose()?;
+    let frame = match &placed {
+        Some(p) => p.frame,
+        None => place.frame(w, h)?,
+    };
     let wanted = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
     let name = def_name(s.doc()?, &path, &wanted);
     let image = Image {
-        insert: place.at.to3(0.0),
-        u: u.to3(0.0),
-        v: v.to3(0.0),
+        insert: frame.insert.to3(0.0),
+        u: frame.u.to3(0.0),
+        v: frame.v.to3(0.0),
         size: Vec2::new(w, h),
         path: path.clone(),
         name: name.clone(),
@@ -762,7 +769,28 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.doc_mut()?.rasters.insert(&path, raster);
     let handle = s.add_entity(EntityKind::Image(image))?;
-    Ok(json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": [place.width, pixel * h] }))
+    let mut r = json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": frame.size });
+    if let Some(placed) = placed {
+        r["worldFile"] = json!(placed.file);
+        r["at"] = json!([frame.insert.x, frame.insert.y]);
+        if let Some(warning) = placed.warning {
+            r["warnings"] = json!([warning]);
+            s.echo(warning);
+        }
+    }
+    Ok(r)
+}
+
+/// An image's place in the drawing.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The lower-left corner.
+    insert: Vec2,
+    /// One pixel in drawing units along the image's bottom edge, and along its left edge.
+    u: Vec2,
+    v: Vec2,
+    /// The lengths of those edges.
+    size: [f64; 2],
 }
 
 /// Where and how large IMAGEATTACH puts the image.
@@ -773,6 +801,18 @@ struct Placement {
     rotation: f64,
     /// The image's width in drawing units.
     width: f64,
+}
+
+impl Placement {
+    /// The frame of an image of `w` by `h` pixels.
+    fn frame(&self, w: f64, h: f64) -> Result<Frame> {
+        let pixel = self.width / w;
+        let u = Vec2::from_angle(self.rotation) * pixel;
+        if !(pixel.is_normal() && (pixel * h).is_normal() && u.x.is_finite() && u.y.is_finite()) {
+            return Err(bad(ID, "the image would be too small or too large to draw"));
+        }
+        Ok(Frame { insert: self.at, u, v: u.perp(), size: [self.width, pixel * h] })
+    }
 }
 
 /// `at`, `rotation` and the width (`width`, else `scale`: an image is one unit wide at scale 1).
