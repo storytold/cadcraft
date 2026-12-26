@@ -46,7 +46,7 @@ pub use ole::{
 };
 pub use plotstyle::*;
 pub use plotter::*;
-pub use raster::{OleKey, Raster, Rasters, RastersRef};
+pub use raster::{MAX_RASTER_BYTES, OleKey, Raster, Rasters, RastersRef};
 pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;

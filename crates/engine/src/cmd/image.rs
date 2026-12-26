@@ -30,7 +30,7 @@ const MAX_IMAGE_BASE64: u64 = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 /// here, which also bounds what decoding sets aside.
 const MAX_IMAGE_TEXT: u64 = MAX_IMAGE_BASE64 + MAX_IMAGE_BASE64 / 16;
 /// Most decoded pixel bytes kept per drawing; images past it stay unloaded.
-const MAX_LOADED_BYTES: u64 = 2 << 30;
+const MAX_LOADED_BYTES: u64 = cadcraft_doc::MAX_RASTER_BYTES;
 /// Most bytes one decoded image takes: the image reader decodes at most 128 million pixels, four
 /// bytes each (`cadcraft_io::raster::MAX_IMAGE_PIXELS`).
 const MAX_DECODED_BYTES: u64 = 512_000_000;

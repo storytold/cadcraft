@@ -373,6 +373,42 @@ fn pdf_plots_raster_image_xobject() {
     assert!(pdf_read::count(p.content(), "Do") >= 1, "page stream must invoke Image XObject with Do: {}", p.content());
 }
 
+/// A photo's own JPEG data goes into the PDF: its pixels stored again without loss are several times larger.
+#[test]
+fn pdf_holds_an_attached_jpeg_as_it_is() {
+    use craft_pdf::syntax::object::{Dict, Stream};
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    let rgb: Vec<u8> = (0..64u32 * 48 * 3).map(|i| u8::try_from(i.wrapping_mul(2_654_435_761) >> 24).unwrap()).collect();
+    image::write_buffer_with_format(&mut jpeg, &rgb, 64, 48, image::ExtendedColorType::Rgb8, image::ImageFormat::Jpeg).unwrap();
+    let raster = cadcraft_io::raster::decode(&jpeg.into_inner()).unwrap();
+    let kept = raster.jpeg().unwrap().to_vec();
+    let mut d = drawing();
+    d.rasters.insert("site.jpg", std::sync::Arc::new(raster));
+    let img = cadcraft_doc::Image {
+        insert: Vec3::ZERO,
+        u: Vec3::new(64.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 48.0, 0.0),
+        size: cadcraft_geom::Vec2::new(64.0, 48.0),
+        path: "site.jpg".into(),
+        name: "site".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({})).unwrap();
+    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+    let image = xobjs.keys().find_map(|k| xobjs.get::<Stream<'_>>(k.as_ref())).unwrap();
+    assert_eq!((image.dict().get::<i64>(b"Width"), image.dict().get::<i64>(b"Height")), (Some(64), Some(48)));
+    assert!(bytes.windows(kept.len()).any(|w| w == kept), "the JPEG data is in the PDF unchanged");
+}
+
 #[test]
 fn pdf_plots_crossed_frame_when_image_file_is_missing() {
     let mut d = drawing();

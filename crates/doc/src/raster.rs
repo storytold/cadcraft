@@ -2,15 +2,33 @@
 //! they are loaded from the image files after a drawing opens and are never written to a file.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+/// The most bytes of pixels a drawing loads. JPEG files kept beside them get what the pixels leave of it
+/// ([`Rasters::insert`]).
+pub const MAX_RASTER_BYTES: u64 = 2 << 30;
 
 /// The pixels of a raster image: 8-bit RGBA, not premultiplied, rows from the top.
-#[derive(Clone, PartialEq)]
 pub struct Raster {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
     opaque: bool,
+    /// Let go of in place: the undo history and the screen hold this same image, and its pixels stay as they are.
+    jpeg: Mutex<Option<Arc<[u8]>>>,
+}
+
+impl Clone for Raster {
+    fn clone(&self) -> Raster {
+        Raster { rgba: self.rgba.clone(), jpeg: Mutex::new(self.jpeg()), ..*self }
+    }
+}
+
+/// Two images are equal when their pixels are.
+impl PartialEq for Raster {
+    fn eq(&self, other: &Raster) -> bool {
+        (self.width, self.height) == (other.width, other.height) && self.rgba == other.rgba
+    }
 }
 
 impl Raster {
@@ -21,7 +39,21 @@ impl Raster {
             return None;
         }
         let opaque = rgba.as_chunks::<4>().0.iter().all(|[_, _, _, alpha]| *alpha == u8::MAX);
-        Some(Raster { width, height, rgba, opaque })
+        Some(Raster { width, height, rgba, opaque, jpeg: Mutex::new(None) })
+    }
+    /// These pixels with the JPEG file they were decoded from, for output that can hold a JPEG as it is.
+    /// The caller answers for the two showing the same picture, and for the file holding nothing that must not go into
+    /// that output, such as a photo's position.
+    pub fn with_jpeg(mut self, jpeg: Vec<u8>) -> Raster {
+        self.jpeg = Mutex::new(Some(jpeg.into()));
+        self
+    }
+    /// The JPEG file of exactly these pixels, when it was kept.
+    pub fn jpeg(&self) -> Option<Arc<[u8]>> {
+        self.jpeg.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+    fn let_go_of_jpeg(&self) {
+        *self.jpeg.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
     pub fn width(&self) -> u32 {
         self.width
@@ -81,8 +113,21 @@ impl Rasters {
     pub fn get(&self, path: &str) -> Option<&Arc<Raster>> {
         self.files.get(path)
     }
+    /// Every image given is held; JPEG files that no longer fit beside the pixels are let go.
     pub fn insert(&mut self, path: &str, raster: Arc<Raster>) {
         Arc::make_mut(&mut self.files).insert(path.to_string(), raster);
+        self.keep_jpegs_within(MAX_RASTER_BYTES);
+    }
+    /// Let go of the JPEG files past what the pixels leave of `limit` bytes. They only make PDF output smaller.
+    fn keep_jpegs_within(&self, limit: u64) {
+        let mut room = limit.saturating_sub(self.bytes());
+        for r in self.files.values().chain(self.ole.values()) {
+            let Some(jpeg) = r.jpeg() else { continue };
+            match room.checked_sub(u64::try_from(jpeg.len()).unwrap_or(u64::MAX)) {
+                Some(left) => room = left,
+                None => r.let_go_of_jpeg(),
+            }
+        }
     }
     pub fn remove(&mut self, path: &str) {
         if self.files.contains_key(path) {
@@ -101,6 +146,7 @@ impl Rasters {
     }
     pub fn insert_ole(&mut self, key: OleKey, raster: Arc<Raster>) {
         Arc::make_mut(&mut self.ole).insert(key, raster);
+        self.keep_jpegs_within(MAX_RASTER_BYTES);
     }
     /// Whether any OLE picture is loaded: without one, no object needs its key (a hash of the whole object) made.
     pub fn has_ole(&self) -> bool {
@@ -161,6 +207,28 @@ impl std::fmt::Debug for Rasters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpegs_give_way_to_pixels_and_no_image_is_dropped() {
+        let image = |jpeg: usize| Arc::new(Raster::new(1, 1, vec![255; 4]).unwrap().with_jpeg(vec![0; jpeg]));
+        let with_jpeg = |r: &Rasters| r.files.iter().filter(|(_, r)| r.jpeg().is_some()).map(|(p, _)| p.clone()).collect::<Vec<_>>();
+        let mut r = Rasters::default();
+        r.insert("a.jpg", image(60));
+        r.insert("b.jpg", image(60));
+        r.insert("c.jpg", image(40));
+        r.keep_jpegs_within(12 + 100);
+        assert_eq!(with_jpeg(&r), ["a.jpg", "c.jpg"]);
+        // Pixels that come later take the room of files kept before, in an earlier state of the drawing (undo) too.
+        let earlier = r.clone();
+        let ole = OleKey { hash: 1, length: 1 };
+        r.insert_ole(ole, Arc::new(Raster::new(5, 1, vec![0; 20]).unwrap().with_jpeg(vec![0; 50])));
+        r.keep_jpegs_within(12 + 100);
+        assert_eq!(with_jpeg(&r), ["a.jpg"]);
+        assert_eq!(with_jpeg(&earlier), ["a.jpg"]);
+        assert!(r.get_ole(ole).unwrap().jpeg().is_none(), "an OLE picture's file counts too");
+        assert_eq!((r.len(), r.bytes()), (4, 32));
+        assert!(Arc::ptr_eq(r.get("c.jpg").unwrap(), earlier.get("c.jpg").unwrap()), "the same image, as the screen knows it");
+    }
 
     /// Ordinary IMAGE pixels are not OLE pictures: only an OLE picture makes the objects' keys worth making.
     #[test]
