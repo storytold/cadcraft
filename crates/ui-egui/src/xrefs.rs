@@ -168,7 +168,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                     let on = selected.as_deref() == Some(r.name.as_str());
                     if ui.selectable_label(on, &r.name).clicked() {
                         selected = Some(r.name.clone());
-                        ui.data_mut(|d| d.remove::<String>(path_id));
+                        ui.data_mut(|d| d.remove::<(String, String)>(path_id));
                     }
                     let bad = matches!(r.status.as_str(), "Not Found" | "Unresolved");
                     ui.label(RichText::new(crate::i18n::t(&r.status)).color(if bad { t.warn } else { t.text }));
@@ -250,18 +250,20 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let label = ui.label(crate::tl!("Saved Path"));
-        let mut text: String = ui.data(|d| d.get_temp(path_id)).unwrap_or_else(|| r.path.clone());
+        // The draft carries the name of its reference: after Detach or Undo another one is selected without a click.
+        let draft = ui.data(|d| d.get_temp::<(String, String)>(path_id)).filter(|(of, _)| *of == r.name);
+        let mut text = draft.map_or_else(|| r.path.clone(), |(_, text)| text);
         let w = (ui.available_width() - 70.0).max(60.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(w)).labelled_by(label.id);
+        let edit = ui.add(egui::TextEdit::singleline(&mut text).id(path_id.with(&r.name)).desired_width(w)).labelled_by(label.id);
         let apply = ui.add_enabled(!text.trim().is_empty() && text != r.path, egui::Button::new(crate::tl!("Apply"))).clicked()
             || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != r.path);
         if apply {
             *act = Some(Act::Run("-xref", json!({ "option": "path", "names": name, "exact": true, "path": text.trim() })));
-            ui.data_mut(|d| d.remove::<String>(path_id));
+            ui.data_mut(|d| d.remove::<(String, String)>(path_id));
         } else if text != r.path {
-            ui.data_mut(|d| d.insert_temp(path_id, text));
+            ui.data_mut(|d| d.insert_temp(path_id, (r.name.clone(), text)));
         } else {
-            ui.data_mut(|d| d.remove::<String>(path_id));
+            ui.data_mut(|d| d.remove::<(String, String)>(path_id));
         }
     });
 }

@@ -42,13 +42,15 @@ fn other_drawing(h: &mut Harness<'_, CadApp>) {
 
 #[test]
 fn typed_text_stays_out_of_the_other_drawing() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
     let attribute = [
         ("attdef", json!({ "at": [0, 0], "height": 1, "tag": "ROOM", "prompt": "p" })),
         ("select", json!({ "window": [[-99, -99], [99, 99]], "crossing": true })),
         ("block", json!({ "name": "B", "base": [0, 0] })),
     ];
-    let cases: [(&str, &str, &[(&str, Value)]); 2] =
-        [("parameters", "user1", &[("parameters", json!({ "name": "user1", "expr": "1" }))]), ("battman", "Prompt", &attribute)];
+    let parameter = [("parameters", json!({ "name": "user1", "expr": "1" }))];
+    let cases: [(&str, &str, &[(&str, Value)]); 3] =
+        [("parameters", "user1", &parameter), ("battman", "Prompt", &attribute), ("stylesmanager", "Description", &[])];
     for (dialog, field, setup) in cases {
         for switch in [false, true] {
             let mut h = harness(dialog, setup);
