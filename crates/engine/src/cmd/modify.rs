@@ -30,7 +30,7 @@ mod trim;
 
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
-pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with};
+pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with, place_at, place_in_z, push_pieces};
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
 use oops::run_oops;
@@ -40,12 +40,15 @@ use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{
-    at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, ole_refusal, read_records, refuse_ole_frames, say_skipped,
-    scale_entities, skipped_json, transform_entities, transform_entities_paired, transform_entities_quiet,
+    at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mtext_span, ole_refusal, read_records, refuse_coupled_moved,
+    refuse_ole_frames, say_skipped, scale_entities, skipped_json, transform_entities, transform_entities_paired, transform_entities_quiet,
+    transform_reading_forward,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
+#[cfg(test)]
+pub(crate) use trim::GATHERED;
 pub(crate) use trim::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, inherit, json_pick_error, trim, trim_kind, trimmed,
+    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, inherit, json_pick_error, trim, trim_against, trim_kind, trimmed,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
