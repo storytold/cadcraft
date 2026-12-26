@@ -1421,3 +1421,56 @@ fn discard_counts_what_a_line_begun_in_an_earlier_edit_draws() {
     assert_eq!(out["kept"], 1, "{out}");
     assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
 }
+
+#[test]
+fn a_command_from_a_closed_edit_does_not_bring_it_back() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    s.start("line").unwrap();
+    // LINE waits, so Discard keeps the circle. A host object changes before the next edit.
+    discard(&mut s);
+    s.execute("move", &json!({ "handles": [host], "delta": [0, 7] })).unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let edit = s.doc().unwrap().refedit.as_ref().unwrap().instance;
+    let moved = placed(&s);
+    s.input(cadcraft_engine::Input::Cancel).unwrap();
+    assert_eq!(s.doc().unwrap().refedit.as_ref().map(|r| r.instance), Some(edit), "{:?}", s.log);
+    assert_eq!(placed(&s), moved);
+    discard(&mut s);
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+#[test]
+fn save_leaves_the_content_of_a_layout_made_during_the_edit() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let viewport = made(&mut s, "layout.new", json!({ "name": "Sheet A" }));
+    let copied = made(&mut s, "layout.copy", json!({ "from": "Sheet A", "to": "Sheet B" }));
+    assert!(!viewport.is_empty() && !copied.is_empty());
+    // Their objects are not the edit's to change, so U is the way out of a layout made by mistake.
+    s.execute("layout.new", &json!({ "name": "Sheet C" })).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().layout("Sheet C").is_none(), "{:?}", s.log);
+    let out = s.execute("refclose", &json!({})).unwrap();
+    assert_eq!(out["objects"], 2, "{out}");
+    assert!(viewport.iter().chain(&copied).all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+#[test]
+fn discard_counts_a_segment_added_before_its_command_ended() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let before = placed(&s);
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    let drawn: Vec<String> = placed(&s).difference(&before).cloned().collect();
+    assert_eq!(drawn.len(), 1, "{:?}", s.log);
+    s.execute("refset", &json!({ "add": drawn })).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert_eq!(out["kept"], 1, "{out}");
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}

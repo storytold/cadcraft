@@ -700,7 +700,10 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     }
     let mut kept = None;
     if !save && let Some(why) = keeps_new(s, &r, &nd) {
-        let mut left: HashSet<Handle> = r.items.iter().map(|i| i.copy).filter(|h| r.created.contains(h) && nd.entity(*h).is_some()).collect();
+        // Every new object of the working set stays: those the commands made, and those REFSET added
+        // (a segment of a command that had not ended yet, say).
+        let new = r.items.iter().filter(|i| i.source.is_none() && !r.originals.contains(i.copy));
+        let mut left: HashSet<Handle> = new.map(|i| i.copy).filter(|h| nd.entity(*h).is_some()).collect();
         // What a command still running has added joins the edit only when the command ends.
         let uid = s.state()?.uid;
         for run in s.running.iter().chain(&s.suspended).filter(|run| run.id != "refclose" && run.doc_uid == uid) {
@@ -1328,18 +1331,21 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     let touched = stores(before)
         .iter()
         .any(|store| store.iter().any(|e| !owned.contains(&e.handle) && !st.doc.entity(e.handle).is_some_and(|a| Arc::ptr_eq(a, e))));
-    if touched {
+    // Only for a command begun in this edit: bringing back the start of one begun in an earlier edit
+    // would put that closed edit in place of this one.
+    if touched && rb.instance == ra.instance {
         st.restore_drawing(before.clone());
         return Some("Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit).".into());
     }
-    // One REFSET removed while the command waited is not the command's to add again.
-    let new: Vec<Handle> = new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h)).collect();
-    // A layout made by the command keeps its own objects (LAYOUT New and Copy): the layout stays.
+    // A layout made by the command keeps its own objects (LAYOUT New and Copy): they join neither
+    // the working set nor what Discard removes, so Save leaves them on the layout too.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
+    // One REFSET removed while the command waited is not the command's to add again.
+    let new: Vec<Handle> = new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !on_new_layout(*h)).collect();
     // A command that was still running when REFCLOSE ended its edit goes on in this one with
     // `begun_outside` set (above), so Discard removes none of these: they are recorded for it to
     // count what it keeps. What the command drew before this edit is the drawing's, not the edit's.
-    let made: Vec<Handle> = new.iter().copied().filter(|h| !on_new_layout(*h) && !ra.originals.contains(*h)).collect();
+    let made: Vec<Handle> = new.iter().copied().filter(|h| !ra.originals.contains(*h)).collect();
     if new.is_empty() {
         return None;
     }
