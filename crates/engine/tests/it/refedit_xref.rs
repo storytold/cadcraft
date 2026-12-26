@@ -1265,3 +1265,54 @@ fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_b
     let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
     assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
 }
+
+/// The linetypes the dimensions and multilines of `es` name inside themselves.
+fn linetypes_named_inside<'a>(es: impl Iterator<Item = &'a Entity>) -> Vec<String> {
+    es.flat_map(|e| match &e.kind {
+        EntityKind::Dimension(d) => d.overrides.values().filter_map(|v| v.as_str().map(String::from)).collect(),
+        EntityKind::MLine(m) => m.def.elements.iter().map(|e| e.linetype.clone()).collect(),
+        _ => Vec::new(),
+    })
+    .collect()
+}
+
+/// The linetypes an xref's objects and dimension styles name inside themselves are the xref's own:
+/// renaming the host's linetype of that name leaves them, so a save keeps what the file had, and
+/// a bind gives them the bound name.
+#[test]
+fn linetypes_named_inside_xref_objects_are_the_xrefs() {
+    hooks();
+    let dir = folder("inner-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
+    x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
+    let dim = x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap()["handle"].clone();
+    x.execute("dimoverride", &json!({ "handles": [dim], "DIMLTYPE": "DASHED" })).unwrap();
+    x.doc_mut().unwrap().dim_styles[0].ext_linetype1 = "DASHED".into();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [100, 0] })).unwrap()["handle"].clone();
+
+    s.execute("rename", &json!({ "table": "linetype", "from": "DASHED", "to": "TIRETS" })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    assert_eq!(linetypes_named_inside(back.model.iter().map(|e| &**e)), ["DASHED"; 2], "the file keeps its own names");
+    assert!(back.linetype("TIRETS").is_none());
+
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let inside = linetypes_named_inside(d.block("site").unwrap().entities.iter().map(|e| &**e));
+    let styles = d.dim_styles.iter().map(|t| t.ext_linetype1.clone()).filter(|l| l.contains("DASHED"));
+    let names: Vec<String> = inside.into_iter().chain(styles).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for n in names {
+        assert!(n != "DASHED" && d.linetype(&n).is_some(), "\"{n}\" is a linetype the bind brought");
+    }
+}

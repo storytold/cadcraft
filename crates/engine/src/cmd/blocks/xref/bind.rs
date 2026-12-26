@@ -15,7 +15,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_
 use serde::Serialize;
 use serde_json::Value;
 
-use super::load::{Sym, has_prefix, rename_refs};
+use super::load::{Sym, dim_style_linetypes, has_prefix, rename_refs};
 use crate::cmd::{bad, blocks::roomtag};
 
 /// The xref a dependent name belongs to and the rest of the name (`xref|rest`).
@@ -205,6 +205,11 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;
+        }
+        for l in dim_style_linetypes(t) {
+            if let Some(n) = get(Sym::Linetype, l) {
+                *l = n;
+            }
         }
     }
     for t in &mut d.mleader_styles {
@@ -416,6 +421,9 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             let Some(mut t) = d.dim_style(name).cloned() else { return Err(format!("no dimension style \"{name}\"")) };
             if dep(&t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
+            }
+            for l in dim_style_linetypes(&mut t).into_iter().filter(|l| dep(l)) {
+                *l = xbind_in(d, Sym::Linetype, l, depth + 1, copied)?;
             }
             xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
         }
