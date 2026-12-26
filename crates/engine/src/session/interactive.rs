@@ -372,9 +372,9 @@ impl Session {
         // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
         // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
         // picked through a layout viewport stays at z = 0.
-        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
+        self.point_z = (hit.viewport.is_none() && hit.mode != 0).then(|| self.snap_z(&hit));
         let result = self.input(hit.input());
-        self.point_z = 0.0;
+        self.point_z = None;
         self.picked_viewport = previous;
         result
     }
@@ -417,8 +417,16 @@ impl Session {
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
+    /// While a LISP routine runs, a point given without a Z is on the current UCS's XY plane, as
+    /// its point lists are, so that the points of one routine agree.
     pub fn point_z(&self) -> f64 {
-        self.point_z
+        self.point_z.unwrap_or_else(|| if self.lisp_groups_undo() { self.input_ucs().origin.z } else { 0.0 })
+    }
+
+    /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:
+    /// a point given without a Z lies on that plane.
+    pub(crate) fn lisp_point_z(&self, p: Vec2) -> f64 {
+        self.point_z.map_or(0.0, |z| self.input_ucs().to_ucs3(p.to3(z)).z)
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last
@@ -689,7 +697,7 @@ impl Session {
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z);
+                        self.last_point_z = (*p, self.point_z());
                     }
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));

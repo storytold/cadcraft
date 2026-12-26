@@ -90,7 +90,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
 - **Strings, more:** `vl-string-position vl-string-elt vl-string-mismatch`
 - **Numbers, more:** `boole`
-- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
+- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS, `getpoint` with the Z typed or snapped to and the others on its XY plane (`getdist` measures with that Z too), and `command` takes UCS points with their Z, while entity lists stay in world coordinates)
 - **Curves:** `vlax-curve-getStartParam vlax-curve-getEndParam vlax-curve-getStartPoint
   vlax-curve-getEndPoint vlax-curve-getDistAtParam vlax-curve-getParamAtDist
   vlax-curve-getPointAtParam vlax-curve-getPointAtDist vlax-curve-getParamAtPoint

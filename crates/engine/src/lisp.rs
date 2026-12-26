@@ -516,12 +516,16 @@ impl Session {
             // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
             // in it included, so a person's later command keeps its own origin.
             let program_input = std::mem::replace(&mut self.program_input, true);
+            // The routine may carry on inside the input that answered it: that point's Z is not
+            // the Z of the points the routine gives next.
+            let point_z = self.point_z.take();
             let outcome = {
                 let machine = &mut run.machine;
                 let mut ctx = Ctx { s: self, env: &mut env };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
+            self.point_z = point_z;
             run.string_bytes = value::string_bytes_used();
             let outcome = match outcome {
                 Ok(o) => o,
@@ -848,6 +852,13 @@ impl Session {
             input::GetKind::Point | input::GetKind::Dist | input::GetKind::Angle { .. } => vec![line(b, cursor)],
             _ => Vec::new(),
         })
+    }
+
+    /// The world Z of the point a waiting `getdist` measures from, once it has one.
+    pub(crate) fn lisp_dist_z(&self) -> Option<f64> {
+        let Need::Get(req) = self.lisp.run.as_ref()?.waiting.as_ref()? else { return None };
+        let [x, y, z] = req.first.or(req.base).filter(|_| matches!(req.kind, input::GetKind::Dist))?;
+        Some(self.input_ucs().to_wcs3(cadcraft_geom::Vec3::new(x, y, z)).z)
     }
 
     /// Give an input to a waiting routine. `true` when the routine took it.
