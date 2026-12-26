@@ -225,6 +225,7 @@ pub fn install_io() {
     cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
     // An autosave holds what a save of its version leaves out (#4870).
     cadcraft_engine::cmd::file::set_recovery_write(|d| cadcraft_io::write_recovery(d).map_err(|e| e.to_string()));
+    cadcraft_engine::cmd::file::set_gis_reader(cadcraft_io::gis::import);
 }
 
 fn services() -> Services {
@@ -281,6 +282,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("Drawings (DWG, DXF)"), vec!["dwg", "dxf", "dwt"]),
             (i18n::t("SVG drawings (SVG, SVGZ)"), vec!["svg", "svgz"]),
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
+            (i18n::t("GIS data (SHP, GeoJSON)"), vec!["shp", "geojson"]),
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
