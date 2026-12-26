@@ -60,8 +60,8 @@ fn payload(tags: &[Tag], marker: &str) -> Option<String> {
 #[derive(Serialize, Deserialize)]
 struct CellStylesPayload {
     v: u32,
-    /// The style's own text height, which the cell styles not listed follow. Only with the Data
-    /// style listed, whose height the group then holds; without it the group holds the style's own,
+    /// The style's own text height, which the cell styles not listed follow. Only when the Data
+    /// style has another, which is then the one in the group; else the group holds the style's own,
     /// and another program may have changed it since. Absent in older files.
     #[serde(default, rename = "textHeight", skip_serializing_if = "Option::is_none")]
     text_height: Option<f64>,
@@ -73,8 +73,7 @@ pub(crate) fn cell_styles_xdata(s: &TableStyle) -> Vec<String> {
     if s.cell_styles.is_empty() {
         return Vec::new();
     }
-    let data = s.cell_styles.iter().any(|c| c.name.eq_ignore_ascii_case(CellStyle::DATA));
-    let text_height = data.then_some(s.text_height);
+    let text_height = (s.cell_style(CellStyle::DATA).text_height != s.text_height).then_some(s.text_height);
     let payload = CellStylesPayload { v: 1, text_height, styles: s.cell_styles.clone() };
     let Ok(json) = serde_json::to_string(&payload) else { return Vec::new() };
     std::iter::once(CELLSTYLES.to_string()).chain(chunks(&json)).collect()

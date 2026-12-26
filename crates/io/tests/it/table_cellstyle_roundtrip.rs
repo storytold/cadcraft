@@ -261,28 +261,31 @@ fn a_data_style_of_its_own_height_leaves_the_style_height_alone() {
 /// Another program changed the height and the margins in the groups but kept our xdata.
 #[test]
 fn a_height_and_margin_changed_since_come_from_the_groups() {
-    let mut d = Drawing::new_metric();
-    let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
-    let header = CellStyle { fill: Some(Color::Index(2)), ..st.cell_style(CellStyle::HEADER) };
-    st.set_cell_style(header);
-    d.table_styles.push(st.clone());
-    let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    let (mut own, mut edited) = (false, String::new());
-    for [code, value] in lines.as_chunks::<2>().0 {
-        if code.trim() == "0" {
-            own = *value == "TABLESTYLE";
+    // The style lists its own Header or Data, with a fill and the style's height.
+    for (listed, unlisted) in [(CellStyle::HEADER, CellStyle::DATA), (CellStyle::DATA, CellStyle::HEADER)] {
+        let mut d = Drawing::new_metric();
+        let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
+        let filled = CellStyle { fill: Some(Color::Index(2)), ..st.cell_style(listed) };
+        st.set_cell_style(filled);
+        d.table_styles.push(st.clone());
+        let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let (mut own, mut edited) = (false, String::new());
+        for [code, value] in lines.as_chunks::<2>().0 {
+            if code.trim() == "0" {
+                own = *value == "TABLESTYLE";
+            }
+            let value = match code.trim() {
+                "140" if own => "5.0",
+                "40" | "41" if own => "2.0",
+                _ => *value,
+            };
+            edited += &format!("{code}\r\n{value}\r\n");
         }
-        let value = match code.trim() {
-            "140" if own => "5.0",
-            "40" | "41" if own => "2.0",
-            _ => *value,
-        };
-        edited += &format!("{code}\r\n{value}\r\n");
+        let back = cadcraft_io::read(edited.as_bytes(), "t.dxf").unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+        assert_eq!((read.text_height, read.margin, read.cell_style(unlisted).text_height), (5.0, 2.0, 5.0), "{listed} listed");
     }
-    let back = cadcraft_io::read(edited.as_bytes(), "t.dxf").unwrap();
-    let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
-    assert_eq!((read.text_height, read.margin, read.cell_style(CellStyle::DATA).text_height), (5.0, 2.0, 5.0));
 }
 
 #[test]
