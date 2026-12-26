@@ -174,6 +174,7 @@ mod measure_distance_snapping;
 mod measureinit;
 mod metric_linetypes;
 mod minsert;
+mod mirror_attributes;
 mod mirror_degenerate_line;
 mod mirror_hatch_direction;
 mod mirror_text;
