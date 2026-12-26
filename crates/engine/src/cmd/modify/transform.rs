@@ -6,7 +6,13 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    let done = transform_entities_quiet(s, hs, m, copy)?;
+    transform_entities_dz(s, hs, m, 0.0, copy)
+}
+
+/// [`transform_entities`] with an additional translation along Z (MOVE/COPY with a Z delta).
+/// Every other caller passes 0 and leaves Z untouched.
+pub(crate) fn transform_entities_dz(s: &mut Session, hs: &[Handle], m: &Mat3, dz: f64, copy: bool) -> Result<Vec<Handle>> {
+    let done = transform_entities_dz_quiet(s, hs, m, dz, copy)?;
     say_skipped(s, hs);
     Ok(done)
 }
@@ -14,6 +20,11 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 /// [`transform_entities`] without the command line note about the objects left out, for a caller
 /// that makes several copies of the same objects and says it once ([`say_skipped`]).
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    transform_entities_dz_quiet(s, hs, m, 0.0, copy)
+}
+
+/// [`transform_entities_quiet`] with a Z delta: the one place a transform is applied.
+fn transform_entities_dz_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, dz: f64, copy: bool) -> Result<Vec<Handle>> {
     // A direct image placement edit (MOVE, ROTATE, SCALE, MIRROR, ALIGN, MOCORO and the grip
     // modes) refuses the whole edit when an image's position is locked; COPY places new objects
     // and is allowed. Preflight, so a mixed selection changes nothing.
@@ -23,7 +34,8 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     let spans = mirror_spans(s.doc()?, hs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
-        transform_reading_forward(&mut e.kind, m, spans.get(&e.handle).copied());
+        let kdz = entity_dz(e, dz);
+        transform_reading_forward_dz(&mut e.kind, m, kdz, spans.get(&e.handle).copied());
         e.common.transform_moves(m);
     })
 }
@@ -38,6 +50,14 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
+}
+
+/// The Z delta for `e`: an `LwPolyline`'s or a `Hatch`'s elevation is stored in its OCS, so a
+/// mirrored plan object (extrusion pointing down) moves the other way in world Z.
+fn entity_dz(e: &Entity, dz: f64) -> f64 {
+    let n = e.common.extrusion;
+    let mirrored_plan = n.x.abs() < 1e-9 && n.y.abs() < 1e-9 && n.z < 0.0;
+    if mirrored_plan && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_)) { -dz } else { dz }
 }
 
 /// Like [`transform_entities`] but without viewport/boundary coupling: stretch
@@ -176,11 +196,16 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, span: Option<f64>) {
 /// belongs to the commands and not to `EntityKind::transform`. `span` is the width of an MTEXT's
 /// columns as laid out ([`mtext_span`]), for the box shift of [`keep_mirrored_mtext_box`].
 pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, span: Option<f64>) {
+    transform_reading_forward_dz(k, m, 0.0, span);
+}
+
+/// [`transform_reading_forward`] with a Z delta (MOVE/COPY).
+fn transform_reading_forward_dz(k: &mut EntityKind, m: &Mat3, dz: f64, span: Option<f64>) {
     let angle = match k {
         EntityKind::MText(t) if m.is_mirroring() => Some(t.rotation),
         _ => None,
     };
-    k.transform(m);
+    k.transform_dz(m, dz);
     if let (EntityKind::MText(t), Some(angle)) = (k, angle) {
         t.rotation = angle;
         keep_mirrored_mtext_box(t, m, span);
@@ -480,16 +505,44 @@ pub(super) fn delta_of(cmd: &str, p: &Value) -> Result<Vec2> {
     Ok(b - a)
 }
 
+/// A point param's Z offset: the optional third array element (or `z` field), else 0.
+fn dz_of(cmd: &str, v: &Value) -> Result<f64> {
+    let z = match v {
+        Value::Array(a) => match a.get(2) {
+            None | Some(Value::Null) => 0.0,
+            Some(z) => z.as_f64().ok_or_else(|| bad(cmd, "`delta` [dx, dy, dz] needs numbers"))?,
+        },
+        Value::Object(_) => match v.get("z") {
+            None | Some(Value::Null) => 0.0,
+            Some(z) => z.as_f64().ok_or_else(|| bad(cmd, "`delta` z needs a number"))?,
+        },
+        _ => 0.0,
+    };
+    if z.is_finite() { Ok(z) } else { Err(bad(cmd, "the Z offset must be finite")) }
+}
+
+/// MOVE/COPY displacement with an optional Z: `delta[2]`, or `to[2] - from[2]`. Z comes from the
+/// same source as XY, so a null or invalid `delta` takes both from `from`/`to`.
+fn delta3_of(cmd: &str, p: &Value) -> Result<(Vec2, f64)> {
+    let d = delta_of(cmd, p)?;
+    let dz = if point_param(p, "delta").is_some() {
+        dz_of(cmd, p.get("delta").unwrap_or(&Value::Null))?
+    } else {
+        dz_of(cmd, p.get("to").unwrap_or(&Value::Null))? - dz_of(cmd, p.get("from").unwrap_or(&Value::Null))?
+    };
+    Ok((d, dz))
+}
+
 pub(super) fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let d = delta_of("move", p)?;
-    let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
+    let (d, dz) = delta3_of("move", p)?;
+    let moved = transform_entities_dz(s, &hs, &Mat3::translate(d), dz, false)?;
     Ok(json!({ "moved": moved.len(), "skipped": skipped_json(s, &hs) }))
 }
 
 pub(super) fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let d = delta_of("copy", p)?;
+    let (d, dz) = delta3_of("copy", p)?;
     let n = match p.get("count") {
         None => 1,
         Some(v) => v.as_u64().filter(|n| (1..=10_000).contains(n)).ok_or_else(|| bad("copy", "`count` must be an integer from 1 to 10000"))?,
@@ -497,7 +550,7 @@ pub(super) fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     say_skipped(s, &hs);
     let mut out = Vec::new();
     for k in 1..=n {
-        out.extend(transform_entities_quiet(s, &hs, &Mat3::translate(d * k as f64), true)?.into_iter().map(|h| h.hex()));
+        out.extend(transform_entities_dz_quiet(s, &hs, &Mat3::translate(d * k as f64), dz * k as f64, true)?.into_iter().map(|h| h.hex()));
     }
     Ok(json!({ "handles": out, "skipped": skipped_json(s, &hs) }))
 }
