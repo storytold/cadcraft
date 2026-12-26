@@ -368,6 +368,26 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
     seed_pos
 }
 
+/// The application a CLASS record (group 3) names when no application of its own registers the type.
+pub(crate) const GENERIC_APPLICATION: &str = "ObjectDBX Classes";
+
+/// The application that registers the class `name`, as the pinned DWG class table lists it. `None`
+/// for a class that names [`GENERIC_APPLICATION`], and in the DWG bridge's text, where every new
+/// record does.
+pub(crate) fn class_application(name: &str, bridge: bool) -> Option<&'static str> {
+    if bridge {
+        return None;
+    }
+    match name {
+        // The Imaging Support Module.
+        "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES" => Some("ISM"),
+        "MULTILEADER" => Some("ACDB_MLEADER_CLASS"),
+        "MLEADERSTYLE" => Some("ACDB_MLEADERSTYLE_CLASS"),
+        "WIPEOUT" | "WIPEOUTVARIABLES" => Some("WipeOut|ACAD Express Tool|www.autodesk.com"),
+        _ => None,
+    }
+}
+
 fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
     w.s(0, "SECTION");
     w.s(2, "CLASSES");
@@ -416,10 +436,7 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         w.s(0, "CLASS");
         w.s(1, dxf_name);
         w.s(2, cpp);
-        // CLASS group 3 names the application that registers the type. Raster classes
-        // belong to the Imaging Support Module (ISM), as in the pinned DWG class table.
-        let raster = matches!(dxf_name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES");
-        w.s(3, if raster && !cx.bridge { "ISM" } else { "ObjectDBX Classes" });
+        w.s(3, class_application(dxf_name, cx.bridge).unwrap_or(GENERIC_APPLICATION));
         w.i(90, proxy);
         w.i(280, 0);
         w.i(281, i64::from(is_entity));
@@ -1677,7 +1694,7 @@ fn table_block_definitions(
             tn += 1;
             let brh = w.h();
             cx.tables.insert(e.handle, (name.clone(), brh.clone()));
-            let block = match cx.kept_table(d, t, &e.common.layer) {
+            let block = match cx.kept_table(d, e, t) {
                 // Copies of a table share what was kept, so the entities get handles of their own.
                 Some(k) => k
                     .block
@@ -1788,7 +1805,7 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
-/// `old_visual_styles`: whether visual styles in the layout from before 2013 are written.
+/// `old_visual_styles`: whether visual styles in the older layout from files before 2013 are written.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,

@@ -112,8 +112,11 @@ pub(crate) fn dimension(
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
     if b.opts.text {
-        let sh = cadcraft_fonts::Shaped { strokes: g.text.clone(), glyphs: g.text_glyphs.clone(), width: 0.0, text: g.text_runs.clone() };
-        b.shaped(ctx, txt_rgb, lw, &sh);
+        // Colours typed in the text show as in the MTEXT of its saved `*D` block (#4970).
+        let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
+        for run in &g.text_colors {
+            b.shaped(ctx, crate::text_entity::mtext_color(run.color, txt_rgb, by_layer), lw, &g.shaped_run(run));
+        }
     }
 }
 

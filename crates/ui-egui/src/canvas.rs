@@ -38,6 +38,7 @@ use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
 use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
+pub(crate) use hover_details::path_len;
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
@@ -312,7 +313,7 @@ impl CanvasState {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
             }
-            self.mesh_key = Some(list_mesh_key(&key, self.list_gen, m.origin, m.bg, m.weights));
+            self.mesh_key = Some(list_mesh_key(self.list_gen, m.origin, m.bg, m.weights));
             self.mesh_origin = m.origin;
             self.mesh_ms = m.ms;
             self.infinite = m.infinite;
@@ -911,7 +912,11 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
             app.canvas.press = None;
-            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err() && active_viewport.is_some() {
+            // A viewport seen from below refuses the click and says why; the active one stays.
+            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err()
+                && active_viewport.is_some()
+                && app.session.viewport_at(pp).is_none()
+            {
                 let _ = app.run("pspace", serde_json::json!({}));
             }
             app.session.pending_window = None;

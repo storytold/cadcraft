@@ -188,7 +188,7 @@ impl Spline {
     /// O(knots) validity scan each time would make measuring a valid spline quadratic (CWE-407).
     /// Up to degree [`MAX_STACK_DEGREE`] both bases come from one stack-only sweep; higher degrees
     /// compute them on the heap.
-    fn derivative_unchecked(&self, t: f64) -> Vec2 {
+    pub(crate) fn derivative_unchecked(&self, t: f64) -> Vec2 {
         let d = self.velocity(t);
         if d.is_finite() { d } else { Vec2::ZERO }
     }

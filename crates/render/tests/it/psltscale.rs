@@ -28,6 +28,7 @@ fn drawing(psltscale: i64) -> Drawing {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };

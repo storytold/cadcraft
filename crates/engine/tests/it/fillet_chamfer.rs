@@ -47,6 +47,35 @@ fn corner(top: bool) -> Session {
     s
 }
 
+/// #4493: the lengths FILLET, CHAMFER and OFFSET remember are shown in the drawing's units (LUNITS and LUPREC).
+#[test]
+fn remembered_lengths_are_shown_in_the_drawings_units() {
+    let mut s = Session::new();
+    for (name, value) in [("LUNITS", 4), ("LUPREC", 4), ("CHAMMODE", 0)] {
+        s.execute("setvar", &json!({ "name": name, "value": value })).unwrap();
+    }
+    let header = &mut s.doc_mut().unwrap().header;
+    for name in ["FILLETRAD", "CHAMFERA", "CHAMFERB", "CHAMFERC", "OFFSETDIST"] {
+        header.set_f64(name, 13.375);
+    }
+    // What each shows when it starts, then the default it offers.
+    for (script, line, prompt) in [
+        ("FILLET R\n", "Radius = ", "Specify fillet radius"),
+        ("CHAMFER D\n", "Dist1 = ", "Specify first chamfer distance"),
+        ("CHAMFER A\n", "Dist1 = ", "Specify chamfer length on the first line"),
+        ("CHAMFER\n", "Length = ", "Select first line"),
+        ("OFFSET\n", "", "Specify offset distance"),
+    ] {
+        s.log.clear();
+        s.script(script).unwrap();
+        let (text, feet) = (s.prompt_text(), "1'-1 3/8\"");
+        assert!(text.contains(prompt), "{script}: {text}");
+        assert!(prompt.starts_with("Select") || text.contains(feet), "{script}: {text}");
+        assert!(line.is_empty() || s.log.iter().any(|l| l.contains(&format!("{line}{feet}"))), "{script}: {:?}", s.log);
+        s.cancel();
+    }
+}
+
 #[test]
 fn fillet_no_trim_keeps_the_lines() {
     let mut s = corner(false);
