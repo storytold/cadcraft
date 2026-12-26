@@ -1,9 +1,10 @@
 //! TOLERANCE (#420): feature control frames from the JSON form and the command line, edited by
 //! MOVE / ROTATE / MIRROR, exploded into plain geometry and text, hostile input refused.
 
-use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Tolerance};
-use cadcraft_engine::geom::Vec3;
+use cadcraft_engine::doc::color::Color;
+use cadcraft_engine::doc::{EntityKind, GdtPrim, Space, Tolerance};
+use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
+use cadcraft_engine::{Session, render, select};
 use serde_json::json;
 
 fn tolerance(s: &Session) -> (String, Tolerance) {
@@ -149,4 +150,132 @@ fn hostile_params_are_refused_without_panicking() {
             let _ = s.execute("explode", &json!({ "handles": [tolerance(&s).0] }));
         }
     }
+}
+
+/// A drawing with one frame placed by `p` over the default ones, with the text style's width factor.
+fn framed(width_factor: f64, p: serde_json::Value) -> Session {
+    let mut s = Session::new();
+    for st in &mut *s.doc_mut().unwrap().text_styles {
+        st.width_factor = width_factor;
+    }
+    let mut params = json!({ "at": [0, 0], "symbol": "position", "tol1": "0.1" });
+    params.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+    s.execute("tolerance", &params).unwrap();
+    s
+}
+
+/// The upright box around the frame as it is drawn.
+fn drawn(s: &Session) -> Bounds2 {
+    let d = s.doc().unwrap();
+    let list = render::build_entities(d, d.model.iter().map(|e| &**e), &render::Options::default());
+    Bounds2::from_points(list.prims.iter().flat_map(|p| list.points(p).iter().copied()))
+}
+
+fn fenced(s: &Session, a: (f64, f64), b: (f64, f64)) -> bool {
+    let d = s.doc().unwrap();
+    !select::select_fence(d, &Space::Model, &[Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)]).is_empty()
+}
+
+fn clicked(s: &Session, x: f64, y: f64) -> bool {
+    select::pick(s.doc().unwrap(), &Space::Model, Vec2::new(x, y), 0.01).is_some()
+}
+
+/// A fence, a click and a window take a frame where it is drawn, whatever its text style's width
+/// factor and however wide its letters are (#4095).
+#[test]
+fn a_frame_is_selected_where_it_is_drawn() {
+    for (width_factor, tol1) in [(1.0, "0.1"), (2.0, "0.1"), (0.5, "0.1"), (1.0, "MMMMMM"), (1.0, "iiiiii")] {
+        let s = framed(width_factor, json!({ "tol1": tol1 }));
+        let (case, b) = (format!("factor {width_factor}, {tol1}"), drawn(&s));
+        let (x, y) = (b.max.x, b.center().y);
+        assert!(fenced(&s, (x, y - 1.0), (x, y + 1.0)), "{case}: along the right side");
+        assert!(fenced(&s, (x - 0.02, y - 1.0), (x - 0.02, y + 1.0)), "{case}: across it");
+        assert!(!fenced(&s, (x + 0.02, y), (x + 1.0, y)), "{case}: beside it");
+        assert!(clicked(&s, x - 0.05, y) && !clicked(&s, x + 0.05, y), "{case}: a click");
+        let window = |right: f64| {
+            select::select_window(s.doc().unwrap(), &Space::Model, Bounds2::new(b.min - Vec2::new(0.1, 0.1), Vec2::new(right, b.max.y + 0.1)), false)
+        };
+        assert_eq!((window(x + 0.01).len(), window(x - 0.01).len()), (1, 0), "{case}: a window");
+    }
+}
+
+/// The empty corners of the upright box around a turned frame, and the room beside a line shorter
+/// than the next, are not the frame.
+#[test]
+fn a_frame_is_not_selected_beside_its_lines() {
+    let s = framed(1.0, json!({ "rotation": 45, "datums": ["A", "B"] }));
+    let b = drawn(&s);
+    let (mid, corner) = (b.center(), Vec2::new(b.max.x, b.min.y));
+    assert!(clicked(&s, mid.x, mid.y));
+    assert!(!clicked(&s, corner.x, corner.y) && !fenced(&s, (corner.x - 0.1, corner.y - 1.0), (corner.x - 0.1, corner.y + 0.1)));
+
+    let s = framed(1.0, json!({ "line2": { "symbol": "flatness", "tol1": "0.1", "tol2": "0.2", "datums": ["A"] } }));
+    let b = drawn(&s);
+    let (x, h) = (b.max.x - 0.05, b.height());
+    assert!(clicked(&s, x, b.min.y + h * 0.25), "on the longer line");
+    assert!(!clicked(&s, x, b.max.y - h * 0.25), "over it, beside the shorter one");
+    assert!(!fenced(&s, (x, b.max.y - h * 0.25), (x, b.max.y + 1.0)));
+}
+
+/// A block reference finds the frame in it at the same width.
+#[test]
+fn a_wide_frame_in_a_block_is_selected() {
+    let mut s = framed(2.0, json!({ "tol1": "MMMM" }));
+    let h = tolerance(&s).0;
+    s.execute("block", &json!({ "name": "F", "base": [0, 0], "handles": [h], "keep": "convert" })).unwrap();
+    let b = drawn(&s);
+    let (x, y) = (b.max.x, b.center().y);
+    assert!(fenced(&s, (x, y - 1.0), (x, y + 1.0)));
+    assert!(!fenced(&s, (x + 0.02, y), (x + 1.0, y)));
+}
+
+/// Explodes a frame of colour 6, drawn with the Standard style's DIMCLRD and DIMCLRT, and returns
+/// the colours of its (line-like, text) pieces.
+fn exploded_colors(dimclrd: i64, dimclrt: i64) -> (Vec<Color>, Vec<Color>) {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Standard", "DIMCLRD": dimclrd, "DIMCLRT": dimclrt })).unwrap();
+    // Symbols of every sort: a circle, a circled material condition and a datum.
+    s.execute("tolerance", &json!({ "at": [0, 0], "symbol": "position", "tol1": "%%c0.1(M)", "datums": ["A"] })).unwrap();
+    let (h, t) = tolerance(&s);
+    s.execute("chprop", &json!({ "handles": [h], "color": 6 })).unwrap();
+    // The boxes are the frame's straight lines; every other piece is a symbol or text.
+    let frame = render::tolerance_in(s.doc().unwrap(), &t).frame;
+    s.execute("explode", &json!({ "handles": [h] })).unwrap();
+    let d = s.doc().unwrap();
+    let boxes: Vec<(Vec2, Vec2)> = frame
+        .iter()
+        .filter_map(|p| match p {
+            GdtPrim::Line(v) => Some(v.windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!boxes.is_empty());
+    let is_box = |k: &EntityKind| match k {
+        EntityKind::Line(l) => boxes.iter().any(|(a, b)| near(l.a, a.to3(0.0)) && near(l.b, b.to3(0.0))),
+        EntityKind::LwPolyline(p) => {
+            p.vertices.windows(2).all(|w| boxes.iter().any(|(a, b)| (w[0].p - *a).len() < 1e-9 && (w[1].p - *b).len() < 1e-9))
+        }
+        _ => false,
+    };
+    let (frame, rest): (Vec<_>, Vec<_>) = d.model.iter().partition(|e| is_box(&e.kind));
+    assert!(!frame.is_empty());
+    assert!(rest.iter().any(|e| matches!(e.kind, EntityKind::Text(_))));
+    assert!(rest.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))));
+    (frame.iter().map(|e| e.common.color).collect(), rest.iter().map(|e| e.common.color).collect())
+}
+
+/// The boxes keep DIMCLRD, the symbols and text DIMCLRT.
+#[test]
+fn explode_keeps_the_style_colors() {
+    let (frame, rest) = exploded_colors(3, 1);
+    assert!(frame.iter().all(|c| *c == Color::Index(3)), "{frame:?}");
+    assert!(rest.iter().all(|c| *c == Color::Index(1)), "{rest:?}");
+}
+
+/// A ByBlock style colour is the frame's own colour.
+#[test]
+fn explode_with_byblock_style_colors_keeps_the_frame_color() {
+    let (frame, rest) = exploded_colors(0, 0);
+    assert!(frame.iter().chain(&rest).all(|c| *c == Color::Index(6)), "{frame:?} {rest:?}");
 }

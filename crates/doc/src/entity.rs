@@ -363,7 +363,10 @@ impl EntityKind {
             }
             EntityKind::Ray(r) | EntityKind::XLine(r) => {
                 t3(&mut r.base);
-                r.dir = m.apply_vec(r.dir.xy()).normalized().to3(0.0);
+                // A move keeps the direction as it is; otherwise its Z takes the scale, so the slope stays.
+                if (m.a, m.b, m.c, m.d) != (1.0, 0.0, 0.0, 1.0) {
+                    r.dir = m.apply_vec(r.dir.xy()).to3(r.dir.z * s).normalized();
+                }
             }
             EntityKind::Text(t) => transform_text(t, m, s, rot, mirror),
             EntityKind::AttDef(a) => {

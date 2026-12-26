@@ -21,6 +21,7 @@ pub(crate) fn reverse_kind(k: &EntityKind) -> Option<EntityKind> {
 
 fn reverse(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     let mut n = 0;
+    let mut was = std::collections::HashMap::new();
     for h in hs {
         if curves::is_locked(s, *h) {
             continue;
@@ -29,8 +30,12 @@ fn reverse(s: &mut Session, hs: &[Handle]) -> Result<usize> {
         if let Some(k) = reverse_kind(&e.kind) {
             set_kind(s, *h, k)?;
             n += 1;
+            if let EntityKind::LwPolyline(p) = e.kind {
+                was.insert(*h, p);
+            }
         }
     }
+    crate::assoc::follow_step(s, &was, true)?;
     Ok(n)
 }
 

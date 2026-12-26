@@ -216,6 +216,35 @@ fn typed_eattext_takes_a_table_title_with_spaces() {
     assert_eq!(cells[2], ["1", "PUMP", "P-9"]);
 }
 
+/// `<none>` is the shown default, so typing it means no title, also after one was given; Enter
+/// keeps what was given.
+#[test]
+fn none_at_the_eattext_title_prompt_means_no_title() {
+    let run = |answers: &[&str]| {
+        let mut s = drawing();
+        for l in ["eattext", "pump"] {
+            s.cmdline(l).unwrap();
+        }
+        for a in answers {
+            s.cmdline("title").unwrap();
+            s.cmdline(a).unwrap();
+        }
+        for l in ["y", "t", "50,50"] {
+            s.cmdline(l).unwrap();
+        }
+        assert!(s.running.is_none());
+        tables(&s).remove(0)
+    };
+    let untitled = run(&[]);
+    assert!(!untitled.0);
+    for answers in [&["none"][..], &["NoNe"], &["Pump schedule", "None"]] {
+        assert_eq!(run(answers), untitled, "{answers:?}");
+    }
+    let (titled, cells) = run(&["Pump schedule", ""]);
+    assert!(titled);
+    assert_eq!(cells[0][0], "Pump schedule");
+}
+
 #[test]
 fn typed_eattext_extracts_only_the_selected_objects() {
     let mut s = drawing();

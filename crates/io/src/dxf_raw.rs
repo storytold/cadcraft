@@ -17,12 +17,13 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{
-    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, old_visual_style, proxy_has_string_stream,
+    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_string_stream,
 };
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
 
 use crate::dxf_read::mtext_dxf;
+use crate::dxf_write::{GENERIC_APPLICATION, class_application};
 
 mod nested;
 
@@ -876,6 +877,52 @@ fn owner_of(owner: Option<String>, handle: &str, hard: &HashMap<String, Vec<Stri
         let owners = hard.get(handle)?;
         owners.iter().find(|o| kept(o)).or_else(|| owners.first()).cloned()
     })
+}
+
+/// Entity types CADCraft doesn't model that the DWG writer has a form for in every version, spelled
+/// as it reads them (it doesn't know a type in other letter case).
+const DWG_FORMS: &[&str] = &[
+    "3DSOLID",
+    "REGION",
+    "BODY",
+    "MESH",
+    "OLEFRAME",
+    "OLE2FRAME",
+    "ARCALIGNEDTEXT",
+    "RTEXT",
+    "SHAPE",
+    "MPOLYGON",
+    "ARC_DIMENSION",
+    "LARGE_RADIAL_DIMENSION",
+    "PDFUNDERLAY",
+    "DWFUNDERLAY",
+    "DGNUNDERLAY",
+    "CAMERA",
+    "SECTIONOBJECT",
+    "SECTIONLINE",
+    "DRAWINGVIEW",
+    "ACDBVIEWREPBLOCKREFERENCE",
+    "POSITIONMARKER",
+    "GEOPOSITIONMARKER",
+    "COORDINATION_MODEL",
+    "NAVISWORKSMODEL",
+    "ACDBPOINTCLOUD",
+    "POINTCLOUD",
+    "ACDBPOINTCLOUDEX",
+    "POINTCLOUDEX",
+];
+
+/// Further ones it reads in the ENTITIES section only: not on a layout other than the first
+/// written, nor in a block.
+const DWG_SPACE_FORMS: &[&str] =
+    &["SURFACE", "PLANESURFACE", "EXTRUDEDSURFACE", "LOFTEDSURFACE", "REVOLVEDSURFACE", "SWEPTSURFACE", "NURBSURFACE", "LIGHT"];
+
+/// Whether the DWG writer is known to keep an entity of a type CADCraft doesn't model, written in
+/// the BLOCKS section (`in_blocks`) or in ENTITIES: one it has a form for ([`DWG_FORMS`],
+/// [`DWG_SPACE_FORMS`]) and, from 2013 (`modern`), a proxy. It leaves the others out of the file
+/// but not out of the groups that name them.
+fn dwg_writes(kind: &str, in_blocks: bool, modern: bool) -> bool {
+    DWG_FORMS.contains(&kind) || (!in_blocks && DWG_SPACE_FORMS.contains(&kind)) || (modern && kind.eq_ignore_ascii_case("ACAD_PROXY_ENTITY"))
 }
 
 /// Proxy records (DXF Reference, ACAD_PROXY_OBJECT and ACAD_PROXY_ENTITY): another application's
@@ -2192,7 +2239,7 @@ fn entity_extra<'a>(f: &'a Foreign, xd: &XdataOf, h: Handle) -> Option<Cow<'a, F
 }
 
 /// Every Unknown entity's handle (upper case).
-fn unknown_handles(d: &Drawing) -> HashSet<String> {
+pub(crate) fn unknown_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle.hex()).collect()
 }
 
@@ -2239,7 +2286,8 @@ pub(crate) struct FinishOpts<'a> {
     pub modern: bool,
     pub target_modern: bool,
     pub strings: bool,
-    /// Whether the text may hold visual styles in the layout from before 2013 ([`old_visual_style`]).
+    /// Whether the text may hold visual styles in the older layout that came from a file before 2013
+    /// ([`crate::dxf_write::from_older_file`]).
     pub old_visual_styles: bool,
     pub bridge: bool,
     /// Whether an MTEXT gets columns from a column definition in its `ACAD` xdata: the DWG writer
@@ -2333,11 +2381,27 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             true
         });
     }
-    for list in planned.values() {
-        for (_, t) in list {
-            written.extend(head(t.get(1..).unwrap_or(&[])).handle);
+    let mut in_blocks: HashSet<String> = HashSet::new();
+    for (sec, t) in planned.values().flatten() {
+        let Some(h) = head(t.get(1..).unwrap_or(&[])).handle else { continue };
+        if sec == "BLOCKS" {
+            in_blocks.insert(h.clone());
         }
+        written.insert(h);
     }
+    // Members of a GROUP this file doesn't hold: raw records just dropped, and those the DWG
+    // writer leaves out without taking them off the list.
+    let kept_raw = |e: &Entity| match &e.kind {
+        EntityKind::Unknown(u) => {
+            let h = e.handle.hex();
+            written.contains(&h) && (!bridge || dwg_writes(&u.dxf_type, in_blocks.contains(&h), target_modern))
+        }
+        _ => true,
+    };
+    let left_out: HashSet<String> =
+        if d.groups.is_empty() { HashSet::new() } else { all_entities(d).filter(|e| !kept_raw(e)).map(|e| e.handle.hex()).collect() };
+    let groups: HashSet<String> =
+        if left_out.is_empty() { HashSet::new() } else { recs.iter().filter(|r| r.kind == "GROUP").filter_map(|r| head(body(r)).handle).collect() };
     let root = objects.first().filter(|(k, _, _)| is_dictionary(k)).map(|(_, s, _)| *s);
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
@@ -2379,7 +2443,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             let groups: Vec<(i32, &str)> = o.tags.iter().map(|r| (r.code, r.value.as_str())).collect();
             no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
         };
-        let refused = |o: &ForeignObject| !old_visual_styles && old_visual_style(o);
+        let refused = |o: &ForeignObject| !old_visual_styles && crate::dxf_write::from_older_file(f, o);
         for o in f.objects.iter().filter(|o| (is_proxy(&o.kind) && dropped(o)) || refused(o)) {
             alive_memo.insert(o.handle.hex(), false);
         }
@@ -2452,11 +2516,16 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
-        let b = body(r);
+        let mut b = body(r);
+        let members: Vec<Tag>;
+        if r.kind == "GROUP" && !left_out.is_empty() {
+            members = b.iter().filter(|t| !(t.code == 340 && left_out.contains(&norm(&t.str())))).cloned().collect();
+            b = &members;
+        }
         if r.kind == "BLOCK" {
             block = up(&val(b, 2).unwrap_or_default());
         }
-        if source_class_record(f, r, &recs, tags, &class_names, &mut out) {
+        if source_class_record(f, r, &recs, tags, &class_names, bridge, &mut out) {
             continue;
         }
         if r.kind == "ENDSEC" && r.sec == "OBJECTS" {
@@ -2478,10 +2547,14 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             let (Some(zero), Some(ub)) = (t.first(), t.get(1..)) else { continue };
             let ur = Rec { sec: sec.clone(), kind: zero.str(), start: 0, end: 0 };
             let x = head(ub).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
-            // Reactors the writer planned for this source (a DIMASSOC, an associative hatch).
-            let extra = head(ub).handle.and_then(|h| handle(&h)).and_then(|h| reactors.get(&h)).map_or(&[][..], Vec::as_slice);
+            // Reactors the writer planned for this source (a DIMASSOC, an associative hatch, a group
+            // that lists it).
+            let mut extra = head(ub).handle.and_then(|h| handle(&h)).and_then(|h| reactors.get(&h)).cloned().unwrap_or_default();
+            if head(ub).handle.is_some_and(|h| left_out.contains(&h)) {
+                extra.retain(|r| !groups.contains(&norm(r)));
+            }
             out.push(zero.clone());
-            record(&map, &ur, ub, x.as_deref(), Some(extra), false, &mut out);
+            record(&map, &ur, ub, x.as_deref(), Some(&extra), false, &mut out);
         }
         out.extend(tags.get(r.start).cloned());
         // The rename resolution applies only to BLOCK records (whose extras are
@@ -2584,16 +2657,35 @@ fn proxy_class_number(f: &Foreign, numbers: &HashMap<String, i64>, old: Option<i
     }
 }
 
+/// Puts a source CLASS record into `out` as read, except that a class naming the generic
+/// application gets the one a new record of its type names (#4449, #4450).
+fn push_source_class(class: &[RawTag], bridge: bool, out: &mut Vec<Tag>) {
+    let name = class.iter().find(|t| t.code == 1).map(|t| up(&t.value)).unwrap_or_default();
+    let application = class_application(&name, bridge);
+    out.push(Tag::s(0, "CLASS"));
+    out.extend(class.iter().map(|t| match application {
+        Some(application) if t.code == 3 && t.value.trim().eq_ignore_ascii_case(GENERIC_APPLICATION) => Tag::s(3, application),
+        _ => tag(t),
+    }));
+}
+
 /// Source classes precede decoder-owned classes so proxy positions stay stable.
-fn source_class_record(f: &Foreign, record: &Rec, recs: &[Rec], tags: &[Tag], class_names: &HashSet<String>, out: &mut Vec<Tag>) -> bool {
+fn source_class_record(
+    f: &Foreign,
+    record: &Rec,
+    recs: &[Rec],
+    tags: &[Tag],
+    class_names: &HashSet<String>,
+    bridge: bool,
+    out: &mut Vec<Tag>,
+) -> bool {
     if record.sec != "CLASSES" {
         return false;
     }
     if !f.complete_class_table {
         if record.kind == "ENDSEC" {
             for class in f.classes.iter().filter(|c| c.iter().find(|t| t.code == 1).is_some_and(|n| !class_names.contains(&up(&n.value)))) {
-                out.push(Tag::s(0, "CLASS"));
-                out.extend(class.iter().map(tag));
+                push_source_class(class, bridge, out);
             }
         }
         return false;
@@ -2605,8 +2697,7 @@ fn source_class_record(f: &Foreign, record: &Rec, recs: &[Rec], tags: &[Tag], cl
         return false;
     }
     for class in &f.classes {
-        out.push(Tag::s(0, "CLASS"));
-        out.extend(class.iter().map(tag));
+        push_source_class(class, bridge, out);
     }
     let source_names: HashSet<_> = f.classes.iter().filter_map(|c| c.iter().find(|t| t.code == 1)).map(|t| up(&t.value)).collect();
     for class in recs.iter().filter(|r| r.sec == "CLASSES" && r.kind == "CLASS") {

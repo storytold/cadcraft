@@ -1089,3 +1089,179 @@ fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
         rename(&mut s, "site").unwrap();
     }
 }
+
+/// Direct `Session::undo` while a LISP routine that started before REFEDIT, saved the xref via
+/// REFCLOSE Save, and paused inside a command must refuse at the barrier before aborting the
+/// routine and folding its history back to before REFEDIT.
+#[test]
+fn undo_while_lisp_routine_paused_after_refclose_save_refuses_without_aborting_routine() {
+    let (mut s, dir, _, insert) = attached("undo-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some(), "COPY waits inside the paused LISP routine: {}", s.prompt_text());
+    assert!(s.lisp_running(), "routine stays active while paused");
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert!(s.running.is_some(), "refused undo must leave COPY waiting");
+    assert!(s.lisp_running(), "refused undo must not abort the paused LISP routine");
+    assert_eq!(s.doc().unwrap().block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// CodeRabbit Major #1: cancelling a paused pre-REFEDIT LISP routine that already ran REFCLOSE
+/// Save via `Session::redo` must keep the REFCLOSE Save barrier on the drawing's undo stack so a
+/// later `Session::undo` cannot roll back past the saved xref.
+#[test]
+fn redo_then_undo_after_lisp_refclose_save_keeps_barrier() {
+    let (mut s, dir, _, insert) = attached("redo-undo-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    assert!(s.redo().unwrap().is_none(), "no redo entry exists after REFCLOSE Save");
+    assert!(s.running.is_none() && !s.lisp_running(), "redo cancelled the paused routine");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// CodeRabbit Major #2: when `Session::undo` cancels a paused pre-REFEDIT LISP routine whose
+/// `*error*` handler runs `REFCLOSE Save`, `lisp_end` must preserve the barrier snapshot so the
+/// undo call hits the barrier instead of rolling back past the saved xref.
+#[test]
+fn undo_when_lisp_error_handler_runs_refclose_save_keeps_barrier() {
+    let (mut s, dir, _, insert) = attached("undo-lisp-error-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(r#"(defun *error* (msg) (command "REFCLOSE" "Save"))"#, false, true, Vec::new()).unwrap();
+    s.lisp_eval(r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" pause)"#, false, false, Vec::new()).unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().refedit.is_some(), "REFEDIT is active before undo");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert_eq!(read(&file).model.len(), 3, "*error* saved the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// Under UNDO Control One, a later command inside the same LISP routine evicts the REFCLOSE Save
+/// snapshot from `steps.undo`. Both the cancel precheck (`lisp_cancel_undo_barrier`) and
+/// `lisp_end` must still keep that barrier so UNDO cannot roll back past the saved xref.
+#[test]
+fn undo_control_one_keeps_lisp_refclose_save_barrier_after_later_edit() {
+    let (mut s, dir, _, insert) = attached("undo-ctl-one-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    // Precheck before cancelling the paused routine must refuse at the evicted barrier.
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert!(s.running.is_some() && s.lisp_running(), "refused undo must keep the paused routine alive");
+
+    // After cancelling the paused routine, `lisp_end` must keep the evicted barrier on `st.undo`.
+    assert!(s.redo().unwrap().is_none(), "no redo entry exists after REFCLOSE Save");
+    assert!(s.running.is_none() && !s.lisp_running());
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// Under UNDO Control One, an edit after REFCLOSE Save inside a LISP routine evicts the save
+/// snapshot into `steps.barrier`. U inside the routine must undo that edit and then refuse at the
+/// evicted barrier instead of rolling back past the saved xref.
+#[test]
+fn u_inside_lisp_routine_after_control_one_refclose_save_stops_at_evicted_barrier() {
+    let (mut s, dir, _, insert) = attached("u-ctl-one-lisp-refclose");
+    let file = dir.join("site.dxf");
+    let host_line = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host = Handle::parse_hex(host_line["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    let host_before = s.doc().unwrap().model.len();
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "U") (command "U")"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(!s.lisp_running(), "the routine finished: {}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "U must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "U must stop at the saved xref edit");
+    assert_eq!(d.model.len(), host_before, "the first U removed the post-save host LINE");
+    assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
+    let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
+    assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
+}
+
+/// A second REFCLOSE Save under UNDO Control One also keeps its barrier when the following edit
+/// evicts it: two U commands inside the routine undo the edit and then stop at the saved xref.
+#[test]
+fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_barrier() {
+    let (mut s, dir, _, insert) = attached("u-ctl-one-two-lisp-refcloses");
+    let file = dir.join("site.dxf");
+    let host_line = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host = Handle::parse_hex(host_line["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    let host_before = s.doc().unwrap().model.len();
+    let code = format!(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (sssetfirst nil (ssadd (handent "{insert}"))) (command "REFEDIT" "OK") (command "LINE" "120,30" "130,30" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "U") (command "U")"#
+    );
+    s.lisp_eval(&code, false, false, Vec::new()).unwrap();
+    assert!(!s.lisp_running(), "the routine finished: {}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 4, "both REFCLOSE Saves wrote the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "U must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 4, "U must stop at the last saved xref edit");
+    assert_eq!(d.model.len(), host_before, "the first U removed the post-save host LINE");
+    assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
+    let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
+    assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
+}

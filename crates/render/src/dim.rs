@@ -56,6 +56,9 @@ pub struct DimGeometry {
     pub text_glyphs: Vec<Vec<Vec<Vec2>>>,
     /// The font glyphs of `text_glyphs` (outline indices into it).
     pub text_runs: Vec<cadcraft_fonts::TextGlyph>,
+    /// The colours typed in the text (`\C`, `\c`): the runs that together make up `text` and
+    /// `text_glyphs`, in their order.
+    pub text_colors: Vec<TextColorRun>,
     pub text_pos: Vec2,
     /// The measured value (DXF group 42): a length, or the angle in radians.
     pub measurement: f64,
@@ -82,7 +85,39 @@ pub struct DimGeometry {
     text_moved_off_line: bool,
 }
 
+/// A run of a dimension's text in one colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextColorRun {
+    /// The colour typed in the text; `None` is the dimension text's own (DIMCLRT).
+    pub color: Option<cadcraft_fonts::MTextColor>,
+    /// Its strokes, as indices into [`DimGeometry::text`].
+    pub strokes: std::ops::Range<usize>,
+    /// Its glyphs, as indices into [`DimGeometry::text_glyphs`].
+    pub glyphs: std::ops::Range<usize>,
+}
+
 impl DimGeometry {
+    /// Add laid out text, one colour run per piece.
+    fn add_text(&mut self, pieces: Vec<cadcraft_fonts::MTextPiece>) {
+        for p in pieces {
+            let (strokes, glyphs) = (self.text.len(), self.text_glyphs.len());
+            self.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + glyphs, ..t }));
+            self.text.extend(p.shaped.strokes);
+            self.text_glyphs.extend(p.shaped.glyphs);
+            self.text_colors.push(TextColorRun { color: p.color, strokes: strokes..self.text.len(), glyphs: glyphs..self.text_glyphs.len() });
+        }
+    }
+    /// The geometry of one run of [`Self::text_colors`], ready to draw.
+    pub(crate) fn shaped_run(&self, run: &TextColorRun) -> cadcraft_fonts::Shaped {
+        let from = self.text_runs.partition_point(|t| t.outline < run.glyphs.start);
+        let glyphs = self.text_runs.iter().skip(from).take_while(|t| t.outline < run.glyphs.end);
+        cadcraft_fonts::Shaped {
+            strokes: self.text.get(run.strokes.clone()).unwrap_or_default().to_vec(),
+            glyphs: self.text_glyphs.get(run.glyphs.clone()).unwrap_or_default().to_vec(),
+            width: 0.0,
+            text: glyphs.map(|t| cadcraft_fonts::TextGlyph { outline: t.outline - run.glyphs.start, ..t.clone() }).collect(),
+        }
+    }
     /// The contents of the MTEXT that stands for the dimension's text in its `*D` block and its
     /// EXPLODE pieces: `mtext`, the formatted text the dimension itself is drawn from, so stacks,
     /// heights and the other codes look the same there. Built from the plain `value`, a reopened
@@ -118,10 +153,11 @@ impl DimGeometry {
         out.push_str(&trailing);
         out
     }
-    /// The contents of an MTEXT for plain text that is already decoded, as the part of a
-    /// dimension's text below the line is (`below`). Its `%%` sequences are literal text, not
-    /// codes: `%%c6` is written `%%%%c6`, which reads back as `%%c6`. The diameter sign is
-    /// written `%%c` (#1645).
+    /// The `%` and diameter signs of plain text that is already decoded, as the part of a
+    /// dimension's text below the line is (`below`), for the contents of an MTEXT. Its `%%`
+    /// sequences are literal text, not codes: `%%c6` is written `%%%%c6`, which reads back as
+    /// `%%c6`. The diameter sign is written `%%c` (#1645). Braces, backslashes and line breaks
+    /// are left as they are: [`Self::mtext_plain`] writes those.
     pub fn plain_mtext_code(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         let mut chars = text.chars().peekable();
@@ -133,6 +169,21 @@ impl DimGeometry {
             }
         }
         out
+    }
+    /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
+    /// its codes. None of it is read back as a code or as formatting: [`Self::plain_mtext_code`]
+    /// for its `%` and diameter signs, with a backslash and braces written as the characters they
+    /// are and a line break as `\P`.
+    pub fn mtext_plain(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 2);
+        for c in text.chars() {
+            match c {
+                '\\' | '{' | '}' => out.extend(['\\', c]),
+                '\n' => out.push_str("\\P"),
+                c => out.push(c),
+            }
+        }
+        Self::plain_mtext_code(&out)
     }
     /// A dimension line that is a curve sampled into points: drawn as the run, but not a
     /// straight piece of the dimension.
@@ -182,6 +233,9 @@ impl DimGeometry {
         let hit = rows.iter().filter(|(c, (w, h))| line_in_box(a, u, *c, x, 0.999 * w, 0.999 * h).is_some());
         let spans = hit.filter_map(|(c, (w, h))| line_in_box(a, u, *c, x, w + 2.0 * gap, h + 2.0 * gap));
         let Some((t0, t1)) = spans.reduce(|p, q| (p.0.min(q.0), p.1.max(q.1))) else { return };
+        self.cut_axis(a, u, t0, t1);
+    }
+    fn cut_axis(&mut self, a: Vec2, u: Vec2, t0: f64, t1: f64) {
         // Arrowheads, ticks, the jog, the text's own marks and DIMTMOVE 1's leader aren't on the line.
         let near = 1e-3 * self.text_height;
         self.cut_lines(a + u * ((t0 + t1) / 2.0), (t1 - t0) / 2.0, |g, i| {
@@ -424,7 +478,18 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
 /// Generate the geometry of a dimension in paper space (`paper`) or model space, which decides
 /// what a negative DIMLFAC does. The dimension's own overrides are applied to `st`.
 pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: &DimText, paper: bool) -> DimGeometry {
-    let mut overridden = st.with_overrides(&d.overrides);
+    geometry_with_style(d, st.with_overrides(&d.overrides), dimscale, font, paper, true)
+}
+
+/// The caller has applied the dimension's overrides and resolved the drawing's text style.
+pub(super) fn geometry_with_style(
+    d: &Dimension,
+    mut overridden: DimStyle,
+    dimscale: f64,
+    font: &DimText,
+    paper: bool,
+    fill_glyphs: bool,
+) -> DimGeometry {
     overridden.linear_factor = overridden.linear_factor_in(paper);
     let config = DimConfig::new(d, &overridden, dimscale, font);
     let st = config.style;
@@ -435,9 +500,10 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     let measure = |text: &str| config.measure(text);
     let mut text_angle = 0.0;
     let mut text_mid = d.text_mid.xy();
+    let mut placement = None;
     // Place an end marker: tick or arrowhead. Returns how far the dimension line stops short.
     match d.kind {
-        DimKind::Linear { .. } | DimKind::Aligned => linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid),
+        DimKind::Linear { .. } | DimKind::Aligned => placement = Some(linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid)),
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
@@ -451,6 +517,14 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     // DIMBREAK: gaps in the dimension and extension lines.
     for b in d.marks.breaks.iter().take(MAX_BREAKS) {
         g.cut(b.at.xy(), b.size / 2.0, None);
+    }
+    if let Some(placement) = placement
+        && d.user_text_pos
+        && !g.mtext.is_empty()
+        && split_below(&g.mtext).1.is_none()
+    {
+        let layout = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(Vec2::ZERO, 0.0));
+        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, placement, &layout, fill_glyphs);
     }
     // DIMINSPECT: a frame round the text, with separators between label, value and rate.
     if let Some(ins) = &d.marks.inspect
@@ -557,12 +631,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
             // Horizontal text on a vertical or sloped line is on the line, which goes round it.
             g.cut_under_text([(text_mid, (wa, ha)), (below_mid, (wb, hb))], text_angle, gap);
             let l = cadcraft_fonts::layout_mtext_with(&below, &params(below_mid, text_angle));
-            for p in l.pieces {
-                let base = g.text_glyphs.len();
-                g.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + base, ..t }));
-                g.text.extend(p.shaped.strokes);
-                g.text_glyphs.extend(p.shaped.glyphs);
-            }
+            g.add_text(l.pieces);
             g.below = Some((decode_value(&cadcraft_fonts::plain_mtext(&below)), below_mid));
         }
         g.mtext = above;
@@ -593,12 +662,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     g.value = decode_value(&cadcraft_fonts::plain_mtext(&g.mtext));
     if !g.mtext.is_empty() {
         let l = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(text_mid, text_angle));
-        for p in l.pieces {
-            let base = g.text_glyphs.len();
-            g.text_runs.extend(p.shaped.text.into_iter().map(|t| cadcraft_fonts::TextGlyph { outline: t.outline + base, ..t }));
-            g.text.extend(p.shaped.strokes);
-            g.text_glyphs.extend(p.shaped.glyphs);
-        }
+        g.add_text(l.pieces);
     }
     g.text_pos = text_mid;
     g.text_angle = text_angle;

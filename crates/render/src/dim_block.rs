@@ -2,7 +2,7 @@
 
 use cadcraft_doc::{Common, Dimension, Line, MText, Solid};
 
-use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dimension_in_space};
+use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dim_draw::styled_dimension};
 
 /// Anonymous dimension blocks (`*D1`…) with the rendered geometry, as consumers expect.
 ///
@@ -12,7 +12,8 @@ use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, V
 pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in_space(d, dm, paper);
+    // DXF and DWG reopen with filled glyphs even when this view has TEXTFILL off.
+    let g = styled_dimension(d, dm, style.clone(), paper, true);
     let mut out = Vec::new();
     // Each part in its style colour (DIMCLRD, DIMCLRE, DIMCLRT), ByBlock when the style says so,
     // as AutoCAD writes them: readers that draw the block drew every part ByBlock, i.e. in the
@@ -60,9 +61,11 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
     }
     // The text, and the part after `\X` below the dimension line as a second MTEXT, as AutoCAD
     // writes it (#1055).
-    // The text above keeps its formatting codes (#2854); the part below is plain text.
+    // The text above keeps its formatting codes (#2854). The part below is plain text: its
+    // braces and backslashes are written as the characters they are, and a line break as `\P`,
+    // or MTEXT would read them as formatting.
     let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
-    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (DimGeometry::plain_mtext_code(t), *at));
+    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (DimGeometry::mtext_plain(t), *at));
     for (contents, at) in above.into_iter().chain(below) {
         out.push(Entity {
             handle: Handle(0),
