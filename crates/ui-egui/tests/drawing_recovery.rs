@@ -10,6 +10,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::autosave;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::Drawing;
+use cadcraft_engine::file_access::{AutomationRoots, confine};
 use cadcraft_ui_egui::{CadApp, Services};
 use serde_json::json;
 
@@ -154,6 +155,22 @@ fn a_recovered_drawing_without_a_new_copy_opens_with_a_warning() {
     opened.unwrap();
     assert_eq!(shown(&full).as_deref(), Some(warning));
     assert!(left.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An agent's click on Open in the list is refused as the command is, even when it may read the
+/// file: taking the file over would write outside the agent's write folder.
+#[test]
+fn an_agent_held_to_its_folders_cannot_open_from_the_list() {
+    let (_turn, dir) = folder("agent");
+    let left = dir.join("Plan.dxf_1-a_3.sv$");
+    std::fs::write(&left, b"0\nEOF\n").unwrap();
+    let mut app = window(&dir, "2-a");
+    let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+
+    assert!(confine(roots.as_ref(), || app.recover_item(0)).is_err());
+    assert!(left.exists() && app.recovery.items.len() == 1, "the file keeps its name and stays listed");
+    app.recover_item(0).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

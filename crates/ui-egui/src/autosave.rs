@@ -98,6 +98,11 @@ impl CadApp {
     /// Open the autosave file at `path` as an unsaved copy titled `title`. The file is claimed
     /// before it is read, so another window can't delete it meanwhile.
     fn recover_file(&mut self, path: &str, title: &str) -> Result<Value, String> {
+        // Taking the file over and autosaving write to the autosave folder, so an agent held to its
+        // folders is refused here as it is by the command.
+        if let Some(why) = cadcraft_engine::file_access::commands::refusal("drawingrecovery") {
+            return Err(why);
+        }
         let open = |path: &str| json!({ "path": path, "copy": true, "title": title });
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(claim) = self.autosave.as_mut().map(|saver| saver.claim(path)) {
