@@ -188,10 +188,13 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
     // The objects in the blocks keep their handles, and can name a written object too. A handle of
-    // anything else becomes 0: here it can be a written object's.
-    let mut links: BTreeMap<Handle, Handle> = copies.into_iter().collect();
-    links.extend(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| (e.handle, e.handle))));
+    // anything else becomes 0: here it can be a written object's. The objects of a block written by
+    // its name can be here twice, in the block too: each names those it is with.
+    let in_blocks: BTreeMap<Handle, Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| (e.handle, e.handle))).collect();
+    let mut links = in_blocks.clone();
+    links.extend(copies);
     crate::cmd::xdata_links::follow(&mut d.model, &links, |_| false);
+    links.extend(in_blocks);
     let blocks: Vec<String> = d.blocks.keys().cloned().collect();
     crate::cmd::xdata_links::follow_in_blocks(&mut d, &blocks, &links, |_| false);
     d

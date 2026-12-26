@@ -107,7 +107,8 @@ fn linked_across() -> (Session, [Value; 2]) {
 /// Both links between an object and a member of a block, once both were copied.
 fn assert_linked_across(d: &Drawing, what: &str) {
     let member = d.block("PART").unwrap().entities.iter().next().unwrap();
-    let beside = d.model.iter().filter(|e| length(e) == 2.0).last().unwrap();
+    let store = d.blocks.values().find(|b| b.name.starts_with("A$C")).map_or(&d.model, |b| &b.entities);
+    let beside = store.iter().filter(|e| length(e) == 2.0).last().unwrap();
     let names = |e: &Entity| Handle::parse_hex(&e.common.xdata.iter().find(|t| t.code == 1005).unwrap().value).unwrap();
     assert_eq!([names(member), names(beside)], [beside.handle, member.handle], "{what}");
 }
@@ -118,10 +119,12 @@ fn links_between_an_object_and_a_block_s_follow_both() {
     run(&mut s, "copyclip", json!({ "handles": handles }));
     let text = cadcraft_engine::cmd::clipboard::system_text(&s).unwrap();
     for what in ["the clipboard", "the system clipboard"] {
-        s.new_drawing(true);
-        line(&mut s, 8.0);
-        run(&mut s, "pasteclip", json!({ "at": [0, 0] }));
-        assert_linked_across(s.doc().unwrap(), what);
+        for paste in ["pasteclip", "pasteblock"] {
+            s.new_drawing(true);
+            line(&mut s, 8.0);
+            run(&mut s, paste, json!({ "at": [0, 0] }));
+            assert_linked_across(s.doc().unwrap(), &format!("{what}, {paste}"));
+        }
         assert!(cadcraft_engine::cmd::clipboard::load_system_text(&mut s, &text));
     }
 
@@ -132,20 +135,51 @@ fn links_between_an_object_and_a_block_s_follow_both() {
     assert_linked_across(&cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap(), "wblock");
 }
 
-/// A paste into the drawing itself copies an array's block: what its objects name outside it stays.
+/// The written block is also kept as a block, an arrowhead of the current dimension style: the
+/// objects of each name those they are with.
 #[test]
-fn a_link_in_an_array_pasted_beside_it_stays() {
+fn links_in_a_block_written_by_name_follow_beside_the_block_itself() {
+    let (mut s, [first, second, _]) = linked();
+    run(&mut s, "block", json!({ "name": "PART", "base": [0, 0], "handles": [first, second], "keep": "delete" }));
+    let doc = s.doc_mut().unwrap();
+    let part = std::sync::Arc::make_mut(doc.blocks.get_mut("PART").unwrap());
+    let handles: Vec<Handle> = part.entities.iter().map(|e| e.handle).collect();
+    part.entities.modify(handles[0], |e| e.common.xdata.iter_mut().find(|t| t.code == 1005).unwrap().value = handles[1].hex());
+    run(&mut s, "dimstyle", json!({ "name": "Standard", "DIMBLK": "PART" }));
+    let dir = crate::temp_dir::TempDir::new("wblock-arrow");
+    let path = dir.path_str("part.dxf");
+    run(&mut s, "wblock", json!({ "name": "PART", "path": path }));
+    let d = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    for store in [&d.model, &d.block("PART").expect("the arrowhead").entities] {
+        let first = store.iter().find(|e| length(e) == 1.0).unwrap();
+        let links: Vec<_> = first.common.xdata.iter().filter(|t| t.code == 1005).map(|t| Handle::parse_hex(&t.value).unwrap()).collect();
+        assert_eq!(links, [store.iter().find(|e| length(e) == 2.0).unwrap().handle, Handle(0)]);
+    }
+}
+
+/// A paste into the drawing itself copies an array's block: links between its objects and those
+/// outside it stay, whether or not the paste has these too.
+#[test]
+fn links_of_an_array_pasted_beside_it_stay() {
     let (mut s, [first, second, third]) = linked();
     run(&mut s, "arrayrect", json!({ "handles": [first], "columns": 2, "rows": 1, "column_spacing": 50, "associative": true }));
-    let array = s.doc().unwrap().model.iter().last().unwrap().handle;
-    run(&mut s, "copyclip", json!({ "handles": [array.hex()] }));
-    run(&mut s, "pasteclip", json!({ "at": [0, 30] }));
     let d = s.doc().unwrap();
-    let copies: Vec<_> = d.blocks.values().flat_map(|b| b.entities.iter()).filter(|e| length(e) == 1.0).collect();
-    assert_eq!(copies.len(), 2, "the paste has a block of its own");
-    for e in copies {
-        let links: Vec<_> = e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| json!(t.value)).collect();
-        assert_eq!(links, [second.clone(), third.clone()]);
+    let array = d.model.iter().last().unwrap().handle;
+    let member = d.blocks.values().flat_map(|b| b.entities.iter()).find(|e| length(e) == 1.0).unwrap().handle;
+    run(&mut s, "properties.set", json!({ "handles": [second], "xdata": { "ACME": [[1005, member.hex()]] } }));
+    let links = |e: &Entity| e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| json!(t.value)).collect::<Vec<_>>();
+    for (pasted, handles) in [(2, json!([array.hex()])), (3, json!([array.hex(), second]))] {
+        run(&mut s, "copyclip", json!({ "handles": handles }));
+        run(&mut s, "pasteclip", json!({ "at": [0, 30] }));
+        let d = s.doc().unwrap();
+        let members: Vec<_> = d.blocks.values().flat_map(|b| b.entities.iter()).filter(|e| length(e) == 1.0).collect();
+        assert_eq!(members.len(), pasted, "each paste has a block of its own");
+        for e in members {
+            assert_eq!(links(e), [second.clone(), third.clone()]);
+        }
+        for e in d.model.iter().filter(|e| length(e) == 2.0) {
+            assert_eq!(links(e), [json!(member.hex())]);
+        }
     }
 }
 

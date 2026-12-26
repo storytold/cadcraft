@@ -96,7 +96,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let ents = &s.clipboard;
     let defs = s.clipboard_source.as_ref().map(|c| &c.defs);
     let space = s.space();
-    let (mut d, renames, mut links) = paste_definitions(s, "pasteclip")?;
+    let (mut d, renames, in_blocks) = paste_definitions(s, "pasteclip")?;
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for e in ents {
@@ -124,11 +124,14 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
     }
     super::blocks::roomtag::relink(&mut d, &copies);
+    let mut links = in_blocks.clone();
     links.extend(copies);
+    let stays = still_named(s, &in_blocks, &links)?;
     if let Some(st) = d.space_mut(&space) {
-        follow(st, &links, still_named(s, &links)?);
+        follow(st, &links, &stays);
     }
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| from_active(s) && !links.contains_key(&h));
+    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| stays(h) && !in_blocks.contains_key(&h));
+    drop(stays);
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
@@ -137,12 +140,18 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
 }
 
 /// Whether an xdata handle of a pasted object keeps naming what it does (`links`: old and new handle
-/// of everything pasted). In the drawing it was copied from it does while that is still there, as
-/// COPY has it. In another one it never does: the handle can be an unrelated object's. The objects
-/// of a copied block differ: they name each other, not those of the block they were copied from.
-fn still_named<'a>(s: &'a Session, links: &'a BTreeMap<Handle, Handle>) -> Result<impl Fn(Handle) -> bool + 'a> {
+/// of everything pasted, `in_blocks`: those of the copied blocks' objects). In the drawing it was
+/// copied from it does while that is still there, as COPY has it. In another one it never does: the
+/// handle can be an unrelated object's. The objects of a copied block differ in one thing: they name
+/// each other, not those of the block they were copied from.
+fn still_named<'a>(
+    s: &'a Session,
+    in_blocks: &'a BTreeMap<Handle, Handle>,
+    links: &'a BTreeMap<Handle, Handle>,
+) -> Result<impl Fn(Handle) -> bool + 'a> {
     let (same, here) = (from_active(s), s.doc()?);
-    Ok(move |h| same && (!links.contains_key(&h) || here.entity(h).is_some()))
+    let of_a_block = |h: Handle| in_blocks.contains_key(&h) && here.blocks.values().any(|b| b.entities.get(h).is_some());
+    Ok(move |h| same && (!links.contains_key(&h) || here.entity(h).is_some() || of_a_block(h)))
 }
 
 /// PASTEBLOCK: the clipboard becomes a new block (named `A$C…`, base point = the clipboard's), and
@@ -153,7 +162,8 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         return Err(bad("pasteblock", "the clipboard is empty"));
     }
     let base = s.clipboard_base;
-    let (mut d, renames, mut links) = paste_definitions(s, "pasteblock")?;
+    let (mut d, renames, in_blocks) = paste_definitions(s, "pasteblock")?;
+    let mut links = in_blocks.clone();
     let seed = d.handseed;
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
@@ -169,8 +179,10 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
-    follow(&mut b.entities, &links, still_named(s, &links)?);
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| from_active(s) && !links.contains_key(&h));
+    let stays = still_named(s, &in_blocks, &links)?;
+    follow(&mut b.entities, &links, &stays);
+    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| stays(h) && !in_blocks.contains_key(&h));
+    drop(stays);
     d.blocks.insert(name.clone(), Arc::new(b));
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
