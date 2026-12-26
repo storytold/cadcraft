@@ -6,9 +6,11 @@
 mod assets;
 mod ico;
 mod layers;
+mod licences;
 mod parity;
 mod stats;
 mod version;
+mod web_fonts;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -19,6 +21,8 @@ usage: cargo xtask <command>
 commands:
   assets          check that every icon/image/font/asset is attributed in ATTRIBUTION.md
   layers          enforce the crate dependency layering (plan/architecture.md §3)
+  licences        every dependency's licence expression has an option whose every licence is on
+                  deny.toml's allowlist; prints the licence elected from each `OR`
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   test            cargo nextest run (cargo test without nextest) plus the doctests
   i18n            print the strings each interface language shows in English (never fails)
@@ -30,6 +34,7 @@ commands:
                   fails when a file does worse than the baseline says (--update-baseline rewrites it)
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   parity          recompute the AutoCAD menu-breadth checklist in docs/parity-checklist.md
+  web-fonts       publish served web interface fonts into $TRUNK_STAGING_DIR/fonts/ui/ (Trunk hook)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
 ";
@@ -40,6 +45,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("assets") => assets::run(&root()),
         Some("layers") => cmd_layers(),
+        Some("licences") => licences::run(&root()),
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test(),
         Some("i18n") => cmd_i18n(),
@@ -47,6 +53,7 @@ fn main() -> ExitCode {
         Some("corpus") => cmd_corpus(&rest),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => parity::run(&root()),
+        Some("web-fonts") => web_fonts::run(&root()),
         Some("ico") => ico::run(&rest),
         Some("version") => version::run(&root(), &rest),
         Some("-h" | "--help" | "help") | None => {
@@ -123,8 +130,8 @@ fn cmd_layers() -> Result<(), String> {
     }
 }
 
-/// Workspace packages that must build for wasm32: all L0–L5 crates plus
-/// the egui shell.
+/// Workspace packages that must build for wasm32: the L0–L4 and standalone
+/// crates, the egui shell and the web app.
 fn wasm_set() -> Result<Vec<String>, String> {
     let crates = layers::from_metadata(&metadata()?)?;
     Ok(crates
@@ -132,7 +139,7 @@ fn wasm_set() -> Result<Vec<String>, String> {
         .filter(|c| match layers::classify(&c.name) {
             Some(layers::Class::Layer(l)) => l <= 4 || layers::short_name(&c.name) == "ui-egui",
             Some(layers::Class::Standalone) => true,
-            _ => false,
+            _ => c.name == "cadcraft-web",
         })
         .map(|c| c.name)
         .collect())

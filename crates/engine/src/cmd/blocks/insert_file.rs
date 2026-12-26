@@ -6,17 +6,18 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
-use super::super::modify::explode_kind;
-use super::purge::{Kind, candidates, is_arrow_override, leader_override_arrows, override_arrows, override_name, scan_reads_everything};
+use super::super::modify::{explode_kind, push_pieces};
+use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
-use crate::cmd::{bad, str_param};
+use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
+use crate::cmd::{bad, bool_or, str_param};
 use crate::{EngineError, Result, Session};
 
 /// A drawing file named at the block name prompt.
@@ -36,10 +37,19 @@ impl FileRef {
         !self.explicit && s.doc().is_ok_and(|d| d.block(&self.name).is_some() && d.header.i64("EXPERT", 0) < 2)
     }
 
-    /// Read the file and (re)define its block. Returns the block's name.
-    pub fn define(&self, s: &mut Session) -> Result<String> {
-        let src = read_drawing(&self.path)?;
-        define_from(s, &src, &self.name, false)
+    /// Read the file and (re)define its block. Returns the block's name and how many links in the
+    /// copied blocks' extension dictionaries were removed ([`define_from`]).
+    pub fn define(&self, s: &mut Session, exploded: bool) -> Result<(String, usize)> {
+        let mut src = read_drawing(&self.path)?;
+        let notes = super::roomtag::receive(&mut src).notes();
+        // Exploded, its room labels follow their outlines again, though their dynamic blocks no
+        // longer know the blocks they came from. In the block they only show ####.
+        if exploded {
+            super::roomtag::check_copy(&src, "insert", src.model.iter().map(AsRef::as_ref))?;
+        }
+        let name = define_from(s, &src, &self.name, false, None)?;
+        notes.into_iter().for_each(|n| s.echo(n));
+        Ok(name)
     }
 }
 
@@ -102,59 +112,146 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
 }
 
 /// (Re)define block `name` from `src`'s model space with base point `$INSBASE`, adding the
-/// layers, linetypes, styles and blocks of `src` this drawing doesn't have. With `only_needed`
+/// layers, linetypes, styles and blocks of `src` this drawing doesn't have (each block with its
+/// record's extension dictionary, [`crate::cmd::merge::adopt_record_xdicts`]). With `only_needed`
 /// the layers, linetypes and styles that nothing uses are left out again, as when a block is
 /// taken from a library drawing: only what the block needs comes along. Nothing changes when the
-/// definition fails (an invalid name, or a block that would contain itself).
-pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool) -> Result<String> {
+/// definition fails (an invalid name, or a block that would contain itself). `picked` names the
+/// block of `src` whose objects `src`'s model space holds (a block picked from a library): the new
+/// block takes that block's record's extension dictionary. Returns the block's name and how many
+/// links in the copied blocks' extension dictionaries were removed (also told on the command
+/// line), which a command's result reports as `clearedReferences`.
+pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
     if !valid_block_name(name) {
         return Err(bad("insert", format!("\"{name}\" is not a valid block name")));
     }
     let mut d = s.doc()?.clone();
     let before = TableNames::of(&d);
     // Redefining keeps the existing definition's name (block names are case-insensitive).
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
+    // A fresh name a layout holds would be written twice (the layout's record and
+    // this definition, which then routes into the layout on reopen): allocate
+    // the next free name instead and return it to the caller.
+    let name = match super::block_entry(&d, name).map(|(key, _)| key.clone()) {
+        Some(existing) => existing,
+        None => {
+            let layouts = d.paper_space_layouts();
+            let layout_names: std::collections::HashSet<String> =
+                cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect();
+            if layout_names.contains(&name.to_ascii_uppercase()) {
+                // The candidate also stays clear of the source's own block names:
+                // taking one (say `B1`) for the outer block would shadow that
+                // source block in `block_renames` (the defining name is reserved).
+                let src_names: std::collections::HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+                let mut i = 1u32;
+                loop {
+                    let suffix = i.to_string();
+                    // Reserve room for the suffix within the block-name limit,
+                    // truncating the requested name on a char boundary.
+                    let room = 255usize.saturating_sub(suffix.len());
+                    let mut base = name.to_string();
+                    if base.len() > room {
+                        let mut cut = room;
+                        while cut > 0 && !base.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        base.truncate(cut);
+                    }
+                    let cand = format!("{base}{suffix}");
+                    if valid_block_name(&cand)
+                        && d.block(&cand).is_none()
+                        && !layout_names.contains(&cand.to_ascii_uppercase())
+                        && !src_names.contains(&cand.to_ascii_uppercase())
+                    {
+                        break cand;
+                    }
+                    i += 1;
+                }
+            } else {
+                name.to_string()
+            }
+        }
+    };
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
+        return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
+    }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
-    let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
-    if only_needed {
-        // The other blocks of the file are not copied at all.
-        let need = needed_blocks(src);
-        renames.retain(|from, _| need.contains(&from.to_ascii_uppercase()));
-    }
-    let renames = Renames::new(renames);
+    // With `only_needed` the other blocks of the file are not copied at all.
+    let need = only_needed.then(|| needed_blocks(src, src.model.iter().map(AsRef::as_ref)));
+    let wanted = |n: &str| need.as_ref().is_none_or(|need| need.contains(n));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(&d, src, Some(&name), picked, wanted));
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
-    for (from, to) in &renames.exact {
-        let Some(b) = src.blocks.get(from) else { continue };
-        let mut nb = (**b).clone();
-        nb.name = to.clone();
-        nb.entities = Default::default();
-        for e in b.entities.iter() {
-            let e = adopt(&mut d, src, e, &renames);
-            nb.entities.push(e);
-        }
-        d.blocks.insert(to.clone(), Arc::new(nb));
-    }
+    let mut copied = copy_blocks(&mut d, src, &renames, Some(&name));
     let mut b = Block::new(&name);
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
+    let mut objects = BTreeMap::new();
     for e in src.model.iter() {
-        let e = adopt(&mut d, src, e, &renames);
-        d.ensure_layer(&e.common.layer);
-        ents.push(e);
+        let c = adopt(&mut d, src, e, &renames);
+        objects.insert(e.handle, c.handle);
+        d.ensure_layer(&c.common.layer);
+        ents.push(c);
     }
+    super::wblock::relink(&mut ents, &objects);
+    // For an exploded insertion: in the block itself the links end.
+    super::roomtag::relink_objects(&mut ents, &objects);
     if references_block(&d, &ents, &name) {
         return Err(bad("insert", format!("Block \"{name}\" references itself.")));
     }
     for e in ents {
         b.entities.push(e);
     }
+    if let Some(why) = super::roomtag::invalid_redefinition(&d, &name, b.entities.iter().map(AsRef::as_ref)) {
+        return Err(bad("insert", why));
+    }
     d.blocks.insert(name.clone(), Arc::new(b));
+    super::roomtag::check_reused_definitions(&d, src, "insert", src.model.iter().map(AsRef::as_ref), &renames)?;
+    super::roomtag::check_transferred_blocks(&d, "insert", renames.exact.values().chain(std::iter::once(&name)))?;
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
     }
+    // After the unused blocks are gone, so a dropped block leaves no copied dictionary behind.
+    copied.retain(|b| d.block(&b.to).is_some());
+    // The file's model space became this block: a dictionary's link to one of its objects follows it.
+    let mut others = BTreeMap::new();
+    if let Some(from) = picked {
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.to_string(), to: name.clone(), objects });
+    } else {
+        crate::cmd::merge::forget_record_xdict(&mut d, &name);
+        others = objects;
+    }
+    let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
     *s.doc_mut()? = d;
-    Ok(name)
+    if cleared > 0 {
+        s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
+    }
+    renames.case_notes(s.doc()?).into_iter().for_each(|n| s.echo(n));
+    Ok((name, cleared))
+}
+
+/// Copy the blocks of `src` that `renames` names into `d` under their new names, each object under
+/// a fresh handle ([`adopt`]), but for the one named `made` here, which the caller defines.
+pub(in crate::cmd) fn copy_blocks(d: &mut Drawing, src: &Drawing, renames: &Renames, made: Option<&str>) -> Vec<crate::cmd::merge::CopiedBlock> {
+    let mut copied = Vec::new();
+    for (from, to) in renames.exact.iter().filter(|(_, to)| Some(to.as_str()) != made) {
+        let Some(b) = src.blocks.get(from) else { continue };
+        let mut nb = (**b).clone();
+        nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, renames);
+        nb.entities = Default::default();
+        let mut objects = BTreeMap::new();
+        let mut ents = Vec::new();
+        for e in b.entities.iter() {
+            let c = adopt(d, src, e, renames);
+            objects.insert(e.handle, c.handle);
+            ents.push(c);
+        }
+        super::wblock::relink(&mut ents, &objects);
+        ents.into_iter().for_each(|e| nb.entities.push(e));
+        d.blocks.insert(to.clone(), Arc::new(nb));
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
+    }
+    copied
 }
 
 /// The tables a drawing merge adds to, in an order where removing the unused entries of one
@@ -187,41 +284,65 @@ impl TableNames {
     }
 }
 
-/// Upper-case names of the blocks `roots` and every block they need, through nested references,
-/// dimension blocks, multileader block content and dimension arrowheads.
+/// The blocks `roots` and every block they need, through nested references, dimension blocks,
+/// multileader block content, dimension arrowheads and what an array keeps, each by its name in the
+/// block table (another block's name can differ from it only in case).
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
+    reachable_by(d, roots, |_| true)
+}
+
+/// [`reachable`] that looks inside a block only when `follow` says so for its name; the names it
+/// does not follow are still in the result.
+fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
+    let keys: HashMap<*const Block, &String> = d.blocks.iter().map(|(k, b)| (Arc::as_ptr(b), k)).collect();
     let mut todo = roots;
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = todo.pop() {
-        if !seen.insert(n.to_ascii_uppercase()) {
+        let Some(b) = d.block(&n) else { continue };
+        let Some(key) = keys.get(&Arc::as_ptr(b)) else { continue };
+        if !seen.insert((*key).clone()) || !follow(&n) {
             continue;
         }
-        let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
-            todo.extend(referenced_block(e));
-            match &e.kind {
-                EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
-                EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
-                _ => {}
-            }
+            todo.extend(block_roots(e));
+        }
+        // An array keeps its source, and a replacement outside its grid for when it grows.
+        if let Some(a) = &b.array {
+            todo.push(a.source.clone());
+            todo.extend(a.replaced.iter().map(|r| r.block.clone()));
         }
     }
     seen
 }
 
-/// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
-/// those need, and the arrowheads of its dimension styles.
-fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
-    let mut roots: Vec<String> = Vec::new();
-    for e in src.model.iter() {
-        roots.extend(referenced_block(e));
-        match &e.kind {
-            EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
-            EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
-            _ => {}
-        }
+/// The blocks object `e` names: the one it draws (also a dimension kept as it was read) and its
+/// arrowhead overrides.
+fn block_roots(e: &Entity) -> Vec<String> {
+    let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
+    match &e.kind {
+        EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
+        EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
+        EntityKind::Unknown(u) => roots.extend(u.dimension_block().map(str::to_string)),
+        _ => {}
     }
+    roots
+}
+
+/// The blocks the objects `ents` of `src` need ([`reachable`]), going into the blocks `follow`
+/// names only: those it does not follow are in the result but what they hold is not.
+pub(in crate::cmd) fn blocks_shown_by<'a>(
+    src: &Drawing,
+    ents: impl Iterator<Item = &'a Arc<Entity>>,
+    follow: impl Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    reachable_by(src, ents.flat_map(|e| block_roots(e)).collect(), follow)
+}
+
+/// The blocks the objects `ents` of `src` need ([`reachable`]): the ones they refer to, what
+/// those need, and the arrowheads of the dimension styles of `src`.
+pub(in crate::cmd) fn needed_blocks<'a>(src: &Drawing, ents: impl Iterator<Item = &'a Entity>) -> BTreeSet<String> {
+    let mut roots: Vec<String> = ents.flat_map(block_roots).collect();
     for st in &src.dim_styles {
         let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
         roots.extend(arrows.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
@@ -257,7 +378,7 @@ fn drop_unused_pass(d: &mut Drawing, before: &TableNames, keep: &str) -> bool {
         let keep_blocks = if matches!(kind, Kind::Blocks) { reachable(d, vec![keep.to_string()]) } else { BTreeSet::new() };
         let fresh: BTreeSet<String> = candidates(d, *kind)
             .into_iter()
-            .filter(|n| !old.contains(&n.to_ascii_lowercase()) && !keep_blocks.contains(&n.to_ascii_uppercase()))
+            .filter(|n| !old.contains(&n.to_ascii_lowercase()) && !keep_blocks.contains(n))
             .map(|n| n.to_ascii_lowercase())
             .collect();
         let gone = |name: &str| fresh.contains(&name.to_ascii_lowercase());
@@ -279,7 +400,7 @@ fn drop_unused_pass(d: &mut Drawing, before: &TableNames, keep: &str) -> bool {
 
 /// Add the source's layers, linetypes and styles that this drawing doesn't have (a name that
 /// exists keeps this drawing's definition).
-fn merge_tables(d: &mut Drawing, src: &Drawing) {
+pub(in crate::cmd) fn merge_tables(d: &mut Drawing, src: &Drawing) {
     use crate::cmd::merge::merge_named as merge;
     merge(&mut d.layers, &src.layers, |l| &l.name);
     merge(&mut d.linetypes, &src.linetypes, |l| &l.name);
@@ -290,59 +411,13 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
     merge(&mut d.mline_styles, &src.mline_styles, |t| &t.name);
 }
 
-/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
-/// may spell a name differently from its definition.
-struct Renames {
-    exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
-}
-
-impl Renames {
-    fn new(exact: BTreeMap<String, String>) -> Self {
-        let mut upper = BTreeMap::new();
-        for (from, to) in &exact {
-            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
-        }
-        Renames { exact, upper }
-    }
-
-    fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
-    }
-}
-
-/// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
-/// this drawing already had (`own`) name this drawing's blocks.
-fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
-    for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
-        for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
-            if let Some(n) = renames.get(arrow.trim()) {
-                arrow.clone_from(n);
-            }
-        }
-    }
-}
-
-/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
-/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
-/// its name stays as it was given.
-fn rename_override_arrows(overrides: &mut serde_json::Map<String, Value>, renames: &Renames) {
-    for (key, value) in overrides.iter_mut() {
-        if is_arrow_override(key)
-            && let Some(b) = override_name(value)
-            && let Some(n) = renames.get(&b).filter(|n| **n != b)
-        {
-            *value = json!(n);
-        }
-    }
-}
-
-/// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
-/// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
+/// A copy of a source entity for this drawing: a fresh handle and block references renamed. Its
+/// links to other source objects still name those ([`super::wblock::relink`] moves them along).
+pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     let old = e.handle;
     e.handle = d.new_handle();
+    super::roomtag::cut(&mut e);
     // An attribute definition keeps its field: its extension dictionary and the objects in it.
     if matches!(e.kind, EntityKind::AttDef(_))
         && let Some(root) = src.foreign.entities.get(&old).and_then(|x| x.xdict)
@@ -360,7 +435,6 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
             }
         }
         EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
@@ -386,33 +460,29 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     let parts = explode_kind(s.doc()?, &e).unwrap_or_default();
     let d = s.doc_mut()?;
     d.remove_entity(h);
-    let mut out = Vec::new();
-    for mut p in parts {
-        p.handle = d.new_handle();
-        out.push(p.handle);
-        if let Some(st) = d.space_mut(&space) {
-            st.push(p);
-        }
-    }
-    Ok(out)
+    Ok(push_pieces(d, &space, parts))
 }
 
-/// The JSON INSERT parameters with `file` defined as a block and `*name` as `explode: true`.
-pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<Value> {
+/// The JSON INSERT parameters with `file` defined as a block and `*name` as `explode: true`, and,
+/// when a file was defined, how many links in its blocks' extension dictionaries were removed.
+pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<(Value, Option<usize>)> {
     let mut p = p.clone();
     let mut name = str_param(&p, "name").map(str::trim).map(str::to_string);
+    let mut cleared = None;
     if let Some(n) = name.as_deref().and_then(|n| n.strip_prefix('*')) {
         name = Some(n.trim().to_string());
         p["explode"] = json!(true);
     }
     if let Some(path) = str_param(&p, "file").map(str::to_string) {
         let n = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| stem(&path));
-        name = Some(FileRef { name: n, path, explicit: true }.define(s)?);
+        let (n, c) = FileRef { name: n, path, explicit: true }.define(s, bool_or(&p, "explode", false))?;
+        name = Some(n);
+        cleared = Some(c);
     }
     if let Some(n) = name {
         p["name"] = json!(n);
     }
-    Ok(p)
+    Ok((p, cleared))
 }
 
 #[cfg(test)]
@@ -449,7 +519,7 @@ mod tests {
         d.blocks.insert("Big".into(), Arc::new(big));
         d.blocks.insert("Deep".into(), Arc::new(Block::new("Deep")));
         d.blocks.insert("Leaf".into(), Arc::new(Block::new("Leaf")));
-        assert!(reachable(&d, vec!["Big".into()]).contains("DEEP"));
+        assert!(reachable(&d, vec!["Big".into()]).contains("Deep"));
     }
 
     /// A drawing with very many references does not lose the arrowhead of a merged dimension
@@ -518,6 +588,73 @@ mod tests {
         assert_eq!(d.mline_styles.len(), before);
     }
 
+    /// The allocated outer name also stays clear of the source's own block
+    /// names: taking `B1` for the outer block would shadow the source's `B1`
+    /// (its INSERTs would reference the outer block, or define_from would
+    /// refuse it as self-referencing).
+    #[test]
+    fn defining_under_a_layout_name_avoids_source_block_names() {
+        let mut src = Drawing::new_metric();
+        let mut inner = Block::new("B1");
+        inner.description = "the source B1".into();
+        src.blocks.insert("B1".into(), Arc::new(inner));
+        src.model.push(Entity::new(Handle(0x901), EntityKind::Insert(cadcraft_doc::Insert { block: "B1".into(), ..Default::default() })));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        let (defined, _) = define_from(&mut s, &src, "B", false, None).unwrap();
+        assert_eq!(defined, "B2", "B1 is the source's own block");
+        let d = s.doc().unwrap();
+        assert_eq!(d.block("B1").unwrap().description, "the source B1");
+        let outer = d.block("B2").unwrap();
+        assert!(
+            outer.entities.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "B1")),
+            "the outer block's INSERT still names B1"
+        );
+    }
+
+    /// A layout-held name at the block-name length limit allocates a truncated
+    /// candidate that itself passes validation (the suffix fits within 255).
+    #[test]
+    fn defining_under_a_long_layout_name_stays_within_the_name_limit() {
+        let long = "B".repeat(255);
+        let mut src = Drawing::new_metric();
+        src.model.push(Entity::new(
+            Handle(0x902),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+        ));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some(long.clone());
+        s.doc_mut().unwrap().layouts.push(second);
+        let (defined, _) = define_from(&mut s, &src, &long, false, None).unwrap();
+        assert!(super::super::valid_block_name(&defined), "allocated name {defined:?} is valid");
+        assert!(defined.len() <= 255 && defined != long, "allocated name fits and differs: {} bytes", defined.len());
+        assert!(s.doc().unwrap().block(&defined).is_some());
+    }
+
+    /// Defining a block under a name a layout holds would write two definitions
+    /// under it: the outer block takes a free name instead (and returns it).
+    #[test]
+    fn defining_under_a_layout_name_allocates_a_free_name() {
+        let mut src = Drawing::new_metric();
+        src.model.push(Entity::new(
+            Handle(0x900),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+        ));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        let (defined, _) = define_from(&mut s, &src, "B", false, None).unwrap();
+        assert_ne!(defined, "B", "the outer block does not take the layout's name");
+        let d = s.doc().unwrap();
+        assert!(d.block(&defined).is_some(), "the block is defined under {defined}");
+        assert!(d.block("B").is_none(), "no user block under the layout's name");
+        assert_eq!(d.layouts.iter().find(|l| l.name == "Second").unwrap().block_name.as_deref(), Some("B"));
+    }
+
     /// A block reference, for the fixtures below.
     fn reference(handle: u64, block: &str) -> Entity {
         let insert: cadcraft_doc::Insert = serde_json::from_value(json!({ "block": block, "insert": [0, 0, 0] })).unwrap();
@@ -539,11 +676,70 @@ mod tests {
         src.model.push(model);
         let mut s = Session::new();
         s.doc_mut().unwrap().blocks.insert("*U1".into(), anonymous("from the drawing"));
-        define_from(&mut s, &src, "Part", true).unwrap();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
         let d = s.doc().unwrap();
         let part = d.block("Part").unwrap();
         let to = part.entities.iter().next().and_then(|e| referenced_block(e)).unwrap();
         d.block(&to).unwrap().description.clone()
+    }
+
+    /// A block that only an unused dimension style's arrowhead needs is copied, then dropped with
+    /// the style when a block comes from a library drawing: its record's extension dictionary is
+    /// not left behind, where a later block of that name would pick it up.
+    #[test]
+    fn the_block_library_leaves_no_dictionary_of_a_dropped_block() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Arrow".into(), Arc::new(Block::new("Arrow")));
+        src.dim_styles.push(cadcraft_doc::DimStyle { name: "Lonely".into(), arrow_block: "Arrow".into(), ..Default::default() });
+        let line: cadcraft_doc::Line = serde_json::from_value(json!({ "a": [0, 0, 0], "b": [1, 0, 0] })).unwrap();
+        src.model.push(Entity::new(Handle(0x50), EntityKind::Line(line)));
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "ARROW".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject { handle: Handle(0x61), kind: "XRECORD".into(), tags: vec![tag(5, "61"), tag(330, "60"), tag(1, "data")] });
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.block("Arrow").is_none(), "the arrowhead's block is dropped with its unused style");
+        assert!(!d.foreign.records.contains_key(&("BLOCK_RECORD".to_string(), "ARROW".to_string())));
+        assert!(d.foreign.objects.is_empty(), "no copied dictionary is left behind");
+
+        // Defined with everything (INSERT of a file), the block and its dictionary stay.
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Part", false, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.foreign.records.get(&("BLOCK_RECORD".to_string(), "ARROW".to_string())).and_then(|x| x.xdict).is_some());
+    }
+
+    /// A kept block's dictionary that names an object of a dropped block: the link is cleared and
+    /// counted, not left on a copy that is gone.
+    #[test]
+    fn the_block_library_clears_a_link_to_a_dropped_blocks_object() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        let line: cadcraft_doc::Line = serde_json::from_value(json!({ "a": [0, 0, 0], "b": [1, 0, 0] })).unwrap();
+        let mut arrow = Block::new("Arrow");
+        arrow.entities.push(Entity::new(Handle(0x51), EntityKind::Line(line)));
+        src.blocks.insert("Arrow".into(), Arc::new(arrow));
+        src.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        src.dim_styles.push(cadcraft_doc::DimStyle { name: "Lonely".into(), arrow_block: "Arrow".into(), ..Default::default() });
+        src.model.push(reference(0x50, "Kept"));
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "KEPT".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject { handle: Handle(0x61), kind: "XRECORD".into(), tags: vec![tag(5, "61"), tag(330, "60"), tag(340, "51")] });
+        for (only_needed, cleared) in [(true, 1), (false, 0)] {
+            let mut s = Session::new();
+            assert_eq!(define_from(&mut s, &src, "Part", only_needed, None).unwrap().1, cleared, "only what is needed: {only_needed}");
+            let d = s.doc().unwrap();
+            assert_eq!(d.block("Arrow").is_none(), only_needed);
+            let link = d.foreign.objects.iter().flat_map(|o| &o.tags).find(|t| t.code == 340).map(|t| t.value.clone());
+            let copy = d.block("Arrow").and_then(|b| b.entities.iter().next().map(|e| e.handle.hex()));
+            assert_eq!(link, Some(copy.unwrap_or_else(|| "0".into())));
+        }
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.
@@ -576,12 +772,103 @@ mod tests {
         src.blocks.insert("45".into(), Arc::new(Block::new("45")));
         src.model.push(dim);
         let mut t = Session::new();
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
         let d = t.doc().unwrap();
         assert!(d.block("45").is_some());
         let e = d.block("Part").unwrap().entities.iter().next().unwrap().clone();
         let EntityKind::Dimension(dm) = &e.kind else { panic!("not a dimension") };
         assert_eq!(dm.overrides["DIMBLK1"], json!(45));
+    }
+
+    /// The kept data has one record for both spellings: its dictionary goes to the block whose
+    /// objects it links to.
+    #[test]
+    fn a_dictionary_follows_the_spelling_whose_objects_it_names() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        for (owner, other, linked) in [("TAG", "tag", "71"), ("tag", "TAG", "72")] {
+            let mut src = Drawing::new_metric();
+            for (h, name) in [(0x71, "TAG"), (0x72, "tag")] {
+                let mut b = Block::new(name);
+                b.entities.push(Entity::new(Handle(h), EntityKind::Circle(cadcraft_doc::Circle { center: Default::default(), radius: 1.0 })));
+                src.blocks.insert(name.into(), Arc::new(b));
+                src.model.push(reference(h + 0x100, name));
+            }
+            let f = Arc::make_mut(&mut src.foreign);
+            f.records.insert(("BLOCK_RECORD".into(), "TAG".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+            let tags = [(5, "60"), (100, "AcDbDictionary"), (3, "NOTE"), (330, linked)];
+            let tags = tags.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
+            f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags });
+            let mut s = Session::new();
+            define_from(&mut s, &src, "Part", false, None).unwrap();
+            let d = s.doc().unwrap();
+            let names: Vec<String> = d.block("Part").unwrap().entities.iter().filter_map(|e| referenced_block(e)).collect();
+            let has = |spelling: &str| {
+                let name = &names[usize::from(spelling == "tag")];
+                d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_ascii_uppercase())).is_some_and(|x| x.xdict.is_some())
+            };
+            assert!(has(owner) && !has(other), "{owner}: {names:?}");
+            // Without the block it belongs to, it is nobody's.
+            src.model = Default::default();
+            src.model.push(reference(0x200, other));
+            let mut s = Session::new();
+            define_from(&mut s, &src, "Part", true, None).unwrap();
+            let d = s.doc().unwrap();
+            assert!(d.blocks.contains_key(other) && !d.blocks.contains_key(owner));
+            assert!(d.foreign.records.values().all(|x| x.xdict.is_none()), "{other} has the dictionary of {owner}");
+        }
+    }
+
+    /// The block picked from a library is made once: what its attribute definitions keep has no
+    /// second copy that nothing names.
+    #[test]
+    fn a_picked_block_leaves_no_kept_data_behind() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        let mut b = Block::new("Title");
+        let def: cadcraft_doc::Attrib =
+            serde_json::from_value(json!({ "tag": "DATE", "text": { "insert": [0, 0, 0], "height": 1, "value": "" } })).unwrap();
+        b.entities.push(Entity::new(Handle(0x71), EntityKind::AttDef(def)));
+        src.model = b.entities.clone();
+        src.blocks.insert("Title".into(), Arc::new(b));
+        let f = Arc::make_mut(&mut src.foreign);
+        f.entities.insert(Handle(0x71), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: Vec::new() });
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Title", true, Some("Title")).unwrap();
+        let d = s.doc().unwrap();
+        let def = d.block("Title").unwrap().entities.iter().next().unwrap().handle;
+        assert_eq!(d.foreign.objects.len(), 1);
+        assert_eq!(d.foreign.entities.keys().collect::<Vec<_>>(), [&def]);
+    }
+
+    /// An array names blocks that it does not draw: its source when every item is replaced, and a
+    /// replacement outside its grid, for when it grows.
+    #[test]
+    fn an_array_brings_the_blocks_it_does_not_draw() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray, ReplacedItem};
+        let mut src = Drawing::new_metric();
+        for name in ["Source", "Drawn", "Outside", "Unused"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let grid = RectArray { cols: 1, rows: 1, col_spacing: 20.0, row_spacing: 0.0, axis_angle: 0.0, row_elevation: 0.0 };
+        let mut b = Block::new("*U1");
+        b.array = Some(ArrayParams {
+            source: "Source".into(),
+            kind: ArrayKind::Rect(grid),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: [(0, "Drawn"), (5, "Outside")].map(|(i, block)| ReplacedItem { i, j: 0, level: 0, block: block.into() }).into(),
+            editing: None,
+        });
+        b.entities.push(reference(0x90, "Drawn"));
+        src.blocks.insert("*U1".into(), Arc::new(b));
+        src.model.push(reference(0x100, "*U1"));
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(["Source", "Drawn", "Outside"].iter().all(|n| d.blocks.contains_key(*n)), "{:?}", d.blocks.keys());
+        assert!(!d.blocks.contains_key("Unused"));
     }
 
     /// Arrowheads are references too: a dimension style that came along and a dimension's override
@@ -604,7 +891,7 @@ mod tests {
         let d = t.doc_mut().unwrap();
         d.blocks.insert("*U1".into(), anonymous("from the drawing"));
         d.dim_styles.push(style("Own"));
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
 
         let d = t.doc().unwrap();
         let of = |name: &str| d.block(name).unwrap().description.clone();
@@ -671,7 +958,7 @@ mod tests {
         src.model.push(Entity::new(Handle(0x504), EntityKind::Leader(leader)));
         src.model.push(line);
         let mut t = Session::new();
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
 
         let d = t.doc().unwrap();
         let styles: Vec<&str> = d.text_styles.iter().map(|t| t.name.as_str()).collect();
@@ -718,7 +1005,7 @@ mod tests {
         src.dim_styles.push(cadcraft_doc::DimStyle { name: "Spare".into(), ext_linetype1: "Left".into(), ..Default::default() });
         src.model.push(dim);
         let mut t = Session::new();
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
         let d = t.doc().unwrap();
         assert!(d.linetypes.iter().any(|l| l.name == "Kept"));
         assert!(!d.dim_styles.iter().any(|st| st.name == "Spare"));

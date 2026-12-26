@@ -80,7 +80,8 @@ fn arithmetic_follows_autolisp() {
 /// `=` answers for the symbols `type` returns, which is how AutoLISP routines test a type:
 /// `(= (type x) 'INT)`. Coercing the symbol to a number failed the whole routine with "bad
 /// argument type" instead, so a routine written for AutoLISP stopped at its first type test
-/// (#1597). The ordering comparisons are still numbers and strings, as AutoLISP has them.
+/// (#1597). The ordering comparisons are still numbers and strings, plus nil against anything,
+/// as AutoLISP has them.
 #[test]
 fn equality_compares_symbols_as_autolisp_does() {
     let mut s = session();
@@ -108,6 +109,48 @@ fn equality_compares_symbols_as_autolisp_does() {
 
     // Ordering still refuses what AutoLISP refuses.
     assert_eq!(eval(&mut s, "(< 'a 'b)"), Err("bad argument type: numberp: A".into()));
+}
+
+/// The ordering comparisons take nil as below anything else, and equal to itself, so `(> var 0)`
+/// guards a variable that was never set (#2984). Each answer was checked in AutoCAD 2026: nil is
+/// not 0 there, since `(< nil -1e300)` and `(< nil 0)` are T.
+#[test]
+fn ordering_takes_nil_as_below_anything_else() {
+    let mut s = session();
+    for (code, want) in [
+        ("(> nil 0)", "nil"),
+        ("(>= nil 0)", "nil"),
+        ("(< nil 1)", "T"),
+        ("(<= nil 0)", "T"),
+        ("(< nil 0)", "T"),
+        ("(< nil 0.0)", "T"),
+        ("(> nil -1)", "nil"),
+        ("(< nil -1e300)", "T"),
+        ("(< 0 nil)", "nil"),
+        ("(> 0 nil)", "T"),
+        ("(>= 0 nil)", "T"),
+        ("(< nil \"a\")", "T"),
+        ("(> \"a\" nil)", "T"),
+        ("(< nil \"\")", "T"),
+        ("(>= nil \"\")", "nil"),
+        ("(< nil 'a)", "T"),
+        ("(>= nil 'a)", "nil"),
+        ("(> 'a nil)", "T"),
+        ("(< nil T)", "T"),
+        ("(> T nil)", "T"),
+        ("(< nil '(1))", "T"),
+        ("(> '(1) nil)", "T"),
+        ("(< nil nil)", "nil"),
+        ("(> nil nil)", "nil"),
+        ("(<= nil nil)", "T"),
+        ("(>= nil nil)", "T"),
+        ("(< 1 2 nil)", "nil"),
+        ("(> 3 nil 1)", "nil"),
+    ] {
+        assert_eq!(ok(&mut s, code), want, "{code}");
+    }
+    // A pair without nil is still refused: `'a` against `1` here, as in AutoCAD 2026.
+    assert_eq!(eval(&mut s, "(< nil 'a 1)"), Err("bad argument type: numberp: A".into()));
 }
 
 #[test]
@@ -926,6 +969,32 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
+#[test]
+fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (6 . \"NOSUCH\") (10 0 0 0) (11 5 0 0)))"), "nil");
+    assert_eq!(s.doc().unwrap().model.iter().count(), 0);
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
+    // A group 6 is checked both among the common groups and appended after the line's own groups.
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((6 . \"NOSUCH\"))))"), "nil");
+    assert_eq!(ok(&mut s, "(entmod (cons '(6 . \"NOSUCH\") (entget (entlast))))"), "nil");
+    assert_eq!(ok(&mut s, "(assoc 6 (entget (entlast)))"), "nil");
+    for name in ["ByBlock", "Continuous"] {
+        let code = format!("(entmod (cons '(6 . \"{name}\") (entget (entlast))))");
+        assert_ne!(ok(&mut s, &code), "nil", "{name}");
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        assert!(s.doc().unwrap().entity(h).unwrap().common.linetype.eq_ignore_ascii_case(name), "{name}");
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "ByLayer".into()).unwrap();
+    }
+    // A name the entity already has, as a file can give it, doesn't block other edits.
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "GONE".into()).unwrap();
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d))");
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
+}
+
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list
 /// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
 #[test]
@@ -1328,6 +1397,24 @@ fn selection_sets_and_filters() {
     assert_eq!(ok(&mut s, "(ssname (ssget \"X\") 99)"), "nil");
 }
 
+/// The layout tab (410) and the space (67) filter a selection, though a model space object has no
+/// group 67 of its own (#4495).
+#[test]
+fn selection_filters_by_layout_and_space() {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(1 0) \"\") (command \"_.LINE\" '(0 1) '(1 1) \"\")");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    ok(&mut s, "(command \"_.LINE\" '(0 2) '(1 2) \"\")");
+    let mut count = |filter: &str| ok(&mut s, &format!("(setq ss (ssget \"_X\" (list '(0 . \"LINE\") {filter}))) (if ss (sslength ss) 0)"));
+    assert_eq!(count("'(410 . \"Model\")"), "2");
+    assert_eq!(count("(cons 410 (getvar \"CTAB\"))"), "1");
+    assert_eq!(count("'(410 . \"layout*\")"), "1", "a pattern, in any case");
+    assert_eq!(count("'(410 . \"Layout2\")"), "0");
+    assert_eq!(count("'(67 . 0)"), "2");
+    assert_eq!(count("'(67 . 1)"), "1");
+    assert_eq!(count("'(-4 . \"<NOT\") '(67 . 1) '(-4 . \"NOT>\")"), "2");
+}
+
 #[test]
 fn tables_and_variables() {
     let mut s = session();
@@ -1339,6 +1426,26 @@ fn tables_and_variables() {
     assert_eq!(ok(&mut s, "(setvar \"OSMODE\" 0)"), "0");
     assert_eq!(ok(&mut s, "(getvar \"OSMODE\")"), "0");
     assert_eq!(ok(&mut s, "(getvar \"NOSUCHVAR\")"), "nil");
+}
+
+#[test]
+fn tblsearch_block_reports_xref_flags_and_path() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("plain".to_string(), std::sync::Arc::new(cadcraft_doc::Block::new("plain")));
+    let mut b = cadcraft_doc::Block::new("xr");
+    b.xref_path = Some("c:/x/src.dxf".into());
+    b.xref_overlay = true;
+    b.xref_status = cadcraft_doc::XrefStatus::Loaded;
+    d.blocks.insert("xr".to_string(), std::sync::Arc::new(b));
+    let mut attached = cadcraft_doc::Block::new("xa");
+    attached.xref_path = Some("c:/x/other.dxf".into());
+    d.blocks.insert("xa".to_string(), std::sync::Arc::new(attached));
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xa\")))"), "4");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xr\")))"), "44");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (tblsearch \"BLOCK\" \"xr\")))"), "\"c:/x/src.dxf\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"plain\")))"), "0");
+    assert_eq!(ok(&mut s, "(assoc 1 (tblsearch \"BLOCK\" \"plain\"))"), "nil");
 }
 
 #[test]
@@ -1623,6 +1730,62 @@ fn command_names_objects_at_prompts_picking_one() {
     assert!(has_line(&lines, [0.0, 0.0], [37.63950047463629, -13.53765134799439]), "{lines:?}");
 }
 
+/// WIPEOUT's Polyline option takes the polyline from a selection set or an entity name, as
+/// `(command "_.wipeout" "_P" ss "_Y")` gives it (#2993).
+#[test]
+fn wipeout_polyline_takes_a_selection_set_or_a_name() {
+    let pline = "(command \"_.pline\" (list 0 0) (list 10 0) (list 10 10) (list 0 10) \"_c\")";
+    let kinds = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.dxf_name().to_string()).collect::<Vec<_>>();
+    for (arg, erase, left) in [("(ssget \"_L\")", "_Y", vec!["WIPEOUT"]), ("(entlast)", "_N", vec!["LWPOLYLINE", "WIPEOUT"])] {
+        let mut s = session();
+        ok(&mut s, pline);
+        ok(&mut s, &format!("(command \"_.wipeout\" \"_P\" {arg} \"{erase}\")"));
+        assert!(s.running.is_none(), "{arg}: WIPEOUT is still running at {}", s.prompt_text());
+        assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entlast))))"), "\"WIPEOUT\"", "{arg}");
+        assert_eq!(kinds(&s), left, "{arg}");
+    }
+    // A set saved in model space gives nothing on a layout: the prompt waits, the polyline stays.
+    let mut s = session();
+    ok(&mut s, pline);
+    ok(&mut s, "(setq ss (ssget \"_L\"))");
+    s.state_mut().unwrap().space = cadcraft_doc::Space::Paper("Layout1".into());
+    let _ = eval(&mut s, "(command \"_.wipeout\" \"_P\" ss)");
+    assert!(s.prompt_text().contains("Select a closed polyline"), "{}", s.prompt_text());
+    assert_eq!(kinds(&s), ["LWPOLYLINE"]);
+    s.cancel();
+}
+
+/// From a set that spans spaces, WIPEOUT takes the first object of the current space, and `_Y`
+/// erases that one only (#2993).
+#[test]
+fn wipeout_polyline_passes_over_a_mixed_sets_objects_in_another_space() {
+    use cadcraft_doc::{EntityKind, Space};
+    let square = |x: i32| format!("(command \"_.pline\" (list {x} 0) (list {0} 0) (list {0} 10) (list {x} 10) \"_c\")", x + 10);
+    let layout = Space::Paper("Layout1".into());
+    for erase in ["_Y", "_N"] {
+        let mut s = session();
+        ok(&mut s, &square(0));
+        ok(&mut s, "(setq foreign (entlast) ss (ssadd foreign))");
+        s.state_mut().unwrap().space = layout.clone();
+        for x in [100, 200] {
+            ok(&mut s, &square(x));
+            ok(&mut s, "(ssadd (entlast) ss)");
+        }
+        assert_eq!(ok(&mut s, "(list (sslength ss) (eq (ssname ss 0) foreign))"), "(3 T)");
+        let all = |s: &Session, space: &Space| s.doc().unwrap().space(space).unwrap().iter().map(|e| (**e).clone()).collect::<Vec<_>>();
+        let (model, paper) = (all(&s, &Space::Model), all(&s, &layout));
+        assert_eq!((model.len(), paper.len()), (1, 2));
+        ok(&mut s, &format!("(command \"_.wipeout\" \"_P\" ss \"{erase}\")"));
+        assert!(s.running.is_none(), "{erase}: WIPEOUT is still running at {}", s.prompt_text());
+        assert_eq!(all(&s, &Space::Model), model, "{erase}: the other space is unchanged");
+        let mut after = all(&s, &layout);
+        let EntityKind::Wipeout(w) = after.pop().unwrap().kind else { panic!("{erase}: no wipeout on the layout") };
+        let EntityKind::LwPolyline(source) = &paper[0].kind else { panic!("{erase}: the source is a polyline") };
+        assert_eq!(w.boundary, source.vertices.iter().map(|v| v.p).collect::<Vec<_>>(), "{erase}");
+        assert_eq!(after, if erase == "_Y" { &paper[1..] } else { &paper[..] }, "{erase}");
+    }
+}
+
 #[test]
 fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     use cadcraft_doc::Space;
@@ -1644,6 +1807,96 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     ok(&mut s, &format!("(command \"_.BREAK\" (handent \"{}\"))", p.hex()));
     assert!(s.prompt_text().contains("Select object"), "{}", s.prompt_text());
     s.cancel();
+}
+
+/// How many times `shown successfully loaded.` is in the log.
+fn loaded_lines(s: &Session, shown: &str) -> usize {
+    s.log.iter().filter(|l| **l == format!("{shown} successfully loaded.")).count()
+}
+
+/// A file that waits for input is not loaded yet: the line comes when its last form has run, and
+/// not at all when the run ends in an error, in Esc or under an `*error*` handler (#4009).
+#[test]
+fn a_loaded_file_that_waits_reports_success_when_it_finishes() {
+    let mut s = session();
+    let r = s.lisp_load("wait.lsp", "(setq a (getint)) (setq b (* a 2))", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 0, "success reported while the file waits: {:?}", s.log);
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("B"), true), "14");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 1, "{:?}", s.log);
+    // A wait inside a function the file calls, and a second wait after the first.
+    let r = s.lisp_load("two.lsp", "(defun f () (getint)) (setq c (+ (f) (getint)))", false).unwrap();
+    assert!(r.is_none());
+    s.cmdline("1").unwrap();
+    assert_eq!(loaded_lines(&s, "two.lsp"), 0, "reported after the first of two waits: {:?}", s.log);
+    s.cmdline("2").unwrap();
+    assert_eq!(to_text(&s.lisp_var("C"), true), "3");
+    assert_eq!(loaded_lines(&s, "two.lsp"), 1, "{:?}", s.log);
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_then_fails_is_not_reported_loaded() {
+    // The error itself, then the same with an `*error*` handler that returns normally.
+    for (name, text) in [("bad.lsp", "(getint) (/ 1 0)"), ("handled.lsp", "(defun *error* (m) (princ)) (getint) (/ 1 0)")] {
+        let mut s = session();
+        let r = s.lisp_load(name, text, false).unwrap();
+        assert!(r.is_none() && s.lisp_running(), "{name} does not wait");
+        s.cmdline("7").unwrap();
+        assert!(!s.lisp_running(), "{name} still running");
+        assert_eq!(loaded_lines(&s, name), 0, "{name} reported loaded after it failed: {:?}", s.log);
+        if name == "bad.lsp" {
+            assert!(s.log.iter().any(|l| l.contains("divide by zero")), "{:?}", s.log);
+        }
+    }
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_is_stopped_with_esc_is_not_reported_loaded() {
+    let mut s = session();
+    let r = s.lisp_load("esc.lsp", "(getint) (setq done 1)", false).unwrap();
+    assert!(r.is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(loaded_lines(&s, "esc.lsp"), 0, "{:?}", s.log);
+    assert!(s.lisp_var("DONE").is_nil());
+}
+
+/// A file that finishes during the call keeps the line it has always had (once), and one that
+/// fails during the call has none; a blocking load never waits.
+#[test]
+fn a_loaded_file_that_does_not_wait_is_reported_at_once() {
+    let mut s = session();
+    let r = s.lisp_load("now.lsp", "(setq a 1)", false).unwrap();
+    assert!(matches!(r, Some(Ok(_))));
+    assert_eq!(loaded_lines(&s, "now.lsp"), 1, "{:?}", s.log);
+    let r = s.lisp_load("boom.lsp", "(/ 1 0)", false).unwrap();
+    assert!(matches!(r, Some(Err(_))));
+    assert_eq!(loaded_lines(&s, "boom.lsp"), 0, "{:?}", s.log);
+    // Blocking: the wait is answered with nil, so the file ends and says so.
+    let r = s.lisp_load("block.lsp", "(setq b (getint)) (setq c 1)", true).unwrap();
+    assert!(matches!(r, Some(Ok(_))), "{r:?}");
+    assert_eq!(loaded_lines(&s, "block.lsp"), 1, "{:?}", s.log);
+}
+
+/// The typed command, which reaches `lisp_load` through the command's own prompt.
+#[test]
+fn appload_typed_reports_a_waiting_file_when_it_finishes() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-appload-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Wait.lsp");
+    std::fs::write(&path, "(setq z (getint))").unwrap();
+    let mut s = session();
+    s.cmdline("APPLOAD").unwrap();
+    s.cmdline(&path.to_string_lossy()).unwrap();
+    assert!(s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 0, "{:?}", s.log);
+    s.cmdline("5").unwrap();
+    assert_eq!(to_text(&s.lisp_var("Z"), true), "5");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 1, "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn var_text(s: &Session, name: &str) -> String {
@@ -2348,6 +2601,23 @@ fn an_empty_block_has_no_first_entity() {
     let mut s = session();
     s.doc_mut().unwrap().blocks.insert("EMPTY".into(), std::sync::Arc::new(cadcraft_doc::Block::new("EMPTY")));
     assert_eq!(ok(&mut s, "(assoc -2 (tblsearch \"BLOCK\" \"EMPTY\"))"), "nil");
+}
+
+#[test]
+fn close_reports_a_failed_write_and_keeps_the_stream() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().replace('\\', "/");
+    // A directory cannot be opened for writing, so the buffered output cannot be saved.
+    ok(&mut s, &format!("(setq f (open \"{path}\" \"w\"))"));
+    ok(&mut s, "(write-line \"data\" f)");
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    // The stream is still open, so closing it again reports the same failure instead of "bad argument".
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    let _ = std::fs::remove_dir(&dir);
 }
 
 #[test]
@@ -3396,4 +3666,29 @@ fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
     let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
     assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
     ok(&mut s, "(setq b nil c nil)");
+}
+
+/// A load the start refuses leaves the source registered under its name as it was (#4012): a
+/// second file of the same name dropped while the first waits is refused and does not replace the
+/// first's source, and a file that does not read leaves no source behind.
+#[test]
+fn a_refused_load_leaves_the_registered_source_as_it_was() {
+    let mut s = session();
+    let r = s.lisp_load("same.lsp", "(setq a (getint)) (setq which 1)", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the first file does not wait");
+    // The second is refused while the first waits, and the first's source stays.
+    assert!(s.lisp_load("same.lsp", "(setq which 2)", false).is_err());
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1");
+    ok(&mut s, "(load \"same\")");
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1", "a later load ran the refused text");
+}
+
+/// A file that does not read, under a name nothing was registered under, leaves no source behind.
+#[test]
+fn an_unreadable_load_registers_nothing() {
+    let mut s = session();
+    assert!(s.lisp_load("unread.lsp", "(setq x", false).is_err());
+    assert!(s.lisp_file("unread").is_none(), "a source that did not read stayed registered");
 }

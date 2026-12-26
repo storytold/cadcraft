@@ -20,7 +20,7 @@ fn catalog_is_valid_and_preserves_placeholders_and_ellipses() {
         let (catalog, errors) = parse(language.source);
         assert!(errors.is_empty(), "{}: {errors:?}", language.code);
         for ((context, key), value) in catalog {
-            assert!(["", "menu", "@plural"].contains(&context), "unknown context: {context}");
+            assert!(["", "menu", "justify", "@plural"].contains(&context), "unknown context: {context}");
             let forms: Vec<_> = if context == "@plural" { value.split('|').collect() } else { vec![value] };
             if context == "@plural" {
                 assert_eq!(forms.len(), language.plural_forms, "{}: {key}", language.code);
@@ -67,6 +67,20 @@ fn installed_chinese_supplement_serves_ordinary_and_menu_lookups() {
         assert_eq!(t("a future untranslated label"), "a future untranslated label");
     });
     assert_eq!(tr("en", KEY), KEY);
+}
+
+#[test]
+fn vi_center_justification_differs_from_the_center_object_snap() {
+    let ordinary = tr("vi", "Center");
+    let justification = tr_justify("vi", "Center");
+    assert_ne!(ordinary, "Center");
+    assert_ne!(justification, "Center");
+    assert_ne!(ordinary, justification);
+    assert_ne!(justification, tr_justify("vi", "Middle"));
+    with_language("vi", || {
+        assert_eq!(t("Center"), ordinary);
+        assert_eq!(justify("Center"), justification);
+    });
 }
 
 /// A prompt with options is translated without its own "or": the command line adds the
@@ -146,6 +160,8 @@ fn missing_property_labels(language: &str) -> Vec<String> {
         .collect()
 }
 
+/// The command labels, menu names, tool names and snap mode names that `language`'s catalog has no
+/// row for.
 fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
     let catalog = catalog(language).unwrap();
     let mut sources = BTreeSet::new();
@@ -170,6 +186,7 @@ fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
     sources.into_iter().filter(|s| !s.is_empty() && !catalog.contains_key(&("", *s))).map(str::to_string).collect()
 }
 
+/// The `tl!`/`tf!` literals of the listed UI source files that `language`'s catalog has no row for.
 fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
     let catalog = catalog(language).unwrap();
     let modules = [
@@ -181,12 +198,15 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "credits",
         "docking",
         "dialogs",
+        "saveas",
         "hatchdlg",
         "arraydlg",
         "aliasdlg",
         "keys",
+        "attdefdlg",
         "mtext_editor",
         "layers",
+        "managers",
         "bedit",
         "palettes",
         "managers/textstyle",
@@ -332,6 +352,7 @@ fn assert_portuguese_and_spanish_aliases() {
 fn assert_additional_locale_aliases() {
     for (code, tags) in [
         ("cs", &["cs", "cs-CZ", "cs_CZ.UTF-8", "CS-cz", " cs-CZ ", "cs_CZ@euro"][..]),
+        ("sk", &["sk", "sk-SK", "sk_SK.UTF-8", "SK-sk"][..]),
         ("it", &["it", "it-IT", "it_IT.UTF-8", "IT-ch", " it-CH ", "it_IT@euro"]),
         ("ko", &["ko", "ko-KR", "ko_KR.UTF-8", "KO-kr", " ko-KR ", "ko_KR@euro"]),
         ("sv", &["sv", "sv-SE", "sv_SE.UTF-8", "SV-se", " sv-SE ", "sv-FI"]),
@@ -344,6 +365,7 @@ fn assert_additional_locale_aliases() {
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
         ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
         ("bn", &["bn", "bn-BD", "bn_BD.UTF-8", "BN-bd", " bn-IN "]),
+        ("th", &["th", "th-TH", "th_TH.UTF-8", "TH-th", " th-TH "]),
         ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
         ("zh", &["zh", "zh-CN"]),
     ] {
@@ -625,6 +647,44 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
     }
 }
 
+/// The Plot dialog's title, labels, choices and buttons follow the interface language (#3080). The
+/// catalogs had them, but the dialog drew English literals.
+#[test]
+fn plot_dialog_follows_the_interface_language() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = Preference::parse("pt-BR").unwrap();
+    app.ui.dialog = Some("plot".into());
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    let text = render(&mut app, &ctx);
+    for source in [
+        "Plot",
+        "Printer/plotter",
+        "Paper size",
+        "Orientation",
+        "Portrait",
+        "Landscape",
+        "Plot area",
+        "Fit to paper",
+        "Plot offset",
+        "Center the plot",
+        "X offset (mm)",
+        "Y offset (mm)",
+        "Scale",
+        "Plot object lineweights",
+        "Plot transparency",
+        "Preview",
+        "Apply to Layout",
+    ] {
+        let shown = tr("pt-BR", source);
+        assert_ne!(shown, source, "pt-BR translates {source:?}");
+        // A whole painted line, so "Plotar" isn't matched inside "Plotar transparência".
+        assert!(text.lines().any(|line| line == shown), "{source:?} as {shown:?} in {text}");
+    }
+    assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
+}
+
 /// The letters of every catalog have glyphs in both UI families. Latin, Cyrillic and Greek come
 /// from egui's bundled fonts alone, as in the web build; the scripts they lack (and Vietnamese's
 /// tone-marked letters) need a font that `install_fonts` finds, and are checked only where one is
@@ -632,7 +692,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta", "bn"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta", "bn", "th"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -814,6 +874,42 @@ fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
 }
 
+#[test]
+fn traditional_chinese_registration_locale_and_counts() {
+    assert!(Preference::for_picker().contains(&Preference::TraditionalChinese));
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
+    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-Hans"), Some("zh"));
+    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
+    assert_eq!(locale_language("zh-CN"), Some("zh"));
+    assert_eq!(locale_language("zh"), Some("zh"));
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh-TW");
+    let zh_tw = LANGUAGES.iter().find(|l| l.code == "zh-TW").unwrap();
+    assert_eq!(zh_tw.plural_forms, 2);
+    with_language("zh-TW", || {
+        assert_eq!(count(1, "{n} commit", "{n} commits"), "1 次提交");
+        assert_eq!(count(5, "{n} commit", "{n} commits"), "5 次提交");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 位貢獻者");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 位貢獻者");
+        assert_eq!(menu("Dimension"), "標註");
+        assert_eq!(menu("Draw"), "繪圖");
+        assert_eq!(menu("Edit"), "編輯");
+        assert_eq!(menu("Modify"), "修改");
+        assert_eq!(menu("View"), "檢視");
+        assert_eq!(t("Dimension"), "標註");
+        assert_eq!(t("Layers"), "圖層");
+        assert_eq!(t("Properties"), "性質");
+    });
+}
+
 /// Bosnian counts: 1, 21 `one`; 2–4, 22–24 (not 12–14) `few`; everything else `other`.
 #[test]
 fn bosnian_counts_take_one_few_other() {
@@ -877,6 +973,33 @@ fn bangla_takes_one_form_and_needs_a_bangla_font() {
     } else {
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Bangla font")));
         assert_eq!(with_language("bn", || Preference::Bangla.name()), "Bangla");
+    }
+}
+
+/// Thai has one form for every count, and shows only with a font that has its letters; only the
+/// Thai interface loads one, so the picker writes ไทย there and Thai in every other. Without
+/// a font the interface stays English and choosing Thai says why.
+#[test]
+fn thai_takes_one_form_and_needs_a_thai_font() {
+    assert_eq!(Preference::parse("th"), Some(Preference::Thai));
+    assert_eq!(Preference::Thai.native_name(), "ไทย");
+    with_language("th", || {
+        for n in [1, 5] {
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} คอมมิต"));
+        }
+        assert_eq!(t("Layers"), "เลเยอร์");
+    });
+    assert_eq!(with_language("en", || Preference::Thai.name()), "Thai");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "th"})).unwrap();
+    let shown = crate::theme::can_show("th");
+    assert_eq!(r["interfaceLanguage"], "th");
+    assert_eq!(r["shown"], if shown { "th" } else { "en" });
+    if shown {
+        assert_eq!(with_language("th", || Preference::Thai.name()), "ไทย");
+    } else {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Thai font")));
+        assert_eq!(with_language("th", || Preference::Thai.name()), "Thai");
     }
 }
 
@@ -973,7 +1096,7 @@ fn hebrew_renders_mixed_hebrew_numerals_and_latin_in_bidi_order() {
 }
 
 /// Arabic gives Stretch, Trim and Point words of their own: Stretch read «تمديد» like Extend,
-/// Trim's prompts said «قص» like Cut, and Point read «تأشير», the catalog's word for dimensioning.
+/// Trim's prompts said «قص» like Cut, and Point read «تأشير», then the catalog's word for dimensioning.
 #[test]
 fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     // The words themselves: a pair that merely differs also differs when a row is missing and both
@@ -990,6 +1113,23 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
         ("Select objects to stretch by crossing-window or crossing-polygon...", "تمطيط"),
     ] {
         assert!(tr("ar", prompt).contains(verb), "{prompt}");
+    }
+}
+
+/// The Dimension menu and 32 other rows read «تأشير» (marking) (#3081). Wipeout shared Clear's
+/// word, which is also Erase's, and Perpendicular shared Vertical's in the constraint list.
+#[test]
+fn arabic_dimensions_wipeout_and_perpendicular_have_their_own_words() {
+    for row in include_str!("ar.tsv").lines().filter(|l| !l.starts_with('#')) {
+        assert!(!row.contains("تأشير"), "{row}");
+    }
+    assert_eq!(tr("ar", "Wipeout"), "حجب");
+    for (a, b) in [("Wipeout", "Erase"), ("Wipeout", "Clear"), ("Perpendicular", "Vertical")] {
+        // A missing row falls back to English, which differs too.
+        for key in [a, b] {
+            assert_ne!(tr("ar", key), key, "{key} is not translated");
+        }
+        assert_ne!(tr("ar", a), tr("ar", b), "{a} and {b} share a word");
     }
 }
 

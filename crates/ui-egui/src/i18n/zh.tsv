@@ -100,6 +100,7 @@
 	Center, Start, Length	中心点、起点、长度
 	Chamfer	倒角
 	Change Space	修改空间
+	Change to ByLayer	改为随层
 	Change to Current Layer	改至当前图层
 	Check Parallel	检查平行
 	Circle	圆
@@ -137,6 +138,7 @@
 	Copy	复制
 	Copy Layout	复制布局
 	Copy Nested Objects	复制嵌套对象
+	Copy Objects to New Layer	复制对象到新图层
 	Copy Selection	复制所选对象
 	Copy with Base Point	带基点复制
 	Count	计数
@@ -341,6 +343,7 @@
 	How to apply:	应用方式:
 	ID Point	点坐标
 	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏
@@ -391,6 +394,9 @@
 	Layers Palette	图层选项板
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	显示的图层: {shown} / {total}。当前图层: {layer}
 	Layout	布局
+	Layout Mode	布局模式
+	Layout Areas	布局区域
+	Set Layout Area	设置布局区域
 	Layout list	布局列表
 	Leader	引线
 	Left	左
@@ -534,6 +540,7 @@
 	Parametric	参数化
 	Paste	粘贴
 	Paste Table	粘贴表格
+	Paste Image	粘贴图片
 	Paste as Block	粘贴为块
 	Paste to Original Coordinates	粘贴到原坐标
 	Path Array	路径阵列
@@ -651,6 +658,7 @@
 	Revision Cloud	修订云线
 	Revolve	旋转
 	Right	右
+	Room Label...	房间标签...
 	Rotate	旋转
 	Rotation	旋转
 	S	S
@@ -658,6 +666,7 @@
 	Save (⌘S)	保存 (⌘S)
 	Save As	另存为
 	Save As...	另存为...
+	Save As (file picker)	另存为（选择文件）
 	Save as New Style...	另存为新样式...
 	Save Layer State	保存图层状态
 	Save State	保存状态
@@ -933,6 +942,7 @@
 	Text Editor	文字编辑器
 	Text Height	文字高度
 	Text Style	文字样式
+	Text Style Manager	文字样式管理器
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代
@@ -1419,6 +1429,8 @@
 	Collect Multileaders	合并多重引线
 	Convert Text to Mtext	将文字转换为多行文字
 	Justify Text	文字对正
+	Number Text	文字编号
+	Change Text Case	更改文字大小写
 	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点
@@ -1547,3 +1559,8 @@ menu	View	视图
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
+	Invert Other Layer States	反转其他图层状态
+	Drawing list	图形列表
+	Scroll tabs left	向左滚动标签页
+	Scroll tabs right	向右滚动标签页
+	Layout from Template...	来自样板的布局...

@@ -1,7 +1,7 @@
-use super::common::{DimText, add_dim, assoc_enabled, circle_of, dim, linear_kind, pick_at};
+use super::common::{DimText, add_dim, add_measured, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
-    json, point_req, points_param, str_param, v3,
+    home_text_inside, json, point_req, points_param, str_param, v3,
 };
 
 pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
@@ -65,7 +65,7 @@ fn chained(s: &Session, prev: &Dimension, next: Vec2, baseline: bool) -> EntityK
         let side = if (defpt - prev.p13.xy()).dot(n) >= 0.0 { 1.0 } else { -1.0 };
         defpt += n * (spacing * side);
     }
-    EntityKind::Dimension(Dimension {
+    let mut d = Dimension {
         p13: v3(first),
         p14: v3(next),
         defpt: v3(defpt),
@@ -75,7 +75,11 @@ fn chained(s: &Session, prev: &Dimension, next: Vec2, baseline: bool) -> EntityK
         marks: Default::default(),
         user_text_pos: false,
         ..prev.clone()
-    })
+    };
+    // Drop any temporary DIMTIX override and restore marker from DIMTEDIT Left/Center/Right while
+    // keeping a DIMTIX override the source dimension had on its own.
+    home_text_inside(&mut d);
+    EntityKind::Dimension(d)
 }
 
 /// Most dimensions one DIMCONTINUE/DIMBASELINE call adds.
@@ -98,9 +102,7 @@ fn chain_run(s: &mut Session, p: &Value, baseline: bool) -> Result<Value> {
         if let (Some(ix), EntityKind::Dimension(dm)) = (&snaps, &mut k) {
             dm.assoc = ix.auto_assoc(&[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]);
         }
-        let h = s.add_dimension(k)?;
-        s.last_dim = Some(h);
-        out.push(h.hex());
+        out.push(add_measured(s, k)?.hex());
     }
     Ok(json!({ "handles": out }))
 }
@@ -135,11 +137,22 @@ pub(super) struct LinearM {
     rotating: bool,
     /// A selected circle (centre, radius): measured across its diameter along the dimension line.
     circle: Option<(Vec2, f64)>,
+    /// Keep asking for another pair of origins after a dimension is placed.
+    multiple: bool,
 }
 
 impl LinearM {
     pub(super) fn new(aligned: bool) -> Self {
-        LinearM { aligned, pts: Vec::new(), rotation: None, text: DimText::default(), selecting: false, rotating: false, circle: None }
+        LinearM {
+            aligned,
+            pts: Vec::new(),
+            rotation: None,
+            text: DimText::default(),
+            selecting: false,
+            rotating: false,
+            circle: None,
+            multiple: false,
+        }
     }
 
     /// The extension line origins and the kind of the dimension placed at `at`. A selected circle
@@ -157,6 +170,10 @@ impl LinearM {
 }
 
 impl Interactive for LinearM {
+    fn exclusive_undo_batch(&self) -> bool {
+        self.multiple
+    }
+
     fn name(&self) -> &'static str {
         if self.aligned { "DIMALIGNED" } else { "DIMLINEAR" }
     }
@@ -171,7 +188,8 @@ impl Interactive for LinearM {
             return Prompt::new("Select object to dimension", Accept::POINT);
         }
         match self.pts.len() {
-            0 => Prompt::new("Specify first extension line origin", Accept::POINT).default("select object"),
+            0 if self.multiple => Prompt::new("Specify first extension line origin", Accept::POINT).default("Finish"),
+            0 => Prompt::new("Specify first extension line origin", Accept::POINT).kw(&["Multiple"]).default("select object"),
             1 => Prompt::new("Specify second extension line origin", Accept::POINT).base_opt(self.pts.first().copied()),
             // Once the orientation is forced, only the text options remain.
             _ if self.aligned || self.rotation.is_some() => {
@@ -231,6 +249,11 @@ impl Interactive for LinearM {
             return Ok(Step::Continue);
         }
         match (self.pts.len(), i) {
+            (0, Input::Keyword(k)) if k == "Multiple" => {
+                self.multiple = true;
+                Ok(Step::Continue)
+            }
+            (0, Input::Enter) if self.multiple => Ok(Step::Done),
             (0, Input::Enter) => {
                 self.selecting = true;
                 Ok(Step::Continue)
@@ -244,11 +267,19 @@ impl Interactive for LinearM {
                 let k = self.text.apply(dim(s, kind, at, a, b, Vec2::ZERO, ""));
                 add_dim(s, k)?;
                 if let Some(EntityKind::Dimension(d)) = s.last_dim.and_then(|h| s.doc().ok()?.entity(h).map(|e| e.kind.clone())) {
-                    let st = s.doc()?.dim_style(&d.style).cloned().unwrap_or_default();
-                    let g = cadcraft_render::dimension_geometry(&d, &st, 1.0);
+                    // Measured in the space it was drawn in: a negative DIMLFAC applies in paper space.
+                    let g = cadcraft_render::dimension_in_space(s.doc()?, &d, s.space().is_paper());
                     s.echo(format!("Dimension text = {}", g.value));
                 }
-                Ok(Step::Done)
+                if self.multiple {
+                    self.pts.clear();
+                    self.circle = None;
+                    self.rotation = None;
+                    self.text = DimText::default();
+                    Ok(Step::Continue)
+                } else {
+                    Ok(Step::Done)
+                }
             }
             (_, Input::Keyword(k)) => {
                 match k.as_str() {

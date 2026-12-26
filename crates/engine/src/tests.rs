@@ -240,6 +240,56 @@ fn a_drawing_with_an_xref_keeps_the_view_it_was_saved_at() {
     assert!(s.state().unwrap().view().height > 5e6, "{:?}", s.state().unwrap().view());
 }
 
+/// A drawing opened on a layout tab that has xrefs and no stored model view: the xrefs' pass
+/// frames the Model tab, not the sheet being shown.
+#[test]
+fn the_xref_pass_frames_the_model_tab_when_a_layout_is_shown() {
+    let mut d = cadcraft_doc::Drawing::new_metric();
+    d.layouts = vec![cadcraft_doc::Layout::new("A", 1)].into();
+    d.header.set_i64("TILEMODE", 0);
+    let vp = cadcraft_doc::Viewport { center: cadcraft_geom::Vec3::new(30.0, 20.0, 0.0), width: 90.0, height: 60.0, id: 1, ..Default::default() };
+    d.add(&Space::Paper("A".into()), cadcraft_doc::Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(5e6, 5e6, 0.0) };
+    d.add(&Space::Model, cadcraft_doc::Common::default(), EntityKind::Line(line)).unwrap();
+    let mut xref = cadcraft_doc::Block::new("XR");
+    xref.xref_path = Some("missing-xref.dxf".into());
+    d.blocks.insert("XR".into(), std::sync::Arc::new(xref));
+
+    let mut s = Session::new();
+    let i = s.open_drawing(d, "on-layout.dxf", None);
+    crate::cmd::blocks::xref::after_open(&mut s, i);
+    let st = s.state().unwrap();
+    assert_eq!(st.space, Space::Paper("A".into()));
+    assert_eq!(st.view(), View { center: Vec2::new(30.0, 20.0), height: 60.0, twist: 0.0 });
+    assert!(st.model_view().height > 5e6, "{:?}", st.model_view());
+}
+
+/// A layout's saved sheet view is the centre and height of its own paper-space viewport (id 1);
+/// no viewport, another id, or a height that cannot be shown is none.
+#[test]
+fn a_layouts_sheet_view_is_its_id_1_viewport() {
+    let vp = |id: u32, height: f64| cadcraft_doc::Viewport {
+        center: cadcraft_geom::Vec3::new(30.0, 20.0, 0.0),
+        width: 90.0,
+        height,
+        id,
+        ..Default::default()
+    };
+    let layout_with = |v: Option<cadcraft_doc::Viewport>| {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.layouts = vec![cadcraft_doc::Layout::new("A", 1)].into();
+        if let Some(v) = v {
+            d.add(&Space::Paper("A".into()), cadcraft_doc::Common::default(), EntityKind::Viewport(v)).unwrap();
+        }
+        d.layouts.iter().next().unwrap().clone()
+    };
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(1, 60.0)))), Some(View { center: Vec2::new(30.0, 20.0), height: 60.0, twist: 0.0 }));
+    assert_eq!(crate::view::sheet_view(&layout_with(None)), None);
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(2, 60.0)))), None);
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(1, 0.0)))), None);
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(1, f64::NAN)))), None);
+}
+
 #[test]
 fn move_with_pickfirst_and_window_selection() {
     let mut s = Session::new();
@@ -1083,6 +1133,26 @@ fn cancel_keeps_partial_line_as_one_undo() {
 }
 
 #[test]
+fn an_edit_in_another_drawing_does_not_take_the_running_command() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    s.cmdline("line 0,0 10,0").unwrap();
+    assert!(s.running.is_some());
+    s.docs.push(DocState::new(cadcraft_doc::Drawing::new_metric(), "other", None));
+    s.active = 1;
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    assert_eq!(s.docs[1].undo.len(), 1, "only the line drawn in this drawing");
+    assert!(s.docs[1].undo[0].doc.model.is_empty(), "not the first drawing's circle");
+    assert!(s.running.as_ref().unwrap().before.model.iter().any(|e| e.kind.type_name() == "Circle"));
+    s.cancel();
+    assert!(s.running.is_none());
+    assert!(s.docs[1].undo.iter().all(|snap| snap.doc.model.iter().all(|e| e.kind.type_name() != "Circle")));
+    s.active = 0;
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert_eq!(kinds(&s), vec!["Circle"]);
+}
+
+#[test]
 fn every_interactive_command_starts_and_cancels() {
     for c in command_specs().iter().filter(|c| c.interactive.is_some()) {
         let mut s = Session::new();
@@ -1187,6 +1257,35 @@ fn area_of_hatch_excludes_island() {
     let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
     let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
     assert!((r["area"].as_f64().unwrap() - 68.0).abs() < 1e-6);
+}
+
+/// #4350: loops that share an edge, or part of one, are added or subtracted by what they enclose.
+#[test]
+fn area_of_hatch_whose_loops_share_an_edge() {
+    let square = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    let cases = [
+        ("island on the top edge", square, [[2, 10], [8, 10], [8, 8], [2, 8]], 88.0),
+        ("the outer loop starts on the shared edge", [[10, 10], [0, 10], [0, 0], [10, 0]], [[2, 10], [8, 10], [8, 8], [2, 8]], 88.0),
+        ("a rectangle beside the bottom edge", square, [[2, 0], [8, 0], [8, -3], [2, -3]], 118.0),
+        ("two parallelograms side by side", [[0, 0], [10, 1], [10, 11], [0, 10]], [[0, 0], [10, 1], [10, -2], [0, -3]], 130.0),
+    ];
+    for (name, a, b, want) in cases {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({"p1": [0, 0], "p2": [1, 1]})).unwrap();
+        s.execute("hatch", &json!({"points": [[0.5, 0.5]], "pattern": "SOLID"})).unwrap();
+        let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                let drawn = hatch.loops[0].clone();
+                let vertices = |l: [[i32; 2]; 4]| l.map(|[x, y]| cadcraft_geom::PolyVertex::new(Vec2::new(f64::from(x), f64::from(y)))).to_vec();
+                hatch.loops = [a, b].map(|l| cadcraft_doc::HatchLoop { vertices: vertices(l), ..drawn.clone() }).to_vec();
+            })
+            .unwrap();
+        let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
+        assert!((r["area"].as_f64().unwrap() - want).abs() < 1e-9, "{name}: {}", r["area"]);
+    }
 }
 
 #[test]
@@ -1754,6 +1853,212 @@ fn typed_ltscale_asks_for_the_scale() {
 }
 
 #[test]
+fn typed_limits_asks_for_the_corners() {
+    // Issue #3181: typing LIMITS failed with "'min' ([x, y]) is required" instead of asking.
+    let mut s = Session::new();
+    s.cmdline("limits").unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner or [ON/OFF] <0.0000,0.0000>"), "{}", s.prompt_text());
+    // Text that is not a point is refused and asked again.
+    s.cmdline("abc").unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner"), "{}", s.prompt_text());
+    s.cmdline("-10,-5").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    s.cmdline("100,50").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((-10.0, -5.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((100.0, 50.0)));
+    // Enter keeps each corner; the defaults show the current limits.
+    s.cmdline("limits").unwrap();
+    assert!(s.prompt_text().contains("<-10.0000,-5.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("<100.0000,50.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((-10.0, -5.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((100.0, 50.0)));
+    // Both corners on one line, as in a script.
+    s.cmdline("limits 0,0 420,297").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn typed_limits_enter_sets_the_last_point_and_ortho_does_not_flatten_the_corner() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    // Enter accepts the lower left corner, and it becomes the last point, so a relative upper
+    // corner resolves from it rather than from whatever was last picked.
+    s.last_point = Vec2::new(200.0, 200.0);
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(0.0, 0.0));
+    s.cmdline("@10,10").unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((10.0, 10.0)));
+    // ORTHOMODE does not bend a distance typed at the opposite corner onto an axis: the upper
+    // corner stays off the lower corner's horizontal and vertical.
+    s.settings.orthomode = true;
+    s.cursor = Vec2::new(10.0, 10.0);
+    s.cmdline("limits 0,0").unwrap();
+    s.cmdline("10").unwrap();
+    assert!(s.current_prompt().is_none());
+    let max = s.doc().unwrap().header.point("LIMMAX").unwrap();
+    assert!(max.x > 1e-6 && max.y > 1e-6, "the corner was flattened: {max:?}");
+}
+
+#[test]
+fn typed_limits_default_is_shown_in_the_ucs_and_enter_resets_the_last_z() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    // A typed Z on an earlier point is not carried onto a corner Enter accepts.
+    s.cmdline("limits").unwrap();
+    s.cmdline("0,0,7").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.last_point3().z, 0.0, "Enter kept the Z of an earlier typed point");
+    // The rubber band runs from the lower left corner to the cursor.
+    let band = s.preview(Vec2::new(30.0, 40.0));
+    assert!(!band.is_empty(), "no rubber band from the lower left corner");
+    s.cmdline("").unwrap();
+    assert!(s.preview(Vec2::new(30.0, 40.0)).is_empty());
+    // In a moved UCS, typing the shown default gives the stored corner back.
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    s.cmdline("limits").unwrap();
+    let text = s.prompt_text();
+    let shown = text.split('<').nth(1).and_then(|t| t.split('>').next()).unwrap().to_string();
+    s.cmdline(&shown).unwrap();
+    s.cmdline("").unwrap();
+    let min = s.doc().unwrap().header.point("LIMMIN").unwrap();
+    assert!(min.x.abs() < 1e-9 && min.y.abs() < 1e-9, "retyping the default {shown} moved the corner to {min:?}");
+}
+
+#[test]
+fn typed_limits_keeping_both_corners_keeps_a_pending_redo() {
+    // A missing or non-finite stored corner is still written when Enter keeps it.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set("LIMMAX", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(f64::NAN, 9.0, 0.0)));
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    let max = s.doc().unwrap().header.point("LIMMAX").unwrap();
+    assert!(max.x.is_finite() && max.y.is_finite(), "the invalid corner was not repaired: {max:?}");
+    // Keeping both valid corners changes nothing, so it does not clear the Redo of an undone line.
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert!(kinds(&s).is_empty());
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Line"], "LIMITS with both corners kept cleared the pending Redo");
+    // A stored corner with a non-zero Z still keeps the pending Redo when Enter keeps both corners.
+    s.execute("undo", &json!({})).unwrap();
+    s.doc_mut().unwrap().header.set("LIMMIN", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(0.0, 0.0, 5.0)));
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Line"], "LIMITS with a stored non-zero Z cleared the pending Redo");
+}
+
+#[test]
+fn a_non_finite_point_never_becomes_the_last_point() {
+    // Every point used to be stored as the last point before the running command judged it, so a
+    // non-finite point still answered a later `@` with itself, for the rest of the session.
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.last_point = Vec2::new(1.0, 2.0);
+    s.cmdline("limits").unwrap();
+    s.input(Input::Point(Vec2::new(f64::INFINITY, 0.0))).unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner"), "the point was refused: {}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(1.0, 2.0), "a refused point must not become the last point");
+    // `@` alone answers with the last point the command took, which is still a point.
+    s.cmdline("@").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+}
+
+#[test]
+fn a_limits_corner_stored_as_non_finite_reads_as_the_default() {
+    // A file may store $LIMMIN as a non-finite number: Enter must not keep it as the last point.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set("LIMMIN", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(f64::INFINITY, 0.0, 0.0)));
+    s.cmdline("limits").unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner or [ON/OFF] <0.0000,0.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert_eq!(s.last_point, Vec2::ZERO);
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((12.0, 9.0)));
+}
+
+#[test]
+fn typed_limits_in_paper_space_leaves_model_limits_alone() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    assert!(s.space().is_paper());
+    let err = s.cmdline("limits 1,1 2,2").unwrap_err().to_string();
+    assert!(err.contains("sheet") && err.contains("Model space"), "{err}");
+    assert!(s.current_prompt().is_none());
+    let err = s.cmdline("limits").unwrap_err().to_string();
+    assert!(err.contains("sheet") && err.contains("Model space"), "{err}");
+    assert!(s.current_prompt().is_none());
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn limits_on_off_in_a_script_leaves_limits_alone_and_runs_the_rest() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.script("LIMITS OFF\nLINE 0,0 5,5\n\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+    assert_eq!(kinds(&s), vec!["Line"]);
+    assert!(s.log.iter().any(|l| l.contains("not supported")), "{:?}", s.log);
+    s.script("LIMITS ON\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn typed_limits_refuses_an_upper_right_corner_not_above_and_right() {
+    let mut s = Session::new();
+    s.cmdline("limits 100,100").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    // The default (12, 9) is below and left of (100, 100): refused without overwriting LASTPOINT.
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(100.0, 100.0));
+    for bad in ["100,100", "100,200", "200,100"] {
+        s.cmdline(bad).unwrap();
+        assert!(s.prompt_text().contains("Specify upper right corner"), "{bad}: {}", s.prompt_text());
+    }
+    s.cmdline("200,150").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((100.0, 100.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((200.0, 150.0)));
+}
+
+#[test]
 fn format_thickness_asks_for_the_thickness() {
     let mut s = Session::new();
     s.start("thickness").unwrap();
@@ -2047,7 +2352,7 @@ fn explode_has_xp_and_xplode_aliases() {
 #[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
-    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext"] {
+    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext", "tcase", "tcount"] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
         assert!(!command.menu.contains(&"Express Tools"));

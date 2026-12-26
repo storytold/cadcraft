@@ -2,6 +2,8 @@ use super::{
     Accept, Common, EntityKind, Handle, Input, Interactive, MAX_BLOCK_DEPTH, MAX_GEN, Mat3, Prompt, Result, Session, Step, Value, Vec2, bad, curves,
     json, other, point_param, push_entity, targets,
 };
+use crate::cmd::modify::place_at;
+use crate::snap::plan_z;
 
 // =====================================================================================
 // NCOPY
@@ -11,12 +13,14 @@ use super::{
 /// repeated sub-blocks multiply the visits (not the leaves) with each level of nesting.
 const MAX_VISITS: usize = 1_000_000;
 
-/// The leaf objects of a block reference in world coordinates (nested references expanded). An
-/// error when the nesting needs more than [`MAX_VISITS`] visits.
+/// The leaf objects of a block reference in world coordinates (nested references expanded). `z` is
+/// the height of the insertion point and the Z scale, as [`plan_z`] gives them; `None` leaves the
+/// heights as the block has them. An error when the nesting needs more than [`MAX_VISITS`] visits.
 fn nested_leaves(
     d: &cadcraft_doc::Drawing,
     ins: &cadcraft_doc::Insert,
     m: &Mat3,
+    z: Option<(f64, f64)>,
     depth: usize,
     visits: &mut usize,
     out: &mut Vec<(Common, EntityKind)>,
@@ -26,18 +30,26 @@ fn nested_leaves(
     }
     let Some(b) = d.block(&ins.block) else { return Ok(()) };
     let mm = m.then_before(ins.transform(b.base.xy()));
+    // The block's own coordinates, where the references nested in it are placed.
+    let inside = z.map(|(at, f)| (at - f * b.base.z, f));
     for e in b.entities.iter() {
         *visits += 1;
         if *visits > MAX_VISITS {
             return Err(other("The block reference nests too many objects to copy."));
         }
         match &e.kind {
-            EntityKind::Insert(inner) => nested_leaves(d, inner, &mm, depth + 1, visits, out)?,
+            EntityKind::Insert(inner) => {
+                let zz = inside.and_then(|outer| plan_z(&e.common, inner, outer));
+                nested_leaves(d, inner, &mm, zz, depth + 1, visits, out)?;
+            }
             EntityKind::AttDef(_) => {}
             k => {
-                let mut k = k.clone();
-                k.transform(&mm);
-                out.push((e.common.clone(), k));
+                let mut copy = (**e).clone();
+                copy.kind.transform(&mm);
+                if let Some(z) = z {
+                    place_at(z, b.base.z, k, &mut copy);
+                }
+                out.push((copy.common, copy.kind));
             }
         }
     }
@@ -48,7 +60,7 @@ fn leaves_of(s: &Session, h: Handle, visits: &mut usize) -> Result<Vec<(Common, 
     let e = curves::entity(s, h)?;
     let EntityKind::Insert(ins) = &e.kind else { return Err(other("Select a block reference.")) };
     let mut out = Vec::new();
-    nested_leaves(s.doc()?, ins, &Mat3::IDENTITY, 0, visits, &mut out)?;
+    nested_leaves(s.doc()?, ins, &Mat3::IDENTITY, plan_z(&e.common, ins, (0.0, 1.0)), 0, visits, &mut out)?;
     Ok(out)
 }
 
@@ -94,6 +106,10 @@ pub(super) struct NcopyM {
     /// Block entities visited by every selection so far: one allowance for the whole command.
     visits: usize,
     base: Option<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a point refused at the second prompt changes what the session remembers.
+    base_displacement: Option<Vec2>,
 }
 
 impl Interactive for NcopyM {
@@ -140,6 +156,7 @@ impl Interactive for NcopyM {
         match (self.base, i) {
             (None, Input::Point(p)) => {
                 self.base = Some(p);
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 Ok(Step::Continue)
             }
             (None, Input::Enter | Input::Keyword(_)) => {
@@ -151,7 +168,8 @@ impl Interactive for NcopyM {
                 Ok(Step::Done)
             }
             (Some(b), Input::Enter) => {
-                place_copies(s, &self.items, b)?;
+                let d = self.base_displacement.unwrap_or(b);
+                place_copies(s, &self.items, d)?;
                 Ok(Step::Done)
             }
             _ => Ok(Step::Continue),

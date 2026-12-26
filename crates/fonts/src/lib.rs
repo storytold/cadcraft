@@ -28,10 +28,12 @@ pub mod windows;
 use cadcraft_geom::{Bounds2, Vec2};
 
 pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents};
-pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext};
+pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext, swap_red_blue};
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
+#[cfg(target_arch = "wasm32")]
+pub use craft_fonts::{SERVED_FONTS, ServedFace};
 
 /// Name of the built-in font.
 pub const BUILTIN_FONT: &str = "CADCraft Stroke";
@@ -140,23 +142,7 @@ pub fn char_advance(c: char) -> f64 {
     }
 }
 
-/// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
-/// fullwidth forms): drawn in a square cell, like a big font's characters.
-pub fn is_wide(c: char) -> bool {
-    matches!(u32::from(c),
-        0x1100..=0x115F
-            | 0x2E80..=0x303E
-            | 0x3041..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA000..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x20000..=0x3FFFD)
-}
+pub use cadcraft_geom::is_wide;
 
 /// Where a CJK font's ideographic em box starts below the baseline, in em: the common value
 /// (fonts put the box from -0.12 em to 0.88 em).
@@ -297,11 +283,47 @@ pub(crate) fn draw_stroke_glyph(out: &mut Shaped, spec: &str, x: f64, sc: f64, w
     }
 }
 
+/// Number of polyline vertices [`draw_stroke_glyph`] appends for `spec` (a one-point stroke
+/// expands to a short two-point dash).
+pub(crate) fn stroke_glyph_points(spec: &str) -> usize {
+    stroke::strokes(spec).iter().map(|st| if st.len() == 1 { 2 } else { st.len() }).sum()
+}
+
+/// Draw `c` in the built-in stroke font at pen position `x` (`h` = text height), as SHX text
+/// draws it: what TrueType text shows for a character neither its face nor any fallback font
+/// has, instead of the face's missing-glyph box (few fonts have `⌀`, the `%%c` sign). Returns
+/// the character's advance, or `None` when the stroke font lacks it too or it is whitespace
+/// (which keeps the face's own advance); geometry is skipped
+/// once `points_left` would be exceeded while keeping the advance.
+pub(crate) fn draw_stroke_stand_in(out: &mut Shaped, c: char, x: f64, h: f64, wf: f64, shear: f64, points_left: &mut usize) -> Option<f64> {
+    let advance = stroke_stand_in_advance(c, h, wf)?;
+    let (_, spec) = stroke::glyph(c)?;
+    if let Some(rest) = points_left.checked_sub(stroke_glyph_points(spec)) {
+        *points_left = rest;
+        draw_stroke_glyph(out, spec, x, h / stroke::CAP, wf, shear);
+    }
+    Some(advance)
+}
+
+/// The advance [`draw_stroke_stand_in`] gives `c`, or `None` when the stroke font lacks it or it
+/// is whitespace.
+pub(crate) fn stroke_stand_in_advance(c: char, h: f64, wf: f64) -> Option<f64> {
+    (!c.is_whitespace() && stroke::glyph(c).is_some()).then(|| char_advance(c) * h * wf)
+}
+
 /// A character no font has: a small box, like a missing-glyph rectangle (`k` = text height /
 /// cap height × width factor).
 fn missing_glyph_box(out: &mut Shaped, x: f64, h: f64, k: f64) {
     let w = 4.0 * k;
     out.strokes.push(vec![Vec2::new(x, 0.0), Vec2::new(x + w, 0.0), Vec2::new(x + w, h), Vec2::new(x, h), Vec2::new(x, 0.0)]);
+}
+
+/// Whether `stroke` is a [`missing_glyph_box`]: closed, with level and upright sides only (a dot
+/// of the stroke font is a closed stroke of as many points, with slanted sides).
+#[cfg(test)]
+pub(crate) fn is_missing_glyph_box(stroke: &[Vec2]) -> bool {
+    let straight = |w: &[Vec2]| (w[0].x - w[1].x).abs() < 1e-9 || (w[0].y - w[1].y).abs() < 1e-9;
+    stroke.len() == 5 && stroke.first() == stroke.last() && stroke.windows(2).all(straight)
 }
 
 /// Lay out a single line at `height`, with `width_factor` and `oblique` (radians), in the
@@ -639,12 +661,46 @@ fn ink_middle(sh: &Shaped) -> Option<f64> {
     (lo <= hi).then_some(f64::midpoint(lo, hi))
 }
 
+/// Where a justified line starts and ends, from its baseline start: for horizontal SHX text the
+/// left and right edges of its ink, for other fonts (and a line that draws nothing) 0 and its shaped
+/// width. The left edge is not 0 in a font whose glyphs keep a left bearing, and is negative where a
+/// glyph leans back over its start.
+///
+/// `AutoCAD` justifies SHX text by its ink: the space after the last character, a part of its
+/// advance, is not counted. No documentation says so; the points stored for the centred, middle and
+/// right-justified texts of Autodesk's sample drawings (`plot_screening_and_fill_patterns.dwg` is
+/// one) lie where this rule puts them.
+fn justify_ends(font: &TextFont, sh: &Shaped) -> (f64, f64) {
+    if matches!(font, TextFont::Shx(t) if !t.vertical) {
+        let xs = sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).map(|q| q.x).filter(|x| x.is_finite());
+        let (left, right) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(x), r.max(x)));
+        if left <= right {
+            return (left, right);
+        }
+    }
+    (0.0, sh.width)
+}
+
+/// How long a line is between the two points of Aligned or Fit text, at `height` and
+/// `width_factor`: from its baseline start to where a right-justified line ends ([`justify_ends`]).
+/// It is measured upright: the lean of obliqued text goes past the second point. ezdxf's
+/// `examples_dxf/text_fonts.dxf` and `text_stacked_shx_font.dxf` store Fit and Aligned txt.shx text
+/// so. Vertical SHX text is measured with its lean (`oblique`, radians): its width is how far its
+/// strokes reach.
+pub fn fit_width(font: &TextFont, s: &str, height: f64, width_factor: f64, oblique: f64) -> f64 {
+    let oblique = if matches!(font, TextFont::Shx(t) if t.vertical) { oblique } else { 0.0 };
+    let sh = shape_line_dir(font, s, height, width_factor, oblique, TEXT_BASE_RTL);
+    let (_, right) = justify_ends(font, &sh);
+    if right > 0.0 { right } else { sh.width }
+}
+
 /// The offset of a line's baseline start from its alignment point, for justification `h`/`v`.
 fn justify_offset(font: &TextFont, sh: &Shaped, height: f64, h: Align, v: VAlign) -> Vec2 {
+    let (left, right) = justify_ends(font, sh);
     let dx = match h {
         Align::Left | Align::Aligned | Align::Fit => 0.0,
-        Align::Center | Align::Middle => -sh.width / 2.0,
-        Align::Right => -sh.width,
+        Align::Center | Align::Middle => -f64::midpoint(left, right),
+        Align::Right => -right,
     };
     let dy = match (h, v) {
         (Align::Middle, _) => -ink_middle(sh).unwrap_or(height / 2.0),
@@ -689,7 +745,7 @@ pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
     }
     fitted.rotation = p.insert.angle_to(second);
     let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
-    let width = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL).width;
+    let width = fit_width(font, s, height, p.width_factor, p.oblique);
     if width.is_finite() && width > 1e-12 {
         let scale = distance / width;
         if p.h == Align::Aligned {
@@ -752,23 +808,19 @@ pub fn place_text(
 mod tests {
     use super::*;
 
-    /// Only the documented glyphs ink past their advance (the extents overhang
-    /// table in cadcraft-doc mirrors this list): a typo introducing ink past
-    /// another glyph's advance fails here.
+    /// No glyph inks past its advance (the text boxes of cadcraft-doc count on
+    /// it): a typo that draws past another character's place fails here.
     #[test]
-    fn only_the_documented_glyphs_ink_past_their_advance() {
+    fn no_glyph_inks_past_its_advance() {
         let inked_past: Vec<char> = (0x20u32..=0x2FFF)
             .filter_map(char::from_u32)
             .filter_map(|c| {
                 let (width, strokes) = stroke::glyph(c)?;
-                let max_x = strokes
-                    .split_whitespace()
-                    .flat_map(|tok| tok.chars().enumerate().filter(|(i, _)| i % 2 == 0).filter_map(|(_, x)| x.to_digit(10)))
-                    .max()?;
-                (max_x as f64 > width).then_some(c)
+                let max_x = stroke::strokes(strokes).iter().flatten().map(|p| p.0).fold(0.0, f64::max);
+                (max_x > width).then_some(c)
             })
             .collect();
-        assert_eq!(inked_past, ['\\']);
+        assert!(inked_past.is_empty(), "{inked_past:?}");
     }
 
     /// Relational invariants between glyph advances and outlines, so widening
@@ -901,13 +953,10 @@ mod tests {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
-                    // Ink may run into the gap after the glyph's own width (the
-                    // backslash's tail does, in the Hershey table), but not past
-                    // the advance plus the gap.
-                    assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
+                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
                     // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
-                    // the cap height by one grid unit.
-                    assert!((-2.0..=7.0).contains(&y), "{c:?} y={y}");
+                    // the cap height by 4 of its 21 units.
+                    assert!((-2.0..=25.0 * stroke::CAP / 21.0).contains(&y), "{c:?} y={y}");
                 }
             }
         }
@@ -1077,7 +1126,7 @@ mod ttf_tests {
         let sh = crate::shape_stroke("A\u{E000}", 1.0, 1.0, 0.0);
         let sh2 = crate::shape_stroke("A\u{E000}B", 1.0, 1.0, 0.0);
         assert!(sh.glyphs.is_empty() && sh2.glyphs.is_empty());
-        let boxed = sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last() && s.iter().any(|p| (p.y - 1.0).abs() < 1e-9));
+        let boxed = sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s) && s.iter().any(|p| (p.y - 1.0).abs() < 1e-9));
         assert!(boxed, "missing-glyph box");
         assert!((crate::line_width("A\u{E000}B", 1.0, 1.0) - sh2.width).abs() < 1e-9);
     }
@@ -1119,7 +1168,7 @@ mod ttf_tests {
         }
         let sh = crate::shape_stroke("AB\u{4E2D}\u{6587}", 1.0, 1.0, 0.0);
         assert_eq!(sh.glyphs.len(), 2, "two fallback glyphs");
-        assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph boxes");
+        assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no missing-glyph boxes");
         assert!((crate::line_width("AB\u{4E2D}\u{6587}", 1.0, 1.0) - sh.width).abs() < 1e-9);
     }
 

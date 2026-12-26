@@ -4,7 +4,8 @@
 //! It is kept as the file's own DXF groups, with the file's handles. The file reader fills it and
 //! the writer puts it back, pointing references at whatever now has the referenced role (the
 //! named object dictionary, a table record, a block, an entity); references to objects that are
-//! gone are dropped. Commands don't edit it.
+//! gone are dropped. Commands don't edit it, apart from RENAME re-keying what a renamed record
+//! carries ([`Foreign::rename`]) and renaming a kept material ([`Foreign::rename_material`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +26,15 @@ pub struct ForeignObject {
     pub kind: String,
     /// Its groups after the type, as read.
     pub tags: Vec<RawTag>,
+}
+
+/// Where a visual style that came in with a block is from ([`Foreign::style_sources`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyleSource {
+    /// The `$ACADVER` of its file ([`Foreign::version`]), if known.
+    pub version: Option<String>,
+    /// It came from a file before 2013, whatever `version` says ([`Foreign::older_styles`]).
+    pub older: bool,
 }
 
 /// What an entity, table record or block carries beyond what CADCraft models.
@@ -132,6 +142,13 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// The visual styles in the older layout ([`old_visual_style`]) came from a file before 2013,
+    /// though `version` is a later one: the drawing was opened from an autosave, which says so
+    /// (#4870).
+    pub older_styles: bool,
+    /// The visual styles in the older layout whose source is not this drawing's file (`version`,
+    /// `older_styles`), by handle: those that came in with a block (#4966).
+    pub style_sources: BTreeMap<Handle, StyleSource>,
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
@@ -211,11 +228,78 @@ impl Foreign {
         self.records.keys().any(hit) || self.targets.values().any(hit)
     }
 
+    /// The materials a file holds, which CADCraft keeps without modelling them: the entries of
+    /// the named object dictionary's `ACAD_MATERIAL` dictionary, as (name as kept, handle of the
+    /// MATERIAL object), in the dictionary's order. Objects and layers name a material by its
+    /// handle (group 347), so a material's name is only in the dictionary key and the MATERIAL's
+    /// group 1.
+    pub fn materials(&self) -> Vec<(String, Handle)> {
+        let Some(dict) = self.material_dictionary() else { return Vec::new() };
+        let tags = &self.objects[dict].tags;
+        material_entries(tags).into_iter().map(|(i, h)| (tags[i].value.clone(), h)).collect()
+    }
+
+    /// Rename the kept material `from` (any case) to `to`: its `ACAD_MATERIAL` dictionary key and
+    /// its MATERIAL object's name (group 1 of `AcDbMaterial`). Returns whether it was renamed:
+    /// only when [`Foreign::can_rename_material`] holds, and otherwise nothing changes. The caller
+    /// checks the new name. A dictionary that holds the name twice (a malformed file) has its
+    /// first entry renamed.
+    pub fn rename_material(&mut self, from: &str, to: &str) -> bool {
+        let Some(at) = self.material_name_places(from) else { return false };
+        self.objects[at.dictionary].tags[at.key].value = to.to_string();
+        self.objects[at.material].tags[at.name].value = to.to_string();
+        true
+    }
+
+    /// Whether [`Foreign::rename_material`] can rename the kept material `from` (any case): the
+    /// `ACAD_MATERIAL` dictionary has an entry of that name, its handle names one kept object, a
+    /// MATERIAL, and that object has one `AcDbMaterial` subclass holding one name (group 1). A
+    /// group 1 before that subclass or in a later one is not the material's name.
+    pub fn can_rename_material(&self, from: &str) -> bool {
+        self.material_name_places(from).is_some()
+    }
+
+    /// Where the kept material `from` (any case) has its names, when
+    /// [`Foreign::can_rename_material`] holds.
+    fn material_name_places(&self, from: &str) -> Option<MaterialNamePlaces> {
+        let dictionary = self.material_dictionary()?;
+        let tags = &self.objects[dictionary].tags;
+        let (key, handle) = material_entries(tags).into_iter().find(|(i, _)| tags[*i].value.trim().eq_ignore_ascii_case(from.trim()))?;
+        let mut objects = self.objects.iter().enumerate().filter(|(_, o)| o.handle == handle);
+        let (material, object) = objects.next().filter(|(_, o)| o.kind.trim().eq_ignore_ascii_case("MATERIAL"))?;
+        if objects.next().is_some() {
+            return None;
+        }
+        let name = material_name_group(&object.tags)?;
+        Some(MaterialNamePlaces { dictionary, key, material, name })
+    }
+
+    /// The place in [`Foreign::objects`] of the `ACAD_MATERIAL` dictionary.
+    fn material_dictionary(&self) -> Option<usize> {
+        let h = self.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("ACAD_MATERIAL"))?.1;
+        self.objects.iter().position(|o| o.handle == h && o.kind.trim().eq_ignore_ascii_case("DICTIONARY"))
+    }
+
     /// [`Foreign::rename`] on a drawing's shared copy, which is cloned only when it keeps
     /// something for the renamed record and the name really changes (not only its case).
     pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
         if !from.trim().eq_ignore_ascii_case(to.trim()) && this.names(kinds, from) {
             std::sync::Arc::make_mut(this).rename(kinds, from, to);
+        }
+    }
+
+    /// Forget what is kept under each of `kinds` for the records whose name (upper-case) `gone`
+    /// holds for, after they were deleted: a record that takes such a name later starts without it.
+    /// A kept reference to one names no record from then on, so saving clears it. The shared copy
+    /// is cloned only when it keeps something for one of them.
+    pub fn forget_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], gone: impl Fn(&str) -> bool) {
+        let hit = |k: &ForeignKey| kinds.contains(&k.0.as_str()) && gone(&k.1);
+        if this.records.keys().any(hit) || this.targets.values().any(hit) {
+            let f = std::sync::Arc::make_mut(this);
+            f.records.retain(|k, _| !hit(k));
+            // The role stays, with the empty name no written record has: without a role the handle
+            // would read as one that never named a record, and some of those are saved as they were.
+            f.targets.values_mut().filter(|k| hit(k)).for_each(|k| k.1.clear());
         }
     }
 
@@ -291,14 +375,18 @@ pub fn is_proxy(kind: &str) -> bool {
 }
 
 /// Whether a proxy's groups (after its type) give it a separate string stream: a size above 0 in
-/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker. Before 2007 a proxy's
+/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker and outside the `102 {NAME` …
+/// `102 }` groups. Before 2007 a proxy's
 /// strings are part of its data, so a file of an earlier version has no form for one that keeps
 /// them apart (#3229).
 pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
     let mut own = false;
+    let mut in_group = false;
     for (code, value) in groups {
         let v = value.as_ref().trim();
         match code {
+            102 => in_group = v.starts_with('{'),
+            _ if in_group => {}
             100 => own = own || v.to_ascii_lowercase().starts_with("acdbproxy"),
             96 | 162 if own && v.parse::<i64>().is_ok_and(|n| n > 0) => return true,
             _ => {}
@@ -324,6 +412,80 @@ pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize
         count(&mut out, &o.kind);
     }
     out
+}
+
+/// Whether a kept object is a VISUALSTYLE in the older of its two layouts, where each property has
+/// a group code of its own (71 for the face lighting model, 72 for its quality…). In the newer one
+/// group 177 is 3 and the properties are a counted list of values with codes 90, 40, 62, 290 and 1.
+///
+/// The older groups are in Autodesk's DXF Reference (2010, pp. 208-210:
+/// <https://images.autodesk.com/adsk/files/acad_dxf1.pdf>), which lists the same ones in its later
+/// editions and has neither 176 nor 177. The newer layout is only known from files others published:
+/// `examples_dxf`, `exploration/acis` and `integration_tests/data` of
+/// <https://github.com/mozman/ezdxf> at 694b8d5a and `samples` of
+/// <https://github.com/DomCR/ACadSharp> at 7a10fa35 (both MIT). In those, 2007 and earlier files
+/// have the older layout without 177, 2010 files have it with 177 = 2, and 2013 and 2018 files have
+/// the newer one. As the reference allows the older layout in any version, this alone is no reason
+/// to leave a style out of a file.
+pub fn old_visual_style(o: &ForeignObject) -> bool {
+    if !o.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let own = o.tags.iter().skip_while(|t| t.code != 100 || t.value.trim() != "AcDbVisualStyle").skip(1);
+    let mut fixed = false;
+    for t in own.take_while(|t| t.code != 100 && t.code < 1000) {
+        match t.code {
+            177 if t.value.trim().parse::<i64>().is_ok_and(|n| n >= 3) => return false,
+            // Codes the counted list never uses.
+            41..=44 | 63..=67 | 71..=79 | 91..=93 | 170 | 171 | 173..=175 => fixed = true,
+            _ => {}
+        }
+    }
+    fixed
+}
+
+/// The entries of a kept dictionary's groups: the place of each key (group 3) that a handle
+/// (group 350 or 360 that reads as one) follows, with that handle. [`Foreign::materials`] lists
+/// them and [`Foreign::rename_material`] renames one of them, so the two agree on what is a
+/// material.
+fn material_entries(tags: &[RawTag]) -> Vec<(usize, Handle)> {
+    let mut out = Vec::new();
+    for (i, t) in tags.iter().enumerate() {
+        if t.code == 3
+            && let Some(next) = tags.get(i + 1)
+            && matches!(next.code, 350 | 360)
+            && let Some(h) = Handle::parse_hex(next.value.trim())
+        {
+            out.push((i, h));
+        }
+    }
+    out
+}
+
+/// The places in [`Foreign::objects`] of a material's names: the `ACAD_MATERIAL` dictionary and
+/// its key (group 3), and the MATERIAL object and its name (group 1).
+struct MaterialNamePlaces {
+    dictionary: usize,
+    key: usize,
+    material: usize,
+    name: usize,
+}
+
+/// The place of a MATERIAL object's name among its groups: the one group 1 of its one
+/// `AcDbMaterial` subclass, which runs from that marker (group 100) to the next marker. `None`
+/// when there is no such subclass, more than one, or not exactly one group 1 in it.
+fn material_name_group(tags: &[RawTag]) -> Option<usize> {
+    let is_marker = |t: &RawTag| t.code == 100 && t.value.trim().eq_ignore_ascii_case("AcDbMaterial");
+    let mut markers = tags.iter().enumerate().filter(|(_, t)| is_marker(t));
+    let (marker, _) = markers.next()?;
+    if markers.next().is_some() {
+        return None;
+    }
+    let start = marker + 1;
+    let end = tags.iter().skip(start).position(|t| t.code == 100).map_or(tags.len(), |k| start + k);
+    let mut names = (start..end).filter(|&i| tags[i].code == 1);
+    let name = names.next()?;
+    names.next().is_none().then_some(name)
 }
 
 /// Whether a symbol name belongs to an attached xref (`xref|name`): the DXF writer leaves such
@@ -379,6 +541,20 @@ pub fn has_sat_text(tags: &[RawTag]) -> bool {
     false
 }
 
+/// Whether a group of kept data holds the handle of another object (DXF Reference, group code
+/// ranges): arbitrary object handles (320-329), soft and hard pointers and owners (330-369),
+/// handle strings (390-399), hard pointers (480-481) and xdata database handles (1005). The
+/// reader, the writer and any copy of kept data use this one list, so a handle none of them sees
+/// is never left pointing at whatever has that number elsewhere.
+///
+/// The DXF Reference says 320-329 are taken as is, not translated when a drawing is inserted or
+/// attached. They are in the list on purpose: a value kept verbatim would name whatever has that
+/// number in the drawing it lands in, so a copy points it at the copied object or clears it.
+/// Saving a drawing is no such move: there a value that names nothing in it stays as read.
+pub fn is_handle_group(code: i32) -> bool {
+    matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
+}
+
 /// The group naming the entity a data store record belongs to: its first `320`. A record is kept
 /// or dropped by this handle alone, in the writer and wherever the store is read.
 pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
@@ -386,8 +562,16 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
-    /// The kept objects by handle (the first of any that share one).
-    fn object_index(&self) -> BTreeMap<Handle, &ForeignObject> {
+    /// Where the kept visual style `style` is from: its own source, else this drawing's file.
+    pub fn style_source(&self, style: Handle) -> StyleSource {
+        let drawing = || StyleSource { version: self.version.clone(), older: self.older_styles };
+        self.style_sources.get(&style).cloned().unwrap_or_else(drawing)
+    }
+
+    /// The kept objects by handle (the first of any that share one). A caller that copies several
+    /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
+    /// [`Foreign::adopt_linked_tree`].
+    pub fn object_index(&self) -> BTreeMap<Handle, &ForeignObject> {
         let mut m = BTreeMap::new();
         for o in &self.objects {
             m.entry(o.handle).or_insert(o);
@@ -400,7 +584,11 @@ impl Foreign {
     pub fn tree(&self, root: Handle) -> Vec<Handle> {
         // Indexed once: a file can keep many objects, and a lookup per pointer would grow with
         // their product.
-        let by_handle = self.object_index();
+        Self::tree_in(&self.object_index(), root)
+    }
+
+    /// [`Foreign::tree`] with the drawing's [`Foreign::object_index`] already built.
+    pub fn tree_in(by_handle: &BTreeMap<Handle, &ForeignObject>, root: Handle) -> Vec<Handle> {
         let mut out = vec![root];
         let mut seen = BTreeSet::from([root]);
         let mut i = 0;
@@ -418,33 +606,70 @@ impl Foreign {
 
     /// Copy the objects of `tree` (see [`Foreign::tree`]) of `src` into this one under the handles
     /// `fresh` (the same order; two more follow for a field list), `owner` taking the place of the
-    /// root's owner. References to objects outside the tree become null. Fields keep a field
-    /// list: this one gets a copy of the source's if it has none.
+    /// root's owner. References ([`is_handle_group`]) to objects outside the tree become null.
+    /// Fields keep a field list: when the tree holds a field, this one gets a copy of the source's
+    /// if it has none.
     pub fn adopt_tree(&mut self, src: &Foreign, tree: &[Handle], fresh: &[Handle], owner: Handle) {
+        self.adopt_linked_tree(src, &src.object_index(), tree, fresh, owner, &BTreeMap::new());
+    }
+
+    /// [`Foreign::adopt_tree`] with `src`'s [`Foreign::object_index`] already built, where a
+    /// reference to something outside the tree that `links` names (an object of the source copied
+    /// along with the tree, such as an entity of the block whose dictionary it is) points at the
+    /// handle `links` gives it instead of becoming null. Returns how many references became null.
+    pub fn adopt_linked_tree(
+        &mut self,
+        src: &Foreign,
+        by_handle: &BTreeMap<Handle, &ForeignObject>,
+        tree: &[Handle],
+        fresh: &[Handle],
+        owner: Handle,
+        links: &BTreeMap<Handle, Handle>,
+    ) -> usize {
         if fresh.len() < tree.len() + 2 {
-            return;
+            return 0;
         }
         let map: BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
-        let by_handle = src.object_index();
         let mut kinds = Vec::new();
+        let mut cleared = 0;
+        // What owns the root in the source: its group 330 outside the `102 {NAME` … `102 }` groups.
+        // A reactor in such a group is another object's handle, and takes `owner` only when it
+        // names that same owner.
+        let root_owner = tree.first().and_then(|r| by_handle.get(r)).and_then(|o| owner_of(&o.tags));
         for (n, h) in tree.iter().enumerate() {
             let Some(o) = by_handle.get(h) else { continue };
             let mut c = (*o).clone();
             let Some(&new) = fresh.get(n) else { continue };
             c.handle = new;
+            let mut in_group = false;
             for t in &mut c.tags {
-                if t.code == 5 {
+                if t.code == 102 {
+                    in_group = t.value.trim().starts_with('{');
+                } else if t.code == 5 {
                     t.value = new.hex();
-                } else if matches!(t.code, 320..=369 | 390..=399) {
-                    let to = Handle::parse_hex(t.value.trim()).and_then(|h| map.get(&h).copied()).or((n == 0 && t.code == 330).then_some(owner));
+                } else if is_handle_group(t.code) {
+                    let old = Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0);
+                    let owns = n == 0 && t.code == 330 && (!in_group || (old.is_some() && old == root_owner));
+                    let to = old.and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied()).or(owns.then_some(owner));
+                    if to.is_none() && old.is_some() {
+                        cleared += 1;
+                    }
                     t.value = to.map_or_else(|| "0".to_string(), Handle::hex);
                 }
             }
             kinds.push(c.kind.clone());
+            if old_visual_style(o) {
+                self.style_sources.insert(new, src.style_source(*h));
+            }
             self.objects.push(c);
         }
-        if let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST")) {
-            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return };
+        // Only a tree that holds a field needs the field list (a block record's dictionary usually
+        // holds none). Asked first: finding the list walks every kept object of both drawings.
+        let has_field = kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"));
+        if has_field
+            && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
+        {
+            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return cleared };
             let mut c = list.clone();
             c.handle = h;
             for t in &mut c.tags {
@@ -468,7 +693,22 @@ impl Foreign {
                 self.classes.extend(src.classes.iter().filter(|c| named(c)).cloned());
             }
         }
+        cleared
     }
+}
+
+/// The handle of the object that owns the one with these `tags`: its first group 330 outside the
+/// `102 {NAME` … `102 }` groups, which hold its reactors.
+fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+    let mut in_group = false;
+    for t in tags {
+        match t.code {
+            102 => in_group = t.value.trim().starts_with('{'),
+            330 if !in_group => return Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where a proxy's class number is: its first group 91 outside the `102 {NAME` … `102 }` groups
@@ -505,6 +745,40 @@ mod tests {
         (k.to_string(), n.to_string())
     }
 
+    /// A style keeps the version of the file it was read from through every copy, in a drawing of
+    /// another version or of none, and each copy has its own.
+    #[test]
+    fn a_copied_visual_style_keeps_the_version_of_its_file() {
+        let tag = |code, value: &str| RawTag { code, value: value.into() };
+        let file = |version: Option<&str>| Foreign {
+            objects: vec![ForeignObject {
+                handle: Handle(0x40),
+                kind: "VISUALSTYLE".into(),
+                tags: vec![tag(5, "40"), tag(330, "20"), tag(100, "AcDbVisualStyle"), tag(71, "1")],
+            }],
+            version: version.map(str::to_string),
+            ..Default::default()
+        };
+        let copy = |to: &mut Foreign, src: &Foreign, from: u64, at: u64| {
+            to.adopt_tree(src, &[Handle(from)], &[Handle(at), Handle(at + 1), Handle(at + 2)], Handle(0x20));
+        };
+        let mut between = Foreign::default();
+        for (n, version) in [Some("AC1024"), Some("AC1032"), None].into_iter().enumerate() {
+            let at = 0x100 * (n as u64 + 1);
+            copy(&mut between, &file(version), 0x40, at);
+            let mut last = file(Some("AC1027"));
+            copy(&mut last, &between, at, 0x90);
+            assert_eq!(last.style_source(Handle(0x90)).version.as_deref(), version);
+            assert_eq!(last.style_source(Handle(0x40)).version.as_deref(), Some("AC1027"), "the drawing's own style");
+        }
+    }
+
+    #[test]
+    fn an_applications_group_gives_a_proxy_no_string_stream() {
+        assert!(proxy_has_string_stream([(100, "AcDbProxyEntity"), (162, "8")]));
+        assert!(!proxy_has_string_stream([(100, "AcDbProxyEntity"), (102, "{ACME"), (162, "8"), (102, "}")]));
+    }
+
     #[test]
     fn rename_rekeys_records_and_targets_of_the_given_kinds_only() {
         let mut f = Foreign::default();
@@ -521,6 +795,197 @@ mod tests {
         assert_eq!(f.targets.get(&Handle(0x10)), Some(&key("BLOCK_RECORD", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x11)), Some(&key("BLOCK", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x12)), Some(&key("LAYER", "DOOR")));
+    }
+
+    fn tag(code: i32, value: &str) -> RawTag {
+        RawTag { code, value: value.to_string() }
+    }
+
+    /// An `ACAD_MATERIAL` dictionary (handle 0x20) with Global (0x21) and Steel (0x22), and an
+    /// unrelated MATERIAL object (0x23) the dictionary doesn't name.
+    fn with_materials() -> Foreign {
+        let material = |h: u64, name: &str| ForeignObject {
+            handle: Handle(h),
+            kind: "MATERIAL".into(),
+            tags: vec![tag(5, &format!("{h:X}")), tag(330, "20"), tag(100, "AcDbMaterial"), tag(1, name), tag(2, "desc 1")],
+        };
+        let dict = ForeignObject {
+            handle: Handle(0x20),
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, "20"), tag(100, "AcDbDictionary"), tag(281, "1"), tag(3, "Global"), tag(350, "21"), tag(3, "Steel"), tag(350, "22")],
+        };
+        Foreign {
+            objects: vec![dict, material(0x21, "Global"), material(0x22, "Steel"), material(0x23, "Steel")],
+            dictionary: vec![("ACAD_MATERIAL".into(), Handle(0x20))],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn materials_are_the_acad_material_entries() {
+        let f = with_materials();
+        assert_eq!(f.materials(), [("Global".to_string(), Handle(0x21)), ("Steel".to_string(), Handle(0x22))]);
+        assert!(Foreign::default().materials().is_empty());
+        // A 3 not followed by a handle group is not an entry.
+        let mut odd = with_materials();
+        odd.objects[0].tags.extend([tag(3, "Loose"), tag(281, "1"), tag(3, "End")]);
+        // Only a key (group 3) names an entry, not another group before a handle.
+        odd.objects[0].tags.extend([tag(2, "NotAKey"), tag(350, "21")]);
+        assert_eq!(odd.materials().len(), 2);
+        // Another named object dictionary entry before it is not the material dictionary.
+        let mut other = with_materials();
+        other.objects.insert(0, ForeignObject { handle: Handle(0x30), kind: "DICTIONARY".into(), tags: vec![tag(3, "Thing"), tag(350, "31")] });
+        other.dictionary.insert(0, ("ACME_THINGS".into(), Handle(0x30)));
+        assert_eq!(other.materials().len(), 2);
+        assert!(!other.rename_material("Thing", "X"));
+        // A key whose handle doesn't read as one is not an entry: neither listed nor renamed.
+        let mut bad = with_materials();
+        bad.objects[0].tags.splice(3..3, [tag(3, "Steel"), tag(350, "ZZ")]);
+        assert_eq!(bad.materials().len(), 2);
+        assert!(bad.rename_material("Steel", "Iron"));
+        assert_eq!(bad.objects[0].tags[3].value, "Steel", "the unreadable entry stays");
+        assert_eq!(bad.materials()[1].0, "Iron");
+    }
+
+    #[test]
+    fn rename_material_changes_the_key_and_the_material_name_only() {
+        let mut f = with_materials();
+        assert!(f.rename_material("steel", "Iron"));
+        assert_eq!(f.materials(), [("Global".to_string(), Handle(0x21)), ("Iron".to_string(), Handle(0x22))]);
+        let name = |f: &Foreign, i: usize| f.objects[i].tags.iter().find(|t| t.code == 1).unwrap().value.clone();
+        assert_eq!(name(&f, 2), "Iron");
+        assert_eq!(name(&f, 1), "Global");
+        assert_eq!(name(&f, 3), "Steel", "a MATERIAL the dictionary doesn't name for it stays");
+        assert_eq!(f.objects[2].tags.last().unwrap().value, "desc 1");
+        assert!(!f.rename_material("Nope", "X"));
+        assert!(!Foreign::default().rename_material("Iron", "X"));
+        // The name is group 1 after the AcDbMaterial marker, not an earlier group 1.
+        let mut g = with_materials();
+        g.objects[2].tags.insert(1, tag(1, "not the name"));
+        assert!(g.rename_material("Steel", "Iron"));
+        assert_eq!(g.objects[2].tags[1].value, "not the name");
+        assert_eq!(g.objects[2].tags[4].value, "Iron");
+    }
+
+    #[test]
+    fn a_material_without_one_name_of_its_own_is_not_renamed() {
+        let unchanged = |f: &mut Foreign, why: &str| {
+            let before = f.clone();
+            assert!(!f.can_rename_material("Steel"), "{why}");
+            assert!(!f.rename_material("Steel", "Iron"), "{why}");
+            assert_eq!(*f, before, "{why}: neither the dictionary key nor any group 1 changes");
+        };
+        let steel = |f: &mut Foreign, tags: Vec<RawTag>| f.objects[2].tags = tags;
+        let mut f = with_materials();
+        assert!(f.can_rename_material("STEEL"));
+        // The dictionary names a handle no kept object has.
+        f.objects.remove(2);
+        unchanged(&mut f, "an unresolved material reference");
+        let mut f = with_materials();
+        f.objects[2].kind = "XRECORD".into();
+        unchanged(&mut f, "the handle names another kind of object");
+        let mut f = with_materials();
+        f.objects.push(ForeignObject { handle: Handle(0x22), kind: "XRECORD".into(), tags: vec![tag(1, "Other")] });
+        unchanged(&mut f, "two objects with the material's handle");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(5, "22"), tag(1, "Steel"), tag(2, "desc")]);
+        unchanged(&mut f, "no AcDbMaterial subclass: a group 1 before it is not the name");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(5, "22"), tag(1, "Steel"), tag(100, "AcDbMaterial"), tag(2, "desc")]);
+        unchanged(&mut f, "the subclass has no group 1");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(100, "AcDbMaterial"), tag(2, "desc"), tag(100, "AcDbLater"), tag(1, "Steel")]);
+        unchanged(&mut f, "a group 1 in a later subclass is not the name");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(1, "Steel")]);
+        unchanged(&mut f, "two names in the subclass");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(100, "AcDbMaterial"), tag(1, "Steel")]);
+        unchanged(&mut f, "two AcDbMaterial subclasses");
+        // With a later subclass that holds a group 1 too, the subclass's own name is the one renamed.
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(1, "Before"), tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(100, "AcDbLater"), tag(1, "After")]);
+        assert!(f.rename_material("Steel", "Iron"));
+        let values: Vec<&str> = f.objects[2].tags.iter().map(|t| t.value.as_str()).collect();
+        assert_eq!(values, ["Before", "AcDbMaterial", "Iron", "AcDbLater", "After"]);
+        assert_eq!(f.materials()[1].0, "Iron");
+    }
+
+    fn kept(handle: u64, kind: &str, tags: &[(i32, &str)]) -> ForeignObject {
+        ForeignObject { handle: Handle(handle), kind: kind.into(), tags: tags.iter().map(|(c, v)| RawTag { code: *c, value: (*v).into() }).collect() }
+    }
+
+    /// Every kind of handle group in a copied tree follows to the copy or becomes null: none keeps
+    /// a handle of the drawing it came from, which would name whatever has that number here.
+    #[test]
+    fn a_copied_tree_keeps_no_handle_of_its_source() {
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &[(5, "40"), (330, "10"), (3, "A"), (360, "41")]));
+        let refs = [(340, "40"), (340, "77"), (480, "40"), (481, "77"), (1001, "APP"), (1005, "40"), (1005, "77")];
+        src.objects.push(kept(0x41, "XRECORD", &[&[(5, "41"), (330, "40")][..], &refs[..]].concat()));
+        let tree = src.tree(Handle(0x40));
+        assert_eq!(tree.len(), 2);
+        let mut ours = Foreign::default();
+        ours.adopt_tree(&src, &tree, &[Handle(0x90), Handle(0x91), Handle(0x92), Handle(0x93)], Handle(0x20));
+        let copy = ours.objects.iter().find(|o| o.handle == Handle(0x91)).expect("the XRECORD is copied");
+        let got: Vec<(i32, &str)> =
+            copy.tags.iter().filter(|t| is_handle_group(t.code) && t.code != 330).map(|t| (t.code, t.value.as_str())).collect();
+        assert_eq!(got, [(340, "90"), (340, "0"), (480, "90"), (481, "0"), (1005, "90"), (1005, "0")]);
+    }
+
+    /// A root's reactor is another object's handle: one that names nothing copied is cleared and
+    /// counted, and only one that names the root's own owner becomes the copy's owner.
+    #[test]
+    fn a_copied_roots_reactors_do_not_become_its_owner() {
+        let mut src = Foreign::default();
+        let reactors = [(102, "{ACAD_REACTORS"), (330, "10"), (330, "77"), (102, "}")];
+        src.objects.push(kept(0x40, "DICTIONARY", &[&[(5, "40")][..], &reactors[..], &[(330, "10"), (3, "A")][..]].concat()));
+        let mut ours = Foreign::default();
+        let fresh = [Handle(0x90), Handle(0x91), Handle(0x92)];
+        let cleared = ours.adopt_linked_tree(&src, &src.object_index(), &[Handle(0x40)], &fresh, Handle(0x20), &BTreeMap::new());
+        let got: Vec<&str> = ours.objects.iter().flat_map(|o| &o.tags).filter(|t| t.code == 330).map(|t| t.value.as_str()).collect();
+        assert_eq!((got, cleared), (vec!["20", "0", "20"], 1));
+    }
+
+    /// A tree past the cap on its size is cut short, and each link to a part left out is cleared
+    /// and counted, so the loss shows in the count.
+    #[test]
+    fn a_tree_over_the_cap_counts_what_it_leaves_out() {
+        let children: Vec<String> = (0..5000u64).map(|i| format!("{:X}", 0x1000 + i)).collect();
+        let mut root = vec![(5, "40"), (330, "10")];
+        root.extend(children.iter().map(|h| (360, h.as_str())));
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &root));
+        for (h, hex) in (0x1000u64..).zip(&children) {
+            src.objects.push(kept(h, "XRECORD", &[(5, hex), (330, "40")]));
+        }
+        let tree = src.tree(Handle(0x40));
+        assert_eq!(tree.len(), 4096);
+        let fresh: Vec<Handle> = (0..tree.len() as u64 + 2).map(|i| Handle(0x9000 + i)).collect();
+        let mut ours = Foreign::default();
+        let cleared = ours.adopt_linked_tree(&src, &src.object_index(), &tree, &fresh, Handle(0x20), &BTreeMap::new());
+        assert_eq!((ours.objects.len(), cleared), (4096, 5001 - 4096));
+    }
+
+    /// The source's field list comes along with a tree that holds a field, and not with one that
+    /// holds none (a block record's dictionary): a stray list would name fields that aren't here.
+    #[test]
+    fn only_a_tree_with_a_field_brings_the_field_list() {
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &[(5, "40"), (330, "10"), (3, "A"), (360, "41")]));
+        src.objects.push(kept(0x41, "XRECORD", &[(5, "41"), (330, "40"), (1, "data")]));
+        src.objects.push(kept(0x50, "DICTIONARY", &[(5, "50"), (330, "11"), (3, "TEXT"), (360, "51")]));
+        src.objects.push(kept(0x51, "FIELD", &[(5, "51"), (330, "50"), (1, "_text")]));
+        src.objects.push(kept(0x60, "FIELDLIST", &[(5, "60"), (330, "C"), (330, "51")]));
+        let lists = |f: &Foreign| f.objects.iter().filter(|o| o.kind == "FIELDLIST").count();
+        let mut ours = Foreign::default();
+        let fresh: Vec<Handle> = (0x90..0x94).map(Handle).collect();
+        ours.adopt_tree(&src, &src.tree(Handle(0x40)), &fresh, Handle(0x20));
+        assert_eq!((lists(&ours), ours.dictionary.len()), (0, 0), "no field, no field list");
+        let fresh: Vec<Handle> = (0xA0..0xA4).map(Handle).collect();
+        ours.adopt_tree(&src, &src.tree(Handle(0x50)), &fresh, Handle(0x21));
+        assert_eq!(lists(&ours), 1, "a field brings the list");
+        assert!(ours.dictionary.iter().any(|(k, _)| k == "ACAD_FIELDLIST"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle, Space};
-use cadcraft_engine::geom::{Bounds2, Vec2};
+use cadcraft_engine::geom::{Bounds2, PolyVertex, Vec2};
 use cadcraft_engine::render;
 use cadcraft_engine::select::pick;
 use serde_json::json;
@@ -265,6 +265,37 @@ fn block_fills_are_hit_on_their_closed_outline() {
     assert!(crossing(144.0, 99.0, 146.0, 101.0).is_empty(), "between the fills");
 }
 
+/// However many triangles a block's solid hatch is drawn with, the reference is hit on the hatch's
+/// boundary, not on its bounding box, and a fence inside the fill crosses nothing (#3910).
+#[test]
+fn a_very_large_block_fill_is_not_hit_on_its_bounding_box() {
+    use cadcraft_engine::select::{select_fence, select_window};
+    let mut s = Session::new();
+    let r = s.execute("rectang", &json!({"p1": [500, 0], "p2": [510, 10]})).unwrap()["handle"].clone();
+    let made = s.execute("hatch", &json!({"handles": [r], "pattern": "SOLID"})).unwrap()["handle"].clone();
+    let made = Handle::parse_hex(made.as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(mut hatch) = s.doc().unwrap().entity(made).unwrap().kind.clone() else { unreachable!() };
+    // An L, empty at the top right, with a finely toothed left side: two triangles for each tooth.
+    let teeth = 120_000;
+    let corners = [(0.0, 0.0), (400.0, 0.0), (400.0, 200.0), (200.0, 200.0), (200.0, 400.0)];
+    let left = (0..teeth).map(|i| (0.0005 * f64::from(i % 2), 400.0 - 400.0 * f64::from(i) / f64::from(teeth)));
+    hatch.loops[0].vertices = corners.into_iter().chain(left).map(|(x, y)| PolyVertex { p: Vec2::new(x, y), ..Default::default() }).collect();
+    hatch.loops[0].sources.clear();
+    hatch.associative = false;
+    let big = s.add_entity(EntityKind::Hatch(hatch)).unwrap();
+    s.execute("block", &json!({"name": "Big", "base": [0, 0], "handles": [big.hex()]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Big", "at": [1000, 0]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let crossing = |x: f64, y: f64| select_window(d, &Space::Model, Bounds2::new(Vec2::new(x, y), Vec2::new(x, y)).expand(0.5), true);
+    assert_eq!(crossing(1400.0, 100.0), [h], "over the right edge");
+    assert!(crossing(1400.0, 300.0).is_empty(), "in the empty corner, over the right side of the bounding box");
+    let inside = [Vec2::new(1050.0, 20.0), Vec2::new(1150.0, 380.0)];
+    assert!(select_fence(d, &Space::Model, &inside).is_empty(), "inside the fill");
+    // The fence kept the reference's lines alone, at the tolerance this window has too.
+    assert_eq!(select_window(d, &Space::Model, Bounds2::from_points(inside), true), [h], "a window inside the fill");
+}
+
 /// A block reference is picked on its attributes only where ATTDISP shows them, as they are drawn:
 /// Normal shows the visible attribute, ON also the invisible one, OFF neither.
 #[test]
@@ -416,6 +447,167 @@ fn a_crossing_polygon_inside_a_block_wipeout_selects_the_reference() {
     assert_eq!(select_window(d, &Space::Model, bx, true), [h], "a crossing window");
     let poly = [Vec2::new(124.0, 104.0), Vec2::new(126.0, 104.0), Vec2::new(125.0, 106.0)];
     assert_eq!(select_polygon(d, &Space::Model, &poly, true), [h], "a crossing polygon");
+}
+
+/// Text in a block reference nested in another block (the copy drawn through each level's
+/// placement) picks the outer reference inside its box, as text one level up does.
+#[test]
+fn text_of_a_nested_block_reference_is_picked_inside_its_box() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    let l = s.execute("line", &json!({"points": [[0, 0], [10, 10]]})).unwrap()["handles"][0].clone();
+    let inner = s.execute("insert", &json!({"name": "Word", "at": [20, 0], "rotation": 90})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [l, inner]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Holder", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    // The word's box, turned a quarter with the inner reference and moved with both.
+    let mut text = text_def(d, "Word");
+    text.rotation += std::f64::consts::FRAC_PI_2;
+    text.insert = (text.insert.xy().rotate(std::f64::consts::FRAC_PI_2) + Vec2::new(120.0, 100.0)).to3(0.0);
+    let (gap, corners) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the nested text");
+    assert_eq!(pick(d, &Space::Model, gap + (corners[2] - corners[0]) * 2.0, 0.01), None, "well past the nested text");
+}
+
+/// Nested text with "Match orientation to layout" on is drawn upright whatever its stored
+/// rotation, so it is picked inside its upright box, not inside the box its stored rotation
+/// would turn.
+#[test]
+fn nested_text_matching_layout_orientation_is_picked_upright() {
+    use cadcraft_engine::doc::RawTag;
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I", "rotation": 90})).unwrap()["handle"].clone();
+    let th = Handle::parse_hex(t.as_str().unwrap()).unwrap();
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    s.doc_mut().unwrap().modify_entity(th, |e| e.common.xdata = vec![tag(1001, "AcadAnnoPO"), tag(1070, "1")]).unwrap();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    let l = s.execute("line", &json!({"points": [[0, -20], [40, 20]]})).unwrap()["handles"][0].clone();
+    let inner = s.execute("insert", &json!({"name": "Word", "at": [20, 0]})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [l, inner]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Holder", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Word");
+    text.insert = (text.insert.xy() + Vec2::new(120.0, 100.0)).to3(0.0);
+    let mut upright = text.clone();
+    upright.rotation = 0.0;
+    let (gap, _) = turned_box(d, &upright);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the upright text");
+    let (turned_gap, _) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, turned_gap, 0.01), None, "inside the box the stored rotation would turn");
+}
+
+/// A block's own text is still picked inside its box when a block array nested after it has
+/// more text than one pick looks at: the text past the limit is left out, not the text before it.
+#[test]
+fn block_text_is_picked_inside_its_box_beside_a_huge_nested_array() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Dot", "base": [0, 0], "handles": [t]})).unwrap();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let grid = s
+        .execute("minsert", &json!({"name": "Dot", "at": [0, -1000], "rows": 10, "columns": 10000, "rowSpacing": -10, "columnSpacing": 10}))
+        .unwrap()["handle"]
+        .clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [word, grid]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Holder", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Holder");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
+}
+
+/// The same with the array listed before the text in the block: a block's own text is boxed
+/// before the references nested in it, whatever their order.
+#[test]
+fn block_text_is_picked_inside_its_box_after_a_huge_nested_array() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Dot", "base": [0, 0], "handles": [t]})).unwrap();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let grid = s
+        .execute("minsert", &json!({"name": "Dot", "at": [0, -1000], "rows": 10, "columns": 10000, "rowSpacing": -10, "columnSpacing": 10}))
+        .unwrap()["handle"]
+        .clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [grid, word]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Holder", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Holder");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
+}
+
+/// Every copy of a block array keeps its own text boxed when the block also holds a huge nested
+/// array: the nested references take their work after the boxes of all copies are placed.
+#[test]
+fn every_copy_of_a_block_array_keeps_its_text_boxed_beside_a_huge_nested_array() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Dot", "base": [0, 0], "handles": [t]})).unwrap();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let grid = s
+        .execute("minsert", &json!({"name": "Dot", "at": [0, -1000], "rows": 10, "columns": 10000, "rowSpacing": -10, "columnSpacing": 10}))
+        .unwrap()["handle"]
+        .clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [word, grid]})).unwrap();
+    let r =
+        s.execute("minsert", &json!({"name": "Holder", "at": [100, 100], "rows": 1, "columns": 2, "rowSpacing": 0, "columnSpacing": 500})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    for (copy, dx) in [(1, 100.0), (2, 600.0)] {
+        let mut text = text_def(d, "Holder");
+        text.insert = (text.insert.xy() + Vec2::new(dx, 100.0)).to3(0.0);
+        let (gap, _) = turned_box(d, &text);
+        assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text in copy {copy}");
+    }
+}
+
+/// A huge block array whose block holds only a nested reference (no box of its own to place) is
+/// picked in bounded time: every copy walked takes work.
+#[test]
+fn a_huge_block_array_of_a_nested_reference_is_picked_in_bounded_time() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    let inner = s.execute("insert", &json!({"name": "Word", "at": [0, 0]})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [inner]})).unwrap();
+    let r = s
+        .execute("minsert", &json!({"name": "Holder", "at": [100, 100], "rows": 10000, "columns": 10000, "rowSpacing": 10, "columnSpacing": 10}))
+        .unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Word");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    let started = std::time::Instant::now();
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the first copy's text");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "the pick walks only the work it is allowed");
+}
+
+/// A block of 100,000 or more objects keeps its own text boxed wherever the text is listed: the
+/// block's own objects are scanned whole, not against the work the nested blocks may take.
+#[test]
+fn text_after_a_hundred_thousand_objects_of_a_block_is_picked_inside_its_box() {
+    let mut s = Session::new();
+    let points: Vec<_> = (0..=100_000).map(|i| json!([f64::from(i) * 0.001, 500])).collect();
+    let lines = s.execute("line", &json!({"points": points})).unwrap()["handles"].clone();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let mut handles = lines.as_array().unwrap().clone();
+    handles.push(word);
+    s.execute("block", &json!({"name": "Big", "base": [0, 0], "handles": handles})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Big", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Big");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
 }
 
 /// The handle a drawing command reports for the one object it added.
