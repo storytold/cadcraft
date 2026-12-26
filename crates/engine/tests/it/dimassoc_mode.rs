@@ -1,6 +1,6 @@
 //! DIMASSOC 1 creates dimension objects without coupling them to source geometry; 2 couples them.
-use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Dimension, EntityKind, Handle};
+use cadcraft_engine::{Input, Session};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -669,4 +669,46 @@ fn a_radius_dimension_goes_into_the_joined_polyline() {
         let after = dimension(&s, d);
         assert!((after.measurement - 10.0).abs() < 1e-6, "{what}: {after:?}");
     }
+}
+
+/// Undo of a PEDIT Join leaves alone the dimension of an object that was picked but not joined.
+#[test]
+fn pedit_join_undo_keeps_a_later_change_to_an_object_it_did_not_take() {
+    let mut s = Session::new();
+    let (_, d) = half_circle(&mut s);
+    for x in [-60, -50] {
+        s.execute("pline", &json!({"points": [[x, 0], [x + 10, 0]]})).unwrap();
+    }
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::LwPolyline(_))).count();
+    s.start("pedit").unwrap();
+    for i in [
+        Input::Point(Vec2::new(-55.0, 0.0)),
+        Input::Keyword("Join".into()),
+        Input::Point(Vec2::new(-45.0, 0.0)),
+        Input::Point(Vec2::new(1.4644661, -3.5355339)),
+        Input::Enter,
+    ] {
+        s.input(i).unwrap();
+    }
+    assert_eq!(lines(&s), 2, "two are joined and the arc is not");
+    s.execute("dimdisassociate", &json!({"handles": [d.hex()]})).unwrap();
+    s.input(Input::Keyword("Undo".into())).unwrap();
+    assert_eq!(lines(&s), 3, "the join is undone");
+    assert!(dimension(&s, d).assoc.is_empty(), "{:?}", dimension(&s, d).assoc);
+}
+
+/// While a block is edited in place, JOIN of objects in the working set works though a dimension on
+/// one of them is outside it.
+#[test]
+fn a_join_in_place_works_with_a_dimension_outside_the_working_set() {
+    let mut s = Session::new();
+    let (pl, _) = half_circle(&mut s);
+    let line = handle(&s.execute("pline", &json!({"points": [[-10, 0], [0, 0]]})).unwrap());
+    let c = handle(&s.execute("circle", &json!({"center": [100, 0], "radius": 1})).unwrap());
+    s.execute("block", &json!({"name": "B", "base": [100, 0], "handles": [c.hex()]})).unwrap();
+    let ins = handle(&s.execute("insert", &json!({"name": "B", "at": [100, 50]})).unwrap());
+    s.execute("refedit", &json!({"handle": ins.hex()})).unwrap();
+    s.execute("refset", &json!({"add": [pl.hex(), line.hex()]})).unwrap();
+    s.execute("join", &json!({"handles": [line.hex(), pl.hex()]})).unwrap();
+    assert!(s.doc().unwrap().entity(pl).is_none(), "joined");
 }

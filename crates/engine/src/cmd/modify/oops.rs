@@ -52,6 +52,10 @@ impl Erased {
         self.0.len()
     }
 
+    pub(crate) fn has(&self, h: Handle) -> bool {
+        self.0.iter().any(|t| t.entity.handle == h)
+    }
+
     /// Whether every one of the objects can come back.
     pub(crate) fn can_all_return(&self, s: &Session) -> Result<bool> {
         let editing = s.state()?.block_edit.as_ref().map(|b| b.name.as_str());

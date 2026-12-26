@@ -1048,10 +1048,8 @@ impl Interactive for PeditM {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
                     let before = self.history.len();
                     self.snapshot(s);
-                    // The dimensions of the objects that go into it come back with them.
-                    if let (Some((_, links)), Ok(d)) = (self.history.last_mut(), s.doc()) {
-                        links.extend(hs.iter().filter(|o| **o != h).flat_map(|o| crate::assoc::arc_links(d, *o)));
-                    }
+                    let d = s.doc()?;
+                    let links: Vec<_> = hs.iter().filter(|o| **o != h).map(|o| (*o, crate::assoc::arc_links(d, *o))).collect();
                     let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
                         Ok(joined) => joined,
                         Err(e) => {
@@ -1061,6 +1059,10 @@ impl Interactive for PeditM {
                     };
                     let n = joined.len();
                     if n > 0 {
+                        // The dimensions of the objects that went into it come back with them.
+                        if let Some((_, back)) = self.history.last_mut() {
+                            back.extend(links.into_iter().filter(|(o, _)| joined.has(*o)).flat_map(|(_, l)| l));
+                        }
                         self.joined.push((self.history.len(), joined));
                     } else {
                         // Nothing changed, so there is no step to undo.

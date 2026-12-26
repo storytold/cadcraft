@@ -272,8 +272,13 @@ pub(crate) fn arc_links(d: &Drawing, h: Handle) -> Links {
         .collect()
 }
 
+/// Put `links` on their dimensions, leaving out those outside the working set of a block edited in
+/// place: REFEDIT undoes a command that changes anything there.
 pub(crate) fn restore_links(d: &mut Drawing, links: Links) {
     for (dh, assoc) in links {
+        if crate::cmd::blocks::refedit::locked(d, dh) {
+            continue;
+        }
         let _ = d.modify_entity(dh, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
                 dm.assoc = assoc;
