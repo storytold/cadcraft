@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::super::bad;
 use crate::cmd::blocks::block_entry;
-use crate::cmd::blocks::purge::{is_linetype_override, linetypes_inside, override_name};
+use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, linetypes_inside, override_name};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -57,8 +57,8 @@ fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mu
 }
 
 /// Point everything that names linetype `from` at `to`: layers and their saved copies, CELTYPE,
-/// dimension and multiline styles, and objects with the names inside them (the ones PURGE counts:
-/// attributes, dimension overrides and a multiline's copy of its style).
+/// the header's dimension variables, dimension and multiline styles, and objects with the names inside them (the ones PURGE counts:
+/// attributes, dimension and leader overrides and a multiline's copy of its style).
 pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()> {
     let fix = |n: &mut String| {
         if n.trim().eq_ignore_ascii_case(from) {
@@ -68,27 +68,31 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
     d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
     d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
     crate::cmd::layer::rename_linetype_in_copies(d, from, to);
-    if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(from) {
-        d.header.set_str("CELTYPE", to);
+    // The dimension variables with their style: one left behind would count as an override of it.
+    for var in std::iter::once("CELTYPE").chain(DIM_LINETYPE_VARS) {
+        if d.header.str(var, "").trim().eq_ignore_ascii_case(from) {
+            d.header.set_str(var, to);
+        }
     }
     for t in d.dim_styles.iter_mut() {
         [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2].into_iter().for_each(fix);
     }
     d.mline_styles.iter_mut().flat_map(|t| t.elements.iter_mut()).for_each(|e| fix(&mut e.linetype));
     let uses = |e: &Entity| std::iter::once(&e.common.linetype).chain(&linetypes_inside(e)).any(|n| n.trim().eq_ignore_ascii_case(from));
+    let in_overrides = |o: &mut serde_json::Map<String, serde_json::Value>| {
+        for (_, v) in o.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
+            if override_name(v).is_some_and(|n| n.eq_ignore_ascii_case(from)) {
+                *v = json!(to);
+            }
+        }
+    };
     let repoint = |e: &mut Entity| {
         fix(&mut e.common.linetype);
         let attribs = match &mut e.kind {
             EntityKind::Insert(i) => &mut i.attribs[..],
             EntityKind::MLeader(m) => m.block.as_mut().map_or(&mut [][..], |b| &mut b.attribs[..]),
-            EntityKind::Dimension(dm) => {
-                for (_, v) in dm.overrides.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
-                    if override_name(v).is_some_and(|n| n.eq_ignore_ascii_case(from)) {
-                        *v = json!(to);
-                    }
-                }
-                return;
-            }
+            EntityKind::Dimension(dm) => return in_overrides(&mut dm.overrides),
+            EntityKind::Leader(l) => return in_overrides(&mut l.overrides),
             EntityKind::MLine(m) => {
                 m.def.elements.iter_mut().for_each(|e| fix(&mut e.linetype));
                 return;
