@@ -517,3 +517,26 @@ fn a_hatch_on_a_copied_layout_follows_the_boundary_there() {
     assert!(close(bounds(&on_copy).min.y, 15.0), "{:?}", bounds(&on_copy));
     assert_eq!(on_copy.loops.len(), 2, "the island is still there");
 }
+
+/// A hatch lies at the height of its boundary, picked or selected, associative or not; between
+/// objects at different heights it lies on the ground.
+#[test]
+fn a_hatch_lies_at_the_height_of_its_boundary() {
+    let at = |z: f64, p: Value| {
+        let mut s = Session::new();
+        let outer = handle(&s.execute("pline", &json!({"points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true})).unwrap());
+        let island = handle(&s.execute("circle", &json!({"center": [5, 5], "radius": 2})).unwrap());
+        s.execute("change", &json!({"handles": [outer], "elevation": 9})).unwrap();
+        s.execute("change", &json!({"handles": [island], "elevation": z})).unwrap();
+        let mut p = p;
+        if p.get("points").is_none() {
+            p["handles"] = json!([outer, island]);
+        }
+        let h = s.execute("hatch", &p).unwrap();
+        hatch(&s, h["handles"][0].as_str().unwrap()).elevation
+    };
+    for p in [json!({}), json!({"points": [[1, 1]]}), json!({"associative": false})] {
+        assert_eq!(at(9.0, p.clone()), 9.0, "{p}");
+        assert_eq!(at(4.0, p.clone()), 0.0, "{p}: boundaries at two heights");
+    }
+}
