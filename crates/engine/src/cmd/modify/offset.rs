@@ -102,12 +102,16 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
 }
 
 /// Whether `side` is left of the path `segs`, judged at the point nearest it. At a vertex the two
-/// segments meeting there are equally near, so the side is judged against their mean direction.
+/// segments meeting there are equally near, so the side is judged against their mean direction, or
+/// where the path turns straight back, by which side of the narrow gap between them it is on.
 fn picked_left(segs: &[Segment], closed: bool, side: Vec2) -> Option<bool> {
     // Zero-length segments have no direction.
     let segs: Vec<&Segment> = segs.iter().filter(|s| s.len() > 1e-12).collect();
     let (i, seg) = segs.iter().enumerate().min_by(|(_, a), (_, b)| a.closest(side).dist(side).total_cmp(&b.closest(side).dist(side)))?;
     let c = seg.closest(side);
+    // An open path whose ends meet goes on across them too.
+    let closed =
+        closed || matches!((segs.first(), segs.last()), (Some(a), Some(b)) if segs.len() > 1 && a.start().dist(b.end()) <= 1e-9 * (1.0 + a.len()));
     let tangent_at = |s: &Segment, p: Vec2| match s {
         Segment::Line(l) => l.dir(),
         Segment::Arc { arc, ccw } => {
@@ -115,7 +119,7 @@ fn picked_left(segs: &[Segment], closed: bool, side: Vec2) -> Option<bool> {
             if *ccw { r } else { -r }
         }
     };
-    let mut t = tangent_at(seg, c);
+    let own = tangent_at(seg, c);
     let n = segs.len();
     let near = |p: Vec2| c.dist(p) <= 1e-9 * (1.0 + seg.len());
     let prev = if i > 0 {
@@ -132,14 +136,27 @@ fn picked_left(segs: &[Segment], closed: bool, side: Vec2) -> Option<bool> {
     } else {
         None
     };
-    if near(seg.start())
+    // The segments before and after the vertex, when the nearest point is one.
+    let (before, after) = if near(seg.start())
         && let Some(s) = prev
     {
-        t += tangent_at(s, s.end());
+        (*s, *seg)
     } else if near(seg.end())
         && let Some(s) = next
     {
-        t += tangent_at(s, s.start());
+        (*seg, *s)
+    } else {
+        return Some(own.cross(side - c) > 0.0);
+    };
+    let mut t = tangent_at(before, before.end()) + tangent_at(after, after.start());
+    if t.len() < 1e-6 {
+        // Straight back: the directions cancel, so take the way across the gap, from a point on
+        // the segment before the vertex to one as far from it on the segment after.
+        let d = 1e-3 * before.len().min(after.len());
+        t = (after.at(d / after.len()) - c).normalized() - (before.at(1.0 - d / before.len()) - c).normalized();
+        if t.len() < 1e-9 {
+            t = own; // A line folded back on itself.
+        }
     }
     Some(t.cross(side - c) > 0.0)
 }

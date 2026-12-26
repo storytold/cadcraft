@@ -109,3 +109,39 @@ fn offset_of_a_closed_spline_goes_to_the_picked_side() {
         assert!((grow - want).abs() < 0.1, "pick {side:?}: the copy's left edge moved by {grow}, expected {want}");
     }
 }
+
+/// A line whose end an arc leaves straight back, below it: the two directions cancel at (10,0), so
+/// the side is the one the pick is on of the narrow gap between them.
+#[test]
+fn offset_picked_beyond_a_vertex_the_path_turns_back_at_goes_to_the_picked_side() {
+    // Above the line and beyond the tip, all outside the gap.
+    for side in [Vec2::new(11.0, 1.0), Vec2::new(10.0, 1.0), Vec2::new(11.0, -1.0)] {
+        let mut s = Session::new();
+        let p = handle(&s.execute("pline", &json!({"vertices": [[0, 0], {"p": [10, 0], "bulge": 1}, [10, -6]]})).unwrap());
+        let o = offset_poly(&mut s, p, side);
+        assert!((o[0].y - 0.5).abs() < 1e-9, "pick {side:?}: copy starts at {:?}, in the gap", o[0]);
+    }
+}
+
+/// A path that comes back over itself has no gap: the nearest segment's own direction counts.
+#[test]
+fn offset_picked_above_a_folded_line_goes_above() {
+    let mut s = Session::new();
+    let p = handle(&s.execute("pline", &json!({"vertices": [[0, 0], [10, 0], [4, 0]]})).unwrap());
+    let o = offset_poly(&mut s, p, Vec2::new(11.0, 1.0));
+    assert!((o[0].y - 0.5).abs() < 1e-9, "copy starts at {:?}", o[0]);
+}
+
+/// The closed triangle drawn as an open polyline that ends where it starts.
+#[test]
+fn offset_of_an_open_polyline_whose_ends_meet_goes_to_the_picked_side() {
+    for (side, outside) in [(Vec2::new(10.3, -2.0), true), (Vec2::new(12.0, 0.5), true), (Vec2::new(3.0, 3.0), false)] {
+        let mut s = Session::new();
+        let p = handle(&s.execute("pline", &json!({"vertices": [[10, 0], [0, 10], [0, 0], [10, 0]]})).unwrap());
+        let o = offset_poly(&mut s, p, side);
+        // The side along x = 0, moved out or in.
+        let min_x = o.iter().fold(f64::MAX, |m, v| m.min(v.x));
+        let moved = if outside { min_x < 0.0 } else { min_x > 0.0 };
+        assert!(moved, "pick {side:?}: copy reaches x = {min_x}");
+    }
+}
