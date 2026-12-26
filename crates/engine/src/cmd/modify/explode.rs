@@ -171,19 +171,21 @@ fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: 
     }
 }
 
-fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
+fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
+    // The lines are apart, and as high, as they are drawn, also when the MTEXT is stored without a height.
+    let height = d.mtext_height(m);
     cadcraft_fonts::plain_mtext(&m.contents)
         .split('\n')
         .enumerate()
         .map(|(i, l)| {
-            let at = m.insert.xy() + Vec2::from_angle(m.rotation - std::f64::consts::FRAC_PI_2) * (m.height * (1.0 + 5.0 / 3.0 * i as f64));
+            let at = m.insert.xy() + Vec2::from_angle(m.rotation - std::f64::consts::FRAC_PI_2) * (height * (1.0 + 5.0 / 3.0 * i as f64));
             Entity {
                 handle: Handle(0),
                 common: e.common.clone(),
                 kind: EntityKind::Text(cadcraft_doc::Text {
                     insert: v3(at),
                     align_pt: None,
-                    height: m.height,
+                    height,
                     value: l.into(),
                     rotation: m.rotation,
                     width_factor: 1.0,
@@ -367,7 +369,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                 .then(|| faces.into_iter().map(|f| Entity { handle: Handle(0), common: e.common.clone(), kind: EntityKind::Face3d(f) }).collect())
         }
         EntityKind::MLine(m) => Some(crate::cmd::draw2::mline::explode(e, m)),
-        EntityKind::MText(m) => Some(explode_mtext(e, m)),
+        EntityKind::MText(m) => Some(explode_mtext(d, e, m)),
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),

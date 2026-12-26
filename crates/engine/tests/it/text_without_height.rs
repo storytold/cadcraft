@@ -132,6 +132,26 @@ fn exploding_a_scaled_block_keeps_the_size_of_a_text_without_a_height() {
     }
 }
 
+/// The lines of an exploded MTEXT are where they were, not on top of each other.
+#[test]
+fn exploding_an_mtext_without_a_height_keeps_its_lines_apart() {
+    let lines = |stored: f64| {
+        let (mut s, hs) = drawing();
+        let set = |e: &mut cadcraft_engine::doc::Entity| {
+            let EntityKind::MText(t) = &mut e.kind else { panic!("an MTEXT") };
+            t.height = stored;
+            t.contents = "One\\PTwo".into();
+        };
+        s.doc_mut().unwrap().modify_entity(handle(&hs[1]), set).unwrap();
+        let made = s.execute("explode", &json!({ "handles": [hs[1]] })).unwrap();
+        let texts: Vec<_> = made["handles"].as_array().unwrap().iter().map(|h| kind(&s, h.as_str().unwrap())).collect();
+        assert_eq!(texts.len(), 2);
+        texts
+    };
+    // The style's height is 4.
+    assert_eq!(lines(0.0), lines(4.0));
+}
+
 /// Moved, turned, mirrored or scaled by 1, the text keeps having no height of its own, and a save writes what was read.
 #[test]
 fn a_text_that_is_not_scaled_stays_without_a_height() {
