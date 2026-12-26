@@ -58,6 +58,16 @@ impl Interactive for Guarded {
         self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.picks_raw_vertex())).unwrap_or(false)
     }
 
+    fn exclusive_undo_batch(&self) -> bool {
+        if self.broken.get().is_some() {
+            return true;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.exclusive_undo_batch())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in undo batch"));
+            true
+        })
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
@@ -79,6 +89,9 @@ impl Interactive for Guarded {
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))
+    }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.adopt_clipboard(s))).unwrap_or(false)
     }
     fn cancelled(&mut self, s: &mut Session) {
         if self.broken.get().is_none()
