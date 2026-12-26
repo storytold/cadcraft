@@ -99,7 +99,8 @@ pub fn deliver(name: &str, _mime: &str, bytes: &[u8], delivery: Delivery) -> Res
 }
 
 /// The `cadcraft:open` payload, `{ name, bytes }` where `bytes` holds a drawing: it opens like a
-/// file picked with File › Open or dropped on the window, with the host's file as its own. The crate has cleaned the name (and cut
+/// file picked with File › Open or dropped on the window, with the host's file as
+/// its own. The crate has cleaned the name (and cut
 /// it to 255 characters); a blank one comes as `document` and becomes `Drawing.dxf`. An oversized
 /// drawing is refused before it is copied.
 fn receive_open(name: &str, data: &FileData, inbox: &crate::upload::Inbox) {

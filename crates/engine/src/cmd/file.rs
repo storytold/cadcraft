@@ -1039,8 +1039,8 @@ pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
     Ok(d)
 }
 
-/// Put saved bytes in the file at `path`. The file is replaced atomically ([`crate::atomic_write`]: a fresh temporary file
-/// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
+/// Put saved bytes in the file at `path`. The file is replaced atomically
+/// ([`crate::atomic_write`]: a fresh temporary file beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
 #[cfg(not(target_arch = "wasm32"))]
