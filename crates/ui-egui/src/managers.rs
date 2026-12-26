@@ -1367,8 +1367,11 @@ fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
 fn svg_plots_at_one(d: &cadcraft_doc::Drawing, layout: &str, page: &cadcraft_doc::PageSetup, devices: &[cadcraft_doc::PlotterConfig]) -> bool {
     use cadcraft_render::paper::saved_plot;
     let svg = devices.iter().any(|d| d.name.eq_ignore_ascii_case(page.device.trim()) && d.output.as_str() == "svg");
-    // The Plot dialog's `page` has the plot area of the whole sheet; the window is the layout's own.
-    svg && (page.scale_to_fit || saved_plot(page).scale.is_some()) && d.layout(layout).is_some_and(|l| saved_plot(&l.page).window.is_none())
+    let window = |page: &cadcraft_doc::PageSetup| saved_plot(page).window.is_some();
+    // The Plot dialog's `page` has the plot area of the whole sheet: it plots over the layout's own
+    // window only with the fit on.
+    let windowed = window(page) || (page.scale_to_fit && d.layout(layout).is_some_and(|l| window(&l.page)));
+    svg && !windowed && (page.scale_to_fit || saved_plot(page).scale.is_some())
 }
 
 /// What a dialog says when [`svg_plots_at_one`].
