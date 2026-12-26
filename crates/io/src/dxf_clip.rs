@@ -260,9 +260,13 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     // Expand a 2-corner rectangle to 4 corners whenever the net transform from boundary space
     // to block space turns or shears it: in the block it is not a rectangle along the axes.
     let rotated_rect;
-    let net_rotated = net.b.abs() > 1e-9 || net.c.abs() > 1e-9;
+    // Judged by what it does to the rectangle's sides, so the scale of the matrices doesn't matter.
+    let turns = |a: Vec2, b: Vec2| {
+        let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        net.c.abs() * h > 1e-9 * net.a.abs() * w || net.b.abs() * w > 1e-9 * net.d.abs() * h
+    };
     let outline = match raw_outline {
-        [a, b] if net_rotated => {
+        [a, b] if turns(*a, *b) => {
             rotated_rect = vec![*a, Vec2::new(b.x, a.y), *b, Vec2::new(a.x, b.y)];
             &rotated_rect[..]
         }
@@ -760,6 +764,20 @@ mod tests {
             let clip = parse_filter(&two, None).unwrap();
             assert_eq!(clip.points.len(), four.points.len());
             assert!(clip.points.iter().zip(&four.points).all(|(p, q)| p.near(*q, 1e-9)), "{scale}");
+        }
+    }
+
+    /// Two corners become four slanted ones however large the boundary's own units are: the terms
+    /// that slant them are then tiny, but what they do to the outline is not.
+    #[test]
+    fn parse_filter_slants_two_corners_in_large_boundary_units() {
+        for scale in [1.0, 1e9] {
+            let shear = Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 }.then(Mat3::scale(scale, scale));
+            let corners = [Vec2::ZERO, Vec2::new(10.0 * scale, 10.0 * scale)];
+            let clip = parse_filter(&make_test_filter(&Mat3::IDENTITY, &shear), Some(&corners)).unwrap();
+            let slanted = [(0.0, 0.0), (10.0, 0.0), (5.0, 10.0), (-5.0, 10.0)];
+            assert_eq!(clip.points.len(), slanted.len(), "{scale}");
+            assert!(clip.points.iter().zip(slanted).all(|(p, q)| p.near(Vec2::new(q.0, q.1), 1e-6)), "{scale}: {clip:?}");
         }
     }
 
