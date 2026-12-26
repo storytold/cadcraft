@@ -48,8 +48,9 @@ fn written(s: &mut Session, params: &Value) -> Vec<(String, Drawing)> {
 }
 
 /// A line with another program's record in its extension dictionary, naming the line itself, a
-/// second line and a third. Synthetic.
-fn with_kept_data(s: &mut Session) {
+/// second line and a third. The file's layer has the next free handle, `seed` if given, as in a file
+/// that numbers its records above its seed. Synthetic.
+fn with_kept_data(s: &mut Session, seed: Option<u64>) {
     let line = |h: &str, x: u8, xdict: &str| format!("0 LINE|5 {h}|{xdict}100 AcDbEntity|8 0|100 AcDbLine|10 0|20 0|30 0|11 {x}|21 0|31 0|");
     let file = [
         "0 SECTION|2 HEADER|9 $ACADVER|1 AC1032|0 ENDSEC|0 SECTION|2 ENTITIES|",
@@ -63,15 +64,25 @@ fn with_kept_data(s: &mut Session) {
     ]
     .concat();
     let dxf: String = file.split_terminator('|').map(|l| l.replacen(' ', "\n", 1) + "\n").collect();
-    *s.doc_mut().unwrap() = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let mut d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    d.handseed = seed.unwrap_or(d.handseed);
+    let (next, layer) = (Handle(d.handseed), ("LAYER".to_string(), "0".to_string()));
+    let kept = std::sync::Arc::make_mut(&mut d.foreign);
+    kept.targets.insert(next, layer);
+    *s.doc_mut().unwrap() = d;
 }
 
 /// -WBLOCK erases the objects it writes, so what another program keeps with them went with it.
 #[test]
 fn written_objects_keep_the_data_of_other_programs() {
-    let mut s = session();
-    with_kept_data(&mut s);
-    for (from, d) in written(&mut s, &json!({ "handles": ["100", "101"] })) {
+    let mut files = Vec::new();
+    // Also past the top of the range of handles, where a damaged file can put the seed.
+    for seed in [None, Some(cadcraft_doc::HANDLE_LIMIT + 1)] {
+        let mut s = session();
+        with_kept_data(&mut s, seed);
+        files.extend(written(&mut s, &json!({ "handles": ["100", "101"] })));
+    }
+    for (from, d) in files {
         let length = |h| if let Some(EntityKind::Line(l)) = d.entity(h).map(|e| &e.kind) { Some((l.b - l.a).len().round()) } else { None };
         let owner = d.model.iter().find(|e| length(e.handle) == Some(1.0)).unwrap().handle;
         let object = |h: Handle| d.foreign.objects.iter().find(|o| o.handle == h);

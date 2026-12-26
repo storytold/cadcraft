@@ -175,12 +175,21 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     d.blocks = src.blocks.clone();
     d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::ZERO));
     // No new handle is one of the source's: a link to an object that is not written names nothing.
-    d.bump_handseed(Handle(src.handseed.saturating_sub(1)));
+    d.handseed = d.handseed.max(src.handseed);
     // The copied blocks keep their objects' handles, so the new ones start above them.
     let kept: Vec<Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.handle)).collect();
     for h in kept {
         d.bump_handseed(h);
     }
+    // Those the source's seed is not above are skipped one by one: its objects in the reserved band,
+    // and the layers, styles and other records of its file. The copies' own data replaces this list.
+    for e in src.model.iter().chain(src.layouts.iter().flat_map(|l| l.entities.iter())) {
+        d.reserve_handle(e.handle);
+    }
+    let mut taken = src.foreign.handles.clone();
+    taken.extend(src.foreign.targets.iter().map(|(h, k)| (*h, k.clone())));
+    taken.extend(src.foreign.objects.iter().map(|o| (o.handle, Default::default())));
+    std::sync::Arc::make_mut(&mut d.foreign).handles = taken;
     let mut ents: Vec<Entity> = ents.collect();
     let copies = renumber(&mut d, &mut ents);
     for mut e in ents {
