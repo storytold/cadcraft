@@ -99,6 +99,7 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
             if let Some(b) = &mut m.block {
                 fix(Sym::Block, &mut b.block);
+                b.attribs.iter_mut().for_each(attrib);
             }
         }
         EntityKind::Table(t) => fix(Sym::TableStyle, &mut t.style),

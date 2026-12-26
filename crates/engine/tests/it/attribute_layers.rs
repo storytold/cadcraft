@@ -1,0 +1,196 @@
+//! A block attribute can sit on a layer of its own: renaming that layer moves it and LAYDEL deletes
+//! it, on block references in model space, layouts and block definitions and in a multileader's
+//! block content (#4668).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Attrib, Drawing, EntityKind, Handle};
+use serde_json::json;
+
+fn handle(v: &serde_json::Value) -> Handle {
+    Handle::parse_hex(v["handle"].as_str().unwrap()).unwrap()
+}
+
+/// Insert "Part" and put its attributes on their layers: OWN on layer TAGS itself (spelled in
+/// another case, as a file can), STAY and OVER on KEEP, FOLLOW on its definition's.
+fn part(s: &mut Session, x: f64) -> Handle {
+    let h = handle(&s.execute("insert", &json!({ "name": "Part", "at": [x, 0] })).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                for a in &mut i.attribs {
+                    a.props.layer = match a.tag.as_str() {
+                        "OWN" => Some("tags".into()),
+                        "FOLLOW" => None,
+                        _ => Some("KEEP".into()),
+                    };
+                }
+            }
+        })
+        .unwrap();
+    h
+}
+
+/// Block "Part" with attributes OWN and STAY defined on layer 0 and, with `defs_on_tags`, FOLLOW and
+/// OVER defined on layer TAGS. References to it in model space, in Layout1 and nested in "Assy".
+fn drawing(defs_on_tags: bool) -> Session {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "TAGS", "color": 3 })).unwrap();
+    s.execute("layer.new", &json!({ "name": "KEEP" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let on_tags: &[&str] = if defs_on_tags { &["FOLLOW", "OVER"] } else { &[] };
+    for (layer, tags) in [("0", ["OWN", "STAY"].as_slice()), ("TAGS", on_tags)] {
+        s.execute("layer.current", &json!({ "name": layer })).unwrap();
+        for tag in tags {
+            s.execute("attdef", &json!({ "tag": tag, "at": [0, 1], "default": "v" })).unwrap();
+        }
+    }
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    s.execute("selectall", &json!({})).unwrap();
+    s.execute("block", &json!({ "name": "Part", "base": [0, 0], "keep": "delete" })).unwrap();
+    let nested = part(&mut s, 0.0);
+    s.execute("block", &json!({ "name": "Assy", "base": [0, 0], "handles": [nested.hex()], "keep": "delete" })).unwrap();
+    part(&mut s, 20.0);
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    part(&mut s, 0.0);
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    s
+}
+
+/// A multileader whose block content is "Part", with the attributes of the model space reference.
+fn add_multileader(s: &mut Session) {
+    let attribs = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) if i.block == "Part" => Some(i.attribs.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let h = handle(&s.execute("mleader", &json!({ "points": [[0, 0], [10, 5]], "block": "Part" })).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::MLeader(m) = &mut e.kind {
+                m.block.as_mut().unwrap().attribs = attribs;
+            }
+        })
+        .unwrap();
+}
+
+/// The attributes of every reference: model space, layouts and block definitions.
+fn attribs(d: &Drawing) -> Vec<Attrib> {
+    let ents = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    ents.flat_map(|e| match &e.kind {
+        EntityKind::Insert(i) => i.attribs.clone(),
+        EntityKind::MLeader(m) => m.block.as_ref().map_or_else(Vec::new, |b| b.attribs.clone()),
+        _ => Vec::new(),
+    })
+    .collect()
+}
+
+/// The layers of the attributes tagged `tag`, one per reference.
+fn layers_of(d: &Drawing, tag: &str) -> Vec<Option<String>> {
+    attribs(d).into_iter().filter(|a| a.tag == tag).map(|a| a.props.layer).collect()
+}
+
+#[test]
+fn renaming_a_layer_moves_the_attributes_on_it() {
+    type Rename = fn(&mut Session);
+    let ways: [(&str, Rename); 4] = [
+        ("rename", |s| drop(s.execute("rename", &json!({ "table": "layer", "from": "TAGS", "to": "LABELS" })).unwrap())),
+        ("layer.set", |s| drop(s.execute("layer.set", &json!({ "name": "TAGS", "newName": "LABELS" })).unwrap())),
+        ("-RENAME", |s| s.script("-RENAME LA TAGS\nLABELS\n").unwrap()),
+        ("-LAYER", |s| s.script("-LAYER R TAGS\nLABELS\n\n").unwrap()),
+    ];
+    for (way, rename) in ways {
+        let mut s = drawing(true);
+        add_multileader(&mut s);
+        let before = attribs(s.doc().unwrap());
+        let undo = s.state().unwrap().undo.len();
+        rename(&mut s);
+        let d = s.doc().unwrap();
+        assert_eq!(layers_of(d, "OWN"), vec![Some("LABELS".to_string()); 4], "{way}");
+        assert_eq!(layers_of(d, "STAY"), vec![Some("KEEP".to_string()); 4], "{way}");
+        assert_eq!(layers_of(d, "FOLLOW"), vec![None; 4], "{way}: still the definition's");
+        assert_eq!(s.state().unwrap().undo.len(), undo + 1, "{way}: one undo step");
+        s.undo().unwrap();
+        assert_eq!(attribs(s.doc().unwrap()), before, "{way}");
+    }
+}
+
+#[test]
+fn laydel_deletes_the_attributes_on_the_layer() {
+    for typed in [false, true] {
+        let mut s = drawing(true);
+        add_multileader(&mut s);
+        // A reference that is itself on the layer goes as an object, attributes and all.
+        let gone = part(&mut s, 40.0);
+        s.execute("properties.set", &json!({ "handles": [gone.hex()], "layer": "TAGS" })).unwrap();
+        let before = s.doc().unwrap().clone();
+        let undo = s.state().unwrap().undo.len();
+        if typed {
+            s.script("LAYDEL\nN\nTAGS\n\nY\n").unwrap();
+            assert!(s.running.is_none(), "{}", s.prompt_text());
+            assert!(s.log.iter().any(|l| l.contains("plus 8 attributes")), "{:?}", s.log);
+        } else {
+            let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+            // OWN and FOLLOW of the four references that stay; the two definitions and the
+            // reference on the layer are objects.
+            assert_eq!((r["erased"].as_u64(), r["erasedAttributes"].as_u64()), (Some(3), Some(8)), "{r}");
+        }
+        let d = s.doc().unwrap();
+        assert!(d.layer("TAGS").is_none() && d.entity(gone).is_none(), "typed: {typed}");
+        assert!(layers_of(d, "OWN").is_empty() && layers_of(d, "FOLLOW").is_empty(), "typed: {typed}");
+        for tag in ["STAY", "OVER"] {
+            assert_eq!(layers_of(d, tag), vec![Some("KEEP".to_string()); 4], "typed: {typed}, {tag}");
+        }
+        assert_eq!(s.state().unwrap().undo.len(), undo + 1, "one undo step");
+        s.undo().unwrap();
+        assert!(*s.doc().unwrap() == before, "typed: {typed}");
+    }
+}
+
+#[test]
+fn laydel_counts_a_reference_on_the_layer_once() {
+    let mut s = drawing(false);
+    // A reference on TAGS whose attributes have no layer of their own, their definitions on
+    // layer 0: they are the reference's and go with it.
+    let gone = part(&mut s, 40.0);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(gone, |e| {
+            e.common.layer = "TAGS".into();
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.iter_mut().for_each(|a| a.props.layer = None);
+            }
+        })
+        .unwrap();
+    let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+    // The reference is the one object; only OWN of the three references that stay is counted.
+    assert_eq!((r["erased"].as_u64(), r["erasedAttributes"].as_u64()), (Some(1), Some(3)), "{r}");
+    assert_eq!(layers_of(s.doc().unwrap(), "STAY"), vec![Some("KEEP".to_string()); 3]);
+}
+
+#[test]
+fn saved_and_purged_drawings_have_no_attribute_on_the_old_layer() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for (command, params, own) in [
+        ("rename", json!({ "table": "layer", "from": "TAGS", "to": "LABELS" }), vec![Some("LABELS".to_string()); 3]),
+        ("laydel", json!({ "names": ["TAGS"] }), Vec::new()),
+    ] {
+        let mut s = drawing(false);
+        s.execute(command, &params).unwrap();
+        // Only the attributes are on the renamed layer: PURGE keeps it for them.
+        s.execute("purge", &json!({ "type": "layers" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("LABELS").is_some(), command == "rename", "{command}");
+        for file in ["out.dxf", "out.dwg"] {
+            let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), file).unwrap(), file).unwrap();
+            assert!(back.layer("TAGS").is_none(), "{command} {file}");
+            assert_eq!(layers_of(&back, "OWN"), own, "{command} {file}");
+            assert_eq!(layers_of(&back, "STAY"), vec![Some("KEEP".to_string()); 3], "{command} {file}");
+        }
+    }
+}
