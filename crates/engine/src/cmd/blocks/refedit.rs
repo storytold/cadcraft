@@ -649,6 +649,21 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut objects = 0;
     let mut written = None;
     if save {
+        if let Some(block) = crate::blockedit::edited_in(&nd, r.insert) {
+            return Err(bad(
+                "refclose",
+                format!(
+                    "The objects of this edit are in block \"{block}\": open it with BEDIT to save them; the edit stays open (REFCLOSE Discard ends it)"
+                ),
+            ));
+        }
+        // Purged with the block that held them, the edit's objects would pass for erased ones and leave the block empty.
+        if nd.entity(r.insert).is_none() {
+            return Err(bad(
+                "refclose",
+                "The objects of this edit are no longer in the drawing, so there is nothing to save: UNDO what removed them, or end the edit with REFCLOSE Discard",
+            ));
+        }
         let (n, added) = commit_block(&mut nd, &r)?;
         objects = n;
         if let Some(x) = &r.xref {

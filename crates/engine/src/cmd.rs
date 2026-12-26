@@ -84,6 +84,8 @@ use crate::{EngineError, Interactive, Result, Session};
 pub type Run = fn(&mut Session, &Value) -> Result<Value>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 pub type Factory = fn(&Session) -> Result<Box<dyn Interactive>>;
+/// Whether a call with these parameters only reports on objects.
+pub type Reports = fn(&Value) -> bool;
 
 pub struct CommandSpec {
     pub id: &'static str,
@@ -99,9 +101,9 @@ pub struct CommandSpec {
     pub interactive: Option<Factory>,
     /// Can run inside another command with a leading apostrophe.
     pub transparent: bool,
-    /// The result only describes existing objects: a caller that chains commands by the handles
-    /// they return (`{last}` in `cadcraft-cli run`) passes over it.
-    pub report_only: bool,
+    /// Whether the result of a call only describes existing objects: a caller that chains commands
+    /// by the handles they return (`{last}` in `cadcraft-cli run`) passes over it.
+    pub report_only: Reports,
 }
 
 impl CommandSpec {
@@ -118,7 +120,7 @@ impl CommandSpec {
             undoable: true,
             interactive: None,
             transparent: false,
-            report_only: false,
+            report_only: |_| false,
         }
     }
     pub const fn menu(mut self, m: &'static [&'static str]) -> Self {
@@ -154,7 +156,12 @@ impl CommandSpec {
         self
     }
     pub const fn report_only(mut self) -> Self {
-        self.report_only = true;
+        self.report_only = |_| true;
+        self
+    }
+    /// For a command that only reports with some parameters, such as a query option.
+    pub const fn report_only_if(mut self, f: Reports) -> Self {
+        self.report_only = f;
         self
     }
     pub fn info(&self, s: &Session) -> CommandInfo {

@@ -1041,6 +1041,7 @@ mod dim_draw;
 mod display;
 mod draw;
 mod pipeline;
+mod plotted_blocks;
 mod props;
 mod relayered;
 mod text_entity;
@@ -1053,6 +1054,7 @@ pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, 
 pub use pipeline::{
     Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
 };
+pub use plotted_blocks::plotted_blocks;
 /// Whether points of a `PDMODE` draw a figure with a size.
 pub use point::sized as point_mode_sized;
 pub use props::DYNAMIC_CONSTRAINT_LAYER;

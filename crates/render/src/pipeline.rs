@@ -134,7 +134,7 @@ fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> Di
 
 /// The layers frozen in a layout's paper-space viewport (id 1), which hide the layout's own
 /// objects; empty when the layout has no such viewport.
-fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
+pub(crate) fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
     store
         .iter()
         .find_map(|e| match &e.kind {
