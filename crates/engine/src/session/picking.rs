@@ -226,7 +226,7 @@ impl Session {
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
         let Some(d) = self.pick_doc().ok() else { return Vec::new() };
-        select::pick_all_in_shown(&d, &self.space(), self.viewport_frozen(), p, ap, self.view_pick_handles.as_deref())
+        select::pick_all_in_filter(&d, &self.space(), self.viewport_frozen(), p, ap, self.view_pick_filter.as_deref())
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping

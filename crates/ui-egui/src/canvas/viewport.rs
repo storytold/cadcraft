@@ -54,9 +54,10 @@ pub(super) fn content_covers_visible_model(app: &CadApp, raw: Vec2) -> bool {
     app.canvas.vp.covers(&vp, vp.model_to_paper(raw))
 }
 
-/// Whether `raw` maps inside the canvas rectangle and, for an unclipped viewport, inside its paper
-/// outline at the stored view. Uses the stored view rather than the last painted transform so
-/// controls and pointer passes agree between frames.
+/// Whether `raw` maps inside the canvas rectangle and inside the viewport's paper rectangle at
+/// the stored view. A clipped viewport keeps its boundary's extents in that rectangle. Uses the
+/// stored view rather than the last painted transform so controls and pointer passes agree
+/// between frames.
 fn model_point_on_screen(app: &CadApp, st: &cadcraft_engine::DocState, vp: &cadcraft_doc::Viewport, raw: Vec2) -> bool {
     let Some(rect) = app.canvas.rect else { return false };
     let view = st.view();
@@ -68,9 +69,6 @@ fn model_point_on_screen(app: &CadApp, st: &cadcraft_engine::DocState, vp: &cadc
     let screen = xf.to_screen(raw);
     if !screen.is_finite() || !rect.contains(screen) {
         return false;
-    }
-    if vp.clip.is_some() {
-        return true;
     }
     let p = vp.model_to_paper(raw);
     (p.x - vp.center.x).abs() <= vp.width / 2.0 && (p.y - vp.center.y).abs() <= vp.height / 2.0
@@ -236,15 +234,22 @@ impl VpContent {
         self.coverage_gen
     }
 
-    /// Handles drawn in the installed coverage for screen-derived picks; `None` when no
-    /// installed coverage restricts picking (the key is absent, so every point is covered), and
-    /// an empty set when the view twist no longer matches what was built.
-    pub(super) fn pick_handles(&self, vp: &cadcraft_doc::Viewport) -> Option<Arc<HashSet<Handle>>> {
+    /// The installed geometry restriction for screen-derived picks: the handles the list drew
+    /// plus its blank MTEXT pick targets, and the built area mapped into drawing coordinates.
+    /// `None` when no installed coverage restricts picking (the key is absent, so every point is
+    /// covered), and an empty handle set when the view twist no longer matches what was built.
+    pub(super) fn pick_filter(&self, vp: &cadcraft_doc::Viewport) -> Option<Arc<cadcraft_engine::ViewPickFilter>> {
         self.key?;
+        let no_handles = || Arc::new(cadcraft_engine::ViewPickFilter { handles: Arc::new(HashSet::new()), coverage: None });
         if self.twist != vp.view_twist() {
-            return Some(Arc::new(HashSet::new()));
+            return Some(no_handles());
         }
-        Some(self.drawn.clone())
+        let Some((k, b)) = vp_motion(vp, self.view) else { return Some(no_handles()) };
+        let coverage = self.area.corners().map(|p| vp.paper_to_model(p * k + b));
+        if !coverage.iter().all(|p| p.is_finite()) {
+            return Some(no_handles());
+        }
+        Some(Arc::new(cadcraft_engine::ViewPickFilter { handles: self.drawn.clone(), coverage: Some(coverage) }))
     }
 
     /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
@@ -282,8 +287,9 @@ impl VpContent {
     /// returns how long its list build took. The mesh key records the background the worker
     /// actually coloured it for, so a background change makes the draw path rebuild it.
     fn install_build(&mut self, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2, built: rebuild::Built) -> f64 {
+        let drawn = built.list.prims.iter().map(|p| p.handle).chain(built.pick_handles.iter().copied()).collect();
         self.list = built.list;
-        self.drawn = Arc::new(self.list.prims.iter().map(|p| p.handle).collect());
+        self.drawn = Arc::new(drawn);
         self.key = Some(key);
         self.view = view;
         self.twist = twist;
@@ -431,8 +437,9 @@ struct VpBuild {
 /// twist change, or no worker).
 fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_render::Options) -> f64 {
     let t0 = crate::now_ms();
-    c.list = cadcraft_render::viewport_content_with_handles(&build.doc, &build.space, build.handle, build.area, opts);
-    c.drawn = Arc::new(c.list.prims.iter().map(|p| p.handle).collect());
+    let content = cadcraft_render::viewport_content_with_handles(&build.doc, &build.space, build.handle, build.area, opts);
+    c.drawn = Arc::new(content.list.prims.iter().map(|p| p.handle).chain(content.pick_handles.iter().copied()).collect());
+    c.list = content.list;
     c.key = Some(build.key);
     c.view = build.view;
     c.twist = build.twist;
@@ -810,7 +817,7 @@ mod tests {
         let built_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let (job, tx, _) = rebuild::Job::pending(job_key(built_key, built_view, 0.0, built_area), Default::default());
         let mut c = VpContent { job: Some(job), ..Default::default() };
-        tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
+        tx.send(rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 12.0, mesh: None }).unwrap();
         let polled = c.poll_build(&viewport(Vec2::new(12.0, 0.0), 40.0), Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0)), current_key, 0.0);
         assert_eq!(polled.build_ms, Some(12.0));
         assert!(!polled.pending && !c.building());
@@ -866,7 +873,7 @@ mod tests {
         let far_area = Bounds2::new(Vec2::new(-113.0, -3.0), Vec2::new(-87.0, 11.0));
         let (job, tx, _) = rebuild::Job::pending(job_key(key, far_view, 0.0, far_area), Default::default());
         let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
-        tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
+        tx.send(rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 12.0, mesh: None }).unwrap();
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
         let polled = c.poll_build(&viewport(Vec2::new(10.0, 0.0), 40.0), rect, key, 0.0);
         assert_eq!(polled.build_ms, None, "the late result for another view is not installed");
@@ -886,7 +893,7 @@ mod tests {
         let job_area = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(17.0, 13.0));
         let (job, tx, _) = rebuild::Job::pending(job_key(key, job_view, 0.0, job_area), Default::default());
         let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
-        tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
+        tx.send(rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 12.0, mesh: None }).unwrap();
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
         let vp = viewport(Vec2::new(10.0, 0.0), 40.0);
         assert!(job_serves(job_key(key, job_view, 0.0, job_area), key, 0.0, &vp, rect), "the result covers the view");
@@ -899,6 +906,19 @@ mod tests {
         assert_eq!(c.builds, 0);
     }
 
+    /// A finished background build carries its blank MTEXT pick targets into the installed filter.
+    #[test]
+    fn installing_a_background_build_keeps_blank_mtext_pick_targets() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let blank = Handle(9);
+        let built = rebuild::Built { list: DisplayList::default(), pick_handles: vec![blank], build_ms: 1.0, mesh: None };
+        let mut c = VpContent::default();
+        c.install_build(key, (Vec2::new(10.0, 0.0), 40.0), 0.0, Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0)), built);
+        let filter = c.pick_filter(&viewport(Vec2::new(10.0, 0.0), 40.0)).expect("installed coverage restricts picks");
+        assert!(filter.handles.contains(&blank), "a blank MTEXT pick target from a background build is installed");
+        assert!(filter.coverage.is_some(), "the installed coverage travels with the handles");
+    }
+
     #[test]
     fn installed_mesh_keeps_the_background_it_was_built_for() {
         let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
@@ -907,6 +927,7 @@ mod tests {
         let new_bg = Rgb(40, 50, 60);
         let built = rebuild::Built {
             list: DisplayList::default(),
+            pick_handles: Vec::new(),
             build_ms: 1.0,
             mesh: Some(rebuild::BuiltMesh {
                 data: crate::gpu::MeshData::default(),

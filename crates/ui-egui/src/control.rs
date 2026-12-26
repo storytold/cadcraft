@@ -456,7 +456,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             // blank area of the active viewport whose background rebuild is still in flight has no
             // drawn geometry to pick; explicit world coordinates are not restricted.
             if screen {
-                crate::canvas::sync_view_pick_handles(app);
+                crate::canvas::sync_view_pick_filter(app);
             }
             // Drop a selection window or typed footprint whose saved points are in an area the
             // installed geometry no longer draws before this click can complete it, as a canvas

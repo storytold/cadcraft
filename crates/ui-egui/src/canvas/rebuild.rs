@@ -57,6 +57,8 @@ pub(super) struct MeshRequest {
 /// A finished build.
 pub(super) struct Built {
     pub list: DisplayList,
+    /// Extra pick targets that draw no primitives (blank MTEXT frames in the built area).
+    pub pick_handles: Vec<Handle>,
     pub build_ms: f64,
     pub mesh: Option<BuiltMesh>,
 }
@@ -144,9 +146,12 @@ fn run(req: Request) -> Option<Built> {
 /// [`crate::gpu::build_mesh_until`]) and before any buffers are made from that.
 fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Option<Built> {
     let t0 = crate::now_ms();
-    let list = match req.target {
-        BuildTarget::Space => cadcraft_render::build(&req.doc, &req.space, &req.opts),
-        BuildTarget::Viewport { handle, area } => cadcraft_render::viewport_content_with_handles(&req.doc, &req.space, handle, area, &req.opts),
+    let (list, pick_handles) = match req.target {
+        BuildTarget::Space => (cadcraft_render::build(&req.doc, &req.space, &req.opts), Vec::new()),
+        BuildTarget::Viewport { handle, area } => {
+            let content = cadcraft_render::viewport_content_with_handles(&req.doc, &req.space, handle, area, &req.opts);
+            (content.list, content.pick_handles)
+        }
     };
     if cancelled(&req.opts) {
         return None;
@@ -170,7 +175,7 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
             Some(BuiltMesh { data, origin, bg, weights: m.weights, infinite, ms: crate::now_ms() - t1 })
         }
     };
-    Some(Built { list, build_ms, mesh })
+    Some(Built { list, pick_handles, build_ms, mesh })
 }
 
 /// Start building `req` on a worker thread for `key`; the worker asks `ctx` for a

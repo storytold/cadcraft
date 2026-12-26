@@ -8,7 +8,7 @@ use cadcraft_geom::{Bounds2, Line, Vec2, point_in_polygon};
 use hit_geom_cache::Part;
 
 use crate::spatial::{self, SpatialIndex};
-use crate::{Accept, Prompt};
+use crate::{Accept, Prompt, ViewPickFilter};
 
 /// A dimension kept as read whose graphics are a reference to its `*D` block (#3438).
 fn draws_a_block(e: &Entity) -> bool {
@@ -318,10 +318,10 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
 /// the objects of its block whose box is farther away are not, so a pick on a block of a million
 /// points reads the few near the cursor. With no limit (`reach` infinite, for the distance itself)
 /// nothing is left out, and all of it is drawn.
-fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2, reach: f64) -> f64 {
+fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2, reach: f64, coverage: Option<&PickCoverage>) -> f64 {
     let hit = if reach.is_finite() { insert_hit_for_pick(d, e, tol, frozen) } else { insert_lines(d, e, tol, frozen) };
     if hit.part != Part::Text {
-        return hit.polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+        return hit.polys.iter().map(|pl| dist_to_polyline_clipped(pl, p, coverage)).fold(f64::INFINITY, f64::min);
     }
     let win = Bounds2::new(p, p).expand(reach);
     let kept = hit_geom_cache::block_boxes(d, frozen);
@@ -337,7 +337,7 @@ fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2
     );
     boxes.trim(hit_geom_cache::MAX_IDLE_BOX_BYTES, hit_geom_cache::MAX_BOX_BYTES);
     drop(boxes);
-    insert_polylines_near(&near, Some(win)).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
+    insert_polylines_near(&near, Some(win)).iter().map(|pl| dist_to_polyline_clipped(pl, p, coverage)).fold(f64::INFINITY, f64::min)
 }
 
 /// What the block reference `e` draws, all of it: its hit polylines, fills, images and text
@@ -1025,44 +1025,141 @@ fn dist_to_polyline(pts: &[Vec2], p: Vec2) -> f64 {
     pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).dist(p))).fold(f64::INFINITY, f64::min)
 }
 
+/// The installed coverage of a split viewport in drawing coordinates: four corners of a convex
+/// quad (the built paper area mapped back through the viewport). A screen pick may only hit
+/// geometry inside it.
+#[derive(Clone, Copy)]
+struct PickCoverage {
+    corners: [Vec2; 4],
+}
+
+impl PickCoverage {
+    /// Build the convex coverage quad from its four corners; `None` when degenerate or non-finite.
+    fn new(mut corners: [Vec2; 4]) -> Option<Self> {
+        if !corners.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let area = cadcraft_geom::shoelace(&corners);
+        if !area.is_finite() || area.abs() <= 1e-18 {
+            return None;
+        }
+        if area < 0.0 {
+            corners.reverse();
+        }
+        Some(Self { corners })
+    }
+
+    /// Whether `p` lies inside or on the coverage quad.
+    fn contains(&self, p: Vec2) -> bool {
+        if !p.is_finite() {
+            return false;
+        }
+        (0..4).all(|i| {
+            let (a, b) = (self.corners[i], self.corners[(i + 1) % 4]);
+            let tol = 1e-12 * (b - a).len().max(1.0);
+            Line::new(a, b).side(p) >= -tol
+        })
+    }
+
+    /// Clip the segment `a`→`b` to the convex quad; returns its kept endpoints.
+    fn clip_segment(&self, a: Vec2, b: Vec2) -> Option<(Vec2, Vec2)> {
+        if !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        let d = b - a;
+        let (mut t0, mut t1) = (0.0, 1.0);
+        for i in 0..4 {
+            let (ea, eb) = (self.corners[i], self.corners[(i + 1) % 4]);
+            let edge = Line::new(ea, eb);
+            let num = edge.side(a);
+            let den = (eb - ea).cross(d);
+            let scale = (eb - ea).len() * d.len();
+            if den.abs() <= 1e-15 * scale {
+                if num < -1e-12 * (eb - ea).len().max(1.0) {
+                    return None;
+                }
+                continue;
+            }
+            let t = -num / den;
+            if den > 0.0 {
+                if t > t0 {
+                    t0 = t;
+                }
+            } else if t < t1 {
+                t1 = t;
+            }
+            if t0 > t1 {
+                return None;
+            }
+        }
+        (t0 <= t1 && t0.is_finite() && t1.is_finite()).then(|| (a + d * t0, a + d * t1))
+    }
+}
+
+/// [`dist_to_polyline`] restricted to the parts inside `coverage`.
+fn dist_to_polyline_clipped(pts: &[Vec2], p: Vec2, coverage: Option<&PickCoverage>) -> f64 {
+    let Some(coverage) = coverage else { return dist_to_polyline(pts, p) };
+    if pts.len() == 1 {
+        return pts.first().filter(|q| q.is_finite() && coverage.contains(**q)).map_or(f64::INFINITY, |q| q.dist(p));
+    }
+    pts.windows(2)
+        .filter_map(|w| {
+            let (a, b) = coverage.clip_segment(*w.first()?, *w.get(1)?)?;
+            Some(Line::new(a, b).dist(p))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Distance from `p` to the entity (0 inside text boxes and solid fills).
 pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
-    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol, f64::INFINITY)
+    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol, f64::INFINITY, None)
 }
 
 /// [`entity_distance`] for a caller that only asks whether it is at most `reach`: a greater one
 /// may come back as any larger value. Of a very large block only what is near `p` is drawn.
 pub(crate) fn entity_distance_within(d: &Drawing, e: &Entity, p: Vec2, tol: f64, reach: f64) -> f64 {
-    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol, reach)
+    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol, reach, None)
 }
 
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
 /// entity ([`hit_polylines_in`]). A distance over `reach` may come back as any larger value (a
 /// pick only asks whether the object is within its aperture).
-fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64, reach: f64) -> f64 {
+fn entity_distance_in<'a>(
+    d: &'a Drawing,
+    e: &Entity,
+    view: &mut ViewportBounds<'a>,
+    p: Vec2,
+    tol: f64,
+    reach: f64,
+    coverage: Option<&PickCoverage>,
+) -> f64 {
     // A tolerance frame is hit on its lines and inside its cells.
     if let EntityKind::Tolerance(t) = &e.kind {
         let g = cadcraft_render::tolerance_in(d, t);
         if g.rows.iter().any(|r| point_in_polygon(r, p)) {
             return 0.0;
         }
-        return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+        return frame_lines(g).iter().map(|pl| dist_to_polyline_clipped(pl, p, coverage)).fold(f64::INFINITY, f64::min);
     }
     // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
     // not the document's box, which reaches past the letters.
     let drawn = drawn_text_box(d, e);
     let mut best = if let Some(outline) = &drawn {
-        dist_to_polyline(outline, p)
+        dist_to_polyline_clipped(outline, p, coverage)
     } else if matches!(e.kind, EntityKind::Insert(_)) {
         // The same polylines as `hit_polylines_in`, measured in place: a large block has tens of
         // thousands, and copying each one out on every cursor move was most of the cost.
-        insert_distance(d, e, tol, view.frozen(), p, reach)
+        insert_distance(d, e, tol, view.frozen(), p, reach, coverage)
     } else if drawn_from_cache(e) {
         // Likewise for a dimension or multileader, nothing when it draws nothing (no box).
         let hit = drawn_geometry(d, e, view, tol);
-        if hit.bounds.is_empty() { f64::INFINITY } else { hit.polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min) }
+        if hit.bounds.is_empty() {
+            f64::INFINITY
+        } else {
+            hit.polys.iter().map(|pl| dist_to_polyline_clipped(pl, p, coverage)).fold(f64::INFINITY, f64::min)
+        }
     } else {
-        hit_polylines_in(d, e, view, tol).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
+        hit_polylines_in(d, e, view, tol).iter().map(|pl| dist_to_polyline_clipped(pl, p, coverage)).fold(f64::INFINITY, f64::min)
     };
     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_));
     let inside = match &drawn {
@@ -1493,67 +1590,14 @@ fn is_blank_mtext(t: &cadcraft_doc::MText) -> bool {
 /// content, a blank MTEXT without a usable position, or an annotative one the current annotation
 /// scale hides.
 fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
-    // Kind and blankness first: scaling clones the entity, so only blank text pays for it.
-    let text = match &e.kind {
-        EntityKind::MText(t) => t,
-        EntityKind::MLeader(m) => m.text.as_ref()?,
-        _ => return None,
-    };
-    if !is_blank_mtext(text) {
-        return None;
-    }
-    // As it is drawn: at the current scale, where that scale places it.
-    let (f, by) = match d.anno_draw(e) {
-        cadcraft_doc::AnnoDraw::Plain => (1.0, Vec2::ZERO),
-        cadcraft_doc::AnnoDraw::Scaled { factor, by } if factor.is_finite() && factor > 0.0 => (factor, by),
-        cadcraft_doc::AnnoDraw::Scaled { .. } => (1.0, Vec2::ZERO),
-        cadcraft_doc::AnnoDraw::Hidden => return None,
-    };
-    let scaled;
-    let e = if f != 1.0 || by != Vec2::ZERO {
-        scaled = d.anno_placed(e, f, by);
-        &scaled
-    } else {
-        e
-    };
-    let t = match &e.kind {
-        EntityKind::MText(t) => t,
-        EntityKind::MLeader(m) => m.text.as_ref()?,
-        _ => return None,
-    };
-    // A text stored without a height (0, read as 1e-9) is framed at the height it is laid out at.
-    let h = d.mtext_height(t);
-    if !t.insert.xy().is_finite() || !t.rotation.is_finite() {
-        return None;
-    }
-    let w = if t.width.is_finite() && t.width > 0.0 { t.width } else { h };
-    let insert = t.insert.xy();
-    if !w.is_finite() || !h.is_finite() || !insert.is_finite() {
-        return None;
-    }
-    let dx = match t.attach {
-        2 | 5 | 8 => -w / 2.0,
-        3 | 6 | 9 => -w,
-        _ => 0.0,
-    };
-    let top = match t.attach {
-        4..=6 => h / 2.0,
-        7..=9 => h,
-        _ => 0.0,
-    };
-    // A top-level MTEXT that matches the layout orientation is drawn upright (the renderer draws
-    // non-blank text that way), so its blank frame is too; a multileader keeps its text's stored rotation.
-    let rotation = if matches!(e.kind, EntityKind::MText(_)) && e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
-    Some((insert, rotation, [dx, dx + w, top - h, top]))
+    d.blank_mtext_frame(e)
 }
 
 /// The box around a blank MTEXT's turned frame (a top-level MTEXT or a multileader's MTEXT
 /// content), for the spatial index and windows (a crossing window may catch a little extra near a
 /// corner, as it does for other text).
 fn blank_mtext_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-    let (o, rot, [x0, x1, y0, y1]) = blank_mtext_frame(d, e)?;
-    let corners = [Vec2::new(x0, y1), Vec2::new(x1, y1), Vec2::new(x1, y0), Vec2::new(x0, y0)];
-    Some(Bounds2::from_points(corners.map(|c| o + c.rotate(rot))))
+    d.blank_mtext_box(e)
 }
 
 /// Whether `p` is on a blank MTEXT or a multileader's blank MTEXT content: inside its box turned
@@ -1833,6 +1877,14 @@ pub fn pick_in_shown(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, ape
     pick_with_shown(d, space, &ix, frozen, p, aperture, shown)
 }
 
+/// [`pick_in_shown`] restricted to the active split viewport's installed coverage: the object
+/// must have geometry inside the covered region within `aperture`, not merely share a handle with
+/// something the installed list drew.
+pub fn pick_in_filter(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64, filter: Option<&ViewPickFilter>) -> Option<Handle> {
+    let ix = spatial::index(d, space);
+    pick_with_filter(d, space, &ix, frozen, p, aperture, filter)
+}
+
 /// The chord tolerance a pick with `aperture` measures at: a quarter of the aperture or finer,
 /// the same over each twofold zoom. The hit geometry kept between picks belongs to a tolerance
 /// ([`hit_geom_cache`]): following the zoom exactly, every wheel notch would make all of it again.
@@ -1869,7 +1921,28 @@ pub(crate) fn pick_with_shown(
     aperture: f64,
     shown: Option<&HashSet<Handle>>,
 ) -> Option<Handle> {
-    pick_scanning_shown(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN, shown)
+    pick_scanning_shown(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN, shown, None)
+}
+
+/// Pick with the active split viewport's installed geometry filter (handles and coverage).
+fn pick_with_filter(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    p: Vec2,
+    aperture: f64,
+    filter: Option<&ViewPickFilter>,
+) -> Option<Handle> {
+    let Some(filter) = filter else { return pick_with_shown(d, space, ix, frozen, p, aperture, None) };
+    let coverage = filter.coverage.and_then(PickCoverage::new);
+    if filter.coverage.is_some() && coverage.is_none() {
+        return None;
+    }
+    if coverage.as_ref().is_some_and(|c| !c.contains(p)) {
+        return None;
+    }
+    pick_scanning_shown(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN, Some(&filter.handles), coverage.as_ref())
 }
 
 /// [`pick_with`] with its limits: up to `sorted_max` candidates are sorted, more are read topmost
@@ -1886,9 +1959,10 @@ pub(crate) fn pick_scanning(
     sorted_max: usize,
     budget: usize,
 ) -> Option<Handle> {
-    pick_scanning_shown(d, space, ix, frozen, p, aperture, sorted_max, budget, None)
+    pick_scanning_shown(d, space, ix, frozen, p, aperture, sorted_max, budget, None, None)
 }
 
+/// [`pick_with_shown`] with its limits and an optional installed-coverage clip for screen picks.
 #[allow(clippy::too_many_arguments)]
 fn pick_scanning_shown(
     d: &Drawing,
@@ -1900,6 +1974,7 @@ fn pick_scanning_shown(
     sorted_max: usize,
     budget: usize,
     shown: Option<&HashSet<Handle>>,
+    coverage: Option<&PickCoverage>,
 ) -> Option<Handle> {
     let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
@@ -1914,7 +1989,7 @@ fn pick_scanning_shown(
         let view = &mut *view.borrow_mut();
         selectable(d, space, e, frozen)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture) <= aperture
+            && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture, coverage) <= aperture
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -1964,8 +2039,37 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
 /// [`pick_all_in`] restricted to the objects in `shown`.
 pub fn pick_all_in_shown(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64, shown: Option<&HashSet<Handle>>) -> Vec<Handle> {
     let ix = spatial::index(d, space);
+    pick_all_in_shown_with(d, space, &ix, frozen, p, aperture, shown, None)
+}
+
+/// [`pick_all_in_shown`] restricted to the active split viewport's installed coverage.
+pub fn pick_all_in_filter(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64, filter: Option<&ViewPickFilter>) -> Vec<Handle> {
+    let Some(filter) = filter else { return pick_all_in_shown(d, space, frozen, p, aperture, None) };
+    let coverage = filter.coverage.and_then(PickCoverage::new);
+    if filter.coverage.is_some() && coverage.is_none() {
+        return Vec::new();
+    }
+    if coverage.as_ref().is_some_and(|c| !c.contains(p)) {
+        return Vec::new();
+    }
+    let ix = spatial::index(d, space);
+    pick_all_in_shown_with(d, space, &ix, frozen, p, aperture, Some(&filter.handles), coverage.as_ref())
+}
+
+/// Shared scan for [`pick_all_in_shown`] and [`pick_all_in_filter`] with optional coverage.
+#[allow(clippy::too_many_arguments)]
+fn pick_all_in_shown_with(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    p: Vec2,
+    aperture: f64,
+    shown: Option<&HashSet<Handle>>,
+    coverage: Option<&PickCoverage>,
+) -> Vec<Handle> {
     let probe = Bounds2::new(p, p).expand(aperture);
-    let Some(cands) = candidates(d, space, &ix, &probe.expand(aperture), true, true) else { return Vec::new() };
+    let Some(cands) = candidates(d, space, ix, &probe.expand(aperture), true, true) else { return Vec::new() };
     let mut view = ViewportBounds::new(frozen);
     let _cache = hit_geom_cache::scope(d, frozen);
     cands
@@ -1973,7 +2077,7 @@ pub fn pick_all_in_shown(d: &Drawing, space: &Space, frozen: &[String], p: Vec2,
             shown.is_none_or(|shown| shown.contains(&e.handle))
                 && selectable(d, space, e, frozen)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
-                && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
+                && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture, coverage) <= aperture
         })
         .map(|(e, _)| e.handle)
         .collect()
@@ -4647,7 +4751,7 @@ mod hit_geom_cache_tests {
                 assert!((entity_distance(&d, &e, p, tol) - to_all(p)).abs() < 1e-9, "at {p:?}");
             }
             assert!(entity_distance(&d, &e, Vec2::new(30.0, 500.0), tol) > 300.0, "far from it all");
-            let _ = insert_distance(&d, &e, tol, &[], inside[0], 0.5);
+            let _ = insert_distance(&d, &e, tol, &[], inside[0], 0.5, None);
             assert_eq!(insert_hit_for_pick(&d, &e, tol, &[]).part, Part::Text, "kept in part");
         }
     }
@@ -4664,11 +4768,11 @@ mod hit_geom_cache_tests {
         let boxes = hit_geom_cache::block_boxes(&d, &[]);
         let size = || boxes.lock().unwrap().bytes();
         assert_eq!(size(), 0);
-        let _ = insert_distance(&d, &e, 0.1, &[], Vec2::new(5.0, 3.0), 0.5);
+        let _ = insert_distance(&d, &e, 0.1, &[], Vec2::new(5.0, 3.0), 0.5, None);
         let measured = size();
         assert!(measured > 0, "the first pick measures the block");
-        let _ = insert_distance(&d, &e, 0.2, &[], Vec2::new(5.0, 3.0), 1.0);
-        let _ = insert_distance(&d, &other, 0.1, &[], Vec2::new(5.0, 5_003.0), 0.5);
+        let _ = insert_distance(&d, &e, 0.2, &[], Vec2::new(5.0, 3.0), 1.0, None);
+        let _ = insert_distance(&d, &other, 0.1, &[], Vec2::new(5.0, 5_003.0), 0.5, None);
         assert_eq!(size(), measured, "another zoom level or reference measures nothing more");
     }
 

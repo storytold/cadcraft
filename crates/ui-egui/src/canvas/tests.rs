@@ -840,6 +840,11 @@ fn layout_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>)
 /// list has not drawn. Returns the app, its context, the live interaction transform and screen
 /// points in the drawn and undrawn regions.
 fn panned_split_viewport() -> (CadApp, egui::Context, Xf, Pos2, Pos2) {
+    panned_split_viewport_with(|_| {})
+}
+
+/// [`panned_split_viewport`] with extra entities added before the initial viewport content build.
+fn panned_split_viewport_with(setup: impl FnOnce(&mut cadcraft_engine::Session)) -> (CadApp, egui::Context, Xf, Pos2, Pos2) {
     use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space, Viewport};
     use cadcraft_engine::geom::Vec3;
     let ctx = egui::Context::default();
@@ -877,6 +882,7 @@ fn panned_split_viewport() -> (CadApp, egui::Context, Xf, Pos2, Pos2) {
     session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
     session.execute("view.set", &serde_json::json!({ "center": [5, 4], "height": 10 })).unwrap();
     session.execute("mspace", &serde_json::json!({})).unwrap();
+    setup(&mut session);
     let mut app = CadApp::new(session, crate::Services::default());
     app.canvas.zoom_pending = false;
     layout_frame(&mut app, &ctx, Vec::new());
@@ -1279,6 +1285,105 @@ fn a_covered_click_does_not_pick_an_object_beyond_installed_coverage() {
     assert!(app.session.pending_window.is_some(), "the empty covered press opens an idle selection window");
 }
 
+/// A corner of an implied window that pans outside a stencil-clipped MSPACE viewport (by more
+/// than the viewport's larger side) while still on the canvas is off the viewport, not an
+/// undrawn part of it: the window must survive the viewport content rebuild.
+#[test]
+fn an_offscreen_corner_of_a_clipped_split_viewport_is_not_dropped() {
+    let (mut app, ctx, _line) = clipped_viewport_layout();
+    // Zoom the paper view out so the panned corner remains on the canvas.
+    app.session.execute("pspace", &serde_json::json!({})).unwrap();
+    app.session.execute("view.set", &serde_json::json!({ "center": [5, 4], "height": 50 })).unwrap();
+    app.session.execute("mspace", &serde_json::json!({})).unwrap();
+    app.canvas.gpu =
+        Some(crate::gpu::GpuTarget { format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm, stencil: Some(egui_wgpu::wgpu::TextureFormat::Stencil8) });
+    layout_frame(&mut app, &ctx, Vec::new());
+    assert!(app.canvas.viewport_content().is_some(), "a stencil-clipped active viewport draws its contents apart");
+    let xf = app.canvas.xf.expect("the interaction transform");
+    let corner = Vec2::new(10.0, 5.0);
+    app.session.start("erase").unwrap();
+    let opened = press_at(&mut app, &xf, &ctx, xf.to_screen(corner), egui::Modifiers::NONE);
+    assert!(opened, "the empty click opens a selection window");
+    let pending = app.session.pending_window.expect("the window corner is stored");
+    assert!(pending.corner.near(corner, 1e-3), "corner: {:?}", pending.corner);
+    {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: v.center - Vec2::new(90.0, 0.0), height: v.height, twist: v.twist });
+    }
+    // Rebuild the installed content for the panned view, then redraw once more so the discard
+    // pass sees the rebuilt coverage.
+    app.canvas.vp.invalidate();
+    layout_frame(&mut app, &ctx, Vec::new());
+    let rect = app.canvas.rect.expect("the canvas has a rect");
+    let view = app.session.state().unwrap().view();
+    let live = Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height, twist: view.twist };
+    let screen = live.to_screen(corner);
+    assert!(rect.contains(screen), "the panned corner is still on the canvas: {screen:?}");
+    let st = app.session.state().unwrap();
+    let (_, vp) = st.active_viewport().expect("the clipped viewport is still active");
+    let p = vp.model_to_paper(corner);
+    assert!(
+        (p.x - vp.center.x).abs() > vp.width / 2.0 + vp.width.max(vp.height),
+        "the corner is outside the viewport by more than its larger side: {p:?}"
+    );
+    layout_frame(&mut app, &ctx, Vec::new());
+    assert!(app.session.pending_window.is_some(), "a clipped viewport dropped a corner outside its rectangle");
+}
+
+/// A screen pick must be supported by geometry inside the installed coverage. A polyline with
+/// one segment drawn inside the coverage and another only in the unbuilt strip must not be
+/// picked through its unbuilt segment just because the handle appears in the installed list.
+#[test]
+fn a_covered_click_does_not_pick_an_undrawn_part_of_a_drawn_polyline() {
+    let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport_with(|s| {
+        s.execute("pline", &serde_json::json!({ "points": [[-40.0, -5.0], [-40.0, 5.0], [-43.45, 5.0], [-43.45, -5.0]] })).unwrap();
+    });
+    let raw = Vec2::new(-42.9, 0.0);
+    assert!(super::content_covers_model(&app, raw), "the click point is inside the installed coverage");
+    let ap = app.session.pixel_size() * app.session.settings.pickbox.max(1.0) * 1.5;
+    assert!(raw.dist(Vec2::new(-43.45, 0.0)) <= ap, "the undrawn segment lies within the pick aperture");
+    let at = xf.to_screen(raw);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(&mut app, ui, true, Some(at), Some(raw), xf.scale));
+    out.textures_delta.clear();
+    assert_eq!(app.canvas.hover, None, "hover picked a drawn handle through an unbuilt segment");
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(at), button(true)]);
+    press_frame(&mut app, &ctx, xf, 0.1, vec![button(false)]);
+    assert!(app.session.selection().is_empty(), "the click picked an unbuilt polyline segment: {:?}", app.session.selection());
+    assert!(app.session.pending_window.is_some(), "the empty covered press opens an idle selection window");
+}
+
+/// A blank MTEXT without a background draws no primitives, but its width-by-height frame is still
+/// a pick target inside the installed coverage (#2810), for hover, clicks and double-click edit.
+#[test]
+fn a_blank_mtext_is_picked_inside_its_frame_in_a_split_viewport() {
+    let (mut app, ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
+    let made = app.session.execute("mtext", &serde_json::json!({ "at": [-20.0, 0.0], "text": " ", "height": 2.0, "width": 4.0 })).unwrap();
+    let h = Handle::parse_hex(made["handle"].as_str().expect("mtext handle")).expect("handle hex");
+    layout_frame(&mut app, &ctx, Vec::new());
+    let rect = app.canvas.rect.expect("the canvas has a rect");
+    let view = app.session.state().unwrap().view();
+    let xf = Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height, twist: view.twist };
+    let raw = Vec2::new(-19.0, -1.0);
+    let at = xf.to_screen(raw);
+    assert!(super::content_covers_model(&app, raw), "the frame point is inside the installed coverage");
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(&mut app, ui, true, Some(at), Some(raw), xf.scale));
+    out.textures_delta.clear();
+    assert_eq!(app.canvas.hover, Some(h), "hover missed the blank MTEXT frame");
+    press_at(&mut app, &xf, &ctx, at, egui::Modifiers::NONE);
+    assert_eq!(app.session.selection(), vec![h], "the click missed the blank MTEXT frame");
+    app.session.set_selection(Vec::new());
+    {
+        let previous = app.session.set_screen_pointer(true);
+        let edited = edit_text_at(&mut app, raw);
+        app.session.set_screen_pointer(previous);
+        assert!(edited, "double-click edit missed the blank MTEXT frame");
+        assert_eq!(app.session.active_command_id(), Some("textedit"), "TEXTEDIT did not start");
+        app.session.cancel();
+    }
+}
+
 /// A selection window corner or typed selection vertex that is off screen is not a blank area
 /// the installed viewport has failed to draw: it must stay open across canvas passes.
 #[test]
@@ -1393,7 +1498,7 @@ fn an_adopted_layout_rebuild_refreshes_pointer_state_for_the_installed_projectio
     let (mut job, tx, _cancel) = super::rebuild::Job::pending(key, Default::default());
     job.embedded_vps = embedded;
     app.canvas.job = Some(job);
-    tx.send(super::rebuild::Built { list: DisplayList::default(), build_ms: 1.0, mesh: None }).unwrap();
+    tx.send(super::rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 1.0, mesh: None }).unwrap();
     // The finished build for the panned view installs during this frame's paint; the pointer
     // stays where it is on screen, so its model point moves with the adopted projection.
     layout_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
@@ -1432,7 +1537,7 @@ fn an_adopted_layout_rebuild_refreshes_a_snap_resolved_on_the_previous_projectio
     let (mut job, tx, _cancel) = super::rebuild::Job::pending(key, Default::default());
     job.embedded_vps = embedded;
     app.canvas.job = Some(job);
-    tx.send(super::rebuild::Built { list: DisplayList::default(), build_ms: 1.0, mesh: None }).unwrap();
+    tx.send(super::rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 1.0, mesh: None }).unwrap();
     layout_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
     let xf = app.canvas.xf.expect("the adopted frame's interaction transform");
     let raw = xf.to_world(at);
@@ -1557,7 +1662,7 @@ fn returning_to_the_installed_clipped_viewport_view_cancels_the_obsolete_layout_
     let before = app.canvas.list_gen;
     let (job, tx, cancel) = super::rebuild::Job::pending(key, Default::default());
     app.canvas.job = Some(job);
-    tx.send(super::rebuild::Built { list: DisplayList::default(), build_ms: 1.0, mesh: None }).unwrap();
+    tx.send(super::rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 1.0, mesh: None }).unwrap();
     pan(&mut app, -30.0);
     frame(&mut app, &ctx);
     assert_eq!(app.canvas.list_gen, before, "the finished build for the abandoned view did not replace the installed list");
@@ -1640,7 +1745,7 @@ fn an_adopted_layout_rebuild_updates_the_frame_projection_with_its_list() {
     let (mut job, tx, _cancel) = super::rebuild::Job::pending(key, Default::default());
     job.embedded_vps = embedded;
     app.canvas.job = Some(job);
-    tx.send(super::rebuild::Built { list: DisplayList::default(), build_ms: 1.0, mesh: None }).unwrap();
+    tx.send(super::rebuild::Built { list: DisplayList::default(), pick_handles: Vec::new(), build_ms: 1.0, mesh: None }).unwrap();
     // The finished build for the panned view installs during this frame's paint.
     frame(&mut app, &ctx);
     let live = app.session.state().unwrap().view();

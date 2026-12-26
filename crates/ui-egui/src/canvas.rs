@@ -1061,7 +1061,7 @@ fn hover_object(app: &CadApp, world: Vec2, scale: f64) -> Option<Handle> {
 /// Update the hovered object, selection-cycling badge and related keyboard state for the pointer
 /// this frame (`raw_world` is the pointer in drawing units at `scale`).
 fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option<Pos2>, raw_world: Option<Vec2>, scale: f64) {
-    sync_view_pick_handles(app);
+    sync_view_pick_filter(app);
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
     let selecting = app.session.previews_selection();
@@ -1230,17 +1230,17 @@ pub(crate) fn retire_unowned_window(app: &mut CadApp) {
     }
 }
 
-/// Report the active split viewport's installed display-list handles to the session, so
-/// screen-derived picks cannot hit live objects wholly in a region the viewport has not drawn.
-pub(crate) fn sync_view_pick_handles(app: &mut CadApp) {
-    let handles = match app.session.state() {
+/// Report the active split viewport's installed geometry to the session, so screen-derived picks
+/// cannot hit live objects or parts of objects outside what the viewport has drawn.
+pub(crate) fn sync_view_pick_filter(app: &mut CadApp) {
+    let filter = match app.session.state() {
         Ok(st) => match st.active_viewport() {
-            Some((_, vp)) if split_viewport(st, stencil_clip(app)).is_some() => app.canvas.vp.pick_handles(&vp),
+            Some((_, vp)) if split_viewport(st, stencil_clip(app)).is_some() => app.canvas.vp.pick_filter(&vp),
             _ => None,
         },
         Err(_) => None,
     };
-    app.session.set_view_pick_handles(handles);
+    app.session.set_view_pick_filter(filter);
 }
 
 struct PressContext {
@@ -1269,7 +1269,7 @@ struct PressContext {
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
-    sync_view_pick_handles(app);
+    sync_view_pick_filter(app);
     retire_unowned_window(app);
     let screen_pointer = app.session.set_screen_pointer(true);
     let mut click_used = false;
@@ -1445,7 +1445,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.zoom_pending = false;
         let _ = app.session.fit_on_first_frame();
     }
-    sync_view_pick_handles(app);
+    sync_view_pick_filter(app);
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
@@ -1781,7 +1781,7 @@ fn pick_command_point(
 /// with no command running it picks the object there or sets a selection window's corner.
 /// Returns whether the press opened a selection window.
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
-    sync_view_pick_handles(app);
+    sync_view_pick_filter(app);
     let screen_pointer = app.session.set_screen_pointer(true);
     let opened = press_at_inner(app, xf, ctx, pos, mods);
     app.session.set_screen_pointer(screen_pointer);
@@ -1900,7 +1900,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     } else {
         ensure_vp_content(app, &xf_paper, ui.ctx(), bg)
     };
-    sync_view_pick_handles(app);
+    sync_view_pick_filter(app);
     let coverage_changed = app.canvas.vp.coverage_generation() != coverage_before;
     let raw_world =
         if projection_changed || coverage_changed { refresh_pointer_for_installed(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };

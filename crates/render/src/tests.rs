@@ -735,6 +735,44 @@ fn viewport_contents_can_be_left_out_and_built_for_any_area() {
     assert!(viewport_content(&d, &paper, h, nan, &opts).prims.is_empty());
 }
 
+/// A blank MTEXT without a background emits no primitives, but its width-by-height pick frame
+/// still travels with the installed viewport content when it lies in the built area (#2810).
+#[test]
+fn viewport_content_with_handles_keeps_covered_blank_mtext_pick_frames() {
+    use cadcraft_doc::{MText, Space};
+    let mut d = layout_with_viewport(vp(Vec2::new(5.0, 4.0), 8.0, 6.0, Vec2::new(10.0, 0.0), 40.0, 2));
+    let blank = |at: Vec2| {
+        EntityKind::MText(MText {
+            insert: at.to3(0.0),
+            height: 2.0,
+            width: 4.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "   ".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        })
+    };
+    let inside = d.add(&Space::Model, Common::default(), blank(Vec2::new(0.0, 0.0))).unwrap();
+    let outside = d.add(&Space::Model, Common::default(), blank(Vec2::new(100.0, 0.0))).unwrap();
+    // Enough model objects to take the parallel build path too.
+    for i in 0..(2 * crate::pipeline::PARALLEL_CHUNK) {
+        let y = 100.0 + i as f64;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(500.0, y, 0.0), b: Vec3::new(501.0, y, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+    }
+    let paper = Space::Paper("Layout1".into());
+    let h = d.space(&paper).unwrap().iter().find(|e| matches!(e.kind, EntityKind::Viewport(_))).unwrap().handle;
+    let area = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+    let content = viewport_content_with_handles(&d, &paper, h, area, &Options::default());
+    assert!(content.pick_handles.contains(&inside), "the covered blank MTEXT frame is kept");
+    assert!(!content.pick_handles.contains(&outside), "a blank MTEXT frame outside the built area is excluded");
+    assert!(content.list.prims.iter().all(|p| p.handle != inside), "the blank MTEXT drew no primitive");
+}
+
 #[test]
 fn viewport_contents_built_on_all_cores_match_one_thread() {
     // Enough model objects for the parallel path; plots build on one thread.

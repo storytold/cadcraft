@@ -23,10 +23,10 @@ impl Session {
         PendingWindow { id: self.window_id, corner, during_command }
     }
 
-    /// Set the handles the active viewport's installed view draws for screen-derived picks;
-    /// `None` lifts the restriction (no installed split viewport coverage).
-    pub fn set_view_pick_handles(&mut self, handles: Option<Arc<std::collections::HashSet<Handle>>>) {
-        self.view_pick_handles = handles;
+    /// Set the active viewport's installed geometry for screen-derived picks; `None` lifts the
+    /// restriction (no installed split viewport coverage).
+    pub fn set_view_pick_filter(&mut self, filter: Option<Arc<super::ViewPickFilter>>) {
+        self.view_pick_filter = filter;
     }
 
     /// Mark input being processed as screen-pointer input; returns the previous setting.
@@ -34,8 +34,9 @@ impl Session {
         std::mem::replace(&mut self.screen_pointer, active)
     }
 
-    fn screen_pick_handles(&self) -> Option<&std::collections::HashSet<Handle>> {
-        if self.screen_pointer { self.view_pick_handles.as_deref() } else { None }
+    /// The installed pick filter while processing screen-pointer input; explicit input is free.
+    fn screen_pick_filter(&self) -> Option<&super::ViewPickFilter> {
+        if self.screen_pointer { self.view_pick_filter.as_deref() } else { None }
     }
 
     /// Pick the topmost object in `space` at `p` shown by the active viewport's installed
@@ -43,7 +44,7 @@ impl Session {
     pub fn pick_shown(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
         let d = self.pick_doc()?;
         let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in_shown(&d, space, frozen, p, aperture, self.view_pick_handles.as_deref()))
+        Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.view_pick_filter.as_deref()))
     }
 
     /// Pick at a screen-derived point (or explicit input when [`Session::set_screen_pointer`] is
@@ -52,7 +53,7 @@ impl Session {
     pub(crate) fn pick_here(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
         let d = self.pick_doc()?;
         let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in_shown(&d, space, frozen, p, aperture, self.screen_pick_handles()))
+        Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.screen_pick_filter()))
     }
 }
 
