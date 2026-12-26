@@ -935,6 +935,30 @@ fn offsets_made_in_cadcraft_survive_a_save() {
     }
 }
 
+/// A move is not taken for rounding however far from the origin it is, and rounding there is no move.
+#[test]
+fn a_small_offset_far_from_the_origin_survives_a_save() {
+    for (x, y, by) in [(5_000_000.0, 4_000_000.0, 0.005), (500_000_000.0, 5_000_000_000.0, 2.0)] {
+        let mut d = made();
+        let hs: Vec<Handle> = d.model.iter().filter(|e| matches!(e.kind, EntityKind::Text(_))).map(|e| e.handle).collect();
+        assert!(!hs.is_empty());
+        for h in &hs {
+            d.modify_entity(*h, |e| {
+                e.kind.transform(&cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(x, y)));
+                e.common.move_at("1:1", cadcraft_geom::Vec2::new(by, 0.0));
+            })
+            .unwrap();
+        }
+        for back in saved_and_read(&d) {
+            for h in &hs {
+                let c = &back.entity(*h).unwrap().common;
+                assert!((c.moved_at("1:1").x - by).abs() < 0.01 * by, "{h:?} at {x},{y}: {:?}", c.anno_moves);
+                assert_eq!(c.anno_moves.len(), 1, "{h:?} at {x},{y}: {:?}", c.anno_moves);
+            }
+        }
+    }
+}
+
 /// The landing and text of multileader `e` as it shows at annotation scale `f`.
 fn mleader_shown(e: &cadcraft_doc::Entity, f: f64) -> (cadcraft_geom::Vec2, cadcraft_geom::Vec2) {
     let cadcraft_doc::AnnoDraw::Scaled { factor, by } = cadcraft_doc::anno_draw(e, f, true) else { panic!("hidden") };

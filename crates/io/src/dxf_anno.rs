@@ -592,8 +592,9 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             .iter()
             .filter_map(|(name, f, at)| {
                 let by = *at - anchor(&shared_at_scale(&e, *f))?;
-                // Rounding only, also far from the origin (survey coordinates).
-                let tol = 1e-6 + 1e-9 * at.len();
+                // Rounding only: of the coordinates far from the origin (survey coordinates), grown
+                // by the scale where the place is worked out from the paper size.
+                let tol = 1e-6 + 16.0 * f64::EPSILON * at.len() * f.max(1.0);
                 (by.is_finite() && by.len() > tol).then(|| (name.clone(), by))
             })
             .collect();
