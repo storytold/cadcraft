@@ -476,11 +476,23 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
 /// Turns on the layers LAYISO turned off, and nothing else: any other change made to a layer since
 /// stays. A file can bring the variable in with layers that were off: those stay off.
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
     let index = layer_index(d);
-    for saved in layers.iter().filter(|l| l.on) {
-        if let Some(l) = index.get(&saved.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
+    let off: Vec<usize> = layers
+        .iter()
+        .filter(|l| l.on)
+        .filter_map(|saved| index.get(&saved.name.to_ascii_lowercase()).copied())
+        .filter(|&i| d.layers.get(i).is_some_and(|l| !l.on))
+        .collect();
+    // With all of them on again there is nothing to change, nor to undo.
+    if off.is_empty() {
+        return ok();
+    }
+    let d = s.doc_mut()?;
+    prev_push(d);
+    for i in off {
+        if let Some(l) = d.layers.get_mut(i) {
             l.on = true;
         }
     }

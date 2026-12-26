@@ -110,3 +110,22 @@ fn the_vplayer_default_of_several_layers_is_one_change() {
     s.execute("layerp", &json!({})).unwrap();
     assert_eq!(new_frozen(&s), [false, false]);
 }
+
+#[test]
+fn layuniso_is_a_change_and_a_second_one_is_none() {
+    let mut s = drawing();
+    s.execute("layer.set", &json!({ "name": "A", "on": true })).unwrap();
+    s.execute("layer.current", &json!({ "name": "B" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.execute("layiso", &json!({})).unwrap();
+    assert!(!look(&s, "A").1);
+    s.execute("layuniso", &json!({})).unwrap();
+    s.execute("layuniso", &json!({})).unwrap();
+    assert!(look(&s, "A").1);
+    s.execute("layerp", &json!({})).unwrap();
+    assert!(!look(&s, "A").1, "LAYERP isolates again");
+    s.execute("layuniso", &json!({})).unwrap();
+    assert!(look(&s, "A").1, "and LAYUNISO still ends it");
+}
