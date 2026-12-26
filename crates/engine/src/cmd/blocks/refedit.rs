@@ -1291,9 +1291,10 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     let new: Vec<Handle> = new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h)).collect();
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): the layout stays.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
-    // A command still running when REFCLOSE ended its edit is not part of the edit that replaced it.
-    let same_edit = ra.instance == rb.instance;
-    let made: Vec<Handle> = if same_edit { new.iter().copied().filter(|h| !on_new_layout(*h)).collect() } else { Vec::new() };
+    // A command that was still running when REFCLOSE ended its edit goes on in this one with
+    // `begun_outside` set (above), so Discard removes none of these: they are recorded for it to
+    // count what it keeps. What the command drew before this edit is the drawing's, not the edit's.
+    let made: Vec<Handle> = new.iter().copied().filter(|h| !on_new_layout(*h) && !ra.originals.contains(*h)).collect();
     if new.is_empty() {
         return None;
     }

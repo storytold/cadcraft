@@ -1400,3 +1400,24 @@ fn discard_removes_new_objects_when_an_added_object_is_back_as_it_was() {
     discard(&mut s);
     assert_eq!(placed(&s), before, "{:?}", s.log);
 }
+
+#[test]
+fn discard_counts_what_a_line_begun_in_an_earlier_edit_draws() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    // LINE is still running: it goes on in the next edit of the same reference.
+    discard(&mut s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let before = placed(&s);
+    s.input(point(120.0, 20.0)).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    let drawn: Vec<String> = placed(&s).difference(&before).cloned().collect();
+    assert_eq!(drawn.len(), 1, "{:?}", s.log);
+    // Counted once: the segment drawn before this edit is not the edit's.
+    let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert_eq!(out["kept"], 1, "{out}");
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
