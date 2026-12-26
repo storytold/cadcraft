@@ -26,8 +26,15 @@ const MAX_PICKED: u32 = 64;
 /// memory (each file is copied once more into the app).
 const MAX_READING_BYTES: u64 = 512 << 20;
 
-/// A file read in the browser (name, contents), or why it couldn't be read.
-type Upload = Result<(String, Vec<u8>), String>;
+/// A file read in the browser, or why it couldn't be read.
+type Upload = Result<File, String>;
+
+struct File {
+    name: String,
+    bytes: Vec<u8>,
+    /// The page embedding CADCraft sent it and stores it again on SAVE.
+    from_host: bool,
+}
 
 /// Files read in the background, waiting for the app's next frame.
 #[derive(Clone)]
@@ -118,7 +125,7 @@ impl Inbox {
         let inbox = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let r = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                Ok(buf) => Ok((name, js_sys::Uint8Array::new(&buf).to_vec())),
+                Ok(buf) => Ok(File { name, bytes: js_sys::Uint8Array::new(&buf).to_vec(), from_host: false }),
                 Err(e) => Err(format!("Open: could not read {name}: {}", js_error(e))),
             };
             inbox.reading.set(inbox.reading.get().saturating_sub(len));
@@ -131,7 +138,7 @@ impl Inbox {
     pub fn receive(&self, name: String, bytes: Vec<u8>) {
         match CadApp::open_size_error(&name, bytes.len() as u64) {
             Some(e) => self.push(Err(e)),
-            None => self.push(Ok((name, bytes))),
+            None => self.push(Ok(File { name, bytes, from_host: true })),
         }
     }
 
@@ -151,9 +158,9 @@ impl Inbox {
     /// registered first, so drawings opened with them draw with them. `each` runs after every
     /// file, so a failure can be reported before the next file opens and clears it.
     pub fn drain(&self, app: &mut CadApp, mut each: impl FnMut(&mut CadApp)) {
-        let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|(n, _)| is_shx(n)));
+        let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|f| is_shx(&f.name)));
         let mut registered = false;
-        for (name, bytes) in fonts.into_iter().flatten() {
+        for File { name, bytes, .. } in fonts.into_iter().flatten() {
             match cadcraft_fonts::shx::register(&name, &bytes) {
                 Ok(()) => registered = true,
                 Err(e) => app.open_failed(format!("{name}: {e}")),
@@ -165,7 +172,8 @@ impl Inbox {
         }
         for upload in files {
             match upload {
-                Ok((name, bytes)) => app.open_bytes(&name, &bytes),
+                Ok(File { name, bytes, from_host: true }) => app.open_host_bytes(&name, &bytes),
+                Ok(File { name, bytes, from_host: false }) => app.open_bytes(&name, &bytes),
                 Err(e) => app.open_failed(e),
             }
             each(app);

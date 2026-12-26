@@ -1351,15 +1351,36 @@ impl CadApp {
     /// picker, a dropped file). Runs OPEN with `{data, name}` as [`Self::open_path`] runs it with
     /// `{path}`; failures show on the command line and in the status bar.
     pub fn open_bytes(&mut self, name: &str, bytes: &[u8]) {
+        self.open_contents(name, bytes);
+    }
+
+    /// [`Self::open_bytes`] for a drawing whose file the host stores under `name` (on the web, the
+    /// page embedding the app): that is the drawing's own file, so Save writes it again instead of
+    /// asking for a name as for a drawing that has none.
+    pub fn open_host_bytes(&mut self, name: &str, bytes: &[u8]) {
+        if let Some(i) = self.open_contents(name, bytes)
+            && cadcraft_engine::cmd::file::is_drawing_file(name)
+            && let Some(doc) = self.session.docs.get_mut(i)
+        {
+            doc.path = Some(name.to_string());
+        }
+    }
+
+    /// Open a file from its contents; the index of the drawing it opened as, if it did.
+    fn open_contents(&mut self, name: &str, bytes: &[u8]) -> Option<usize> {
         if let Some(e) = Self::open_size_error(name, bytes.len() as u64) {
-            return self.open_failed(e);
+            self.open_failed(e);
+            return None;
         }
         if is_lisp_file(name) {
-            return self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            return None;
         }
         let data = cadcraft_engine::cmd::file::base64_encode(bytes);
         let r = self.run("open", json!({ "data": data, "name": name }));
+        let index = r.as_ref().ok().and_then(|v| v.get("index")).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
         self.opened(r);
+        index
     }
 
     /// Report a file that could not be opened before OPEN ran (unreadable, too large) as a failed

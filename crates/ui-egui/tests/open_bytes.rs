@@ -113,3 +113,37 @@ fn a_background_open_that_fails_is_recorded_once() {
     assert!(app.take_open_error().is_some(), "the failed read is recorded");
     assert_eq!(app.take_open_error(), None, "and read once");
 }
+
+/// A drawing the page embedding the app sent has a file there: Save writes it again, without the
+/// file dialog a drawing with no file gets (#2292).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_writes_a_host_drawing_under_the_name_it_came_with() {
+    set_io(IoHooks {
+        read: |b, _| if b.starts_with(b"0\nSECTION\n") { Ok(Drawing::new_imperial()) } else { Err("not a drawing".into()) },
+        write: |_, _| Ok(Vec::new()),
+        plot: None,
+    });
+    let dir = std::env::temp_dir().join(format!("cadcraft-host-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.dxf");
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    let pick = move |_: &str| {
+        count.set(count.get() + 1);
+        None
+    };
+    let mut app = CadApp::new(Session::empty(), Services { pick_save: Some(Box::new(pick)), ..Services::default() });
+
+    app.open_host_bytes(&file.to_string_lossy(), b"0\nSECTION\n2\nHEADER\n");
+    app.run("qsave", serde_json::Value::Null).unwrap();
+    let written = file.exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(written, "saved under the name it came with");
+    assert_eq!(asked.get(), 0);
+
+    // One picked or dropped in the app has no file there: Save asks for a name.
+    app.open_bytes("Picked.dxf", b"0\nSECTION\n2\nHEADER\n");
+    app.run("qsave", serde_json::Value::Null).unwrap();
+    assert_eq!(asked.get(), 1);
+}
