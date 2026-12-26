@@ -1696,8 +1696,7 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 let p = point(0)?;
                 let s = &*ctx.s;
                 let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
-                let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
-                crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).into_iter().collect()
+                s.pick_here(&space, p, ap).ok().flatten().into_iter().collect()
             }
         }
         Some(m) => return Err(LispError::new(format!("bad argument value: ssget mode {m}"))),

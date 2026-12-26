@@ -234,6 +234,9 @@ impl GetRequest {
             Input::Keyword(k) => Ok(Value::str(&k)),
             // Points come back in the current UCS, on its XY plane.
             Input::Point(p) => {
+                if self.kind == GetKind::EntSel && s.click_is_empty() {
+                    return Err("Missed, try again.".into());
+                }
                 let u = s.ucs_point(p);
                 self.point(s, [u.x, u.y, 0.0])
             }
@@ -276,9 +279,9 @@ impl GetRequest {
             GetKind::EntSel => {
                 let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
                 let space = s.state().map(|st| st.edit_space()).map_err(|e| Again::Msg(e.to_string()))?;
-                let d = s.pick_doc().map_err(|e| Again::Msg(e.to_string()))?;
                 // `p` is in the UCS; objects are picked at the world point.
-                match crate::select::pick_in(&d, &space, s.viewport_frozen(), s.input_ucs().to_wcs(Vec2::new(p[0], p[1])), ap) {
+                let world = s.input_ucs().to_wcs(Vec2::new(p[0], p[1]));
+                match s.pick_here(&space, world, ap).map_err(|e| Again::Msg(e.to_string()))? {
                     Some(h) => Ok(Value::list(vec![Value::Ename(h), Value::point(&p)])),
                     None => Err("Missed, try again.".into()),
                 }

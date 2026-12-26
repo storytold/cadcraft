@@ -108,6 +108,15 @@ pub enum Origin {
     Program,
 }
 
+/// What the active split viewport's installed display list lets a screen pointer pick.
+#[derive(Clone, Debug)]
+pub struct ViewPickFilter {
+    /// Handles the installed list drew, plus blank MTEXT pick frames inside its built area.
+    pub handles: Arc<std::collections::HashSet<Handle>>,
+    /// The installed coverage in drawing coordinates: the four corners of a convex quad.
+    pub coverage: Option<[Vec2; 4]>,
+}
+
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
@@ -232,6 +241,21 @@ pub struct Session {
     pub tracking: snap::tracking::Tracker,
     /// Viewport size in pixels (from the UI; used for zoom and pick apertures).
     pub viewport_px: (f64, f64),
+    /// Pixels per drawing unit the canvas is actually showing the current space at, as reported
+    /// by the UI when its interaction transform is installed. Picking and pixel-sized tolerances
+    /// use it for canvas interaction while the stored view, space and drawing still match the
+    /// ones it was reported for, so they follow the geometry on screen while a background
+    /// viewport rebuild is pending; navigation and scripted picks use the stored view.
+    pub view_scale: Option<f64>,
+    /// The drawing, space, active viewport and stored view [`Session::view_scale`] was reported
+    /// for; a scripted view change or switch makes picking fall back to the stored view.
+    view_scale_view: Option<(u64, Space, Option<Handle>, View)>,
+    /// Drawing units per paper unit of the viewport projection the canvas displays, for screen hit
+    /// testing while an embedded layout viewport lags a scale change; `None` follows the stored viewport.
+    view_anno_view: Option<f64>,
+    /// The drawing, space, active viewport and stored view [`Session::view_anno_view`] was reported
+    /// for; a view change without a canvas frame makes hit testing fall back to the stored viewport.
+    view_anno_view_state: Option<(u64, Space, Option<Handle>, View)>,
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
     /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
@@ -239,6 +263,14 @@ pub struct Session {
     /// command started (a paused routine's `*error*` handler can copy). Taken by the paste.
     pub paste_expects: Option<u64>,
     pub pending_window: Option<PendingWindow>,
+    /// The active split viewport's installed geometry restriction for screen pointer picks;
+    /// `None` when no installed viewport constrains picking.
+    view_pick_filter: Option<Arc<ViewPickFilter>>,
+    /// Whether the input being processed comes from a screen pointer (so the installed pick
+    /// handles constrain it); typed or programmatic input leaves it false.
+    screen_pointer: bool,
+    /// Serial for the next pending selection window's identity.
+    window_id: u64,
     /// The document and selection at the press that opened `pending_window` with no command
     /// running and no Shift, until [`Session::idle_release`] takes them.
     idle_press_state: Option<(u64, Vec<Handle>)>,
@@ -278,6 +310,11 @@ pub struct Session {
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
     pick_hint: Option<(Handle, Vec2)>,
+    /// The press [`Session::click_empty`] or [`Session::input_point_empty`] is delivering: a
+    /// point sent to its command or Lisp prompt that cannot pick or snap to anything because the
+    /// active viewport has not drawn that area yet, so object picks and snap modifiers report no
+    /// hit instead of testing the live model there.
+    empty_pick: bool,
     /// The Attribute Definition dialog's answers for the ATTDEF it starts to pick the start point
     /// on screen (everything but the point); the command takes them when it begins.
     pub attdef_answers: Option<Value>,
@@ -347,10 +384,17 @@ impl Session {
             compare: None,
             tracking: snap::tracking::Tracker::default(),
             viewport_px: (1200.0, 800.0),
+            view_scale: None,
+            view_scale_view: None,
+            view_anno_view: None,
+            view_anno_view_state: None,
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
             paste_expects: None,
             pending_window: None,
+            view_pick_filter: None,
+            screen_pointer: false,
+            window_id: 0,
             idle_press_state: None,
             select_mode: None,
             select_single: false,
@@ -368,6 +412,7 @@ impl Session {
             bars_request: Default::default(),
             no_file_system: false,
             pick_hint: None,
+            empty_pick: false,
             attdef_answers: None,
         }
     }
@@ -412,9 +457,31 @@ impl Session {
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
     }
-    /// The drawing to pick and select in ([`DocState::pick_doc`]).
+    /// The drawing to pick and select in ([`DocState::pick_doc`]). Screen-pointer input uses the
+    /// annotation view of the installed viewport projection while an embedded layout list lags a
+    /// scale change; explicit, scripted and programmatic input uses the stored viewport.
     pub fn pick_doc(&self) -> Result<Arc<Drawing>> {
-        Ok(self.state()?.pick_doc())
+        self.pick_doc_for_screen(false)
+    }
+
+    /// The drawing to hit-test in for screen input (or explicit input when `screen` is false and
+    /// no screen pointer is being processed): screen input uses the annotation view of the
+    /// projection the canvas displays while an embedded viewport awaits its scale rebuild.
+    pub(crate) fn pick_doc_for_screen(&self, screen: bool) -> Result<Arc<Drawing>> {
+        let st = self.state()?;
+        let installed = (screen || self.screen_pointer)
+            .then(|| {
+                let view = self.view_anno_view?;
+                if self.in_script || self.program_input {
+                    return None;
+                }
+                self.view_anno_view_state
+                    .as_ref()
+                    .filter(|(uid, space, mspace, stored)| st.uid == *uid && st.space == *space && st.mspace == *mspace && st.view() == *stored)?;
+                Some(view)
+            })
+            .flatten();
+        Ok(st.pick_doc_at(installed))
     }
     /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
@@ -574,8 +641,49 @@ impl Session {
         self.state().ok().and_then(DocState::anno_view)
     }
 
-    /// World units per pixel at the current view.
+    /// Record the interaction scale the canvas shows the current stored view at. Picking uses it
+    /// for canvas interaction until the stored view, space or active drawing changes without a
+    /// canvas frame (a scripted ZOOM, for instance), then falls back to the stored view.
+    pub fn set_view_scale(&mut self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.view_scale = Some(scale);
+            self.view_scale_view = self.state().ok().map(|st| (st.uid, st.space.clone(), st.mspace, st.view()));
+        } else {
+            self.view_scale = None;
+            self.view_scale_view = None;
+        }
+    }
+
+    /// Record the annotation view of the viewport projection the canvas displays for the current
+    /// stored view (drawing units per paper unit), or `None` to follow the stored viewport. Screen
+    /// hit testing uses it while an embedded layout viewport awaits its scale rebuild; changing the
+    /// stored view, space or viewport without a canvas frame falls back to the stored viewport.
+    pub fn set_view_anno_view(&mut self, view: Option<f64>) {
+        if let Some(view) = view.filter(|v| v.is_finite() && *v > 0.0) {
+            self.view_anno_view = Some(view);
+            self.view_anno_view_state = self.state().ok().map(|st| (st.uid, st.space.clone(), st.mspace, st.view()));
+        } else {
+            self.view_anno_view = None;
+            self.view_anno_view_state = None;
+        }
+    }
+
+    /// World units per pixel at the current view, or at the canvas's installed interaction scale
+    /// when [`Session::view_scale`] is set for the same stored view. Scripted and program-driven
+    /// input uses the stored view, as do view changes made without a canvas frame.
     pub fn pixel_size(&self) -> f64 {
+        if !self.in_script
+            && !self.program_input
+            && let Some(scale) = self.view_scale.filter(|s| s.is_finite() && *s > 0.0)
+            && let Some((uid, space, mspace, view)) = self.view_scale_view.as_ref()
+            && let Ok(st) = self.state()
+            && st.uid == *uid
+            && st.space == *space
+            && st.mspace == *mspace
+            && st.view() == *view
+        {
+            return 1.0 / scale;
+        }
         let v = self.state().map(DocState::view).unwrap_or_default();
         v.height / self.viewport_px.1.max(1.0)
     }

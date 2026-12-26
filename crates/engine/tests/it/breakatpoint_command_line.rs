@@ -60,6 +60,23 @@ fn breakatpoint_from_a_script_splits_an_arc_and_a_closed_polyline() {
     assert_eq!(pts(&objs[3].1), (false, vec![(260.0, 0.0), (270.0, 0.0), (270.0, 20.0), (250.0, 20.0), (250.0, 0.0)]));
 }
 
+/// Picking in a script after a zoom uses the stored view's aperture: nothing was painted between
+/// the zoom and BREAK, so the older canvas interaction scale must not apply.
+#[test]
+fn a_script_zoom_uses_the_stored_view_for_the_break_pick_aperture() {
+    let mut s = Session::new();
+    s.viewport_px = (1200.0, 800.0);
+    s.execute("line", &json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    // The last canvas frame painted the initial view (height 10) at 80 pixels per unit.
+    s.set_view_scale(800.0 / 10.0);
+    // A point 2 units off the line is outside the old aperture and inside the zoomed one.
+    s.script("ZOOM C 0,0 1000\nBREAK 50,2 60,2\n").unwrap();
+    assert!(!s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let objects = objects(&s);
+    assert_eq!(objects.len(), 2, "BREAK did not split the line: {objects:?}");
+}
+
 #[test]
 fn breakatpoint_and_break_at_one_point_of_a_circle_report_it_and_end() {
     for script in ["BREAKATPOINT 1300,10 1300,10\n", "BREAK 1300,10 1300,10\n"] {

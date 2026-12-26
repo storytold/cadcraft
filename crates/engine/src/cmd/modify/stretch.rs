@@ -252,7 +252,7 @@ impl StretchM {
     /// of two) the mode is dropped.
     fn finish_mode(&mut self, s: &mut Session, m: SelectMode) -> Result<()> {
         let space = s.space();
-        let drawing = &*s.pick_doc()?;
+        let drawing = &*s.pick_doc_for_screen(m.screen)?;
         let frozen = s.viewport_frozen();
         let selected = if m.kind == SelectKind::Fence && m.pts.len() >= 2 {
             Some(crate::select::select_fence_crossings_in(drawing, &space, frozen, &m.pts))
@@ -288,6 +288,7 @@ impl StretchM {
         if let Some(mut m) = self.mode.take() {
             match &i {
                 Input::Point(p) => {
+                    m.screen |= s.screen_pointer_input();
                     if m.push(*p) {
                         self.finish_mode(s, m)?;
                     } else {

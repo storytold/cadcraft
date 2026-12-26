@@ -463,6 +463,28 @@ fn layout_viewport_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn()
     assert!(gpu::layer_uploads(rs, LAYER_VIEWPORT) > vp_uploads0);
     assert!(gpu::layer_uploads(rs, LAYER_HIGHLIGHT) > hl_uploads0);
     assert_aligned(h.state(), &r2, TARGET2, "viewport recentered");
+
+    // Zoom past the 2x band in MSPACE: the viewport contents rebuild in the background with their
+    // GPU mesh, keeping the geometry aligned while the old list is drawn until the new one lands.
+    let (_, builds_before_zoom) = h.state().canvas.viewport_content().expect("active viewport content");
+    let vp_uploads_before_zoom = gpu::layer_uploads(rs, LAYER_VIEWPORT);
+    h.state_mut().session.zoom_about(2.1, TARGET2).unwrap();
+    let _ = step_and_render(h, rs, 0);
+    if font_set_changed() {
+        return false;
+    }
+    assert!(h.state().canvas.building(), "crossing the 2x band rebuilds the viewport contents in the background");
+    while h.state().canvas.building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _ = step_and_render(h, rs, 0);
+    }
+    let r3 = step_and_render(h, rs, 0);
+    let (_, builds_after_zoom) = h.state().canvas.viewport_content().expect("active viewport content");
+    let s3 = h.state().canvas.gpu_mesh_state();
+    assert!(builds_after_zoom > builds_before_zoom);
+    assert_ne!(s3.viewport_key, s2.viewport_key);
+    assert!(gpu::layer_uploads(rs, LAYER_VIEWPORT) > vp_uploads_before_zoom);
+    assert_aligned(h.state(), &r3, TARGET2, "viewport background rebuild");
     true
 }
 

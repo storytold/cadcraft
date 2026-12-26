@@ -16,6 +16,52 @@ mod zoom;
 
 pub(crate) use picking::group_10;
 
+impl Session {
+    /// A pending selection window with a fresh identity.
+    pub(crate) fn fresh_window(&mut self, corner: Vec2, during_command: bool) -> PendingWindow {
+        self.window_id = self.window_id.wrapping_add(1);
+        PendingWindow { id: self.window_id, corner, during_command }
+    }
+
+    /// Set the active viewport's installed geometry for screen-derived picks; `None` lifts the
+    /// restriction (no installed split viewport coverage).
+    pub fn set_view_pick_filter(&mut self, filter: Option<Arc<super::ViewPickFilter>>) {
+        self.view_pick_filter = filter;
+    }
+
+    /// Mark input being processed as screen-pointer input; returns the previous setting.
+    pub fn set_screen_pointer(&mut self, active: bool) -> bool {
+        std::mem::replace(&mut self.screen_pointer, active)
+    }
+
+    /// Whether the input being processed came from a canvas pointer.
+    pub(crate) fn screen_pointer_input(&self) -> bool {
+        self.screen_pointer
+    }
+
+    /// The installed pick filter while processing screen-pointer input; explicit input is free.
+    fn screen_pick_filter(&self) -> Option<&super::ViewPickFilter> {
+        if self.screen_pointer { self.view_pick_filter.as_deref() } else { None }
+    }
+
+    /// Pick the topmost object in `space` at `p` shown by the active viewport's installed
+    /// geometry (the canvas's pointer hover and cycling queries).
+    pub fn pick_shown(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
+        let d = self.pick_doc_for_screen(true)?;
+        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
+        Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.view_pick_filter.as_deref()))
+    }
+
+    /// Pick at a screen-derived point (or explicit input when [`Session::set_screen_pointer`] is
+    /// false): object prompts and selections use this so screen picks stay within installed
+    /// viewport geometry.
+    pub(crate) fn pick_here(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
+        let d = self.pick_doc()?;
+        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
+        Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.screen_pick_filter()))
+    }
+}
+
 /// What is pending at a command's prompt besides the prompt itself, kept while a transparent
 /// command runs inside the command ([`Session::suspended`]).
 #[derive(Default)]

@@ -1,7 +1,14 @@
-use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Session, Space, Vec2, cmd, select};
+use super::{Bounds2, Drawing, Entity, Handle, Input, Result, Session, Space, Vec2, cmd, select};
 
 impl Session {
     // ---------------- picking without a command ----------------
+
+    /// Drop an open selection window and the state of the press that opened it, without
+    /// selecting anything. Used when the presented view no longer covers its corner.
+    pub fn cancel_window(&mut self) {
+        self.pending_window = None;
+        self.idle_press_state = None;
+    }
 
     /// Open a selection window with one corner at `corner`, for press-and-drag selection
     /// (AutoCAD's PICKDRAG = 2: a drag opens the window wherever it starts, even over an object;
@@ -17,7 +24,8 @@ impl Session {
         if !self.settings.pickdrag || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
             return false;
         }
-        self.pending_window = Some(PendingWindow { corner, during_command });
+        let window = self.fresh_window(corner, during_command);
+        self.pending_window = Some(window);
         true
     }
 
@@ -99,16 +107,80 @@ impl Session {
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
+        match self.pick_here(&space, p, ap)? {
             Some(h) => self.idle_pick(h, shift),
             None => {
-                self.pending_window = Some(PendingWindow { corner: p, during_command: false });
+                let window = self.fresh_window(p, false);
+                self.pending_window = Some(window);
                 if !shift {
                     self.idle_press_state = self.state().ok().map(|st| (st.uid, st.selection.clone()));
                 }
             }
         }
         Ok(())
+    }
+
+    /// A press with no command running where nothing is presented to pick, as on an unrendered
+    /// part of the active viewport: a coverage miss, so it does nothing (it must not open an
+    /// implied window from a hit that was never confirmed), and an open window is cancelled
+    /// instead of completed against geometry the viewport has not drawn.
+    pub fn idle_press_empty(&mut self, _p: Vec2, _shift: bool) -> Result<()> {
+        self.lisp_settle_answer();
+        self.idle_press_state = None;
+        self.pending_window = None;
+        Ok(())
+    }
+
+    /// A click with no command running where nothing is presented to pick: [`Self::idle_press_empty`],
+    /// then [`Self::idle_release`].
+    pub fn idle_click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        self.idle_press_empty(p, shift)?;
+        self.idle_release();
+        Ok(())
+    }
+
+    /// A press at `p` that must not pick an object there (an unrendered part of the active
+    /// viewport): with nothing waiting it is [`Self::idle_click_empty`]; at a command or Lisp
+    /// prompt its pick is empty, so a Lisp routine answers or reports a missed pick and a
+    /// single-object command sees no hit without testing live geometry. At a selection prompt it
+    /// starts no implied window and cancels any open one instead of completing it against live
+    /// geometry.
+    pub fn click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        if self.running.is_none() && self.lisp_prompt().is_none() {
+            return self.idle_click_empty(p, shift);
+        }
+        self.lisp_settle_answer();
+        if self.lisp_prompt().is_none() && self.select_mode.is_none() && self.current_prompt().is_some_and(|q| q.accept.select) {
+            // A coverage miss is not a confirmed empty hit: it starts no implied window (which a
+            // drag would complete against live geometry the viewport has not drawn), and it
+            // cancels an open window instead of completing it against that geometry.
+            self.pending_window = None;
+            self.idle_press_state = None;
+            return Ok(());
+        }
+        self.empty_pick = true;
+        let r = self.input(Input::Point(p));
+        self.empty_pick = false;
+        r
+    }
+
+    /// A point clicked where the viewport has not drawn the model around it: point modifiers
+    /// that snap (`END`, `MID`…) skip live geometry, as the cursor preview did, and the point
+    /// keeps the grid snap and ortho the cursor showed. Explicit typed points never come here.
+    pub fn input_point_empty(&mut self, p: Vec2) -> Result<()> {
+        // Resolve a value the frames are working out before marking the press, so its nested
+        // input cannot clear the mark before this point reaches the command.
+        self.lisp_settle_answer();
+        self.empty_pick = true;
+        let r = self.input(Input::Point(p));
+        self.empty_pick = false;
+        r
+    }
+
+    /// Whether this input is the press [`Session::click_empty`] or [`Session::input_point_empty`]
+    /// sent for an area the active viewport has not drawn yet.
+    pub(crate) fn click_is_empty(&self) -> bool {
+        self.empty_pick
     }
 
     /// An idle click that picked `h`, with [`Self::idle_press`]'s PICKADD and Shift rules.
@@ -153,7 +225,8 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        self.pick_doc().map(|d| select::pick_all_in(&d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
+        let Some(d) = self.pick_doc_for_screen(true).ok() else { return Vec::new() };
+        select::pick_all_in_filter(&d, &self.space(), self.viewport_frozen(), p, ap, self.view_pick_filter.as_deref())
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping
@@ -225,14 +298,15 @@ impl Session {
     /// what that viewport draws: not the objects on the layers frozen in it.
     pub fn pick_object(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
         let d = self.doc()?;
+        if self.click_is_empty() {
+            return Ok(None);
+        }
         if let Some((h, q)) = self.pick_hint
             && q == p
         {
             return Ok((d.space_of(h).as_ref() == Some(space)).then_some(h));
         }
-        // The viewport shows model space only: its frozen layers hide nothing on the sheet.
-        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in(&*self.pick_doc()?, space, frozen, p, aperture))
+        self.pick_here(space, p, aperture)
     }
 }
 
@@ -248,4 +322,110 @@ pub(crate) fn group_10(d: &Drawing, e: &Entity) -> Option<Vec2> {
     let i = tags.iter().position(|t| t.code == 10)?;
     let y = tags.get(i + 1).filter(|t| t.code == 20)?;
     Some(Vec2::new(tags[i].value.as_f64(), y.value.as_f64()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_empty_click_answers_prompts_as_a_miss_without_a_window() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline("(setq picked (entsel))").unwrap();
+        assert!(s.prompting());
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.prompting(), "the routine still waits for a pick");
+        assert!(s.pending_window.is_none(), "a Lisp pick does not open a selection window");
+        assert!(s.log.iter().any(|l| l.contains("Missed, try again.")), "{:?}", s.log);
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("break").unwrap();
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.prompting(), "BREAK asks for its object again after a miss");
+        assert!(s.pending_window.is_none());
+        assert!(s.selection().is_empty(), "the uncovered point did not pick the line");
+        assert!(s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("select").unwrap();
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.pending_window.is_none(), "an uncovered press at Select objects does not open an implied window");
+        assert!(s.running.is_some(), "the selection command still waits");
+
+        let mut s = Session::new();
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.pending_window.is_none(), "an uncovered idle click does not open an implied window");
+    }
+
+    /// A coverage miss while a selection window or typed selection mode is collecting cancels the
+    /// window or drops the point instead of completing against live geometry.
+    #[test]
+    fn an_uncovered_press_cancels_an_open_window_instead_of_selecting_unseen_geometry() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.idle_press(Vec2::new(-1.0, -1.0), false).unwrap();
+        assert!(s.pending_window.is_some());
+        s.idle_press_empty(Vec2::new(11.0, 1.0), false).unwrap();
+        assert!(s.pending_window.is_none(), "the coverage miss cancelled the window");
+        assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("select").unwrap();
+        s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+        assert!(s.pending_window.is_some());
+        s.input_point_empty(Vec2::new(11.0, 1.0)).unwrap();
+        assert!(s.pending_window.is_none(), "the coverage miss cancelled the command's window");
+        assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
+        assert!(s.running.is_some(), "the selection command still waits");
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("select").unwrap();
+        s.input(Input::Keyword("Window".into())).unwrap();
+        s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+        s.input_point_empty(Vec2::new(11.0, 1.0)).unwrap();
+        assert!(s.selection().is_empty(), "the coverage miss selected live geometry: {:?}", s.selection());
+        assert_eq!(s.select_mode.as_ref().map(|m| m.pts.len()), Some(1), "the coverage miss dropped the point, keeping the typed mode waiting");
+        assert!(s.running.is_some(), "the selection command still waits for a drawn point");
+    }
+
+    /// A coverage miss at TRIM/EXTEND's object prompt does not start a fence or crossing stage
+    /// against live geometry: the command stays at the same pick prompt.
+    #[test]
+    fn an_uncovered_press_does_not_start_a_trim_or_extend_fence_or_crossing() {
+        for command in ["trim", "extend"] {
+            for mode in [0, 1] {
+                let mut s = Session::new();
+                s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+                s.doc_mut().unwrap().header.set_i64("TRIMEXTENDMODE", mode);
+                s.cmdline(command).unwrap();
+                if mode == 0 {
+                    // Standard mode starts by choosing cutting/boundary edges; Enter takes all.
+                    s.input(Input::Enter).unwrap();
+                }
+                let before = s.current_prompt().map(|p| p.message);
+                assert!(before.as_deref().is_some_and(|m| m.starts_with("Select object to")), "{command} {mode}: {before:?}");
+                s.input_point_empty(Vec2::new(-50.0, -50.0)).unwrap();
+                let after = s.current_prompt().map(|p| p.message);
+                assert_eq!(after, before, "{command} {mode}: the uncovered press started a fence or crossing");
+                assert!(s.running.is_some(), "{command} {mode}: the command ended");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_point_only_marks_the_press_not_the_routine_it_resumes() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline(r#"(progn (getpoint) (command "_.BREAK" '(5 0) '(6 0)))"#).unwrap();
+        assert!(s.prompting(), "the routine waits for its point");
+        s.input_point_empty(Vec2::new(1.0, -1.0)).unwrap();
+        assert!(s.running.is_none(), "the resumed routine's command finished: {:?}", s.log);
+        assert!(!s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
+    }
 }

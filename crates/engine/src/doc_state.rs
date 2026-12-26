@@ -172,13 +172,14 @@ impl DocState {
     /// older one, but new handles still start above the drawing's floor
     /// ([`cadcraft_doc::Drawing::handle_floor`]), so no removed object's handle is given out
     /// again. Names of INSERT records end, as they do for Undo. The same drawing already on show
-    /// is left as it is.
+    /// is left as it is. Bumps the revision so caches keyed on it rebuild the restored drawing.
     pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
         if Arc::ptr_eq(&self.doc, &doc) {
             return;
         }
         self.doc = doc;
         self.expire_names();
+        self.revision += 1;
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,
@@ -238,9 +239,16 @@ impl DocState {
     /// does, a copy whose current annotation scale is the viewport's, so they are hit where the
     /// viewport draws them. For hit testing only: the copy's scale list holds that one scale.
     pub fn pick_doc(&self) -> Arc<Drawing> {
+        self.pick_doc_at(None)
+    }
+    /// [`Self::pick_doc`] for an explicit annotation view (drawing units per paper unit), or the
+    /// active viewport's stored scale when `None`. Screen hit testing passes the scale of the
+    /// viewport projection installed in the canvas while an embedded layout list lags a zoom.
+    pub(crate) fn pick_doc_at(&self, view: Option<f64>) -> Arc<Drawing> {
         let current = self.doc.current_anno_scale().factor();
         let mut kept = self.viewport_doc.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(view) = self.anno_view().filter(|f| !cadcraft_doc::same_factor(*f, current)) else {
+        let view = view.filter(|f| f.is_finite() && *f > 0.0).or_else(|| self.anno_view());
+        let Some(view) = view.filter(|f| !cadcraft_doc::same_factor(*f, current)) else {
             *kept = None;
             return self.doc.clone();
         };

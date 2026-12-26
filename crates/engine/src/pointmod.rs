@@ -413,6 +413,9 @@ impl Session {
                 }
                 Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
+                // Nothing is drawn under an uncovered press: no object snap can be found in
+                // live geometry; the point keeps the grid snap and ortho the cursor showed.
+                Frame::Snap { .. } if self.click_is_empty() => {}
                 Frame::Snap { mode: 0 } => {}
                 Frame::Snap { mode } => {
                     // Snap the point with this mode alone, within the aperture.

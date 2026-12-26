@@ -1,8 +1,8 @@
 use crate::DisplayOnly;
 
 use super::{
-    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Space,
-    Step, Value, Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
+    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, Prompt, Result, Running, Session, Snapshot, Space, Step, Value,
+    Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
 impl Session {
@@ -451,6 +451,8 @@ impl Session {
             (r, fed.then_some(0))
         };
         self.feed_typed = None;
+        // The press is done before a paused routine resumes for it.
+        self.empty_pick = false;
         // `'CAL` worked out a value for the prompt it was typed at. Given as a typed input of its
         // own, it is also what a paused routine carries on after.
         if let Some(a) = self.cal_answer.take()
@@ -527,6 +529,10 @@ impl Session {
         }
     }
 
+    /// Handle selection input at a "Select objects" prompt: typed selection words start
+    /// [`Session::select_mode`], `_L`/`_ALL`/`_P` become picks, and a point on empty space starts
+    /// a selection window. A coverage-miss point from an undrawn area of the active viewport drops
+    /// the open window and the point without selecting live geometry.
     fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {
         // The command's own prompt: a typed selection mode only applies at its "Select objects".
         let Some(prompt) = self.running.as_ref().map(|r| r.machine.prompt(self)) else { return Ok(Some(input)) };
@@ -536,6 +542,13 @@ impl Session {
         // ERASE and EXPLODE take proxies too (see `select::ProxyPicking`). Set before a typed selection
         // mode (`W`, `C`, `F`, ...) collects its points, which reach `select_mode_input` below.
         let _proxies = select::ProxyPicking::allow(self.running.as_ref().is_some_and(|r| matches!(r.id.as_str(), "erase" | "explode")));
+        if self.click_is_empty() && matches!(input, Input::Point(_)) {
+            // A coverage miss is in an area the active viewport has not drawn: complete no window
+            // and record no point against live geometry, keeping any typed selection mode waiting
+            // for a point that is actually drawn.
+            self.pending_window = None;
+            return Ok(None);
+        }
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }
@@ -591,10 +604,11 @@ impl Session {
                     let hs = self.drag_window_hits(pw.corner, p)?;
                     return Ok(Some(Input::Pick(cmd::groups::expand(self, hs))));
                 }
-                match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
+                match self.pick_here(&space, p, ap)? {
                     Some(h) => Ok(Some(Input::Pick(cmd::groups::expand(self, vec![h])))),
                     None => {
-                        self.pending_window = Some(PendingWindow { corner: p, during_command: true });
+                        let window = self.fresh_window(p, true);
+                        self.pending_window = Some(window);
                         Ok(None)
                     }
                 }
@@ -652,15 +666,20 @@ impl Session {
         }
         match input {
             Input::Point(p) => {
+                mode.screen |= self.screen_pointer;
                 if mode.push(p) {
-                    return Ok(mode.select_in(&*self.pick_doc()?, &self.space(), self.viewport_frozen()).map(Input::Pick));
+                    let d = self.pick_doc_for_screen(mode.screen)?;
+                    return Ok(mode.select_in(&d, &self.space(), self.viewport_frozen()).map(Input::Pick));
                 }
             }
             Input::Keyword(k) if k == "Undo" => {
                 mode.pts.pop();
             }
             // Enter ends a fence or polygon; with too few points the mode is dropped.
-            Input::Enter => return Ok(mode.select_in(&*self.pick_doc()?, &self.space(), self.viewport_frozen()).map(Input::Pick)),
+            Input::Enter => {
+                let d = self.pick_doc_for_screen(mode.screen)?;
+                return Ok(mode.select_in(&d, &self.space(), self.viewport_frozen()).map(Input::Pick));
+            }
             Input::Cancel | Input::Pick(_) => return Ok(Some(input)),
             _ => self.echo("Invalid point."),
         }
