@@ -204,15 +204,8 @@ fn viewport(frozen_layers: Vec<String>) -> Viewport {
         view_center: Vec2::new(10.0, 10.0),
         view_height: 50.0,
         id: 2,
-        locked: false,
         frozen_layers,
-        layer_colors: Vec::new(),
-        clip: None,
-        on: true,
-        ucs: None,
-        ucs_per_viewport: false,
-        extra: Vec::new(),
-        twist: 0.0,
+        ..Viewport::default()
     }
 }
 
