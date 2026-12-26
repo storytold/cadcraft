@@ -5,8 +5,8 @@
 //! left of their extents and at the elevation of the first. Otherwise each TEXT becomes its own
 //! MTEXT, attached at the point it is justified by.
 
-use cadcraft_doc::{EntityKind, HAlign, Handle, MText, Text, VAlign, entity_bounds, mtext_literal};
-use cadcraft_geom::Bounds2;
+use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, MText, Text, VAlign, entity_bounds, mtext_literal};
+use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
 use super::curves::KW;
@@ -45,7 +45,7 @@ impl Default for Txt2MtxtOptions {
 fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<Handle>, usize)> {
     let d = s.doc()?;
     let mut locked = 0;
-    let mut items: Vec<(Handle, EntityKind, Bounds2)> = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for h in hs {
         let Some(e) = d.entity(*h) else { continue };
@@ -74,11 +74,7 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         return Ok((made, locked));
     }
     if o.top_down {
-        // Highest first; a line shared by several texts reads left to right.
-        items.sort_by(|a, b| {
-            let (pa, pb) = (insertion(&a.1), insertion(&b.1));
-            pb.y.total_cmp(&pa.y).then(pa.x.total_cmp(&pb.x))
-        });
+        items = top_down(d, items);
     }
     // A lone MTEXT is already what TXT2MTXT would make of it.
     if let [(_, EntityKind::MText(_), _)] = &items[..] {
@@ -91,7 +87,7 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         _ => return Ok((Vec::new(), locked)),
     };
     let ext = items.iter().fold(Bounds2::EMPTY, |b, (.., x)| b.union(x));
-    let corner = if ext.is_empty() { insertion(k0) } else { cadcraft_geom::Vec2::new(ext.min.x, ext.max.y) };
+    let corner = if ext.is_empty() { insertion(k0) } else { Vec2::new(ext.min.x, ext.max.y) };
     let sep = if o.wrap { " " } else { "\\P" };
     let contents = items.iter().map(|(_, k, _)| contents(k, height)).collect::<Vec<_>>().join(sep);
     let width = if o.wrap { items.iter().map(|(_, k, _)| line_width(k)).fold(0.0, f64::max) } else { 0.0 };
@@ -118,12 +114,39 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
     Ok((vec![first], locked))
 }
 
-/// The point a TEXT or MTEXT is sorted by: its insertion point.
-fn insertion(k: &EntityKind) -> cadcraft_geom::Vec2 {
+/// A selected text: its handle, what it is and its extents.
+type Item = (Handle, EntityKind, Bounds2);
+
+/// The texts by the points they start at: highest first; a line shared by several texts reads left
+/// to right.
+fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
+    let mut starts: Vec<(Vec2, f64, Item)> = items
+        .into_iter()
+        .map(|item| {
+            let (start, height) = match &item.1 {
+                // A justified TEXT starts where its alignment point puts it, whatever start point
+                // is stored.
+                EntityKind::Text(t) => (super::text_justify::text_start(d, t), t.height),
+                EntityKind::MText(m) => (m.insert.xy(), m.height),
+                _ => (Vec2::ZERO, 0.0),
+            };
+            (start, height, item)
+        })
+        .collect();
+    starts.sort_by(|a, b| b.0.y.total_cmp(&a.0.y));
+    // Starts worked out from different justifications can be a rounding apart on one line.
+    for line in starts.chunk_by_mut(|a, b| a.0.y - b.0.y <= 1e-6 * a.1.min(b.1)) {
+        line.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    }
+    starts.into_iter().map(|(.., item)| item).collect()
+}
+
+/// The insertion point of a TEXT or MTEXT.
+fn insertion(k: &EntityKind) -> Vec2 {
     match k {
         EntityKind::Text(t) => t.insert.xy(),
         EntityKind::MText(m) => m.insert.xy(),
-        _ => cadcraft_geom::Vec2::ZERO,
+        _ => Vec2::ZERO,
     }
 }
 

@@ -132,6 +132,11 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
     }
 }
 
+/// Where the baseline of `t` starts as it is drawn.
+pub(super) fn text_start(d: &Drawing, t: &Text) -> Vec2 {
+    frame(d, t).start
+}
+
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw
 /// where it is.
 fn text_anchor(t: &Text, f: &Frame, to: (HAlign, VAlign)) -> Vec2 {

@@ -97,6 +97,43 @@ fn the_mtext_of_justified_text_is_at_the_elevation_of_its_alignment_point() {
     }
 }
 
+/// The lines run top down by where the texts are drawn: a file can leave the start points of
+/// justified texts at the origin.
+#[test]
+fn justified_texts_are_combined_from_the_top_down() {
+    let mut s = Session::new();
+    let mut hs = Vec::new();
+    for (y, text) in [(0, "low"), (5, "middle"), (10, "high")] {
+        hs.push(s.execute("text", &json!({"at": [0, y], "text": text, "height": 1})).unwrap()["handle"].as_str().unwrap().to_string());
+    }
+    for h in handles(&hs) {
+        let justify = |e: &mut cadcraft_doc::Entity| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+            t.halign = cadcraft_doc::HAlign::Center;
+            t.align_pt = Some(std::mem::take(&mut t.insert));
+        };
+        s.doc_mut().unwrap().modify_entity(h, justify).unwrap();
+    }
+    s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+    assert_eq!(mtexts(&s)[0].1.contents, "high\\Pmiddle\\Plow");
+}
+
+/// Texts on one baseline read left to right however each is justified.
+#[test]
+fn texts_justified_differently_on_one_line_are_combined_left_to_right() {
+    let mut s = Session::new();
+    let mut hs = Vec::new();
+    for (x, text) in [(40, "four"), (0, "one"), (30, "three"), (15, "two")] {
+        hs.push(s.execute("text", &json!({"at": [x, 0.1], "text": text, "height": 0.7})).unwrap()["handle"].as_str().unwrap().to_string());
+    }
+    // Justified again where they are drawn, so all stay on the one baseline.
+    for (h, to) in hs.iter().zip(["TR", "TL", "Center", "Left"]) {
+        s.execute("justifytext", &json!({"handles": [h], "justify": to})).unwrap();
+    }
+    s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+    assert_eq!(mtexts(&s)[0].1.contents, "one\\Ptwo\\Pthree\\Pfour");
+}
+
 #[test]
 fn selection_order_wrap_and_one_mtext_per_text() {
     let mut s = Session::new();
