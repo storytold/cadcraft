@@ -4,7 +4,7 @@
 
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, EntityKind, Gradient, Handle, Hatch, HatchLoop, entity_bounds};
-use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
+use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
@@ -67,10 +67,7 @@ pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Va
             if x.loops.len() > MAX_GENERATED.saturating_sub(loops.len()) {
                 return Err(bad("hatchgenerateboundary", format!("more than {MAX_GENERATED} boundary polylines in one call; select fewer hatches")));
             }
-            // The elevation runs along the hatch's normal: one facing down Z (mirrored) lies at its
-            // negative, where the polyline, facing up, goes.
-            let z = if e.common.extrusion.z < 0.0 { -x.elevation } else { x.elevation };
-            loops.extend(x.loops.iter().map(|l| (l.vertices.clone(), z)));
+            loops.extend(x.loops.iter().map(|l| boundary_polyline(l, x.elevation, e.common.extrusion)));
         }
     }
     if !found {
@@ -78,15 +75,22 @@ pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Va
     }
     // Everything is checked before anything is added, so a refused call leaves nothing behind.
     let mut created = Vec::new();
-    for (vs, elevation) in loops {
-        let mut kind = lwpoly(vs, true);
-        if let EntityKind::LwPolyline(pl) = &mut kind {
-            pl.elevation = elevation;
-        }
+    for kind in loops {
         created.push(s.add_entity(kind)?.hex());
     }
     let n = created.len();
     Ok(json!({ "handles": created, "message": format!("{n} boundary polyline(s) created.") }))
+}
+
+/// A closed polyline along the boundary loop `l`, at the height the hatch lies at: `elevation`
+/// along the hatch's normal `extrusion`. The polyline faces up, so a hatch facing down Z
+/// (mirrored) has its boundary at the negative of its elevation.
+fn boundary_polyline(l: &HatchLoop, elevation: f64, extrusion: Vec3) -> EntityKind {
+    let mut kind = lwpoly(l.vertices.clone(), true);
+    if let EntityKind::LwPolyline(pl) = &mut kind {
+        pl.elevation = if extrusion.z < 0.0 { -elevation } else { elevation };
+    }
+    kind
 }
 
 fn outline(l: &HatchLoop) -> Vec<Vec2> {
@@ -527,7 +531,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     let mut notes = Vec::new();
     let mut budget = MAX_LOOPS;
     for handle in &hs {
-        let Some(EntityKind::Hatch(mut h)) = s.doc()?.entity(*handle).map(|e| e.kind.clone()) else { continue };
+        let Some((EntityKind::Hatch(mut h), extrusion)) = s.doc()?.entity(*handle).map(|e| (e.kind.clone(), e.common.extrusion)) else { continue };
         edit_loops(&mut h, &added, &removed)?;
         if h.associative && h.loops.iter().any(|l| l.sources.is_empty()) && p.get("associative").and_then(Value::as_bool) != Some(false) {
             let missing = link(s.doc()?, *handle, &mut h, None, &mut budget);
@@ -563,7 +567,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
         if recreate {
             let mut new = Vec::new();
             for l in &h.loops {
-                new.push(s.add_entity(lwpoly(l.vertices.clone(), true))?);
+                new.push(s.add_entity(boundary_polyline(l, h.elevation, extrusion))?);
             }
             if associate {
                 for (l, n) in h.loops.iter_mut().zip(&new) {
