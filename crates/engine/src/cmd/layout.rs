@@ -503,8 +503,15 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             *sp = new.clone();
         }
     }
+    let uid = st.uid;
     if st.space == old {
-        st.space = new;
+        st.space = new.clone();
+    }
+    // The points of a waiting command are still in this layout.
+    for run in [&mut s.running, &mut s.suspended].into_iter().flatten() {
+        if let Some(points_in) = run.points_in.as_mut().filter(|p| p.0 == uid && p.2 == old) {
+            points_in.2 = new.clone();
+        }
     }
     s.touch();
     Ok(json!({ "from": from, "to": to }))

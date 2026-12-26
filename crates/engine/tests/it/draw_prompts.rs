@@ -263,6 +263,17 @@ fn a_command_with_a_point_ends_when_the_space_changes() {
     s.script("50,50\n\n").unwrap();
     assert_eq!(drawn_lines(&s).len(), 1, "back in the space of its point, LINE goes on");
 
+    // A new name for the layout is not another space, also while a transparent command waits.
+    for (during, after) in [("", ""), ("'ZOOM W 0,0\n", "9,9\n")] {
+        let mut s = Session::new();
+        show(&mut s, "Layout1");
+        s.script(&format!("LINE 1,1\n{during}")).unwrap();
+        s.execute("layout.rename", &serde_json::json!({ "from": "Layout1", "to": "Plan" })).unwrap();
+        s.script(&format!("{after}5,1 5,5\n\n")).unwrap();
+        let plan = cadcraft_doc::Space::Paper("Plan".into());
+        assert_eq!(s.doc().unwrap().space(&plan).unwrap().iter().count(), 2, "{during:?}: LINE goes on");
+    }
+
     // With no point given yet, the command goes on in the space shown.
     let mut s = Session::new();
     s.script("LINE\n").unwrap();
