@@ -128,7 +128,8 @@ fn with_segment(file: &[u8], marker: u8, data: &[u8]) -> Vec<u8> {
 #[test]
 fn a_kept_jpeg_shows_the_same_pixels_and_holds_no_metadata() {
     let file = bytes(SIPS_JPEG);
-    let noted = [with_segment(&file, 0xfe, b"SECRET comment"), b"SECRET after the picture".to_vec()].concat();
+    let noted = with_segment(&file, 0xee, b"Adobe\0\x64\0\0\0\0\x01SECRET after the Adobe fields");
+    let noted = [with_segment(&noted, 0xfe, b"SECRET comment"), b"SECRET after the picture".to_vec()].concat();
     let r = decode(&noted).unwrap();
     let kept = r.jpeg().expect("a plain JPEG is kept");
     for gone in [&b"Exif"[..], b"Photoshop", b"SECRET"] {

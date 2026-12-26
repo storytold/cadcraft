@@ -11,7 +11,7 @@ pub struct Raster {
     height: u32,
     rgba: Vec<u8>,
     opaque: bool,
-    jpeg: Option<Vec<u8>>,
+    jpeg: Option<Box<[u8]>>,
 }
 
 impl Raster {
@@ -27,17 +27,22 @@ impl Raster {
     /// These pixels with the JPEG file they were decoded from, for output that can hold a JPEG as it is.
     /// The caller answers for the two showing the same picture.
     pub fn with_jpeg(mut self, jpeg: Vec<u8>) -> Raster {
-        self.jpeg = Some(jpeg);
+        // Boxed, so that no more than the file itself stays in memory.
+        self.jpeg = Some(jpeg.into_boxed_slice());
+        self
+    }
+    /// These pixels alone.
+    pub fn without_jpeg(mut self) -> Raster {
+        self.jpeg = None;
         self
     }
     /// The JPEG file of exactly these pixels, when it was kept.
     pub fn jpeg(&self) -> Option<&[u8]> {
         self.jpeg.as_deref()
     }
-    /// The bytes this image holds in memory: its pixels and the JPEG kept with them.
-    pub fn bytes(&self) -> u64 {
-        let jpeg = self.jpeg.as_ref().map_or(0, Vec::len);
-        u64::try_from(self.rgba.len().saturating_add(jpeg)).unwrap_or(u64::MAX)
+    /// The bytes of the JPEG kept with the pixels, 0 without one.
+    pub fn jpeg_bytes(&self) -> u64 {
+        self.jpeg().map_or(0, |j| u64::try_from(j.len()).unwrap_or(u64::MAX))
     }
     pub fn width(&self) -> u32 {
         self.width
@@ -133,9 +138,14 @@ impl Rasters {
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.ole.is_empty()
     }
-    /// The bytes held ([`Raster::bytes`]), of files and of OLE pictures.
+    /// The bytes of pixels held, of files and of OLE pictures.
     pub fn bytes(&self) -> u64 {
-        self.files.values().chain(self.ole.values()).map(|r| r.bytes()).fold(0, u64::saturating_add)
+        let size = |r: &Arc<Raster>| u64::try_from(r.rgba().len()).unwrap_or(u64::MAX);
+        self.files.values().chain(self.ole.values()).map(size).fold(0, u64::saturating_add)
+    }
+    /// The bytes of JPEG files held beside the pixels.
+    pub fn jpeg_bytes(&self) -> u64 {
+        self.files.values().map(|r| r.jpeg_bytes()).fold(0, u64::saturating_add)
     }
     /// A reference to this very set of loaded images that doesn't keep their pixels alive
     /// ([`RastersRef::is`]).

@@ -104,7 +104,9 @@ fn plain_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
             }
             0xee if body.starts_with(b"Adobe") => {
                 adobe = Some(*body.get(11)?);
-                out.extend_from_slice(segment);
+                // Its twelve bytes, without any that follow them.
+                out.extend_from_slice(&[0xff, marker, 0, 14]);
+                out.extend_from_slice(body.get(..12)?);
             }
             0xe0..=0xef | 0xfe => {}
             0xc0..=0xc2 => {
