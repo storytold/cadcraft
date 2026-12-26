@@ -217,6 +217,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "options/dialog",
         "finddlg",
         "textdlg",
+        "managers",
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -657,12 +658,16 @@ fn plot_dialog_follows_the_interface_language() {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
     app.logic(&ctx);
-    let text = render(&mut app, &ctx);
+    // The dialog lays its two columns out over a few passes.
+    let mut text = String::new();
+    for _ in 0..4 {
+        text = render(&mut app, &ctx);
+    }
+    // Its title ("Plot - {layout}") and "Drawing orientation" are this dialog's own strings, in
+    // English until storytold/craft-i18n translates them (rule 16).
     for source in [
-        "Plot",
         "Printer/plotter",
         "Paper size",
-        "Orientation",
         "Portrait",
         "Landscape",
         "Plot area",

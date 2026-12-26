@@ -5,7 +5,8 @@
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
 //! SVG shows the whole layout sheet. A saved window is placed on the printable area and clipped
 //! to the window and the printable area. In model space, SVG shows the extents or the window given.
-//! The `background: white|transparent` option sets the page background (default white).
+//! The `background: white|transparent` option sets the page background (default white). PDF and
+//! PNG plots draw the plot stamp (`stamp`, [`crate::stamp`]); SVG doesn't.
 
 use std::sync::Arc;
 
@@ -109,22 +110,44 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
-/// resolution lowered to fit the size limits.
+/// The part of the sheet a PNG plot draws, from the `crop` option: `[x0, y0, x1, y1]` as fractions
+/// of the sheet, measured from its top-left corner (so `[0, 0, 1, 1]` is the whole sheet). A preview
+/// zoomed in on a detail asks for just that part at the resolution it needs.
+fn crop(opts: &Value) -> Result<Option<[f64; 4]>> {
+    let Some(raw) = opts.get("crop").filter(|v| !v.is_null()) else { return Ok(None) };
+    let v: Vec<f64> = raw.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+    match v[..] {
+        [x0, y0, x1, y1]
+            if raw.as_array().is_some_and(|a| a.len() == 4)
+                && [x0, y0, x1, y1].iter().all(|f| f.is_finite() && (0.0..=1.0).contains(f))
+                && x1 - x0 >= 1e-6
+                && y1 - y0 >= 1e-6 =>
+        {
+            Ok(Some([x0, y0, x1, y1]))
+        }
+        _ => Err(IoError::Format("`crop` must be [x0, y0, x1, y1]: fractions of the sheet from 0 to 1, with x0 < x1 and y0 < y1".into())),
+    }
+}
+
+/// The PNG plot (cropped when asked, with the stamp), the dashed runs it drew continuous because of
+/// a dash limit, and the note for a resolution lowered to fit the size limits.
 fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Option<String>)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
+    let crop = crop(opts)?;
+    // The size of what is drawn, as fractions of the sheet.
+    let (frac_x, frac_y) = crop.map_or((1.0, 1.0), |c| (c[2] - c[0], c[3] - c[1]));
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
-    let (w, h) = (sheet.size.x * k, sheet.size.y * k);
+    let (w, h) = (sheet.size.x * frac_x * k, sheet.size.y * frac_y * k);
     let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(f64::from(MAX_PNG_SIDE) / w.max(h).max(1.0)).min(1.0);
     if !(shrink.is_finite() && shrink > 0.0) {
         return Err(IoError::Format("the sheet is too large to plot as an image".into()));
     }
     k *= shrink;
     let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
-    let (width, height) = (px(sheet.size.x), px(sheet.size.y));
+    let (width, height) = (px(sheet.size.x * frac_x), px(sheet.size.y * frac_y));
     let note = resolution_note(dpi, dpi * shrink, width, height);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
@@ -162,7 +185,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         ropts.view_center = c;
     }
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
-    let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
+    // The paper point at the image centre (the sheet's centre, or the middle of the crop; the
+    // sheet's origin is its lower-left corner and the crop's is its top-left).
+    let half = match crop {
+        Some(c) => Vec2::new((c[0] + c[2]) / 2.0 * sheet.size.x, (1.0 - (c[1] + c[3]) / 2.0) * sheet.size.y),
+        None => Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k),
+    };
     let b = window_bounds.unwrap_or(list.bounds);
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
@@ -190,25 +218,40 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if placed {
         // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
-        // blank the rest of the sheet at the supersampled resolution.
+        // blank the rest of the sheet at the supersampled resolution. The bounds placed are the
+        // window's (turned with the view when it is a world window).
+        // Paper points go through the view, so a cropped plot is blanked in the same place.
+        let px = |paper: Vec2| {
+            let (x, y) = view.to_screen((paper - to) / s + from);
+            (f64::from(x), f64::from(y))
+        };
         let area = paper::plot_area(&sheet.printable, window_bounds.as_ref().map(|w| (w, from, s, to)));
-        raster::blank_outside_printable(&mut pm, &area, k * f64::from(ss));
+        let ((x0, y1), (x1, y0)) = (px(area.min), px(area.max));
+        raster::blank_outside_pixels(&mut pm, (x0, y0), (x1, y1));
         // Under a twist a world window is a parallelogram, not its bounding box:
         // blank past its slanted edges too, in device pixels at the supersampled scale.
         if let (Some((t, c)), Some(w)) = (window_twist, window) {
             // Corners go around the rectangle in order, as the polygon blanking requires.
-            let kss = k * f64::from(ss);
-            let ph = f64::from(pm.height());
             let poly: Vec<Vec2> = w
                 .corners()
                 .iter()
                 .map(|p| {
-                    let paper = (c + (*p - c).rotate(t) - from) * s + to;
-                    Vec2::new(paper.x * kss, ph - paper.y * kss)
+                    let (x, y) = px((c + (*p - c).rotate(t) - from) * s + to);
+                    Vec2::new(x, y)
                 })
                 .collect();
             raster::blank_outside_polygon(&mut pm, &poly);
         }
+    }
+    if let Some(text) = &o.stamp {
+        let text = crate::stamp::fill(text, space.tab_name(), &page.paper, &crate::stamp::scale_label(s));
+        let to_world = |p: Vec2| (p - to) / s + from;
+        let stamp = crate::stamp::display_list(&text, sheet.printable.min, sheet.unit_mm, to_world, 1.0 / s, &ropts);
+        // Only the stamp is cut to the printable area: marks the sheet already has in its
+        // margins (a layout not placed keeps them, as in PDF) stay.
+        let (x0, y1) = view.to_screen(to_world(sheet.printable.min));
+        let (x1, y0) = view.to_screen(to_world(sheet.printable.max));
+        raster::render_within(&stamp, &view, &ro, &mut pm, (x0, y0), (x1, y1)).ok_or_else(|| IoError::Format("render failed".into()))?;
     }
     if ss > 1 {
         pm = raster::downscale_box(&pm, width, height, ss);
@@ -321,10 +364,142 @@ mod tests {
         (be(16), be(20))
     }
 
+    /// A drawing with one line, enough for a plot to have something on the sheet.
     fn drawing() -> Drawing {
         let mut d = Drawing::new_metric();
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
         d
+    }
+
+    /// A PNG plot decoded.
+    fn decode(bytes: &[u8]) -> tiny_skia::Pixmap {
+        tiny_skia::Pixmap::decode_png(bytes).unwrap()
+    }
+
+    /// A PNG crop is that part of the sheet at the same scale.
+    #[test]
+    fn a_png_crop_is_that_part_of_the_sheet_at_the_same_scale() {
+        let d = drawing();
+        // 127 dpi is 5 pixels per mm: a 200 x 100 mm sheet is 1000 x 500 pixels, and a crop of its
+        // middle half starts on whole pixels.
+        let base = json!({"output": "png", "resolution": 127, "width": 100, "height": 200, "landscape": true, "margins": [0, 0, 0, 0]});
+        let full = decode(&plot(&d, &Space::Model, &base).unwrap());
+        assert_eq!((full.width(), full.height()), (1000, 500));
+        let mut cropped = base.clone();
+        cropped["crop"] = json!([0.25, 0.25, 0.75, 0.75]);
+        let part = decode(&plot(&d, &Space::Model, &cropped).unwrap());
+        assert_eq!((part.width(), part.height()), (500, 250), "half the sheet each way");
+        let mut drawn = 0;
+        for y in 0..part.height() {
+            for x in 0..part.width() {
+                let (a, b) = (part.pixel(x, y).unwrap(), full.pixel(x + 250, y + 125).unwrap());
+                let close = |p: u8, q: u8| p.abs_diff(q) <= 2;
+                assert!(close(a.red(), b.red()) && close(a.green(), b.green()) && close(a.blue(), b.blue()), "pixel {x},{y}");
+                drawn += usize::from(a.red() < 128);
+            }
+        }
+        assert!(drawn > 100, "the crop shows part of the drawing ({drawn} dark pixels)");
+        // A layout is cropped the same way.
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let lay = json!({"output": "png", "resolution": 127, "width": 100, "height": 200, "landscape": true, "margins": [0, 0, 0, 0]});
+        let l_full = decode(&plot(&d, &layout, &lay).unwrap());
+        let mut l_crop = lay.clone();
+        l_crop["crop"] = json!([0.0, 0.5, 0.5, 1.0]);
+        let l_part = decode(&plot(&d, &layout, &l_crop).unwrap());
+        assert_eq!((l_part.width(), l_part.height()), (l_full.width() / 2, l_full.height() / 2));
+    }
+
+    /// The plot stamp is cut to the printable area on its own: a layout's marks in the sheet
+    /// margins (kept when the layout is not placed) stay where a stamp is drawn (#2171 review).
+    #[test]
+    fn the_stamp_keeps_a_layouts_marks_in_the_margins() {
+        let mut d = Drawing::new_metric();
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let line = |a: Vec3, b: Vec3| EntityKind::Line(Line { a, b });
+        d.add(&layout, Common::default(), line(Vec3::new(-500.0, 30.0, 0.0), Vec3::new(500.0, 30.0, 0.0))).unwrap();
+        d.add(&layout, Common::default(), line(Vec3::new(30.0, -500.0, 0.0), Vec3::new(30.0, 500.0, 0.0))).unwrap();
+        // 5 pixels per mm on a 200 x 100 mm sheet with 20 mm margins: the printable area is
+        // pixels 100..900 across and 100..400 down.
+        let opts =
+            json!({"output": "png", "resolution": 127, "width": 100, "height": 200, "landscape": true, "margins": [20, 20, 20, 20], "fit": false});
+        let plain = decode(&plot(&d, &layout, &opts).unwrap());
+        let mut with_stamp = opts.clone();
+        with_stamp["stamp"] = json!("STAMP {layout}");
+        let stamped = decode(&plot(&d, &layout, &with_stamp).unwrap());
+        assert_eq!((plain.width(), plain.height()), (1000, 500));
+        let (mut margin_ink, mut changed) = (0, 0);
+        for y in 0..plain.height() {
+            for x in 0..plain.width() {
+                let (a, b) = (plain.pixel(x, y).unwrap(), stamped.pixel(x, y).unwrap());
+                changed += usize::from(a != b);
+                if !(98..902).contains(&x) || !(98..402).contains(&y) {
+                    assert_eq!(a, b, "pixel {x},{y} in the margin");
+                    margin_ink += usize::from(a.red() < 128);
+                }
+            }
+        }
+        assert!(margin_ink > 0, "the layout draws in the margins");
+        assert!(changed > 0, "the stamp is drawn");
+    }
+
+    /// Bad crops are errors; no crop, or the whole sheet, is fine.
+    #[test]
+    fn a_bad_png_crop_is_an_error() {
+        let d = drawing();
+        for crop in [
+            json!([0.5, 0.0, 0.5, 1.0]),
+            json!([0.0, 0.8, 1.0, 0.2]),
+            json!([0, 0, 1]),
+            json!([0, 0, 1, 2]),
+            json!([-0.1, 0, 1, 1]),
+            json!("all"),
+            json!([0, 0, 1, f64::NAN]),
+        ] {
+            assert!(plot(&d, &Space::Model, &json!({"output": "png", "resolution": 50, "crop": crop})).is_err(), "{crop}");
+        }
+        assert!(plot(&d, &Space::Model, &json!({"output": "png", "resolution": 50, "crop": null})).is_ok(), "no crop is the whole sheet");
+        assert!(plot(&d, &Space::Model, &json!({"output": "png", "resolution": 50, "crop": [0, 0, 1, 1]})).is_ok());
+    }
+
+    /// A drawing with a short line inside the window [0,0]-[10,10], a line outside it to the
+    /// right (inside the sheet once the square window is fitted on a landscape page), and many
+    /// circles far away.
+    fn windowed_drawing() -> Drawing {
+        let mut d = Drawing::new_metric();
+        let line = |a: Vec3, b: Vec3| EntityKind::Line(Line { a, b });
+        d.add(&Space::Model, Common::default(), line(Vec3::new(2.0, 5.0, 0.0), Vec3::new(8.0, 5.0, 0.0))).unwrap();
+        d.add(&Space::Model, Common::default(), line(Vec3::new(12.0, 1.0, 0.0), Vec3::new(12.0, 9.0, 0.0))).unwrap();
+        for i in 0..2000 {
+            let c =
+                cadcraft_doc::Circle { center: Vec3::new(1000.0 + f64::from(i % 50) * 10.0, 1000.0 + f64::from(i / 50) * 10.0, 0.0), radius: 4.0 };
+            d.add(&Space::Model, Common::default(), EntityKind::Circle(c)).unwrap();
+        }
+        d
+    }
+
+    /// A window plots only what is inside it (#window): the PNG is blank outside the window even
+    /// where the sheet goes on, and the PDF leaves out what lies outside instead of carrying it.
+    #[test]
+    fn a_window_plots_only_what_is_inside_it() {
+        let d = windowed_drawing();
+        let opts = json!({"output": "png", "resolution": 50, "width": 210, "height": 297, "landscape": true, "plotArea": "window", "window": [[0, 0], [10, 10]], "fit": true});
+        let png = decode(&plot(&d, &Space::Model, &opts).unwrap());
+        let dark = |x0: u32, x1: u32| {
+            (x0..x1).flat_map(|x| (0..png.height()).map(move |y| (x, y))).filter(|(x, y)| png.pixel(*x, *y).is_some_and(|p| p.red() < 128)).count()
+        };
+        let (w, h) = (png.width(), png.height());
+        // The square window fills the page's height, centred: its right edge is at w/2 + h/2.
+        let right_edge = w / 2 + h / 2;
+        assert!(dark(w / 2 - h / 4, w / 2 + h / 4) > 10, "the line inside the window is drawn");
+        assert_eq!(dark(right_edge + 2, w), 0, "nothing outside the window is drawn");
+        let mut pdf_opts = opts.clone();
+        pdf_opts["output"] = json!("pdf");
+        let windowed = plot(&d, &Space::Model, &pdf_opts).unwrap();
+        let mut all = pdf_opts.clone();
+        all["plotArea"] = json!("extents");
+        all.as_object_mut().unwrap().remove("window");
+        let whole = plot(&d, &Space::Model, &all).unwrap();
+        assert!(windowed.len() * 5 < whole.len(), "the window's PDF leaves out the far circles ({} vs {} bytes)", windowed.len(), whole.len());
     }
 
     /// #3401: a window in a turned view (`twist`, degrees) plots the drawing turned with the view:

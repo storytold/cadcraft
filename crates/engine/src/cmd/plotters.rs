@@ -171,9 +171,11 @@ fn system_printers() -> Vec<PlotterConfig> {
         // waited for after PRINTERS_STUCK, but no other starts beside it, so a hung spooler
         // holds one thread, not one more each time. The last list stays in use meanwhile.
         if c.listing.is_none() && c.at.is_none_or(|at| at.elapsed() >= PRINTERS_TTL) {
-            c.listing = Some(std::time::Instant::now());
+            let started = std::time::Instant::now();
+            c.listing = Some(started);
             let list = h.list;
             let spawned = std::thread::Builder::new().name("system-printers".into()).spawn(move || {
+                let _ended = ListingEnded(started);
                 let found: Vec<PlotterConfig> = list().into_iter().filter(|p| p.system && !is_builtin(&p.name)).collect();
                 let mut c = printer_cache();
                 (c.list, c.at, c.listing) = (found, Some(std::time::Instant::now()), None);
@@ -187,6 +189,21 @@ fn system_printers() -> Vec<PlotterConfig> {
     #[cfg(target_arch = "wasm32")]
     {
         (h.list)().into_iter().filter(|p| p.system && !is_builtin(&p.name)).collect()
+    }
+}
+
+/// A listing that ended without a list (the host's hook panicked) is no longer under way either:
+/// nothing waits for it, and the next device list starts another.
+#[cfg(not(target_arch = "wasm32"))]
+struct ListingEnded(std::time::Instant);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ListingEnded {
+    fn drop(&mut self) {
+        let mut c = printer_cache();
+        if c.listing == Some(self.0) {
+            c.listing = None;
+        }
     }
 }
 
@@ -211,6 +228,23 @@ struct PrinterCache {
 fn printer_cache() -> std::sync::MutexGuard<'static, PrinterCache> {
     static CACHE: OnceLock<Mutex<PrinterCache>> = OnceLock::new();
     CACHE.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Ask the system for its printers again now (a printer was just installed or switched on):
+/// the next device list starts a new listing instead of using one a few seconds old. A listing
+/// under way is left to finish. Returns whether there are system printers in this build.
+pub fn refresh_system_printers() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if PRINTERS.get().is_none() {
+            return false;
+        }
+        printer_cache().at = None;
+        let _ = system_printers();
+        true
+    }
+    #[cfg(target_arch = "wasm32")]
+    PRINTERS.get().is_some()
 }
 
 /// Whether the system printers are being listed (a dialog showing devices redraws when it ends).
@@ -389,9 +423,13 @@ pub fn find_device(name: &str) -> Option<PlotterConfig> {
     direct.filter(|c| c.name.eq_ignore_ascii_case(n)).or_else(|| user_devices().into_iter().find(|c| c.name.eq_ignore_ascii_case(n)))
 }
 
-/// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…).
+/// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…):
+/// either way round, so a layout's `ISO A4 (210.00 x 297.00 MM)` finds a printer's `A4`.
 pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePaper> {
-    dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
+    dev.paper(name).or_else(|| {
+        let standard = cadcraft_render::paper_size(name)?.name;
+        dev.paper(standard).or_else(|| dev.papers.iter().find(|p| cadcraft_render::paper_size(&p.name).is_some_and(|s| s.name == standard)))
+    })
 }
 
 /// Whether `page`'s sheet is one of the user's own size (#4080): its name names no paper of `dev`
@@ -484,6 +522,9 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
             return Ok(false);
         }
         Some(n) => Some(lookup(n).ok_or_else(|| unknown_device(cmd, n))?),
+        // A paper asked for on the page's own device: that device's papers, so a printer saved in
+        // the page setup is waited for as one named would be (a command only; a dialog never waits).
+        None if p.get("paper").is_some() => lookup(&page.device),
         None => find_device(&page.device),
     };
     let Some(dev) = dev else { return Ok(false) };
@@ -543,6 +584,8 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
     let only = p.get("layouts").and_then(Value::as_array).filter(|a| a.len() == 1).and_then(|a| a.first()?.as_str());
+    // Several sheets plot each with its own page setup, into one PDF.
+    let several = only.is_none() && p.get("layouts").is_some_and(|v| !v.is_null());
     let layout = match str_param(p, "layout").or(only) {
         Some(n) if n.eq_ignore_ascii_case("model") => None,
         Some(n) => s.doc()?.layout(n).map(|l| l.page.clone()),
@@ -554,6 +597,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let dev = match given {
         Some(n) if n.is_empty() || n.eq_ignore_ascii_case(NO_DEVICE) => None,
         Some(n) => Some(named_device(n).ok_or_else(|| unknown_device(cmd, n))?),
+        // The shown layout's device is not the sheets' device: a set of sheets meant for one PDF
+        // file would take that layout's output format.
+        None if several => None,
         None => layout.as_ref().and_then(|pg| named_device(&pg.device)),
     };
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
@@ -562,6 +608,26 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     if let Some(o) = out.as_object_mut() {
         o.remove("printer");
         o.remove("printerPaper");
+    }
+    // The plot stamp names the drawing and the device here; the plotter fills in each sheet's
+    // layout, paper and scale. Without a device, the built-in one for the format the path or
+    // `output` asks for.
+    {
+        let by_path = if cmd == "exportpdf" { None } else { str_param(p, "path").and_then(path_output) };
+        let no_device = if cmd == "exportpdf" {
+            PlotOutput::Pdf
+        } else {
+            by_path.or_else(|| p.get("output").and_then(Value::as_str).and_then(PlotOutput::parse)).unwrap_or(PlotOutput::Pdf)
+        };
+        let builtin_name = BUILTIN.iter().find(|(_, o, _)| *o == no_device).map_or("CADCraft PDF", |(n, _, _)| *n);
+        let device_name = dev.as_ref().map_or_else(|| builtin_name.to_string(), |d| d.name.clone());
+        let text = stamp(s, p, cmd, &device_name)?;
+        if let Some(o) = out.as_object_mut() {
+            o.remove("stamp");
+            if let Some(text) = text {
+                o.insert("stamp".into(), json!(text));
+            }
+        }
     }
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
@@ -639,6 +705,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         };
         o.insert("printerPaper".into(), json!(on.name));
     }
+    // The stamp names the device's paper (the plotter only sees its size).
+    if let (Some(pp), Some(Value::String(t))) = (paper, o.get_mut("stamp")) {
+        *t = cadcraft_doc::fill_stamp(t, &[("paper", &pp.name)], false);
+    }
     if let Some(pp) = paper {
         o.remove("paper");
         // A layout's offset turns with the named media. Device dimensions alone are always portrait.
@@ -670,6 +740,27 @@ pub(crate) fn plot_transparency(s: &Session, p: &Value) -> Option<bool> {
         2 => Some(true),
         _ => p.get("plotTransparency").and_then(Value::as_bool),
     }
+}
+
+/// What PLOT's default plot stamp says: the drawing, the sheet, the device, the paper and the
+/// scale.
+pub const DEFAULT_STAMP: &str = "{drawing}, {layout}, {device}, {paper}, {scale}";
+
+/// The plot stamp of a plot: `stamp: true` stamps [`DEFAULT_STAMP`], a text stamps that text
+/// (with `{drawing}` and `{device}` filled in here, `{layout}`, `{paper}` and `{scale}` by the
+/// plotter for each sheet), `false` or none doesn't stamp.
+fn stamp(s: &Session, p: &Value, cmd: &str, device: &str) -> Result<Option<String>> {
+    let template = match p.get("stamp") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => DEFAULT_STAMP.to_string(),
+        Some(Value::String(t)) => t.clone(),
+        Some(_) => return Err(bad(cmd, "`stamp` must be true, false or the stamp's text")),
+    };
+    let drawing = s.state()?.title.clone();
+    // One pass, and not the last: the plotter fills each sheet's fields, never these values.
+    let template: String = template.chars().filter(|c| !c.is_control()).take(300).collect();
+    let text = cadcraft_doc::fill_stamp(&template, &[("drawing", &drawing), ("device", device)], false);
+    Ok((!text.trim().is_empty()).then_some(text))
 }
 
 // ---------- PLOTWINDOW ----------
@@ -789,7 +880,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("plottermanager", "Plotter Manager...", run_plottermanager)
             .menu(&["File", "Plotter Manager..."])
             .params(
-                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
+                "{action?: list (default)|get|new|set|delete|load|save|refresh (ask the system for its printers again), name?: device, from?: device to copy (new), output?: pdf|png|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
             )
             .enabled(always)
             .noundo()
@@ -961,6 +1052,8 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             };
             c.name = name;
             c.description = String::new();
+            // A copy of a system printer is a user device: not the spooler's.
+            c.system = false;
             edit_device(cmd, &mut c, p)?;
             let c = c.sanitized();
             save_device(cmd, &c)?;
@@ -1028,7 +1121,10 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        other => Err(bad(cmd, format!("unknown action `{other}` (list, get, new, set, delete, load, save)"))),
+        // The system's printers asked for again; `list` (or the Plot dialog) shows them once
+        // that listing ends.
+        "refresh" => Ok(json!({ "printers": refresh_system_printers(), "pending": system_printers_pending() })),
+        other => Err(bad(cmd, format!("unknown action `{other}` (list, get, new, set, delete, load, save, refresh)"))),
     }
 }
 

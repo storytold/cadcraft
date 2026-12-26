@@ -172,3 +172,78 @@ fn the_printer_paper_follows_the_sheet_plotted() {
     assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120" })).is_err());
     assert!(JOBS.lock().unwrap().is_empty());
 }
+
+/// A copy of a system printer made with PLOTTERMANAGER `new` is a user device; the printer keeps
+/// its flag.
+#[test]
+fn a_copy_of_a_system_printer_is_a_user_device() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    let made = s.execute("plottermanager", &json!({ "action": "new", "name": "My T120", "from": "Office_T120" })).unwrap();
+    let got = s.execute("plottermanager", &json!({ "action": "get", "name": "My T120" })).unwrap();
+    for r in [&made, &got] {
+        assert_eq!(r["system"], json!(false), "{r}");
+    }
+    let printer = s.execute("plottermanager", &json!({ "action": "get", "name": "Office_T120" })).unwrap();
+    assert_eq!(printer["system"], json!(true), "the printer keeps its flag");
+    // The device store is shared by the tests: leave it as it was.
+    s.execute("plottermanager", &json!({ "action": "delete", "name": "My T120" })).unwrap();
+}
+
+/// The sheets `layouts` names decide the device, not the layout shown: several sheets with the
+/// printer's layout shown make one PDF, and nothing is printed.
+#[test]
+fn the_sheets_named_decide_the_device_not_the_layout_shown() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    JOBS.lock().unwrap().clear();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120" })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout2", "device": "CADCraft PDF", "paper": "A3" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("plot", &json!({ "layouts": ["Layout2"] })).unwrap();
+    assert!(r.get("job").is_none() && r.get("data").is_some(), "{r}");
+    let r = s.execute("plot", &json!({ "layouts": ["Layout1", "Layout2"] })).unwrap();
+    assert_eq!(r["pages"], 2);
+    assert!(r.get("job").is_none() && r.get("data").is_some(), "{r}");
+    assert!(JOBS.lock().unwrap().is_empty());
+}
+
+/// The plot stamp: the drawing and the device are filled in by PLOT, the device's paper by its
+/// name, the rest left to the plotter; a drawing named like a field keeps its name.
+#[test]
+fn the_plot_stamp_names_the_drawing_device_and_paper() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    JOBS.lock().unwrap().clear();
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "stamp": true })).unwrap();
+    let stamp = JOBS.lock().unwrap().pop().unwrap().4["stamp"].as_str().unwrap().to_string();
+    let title = s.state().unwrap().title.clone();
+    assert_eq!(stamp, format!("{title}, {{layout}}, Office_T120, Letter, {{scale}}"), "the device's paper by its name");
+    let r = s.execute("exportpdf", &json!({ "layout": "Model", "stamp": "Checked {device}\u{7}" })).unwrap();
+    let opts: Value = serde_json::from_slice(&cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(opts["stamp"], "Checked CADCraft PDF");
+    // Without a device, the stamp names the built-in device of the format written.
+    let r = s.execute("plot", &json!({ "layout": "Model", "output": "png", "stamp": "Checked {device}" })).unwrap();
+    let opts: Value = serde_json::from_slice(&cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(opts["stamp"], "Checked CADCraft PNG");
+    let r = s.execute("exportpdf", &json!({ "layout": "Model", "stamp": false })).unwrap();
+    let opts: Value = serde_json::from_slice(&cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(opts.get("stamp").is_none());
+    assert!(s.execute("plot", &json!({ "layout": "Model", "stamp": 5 })).is_err());
+    s.state_mut().unwrap().title = "Plan {paper} {layout}.dwg".into();
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "stamp": "{drawing} | {paper}" })).unwrap();
+    let stamp = JOBS.lock().unwrap().pop().unwrap().4["stamp"].as_str().unwrap().to_string();
+    let sheet = cadcraft_doc::fill_stamp(&stamp, &[("layout", "Model"), ("paper", "A4"), ("scale", "1:1")], true);
+    assert_eq!(sheet, "Plan {paper} {layout}.dwg | Letter");
+}
+
+/// PLOTTERMANAGER `refresh` asks the system for its printers again; they stay listed.
+#[test]
+fn plottermanager_refresh_lists_the_printers_again() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    let r = s.execute("plottermanager", &json!({ "action": "refresh" })).unwrap();
+    assert_eq!(r["printers"], true);
+    let list = s.execute("plottermanager", &json!({ "action": "list" })).unwrap();
+    assert!(list["devices"].as_array().unwrap().iter().any(|d| d["name"] == "Office_T120"));
+}

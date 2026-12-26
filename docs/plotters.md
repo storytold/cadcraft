@@ -34,6 +34,16 @@ resolve case-insensitively and ignore spaces, hyphens and parentheses (`B5 (JIS)
 `B4`/`B5` keep meaning the ISO sizes, so a drawing or caller that used them doesn't change; a plot
 that means JIS B4/B5 says `B4 (JIS)`/`B5 (JIS)`. A drawing keeps the sheet size it stored.
 
+The computer's printers come next ([System printers](#system-printers)). `plottermanager {action: "refresh"}`
+(the Plot dialog's Refresh printers) asks the system again instead of using a list up to 5 s
+old. `plot {device: <printer>, copies?, path?}` prints; with `path` ("Plot to file") it
+writes the PDF there instead and nothing prints. `plot {stamp: true | text}` stamps a
+line at the printable area's lower-left corner (`{drawing}`, `{layout}`, `{device}`, `{paper}`
+and `{scale}` are filled in, once each: a name holding `{paper}` stays as it is; `{{` is a
+literal `{`; PDF and PNG plots, not SVG). `plot {layouts: [a, b, …]}` without `device` writes one
+PDF of those sheets, each with its own page setup, even when the layout shown prints on a
+system printer; a single `layouts` entry plots like `layout` with that layout's device and paper.
+
 User devices are files in our own format, kept in the `plotters` folder of the CADCraft
 settings directory:
 
@@ -50,8 +60,8 @@ files are not read; we haven't found a public specification of that format.
 
 ## System printers
 
-The printers of the operating system follow the built-in devices, in the desktop app (not on
-the web or in `cadcraft-cli`). They are listed and printed through the shared `craft-print`
+The printers of the operating system follow the built-in devices, in the desktop app and in
+`cadcraft-cli`, its `mcp` server included (not on the web). They are listed and printed through the shared `craft-print`
 spooler of craft-libs:
 
 | System | Papers | Paper of the job |

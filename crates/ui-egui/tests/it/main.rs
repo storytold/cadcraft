@@ -69,6 +69,7 @@ mod pdf_import_dialog;
 mod pickdrag;
 mod plot_scale_list;
 mod press_first_clicks;
+mod preview_zoom;
 mod properties_described;
 mod properties_polyline3d;
 mod properties_units;
