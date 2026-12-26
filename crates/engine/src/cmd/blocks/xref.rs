@@ -132,7 +132,9 @@ fn stem(path: &str) -> String {
 /// the drawing or the xref of another file.
 fn free_name(d: &Drawing, path: &str) -> String {
     let own = stem(path);
-    let usable = |n: &str| d.block(n).is_none_or(|b| b.xref_path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(path.trim())));
+    // Two files can differ only by case, except on Windows.
+    let same_file = |p: &str| if cfg!(windows) { p.eq_ignore_ascii_case(path.trim()) } else { p == path.trim() };
+    let usable = |n: &str| d.block(n).is_none_or(|b| b.xref_path.as_deref().is_some_and(same_file));
     if usable(&own) {
         return own;
     }

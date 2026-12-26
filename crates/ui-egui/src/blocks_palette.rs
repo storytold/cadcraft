@@ -179,7 +179,7 @@ pub(crate) fn place_by_corner(app: &mut CadApp, name: &str) -> Option<Vec2> {
 /// its objects than they are large.
 fn far_corner(d: &Drawing, name: &str) -> Option<(Vec2, Vec2)> {
     let block = d.block(name)?;
-    let b = crate::placed::main_bounds(d, block);
+    let b = crate::placed::main_bounds(d, block, true);
     if b.is_empty() {
         return None;
     }

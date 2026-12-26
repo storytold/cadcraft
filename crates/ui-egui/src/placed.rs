@@ -4,7 +4,7 @@
 //! far from everything else put it out of sight or make it a speck, and the command then ended as
 //! if it had done nothing.
 
-use cadcraft_engine::doc::{Block, BlockBoundsCache, Drawing, EntityKind, Insert, extent_bounds_cached};
+use cadcraft_engine::doc::{Block, BlockBoundsCache, Drawing, EntityKind, Insert, entity_bounds_cached};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 
 use crate::CadApp;
@@ -39,7 +39,7 @@ pub(crate) fn tick(app: &mut CadApp) -> bool {
     }
     let Some(p) = app.canvas.placing.take() else { return false };
     // Cancelled, or the user has moved on.
-    if !same_drawing || app.session.last_finished != Some((p.started, true)) {
+    if !same_drawing || app.session.commands_started != p.started || app.session.last_finished != Some((p.started, true)) {
         return false;
     }
     let Some(seen) = look(app, &p.block) else { return false };
@@ -65,20 +65,22 @@ enum Seen {
     At(Bounds2),
 }
 
-/// What there is to see of the newest reference to `name` in the space being edited.
+/// What there is to see of the newest reference to `name` in the space being edited: the last one,
+/// as objects are added at the end (a file's own handles can be higher than new ones).
 fn look(app: &CadApp, name: &str) -> Option<Seen> {
     let d = app.session.doc().ok()?;
     let is_it = |k: &EntityKind| matches!(k, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(name));
-    let e = d.space(&app.session.space())?.iter().filter(|e| is_it(&e.kind)).max_by_key(|e| e.handle)?;
+    let e = d.space(&app.session.space())?.iter().filter(|e| is_it(&e.kind)).last()?;
     let EntityKind::Insert(insert) = &e.kind else { return None };
     let block = d.block(name)?;
     if block.entities.iter().next().is_none() {
         return Some(Seen::Nothing);
     }
-    if !d.is_visible(e) {
+    if !d.in_extents(e) {
         return Some(Seen::Hidden);
     }
-    let b = main_bounds(d, block);
+    // On a layer turned off, the reference hides only what takes its layer.
+    let b = main_bounds(d, block, d.is_visible(e));
     Some(if b.is_empty() { Seen::Hidden } else { Seen::At(placed_bounds(insert, block, b)) })
 }
 
@@ -90,15 +92,15 @@ fn placed_bounds(insert: &Insert, block: &Block, b: Bounds2) -> Bounds2 {
 
 /// The box of the objects of `block` that show, without the few that lie far away from the rest: a
 /// survey drawing often has a mark left at the origin, millions of units from the map, and the
-/// box of both is almost all empty.
-pub(crate) fn main_bounds(d: &Drawing, block: &Block) -> Bounds2 {
+/// box of both is almost all empty. `on_zero`: whether its objects on layer 0 show, as they take the
+/// layer of the reference.
+pub(crate) fn main_bounds(d: &Drawing, block: &Block, on_zero: bool) -> Bounds2 {
     let mut cache = BlockBoundsCache::default();
     let boxes: Vec<Bounds2> = block
         .entities
         .iter()
-        // An object on layer 0 takes the reference's layer.
-        .filter(|e| if e.common.layer == "0" { e.common.visible && !d.is_hidden_object(e.handle) } else { d.is_visible(e) })
-        .map(|e| extent_bounds_cached(d, e, &mut cache))
+        .filter(|e| if e.common.layer == "0" { on_zero && e.common.visible && !d.is_hidden_object(e.handle) } else { d.is_visible(e) })
+        .map(|e| entity_bounds_cached(d, e, 0, &mut cache))
         .filter(|b| !b.is_empty())
         .collect();
     without_strays(&boxes)

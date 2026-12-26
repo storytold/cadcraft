@@ -20,10 +20,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "xref" => Some(open_palette(app)),
         "xattach" => {
             app.services.pick_open.as_ref()?;
-            let was_prompting = app.session.prompting();
+            let (was_prompting, started) = (app.session.prompting(), app.session.commands_started);
             app.pick_then(Pick::Open, move |app, picked| {
                 let path = relative_to_host(app, &picked);
-                app.start_after_pick("xattach", was_prompting)?;
+                // A command that replaced the one running when the dialog opened is left alone too.
+                app.start_after_pick("xattach", was_prompting && app.session.commands_started == started)?;
                 // Submit the picked filename as literal text, not through the command line: a
                 // path is attacker-controlled (the file picker returns whatever the user
                 // selected), and `cmdline` interprets command syntax, so a name like `'closeall`

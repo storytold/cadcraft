@@ -412,3 +412,58 @@ fn the_path_form_says_there_is_no_file_system() {
     assert_eq!(Err(why), app.run("ui.insert.drawing", Value::Null));
     assert!(app.run("ui.insert.drawing", json!({})).unwrap_err().contains("`path`"));
 }
+
+/// Review of #4532: DWG Reference... leaves a command alone that replaced, during the file dialog, the
+/// one running when it opened.
+#[test]
+fn a_reference_picked_after_the_command_changed_is_not_attached() {
+    use std::{cell::RefCell, rc::Rc};
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    install_reader();
+    let dir = TempDir::new("insert-drawing-replaced");
+    let part = dir.file("part.dwg", b"");
+    let answer: Rc<RefCell<Option<Done>>> = Rc::default();
+    let slot = answer.clone();
+    let services = Services {
+        pick_open: Some(Box::new(|| None)),
+        start_pick: Some(Box::new(move |_, done| *slot.borrow_mut() = Some(done))),
+        ..Services::default()
+    };
+    let mut app = CadApp::new(Session::new(), services);
+    app.session.start("line").unwrap();
+    menus::activate(&mut app, "xattach");
+    app.session.start("circle").unwrap();
+    answer.borrow_mut().take().expect("the dialog was asked for")(Some(part));
+    app.logic(&egui::Context::default());
+    assert_eq!(app.session.active_command_id(), Some("circle"), "{}", shown(&app));
+    assert!(app.session.doc().unwrap().block("part").is_none());
+}
+
+/// Review of #4532: a reference on a layer turned off still shows its objects on other layers, and a
+/// command started before the interface looked keeps the view and the status bar to itself.
+#[test]
+fn what_is_told_of_a_placement_is_what_shows() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.execute("layer.new", &json!({ "name": "walls", "current": true })).unwrap();
+    app.session.execute("line", &json!({ "points": [[0, 0], [5, 5]] })).unwrap();
+    let handles: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    app.session.execute("block", &json!({ "name": "part", "base": [0, 0], "handles": handles, "keep": "delete" })).unwrap();
+    app.session.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    app.session.execute("layer.set", &json!({ "name": "0", "on": false })).unwrap();
+    let dir = TempDir::new("insert-drawing-told");
+    let file = dir.file("part.dwg", b"");
+    app.run("ui.insert.drawing", json!({ "path": file })).unwrap();
+    app.session.input(Input::Point(Vec2::ZERO)).unwrap();
+    defaults(&mut app);
+    assert!(shown(&app).contains("part is inserted") && !shown(&app).contains("off or frozen"), "{}", shown(&app));
+
+    app.run("ui.insert.drawing", json!({ "path": file })).unwrap();
+    app.session.input(Input::Point(Vec2::new(1e9, 1e9))).unwrap();
+    while app.session.prompting() {
+        app.session.input(Input::Enter).unwrap();
+    }
+    app.session.start("line").unwrap();
+    let before = (shown(&app), app.session.state().unwrap().view());
+    app.logic(&egui::Context::default());
+    assert!((shown(&app), app.session.state().unwrap().view()) == before, "{}", shown(&app));
+}
