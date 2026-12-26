@@ -438,7 +438,7 @@ fn shown_name(s: &Session) -> String {
 }
 
 /// `?`: the named UCSs matching `patterns`, their origins and axes relative to the current UCS.
-fn list(s: &Session, patterns: &str) -> String {
+pub(super) fn list(s: &Session, patterns: &str) -> String {
     let Ok(d) = s.doc() else { return String::new() };
     let cur = s.input_ucs();
     let (lu, lp) = (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));

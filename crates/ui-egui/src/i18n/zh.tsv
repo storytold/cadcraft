@@ -22,6 +22,7 @@
 	3D Face	三维面
 	3D Operations	三维操作
 	3D Polyline	三维多段线
+	3D Views	三维视图
 	4 Viewports	4 个视口
 	< Less than	< 小于
 	<> Not Equal	<> 不等于
@@ -1543,6 +1544,10 @@ menu	Modify	修改
 menu	View	视图
 	3 Point	三点
 	New UCS	新建 UCS
+	Plan View	平面视图
+	Current UCS	当前 UCS
+	World UCS	世界 UCS
+	Named UCS	命名 UCS
 	Origin	原点
 	UCS	UCS
 	UCS Icon at Origin	原点处的 UCS 图标
