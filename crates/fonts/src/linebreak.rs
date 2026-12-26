@@ -38,7 +38,7 @@ const MAX_CACHED_BYTES: usize = 4 << 20;
 /// character cluster: `next` is no combining mark (vowels above and below, tone marks) and no
 /// following vowel or sign (ะ า ำ ๅ, ๆ, ฯ), and `prev` is no leading vowel (เ แ โ ใ ไ), which is
 /// written before the consonant it belongs to.
-fn cluster_boundary(prev: char, next: char) -> bool {
+pub(crate) fn cluster_boundary(prev: char, next: char) -> bool {
     !crate::bidi::is_mark(next) && !matches!(next, 'ะ' | 'า' | 'ำ' | 'ๅ' | 'ๆ' | 'ฯ') && !matches!(prev, 'เ' | 'แ' | 'โ' | 'ใ' | 'ไ')
 }
 

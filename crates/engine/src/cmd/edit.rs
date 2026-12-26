@@ -70,18 +70,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// A programmatic undo/redo (`engine.execute`, MCP, control channel, scripts) first ends a running
-/// command the way Esc does, exactly as `Session::start` does for Cmd+Z, the menu or the command
-/// line. Otherwise it would swap the drawing under the command and pop the previous command's step.
-/// As there, the value of an expression the frames are working out answers its prompt first: the
-/// command it ends is the step to take back.
-fn end_running_command(s: &mut Session) {
-    s.lisp_settle_answer();
-    if s.running.is_some() {
-        s.cancel();
-    }
-}
-
 /// The UNDO options of the JSON form (`mode`) and the command line (keywords).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UndoMode {
@@ -126,21 +114,54 @@ fn undo_off() -> EngineError {
     EngineError::Other("Undo is turned off (UNDO Control None); UNDO Control All turns it on.".into())
 }
 
+fn check_undo_control(control: Control, mode: UndoMode) -> Result<()> {
+    if control != Control::All && !matches!(mode, UndoMode::Count | UndoMode::Control | UndoMode::Auto) {
+        return Err(EngineError::Other(format!("UNDO {mode:?} needs UNDO Control All.")));
+    }
+    if mode == UndoMode::Count && control == Control::None {
+        return Err(undo_off());
+    }
+    Ok(())
+}
+
 fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
-    end_running_command(s);
+    let target = s.state()?.uid;
+    s.lisp_settle_answer();
+    s.require_history_target(target, "undo")?;
     let mode = match p.get("mode") {
         None | Some(Value::Null) => UndoMode::Count,
         Some(v) => v.as_str().and_then(undo_mode).ok_or_else(|| bad("undo", "mode: count, mark, back, begin, end, auto or control"))?,
     };
-    let control = s.state()?.undo_ctl.control;
-    if control != Control::All && !matches!(mode, UndoMode::Count | UndoMode::Control | UndoMode::Auto) {
-        return Err(EngineError::Other(format!("UNDO {mode:?} needs UNDO Control All.")));
+    check_undo_control(s.state()?.undo_ctl.control, mode)?;
+    if mode == UndoMode::Count {
+        if let Some(why) = s.undo_barrier_before_cancel()? {
+            return Err(EngineError::Other(why));
+        }
+    } else if mode == UndoMode::Back {
+        let st = s.state()?;
+        let confirm = on_param(p, "confirm").unwrap_or(true);
+        // Back ends an open BEgin group first, which drops the marks set inside it.
+        let depth = st.undo.len();
+        let top = st.undo_ctl.group.map_or(depth, |g| g.min(depth));
+        let mark = st.undo_ctl.marks.iter().copied().rfind(|m| *m <= top);
+        // Cancelling a command that changed the drawing first records one more step to take back.
+        let depth = depth + usize::from(s.cancel_step_baseline()?.is_some());
+        let will_undo = mark != Some(depth) && (mark.is_some() || confirm);
+        // Cancelling a paused LISP routine can have `*error*` side effects, so guard that even
+        // when there is nothing to undo. A routine waiting with no command is not cancelled.
+        let aborts_routine = s.running.is_some() && s.lisp_waiting();
+        if (aborts_routine || will_undo)
+            && let Some(why) = s.undo_barrier_before_cancel()?
+        {
+            return Err(EngineError::Other(why));
+        }
     }
+    s.end_running_command()?;
+    s.require_history_target(target, "undo")?;
+    // Re-read UNDO Control after cancellation because a LISP `*error*` handler may have changed it.
+    check_undo_control(s.state()?.undo_ctl.control, mode)?;
     match mode {
         UndoMode::Count => {
-            if control == Control::None {
-                return Err(undo_off());
-            }
             let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000);
             // Undoing inside a BEgin group ends it: the whole group is undone as one step.
             s.state_mut()?.end_undo_group();
@@ -385,7 +406,9 @@ impl Interactive for UndoM {
 
 /// Redo up to `n` undone steps.
 fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
-    end_running_command(s);
+    let target = s.state()?.uid;
+    s.end_running_command()?;
+    s.require_history_target(target, "redo")?;
     let mut labels = Vec::new();
     for _ in 0..n {
         match s.redo()? {
@@ -568,15 +591,10 @@ fn run_clear(s: &mut Session, _p: &Value) -> Result<Value> {
 fn run_selectall(s: &mut Session, _p: &Value) -> Result<Value> {
     let space = s.space();
     let d = s.doc()?;
-    let frozen = s.viewport_frozen();
+    let shown = crate::select::Shown::new(d, s.viewport_frozen());
     let hs: Vec<Handle> = d
         .space(&space)
-        .map(|st| {
-            st.iter()
-                .filter(|e| crate::select::selectable(d, &space, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
-                .map(|e| e.handle)
-                .collect()
-        })
+        .map(|st| st.iter().filter(|e| shown.selectable(&space, e) && d.layer(&e.common.layer).is_none_or(|l| !l.locked)).map(|e| e.handle).collect())
         .unwrap_or_default();
     let n = hs.len();
     s.set_selection(hs);

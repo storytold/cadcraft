@@ -358,7 +358,10 @@ impl StretchM {
                     }
                     "all" => Some(
                         store
-                            .map(|st| st.iter().filter(|e| crate::select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect())
+                            .map(|st| {
+                                let shown = crate::select::Shown::new(d, frozen);
+                                st.iter().filter(|e| shown.selectable(&space, e)).map(|e| e.handle).collect()
+                            })
                             .unwrap_or_default(),
                     ),
                     "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, &space, frozen)).map(|h| vec![h]).unwrap_or_default()),

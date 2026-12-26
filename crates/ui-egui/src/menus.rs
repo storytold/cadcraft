@@ -380,6 +380,16 @@ const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
 };
 
+const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Thai font, so the interface stays in English. Use the desktop app for Thai."
+} else if cfg!(windows) {
+    "No Thai font is installed, so the interface stays in English. Install one (Leelawadee UI or Tahoma) and restart CADCraft to use Thai."
+} else if cfg!(target_os = "macos") {
+    "No Thai font is installed, so the interface stays in English. Install one (Thonburi or Ayuthaya) and restart CADCraft to use Thai."
+} else {
+    "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -402,6 +412,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             "bn" => NO_BANGLA_FONT,
+            "th" => NO_THAI_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -686,18 +697,25 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // Typed or from a menu (no parameters): ARRAYRECT and ARRAYPOLAR start the real command and
         // open the Array window on it. ARRAY and -ARRAY stay on the command line, and JSON calls
         // keep the JSON form.
-        "arrayrect" if params.is_null() => {
+        "arrayrect" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Rectangular);
             Ok(Value::Null)
         }
-        "arraypolar" if params.is_null() => {
+        "arraypolar" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
             Ok(Value::Null)
         }
         // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
         // window on it (edit mode: only Exit). JSON calls keep the JSON form.
-        "arrayedit" if params.is_null() => {
+        "arrayedit" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open_edit(app);
+            Ok(Value::Null)
+        }
+        // Typed or from a menu (no parameters): IMAGEADJUST starts the command and opens the Adjust
+        // Image window on it. -IMAGEADJUST stays on the command line, and JSON calls keep the JSON
+        // form.
+        "imageadjust" | "iad" if params.is_null() && app.session.state().is_ok() => {
+            crate::imagedlg::open(app);
             Ok(Value::Null)
         }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.

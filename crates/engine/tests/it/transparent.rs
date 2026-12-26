@@ -6,6 +6,12 @@ fn lines(s: &Session) -> usize {
     s.doc().map(|d| d.entity_count()).unwrap_or(0)
 }
 
+/// Where the lines of model space end, in the order they were drawn.
+fn line_ends(s: &Session) -> Vec<cadcraft_engine::geom::Vec2> {
+    use cadcraft_engine::doc::EntityKind;
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect()
+}
+
 #[test]
 fn transparent_zoom_resumes_the_running_command() {
     let mut s = Session::new();
@@ -107,10 +113,7 @@ fn transparent_cal_answers_a_prompt_for_a_whole_number() {
 /// command resumes, so a value from `'CAL` goes where it was meant to.
 #[test]
 fn a_transparent_command_keeps_what_was_pending_at_the_prompt() {
-    use cadcraft_engine::{doc::EntityKind, geom::Vec2};
-    let line_ends = |s: &Session| -> Vec<Vec2> {
-        s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect()
-    };
+    use cadcraft_engine::geom::Vec2;
     for (script, end) in [
         ("LINE 0,0 FROM 'CAL\n[10,10]\n@5,0\n\n", (15.0, 10.0)),
         ("LINE 0,0 M2P 2,2 'CAL\n[10,10]\n\n", (6.0, 6.0)),
@@ -160,6 +163,181 @@ fn transparent_cal_answers_one_pause() {
         assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
         assert_eq!(lines(&s), 2, "{typed:?}");
     }
+}
+
+/// A routine's `pause` waits for the point the command is given, whatever modifiers make it: a distance along a
+/// typed angle answers it, and what a modifier keeps (FROM's base, TT's tracking point, a snap that found
+/// nothing) does not.
+#[test]
+fn a_point_made_with_modifiers_answers_one_pause() {
+    use cadcraft_engine::geom::Vec2;
+    for (typed, ends) in [
+        (&["<90", "10", "3,4"][..], [Vec2::new(0.0, 10.0), Vec2::new(3.0, 4.0)]),
+        (&["FROM", "<90", "10", "@5,0", "3,4"], [Vec2::new(5.0, 10.0), Vec2::new(3.0, 4.0)]),
+        (&["TT", "<90", "10", "1,2", "3,4"], [Vec2::new(1.0, 2.0), Vec2::new(3.0, 4.0)]),
+        (&["FROM", "10,10", "@5,0", "3,4"], [Vec2::new(15.0, 10.0), Vec2::new(3.0, 4.0)]),
+        (&["FROM", "", "1,2", "3,4"], [Vec2::new(1.0, 2.0), Vec2::new(3.0, 4.0)]),
+        (&["END", "20,20", "3,4"], [Vec2::new(20.0, 20.0), Vec2::new(3.0, 4.0)]),
+        (&["END", "900,900", "1,2", "3,4"], [Vec2::new(1.0, 2.0), Vec2::new(3.0, 4.0)]),
+    ] {
+        let mut s = Session::new();
+        // A line for END to find.
+        s.script("LINE 20,20 30,20\n\n").unwrap();
+        s.cmdline("(command \"_.LINE\" \"0,0\" pause pause \"\")").unwrap();
+        for t in typed {
+            assert!(s.running.is_some(), "{typed:?}: the routine waits before {t}");
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        let drawn = line_ends(&s).split_off(1);
+        assert!(drawn.len() == 2 && drawn.iter().zip(ends).all(|(a, b)| a.near(b, 1e-9)), "{typed:?}: {drawn:?}");
+    }
+}
+
+/// A modifier the routine gives before its `pause` is what the pause waits for: the point it takes is the answer, also
+/// when the user makes that point with a modifier of their own.
+#[test]
+fn a_pause_for_a_modifiers_own_point_ends_when_it_has_it() {
+    use cadcraft_engine::geom::Vec2;
+    for (given, typed, end) in [
+        ("\"_from\" pause \"@5,0\"", &["10,10"][..], Vec2::new(15.0, 10.0)),
+        ("\"_from\" pause \"@5,0\"", &["<90", "10"], Vec2::new(5.0, 10.0)),
+        ("\"_from\" pause \"@5,0\"", &["M2P", "10,10", "20,10"], Vec2::new(20.0, 10.0)),
+        ("\"_m2p\" pause pause", &["2,2", "10,10"], Vec2::new(6.0, 6.0)),
+        ("\"_.x\" pause pause", &["7,1", "2,3"], Vec2::new(7.0, 3.0)),
+        ("\"_tt\" pause pause", &["9,9", "1,2"], Vec2::new(1.0, 2.0)),
+        ("\"<90\" pause", &["10"], Vec2::new(0.0, 10.0)),
+        // The pause begins inside CAL, with FROM and M2P set aside.
+        ("\"_from\" \"'_cal\" pause \"@5,0\"", &["[10,10]"], Vec2::new(15.0, 10.0)),
+        ("\"_m2p\" \"'_cal\" pause pause", &["[2,2]", "10,10"], Vec2::new(6.0, 6.0)),
+        // END finds nothing and is gone, so the pause is for the command's point.
+        ("\"_end\" pause", &["900,900", "FROM", "10,10", "@5,0"], Vec2::new(15.0, 10.0)),
+    ] {
+        let mut s = Session::new();
+        s.cmdline(&format!("(command \"_.LINE\" \"0,0\" {given} \"\")")).unwrap();
+        for t in typed {
+            assert!(s.running.is_some(), "{given} {typed:?}: the routine waits before {t}");
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{given} {typed:?}: {}", s.prompt_text());
+        let ends = line_ends(&s);
+        assert!(matches!(ends.as_slice(), [e] if e.near(end, 1e-9)), "{given} {typed:?}: {ends:?}");
+    }
+}
+
+/// A pause goes on waiting through an input that does not give its command the point: one the command refuses, and
+/// one for a transparent command the user starts at the pause. A pause the routine makes inside such a command is for
+/// that command, and the one after it for the command it ran inside.
+#[test]
+fn a_pause_waits_past_a_refused_input_and_a_transparent_command() {
+    use cadcraft_engine::geom::Vec2;
+    for (given, typed) in [
+        ("pause", &["abc", "3,4"][..]),
+        ("pause", &["'_zoom", "W", "-5,-5", "15,15", "3,4"]),
+        ("pause", &["'_zoom", "<90", "10", "15,15", "3,4"]),
+        ("pause", &["'_cal", "", "3,4"]),
+        ("pause", &["'ORTHOMODE", "0", "3,4"]),
+        ("\"'_zoom\" \"W\" pause pause pause", &["-5,-5", "15,15", "3,4"]),
+    ] {
+        let mut s = Session::new();
+        s.cmdline(&format!("(command \"_.LINE\" \"0,0\" {given} \"\")")).unwrap();
+        for t in typed {
+            assert!(s.running.is_some(), "{given} {typed:?}: the routine waits before {t}");
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{given} {typed:?}: {}", s.prompt_text());
+        let ends = line_ends(&s);
+        assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(3.0, 4.0), 1e-9)), "{given} {typed:?}: {ends:?}");
+    }
+}
+
+/// A distance typed at the "Next point" of a TK the routine gave makes the same tracking point as a typed point, and
+/// answers the pause the same way: the routine's Enter then ends TK, and the user's ends LINE.
+#[test]
+fn a_distance_typed_at_tracking_answers_the_pause_like_a_point() {
+    for second in ["3,3", "3"] {
+        let mut s = Session::new();
+        s.cmdline("(command \"_.LINE\" \"0,0\" \"_tk\" pause pause \"\")").unwrap();
+        s.cmdline("5,5").unwrap();
+        s.cmdline(second).unwrap();
+        assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("line"), "{second}: {}", s.prompt_text());
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none(), "{second}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 1, "{second}");
+    }
+}
+
+/// A pause for a selection goes on waiting while the prompt keeps what it was given: a typed selection mode and a
+/// window's first corner. The last corner gives the command its objects.
+#[test]
+fn a_pause_for_a_selection_waits_for_the_selection() {
+    for typed in [&["0,0", "5,5"][..], &["W", "0,0", "5,5"]] {
+        let mut s = Session::new();
+        s.script("LINE 1,1 2,2\n\n").unwrap();
+        s.cmdline("(command \"_.ERASE\" pause \"\")").unwrap();
+        for (i, t) in typed.iter().enumerate() {
+            assert!(s.running.is_some(), "{typed:?}: the routine waits before {t}");
+            s.cmdline(t).unwrap();
+            if i + 1 < typed.len() {
+                assert_eq!(lines(&s), 1, "{typed:?}: nothing is erased after {t}");
+            }
+        }
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 0, "{typed:?}");
+    }
+}
+
+/// A window or a polygon the routine begins itself takes one corner at each pause, also past a transparent command
+/// the user runs in between.
+#[test]
+fn a_pause_for_a_corner_ends_with_that_corner() {
+    for (given, typed) in [
+        ("\"_W\" pause pause", &["0,0", "5,5"][..]),
+        ("\"_W\" pause \"5,5\"", &["0,0"]),
+        ("\"_W\" \"0,0\" pause", &["5,5"]),
+        ("\"_WP\" pause pause pause \"\"", &["0,0", "9,0", "0,9"]),
+        ("\"_W\" pause pause", &["'_zoom", "W", "-5,-5", "15,15", "0,0", "5,5"]),
+        // a corner worked out by a CAL the routine starts, and by one the user starts
+        ("\"_W\" \"'_CAL\" pause \"5,5\"", &["[0,0]"]),
+        ("\"_W\" \"0,0\" \"'_CAL\" pause", &["[5,5]"]),
+        ("\"_W\" pause \"5,5\"", &["'_CAL", "[0,0]"]),
+    ] {
+        let mut s = Session::new();
+        s.script("LINE 1,1 2,2\n\nLINE 20,20 21,21\n\n").unwrap();
+        s.cmdline(&format!("(command \"_.ERASE\" {given} \"\")")).unwrap();
+        for t in typed {
+            assert!(s.running.is_some(), "{given} {typed:?}: the routine waits before {t}");
+            assert_eq!(lines(&s), 2, "{given} {typed:?}: nothing is erased before {t}");
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{given} {typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 1, "{given} {typed:?}");
+    }
+}
+
+/// `_G` asks for a name: a point there is refused, so it is not a corner a pause waits for.
+#[test]
+fn a_point_at_the_group_name_does_not_answer_a_pause() {
+    let mut s = Session::new();
+    s.script("LINE 1,1 2,2\n\nLINE 20,20 21,21\n\n").unwrap();
+    s.cmdline("(command \"_.ERASE\" \"_G\" pause \"_L\" \"\")").unwrap();
+    let asked = s.prompt_text();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_eq!(s.prompt_text(), asked);
+    assert!(s.running.is_some(), "the routine still waits for the name");
+    assert_eq!(lines(&s), 2);
+}
+
+/// A pause that began inside `'CAL` is for CAL: when CAL ends with a value for a tracking point, a transparent command
+/// the user starts next does not answer it.
+#[test]
+fn a_pause_begun_inside_cal_is_not_answered_by_a_later_transparent_command() {
+    let mut s = Session::new();
+    s.cmdline("(command \"_.LINE\" \"0,0\" \"_tk\" \"1,1\" \"'_cal\" pause \"\")").unwrap();
+    for t in ["5", "'-PAN", "<90", "10"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("-pan"), "{}", s.prompt_text());
 }
 
 /// Points pending at a prompt belong to the space they were given in: after a switch of tab while a
@@ -252,17 +430,22 @@ fn a_space_switch_drops_a_cal_value_meant_for_a_point_modifier() {
     }
 }
 
-/// A value a point modifier takes as a part of the point it works out (a tracking distance) does not
-/// answer the pause of the routine that waits for that point.
+/// A value of `'CAL`'s that a tracking distance takes as a part of the point answers the routine's `pause` like the
+/// same distance typed: the routine goes on, and what waits is its second `pause` (not the first, as before).
 #[test]
 fn a_cal_value_taken_by_tracking_leaves_the_pause_waiting() {
-    let mut s = Session::new();
-    s.cmdline("(command \"_.LINE\" \"0,0\" \"TK\" \"10,10\" pause pause \"\")").unwrap();
-    for t in ["'CAL", "5", "", "2,5"] {
-        s.cmdline(t).unwrap();
+    for typed in [&["'CAL", "5"][..], &["5"]] {
+        let mut s = Session::new();
+        s.cmdline("(command \"_.LINE\" \"0,0\" \"TK\" \"10,10\" pause pause \"\")").unwrap();
+        for t in typed {
+            s.cmdline(t).unwrap();
+        }
+        // The first `pause` is answered; the second still waits, so Enter ends tracking with it and the routine ends.
+        assert!(s.running.is_some(), "{typed:?}: {}", s.prompt_text());
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 1, "{typed:?}");
     }
-    assert!(s.running.is_none(), "{}", s.prompt_text());
-    assert_eq!(lines(&s), 2);
 }
 
 /// Opening, closing or switching the Block Editor puts another drawing on show in the same space:

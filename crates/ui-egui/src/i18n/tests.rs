@@ -365,6 +365,7 @@ fn assert_additional_locale_aliases() {
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
         ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
         ("bn", &["bn", "bn-BD", "bn_BD.UTF-8", "BN-bd", " bn-IN "]),
+        ("th", &["th", "th-TH", "th_TH.UTF-8", "TH-th", " th-TH "]),
         ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
         ("zh", &["zh", "zh-CN"]),
     ] {
@@ -691,7 +692,7 @@ fn plot_dialog_follows_the_interface_language() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta", "bn"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta", "bn", "th"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -972,6 +973,33 @@ fn bangla_takes_one_form_and_needs_a_bangla_font() {
     } else {
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Bangla font")));
         assert_eq!(with_language("bn", || Preference::Bangla.name()), "Bangla");
+    }
+}
+
+/// Thai has one form for every count, and shows only with a font that has its letters; only the
+/// Thai interface loads one, so the picker writes ไทย there and Thai in every other. Without
+/// a font the interface stays English and choosing Thai says why.
+#[test]
+fn thai_takes_one_form_and_needs_a_thai_font() {
+    assert_eq!(Preference::parse("th"), Some(Preference::Thai));
+    assert_eq!(Preference::Thai.native_name(), "ไทย");
+    with_language("th", || {
+        for n in [1, 5] {
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} คอมมิต"));
+        }
+        assert_eq!(t("Layers"), "เลเยอร์");
+    });
+    assert_eq!(with_language("en", || Preference::Thai.name()), "Thai");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "th"})).unwrap();
+    let shown = crate::theme::can_show("th");
+    assert_eq!(r["interfaceLanguage"], "th");
+    assert_eq!(r["shown"], if shown { "th" } else { "en" });
+    if shown {
+        assert_eq!(with_language("th", || Preference::Thai.name()), "ไทย");
+    } else {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Thai font")));
+        assert_eq!(with_language("th", || Preference::Thai.name()), "Thai");
     }
 }
 
