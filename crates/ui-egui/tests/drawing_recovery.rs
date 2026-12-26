@@ -113,6 +113,8 @@ fn a_drawing_whose_file_cannot_be_taken_over_gets_one_of_its_own() {
     let own = saver.files();
     assert!(own.len() == 1 && Path::new(&own[0]).exists(), "{own:?}");
     assert!(left.exists() && !own.contains(&left.to_string_lossy().to_string()), "the file left behind isn't touched");
+    // Without a lock file another window takes the new file too, once the folder is old.
+    assert!(app.status.as_ref().is_some_and(|(text, _)| text.contains("Save As")), "a warning");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

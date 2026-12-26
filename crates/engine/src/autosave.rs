@@ -577,8 +577,11 @@ mod native {
             for (uid, h) in own {
                 self.settle(uid, h);
             }
-            let file = self.docs.get(&uid).and_then(|t| t.file.as_deref());
-            !self.failed.contains_key(&uid) && file.is_some_and(|f| Path::new(f).is_file() && !left_behind(f))
+            let Some(file) = self.docs.get(&uid).and_then(|t| t.file.clone()) else { return false };
+            let Some(dir) = Path::new(&file).parent() else { return false };
+            // A lock that can't be renewed looks fresh only for a while (a folder in its place).
+            let marked = self.refresh_lock(&lock_path(dir, &self.instance)).is_ok();
+            marked && !self.failed.contains_key(&uid) && Path::new(&file).is_file() && !left_behind(&file)
         }
 
         /// Whether a background write hasn't finished yet. Its file can exist before it finishes
