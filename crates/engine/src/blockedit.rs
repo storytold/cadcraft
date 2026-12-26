@@ -18,13 +18,30 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, EntityStore};
+use cadcraft_doc::{Block, Drawing, EntityStore, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
 use crate::{DocState, EngineError, Result, Snapshot};
 
+pub(crate) mod copies;
+
 /// The undo step a save into the block records in the drawing.
 const UNDO_LABEL: &str = "Block Editor";
+
+/// Where the object `h` of an edit that goes on is, when model space and the sheets of `d` do not
+/// have it: the edit cannot be saved from here. A block saved in the middle of an edit takes the
+/// objects along, and while the Block Editor is open the drawing's own are outside it.
+pub(crate) fn edit_is_elsewhere(d: &Drawing, h: Handle) -> Option<String> {
+    if d.entity(h).is_some() {
+        return None;
+    }
+    let holder = d.blocks.values().find(|b| b.entities.contains(h))?;
+    Some(if holder.name == OUTSIDE {
+        "are in the drawing, not in the block that is open: close the Block Editor (BCLOSE) to save them".into()
+    } else {
+        format!("are in block \"{}\": open it with BEDIT to save them", holder.name)
+    })
+}
 
 /// The name the Block Editor gives the drawing itself (BEDIT `<Current Drawing>`).
 pub const CURRENT_DRAWING: &str = "<Current Drawing>";
@@ -96,6 +113,83 @@ pub struct BlockEdit {
     base: Vec2,
     /// The editor is open on the drawing itself ([`CURRENT_DRAWING`]).
     pub current: bool,
+    /// Each BSAVEAS that made a new block, in order: it gave the objects other handles, and an undo
+    /// step from before it still has the old ones.
+    copies: Vec<copies::NewBlock>,
+    /// Each save, in order, for the steps from before it.
+    saves: Vec<Save>,
+}
+
+/// A save into the block. The editor's drawing gets the blocks as the drawing has them then, so a
+/// later save starts from them. A step of the undo history gets them when it is shown, and so does
+/// what a routine brings back.
+#[derive(Clone, Debug)]
+struct Save {
+    /// The edited block in the editor's drawing before the save.
+    before: Option<Arc<Block>>,
+    /// The edited block as the drawing had it before the save; none if it was never saved.
+    source: Option<Arc<Block>>,
+    /// The block as saved, and its objects under the handles they had before a BSAVEAS.
+    saved: Arc<Block>,
+    objects: EntityStore,
+    /// BSAVEAS saved it under another name, of a block that was there.
+    renames: bool,
+    replaces: bool,
+    /// The spellings of its name that are blocks of the drawing.
+    spellings: Vec<String>,
+    /// The handles BSAVEAS gave the objects.
+    moved: copies::Moved,
+}
+
+impl Save {
+    /// Bring `editor`, a drawing of the editor from before this save, up to it.
+    fn apply(&self, editor: &mut Drawing) {
+        let Some(edited) = editor.blocks.get(OUTSIDE).map(|b| b.description.clone()) else { return };
+        let entities = as_in_step(&self.objects, self.before.as_ref(), editor.blocks.get(&edited));
+        if !self.renames {
+            let b = editor.blocks.entry(edited.clone()).or_insert_with(|| Arc::new(Block { name: edited, ..(*self.saved).clone() }));
+            Arc::make_mut(b).entities = entities;
+            return;
+        }
+        let entities = copies::with_handles(&entities, &self.moved);
+        // The block as it was saved before, with the names of this step; none if it never was.
+        let source = self.source.as_ref().map(|b| in_editor(b, editor, &edited));
+        editor.blocks.remove(&edited);
+        // In a step from before a RENAME, the name can be the edited block's, or another's.
+        let name = &self.saved.name;
+        let mut key = name.clone();
+        let own = edited.eq_ignore_ascii_case(name) && source.is_some() && !editor.blocks.contains_key(name);
+        if own || (!self.replaces && editor.block(name).is_some()) {
+            key = (2..).map(|i| format!("{name}_{i}")).find(|n| editor.block(n).is_none()).unwrap_or(key);
+        }
+        // Another spelling of the name is the block saved over, before a rename, unless the
+        // drawing had it as a block of its own beside that one.
+        editor.blocks.retain(|k, _| *k == edited || !k.eq_ignore_ascii_case(&key) || self.spellings.contains(k));
+        if let Some(source) = source {
+            editor.blocks.insert(edited.clone(), source);
+        }
+        editor.blocks.insert(key.clone(), Arc::new(Block { name: key.clone(), entities, ..(*self.saved).clone() }));
+        renamed(editor, &edited, &key);
+    }
+}
+
+/// `saved`, the edited block as the drawing has it, under its name `key` in `editor`, a drawing of
+/// the editor. Its objects are those of the definition there, which name layers, styles and blocks
+/// as they are named there.
+fn in_editor(saved: &Arc<Block>, editor: &Drawing, key: &str) -> Arc<Block> {
+    let mut saved = saved.clone();
+    let b = Arc::make_mut(&mut saved);
+    b.name = key.to_string();
+    if let Some(now) = editor.blocks.get(key) {
+        b.entities.clone_from(&now.entities);
+    }
+    saved
+}
+
+/// How many of the editor's saves `d` has: [`OUTSIDE`] has it for its file's stamp.
+fn saves_in(d: &Drawing) -> Option<usize> {
+    let outside = d.blocks.get(OUTSIDE)?;
+    Some(outside.xref_stamp.and_then(|(n, _)| usize::try_from(n).ok()).unwrap_or_default())
 }
 
 /// Why a block can't be opened in the Block Editor, if it can't.
@@ -145,6 +239,11 @@ impl BlockEdit {
         d.blocks.get(OUTSIDE).map_or(&self.name, |b| &b.description)
     }
 
+    /// The handle that the object which had `h` has now: BSAVEAS gives the objects others.
+    pub(crate) fn handle_now(&self, h: Handle) -> Handle {
+        self.copies.iter().fold(h, |h, c| c.moved.get(&h).copied().unwrap_or(h))
+    }
+
     /// Whether `name` means the edited block in `d`, not another block whose name differs only by
     /// case.
     fn edits(&self, d: &Drawing, name: &str) -> bool {
@@ -152,17 +251,9 @@ impl BlockEdit {
         name == edited || (name.eq_ignore_ascii_case(edited) && crate::cmd::blocks::block_entry(d, name).is_none_or(|(key, _)| key == edited))
     }
 
-    /// The edited block as the drawing has it. Its objects are those of the definition in `editor`,
-    /// a drawing of the editor, which name layers, styles and blocks as they are named there.
+    /// The edited block as the drawing has it, for `editor`, a drawing of the editor.
     fn saved_block(&self, editor: &Drawing) -> Option<Arc<Block>> {
-        let mut saved = self.host.doc.blocks.get(&self.name)?.clone();
-        let key = self.key_in(editor);
-        let b = Arc::make_mut(&mut saved);
-        b.name = key.to_string();
-        if let Some(now) = editor.blocks.get(key) {
-            b.entities.clone_from(&now.entities);
-        }
-        Some(saved)
+        Some(in_editor(self.host.doc.blocks.get(&self.name)?, editor, self.key_in(editor)))
     }
 
     /// The editor's objects in block coordinates, ready to be the block's: unchanged objects are
@@ -353,6 +444,8 @@ impl DocState {
                 original: EntityStore::new(),
                 base: Vec2::ZERO,
                 current: true,
+                copies: Vec::new(),
+                saves: Vec::new(),
             });
             return Ok(());
         }
@@ -377,7 +470,16 @@ impl DocState {
         let host = Box::new(self.clone());
         let editor = Arc::new(d);
         self.doc = editor.clone();
-        self.enter_block_editor(BlockEdit { name: key, host, saved: editor, original: block.entities.clone(), base, current: false });
+        self.enter_block_editor(BlockEdit {
+            name: key,
+            host,
+            saved: editor,
+            original: block.entities.clone(),
+            base,
+            current: false,
+            copies: Vec::new(),
+            saves: Vec::new(),
+        });
         Ok(())
     }
 
@@ -406,56 +508,42 @@ impl DocState {
     /// Save the Block Editor's objects into the block (BSAVE), or into a new block `as_name`
     /// (BSAVEAS), which the editor then edits. One undo step in the drawing.
     pub fn save_block_editor(&mut self, as_name: Option<&str>) -> Result<()> {
+        // A routine can bring back a drawing or an object from before a BSAVEAS too.
+        self.follow_block_copies();
         let Some(be) = &self.block_edit else { return Err(EngineError::Other("The Block Editor is not open.".into())) };
         let was = be.key_in(&self.doc).to_string();
         let name = as_name.unwrap_or(&was).to_string();
-        let d = be.compose(&self.doc, &name)?;
+        let mut d = be.compose(&self.doc, &name)?;
         if !be.current
             && let Some(why) = crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None)
         {
             return Err(EngineError::Other(why));
         }
-        let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
-        // The editor's drawing and each undo and redo step get the edited block as the drawing has it,
-        // under the name it has in that step, so a later save starts from it after an undo too. When
-        // BSAVEAS saves the block under another name, they also get that one, and edit it.
+        // The edited block stays beside the one BSAVEAS makes, with its objects' handles.
+        let objects = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
+        let new = if name == was { None } else { copies::NewBlock::of(&mut d, &was, &name) };
+        let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         let host = &be.host.doc.blocks;
-        let replaces = self.doc.block(&name).is_some();
-        let before = self.doc.blocks.get(&was).cloned();
-        let reconcile = |doc: &mut Arc<Drawing>| {
-            let edited = be.key_in(doc).to_string();
-            let editor = Arc::make_mut(doc);
-            let Some(saved) = d.blocks.get(&name) else { return };
-            let entities = as_in_step(&saved.entities, before.as_ref(), editor.blocks.get(&edited));
-            if name == was {
-                let b = editor.blocks.entry(edited.clone()).or_insert_with(|| Arc::new(Block { name: edited, ..(**saved).clone() }));
-                Arc::make_mut(b).entities = entities;
-                return;
-            }
-            // The block as it was saved before, with the names of this step; none if it never was.
-            let source = be.saved_block(editor);
-            editor.blocks.remove(&edited);
-            // In a step from before a RENAME, the name can be the edited block's, or another's.
-            let mut key = name.clone();
-            let own = edited.eq_ignore_ascii_case(&name) && source.is_some() && !editor.blocks.contains_key(&name);
-            if own || (!replaces && editor.block(&name).is_some()) {
-                key = (2..).map(|i| format!("{name}_{i}")).find(|n| editor.block(n).is_none()).unwrap_or(key);
-            }
-            // Another spelling of the name is the block saved over, before a rename, unless the
-            // drawing had it as a block of its own beside that one.
-            editor.blocks.retain(|k, _| {
-                *k == edited || !k.eq_ignore_ascii_case(&key) || d.blocks.contains_key(k) || (host.contains_key(k) && host.contains_key(&key))
-            });
-            if let Some(source) = source {
-                editor.blocks.insert(edited.clone(), source);
-            }
-            editor.blocks.insert(key.clone(), Arc::new(Block { name: key.clone(), entities, ..(**saved).clone() }));
-            renamed(editor, &edited, &key);
-        };
-        reconcile(&mut self.doc);
-        for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            reconcile(&mut step.doc);
+        let save = d.blocks.get(&name).filter(|_| !be.current).map(|saved| Save {
+            before: self.doc.blocks.get(&was).cloned(),
+            source: host.get(&be.name).cloned(),
+            saved: saved.clone(),
+            objects,
+            renames: name != was,
+            replaces: self.doc.block(&name).is_some(),
+            spellings: {
+                let theirs = host.keys().filter(|_| host.contains_key(&name));
+                d.blocks.keys().chain(theirs).filter(|k| k.eq_ignore_ascii_case(&name)).cloned().collect()
+            },
+            moved: new.as_ref().map(|n| n.moved.clone()).unwrap_or_default(),
+        });
+        if let Some(be) = &mut self.block_edit {
+            be.saves.extend(save);
+        }
+        self.follow_saves();
+        if let Some(new) = new {
+            self.rename_edited(new);
         }
         let editor = self.doc.clone();
         let Some(be) = &mut self.block_edit else { return Ok(()) };
@@ -469,6 +557,39 @@ impl DocState {
         be.name = name;
         self.revision += 1;
         Ok(())
+    }
+
+    /// The editor's objects have the handles `new` gives them from now on.
+    fn rename_edited(&mut self, mut new: copies::NewBlock) {
+        new.follow(&mut self.doc);
+        for h in self.selection.iter_mut().chain(&mut self.previous_selection) {
+            *h = new.moved.get(h).copied().unwrap_or(*h);
+        }
+        self.erased.rename(&new.moved);
+        self.expire_names();
+        if let Some(be) = &mut self.block_edit {
+            be.copies.push(new);
+        }
+    }
+
+    /// Bring a drawing just shown in the Block Editor up to the saves since it.
+    fn follow_saves(&mut self) {
+        let Some(be) = &self.block_edit else { return };
+        let Some(later) = saves_in(&self.doc).and_then(|n| be.saves.get(n..)).filter(|s| !s.is_empty()) else { return };
+        let editor = Arc::make_mut(&mut self.doc);
+        later.iter().for_each(|s| s.apply(editor));
+        if let Some(outside) = editor.blocks.get_mut(OUTSIDE) {
+            Arc::make_mut(outside).xref_stamp = Some((be.saves.len() as u64, std::time::UNIX_EPOCH));
+        }
+    }
+
+    /// Bring a drawing just shown in the Block Editor up to the saves since it, and give its objects
+    /// the handles BSAVEAS gave them, with what is kept for them.
+    pub(crate) fn follow_block_copies(&mut self) {
+        self.follow_saves();
+        if let Some(be) = &mut self.block_edit {
+            be.copies.iter_mut().for_each(|c| c.follow(&mut self.doc));
+        }
     }
 
     /// Close the Block Editor (BCLOSE), saving its changes into the block first when `save`.

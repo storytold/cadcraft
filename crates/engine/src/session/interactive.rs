@@ -605,7 +605,10 @@ impl Session {
                 let store = d.space(&space);
                 let frozen = self.viewport_frozen();
                 let picked = match tl.as_str() {
-                    "all" => store.map(|s| s.iter().filter(|e| select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect()),
+                    "all" => store.map(|s| {
+                        let shown = select::Shown::new(d, frozen);
+                        s.iter().filter(|e| shown.selectable(&space, e)).map(|e| e.handle).collect()
+                    }),
                     "l" | "last" => store.and_then(|s| select::last_in(s, &space, frozen)).map(|h| vec![h]),
                     "p" | "previous" => {
                         let st = self.state()?;

@@ -233,7 +233,8 @@ impl Background {
   It works in any parameter, at any depth (e.g. "handles":["{last}"]); every other string is
   passed unchanged. With no earlier returned handle the run fails and says so.
   Commands that only report on objects (audit, compare, constraints.dof, constraints.inspect,
-  loops, massprop, properties, shapes) leave "{last}" as it was.
+  drawing.inspect, loops, massprop, properties, shapes, and xclip when it queries) leave "{last}"
+  as it was.
 
 --commands templates:
   --params-file F.json is a JSON object of parameters; --param K=V parses K's value as JSON when

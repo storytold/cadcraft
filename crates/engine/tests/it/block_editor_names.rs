@@ -325,3 +325,24 @@ fn a_comparison_exported_from_the_editor_has_only_what_is_in_it() {
         assert!(names(&d).iter().all(|n| !n.starts_with('*')), "{what}: {:?}", names(&d));
     }
 }
+
+/// A routine is one step, from before the BSAVEAS and the RENAME in it: undone, the editor still
+/// has the copy, and the layer has its old name in both blocks.
+#[test]
+fn a_routine_with_a_bsaveas_and_a_rename_is_undone_as_one_step() {
+    let mut s = editing_door();
+    s.cmdline("(progn (command \"_.BSAVEAS\" \"GATE\") (command \"_.-RENAME\" \"_LA\" \"WOOD\" \"OAK\"))").unwrap();
+    assert!(s.doc().unwrap().layers.iter().any(|l| l.name == "OAK"));
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().block_editor(), Some("GATE"));
+    line(&mut s, 3.0, "WOOD");
+    run(&mut s, "bclose", json!({ "save": true }));
+    for (file, d) in saved(&s) {
+        let of = |name: &str| lines(&d, &d.block(name).unwrap().entities);
+        let (door, gate) = (of("DOOR"), of("GATE"));
+        assert_eq!((door.len(), gate.len()), (1, 2), "{file}");
+        // One colour: a line on a layer the drawing has not would have none.
+        assert!(gate.iter().all(|l| l.1 == door[0].1 && l.1 != "None"), "{file}: {door:?} {gate:?}");
+        assert!(!names(&d).contains(&"OAK"), "{file}");
+    }
+}
