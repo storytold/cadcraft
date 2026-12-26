@@ -45,7 +45,7 @@ fn session() -> Session {
         constant: false,
         prompt: "Site".into(),
         props: Default::default(),
-        multiline: Some(MultilineAttrib { mtext, read_as: "SITE\nNAME".into() }),
+        multiline: Some(MultilineAttrib { mtext, read_as: "SITE\nNAME".into(), single_line: None }),
         modes: Default::default(),
     };
     let mut b = Block::new("TAG");

@@ -385,7 +385,7 @@ fn justifytext_counts_what_a_block_reference_leaves_unchanged() {
         .modify_entity(ins, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
                 let mut two = i.attribs[0].clone();
-                two.multiline = Some(cadcraft_doc::MultilineAttrib { mtext: m, read_as: "M".into() });
+                two.multiline = Some(cadcraft_doc::MultilineAttrib { mtext: m, read_as: "M".into(), single_line: None });
                 i.attribs.push(two);
             }
         })

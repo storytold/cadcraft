@@ -378,3 +378,110 @@ fn entmod_leaves_the_embedded_text_alone() {
     let Some((_, EntityKind::AttDef(a))) = cadcraft_io::entity_from_groups(&kind, &groups) else { panic!("no ATTDEF") };
     assert_eq!(a.multiline.map(|m| m.mtext.contents), Some("SITE^JNAME".to_string()));
 }
+
+/// The fixture with the attribute's single-line string (group 1) the first line as AutoCAD
+/// fills it, and its multiline part's alignment point (the 11 after `71 2`) away from the
+/// embedded text's insertion point (#4174).
+fn stored_line_fixture() -> String {
+    FIXTURE
+        .replacen("40 2\n1\n7 Standard", "40 2\n1 FIRST\n7 Standard", 1)
+        .replacen("71 2\n72 1\n11 110\n21 53", "71 2\n72 1\n11 5\n21 6", 1)
+        .replacen("1 NORTH\\PWELL 7", "1 {\\W0.9;FIRST} LINE\\PSECOND", 1)
+}
+
+/// The saved ATTRIB's group 1 and the alignment point after its `71 2`.
+fn saved_line_and_point(out: &str) -> (String, (f64, f64)) {
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let start = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("an ATTRIB");
+    let rec: Vec<_> = pairs.iter().skip(start + 1).take_while(|p| p.0 != "0").collect();
+    let line = rec.iter().find(|p| p.0 == "1").map(|p| p.1.to_string()).unwrap_or_default();
+    let after: Vec<_> = rec.iter().skip_while(|p| ***p != ("71", "2")).collect();
+    let num = |code: &str| after.iter().find(|p| p.0 == code).and_then(|p| p.1.parse::<f64>().ok()).unwrap_or(f64::NAN);
+    (line, (num("11"), num("21")))
+}
+
+#[test]
+fn an_unedited_multiline_attribute_keeps_its_single_line_and_alignment_point() {
+    let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+    assert_eq!(reference(&d).attribs[0].text.value, "FIRST LINE\nSECOND");
+    let out = save(&d);
+    assert_eq!(saved_line_and_point(&out), ("FIRST".to_string(), (5.0, 6.0)));
+    // Read again, it is still as AutoCAD saved it.
+    assert_eq!(saved_line_and_point(&save(&read_dxf(out.as_bytes()).unwrap())), ("FIRST".to_string(), (5.0, 6.0)));
+}
+
+#[test]
+fn an_edited_or_moved_multiline_attribute_rebuilds_its_single_line_and_alignment_point() {
+    let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+    let h = d.model.iter().next().map(|e| e.handle).unwrap();
+    let mut edited = d.clone();
+    edited.model.modify(h, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs[0].text.value = "OTHER\nTEXT".into();
+        }
+    });
+    let (line, _) = saved_line_and_point(&save(&edited));
+    assert!(line.starts_with("OTHER"), "an edited value is saved with its own line: {line}");
+    let mut moved = d.clone();
+    moved.model.modify(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(100.0, 0.0))));
+    let (_, (x, _)) = saved_line_and_point(&save(&moved));
+    assert!(x > 100.0, "a moved attribute's alignment point moves with it: {x}");
+}
+
+#[test]
+fn an_application_point_is_not_taken_for_the_alignment_point() {
+    // An application-defined group between the attribute-type flag and the multiline part's
+    // alignment point holds the application's own 11, not the attribute's.
+    let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", "71 2\n102 {ACME_APP\n11 999\n21 999\n31 0\n102 }\n72 1\n11 5", 1);
+    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    assert_eq!(saved_line_and_point(&save(&d)).1, (5.0, 6.0));
+}
+
+#[test]
+fn an_application_extrusion_does_not_tilt_the_attribute() {
+    // An application's 210 says nothing of the attribute's plane: both fields are kept as read.
+    let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", "71 2\n102 {ACME_APP\n210 1\n102 }\n72 1\n11 5", 1);
+    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    assert_eq!(saved_line_and_point(&save(&d)), ("FIRST".to_string(), (5.0, 6.0)));
+}
+
+/// The first group 1 of `tags`.
+fn group_1(tags: &[craft_dxf::Tag]) -> String {
+    tags.iter().find(|t| t.code == 1).map(|t| t.str()).unwrap_or_default()
+}
+
+#[test]
+fn autolisp_sees_the_whole_value_as_group_1() {
+    // `entmod` sets the whole value from group 1, so `entget` gives the value there, not the
+    // first line the file kept (#4174).
+    let src = stored_line_fixture().replacen("1 SITE NAME", "1 SITE", 1);
+    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    let e = d.model.iter().next().unwrap();
+    let (_, attrib) = cadcraft_io::entity_sub_record(&d, e, 0).unwrap();
+    assert_eq!(group_1(&attrib), "FIRST LINE\nSECOND");
+    let Some(e) = d.block("TAG").and_then(|b| b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_)))) else {
+        panic!("no definition");
+    };
+    let (kind, mut groups) = cadcraft_io::entity_groups(&d, e);
+    assert_eq!(group_1(&groups), "SITE\nNAME");
+    // A list made back into an ATTDEF keeps nothing as read: its group 1 follows its value.
+    if let Some(t) = groups.iter_mut().find(|t| t.code == 1) {
+        *t = craft_dxf::Tag::s(1, "SITE");
+    }
+    let Some((_, EntityKind::AttDef(a))) = cadcraft_io::entity_from_groups(&kind, &groups) else { panic!("no ATTDEF") };
+    assert!(a.single_line_as_read().is_none());
+}
+
+#[test]
+fn a_dwg_keeps_nothing_as_read_for_a_dxf_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // A DWG is read through DXF groups its converter made, not as AutoCAD saved them.
+    let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+    let dwg = cadcraft_io::write_with(&d, "x.dwg", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap();
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    let a = &reference(&back).attribs[0];
+    assert!(a.multiline.as_ref().is_some_and(|m| m.single_line.is_none()), "{:?}", a.multiline);
+    let (line, _) = saved_line_and_point(&save(&back));
+    assert!(line.starts_with("FIRST LINE") && !line.contains('{'), "{line}");
+}

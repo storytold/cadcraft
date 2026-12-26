@@ -3670,6 +3670,7 @@ fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
                     background: Some(cadcraft_doc::MTextBackground { mask: 1, color: Some(Color::ByBlock), scale: 1.5 }),
                 },
                 read_as: "ATTR".into(),
+                single_line: None,
             }),
             invisible: false,
             constant: false,

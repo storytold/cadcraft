@@ -184,6 +184,11 @@ pub(super) fn parse_entities(
             "SEQEND" => continue,
             _ => {}
         }
+        if rx.from_dwg
+            && let Some((_, k)) = kindent.as_mut()
+        {
+            super::drop_single_lines(k);
+        }
         if let Some((c, mut k)) = kindent {
             // Room for the entity and a mesh's faces, in the list and among the handles seen,
             // before either grows: a drawing too large for memory is an error, not an abort.

@@ -1540,7 +1540,7 @@ fn the_area_field_renamed_or_removed() {
 fn a_multiline_and_an_annotative_label() {
     let mut d = plain();
     let multi = Attrib {
-        multiline: Some(MultilineAttrib { mtext: mtext("Area\\P0.00 m²"), read_as: "Area\n0.00 m²".into() }),
+        multiline: Some(MultilineAttrib { mtext: mtext("Area\\P0.00 m²"), read_as: "Area\n0.00 m²".into(), single_line: None }),
         ..attdef(0.0, "AREA", "Area\n0.00 m²")
     };
     add_block(&mut d, "TAG", &[], vec![EntityKind::AttDef(multi)]);
@@ -2998,7 +2998,7 @@ fn multiline_attribute_unit_hints_only_use_same_line_numbers() {
             let value = contents.replace(r"\P", "\n");
             let mut a = attdef(0.0, "GROSS", &value);
             a.constant = constant;
-            a.multiline = Some(MultilineAttrib { mtext: mtext(contents), read_as: value });
+            a.multiline = Some(MultilineAttrib { mtext: mtext(contents), read_as: value, single_line: None });
             let mut d = studio(4, &[("AREA", "0.00")], vec![EntityKind::AttDef(a)]);
             let o = room(&mut d, 0.0, 0.0);
             let mut s = open(d);

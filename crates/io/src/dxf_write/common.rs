@@ -362,7 +362,9 @@ pub(super) fn multiline_tags(w: &mut W, a: &Attrib, attdef: bool) {
     let Some(m) = a.multiline_text() else { return };
     w.i(71, if attdef { 4 } else { 2 });
     w.i(72, if attdef { 0 } else { 1 });
-    w.p(11, a.text.align_pt.unwrap_or(a.text.insert));
+    // The point as read while the attribute is unchanged (#4174).
+    let read = a.single_line_as_read().and_then(|s| s.align);
+    w.p(11, read.unwrap_or(a.text.align_pt.unwrap_or(a.text.insert)));
     w.s(101, "Embedded Object");
     w.p(10, m.insert);
     w.f(40, m.height);
@@ -662,7 +664,10 @@ pub(super) fn text_tags(
     };
     w.p(10, insert);
     w.f(40, t.height);
-    w.s(1, crate::dxf_read::mtext_dxf::encode_line(&t.value));
+    // A multiline attribute (2007 and later) keeps the string it was read with while unchanged:
+    // AutoCAD's first line, not the whole value (#4174).
+    let read_line = attrib.filter(|(_, v)| *v >= Version::R2007).and_then(|(a, _)| a.single_line_as_read());
+    w.s(1, crate::dxf_read::mtext_dxf::encode_line(read_line.map_or(&t.value, |s| &s.line)));
     if t.rotation != 0.0 {
         w.f(50, t.rotation.to_degrees());
     }
