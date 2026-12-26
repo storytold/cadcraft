@@ -231,7 +231,7 @@ fn is(name: &str, list: &[&str]) -> bool {
 
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
 /// overrides, and the copy of its style a multiline keeps.
-fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
     match &e.kind {
         EntityKind::Dimension(dm) => out.extend(
