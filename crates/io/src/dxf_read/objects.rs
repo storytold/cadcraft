@@ -273,7 +273,7 @@ impl<'a> Objects<'a> {
     fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) -> HashSet<Handle> {
         let mut from_content = HashSet::new();
         let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
-        for (h, sh, off) in &rx.table_style_fix {
+        for (h, sh, off, heights) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
             // A table from another writer has no scale of its own: its text height is its
             // style's, so every cell style height applies as it is.
@@ -298,6 +298,7 @@ impl<'a> Objects<'a> {
                             from_content.insert(*h);
                         }
                     }
+                    crate::dxf_table::set_row_text_heights(t, *heights);
                 }
             });
         }

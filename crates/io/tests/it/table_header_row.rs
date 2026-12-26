@@ -92,3 +92,26 @@ fn an_older_table_has_the_header_row_its_style_shows() {
     assert_eq!(row_kinds(&foreign(version, false, |_| {})), ["Title", "Data", "Data", "Data"]);
     assert_eq!(row_kinds(&foreign(version, true, suppress)), ["Title", "Data", "Data", "Data"]);
 }
+
+/// An older table can give its title, header and data rows text heights in place of its style's
+/// (#4438). A cell's own height goes before them.
+#[test]
+fn an_older_table_has_the_text_heights_it_gives_its_rows() {
+    let heights = |flags: i32, row_heights: &[f64]| {
+        let bytes = foreign(acadrust::DxfVersion::AC1018, true, |t| {
+            t.legacy_style_override =
+                Some(acadrust::entities::table::LegacyTableStyleOverride { flags, row_heights: row_heights.to_vec(), ..Default::default() });
+            let mut own = acadrust::entities::table::CellStyle::new();
+            own.legacy_override_bits = true;
+            own.override_flags = 0x20;
+            own.text_height = 0.7;
+            t.rows[3].cells[0].style = Some(own);
+        });
+        let t = table_of(&cadcraft_io::read(&bytes, "parts.dwg").unwrap());
+        t.cells.iter().map(|row| (row[0].text_height, row[1].text_height)).collect::<Vec<_>>()
+    };
+    let (title, header, data, own) = (Some(0.5), Some(0.4), Some(0.3), Some(0.7));
+    assert_eq!(heights(0x70_0000, &[0.5, 0.4, 0.3]), [(title, title), (header, header), (data, data), (own, data)]);
+    // Only the rows its flags name.
+    assert_eq!(heights(0x50_0000, &[0.5, 0.3]), [(title, title), (None, None), (data, data), (own, data)]);
+}

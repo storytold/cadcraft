@@ -72,7 +72,7 @@ struct Rx {
     inserted: std::collections::HashSet<String>,
     /// Tables whose style is known only by TABLESTYLE handle: (table, style handle, title and
     /// header row suppression of the table's own).
-    table_style_fix: Vec<(Handle, String, crate::dxf_table::RowsOff)>,
+    table_style_fix: Vec<(Handle, String, crate::dxf_table::RowsOff, [Option<f64>; 3])>,
     /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
     /// (table, upper-case block name, groups from `AcDbTable` on).
     table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,

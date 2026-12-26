@@ -159,11 +159,43 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
 /// override flags, 93); `None`: as its table style says.
 pub(crate) type RowsOff = (Option<bool>, Option<bool>);
 
+/// The groups of an ACAD_TABLE from its override flags (93) to its first cell. The 280 before the
+/// flags is the version of the record.
+fn table_overrides(tags: &[Tag]) -> Vec<&Tag> {
+    let own = tags.iter().skip_while(|t| t.code != 100 || t.str() != "AcDbTable").take_while(|t| t.code != 171);
+    own.skip_while(|t| t.code != 93).collect()
+}
+
+/// The text heights an ACAD_TABLE itself gives its title, header and data rows (groups 140, one
+/// for each that its override flags name); `None`: as its table style says.
+pub(crate) fn own_row_text_heights(tags: &[Tag]) -> [Option<f64>; 3] {
+    let overrides = table_overrides(tags);
+    let flags = overrides.first().map_or(0, |t| t.i64());
+    let mut heights = overrides.iter().filter(|t| t.code == 140).map(|t| t.f64());
+    [0x10_0000, 0x20_0000, 0x40_0000]
+        .map(|bit| if flags & bit != 0 { heights.next() } else { None }.filter(|h| h.is_finite() && *h > 0.0 && *h < 1e9))
+}
+
+/// Give the cells without a text height of their own the one the table gives their row
+/// ([`own_row_text_heights`]).
+pub(crate) fn set_row_text_heights(t: &mut Table, [title, header, data]: [Option<f64>; 3]) {
+    let of_row = |t: &Table, row: usize| match t.row_style(row) {
+        CellStyle::TITLE => title,
+        CellStyle::HEADER => header,
+        CellStyle::DATA => data,
+        _ => None,
+    };
+    for row in 0..t.cells.len() {
+        let Some(height) = of_row(t, row) else { continue };
+        for cell in t.cells.get_mut(row).into_iter().flatten() {
+            cell.text_height.get_or_insert(height);
+        }
+    }
+}
+
 /// [`RowsOff`] of an ACAD_TABLE's groups.
 pub(crate) fn rows_off(tags: &[Tag]) -> RowsOff {
-    let own = tags.iter().skip_while(|t| t.code != 100 || t.str() != "AcDbTable").take_while(|t| t.code != 171);
-    // The 280 before the flags is the version of the record.
-    let overrides: Vec<&Tag> = own.skip_while(|t| t.code != 93).collect();
+    let overrides = table_overrides(tags);
     let flag = |code: i32| overrides.iter().find(|t| t.code == code).map(|t| t.i64() != 0);
     (flag(280), flag(281))
 }
