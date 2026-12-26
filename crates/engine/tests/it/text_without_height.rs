@@ -91,6 +91,23 @@ fn scaletext_scales_a_text_without_a_height() {
     assert_times(before, 1.0, size(&s, &hs[0]), "match");
 }
 
+/// The height an Aligned text was scaled to is saved, not a multiple of the 1e-9 that stands for none.
+#[test]
+fn a_scaled_aligned_text_is_saved_with_its_height() {
+    let text = "0\nTEXT\n5\n50\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n40\n0\n1\nLABEL\n72\n3\n";
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{text}0\nENDSEC\n0\nEOF\n");
+    let mut s = Session::new();
+    s.open_drawing(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), "aligned.dxf", None);
+    let height = |d: &cadcraft_engine::doc::Drawing| match &d.entity(handle("50")).unwrap().kind {
+        EntityKind::Text(t) => d.text_height(t),
+        k => panic!("{k:?}"),
+    };
+    let before = height(s.doc().unwrap());
+    s.execute("scale", &json!({ "handles": ["50"], "base": [0, 0], "factor": 3 })).unwrap();
+    let saved = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    assert!((height(&saved) - 3.0 * before).abs() < 1e-6, "{before} times 3 is not {}", height(&saved));
+}
+
 /// EXPLODE of a scaled reference leaves its text at the size it had.
 #[test]
 fn exploding_a_scaled_block_keeps_the_size_of_a_text_without_a_height() {
