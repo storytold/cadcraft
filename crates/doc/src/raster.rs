@@ -120,7 +120,7 @@ impl Rasters {
     /// Let go of the JPEG files past what the pixels leave of `limit` bytes. They only make PDF output smaller.
     fn keep_jpegs_within(&self, limit: u64) {
         let mut room = limit.saturating_sub(self.bytes());
-        for r in self.files.values() {
+        for r in self.files.values().chain(self.ole.values()) {
             let Some(jpeg) = r.jpeg() else { continue };
             match room.checked_sub(u64::try_from(jpeg.len()).unwrap_or(u64::MAX)) {
                 Some(left) => room = left,
@@ -219,10 +219,12 @@ mod tests {
         assert_eq!(with_jpeg(&r), ["a.jpg", "c.jpg"]);
         // Pixels that come later take the room of files kept before, in an earlier state of the drawing (undo) too.
         let earlier = r.clone();
-        r.insert_ole(OleKey { hash: 1, length: 1 }, Arc::new(Raster::new(5, 1, vec![0; 20]).unwrap()));
+        let ole = OleKey { hash: 1, length: 1 };
+        r.insert_ole(ole, Arc::new(Raster::new(5, 1, vec![0; 20]).unwrap().with_jpeg(vec![0; 50])));
         r.keep_jpegs_within(12 + 100);
         assert_eq!(with_jpeg(&r), ["a.jpg"]);
         assert_eq!(with_jpeg(&earlier), ["a.jpg"]);
+        assert!(r.get_ole(ole).unwrap().jpeg().is_none(), "an OLE picture's file counts too");
         assert_eq!((r.len(), r.bytes()), (4, 32));
         assert!(Arc::ptr_eq(r.get("c.jpg").unwrap(), earlier.get("c.jpg").unwrap()), "the same image, as the screen knows it");
     }
