@@ -63,9 +63,10 @@ fn first_free_bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, blocks: O
 
 /// Whether block name `name` is one a program gave (`*U1`, `*D2`…, also after a nested xref's
 /// name): a number of its file, so another file's block of that name is another block. A name a
-/// user gives can't have a `*`.
+/// user gives can't have a `*`. A block whose name is blank in the file is one too: reading names it
+/// `$TD_AUDIT_GENERATED_(…)` after its handle.
 fn unnamed(name: &str) -> bool {
-    name.contains('*')
+    name.contains('*') || name.contains("$TD_AUDIT_GENERATED_(")
 }
 
 /// A free name like `name` (`*U1`) with another number: neither in `blocks` (the upper-cased names
@@ -184,7 +185,10 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
             }
         }
     }
+    // The bound names by the names as they are, and by the upper-cased ones: two blocks' names can
+    // differ only in case.
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
+    let mut any_case: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
     // Every bound layer, those merged into a layer of the host too.
@@ -219,10 +223,12 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
                     renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
                 }
             }
-            map.insert((sym, old.to_ascii_uppercase()), new);
+            any_case.entry((sym, old.to_ascii_uppercase())).or_insert_with(|| new.clone());
+            map.insert((sym, old), new);
         }
     }
-    let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
+    // As a reference finds its block: the exact name first.
+    let get = |sym: Sym, n: &str| map.get(&(sym, n.to_string())).or_else(|| any_case.get(&(sym, n.to_ascii_uppercase()))).cloned();
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
     let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {

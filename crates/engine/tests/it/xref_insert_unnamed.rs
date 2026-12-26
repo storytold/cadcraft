@@ -98,3 +98,57 @@ fn the_insert_type_keeps_the_xrefs_unnamed_blocks() {
         }
     }
 }
+
+/// A drawing, as DXF text, of blocks with these names and circles of these radii, and one
+/// reference to each.
+fn blocks_dxf(blocks: &[(&str, i32)]) -> String {
+    let mut text = String::from("0\nSECTION\n2\nBLOCKS\n");
+    for (name, radius) in blocks {
+        text += &format!("0\nBLOCK\n8\n0\n2\n{name}\n70\n0\n10\n0\n20\n0\n0\nCIRCLE\n8\n0\n10\n0\n20\n0\n40\n{radius}\n0\nENDBLK\n8\n0\n");
+    }
+    text += "0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
+    for (name, _) in blocks {
+        text += &format!("0\nINSERT\n8\n0\n2\n{name}\n10\n0\n20\n0\n");
+    }
+    text + "0\nENDSEC\n0\nEOF\n"
+}
+
+/// Binds an xref with the blocks `xref` into a drawing with the blocks `host`; every reference
+/// shows what it showed before, also after undo and in the saved file.
+fn bind_keeps(host: &[(&str, i32)], xref: &[(&str, i32)]) {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-bind-names");
+    std::fs::write(dir.join("site.dxf"), blocks_dxf(xref)).unwrap();
+    for insert in [true, false] {
+        let path = dir.join("host.dxf");
+        std::fs::write(&path, blocks_dxf(host)).unwrap();
+        let mut s = Session::new();
+        run(&mut s, "open", json!({ "path": path.to_string_lossy() }));
+        run(&mut s, "xattach", json!({ "path": "site.dxf" }));
+        let sizes_of = |blocks: &[(&str, i32)]| blocks.iter().map(|(_, r)| f64::from(*r)).collect::<Vec<_>>();
+        let before: Vec<Vec<f64>> = sizes_of(host).into_iter().map(|r| vec![r]).chain([sizes_of(xref)]).collect();
+        assert_eq!(shown(&s), before);
+        let bind = json!({ "option": "bind", "names": "site", "insert": insert });
+        run(&mut s, "-xref", bind.clone());
+        assert_eq!(shown(&s), before, "insert: {insert}");
+        run(&mut s, "undo", json!({}));
+        assert_eq!(shown(&s), before, "insert: {insert}, undone");
+        run(&mut s, "-xref", bind);
+        run(&mut s, "qsave", json!({}));
+        let mut reopened = Session::new();
+        run(&mut reopened, "open", json!({ "path": path.to_string_lossy() }));
+        assert_eq!(shown(&reopened), before, "insert: {insert}, reopened");
+    }
+}
+
+/// Reading gives a block without a name one that names its handle at most.
+#[test]
+fn bind_keeps_a_block_without_a_name() {
+    bind_keeps(&[("", 7)], &[("", 3)]);
+}
+
+#[test]
+fn bind_keeps_unnamed_blocks_whose_names_differ_only_in_case() {
+    bind_keeps(&[("*U1", 7)], &[("*U1", 3), ("*u1", 4)]);
+    bind_keeps(&[("Plan", 7)], &[("*U1", 3), ("*u1", 4)]);
+}
