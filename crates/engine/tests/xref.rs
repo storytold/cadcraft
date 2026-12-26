@@ -253,6 +253,27 @@ fn reload_unload_path_and_detach() {
     assert!(s.execute("-xref", &json!({ "option": "reload", "names": "site" })).is_err(), "nothing left to reload");
 }
 
+/// An xref can have two xrefs whose names differ only by case. Only the first loads, as in the host,
+/// and it keeps the blocks it brought.
+#[test]
+fn an_xref_with_two_xrefs_named_alike_loads_the_first() {
+    hooks();
+    let dir = folder("nested-case");
+    save(&site(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&[("part", "part.dxf")]), &host);
+    for second in ["gone.dxf", "site.dxf"] {
+        save(&host_with_paths(&[("SITE", "site.dxf"), ("site", second)]), &dir.join("part.dxf"));
+        let mut s = Session::new();
+        open(&mut s, &host);
+        assert!(s.doc().unwrap().blocks.contains_key("part|SITE|Tree"), "{second}: {:?}", s.log);
+        assert_eq!((status(&s, "part|SITE"), objects(&s, "part|SITE")), (Some(XrefStatus::Loaded), 2), "{second}");
+        assert_eq!((status(&s, "part|site"), objects(&s, "part|site")), (Some(XrefStatus::Unresolved), 0), "{second}");
+        let told = |m: &String| m.contains("nested xref \"site\" not loaded: it differs only by case from \"SITE\"");
+        assert!(s.log.iter().any(told), "{second}: {:?}", s.log);
+    }
+}
+
 #[test]
 fn missing_files_leave_the_host_intact() {
     hooks();

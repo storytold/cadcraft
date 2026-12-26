@@ -565,7 +565,15 @@ fn fetch(
     }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
+    // As in the host ([`import_each`]): the second of two such names would clear what the first brought.
+    let mut seen = std::collections::HashMap::new();
     for n in nested {
+        if let Some(first) = seen.get(&n.to_ascii_lowercase()) {
+            cx.notes.push(format!("nested xref \"{n}\" not loaded: it differs only by case from \"{first}\""));
+            set_status(&mut x, &n, XrefStatus::Unresolved);
+            continue;
+        }
+        seen.insert(n.to_ascii_lowercase(), n.clone());
         let (status, detail) = load_in(&mut x, &n, Some(&file), false, cx, depth + 1);
         if status != XrefStatus::Loaded {
             cx.notes.push(format!("nested xref \"{n}\" not loaded: {detail}"));
