@@ -276,6 +276,42 @@ fn layers_past_the_cap_print_without_a_pdf_layer() {
 }
 
 #[test]
+fn off_layers_get_a_pdf_layer_slot_before_the_cap_is_spent() {
+    // A hidden-at-open layer past the cap must not end up unmarked (visible by default): it
+    // takes a group before on layers do, and drops an on layer instead (#4293).
+    let mut d = Drawing::new_metric();
+    for i in 0..4096 {
+        let name = format!("L{i}");
+        d.layers.push(Layer { name: name.clone(), ..Layer::default() });
+        add_line(&mut d, &Space::Model, &name, (0.0, f64::from(i)), (10.0, f64::from(i)));
+    }
+    d.layers.push(Layer { name: "OffLast".into(), on: false, ..Layer::default() });
+    add_line(&mut d, &Space::Model, "OffLast", (0.0, 0.0), (10.0, 0.0));
+    let doc = read(&plot(&d, &Space::Model, &raw(json!({"offLayers": true}))).unwrap());
+    assert_eq!(doc.ocgs.len(), 4096);
+    let off: Vec<&str> = doc.ocgs.iter().filter(|g| g.off).map(|g| g.name.as_str()).collect();
+    assert_eq!(off, ["OffLast"], "an off layer must be registered hidden, not left unmarked");
+}
+
+#[test]
+fn off_layers_past_the_cap_are_left_out_rather_than_shown_unmarked() {
+    // 4097 hidden-at-open layers: the first 4096 get hidden groups, the last is left out of the
+    // content instead of being written unmarked and visible by default (#4293).
+    let mut d = Drawing::new_metric();
+    for i in 0..4097 {
+        let name = format!("Off{i}");
+        d.layers.push(Layer { name: name.clone(), on: false, ..Layer::default() });
+        add_line(&mut d, &Space::Model, &name, (0.0, f64::from(i)), (10.0, f64::from(i)));
+    }
+    let doc = read(&plot(&d, &Space::Model, &raw(json!({"offLayers": true}))).unwrap());
+    assert_eq!(doc.ocgs.len(), 4096);
+    assert!(doc.ocgs.iter().all(|g| g.off), "all hidden layers start hidden");
+    let c = doc.content();
+    assert_eq!(pdf_read::drawn(c).iter().filter(|o| o.op == "m").count(), 4096, "only layers with a hidden PDF layer are written");
+    assert_eq!((pdf_read::count(c, "BDC"), pdf_read::count(c, "EMC")), (4096, 4096));
+}
+
+#[test]
 fn portrait_media_turns_landscape_sheets_for_printers() {
     let d = layered();
     let page = |o: serde_json::Value| read(&plot(&d, &Space::Model, &o).unwrap()).pages.into_iter().next().unwrap();

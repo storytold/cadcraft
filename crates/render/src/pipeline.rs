@@ -36,8 +36,9 @@ pub struct Options {
     /// screen). The layout's pens are drawn for it, so they keep their width on paper.
     pub plot_scale: f64,
     /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
-    /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
+    /// hatch patterns are only generated inside it. `None` = everywhere (non-window plots, exports,
+    /// most picks; a pick near a point of a huge block reference sets it, [`build_entities_near`]);
+    /// a PDF window plot passes the window.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
