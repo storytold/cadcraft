@@ -19,6 +19,7 @@ mod perf;
 mod roundtrip;
 mod run;
 mod sample;
+mod send;
 mod template;
 
 #[cfg(test)]
@@ -39,6 +40,7 @@ use run::run_cmds;
 #[cfg(test)]
 use run::{fill_last, returned_handle};
 use sample::sample;
+use send::send;
 
 fn install_io() {
     cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
@@ -130,7 +132,7 @@ where
         Command::Run(a) => a.settings.apply(),
         Command::Mcp(a) => a.settings.apply(),
         Command::Sample(a) => a.settings.apply(),
-        Command::Info(_) | Command::Commands(_) | Command::Perf(_) | Command::Roundtrip(_) => {}
+        Command::Info(_) | Command::Commands(_) | Command::Send(_) | Command::Perf(_) | Command::Roundtrip(_) => {}
     }
     let mut io = Streams::new(out, err);
     let result = match &cli.command {
@@ -138,6 +140,7 @@ where
         Command::Convert(a) => convert(a, &mut io),
         Command::Run(a) => run_cmds(a, &mut io),
         Command::Commands(a) => commands(a, &mut io),
+        Command::Send(a) => send(a, &mut io),
         Command::Mcp(a) => mcp(a),
         Command::Perf(a) => perf(a.target.as_ref(), &mut io),
         Command::Sample(a) => sample(a, &mut io),

@@ -1,7 +1,7 @@
 # cadcraft-cli
 
 `cadcraft-cli` is headless CADCraft: it reads, converts and exports drawings, runs scripts and
-commands, prints the command catalog and serves MCP. It follows
+commands, prints the command catalog, sends requests to the open app and serves MCP. It follows
 [RFC-0012: Command-line conventions](https://github.com/storytold/craft-contrib/pull/18).
 
 `cadcraft-cli --help` and `cadcraft-cli help <subcommand>` (or `<subcommand> --help`) are the
@@ -14,7 +14,7 @@ scripts and the JSON command forms in [customization.md](customization.md).
 | | |
 |---|---|
 | Exit codes | `0` success, `1` the command failed (including a file it could not read, such as a missing input drawing, `--script-file` or `--commands` file), `2` usage error. |
-| Streams | Results on stdout. `info` and `commands` print pretty JSON, or one line with `--compact`; `run` prints one JSON line per `--cmd` or `--commands` entry result (JSON lines); a command with no result (JSON `null`) prints no line. Errors (`error: …`), warnings and `wrote …` lines on stderr. `mcp` speaks MCP on stdout and writes nothing else there. |
+| Streams | Results on stdout. `info` and `commands` print pretty JSON, or one line with `--compact`; `run` prints one JSON line per `--cmd` or `--commands` entry result (JSON lines), and `send` its reply's result the same way; a command with no result (JSON `null`) prints no line. Errors (`error: …`), warnings and `wrote …` lines on stderr. `mcp` speaks MCP on stdout and writes nothing else there. |
 | Usage errors | An unknown or repeated flag, a missing or malformed value (`--window`, `--view`, `--cmd` JSON, `--param` `K=V`, a sample name), flags that conflict (`--window` with `--view`) or that need another (`run --window` without `--export`, `--param` / `--params-file` without `--commands`) stop before any work, with exit 2. `--script`, `--script-file`, `--cmd`, `--param` and `run`'s files repeat and run in command-line order; the last `--param` for a key wins. Static `--commands` template validation also exits 2 before opening any drawing (see below). |
 | `--commands` files | `run --commands F.json` runs a JSON array of `{"command": "...", "params": {...}}` entries in order like `--cmd` steps. It conflicts with `--script`, `--script-file`, `--cmd` and another `--commands`. `params` defaults to `{}` and must be an object; paths inside it resolve against the current working directory, not the file's folder. `command` is trimmed, and an empty or whitespace-only ID is a usage error. The file may be UTF-8 (an optional BOM is dropped) or UTF-16 with a little- or big-endian BOM (as Windows PowerShell 5.1 `>` and `Out-File` write), and may be at most 16 MiB. Every entry is validated before any drawing opens or `--save`/`--export` writes. A file that cannot be read exits 1; malformed content or an over-limit file exits 2. |
 | Outputs that replace an input | `convert IN OUT` and `run FILE… --save OUT` / `--export OUT` refuse an OUT that is the same file as an input (any spelling or symlink of it): usage error, exit 2, nothing opened or written. `--in-place` allows it for drawings, never for the `--commands` or `--params-file` input (those are always refused). A save a script or `--cmd` runs is the engine's. |
@@ -101,6 +101,32 @@ parameter values, may nest at most 128 levels; deeper is a usage error (exit 2).
 more 16 MiB caps apply, each counted on its own: one to the parameters of all entries as
 materialized after `{last}` / `{ref:name}` expansion, and one to the handles held in bindings.
 Exceeding either is a runtime error (exit 1).
+
+## One request to the open app: `send`
+
+`cadcraft-cli send HOST:PORT METHOD [JSON]` sends one request to an app started with
+`--control PORT` and prints the reply's result. The methods are in
+[control-protocol.md](control-protocol.md); `control.methods` lists those the app answers.
+
+```sh
+cadcraft-cli send 127.0.0.1:7979 cmdline.input '{"text":"line 0,0"}'   # type at the command line
+cadcraft-cli send 127.0.0.1:7979 cmdline.state                         # read the prompt
+cadcraft-cli send 127.0.0.1:7979 cmdline.key '{"key":"escape"}'        # cancel the command
+cadcraft-cli send 127.0.0.1:7979 ui.screenshot '{"path":"/tmp/window.png"}'
+```
+
+- The app must run on this computer under your account: `send` reads the session token from its
+  owner-only file, and sends nothing until the app has proved that it holds the token.
+- `JSON` is an object, `{}` when left out. Anything else, a missing method or an address without a
+  port is a usage error (exit 2), and nothing is sent.
+- A request the app refuses, or an app that doesn't answer, prints the error and exits 1. A line that
+  the command line refuses (`cmdline.input`, `cmdline.key`) still exits 0, because the app took the
+  request: check `error` in the result.
+- When a reply is lost, `send` doesn't repeat a request that may have changed the drawing; the error
+  says so. It may repeat one that only reads it, among them `ui.render` and `ui.screenshot`, which
+  can then write their picture twice.
+- The app resolves paths in `JSON` in its own folder, so give them in full.
+- `CADCRAFT_CONTROL_PORT` isn't read: the address is always given.
 
 ## Environment variables
 
