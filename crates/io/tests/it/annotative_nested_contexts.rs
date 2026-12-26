@@ -303,6 +303,15 @@ fn a_fit_text_s_baseline_keeps_its_length_at_every_scale() {
         close(moved[i], was[i]);
         close(turned[i], was[i].rotate(quarter) * 2.0);
     }
+    // Scaled about its own start, which stays: at the other scale its start is elsewhere, and moves.
+    let was = both(&source, RIGHT);
+    let base = at(&was[0], 10);
+    let about = Mat3::translate(base).then_before(Mat3::scale(2.0, 2.0)).then_before(Mat3::translate(-base));
+    let text = edited_in(read_dxf(source.as_bytes()).unwrap(), RIGHT, |k| k.transform(&about));
+    for (t, was) in both(&text, RIGHT).iter().zip(&was) {
+        close(at(t, 10), about.apply(at(was, 10)));
+        close(at(t, 11), about.apply(at(was, 11)));
+    }
 }
 
 /// The baseline of fit text can end at 0,0: that is its second point, not a missing one.
@@ -347,6 +356,22 @@ fn contexts_of_a_copied_text_follow_the_copy() {
         for (t, was) in both(&text, h).iter().zip(&was) {
             close(at(t, 11), at(was, 11) + by);
             close(at(t, 10), at(was, 10) + by);
+        }
+    }
+}
+
+/// The fixture's reference has no contexts of its own: it is at the same place at every scale.
+#[test]
+fn an_attribute_s_contexts_follow_a_reference_without_its_own() {
+    let was = both(&fixture(), ATTRIB);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    for m in [Mat3::translate(Vec2::new(50.0, 0.0)), Mat3::scale(2.0, 2.0), Mat3::rotate(quarter)] {
+        let mut d = read();
+        assert!(d.model.modify(Handle::parse_hex("80").unwrap(), |e| e.kind.transform(&m)));
+        for (was, now) in was.iter().zip(&both(&save(&d), ATTRIB)) {
+            close(at(now, 10), m.apply(at(was, 10)));
+            close(at(now, 11), m.apply(at(was, 11)));
+            close(Vec2::from_angle(num(now, 50).to_radians()), (m.apply(Vec2::X) - m.apply(Vec2::ZERO)).normalized());
         }
     }
 }

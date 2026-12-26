@@ -276,7 +276,12 @@ fn text_context(d: &Drawing, old: &[RawTag], then: &Text, (now, drawn): (&Text, 
     let turn = turned(then.rotation, now.rotation);
     // A text without a height of its own draws at its style's.
     let height = d.text_height(now) / d.text_height(then);
-    let offset = ratio((then.insert.xy() - from).len(), (now.insert.xy() - to).len());
+    // Aligned and fit text is placed by its start: its length is that of its baseline.
+    let length = |t: &Text| match t.align_pt.filter(|_| matches!(t.halign, HAlign::Aligned | HAlign::Fit)) {
+        Some(end) => (end - t.insert).xy().len(),
+        None => (t.insert.xy() - anchor(t)).len(),
+    };
+    let offset = ratio(length(then), length(now));
     let grown = scaled(height, offset, !near(from.x, to.x) || !near(from.y, to.y));
     let was = point(old, if by_alignment(then) { 11 } else { 10 })?;
     let at = to + (was - from).rotate(turn) * grown;

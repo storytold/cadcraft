@@ -715,12 +715,13 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
-/// Block references whose extension dictionaries are kept (their annotation scale contexts), as
-/// read: where the reference and its attributes were.
+/// Block references whose extension dictionaries, or whose attributes', are kept (their annotation
+/// scale contexts), as read: where the reference and its attributes were.
 fn keep_placements(f: &mut Foreign, d: &Drawing) {
+    let with_attribs: HashSet<Handle> = attribute_xdicts(f).into_values().map(|(ins, ..)| ins).collect();
     for e in all_entities(d) {
         if let EntityKind::Insert(ins) = &e.kind
-            && f.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some())
+            && (with_attribs.contains(&e.handle) || f.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some()))
         {
             let attribs = ins
                 .attribs
@@ -1200,15 +1201,15 @@ fn block_contexts(f: &Foreign, d: &Drawing, owners: &HashMap<String, String>) ->
 /// annotation scale. It keeps its own place in the block at that scale (as read, through the
 /// reference's context for the same scale), moved by what the attribute did in the block since
 /// (seen in its default context, 290 = 1), and is placed by the reference's context as it is now
-/// (`block`: the reference contexts [`block_contexts`] refreshed). Only changed contexts are
-/// returned (by handle).
+/// (`block`: the reference contexts [`block_contexts`] refreshed). At a scale the reference has no
+/// context for, the reference itself places it. Only changed contexts are returned (by handle).
 fn attribute_contexts(
     f: &Foreign,
     d: &Drawing,
     owners: &HashMap<String, String>,
     block: &HashMap<String, ForeignObject>,
 ) -> HashMap<String, ForeignObject> {
-    use cadcraft_doc::geom::{Mat3, Vec2};
+    use cadcraft_doc::geom::{Mat3, Vec2, Vec3};
     let num = |o: &ForeignObject, code: i32| {
         o.tags.iter().find(|t| t.code == code).and_then(|t| t.value.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
     };
@@ -1236,7 +1237,7 @@ fn attribute_contexts(
         let mut i = ins.clone();
         i.insert = p.0.to3(ins.insert.z);
         i.rotation = p.1.to_radians();
-        i.scale = cadcraft_doc::geom::Vec3::new(p.2.0, p.2.1, ins.scale.z);
+        i.scale = Vec3::new(p.2.0, p.2.1, ins.scale.z);
         i.transform(base)
     };
     // Each attribute's contexts, together.
@@ -1255,8 +1256,17 @@ fn attribute_contexts(
         let Some(to_block_now) = ins.transform(base).inverse() else { continue };
         let Some(def) = list.iter().find(|o| is_default(o)).or(list.first()) else { continue };
         let at = |o: &ForeignObject, x: i32| Some(Vec2::new(num(o, x)?, num(o, x + 10)?));
+        // The reference as read and now, at a scale: its context, or itself when it has none there.
+        let own = f.placements.get(r).map(|p| {
+            let place = |at: Vec3, rotation: f64, scale: Vec3| -> Place { (at.xy(), rotation.to_degrees(), (scale.x, scale.y)) };
+            (place(p.insert, p.rotation, p.scale), place(ins.insert, ins.rotation, ins.scale))
+        });
+        let places = |s: String| {
+            let key = (*r, s);
+            read.get(&key).copied().zip(now.get(&key).copied()).or(own)
+        };
         // What the attribute did in the block since: its default context then, the attribute now.
-        let Some(def_place) = text(def, 340).and_then(|s| read.get(&(*r, s))).copied() else { continue };
+        let Some((def_place, _)) = text(def, 340).and_then(places) else { continue };
         let Some(to_block_then) = matrix(ins, base, def_place).inverse() else { continue };
         let now_ins = to_block_now.apply(a.text.insert.xy());
         let now_align = to_block_now.apply(a.text.align_pt.unwrap_or(a.text.insert).xy());
@@ -1274,7 +1284,7 @@ fn attribute_contexts(
         let turn = (a.text.rotation.to_degrees() - ins.rotation.to_degrees()) - then_turn;
         for c in list {
             let Some(s) = text(c, 340) else { continue };
-            let (Some(was), Some(is)) = (read.get(&(*r, s.clone())).copied(), now.get(&(*r, s)).copied()) else { continue };
+            let Some((was, is)) = places(s) else { continue };
             let (Some(from), to): (Option<Mat3>, Mat3) = (matrix(ins, base, was).inverse(), matrix(ins, base, is)) else { continue };
             let moved = |x: i32, delta: Vec2| at(c, x).map(|p| to.apply(from.apply(p) + delta));
             let (new_ins, new_align) = (moved(10, now_ins - then_ins), moved(11, now_align - then_align));
