@@ -367,7 +367,7 @@ impl HoverPart {
         }
         self.key = Some(key);
         let ents = session.highlight_all(c).or_else(|| hover.and_then(|h| session.highlight(h, c)));
-        self.list = ents.map(|ents| super::list::rebuilt_preview(&st.doc, ents.iter(), scale));
+        self.list = ents.map(|ents| super::list::rebuilt_preview((&st.doc, &st.space), ents.iter(), scale));
         self.list_gen = self.list_gen.wrapping_add(1);
     }
 }

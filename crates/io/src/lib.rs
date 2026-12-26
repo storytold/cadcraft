@@ -13,6 +13,7 @@ mod dxf_ext;
 mod dxf_image;
 mod dxf_layer_states;
 mod dxf_mleader;
+mod dxf_msltscale;
 mod dxf_read;
 mod dxf_table;
 mod dxf_write;

@@ -54,9 +54,13 @@ pub(super) fn preview_options(scale: f64) -> cadcraft_render::Options {
 /// ([`cadcraft_engine::Session::preview`], the extras of [`cadcraft_engine::Session::drag`]): the
 /// command's rubber band and rebuilt copies of existing objects. They carry CLAYER's properties,
 /// not the objects', so they are drawn opaque (the GPU drag of the objects themselves keeps their
-/// transparency, see [`draw_drag_gpu`]).
-pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>, scale: f64) -> DisplayList {
-    cadcraft_render::build_entities(doc, ents, &preview_options(scale))
+/// transparency, see [`draw_drag_gpu`]). Their linetypes have the scale of the space shown.
+pub(super) fn rebuilt_preview<'a>(
+    (doc, space): (&cadcraft_doc::Drawing, &cadcraft_doc::Space),
+    ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>,
+    scale: f64,
+) -> DisplayList {
+    cadcraft_render::build_entities_in(doc, space, ents, &preview_options(scale))
 }
 
 /// How lineweights show where one drawing unit is `points_per_unit` screen points (LWDISPLAY). On
@@ -278,9 +282,12 @@ impl AnnoOthers {
         if self.key != key {
             let others = session.selection_anno_others();
             self.list = match session.state() {
-                Ok(st) if !others.is_empty() => {
-                    cadcraft_render::build_entities(&st.doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
-                }
+                Ok(st) if !others.is_empty() => cadcraft_render::build_entities_in(
+                    &st.doc,
+                    &st.space,
+                    others.iter(),
+                    &cadcraft_render::Options { tolerance, ..Default::default() },
+                ),
                 _ => DisplayList::default(),
             };
             self.key = key;
@@ -322,7 +329,7 @@ impl OnlyList {
         };
         if self.key != Some(key) {
             let ents = only.handles.iter().filter_map(|h| st.doc.entity(*h)).map(|e| e.as_ref()).chain(only.extra.iter());
-            let list = rebuilt_preview(&st.doc, ents, 2f64.powi(-band));
+            let list = rebuilt_preview((&st.doc, &st.space), ents, 2f64.powi(-band));
             self.list = match outline.and_then(cadcraft_render::clip::PolyClip::new) {
                 Some(c) => cadcraft_render::clip_list(&list, &c),
                 None => list,

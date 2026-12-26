@@ -106,6 +106,22 @@ pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
     build_space(d, space, opts, true)
 }
 
+/// The extra linetype scale of model space drawn on its own (its tab, a model-space plot): with
+/// `MSLTSCALE` 1 it is the current annotation scale's factor. Autodesk's help says of the variable:
+/// "Scales linetypes displayed on the model tab by the annotation scale"
+/// (<https://help.autodesk.com/view/ACD/2023/ENU/?guid=GUID-023B046C-56EA-463C-A867-DF713666A69E>).
+/// Which way is observed, not documented: in the preview picture AutoCAD stored in Autodesk's
+/// sample `civil_example-imperial.dwg`, at 1:50, dashes are drawn longer, not shorter. Seen through
+/// a layout viewport the viewport's own scale applies instead (`PSLTSCALE`, [`super::viewports`]).
+/// The reader sets the variable; a drawing without it is drawn unscaled.
+pub(crate) fn model_lt_factor(d: &Drawing) -> f64 {
+    if d.header.i64("MSLTSCALE", 0) == 0 {
+        return 1.0;
+    }
+    let f = d.current_anno_scale().factor();
+    if f.is_finite() && f > 0.0 { f } else { 1.0 }
+}
+
 pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [String], vp_colors: &'a [(String, Color)]) -> Ctx<'a> {
     Ctx {
         d,
@@ -204,6 +220,7 @@ pub(crate) fn build_space_within(
             return b.list;
         }
         let mut viewports = 0usize;
+        let lt_factor = if paper { 1.0 } else { model_lt_factor(d) };
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
                 if viewports < MAX_VIEWPORTS {
@@ -216,7 +233,7 @@ pub(crate) fn build_space_within(
                 continue;
             }
             b.opts = paper_point_opts.as_ref().unwrap_or(opts);
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &Ctx { lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]) }, e);
             b.opts = opts;
         }
     }
@@ -308,6 +325,7 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
     let budget = std::sync::atomic::AtomicUsize::new(0);
+    let lt_factor = model_lt_factor(d);
     let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
         (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
@@ -334,7 +352,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]
                 ole_keys: Default::default(),
             };
             for e in chunk {
-                entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+                entity(&mut part, &Ctx { lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]) }, e);
             }
             part.list
         })
@@ -382,8 +400,9 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         #[cfg(not(target_arch = "wasm32"))]
         build_parallel(&mut b, d, ents);
     } else {
+        let lt_factor = model_lt_factor(d);
         for e in ents {
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+            entity(&mut b, &Ctx { lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]) }, e);
         }
     }
     b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
@@ -428,7 +447,14 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false, None)
+    build_entities_with(d, ents, opts, frozen, false, None, 1.0)
+}
+
+/// [`build_entities`] as `space` draws them: what is dragged, pasted or rebuilt there while a
+/// command runs keeps the dash lengths it has in the full [`build`] ([`model_lt_factor`]).
+pub fn build_entities_in<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, space: &Space, ents: I, opts: &Options) -> DisplayList {
+    let lt_factor = if matches!(space, Space::Model) { model_lt_factor(d) } else { 1.0 };
+    build_entities_with(d, ents, opts, &[], false, None, lt_factor)
 }
 
 /// [`build_entities_in_viewport`] of what can come inside `win` (drawing coordinates): the
@@ -447,7 +473,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
     kept.builds += 1;
-    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
+    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)), 1.0)
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -463,7 +489,7 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true, None)
+    build_entities_with(d, ents, &opts, frozen, true, None, 1.0)
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -473,6 +499,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     frozen: &[String],
     straight: bool,
     near: Option<(Bounds2, &mut crate::BlockBoxes)>,
+    lt_factor: f64,
 ) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
@@ -512,7 +539,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         ..crate::Cull::with(d, win, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
     });
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }

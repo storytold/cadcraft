@@ -93,6 +93,7 @@ mod mleader_roundtrip;
 mod mline_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_layout_plot_type;
+mod msltscale;
 mod mtext_background_mask;
 mod mtext_caret_spaces;
 mod mtext_carriage_return;
