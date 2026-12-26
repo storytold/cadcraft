@@ -1107,19 +1107,22 @@ fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
         // A new positive scale carries the attached attribute text with it, each axis by its own change.
         if x > 0.0 && i.scale.x > 0.0 && i.scale.y != 0.0 {
             use cadcraft_geom::Mat3;
-            let at = i.insert.xy();
-            let m = if i.scale.x == i.scale.y {
-                Mat3::scale_about(at, x / i.scale.x)
-            } else {
-                Mat3::translate(at)
-                    .then_before(Mat3::rotate(i.rotation))
-                    .then_before(Mat3::scale(x / i.scale.x, x / i.scale.y))
-                    .then_before(Mat3::rotate(-i.rotation))
-                    .then_before(Mat3::translate(-at))
+            let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y);
+            let placed = |sx, sy| Mat3::translate(at).then_before(Mat3::rotate(i.rotation)).then_before(Mat3::scale(sx, sy));
+            let (old, new) = (placed(i.scale.x, i.scale.y), placed(x, x));
+            let m = match old.inverse() {
+                Some(back) if !even => new.then_before(back),
+                _ => Mat3::scale_about(at, x / i.scale.x),
             };
             for a in &mut i.attribs {
                 let mut k = EntityKind::Text(a.text.clone());
-                k.transform(&m);
+                // Out of the old scales and into the new ones: the text of a mirrored reference
+                // keeps reading forward, so its stretch isn't undone by one matrix for both.
+                if !even && k.transform_back(&old) {
+                    k.transform(&new);
+                } else {
+                    k.transform(&m);
+                }
                 if let EntityKind::Text(t) = k {
                     a.text = t;
                 }

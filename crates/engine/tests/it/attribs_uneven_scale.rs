@@ -194,8 +194,7 @@ fn an_attribute_without_a_height_takes_its_references_scales() {
 
 #[test]
 fn scale_in_properties_evens_out_the_attributes() {
-    let reference = |scale: Value| json!({"name": "B", "at": [5, 5], "scale": scale, "rotation": 25});
-    let build = |scale: Value, multiline: bool| {
+    let build = |scale: Value, rotation: f64, multiline: bool| {
         let mut s = Session::new();
         s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [4, 3], "height": 2, "rotation": 35})).unwrap();
         if multiline {
@@ -210,11 +209,11 @@ fn scale_in_properties_evens_out_the_attributes() {
         }
         let h = last(&s);
         s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
-        s.execute("insert", &reference(scale)).unwrap();
+        s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": scale, "rotation": rotation})).unwrap();
         s
     };
-    for multiline in [false, true] {
-        let mut s = build(json!([3, 1]), multiline);
+    for (scale, rotation, multiline) in [([3, 1], 25.0, false), ([3, 1], 25.0, true), ([3, -1], 90.0, false), ([3, -1], 30.0, false)] {
+        let mut s = build(json!(scale), rotation, multiline);
         let angle = |s: &Session| match &s.doc().unwrap().model.iter().last().unwrap().kind {
             EntityKind::Insert(i) => i.attribs[0].multiline.as_ref().map(|m| m.mtext.rotation),
             _ => panic!("not a reference"),
@@ -225,10 +224,10 @@ fn scale_in_properties_evens_out_the_attributes() {
         // A multiline attribute has the mean size, but keeps its angle.
         assert_eq!(angle(&s), turned);
         if !multiline {
-            let (got, expected) = (drawn(&s), drawn(&build(json!([2, 2]), false)));
+            let (got, expected) = (drawn(&s), drawn(&build(json!([2, 2]), rotation, false)));
             assert!(!expected.is_empty() && got.len() == expected.len());
             for (a, b) in got.iter().zip(&expected) {
-                assert!(a.near(*b, 1e-6), "{a:?} is not {b:?}");
+                assert!(a.near(*b, 1e-6), "scale {scale:?} at {rotation}: {a:?} is not {b:?}");
             }
         }
     }
