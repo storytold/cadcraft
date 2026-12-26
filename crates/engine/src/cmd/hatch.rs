@@ -1578,6 +1578,9 @@ impl Interactive for HatchM {
         if self.loops.is_empty() {
             return Vec::new();
         }
+        if self.settings.separate {
+            return self.loops.iter().filter(|g| !g.is_empty()).map(|g| self.settings.hatch(s, g.clone())).collect();
+        }
         vec![self.settings.hatch(s, self.loops.iter().flatten().cloned().collect())]
     }
 }
