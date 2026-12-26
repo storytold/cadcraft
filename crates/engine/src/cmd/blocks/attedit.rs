@@ -260,7 +260,7 @@ pub fn attributes(d: &cadcraft_doc::Drawing, h: Handle) -> Vec<AttributeRow> {
 
 /// A block name, tag or value specification: comma-separated wildcard patterns, any case. For
 /// values, `\` matches an empty value.
-fn spec_matches(spec: &str, text: &str) -> bool {
+pub(crate) fn spec_matches(spec: &str, text: &str) -> bool {
     spec.split(',').any(|p| if p.trim() == "\\" { text.is_empty() } else { wildcard(p.trim(), text) })
 }
 
@@ -345,7 +345,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
 
 /// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
 /// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
-fn editable(s: &Session, h: Handle) -> Result<()> {
+pub(super) fn editable(s: &Session, h: Handle) -> Result<()> {
     let d = s.doc()?;
     let why = match (d.entity(h), barred(d, h)) {
         (None, _) => "the reference was erased",

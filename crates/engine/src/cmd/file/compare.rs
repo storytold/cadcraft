@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityKind, Handle, MAX_BLOCK_DEPTH, Space, entity_bounds_cached, xdata_apps};
+use cadcraft_doc::{Block, BlockBoundsCache, Drawing, Entity, EntityKind, Handle, MAX_BLOCK_DEPTH, Space, entity_bounds_cached, xdata_apps};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ use super::super::{CommandSpec, bad, str_param};
 use super::{base64_decode, io};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
+mod detail;
 mod export;
 
 /// Objects compared per drawing; more are left out (and the result says so).
@@ -34,6 +35,8 @@ const GRID: usize = 32;
 pub struct Comparison {
     /// The drawing compared ([`crate::DocState::uid`]).
     pub uid: u64,
+    /// The other open drawing's [`crate::DocState::uid`], when COMPARE ran on `{document}`.
+    pub other_uid: Option<u64>,
     /// The space compared (the tab shown when COMPARE ran).
     pub space: Space,
     /// The other drawing's name.
@@ -74,10 +77,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Tools", "Compare Drawings..."])
             .params(
                 "{path} | {data: base64, name} | {document: index or title}, xdata: false → {other, added: [{handle, type}], removed, \
-                 changed: [{handle, other, type, what, xdata}], counts: {added, removed, changed, common}, regions, truncated, message}. \
+                 changed: [{handle, other, type, what, detail, xdata}], counts: {added, removed, changed, common}, regions, truncated, message}. \
                  `xdata: true` also compares the objects' xdata (not that of objects inside blocks, nor extension dictionaries): \
                  an object that differs only there is changed, with `what` = xdata, and its `xdata` lists the applications that \
-                 differ. Handles in xdata are compared only between objects with the same handle",
+                 differ. Handles in xdata are compared only between objects with the same handle. \
+                 detail says what changed inside the object; \"old\" is the value in the other drawing (the one compared with), \"new\" the value in this drawing: \
+                 {text: {old, new}} for TEXT and MTEXT, {attribs: [{tag, old, new}]} for a block reference (null when only one has the tag; the nth attribute of a repeated tag is compared with the nth of the other), \
+                 {moved} for TEXT, MTEXT and a reference, {scaled, rotated, block: {old, new}} for a reference, an attribs entry {tag, moved} for an attribute moved by itself (with old and new only if its value changed too; one that follows its moved, rotated or scaled reference is not listed), {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry or xdata changed",
             )
             .noundo()
             .report_only()
@@ -90,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// Read the drawing to compare with from `{path}`, `{data, name}` or `{document}`.
-fn other_drawing(s: &Session, p: &Value) -> Result<(Arc<Drawing>, String)> {
+fn other_drawing(s: &Session, p: &Value) -> Result<(Arc<Drawing>, String, Option<u64>)> {
     const CMD: &str = "compare";
     if let Some(d) = p.get("document").filter(|v| !v.is_null()) {
         let st = match (d.as_u64(), d.as_str()) {
@@ -99,20 +105,20 @@ fn other_drawing(s: &Session, p: &Value) -> Result<(Arc<Drawing>, String)> {
             _ => None,
         };
         let st = st.ok_or_else(|| bad(CMD, format!("no open drawing {d}")))?;
-        return Ok((st.doc.clone(), st.title.clone()));
+        return Ok((st.drawing().clone(), st.title.clone(), Some(st.uid)));
     }
     let hooks = io().ok_or_else(|| bad(CMD, "file formats are not available in this build"))?;
     if let Some(path) = str_param(p, "path") {
         let bytes = read_path(path)?;
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
         let d = (hooks.read)(&bytes, path).map_err(|e| bad(CMD, format!("{name}: {e}")))?;
-        return Ok((Arc::new(d), name));
+        return Ok((Arc::new(d), name, None));
     }
     let data = str_param(p, "data").ok_or_else(|| bad(CMD, "`path`, `data` (base64) or `document` is required"))?;
     let bytes = base64_decode(data).ok_or_else(|| bad(CMD, "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf").to_string();
     let d = (hooks.read)(&bytes, &name).map_err(|e| bad(CMD, format!("{name}: {e}")))?;
-    Ok((Arc::new(d), name))
+    Ok((Arc::new(d), name, None))
 }
 
 /// The bytes of the drawing to compare with, held to the automation roots.
@@ -126,6 +132,12 @@ fn read_path(_path: &str) -> Result<Vec<u8>> {
     Err(bad("compare", "paths are not available on the web: open the other drawing and compare with it by name (`document`)"))
 }
 
+/// A number rounded to 1e-6, the precision at which two drawings are compared.
+pub(super) fn rounded(f: f64) -> f64 {
+    let r = (f * 1e6).round() / 1e6;
+    if r == 0.0 { 0.0 } else { r }
+}
+
 /// Rounds coordinates (1e-6) so that a drawing written and read back still matches itself.
 fn round(v: &mut Value, depth: usize) {
     if depth > 64 {
@@ -134,8 +146,7 @@ fn round(v: &mut Value, depth: usize) {
     match v {
         Value::Number(n) if n.is_f64() => {
             if let Some(f) = n.as_f64() {
-                let r = (f * 1e6).round() / 1e6;
-                *v = json!(if r == 0.0 { 0.0 } else { r });
+                *v = json!(rounded(f));
             }
         }
         Value::Array(a) => a.iter_mut().for_each(|x| round(x, depth + 1)),
@@ -148,7 +159,16 @@ fn round(v: &mut Value, depth: usize) {
 /// block definition's contents.
 struct Signer<'a> {
     d: &'a Drawing,
-    blocks: HashMap<String, u64>,
+    /// What each block holds: a hash of it without the blocks it refers to, and their names. It is
+    /// read once, from whatever depths the block is reached.
+    contents: HashMap<String, Arc<(u64, Vec<String>)>>,
+    /// Blocks read whole: the signature, and how many levels of blocks are nested below.
+    blocks: HashMap<String, (u64, usize)>,
+    /// Blocks read from some depth that hold others past [`MAX_BLOCK_DEPTH`], signed by name only:
+    /// the signature from that depth.
+    cut: HashMap<(String, usize), u64>,
+    /// The deepest level reached in the block being signed.
+    reached: usize,
     work: usize,
     /// When set, a block's signature also covers its base point, units, annotative and overlay
     /// flags and xref file, with relative xref, image and data link paths taken from the folder
@@ -162,91 +182,134 @@ struct Signer<'a> {
 
 impl<'a> Signer<'a> {
     fn new(d: &'a Drawing) -> Self {
-        Signer { d, blocks: HashMap::new(), work: 0, frames: None }
+        Signer { d, contents: HashMap::new(), blocks: HashMap::new(), cut: HashMap::new(), reached: 0, work: 0, frames: None }
     }
     /// A signer whose block signatures also cover what changes how a reference draws the block.
     fn with_frames(d: &'a Drawing, folder: Option<&'a std::path::Path>) -> Self {
         Signer { frames: Some(folder), ..Signer::new(d) }
     }
-    fn geometry(&mut self, k: &EntityKind, depth: usize) -> u64 {
+    /// The signature of a top-level object's geometry, with the blocks it refers to.
+    fn geometry(&mut self, k: &EntityKind) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let mut v = serde_json::to_value(k).unwrap_or(Value::Null);
-        // What is derived from the geometry is not compared: a dimension's generated block, its
-        // cached measurement, and its text position unless the user placed the text.
-        if let (Some(o), EntityKind::Dimension(dm)) = (v.as_object_mut(), k) {
-            o.remove("block");
-            o.remove("measurement");
-            if !dm.user_text_pos {
-                o.remove("textMid");
-            }
-        }
-        round(&mut v, 0);
-        v.to_string().hash(&mut h);
-        if let EntityKind::Insert(i) = k {
-            self.block(&i.block, depth).hash(&mut h);
-        }
-        if self.frames.is_some()
-            && let EntityKind::MLeader(m) = k
-            && let Some(b) = &m.block
-        {
-            self.block(&b.block, depth).hash(&mut h);
-        }
-        if self.frames.is_some()
-            && let EntityKind::Dimension(dm) = k
-            && let Some(b) = &dm.block
-        {
-            self.block(b, depth).hash(&mut h);
+        own_geometry(k).hash(&mut h);
+        if let Some(n) = self.reference(k) {
+            self.block(n, 0).hash(&mut h);
         }
         h.finish()
     }
+    /// The block an object's signature covers.
+    fn reference<'k>(&self, k: &'k EntityKind) -> Option<&'k str> {
+        match k {
+            EntityKind::Insert(i) => Some(&i.block),
+            EntityKind::MLeader(m) if self.frames.is_some() => m.block.as_ref().map(|b| b.block.as_str()),
+            EntityKind::Dimension(dm) if self.frames.is_some() => dm.block.as_deref(),
+            _ => None,
+        }
+    }
+    /// The signature of a block reached at `depth`. It does not depend on what was signed before:
+    /// a cached one is used only where reading the block again would give the same.
     fn block(&mut self, name: &str, depth: usize) -> u64 {
-        let key = name.to_ascii_lowercase();
-        if let Some(v) = self.blocks.get(&key) {
+        let block = self.d.block(name);
+        // As the block is named itself: two blocks can have names that differ only in case.
+        let key = block.map_or(name, |b| &b.name).to_string();
+        if let Some(&(v, below)) = self.blocks.get(&key)
+            && depth + below < MAX_BLOCK_DEPTH
+        {
+            self.reached = self.reached.max(depth + below);
+            return v;
+        }
+        let at = (key, depth);
+        if let Some(v) = self.cut.get(&at) {
+            self.reached = MAX_BLOCK_DEPTH;
             return *v;
         }
+        let key = at.0;
+        let outer = std::mem::replace(&mut self.reached, depth);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let block = self.d.block(name);
         // With frames, an anonymous block (`*D3`, `*U7`) is signed by its contents only: the
         // same block can have another generated name in another drawing. Only a dimension's
         // geometry leaves the name out, so this matches renamed `*D` blocks, not `*U` references.
         if !(self.frames.is_some() && block.is_some_and(|b| b.anonymous)) {
-            key.hash(&mut h);
+            name.to_ascii_lowercase().hash(&mut h);
         }
         if depth < MAX_BLOCK_DEPTH
             && let Some(b) = block
         {
-            if let Some(folder) = self.frames {
-                let mut xref = b.xref_path.clone();
-                if let Some(x) = xref.as_mut() {
-                    export::rebase_path(x, folder);
-                }
-                (format!("{:?}", b.base), b.units, b.annotative, b.xref_overlay, xref).hash(&mut h);
-            }
-            for e in b.entities.iter() {
-                if self.work >= MAX_BLOCK_WORK {
-                    break;
-                }
-                self.work += 1;
-                match self.frames {
-                    // An image's file and a table's data link, from the folder given.
-                    Some(folder) if matches!(e.kind, EntityKind::Image(_) | EntityKind::Table(_)) => {
-                        let mut k = e.kind.clone();
-                        export::rebase(&mut k, folder);
-                        self.geometry(&k, depth + 1).hash(&mut h);
-                    }
-                    _ => self.geometry(&e.kind, depth + 1).hash(&mut h),
-                }
-                properties(e).hash(&mut h);
-                if self.frames.is_some() {
-                    let c = &e.common;
-                    format!("{:?}|{}|{}|{:?}", c.transparency, c.visible, (c.thickness * 1e6).round(), c.extrusion).hash(&mut h);
-                }
+            let contents = self.contents(b);
+            contents.0.hash(&mut h);
+            for n in &contents.1 {
+                self.block(n, depth + 1).hash(&mut h);
             }
         }
         let v = h.finish();
-        self.blocks.insert(key, v);
+        if self.reached < MAX_BLOCK_DEPTH {
+            self.blocks.insert(key, (v, self.reached - depth));
+        } else {
+            self.cut.insert((key, depth), v);
+        }
+        self.reached = self.reached.max(outer);
         v
     }
+    /// What block `b` holds itself.
+    fn contents(&mut self, b: &Block) -> Arc<(u64, Vec<String>)> {
+        if let Some(c) = self.contents.get(&b.name) {
+            return c.clone();
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut refs = Vec::new();
+        if let Some(folder) = self.frames {
+            let mut xref = b.xref_path.clone();
+            if let Some(x) = xref.as_mut() {
+                export::rebase_path(x, folder);
+            }
+            (format!("{:?}", b.base), b.units, b.annotative, b.xref_overlay, xref).hash(&mut h);
+        }
+        for e in b.entities.iter() {
+            if self.work >= MAX_BLOCK_WORK {
+                break;
+            }
+            self.work += 1;
+            match self.frames {
+                // An image's file and a table's data link, from the folder given.
+                Some(folder) if matches!(e.kind, EntityKind::Image(_) | EntityKind::Table(_)) => {
+                    let mut k = e.kind.clone();
+                    export::rebase(&mut k, folder);
+                    own_geometry(&k).hash(&mut h);
+                }
+                _ => own_geometry(&e.kind).hash(&mut h),
+            }
+            // Whether there is a block is part of the hash, so the names line up with the objects.
+            let reference = self.reference(&e.kind);
+            reference.is_some().hash(&mut h);
+            refs.extend(reference.map(str::to_string));
+            properties(e).hash(&mut h);
+            if self.frames.is_some() {
+                let c = &e.common;
+                format!("{:?}|{}|{}|{:?}", c.transparency, c.visible, (c.thickness * 1e6).round(), c.extrusion).hash(&mut h);
+            }
+        }
+        let c = Arc::new((h.finish(), refs));
+        self.contents.insert(b.name.clone(), c.clone());
+        c
+    }
+}
+
+/// A hash of an object's geometry, without the block it refers to.
+fn own_geometry(k: &EntityKind) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut v = serde_json::to_value(k).unwrap_or(Value::Null);
+    // What is derived from the geometry is not compared: a dimension's generated block, its
+    // cached measurement, and its text position unless the user placed the text.
+    if let (Some(o), EntityKind::Dimension(dm)) = (v.as_object_mut(), k) {
+        o.remove("block");
+        o.remove("measurement");
+        if !dm.user_text_pos {
+            o.remove("textMid");
+        }
+    }
+    round(&mut v, 0);
+    v.to_string().hash(&mut h);
+    h.finish()
 }
 
 fn properties(e: &Entity) -> u64 {
@@ -319,7 +382,7 @@ fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut bool)
         if xdata {
             xdata_groups(e, false).hash(&mut h);
         }
-        out.push(Obj { e, geom: sg.geometry(&e.kind, 0), props: properties(e), xdata: h.finish() });
+        out.push(Obj { e, geom: sg.geometry(&e.kind), props: properties(e), xdata: h.finish() });
     }
     out
 }
@@ -453,11 +516,11 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad("compare", "`xdata` must be true or false")),
     };
-    let (other, name) = other_drawing(s, p)?;
-    let other_path = export::source_path(s, p, &other);
+    let (other, name, other_uid) = other_drawing(s, p)?;
+    let other_path = export::source_path(s, p, other_uid);
     let st = s.state()?;
     let (uid, space, cur) = (st.uid, st.space.clone(), st.doc.clone());
-    if Arc::ptr_eq(&cur, &other) {
+    if other_uid == Some(uid) || Arc::ptr_eq(&cur, &other) {
         return Err(bad("compare", "a drawing can't be compared with itself"));
     }
     let Diff { added, removed, changed, common, truncated } = diff(&cur, &other, &space, xdata);
@@ -489,7 +552,8 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
                 (false, true) => "properties",
                 (false, false) => "xdata",
             };
-            let mut v = json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what });
+            let detail = other.entity(*b).map_or_else(|| json!({}), |y| detail::detail(x, y, *props));
+            let mut v = json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what, "detail": detail });
             if let Some(o) = v.as_object_mut().filter(|_| !apps.is_empty()) {
                 o.insert("xdata".into(), json!(apps));
             }
@@ -514,8 +578,22 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         "message": message,
     });
     let changed = changed.into_iter().map(|(a, b, ..)| (a, b)).collect();
-    s.compare =
-        Some(Comparison { uid, space, other_name: name, other, other_path, xdata, added, removed, changed, common, truncated, regions, at: None });
+    s.compare = Some(Comparison {
+        uid,
+        other_uid,
+        space,
+        other_name: name,
+        other,
+        other_path,
+        xdata,
+        added,
+        removed,
+        changed,
+        common,
+        truncated,
+        regions,
+        at: None,
+    });
     s.touch();
     Ok(out)
 }

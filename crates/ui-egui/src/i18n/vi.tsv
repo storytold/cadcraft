@@ -11,7 +11,7 @@
 	Loaded	Đã nạp
 	Make it a block of this drawing, keeping its layer names	Biến thành block của bản vẽ này, giữ nguyên tên layer
 	Make it a block of this drawing; its layers become NAME$0$LAYER	Biến thành block của bản vẽ này; các layer của nó trở thành NAME$0$LAYER
-	No external references are attached.	Không có tham chiếu ngoài nào được đính kèm.
+	No external references are attached.	Chưa đính kèm tham chiếu ngoài nào.
 	Not Found	Không tìm thấy
 	Not loaded	Chưa nạp
 	Open	Mở
@@ -25,7 +25,7 @@
 	Unload	Bỏ nạp
 	Unloaded	Đã bỏ nạp
 	Unreferenced	Không được tham chiếu
-	Unresolved	Chưa phân giải
+	Unresolved	Chưa liên kết được
 	  Cancel  	  Hủy  
 	  OK  	  OK  
 	 or [	 hoặc [
@@ -57,7 +57,7 @@
 	Additional angles	Các góc bổ sung
 	Align	Căn chỉnh
 	Align Text	Căn chỉnh chữ
-	Aligned	Thẳng hàng
+	Aligned	Theo cạnh
 	All	Tất cả
 	All Annotation Objects	Tất cả đối tượng chú thích
 	All Used Layers	Tất cả layer đã dùng
@@ -66,7 +66,7 @@
 	Angular	Góc
 	Annotation Visibility	Hiển thị chú thích
 	Annotation scale	Tỉ lệ chú thích
-	Apparent Intersection	Giao biểu kiến
+	Apparent Intersection	Giao điểm giả định
 	Append to current selection set	Thêm vào tập chọn hiện hành
 	Apply to:	Áp dụng cho:
 	Apply true color	Áp dụng màu thực
@@ -90,7 +90,7 @@
 	Binary assets added	Đã thêm tài nguyên nhị phân
 	Binary assets removed	Đã xóa tài nguyên nhị phân
 	Bind...	Gắn kết...
-	Blend	Pha trộn
+	Blend	Nối mượt
 	Block	Block
 	Block Attribute Manager...	Trình quản lý attribute của block...
 	Block Description...	Mô tả block...
@@ -279,8 +279,8 @@
 	Enter a pattern name	Nhập tên mẫu
 	Enter a vertex editing option	Nhập tùy chọn sửa đỉnh
 	Enter an option	Nhập một tùy chọn
-	Enter angle of xline	Nhập góc của đường dựng
-	Enter angle of xline (0)	Nhập góc của đường dựng (0)
+	Enter angle of xline	Nhập góc của xline
+	Enter angle of xline (0)	Nhập góc của xline (0)
 	Enter area of rectangle in current units	Nhập diện tích hình chữ nhật theo đơn vị hiện hành
 	Enter attribute prompt	Nhập lời nhắc attribute
 	Enter attribute tag name	Nhập tên thẻ attribute
@@ -332,9 +332,9 @@
 	Extents	Phạm vi
 	External Reference	Tham chiếu ngoài
 	External References	Tham chiếu ngoài
-	Extrude	Đùn
+	Extrude	Đùn khối
 	File	Tệp
-	File Tab	Thẻ tệp
+	File Tab	Tab tệp
 	Fillet	Bo góc
 	Filter	Bộ lọc
 	Filters	Bộ lọc
@@ -403,7 +403,7 @@
 	Horizontal	Ngang
 	HorizontalDistance	Khoảng cách ngang
 	How to apply:	Cách áp dụng:
-	ID Point	Điểm ID
+	ID Point	Tra tọa độ điểm
 	Import	Nhập
 	In	Phóng to
 	In-window Menu Bar	Thanh menu trong cửa sổ
@@ -417,7 +417,7 @@
 	Insert Block	Chèn block
 	Insert Column	Chèn cột
 	Insert Row	Chèn hàng
-	Insert tab	Thẻ chèn
+	Insert tab	Chèn tab
 	Insert this block	Chèn block này
 	Insert Table Formula	Chèn công thức bảng
 	Insertion	Điểm chèn
@@ -434,14 +434,14 @@
 	Isolate	Cô lập
 	Isolate Layer	Cô lập layer
 	Isolate Objects	Cô lập đối tượng
-	Isometric Drafting	Vẽ đẳng trắc
+	Isometric Drafting	Vẽ trục đo
 	Jogged	Gãy khúc
 	Jogged Linear	Gãy khúc tuyến tính
 	Join	Nối
 	Join the ArtCraft Discord…	Tham gia Discord ArtCraft…
 	Join us on Discord	Tham gia cùng chúng tôi trên Discord
-	Isometric Plane	Mặt phẳng đẳng trắc
-	Isometric snap	Snap đẳng trắc
+	Isometric Plane	Mặt phẳng trục đo
+	Isometric snap	Snap trục đo
 	Language	Ngôn ngữ
 	Last	Cuối cùng
 	Last commit	Commit gần nhất
@@ -506,7 +506,7 @@
 	MODEL	MODEL
 	MText	Chữ nhiều dòng
 	Magenta	Đỏ tươi
-	Major line every	Đường chính mỗi
+	Major line every	Đường chính sau mỗi
 	Make Current	Đặt làm hiện hành
 	Make Object's Layer Current	Đặt layer của đối tượng làm hiện hành
 	Make...	Tạo...
@@ -521,7 +521,7 @@
 	Midpoint	Điểm giữa
 	Mirror	Lấy đối xứng
 	Model	Model
-	Model Space (in viewport)	Không gian mô hình (trong khung nhìn)
+	Model Space (in viewport)	Không gian model (trong khung nhìn)
 	Modeling	Mô hình hóa
 	Models	Model
 	Modify	Hiệu chỉnh
@@ -552,7 +552,7 @@
 	New Layout	Layout mới
 	New VP Freeze	Đóng băng VP mới
 	New Viewports...	Khung nhìn mới...
-	New from Template...	Tạo từ bản mẫu...
+	New from Template...	Tạo từ mẫu...
 	New layout	Layout mới
 	New state name	Tên trạng thái mới
 	Next Change	Thay đổi tiếp theo
@@ -603,7 +603,7 @@
 	Override	Ghi đè
 	PAPER	PAPER
 	Percent	Phần trăm
-	Polar (distance < angle)	Cực (khoảng cách < góc)
+	Polar (distance < angle)	Polar (khoảng cách < góc)
 	PRs	PR
 	Page Setup Manager	Trình quản lý thiết lập trang
 	Page Setup Manager...	Trình quản lý thiết lập trang...
@@ -612,7 +612,7 @@
 	Pan Left	Pan sang trái
 	Pan Right	Pan sang phải
 	Pan Up	Pan lên
-	Paper Space	Không gian giấy
+	Paper Space	Không gian paper
 	Parallel	Song song
 	Parameters Manager	Trình quản lý tham số
 	Parametric	Tham số
@@ -668,9 +668,9 @@
 	Polar Tracking	Dò theo góc
 	Polar Tracking (F10)	Dò theo góc (F10)
 	Polar Tracking On (F10)	Bật dò theo góc (F10)
-	Polar angle measurement	Đo góc cực
-	Polar distance	Khoảng cách cực
-	Polar: {distance} < {angle}°	Cực: {distance} < {angle}°
+	Polar angle measurement	Đo góc polar
+	Polar distance	Khoảng cách polar
+	Polar: {distance} < {angle}°	Polar: {distance} < {angle}°
 	PolarSnap	PolarSnap
 	Polygon	Đa giác
 	Polygonal	Đa giác
@@ -692,7 +692,7 @@
 	Proxy	Proxy
 	Purge	Dọn dẹp
 	Pyramid	Hình chóp
-	Quadrant	Góc phần tư
+	Quadrant	Điểm phần tư
 	Query Entities	Truy vấn đối tượng
 	Quick	Nhanh
 	Quick Dimension	Kích thước nhanh
@@ -747,7 +747,7 @@
 	Reverse	Đảo ngược
 	Reverse the order	Đảo ngược thứ tự
 	Revision Cloud	Đám mây sửa đổi
-	Revolve	Tròn xoay
+	Revolve	Xoay tạo khối
 	Right	Phải
 	Rotate	Xoay
 	Rotation	Góc xoay
@@ -805,11 +805,11 @@
 	Select first line or arc	Chọn đoạn thẳng hoặc cung tròn thứ nhất
 	Select first object	Chọn đối tượng thứ nhất
 	Select first point	Chọn điểm thứ nhất
-	Add to Working Set	Thêm vào tập làm việc
+	Add to Working Set	Thêm vào nhóm đang sửa
 	Edit Reference In-Place	Chỉnh sửa tham chiếu tại chỗ
 	Save Reference Edits	Lưu chỉnh sửa tham chiếu
-	Working Set	Tập làm việc
-	Xref and Block In-place Editing	Chỉnh sửa Xref và Block tại chỗ
+	Working Set	Nhóm đang sửa
+	Xref and Block In-place Editing	Chỉnh sửa xref và block tại chỗ
 	Select nested objects to copy	Chọn đối tượng lồng nhau để sao chép
 	Select object	Chọn đối tượng
 	Select object to dimension	Chọn đối tượng để ghi kích thước
@@ -1050,10 +1050,10 @@
 	Stretch	Kéo giãn
 	Style: Standard	Kiểu: Standard
 	Subtract	Trừ
-	Sweep	Quét
+	Sweep	Quét tạo khối
 	Switch Drawing	Chuyển bản vẽ
 	Switch Layout	Chuyển layout
-	Switch between model space in a viewport and paper space	Chuyển giữa không gian mô hình trong khung nhìn và không gian giấy
+	Switch between model space in a viewport and paper space	Chuyển giữa không gian model trong khung nhìn và không gian paper
 	Symmetric	Đối xứng
 	Synchronize Attributes	Đồng bộ attribute
 	To	Đến
@@ -1086,10 +1086,10 @@
 	Tool Bar	Thanh công cụ
 	Tool Sets	Bộ công cụ
 	Tools	Công cụ
-	Torus	Xuyến
+	Torus	Hình xuyến
 	Trace	Nét rộng
 	Track orthogonally only	Chỉ dò theo phương ngang và dọc
-	Track using all polar angle settings	Dò theo mọi góc cực đã đặt
+	Track using all polar angle settings	Dò theo mọi góc polar đã đặt
 	Transparency	Độ trong suốt
 	Trim	Cắt xén
 	True Color	Màu thực
@@ -1152,7 +1152,7 @@
 	Wipeout	Che phủ
 	Workspace Switching	Chuyển đổi không gian làm việc
 	Write Block	Ghi block
-	Xline	Đường thẳng vô hạn
+	Xline	Xline
 	Yellow	Vàng
 	Yes	Có
 	Zoom	Thu phóng
@@ -1327,7 +1327,7 @@ menu	Modify	Hiệu chỉnh
 	Selection Preview Filter	Bộ lọc xem trước vùng chọn
 	Set Dynamic Property	Đặt thuộc tính động
 	Shape	Hình dạng
-	Sheet Books to PDF...	Xuất sổ tờ vẽ sang PDF...
+	Sheet Books to PDF...	Xuất bộ bản vẽ sang PDF...
 	Show grips	Hiển thị grip
 	Specified origin	Gốc đã chỉ định
 	Spherical	Hình cầu
@@ -1467,7 +1467,7 @@ menu	Modify	Hiệu chỉnh
 	Libraries	Thư viện
 	Medium Icons	Biểu tượng cỡ vừa
 	No block matches the filter.	Không có block nào khớp với bộ lọc.
-	This block is already in the drawing, so its definition is used.	Block này đã có trong bản vẽ nên định nghĩa của nó được dùng.
+	This block is already in the drawing, so its definition is used.	Block này đã có trong bản vẽ nên sẽ dùng định nghĩa sẵn có.
 	Open Library...	Mở thư viện...
 	Read the library again	Đọc lại thư viện
 	Reading the library...	Đang đọc thư viện...
@@ -1751,7 +1751,7 @@ menu	Modify	Hiệu chỉnh
 	Raster Image Reference...	Tham chiếu ảnh raster...
 	Raster Images	Ảnh raster
 	Units	Đơn vị
-	Write Block Pick	Chọn cho ghi block
+	Write Block Pick	Chọn để ghi block
 	Xref	Xref
 	Xref Clip Frame	Khung xén xref
 
@@ -1760,3 +1760,187 @@ menu	Modify	Hiệu chỉnh
 	Drawing list	Danh sách bản vẽ
 	Scroll tabs left	Cuộn các tab sang trái
 	Scroll tabs right	Cuộn các tab sang phải
+
+# Vietnamese proofread: missing strings (review)
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0 sẽ hỏi chiều cao mỗi lần đặt chữ; chiều cao cố định dùng cho mọi chữ trong kiểu.
+	A segment is too small for the tile capture precision.	Một đoạn quá nhỏ so với độ chính xác lấy mẫu ô.
+	A sheet of the width and height you type	Một tờ giấy có chiều rộng và chiều cao bạn nhập
+	A text style with this name already exists.	Đã có kiểu chữ mang tên này.
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	Ứng dụng AI truy cập cửa sổ CADCraft đang mở khi ArtCraft Launcher › Settings › AI agents có sẵn trên máy này. Trước đó, chúng làm việc với CADCraft mà không cần cửa sổ.
+	AI apps work with the desktop app; the web version has no connection for them.	Ứng dụng AI làm việc với ứng dụng desktop; phiên bản web không có kết nối cho chúng.
+	ATTDEF could not start	Không thể khởi động ATTDEF
+	Add line family	Thêm nhóm nét
+	Align below previous attribute definition	Căn dưới định nghĩa attribute trước đó
+	All layouts	Tất cả layout
+	An export of the drawing as shown: the drawing keeps its own file.	Xuất bản vẽ đúng như đang hiển thị: bản vẽ giữ nguyên tệp riêng.
+	Arc length	Chiều dài cung
+	Backwards	Viết ngược
+	Base point	Điểm gốc
+	Base radius	Bán kính đáy
+	Become blocks	Trở thành block
+	Become ordinary objects	Trở thành đối tượng thường
+	Big Font	Big Font
+	Binary DXF	DXF nhị phân
+	Black	Đen
+	Both	Cả hai
+	Capture hatch tile	Lấy mẫu ô hatch
+	Capture square tile from drawing	Lấy mẫu ô vuông từ bản vẽ
+	Center the plotted model bounds on the printable area	Căn giữa giới hạn model cần in trên vùng in được
+	Change to ByLayer	Đổi sang ByLayer
+	Check Parallel	Kiểm tra song song
+	Check the pattern name, spacing and dash values.	Kiểm tra tên mẫu, khoảng cách và giá trị các nét gạch.
+	Constant	Cố định
+	Copy Objects to New Layer	Sao chép đối tượng sang layer mới
+	Create a custom hatch pattern	Tạo mẫu hatch tùy chỉnh
+	Create a plot style table and use it here	Tạo bảng nét in và dùng tại đây
+	Current text style	Kiểu chữ hiện hành
+	Current text style: {style}	Kiểu chữ hiện hành: {style}
+	Custom size	Kích cỡ tùy chỉnh
+	Dash	Nét gạch
+	Dashed	Nét đứt
+	Dashes	Các nét gạch
+	Default template	Mẫu mặc định
+	Delta Z	Chênh lệch Z
+	Discard Changes	Bỏ thay đổi
+	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	Khoảng cách từ góc dưới bên trái của vùng in được; giá trị từ −100000 đến 100000 mm
+	Dock the command line below the drawing	Gắn dòng lệnh bên dưới bản vẽ
+	Edit Reference	Chỉnh sửa tham chiếu
+	Edit Selected Vertices	Sửa các đỉnh đã chọn
+	Edit Selected Vertices...	Sửa các đỉnh đã chọn...
+	Edit this plot style table in the Plot Style Manager	Chỉnh sửa bảng nét in này trong Trình quản lý kiểu in
+	Edit...	Sửa...
+	Editing text styles in the dialog.	Đang chỉnh sửa kiểu chữ trong hộp thoại.
+	Effects	Hiệu ứng
+	Every layout, in tab order (not the Model tab)	Mọi layout, theo thứ tự tab (không gồm tab model)
+	Export Attribute Values...	Xuất giá trị attribute...
+	File type	Loại tệp
+	Font Name	Tên phông chữ
+	Font Style	Kiểu phông chữ
+	Height (in)	Chiều cao (in)
+	Height (mm)	Chiều cao (mm)
+	Image Frame	Khung ảnh
+	Image Position Lock	Khóa vị trí ảnh
+	Import Attribute Values...	Nhập giá trị attribute...
+	Included angle	Góc chắn
+	Insertion Point	Điểm chèn
+	Invalid captured PAT definition	Định nghĩa PAT đã lấy mẫu không hợp lệ
+	Invert Other Layer States	Đảo trạng thái các layer khác
+	Invisible	Ẩn
+	Justify Text	Căn lề chữ
+	Layout Areas	Vùng layout
+	Layout Mode	Chế độ layout
+	Leave the default template empty to start from a blank drawing.	Để trống mẫu mặc định để bắt đầu từ bản vẽ trống.
+	List Fonts	Liệt kê phông chữ
+	Lock position	Khóa vị trí
+	Locked	Đã khóa
+	Looking for the printer {device}...	Đang tìm máy in {device}...
+	Looking for the system printers	Đang tìm các máy in hệ thống
+	Major radius	Bán trục lớn
+	Match text orientation to layout	Khớp hướng chữ với layout
+	Minor radius	Bán trục nhỏ
+	Missing captured PAT definition	Thiếu định nghĩa PAT đã lấy mẫu
+	Mode	Chế độ
+	Model-space offset placement is not supported by SVG	SVG không hỗ trợ đặt độ lệch trong không gian model
+	Multiline: edit it with Edit Attributes	Nhiều dòng: sửa bằng lệnh Sửa attribute
+	New Layout from Area...	Layout mới từ vùng...
+	New Text Style	Kiểu chữ mới
+	New and the first drawing at startup use these units.	Bản vẽ mới và bản vẽ đầu tiên khi khởi động dùng các đơn vị này.
+	Next Drawing	Bản vẽ tiếp theo
+	No complete line segments in the selected tile.	Không có đoạn thẳng hoàn chỉnh nào trong ô đã chọn.
+	No drawing open.	Chưa mở bản vẽ nào.
+	Not a point: {text}	Không phải là điểm: {text}
+	Not a positive height: {text}	Chiều cao không hợp lệ (phải lớn hơn 0): {text}
+	Not an angle: {text}	Không phải là góc: {text}
+	Not available yet: CADCraft doesn't keep this setting.	Chưa khả dụng: CADCraft không lưu thiết lập này.
+	Not changed (edit them one reference at a time, in Edit Attributes): {tags}	Không thay đổi (sửa từng tham chiếu một trong Sửa attribute): {tags}
+	Number of copies	Số bản sao
+	Object color	Màu đối tượng
+	Oblique Angle	Góc nghiêng
+	Offsets must be within ±100000 mm	Độ lệch phải nằm trong khoảng ±100000 mm
+	Only this one	Chỉ tờ này
+	Open Provider File	Mở tệp từ nhà cung cấp
+	PDF on the paper chosen below	PDF trên khổ giấy chọn bên dưới
+	Paper Text Height	Chiều cao chữ trên giấy
+	Paper units	Đơn vị giấy
+	Paper units per drawing unit, or a ratio such as 1:50	Số đơn vị giấy trên mỗi đơn vị bản vẽ, hoặc một tỉ lệ như 1:50
+	Paste Image	Dán ảnh
+	Pattern name	Tên mẫu
+	Pick the window's corners in the drawing	Chọn các góc của cửa sổ trong bản vẽ
+	Pick two opposite corners for the tile	Chọn hai góc đối diện của ô
+	Pick two opposite corners to define the repeating tile	Chọn hai góc đối diện để xác định ô lặp lại
+	Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)	In đối tượng cùng độ trong suốt (PLOTTRANSPARENCYOVERRIDE có thể ghi đè)
+	Plot several sheets	In nhiều tờ
+	Preset	Đặt sẵn
+	Previous Drawing	Bản vẽ trước
+	Prompt	Lời nhắc
+	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	Đối tượng proxy chuyển thành block hoặc đối tượng thường sẽ được lưu theo đúng dạng đó, không giữ dạng đối tượng tùy chỉnh ban đầu.
+	Proxy objects of opened drawings	Đối tượng proxy của bản vẽ khi mở
+	Quick Leader	Đường dẫn ghi chú nhanh
+	Reference Nesting Levels	Mức lồng tham chiếu
+	Regular	Thường
+	Remember this plot style table for Model	Ghi nhớ bảng nét in này cho model
+	Remove from Working Set	Bỏ khỏi nhóm đang sửa
+	Rename Drawing Objects...	Đổi tên đối tượng bản vẽ...
+	Reset	Đặt lại
+	Room Label...	Nhãn phòng...
+	Save As (file picker)	Lưu thành (hộp chọn tệp)
+	Save Changes	Lưu thay đổi
+	Save pattern	Lưu mẫu
+	Save these settings in the layout's page setup	Lưu các thiết lập này vào thiết lập trang của layout
+	Save...	Lưu...
+	Saving writes {file}	Khi lưu sẽ ghi vào {file}
+	Scale Text	Đổi tỉ lệ chữ
+	Search fonts	Tìm phông chữ
+	Segment {n}	Đoạn {n}
+	Selected Objects Effect	Hiệu ứng đối tượng đã chọn
+	Selection Preview Effect	Hiệu ứng xem trước vùng chọn
+	Selection color	Màu vùng chọn
+	Sent {target} to {device} (job {job})	Đã gửi {target} tới {device} (tác vụ {job})
+	Set Layout Area	Đặt vùng layout
+	Shift-click: invert this state on all other layers	Shift-click: đảo trạng thái này trên tất cả layer khác
+	Show Menu Bar	Hiển thị thanh menu
+	Show object details when the cursor rests on an object	Hiển thị chi tiết đối tượng khi con trỏ dừng trên đối tượng
+	Show, move, resize and add the model area of every layout	Hiển thị, di chuyển, đổi kích thước và thêm vùng model của mọi layout
+	Size	Kích cỡ
+	Source	Nguồn
+	Spacing	Khoảng cách
+	Specify on-screen	Chỉ định trên màn hình
+	Stay as they were read	Giữ nguyên như khi đọc
+	Style Name	Tên kiểu
+	Tag	Thẻ
+	Text Settings	Thiết lập chữ
+	Text Style	Kiểu chữ
+	Text Style Manager	Trình quản lý kiểu chữ
+	The attributes changed: the value was not applied.	Các attribute đã thay đổi: chưa áp dụng giá trị.
+	The changes were not applied: {reason}	Không áp dụng các thay đổi: {reason}
+	The height must be a number, 0 or more.	Chiều cao phải là một số, từ 0 trở lên.
+	The oblique angle must be between -85 and 85 degrees.	Góc nghiêng phải nằm trong khoảng từ -85 đến 85 độ.
+	The sheet as these settings plot it	Tờ giấy như khi in với các thiết lập này
+	The style was not renamed: {reason}	Không thể đổi tên kiểu chữ: {reason}
+	The style {style} has been modified. Do you want to save your changes?	Kiểu chữ {style} đã thay đổi. Bạn có muốn lưu thay đổi không?
+	The tag must not be empty or contain spaces	Thẻ không được để trống hoặc chứa dấu cách
+	The width factor must be above 0 and at most 100.	Hệ số rộng phải lớn hơn 0 và tối đa là 100.
+	Thicken	Làm dày
+	Top radius	Bán kính trên
+	Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines.	Khi tắt, dòng lệnh nổi trên bản vẽ. Kéo cạnh trên để hiện thêm hoặc ít dòng hơn.
+	Turns	Số vòng
+	Type a paper size first	Hãy nhập khổ giấy trước
+	Type a size from {min} to {max} in	Nhập kích cỡ từ {min} đến {max} inch
+	Type a size from {min} to {max} mm	Nhập kích cỡ từ {min} đến {max} mm
+	Upside down	Lộn ngược
+	Use Big Font	Dùng Big Font
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Dùng dấu cách giữa các nét gạch: số dương vẽ nét, số âm bỏ qua, số 0 tạo chấm.
+	Verify	Xác minh
+	Vertical text isn't available yet.	Chưa hỗ trợ chữ dọc.
+	What one paper-space unit is on this layout	Một đơn vị không gian paper tương ứng bao nhiêu trên layout này
+	Who Has	Ai đang mở
+	Width (in)	Chiều rộng (in)
+	Width (mm)	Chiều rộng (mm)
+	Width Factor	Hệ số rộng
+	{font} (not installed)	{font} (chưa cài đặt)
+	{n} in the working set	{n} trong nhóm đang sửa
+	{n} layouts selected: a change applies to all of them	Đã chọn {n} layout: thay đổi áp dụng cho tất cả
+	{n} sheets	{n} tờ
+	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	{n} tờ trong một PDF, mỗi tờ có thiết lập trang riêng (thay đổi trong Trình quản lý thiết lập trang):
+	{sheet} (prints only this sheet)	{sheet} (chỉ in tờ này)
+	{style} (annotative)	{style} (chú thích)

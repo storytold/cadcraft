@@ -384,6 +384,7 @@ fn layout_viewport_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn()
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),

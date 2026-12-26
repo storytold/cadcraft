@@ -404,6 +404,7 @@ fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, tran
         lineweights: lwdisplay,
         view_height: paper_height,
         plot_style_table: None,
+        plot_scale: 1.0,
         view: Some(area),
         skip_viewport: None,
         transparency,

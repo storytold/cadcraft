@@ -276,7 +276,7 @@ fn contents(
     // out contents and layout objects whose plain lines fit.
     let limits = b.limits();
     let room = limits.points.saturating_sub(b.list.verts.len().saturating_add(b.list.tris.len()));
-    pen::apply_within(&mut sub.list, unit_mm, room);
+    pen::apply_within(&mut sub.list, unit_mm * b.opts.plot_scale, room);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
