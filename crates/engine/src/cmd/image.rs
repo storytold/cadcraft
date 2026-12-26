@@ -990,9 +990,18 @@ fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
         .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-/// Whether a lock change on this target is allowed (not a linked drawing or outside a REFEDIT
-/// working set). Checked for every target before any target is written.
+/// Whether a lock change on this target is allowed (not a linked drawing, a host layout while the
+/// Block Editor is editing a block definition, or outside a REFEDIT working set). Checked for
+/// every target before any target is written.
 fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
+    if matches!(store, ImageStore::Paper(_))
+        && let Some(block) = s.state()?.edited_key()
+    {
+        return Err(bad(
+            LOCK_ID,
+            format!("Cannot change a layout image's lock while the Block Editor is editing \"{block}\"; close it first (BCLOSE)."),
+        ));
+    }
     if let Some(r) = s.doc()?.refedit.as_ref() {
         if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
             return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
@@ -1008,6 +1017,22 @@ fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
         return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
     }
     Ok(())
+}
+
+/// Refuse new locks that a save would lose, naming the first few such images and how many more
+/// there are, as [`image_lock::refusal`] does. Checked before any target is written.
+fn check_lock_room<'a>(d: &Drawing, targets: impl Iterator<Item = &'a LockTarget>) -> Result<()> {
+    let full: Vec<Handle> = targets
+        .filter(|t| image_lock::entity_in(d, &t.store, t.handle).is_some_and(|e| !image_lock::has_room_for_lock(&e)))
+        .map(|t| t.handle)
+        .collect();
+    if full.is_empty() {
+        return Ok(());
+    }
+    let (images, hold) = if full.len() == 1 { ("image", "holds") } else { ("images", "hold") };
+    let (names, max) = (image_lock::name_list(&full), cadcraft_doc::MAX_XDATA_GROUPS);
+    let why = format!("{images} {names} {hold} so much data of other applications (xdata) that a lock would be lost on saving");
+    Err(bad(LOCK_ID, format!("Nothing was locked: {why}. An object can have {max} xdata groups, and the lock takes 2.")))
 }
 
 /// Lock or unlock through copy-on-write. The state is read first: `doc_mut` is copy-on-write, so
@@ -1080,6 +1105,10 @@ fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize,
     let free = n - held;
     for (t, _) in targets.iter().zip(&on_locked_layer).filter(|(_, h)| !**h) {
         check_lock_change(s, &t.store, t.handle)?;
+    }
+    if want {
+        let new = targets.iter().zip(&states).zip(&on_locked_layer).filter(|((_, was), held)| !**was && !**held);
+        check_lock_room(s.doc()?, new.map(|((t, _), _)| t))?;
     }
     let mut changed_count = 0usize;
     for ((t, was), _) in targets.iter().zip(states.iter()).zip(&on_locked_layer).filter(|(_, h)| !**h) {

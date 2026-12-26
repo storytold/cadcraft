@@ -857,3 +857,73 @@ fn imlock_refuses_a_block_that_is_not_a_string_and_changes_nothing() {
         assert_eq!(stacks(&s), history, "{params} changed history");
     }
 }
+
+#[test]
+fn imlock_refuses_an_image_without_room_for_the_lock_and_one_it_locks_stays_locked() {
+    hooks();
+    let mut s = Session::new();
+    // An image with `n` groups of another application.
+    let mut add = |n: usize| {
+        let (mut common, kind) = image((0.0, 0.0), false);
+        common.xdata = vec![RawTag { code: 1070, value: "1".into() }; n];
+        common.xdata[0] = RawTag { code: 1001, value: "PUT_ACME".into() };
+        s.doc_mut().unwrap().add(&Space::Model, common, kind).unwrap()
+    };
+    let max = cadcraft_engine::doc::MAX_XDATA_GROUPS;
+    let (room, full, fuller) = (add(max - 2), add(max - 1), add(max));
+    let before = s.state().unwrap().doc.clone();
+    s.set_selection(vec![room, full, fuller]);
+    for (params, named) in [(json!({ "locked": true }), vec![full, fuller]), (json!({ "handle": full.hex(), "locked": true }), vec![full])] {
+        let e = s.execute("imagepositionlock", &params).expect_err("no room for the lock").to_string();
+        assert!(e.contains("xdata") && named.iter().all(|h| e.contains(&h.hex())), "{e}");
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "{params} changed the drawing");
+    }
+
+    set_lock(&mut s, room, true);
+    for name in ["x.dxf", "x.dwg"] {
+        let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
+        let back = cadcraft_io::read(&bytes, name).unwrap();
+        assert!(back.entity(room).unwrap().common.image_position_locked(), "{name}");
+    }
+}
+
+#[test]
+fn imlock_refuses_host_layout_image_during_bedit_and_keeps_block_and_current_drawing_edits() {
+    hooks();
+    let mut s = Session::new();
+    let (leaf, _) = block_with_image(&mut s, false);
+    let (common, kind) = image((10.0, 20.0), false);
+    let layout_img = s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), common, kind).unwrap();
+
+    // While BEDIT edits a block definition, host layouts are restored on BSAVE/BCLOSE, so
+    // changing a host layout image's lock must be refused without altering state or history.
+    s.execute("bedit", &json!({ "name": "TITLE" })).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let history = stacks(&s);
+    let e = s
+        .execute("imagepositionlock", &json!({ "handle": layout_img.hex(), "locked": true }))
+        .expect_err("host layout image lock change must be refused during BEDIT")
+        .to_string();
+    assert!(e.contains("BCLOSE"), "refusal tells the user to close the Block Editor: {e}");
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "refused IMLOCK changed the drawing");
+    assert_eq!(stacks(&s), history, "refused IMLOCK changed history");
+    assert_eq!(query(&mut s, layout_img)["locked"], json!(false), "read-only query still reports state");
+
+    // Locking the image inside the edited block still succeeds and survives BSAVE + BCLOSE.
+    let r = s.execute("imagepositionlock", &json!({ "handle": leaf.hex(), "locked": true })).unwrap();
+    assert_eq!((r["locked"].clone(), r["changed"].clone()), (json!(true), json!(true)));
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert!(locked(&s, leaf), "edited block image kept its lock after BCLOSE");
+    assert!(!locked(&s, layout_img), "host layout image stayed unlocked after BCLOSE");
+
+    // Once BEDIT is closed, locking the layout image succeeds; in BEDIT <Current Drawing>
+    // (where BSAVE keeps layouts), changing its lock also succeeds and survives BCLOSE.
+    let r = set_lock(&mut s, layout_img, true);
+    assert_eq!((r["locked"].clone(), r["changed"].clone()), (json!(true), json!(true)));
+    assert!(locked(&s, layout_img));
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    let r = set_lock(&mut s, layout_img, false);
+    assert_eq!((r["locked"].clone(), r["changed"].clone()), (json!(false), json!(true)));
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert!(!locked(&s, layout_img), "BEDIT <Current Drawing> keeps layout lock edits on save");
+}

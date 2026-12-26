@@ -1158,7 +1158,18 @@ fn mixed_case_distinct_definitions_cannot_drop_entered_text_on_import() {
     let (mut s, _, _) = distinct_label_definitions();
     let temp = TempDir::new("case-only-definitions");
     let path = file_of(&mut s, &temp, "labels.dxf");
+    // Both definitions come along: the label keeps its own, and with it the text.
     s.open_drawing(Drawing::new_metric(), "host", None);
+    run(&mut s, "import", json!({"path":path}));
+    let d = s.doc().unwrap();
+    let label = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+    let block = d.block(&reference(&s, label).block).unwrap();
+    assert!(block.entities.iter().any(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "NOTE")));
+    assert_eq!(field(&s, label, "NOTE"), "VIP");
+    // A drawing with a block of that name keeps its own definition, which has no such field.
+    let mut host = Drawing::new_metric();
+    add_block(&mut host, "TAG", &[("AREA", "0.00")], vec![]);
+    s.open_drawing(host, "host", None);
     let before = s.state().unwrap().doc.clone();
     let err = s.execute("import", &json!({"path":path})).unwrap_err();
     assert!(err.to_string().contains("NOTE"), "{err}");

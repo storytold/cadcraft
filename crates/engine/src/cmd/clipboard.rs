@@ -123,7 +123,9 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
     }
     super::blocks::roomtag::relink(&mut d, &copies);
+    let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
+    notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
 }
@@ -151,7 +153,9 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
+    notes.into_iter().for_each(|n| s.echo(n));
     let h = super::blocks::insert(s, &name, at, 1.0, 0.0, &serde_json::Map::new())?;
     s.set_selection(vec![h]);
     Ok(h)
@@ -168,7 +172,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     let renames = match &s.clipboard_source {
         Some(c) => {
             d.header = c.defs.header.clone();
-            merge(&mut d, &c.defs)
+            merge(&mut d, &c.defs, &s.clipboard)
         }
         None => Renames::default(),
     };
@@ -392,9 +396,9 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
     }
 }
 
-/// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
-/// their name in `defs` to their name in `d`.
-fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
+/// Add `defs`' table records and blocks that `d` doesn't have, for the objects `ents`. Returns
+/// the blocks copied, from their name in `defs` to their name in `d`.
+fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
     use crate::cmd::merge::merge_named as add;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
@@ -405,7 +409,9 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let mut copies = Vec::new();
-    let renames = Renames::new(crate::cmd::merge::block_renames(d, defs, None));
+    // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
+    let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, None, None, |n| need.contains(n)));
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
@@ -433,7 +439,7 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames)> {
     use super::blocks::roomtag;
     let mut d = s.doc()?.clone();
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default())) };
-    let renames = merge(&mut d, &source.defs);
+    let renames = merge(&mut d, &source.defs, &s.clipboard);
     adopt_pictures(&mut d, &s.clipboard, Some(&source.defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;

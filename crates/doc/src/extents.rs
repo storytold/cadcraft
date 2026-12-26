@@ -943,8 +943,16 @@ fn bounds_of<'a>(
     in_drawing: &mut Blocks<'a>,
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
-    // The layer of `e` itself is the caller's to check, so layer "0" counts as far as it goes.
-    let count = Counting { off_counts, zero_hidden: false };
+    // The layer of `e` itself is the caller's to check. What is on layer "0" where a block
+    // reference is, an attribute set on it or the contents of a reference that is on it, is hidden
+    // when that layer is. A reference made up only to be measured (a multileader's block, which
+    // draws on the leader's layer) is not an object of the drawing and is on no layer.
+    let zero_hidden = !off_counts
+        && depth == 0
+        && matches!(e.kind, EntityKind::Insert(_))
+        && (d.layer("0").is_some_and(|l| !l.visible()) || frozen_in(frozen, "0"))
+        && d.entity(e.handle).is_some();
+    let count = Counting { off_counts, zero_hidden };
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
@@ -1170,8 +1178,7 @@ fn bounds_in<'a>(
             let h: f64 = t.row_heights.iter().sum();
             Bounds2::new(t.insert.xy(), t.insert.xy() + Vec2::new(w, -h))
         }
-        // Text widths estimated like `text_box`; the renderer measures the font.
-        EntityKind::Tolerance(t) => t.layout(d, &|s, h| h * 0.9 * s.chars().count() as f64).bounds,
+        EntityKind::Tolerance(t) => tolerance_box(d, t),
         EntityKind::Image(i) => {
             let o = i.insert.xy();
             let u = i.u.xy() * i.size.x;
@@ -1203,6 +1210,17 @@ fn bounds_in<'a>(
             b
         }
     }
+}
+
+/// The box of a feature control frame, each character of its text given the room an MTEXT's gets
+/// ([`mtext_box`]) at the width factor of the text style: the renderer measures the font.
+fn tolerance_box(d: &Drawing, t: &crate::Tolerance) -> Bounds2 {
+    let style = d.dim_style(&t.style).map_or("Standard", |s| s.text_style.as_str());
+    let factor = d.text_style(style).map(|s| s.width_factor.abs()).filter(|w| w.is_finite() && *w > 1e-6).unwrap_or(1.0);
+    let room = (STROKE_ADV_MAX + 1.6) / 6.0;
+    // An East Asian wide character takes at least 1.6, as in an MTEXT ([`cadcraft_geom::mtext_size`]).
+    let advance = |c: char| if cadcraft_geom::is_wide(c) { room.max(1.6) } else { room };
+    t.layout(d, &|s, h| h * factor * s.chars().map(advance).sum::<f64>()).bounds
 }
 
 /// The polyline's drawn extent: its centre line, widened by the filled band of every segment,

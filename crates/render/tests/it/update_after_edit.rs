@@ -7,7 +7,7 @@ use cadcraft_color::Color;
 use cadcraft_doc::{Block, Circle, Common, Drawing, Entity, EntityKind, HVal, Handle, Hatch, HatchLoop, Image, Insert, Line, Raster};
 use cadcraft_doc::{RayLine, Space, Text, Wipeout};
 use cadcraft_geom::{Mat3, PolyVertex, Vec2, Vec3};
-use cadcraft_render::{DisplayList, Kind, Options, build, rebuild_changed};
+use cadcraft_render::{DisplayList, Kind, Options, Updated, build, rebuild_changed};
 
 const VIEW: f64 = 100.0;
 
@@ -99,7 +99,7 @@ fn same(got: &DisplayList, want: &DisplayList) {
 }
 
 fn update(list: &mut DisplayList, before: &Drawing, after: &Drawing) -> bool {
-    rebuild_changed(list, before, after, &Space::Model, &opts(), VIEW)
+    rebuild_changed(list, before, after, &Space::Model, &opts(), VIEW) != Updated::No
 }
 
 /// `edit` made to a drawing of `n` objects, and taken back again.
@@ -208,8 +208,7 @@ fn a_run_of_mixed_edits() {
 fn an_edit_that_reaches_other_objects_is_left_to_a_full_build() {
     let before = drawing(60);
     let first = before.model.handles()[0];
-    let edits: [(&str, fn(&mut Drawing, Handle)); 8] = [
-        ("a layer's colour", |d, _| d.layers[0].color = Color::Index(5)),
+    let edits: [(&str, fn(&mut Drawing, Handle)); 7] = [
         ("a drawing variable", |d, _| d.header.set("LTSCALE", HVal::Real(3.0))),
         ("a block", |d, _| {
             Arc::make_mut(d.blocks.get_mut("B").unwrap()).base = Vec3::new(1.0, 0.0, 0.0);
@@ -244,7 +243,7 @@ fn points_sized_by_the_view_follow_its_zoom() {
     let mut after = before.clone();
     after.model.modify(before.model.handles()[0], shift);
     let mut list = build(&before, &Space::Model, &opts());
-    assert!(!rebuild_changed(&mut list, &before, &after, &Space::Model, &opts(), 50.0));
+    assert_eq!(rebuild_changed(&mut list, &before, &after, &Space::Model, &opts(), 50.0), Updated::No);
     assert!(update(&mut list, &before, &after));
     same(&list, &build(&after, &Space::Model, &opts()));
 }
@@ -282,7 +281,7 @@ fn dash_limits_are_left_to_a_full_build() {
         d.add(&Space::Model, common, EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(len, y, 0.0) })).unwrap()
     };
     let o = Options::default();
-    let update = |list: &mut DisplayList, a: &Drawing, b: &Drawing| rebuild_changed(list, a, b, &Space::Model, &o, 0.0);
+    let update = |list: &mut DisplayList, a: &Drawing, b: &Drawing| rebuild_changed(list, a, b, &Space::Model, &o, 0.0) != Updated::No;
     // The whole build's limit: one more line than it has dashes for.
     let mut fits = empty.clone();
     let mut last = Handle(0);
@@ -323,4 +322,117 @@ fn bounds_with_a_cut_image_are_left_to_a_full_build() {
         after.model.remove(h);
         assert_eq!(update(&mut list.clone(), &before, &after), done);
     }
+}
+
+/// Objects on layers of their own, in blocks on others: BOX has a line on layer "in" and one on
+/// layer 0, and OUTER draws BOX on layer "outer". Every fourth object is a reference, the others
+/// are lines on ten more layers.
+fn layered() -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let on = |layer: &str| Common { layer: layer.into(), ..Common::default() };
+    for l in ["in", "outer", "ref", "tag"] {
+        d.ensure_layer(l);
+    }
+    let insert =
+        |block: &str, i: usize| EntityKind::Insert(Insert { block: block.into(), insert: Vec3::new(i as f64 * 9.0, 40.0, 0.0), ..Insert::default() });
+    let mut handle = 0xF000_0000;
+    let mut part = |layer: &str, kind: EntityKind| {
+        handle += 1;
+        Entity { handle: Handle(handle), common: on(layer), kind }
+    };
+    let blocks = [("BOX", vec![part("in", object(9)), part("0", object(10))]), ("OUTER", vec![part("outer", insert("BOX", 0))])];
+    for (name, parts) in blocks {
+        let mut b = Block::new(name);
+        parts.into_iter().for_each(|e| b.entities.push(e));
+        d.blocks.insert(name.into(), Arc::new(b));
+    }
+    for i in 0..120 {
+        let (layer, kind) = match i % 12 {
+            0 => ("ref".to_string(), insert("BOX", i)),
+            4 => ("0".to_string(), insert("OUTER", i)),
+            8 => ("0".to_string(), insert("BOX", i)),
+            _ => (format!("L{}", i % 10), object(i)),
+        };
+        d.ensure_layer(&layer);
+        d.add(&Space::Model, on(&layer), kind).unwrap();
+    }
+    d
+}
+
+/// A change to each layer in turn, and its undo: what is drawn with the layer is built again, also
+/// inside blocks, and the list is the one a full build makes.
+#[test]
+fn a_changed_layer_redraws_what_is_on_it() {
+    type Change = (&'static str, fn(&mut cadcraft_doc::Layer));
+    let changes: [Change; 6] = [
+        ("off", |l| l.on = false),
+        ("frozen", |l| l.frozen = true),
+        ("locked", |l| l.locked = true),
+        ("colour", |l| l.color = Color::Index(5)),
+        ("lineweight", |l| l.lineweight = cadcraft_doc::Lineweight::Mm100(50)),
+        ("transparency", |l| l.transparency = 40),
+    ];
+    let before = layered();
+    let old = build(&before, &Space::Model, &opts());
+    let mut drawn_otherwise = 0;
+    for name in before.layers.iter().map(|l| l.name.clone()) {
+        for (what, change) in changes {
+            let mut after = before.clone();
+            change(after.layer_mut(&name).unwrap());
+            let new = build(&after, &Space::Model, &opts());
+            drawn_otherwise += usize::from(new.prims != old.prims);
+            let mut list = old.clone();
+            assert!(update(&mut list, &before, &after), "{name} {what}");
+            same(&list, &new);
+            assert!(update(&mut list, &after, &before), "{name} {what}, the undo");
+            same(&list, &old);
+        }
+    }
+    // Every layer with something on it, for most of the changes.
+    assert!(drawn_otherwise > 60, "{drawn_otherwise}");
+}
+
+/// What an object on a layer that isn't in the table draws changes when the layer is added.
+#[test]
+fn a_layer_added_or_removed_redraws_what_is_on_it() {
+    let mut before = layered();
+    before.layer_mut("in").unwrap().color = Color::Index(5);
+    before.layer_mut("L3").unwrap().on = false;
+    let mut after = before.clone();
+    after.layers.retain(|l| l.name != "in" && l.name != "L3");
+    let (old, new) = (build(&before, &Space::Model, &opts()), build(&after, &Space::Model, &opts()));
+    assert!(new.prims != old.prims, "the removal changes what is drawn");
+    let mut list = old.clone();
+    assert!(update(&mut list, &before, &after));
+    same(&list, &new);
+    assert!(update(&mut list, &after, &before));
+    same(&list, &old);
+}
+
+/// Another current layer, colour or linetype is for objects drawn from now on, and a note on a
+/// layer isn't drawn: the list says it is still the same.
+#[test]
+fn the_properties_of_new_objects_leave_the_list_as_it_is() {
+    let before = layered();
+    let old = build(&before, &Space::Model, &opts());
+    let mut after = before.clone();
+    after.header.set("CLAYER", HVal::Str("in".into()));
+    after.header.set("CECOLOR", HVal::Int(3));
+    after.layer_mut("in").unwrap().description = "Inside".into();
+    let mut list = old.clone();
+    let updated = rebuild_changed(&mut list, &before, &after, &Space::Model, &opts(), VIEW);
+    assert_eq!(updated, Updated::Same);
+    same(&list, &old);
+}
+
+/// A layer turned off makes room in a list cut at a limit, so everything is built, with what was
+/// left out.
+#[test]
+fn a_changed_layer_builds_a_cut_list_again() {
+    let before = layered();
+    let mut after = before.clone();
+    after.layer_mut("L3").unwrap().on = false;
+    let mut list = build(&before, &Space::Model, &opts());
+    list.truncated = true;
+    assert!(!update(&mut list, &before, &after));
 }
