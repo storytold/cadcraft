@@ -132,9 +132,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
     let rows = rows(app, ui);
     // The choice and the path being typed belong to this drawing, not to a reference of the same name in another.
-    let uid = app.session.state().map_or(0, |st| st.uid);
-    let sel_id = egui::Id::unique(("xref-selected", uid));
-    let path_id = egui::Id::unique(("xref-path-edit", uid));
+    let drawing = crate::palettes::drawing_id(app);
+    let sel_id = egui::Id::unique(("xref-selected", drawing));
+    let path_id = egui::Id::unique(("xref-path-edit", drawing));
     let mut selected: Option<String> = ui.data(|d| d.get_temp(sel_id));
     if !selected.as_ref().is_some_and(|s| rows.iter().any(|r| &r.name == s)) {
         selected = rows.first().map(|r| r.name.clone());

@@ -8,7 +8,7 @@ use cadcraft_engine::doc::{Drawing, Entity, EntityKind, Handle, Layer, Line, Xre
 use cadcraft_ui_egui::{CadApp, Services, docking::Panel, menus};
 use egui::{accesskit::Role, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
@@ -71,15 +71,20 @@ fn xref_opens_the_palette_and_its_buttons_manage_the_xref() {
     h.get_by_label("site");
 }
 
-/// A path typed for one reference is not offered for the one that is selected when the first is detached.
+/// A path typed for one reference and not applied is offered neither for a reference of the same name in
+/// another drawing, nor for the one that is selected when the first is detached.
 #[test]
-fn a_typed_path_goes_away_with_its_reference() {
+fn a_typed_path_stays_with_its_reference() {
     set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
     let mut app = CadApp::new(Session::default(), Services::default());
     let dir = TempDir::new("xref-typed-path");
-    for name in ["one", "two"] {
-        app.run("xattach", json!({ "path": dir.file(&format!("{name}.dxf"), name), "at": [10, 10] })).unwrap();
-    }
+    let attach = |app: &mut CadApp, name: &str, file: &str| {
+        app.run("xattach", json!({ "path": dir.file(file, file), "name": name, "at": [10, 10] })).unwrap();
+    };
+    attach(&mut app, "site", "other.dxf");
+    app.run("new", json!({})).unwrap();
+    attach(&mut app, "site", "site.dxf");
+    attach(&mut app, "tower", "tower.dxf");
     assert!(app.cmdline("XR").is_none());
     app.ui.in_window_menu = false;
     let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
@@ -90,19 +95,23 @@ fn a_typed_path_goes_away_with_its_reference() {
         app,
     );
     h.run_steps(4);
-    let path = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::TextInput, "Saved Path").value().unwrap_or_default();
-    h.get_by_label("one").click();
-    h.run_steps(3);
+    let shown = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::TextInput, "Saved Path").value().unwrap_or_default();
+    let saved = |h: &Harness<'_, CadApp>, name: &str| h.state().session.doc().unwrap().block(name).unwrap().xref_path.clone().unwrap();
+    assert_eq!(shown(&h), saved(&h, "site"), "the first reference is selected");
     h.get_by_role_and_label(Role::TextInput, "Saved Path").focus();
     h.run_steps(2);
     h.get_by_role_and_label(Role::TextInput, "Saved Path").type_text("typed");
     h.run_steps(3);
-    assert!(path(&h).contains("typed"));
-    h.get_by_label("Detach").click();
-    h.run_steps(4);
-    assert!(h.state().session.doc().unwrap().block("one").is_none());
-    let two = h.state().session.doc().unwrap().block("two").unwrap().xref_path.clone().unwrap();
-    assert_eq!(path(&h), two);
+    assert!(shown(&h).contains("typed"));
+    h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+    h.run_steps(3);
+    assert_eq!(shown(&h), saved(&h, "site"), "the other drawing");
+    h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+    h.run_steps(3);
+    assert!(shown(&h).contains("typed"), "still there in its own drawing");
+    h.state_mut().run("-xref", json!({ "option": "detach", "names": "site" })).unwrap();
+    h.run_steps(3);
+    assert_eq!(shown(&h), saved(&h, "tower"), "the reference selected after a detach");
 }
 
 /// Window ▸ Reference Manager closes the palette when it is open, like Window ▸ QuickCalc; typed,

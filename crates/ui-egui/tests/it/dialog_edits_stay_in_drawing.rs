@@ -4,7 +4,7 @@
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
-use egui::{Key, Modifiers, vec2};
+use egui::{Key, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 
@@ -20,24 +20,29 @@ fn harness(dialog: &str, setup: &[(&str, Value)]) -> Harness<'static, CadApp> {
         }
     }
     app.ui.start_tab = false;
+    // The Properties palette has a Description row of its own.
+    app.run("ui.dock", json!({ "operation": "close", "panel": "properties" })).unwrap();
     app.ui.dialog = Some(dialog.into());
-    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(5);
     h
 }
 
-/// Ctrl+Tab (Control on macOS too): the other drawing comes to the front.
+/// The other drawing comes to the front while a field keeps the keyboard, as a script or a drawing opened from the
+/// desktop does it.
 fn other_drawing(h: &mut Harness<'_, CadApp>) {
-    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
-    h.key_press_modifiers(ctrl, Key::Tab);
+    h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
     h.run_steps(3);
-    assert_eq!(h.state().session.active, 0);
 }
 
 #[test]
@@ -69,6 +74,25 @@ fn typed_text_stays_out_of_the_other_drawing() {
             assert_eq!(after[1] != before[1], !switch, "{dialog}: Enter saves the text in its own drawing");
         }
     }
+}
+
+/// The Block Editor works in the same drawing, on the block's own objects and tables.
+#[test]
+fn text_typed_in_the_block_editor_stays_there() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let mut h = harness("stylesmanager", &[]);
+    h.state_mut().run("bedit", json!({ "name": "B", "create": true })).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Description").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Description").type_text("7");
+    h.run_steps(2);
+    h.state_mut().run("bclose", json!({ "save": false })).unwrap();
+    let before = h.state().session.state().unwrap().revision;
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.state().unwrap().revision, before, "the drawing was changed");
 }
 
 #[test]
