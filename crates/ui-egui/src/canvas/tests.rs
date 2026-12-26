@@ -917,6 +917,7 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
     };
     let cmp = |uid, space| cadcraft_engine::cmd::file::compare::Comparison {
         uid,
+        other_uid: None,
         space,
         other_name: String::new(),
         other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
