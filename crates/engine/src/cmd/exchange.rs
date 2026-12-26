@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
-            .params("{path?: \"NAME.pdf\", layouts?: [name | \"Model\"] (default: non-empty \"Model\" then paper layouts in tab order), singlePdf?: bool (default false)} → singlePdf false: writes NAME-<sheet>.pdf per sheet or returns base64 `data` in each `sheets` entry ({sheets, message}); singlePdf true: one combined multi-page PDF ({path? | data, pages, bytes} as exportpdf)")
+            .params("{path?: \"NAME.pdf\", layouts?: [name | \"Model\"] (default: non-empty \"Model\" then paper layouts in tab order), singlePdf?: bool (default false), strict?: bool (default false; true: when an xref is missing from a sheet, fail before anything is written)} → singlePdf false: writes NAME-<sheet>.pdf per sheet or returns base64 `data` in each `sheets` entry ({sheets, message}); singlePdf true: one combined multi-page PDF ({path? | data, pages, bytes} as exportpdf). Both add missingXrefs: [{name, path (null for a nested xref), status: Not Found|Unresolved|Not loaded, sheets: [name]}], also said in `warnings`; an xref unloaded with -XREF is not listed")
             .noundo(),
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
@@ -680,6 +680,22 @@ fn publish_file_parts(sheets: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// List the xrefs `missing` from the published sheets in the reply, and warn about them.
+fn report_missing_xrefs(s: &mut Session, r: &mut Value, missing: &[Value]) {
+    if let Some(o) = r.as_object_mut() {
+        o.insert("missingXrefs".into(), json!(missing));
+    }
+    if !missing.is_empty() {
+        super::file::report_notes(s, r, vec![format!("External references missing from the published sheets: {}", xref_list(missing))]);
+    }
+}
+
+/// Missing xrefs as text: `site (Not Found), plan|part (Unresolved)`.
+fn xref_list(missing: &[Value]) -> String {
+    let text = |x: &Value| format!("{} ({})", x["name"].as_str().unwrap_or_default(), x["status"].as_str().unwrap_or_default());
+    missing.iter().map(text).collect::<Vec<_>>().join(", ")
+}
+
 fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let sheets: Vec<String> = match p.get("layouts") {
@@ -713,15 +729,26 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad("publish", "`singlePdf` must be a boolean")),
     };
+    let strict = match p.get("strict") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("publish", "`strict` must be a boolean")),
+    };
+    let missing = super::blocks::xref::missing_on(d, &sheets);
+    if strict && !missing.is_empty() {
+        return Err(EngineError::Other(format!("nothing was published: external references are missing: {}", xref_list(&missing))));
+    }
     if single_pdf {
         let mut q = json!({ "layouts": sheets });
         if let Some(path) = str_param(p, "path") {
             q["path"] = json!(path);
         }
-        return s.execute("exportpdf", &q).map_err(|e| match e {
+        let mut r = s.execute("exportpdf", &q).map_err(|e| match e {
             crate::EngineError::BadParams { msg, .. } => bad("publish", msg),
             other => other,
-        });
+        })?;
+        report_missing_xrefs(s, &mut r, &missing);
+        return Ok(r);
     }
     let base = str_param(p, "path").map(|path| {
         let pb = std::path::Path::new(path);
@@ -745,7 +772,9 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => format!("Published {} sheet(s): {}", out.len(), out.iter().filter_map(|r| r["path"].as_str()).collect::<Vec<_>>().join(", ")),
         None => format!("Published {} sheet(s)", out.len()),
     };
-    Ok(json!({ "sheets": out, "message": message }))
+    let mut r = json!({ "sheets": out, "message": message });
+    report_missing_xrefs(s, &mut r, &missing);
+    Ok(r)
 }
 
 // ---------- PDFBOOK ----------
