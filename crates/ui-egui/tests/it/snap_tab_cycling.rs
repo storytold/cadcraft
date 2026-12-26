@@ -52,6 +52,34 @@ fn tab_cycles_through_every_endpoint_under_the_aperture() {
     }
 }
 
+/// `END` typed at TK's "Next point": the marker is on the endpoint, and the cursor where the click
+/// carries the run, on the axis through its last point.
+#[test]
+fn a_typed_snap_at_tk_keeps_the_cursor_on_the_run() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[20, 5], [30, 9]] })).unwrap();
+    s.execute("setvar", &json!({ "name": "OSMODE", "value": 0 })).unwrap();
+    s.execute("view.set", &json!({ "center": [15, 2], "height": 20 })).unwrap();
+    let mut app = CadApp::new(s, Services::default());
+    app.canvas.zoom_pending = false;
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.state_mut().session.cmdline("line *0,0 tk *10,0 end").unwrap();
+    h.run_steps(2);
+    let at = h.state().canvas.xf.unwrap().to_screen(Vec2::new(20.02, 5.02));
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    let canvas = &h.state().canvas;
+    assert!(canvas.snap.is_some_and(|s| s.point.near(Vec2::new(20.0, 5.0), 1e-9)), "{:?}", canvas.snap);
+    assert!(canvas.cursor.is_some_and(|c| c.near(Vec2::new(20.0, 0.0), 1e-9)), "{:?}", canvas.cursor);
+}
+
 /// Three endpoints near 10,0: 10,0 (the nearest to the cursor), 10.03,0 and 9.95,0. Endpoint is
 /// the only running snap, so every candidate is an endpoint.
 fn three_ends() -> Harness<'static, CadApp> {

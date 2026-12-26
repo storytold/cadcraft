@@ -218,22 +218,20 @@ impl Session {
         }
     }
 
-    /// The last point of the TK run that asks for its next one.
+    /// The last point of the TK run that asks for its next one, also while an object snap override
+    /// (`END`) waits for that point.
     pub(crate) fn tracking_run_from(&self) -> Option<Vec2> {
-        match self.point_mods.last() {
-            Some(Frame::Track { last, .. }) if self.running.is_some() => *last,
+        self.running.as_ref()?;
+        match self.point_mods.iter().rev().find(|f| !matches!(f, Frame::Snap { .. }))? {
+            Frame::Track { last, .. } => *last,
             _ => None,
         }
     }
 
-    /// The step a click at `cursor` adds to the TK run, from its last point to the next one, also
-    /// while an object snap override (`END`) waits for that point.
+    /// The step a click at `cursor` adds to the TK run, from its last point to the next one.
     pub fn tracking_run(&self, cursor: Vec2) -> Option<(Vec2, Vec2)> {
-        self.running.as_ref()?;
-        match self.point_mods.iter().rev().find(|f| !matches!(f, Frame::Snap { .. }))? {
-            Frame::Track { last: Some(from), .. } => Some((*from, crate::snap::ortho_at(*from, cursor, self.drafting_settings().ucs_angle))),
-            _ => None,
-        }
+        let from = self.tracking_run_from()?;
+        Some((from, crate::snap::ortho_at(from, cursor, self.drafting_settings().ucs_angle)))
     }
 
     /// The modifier `t` names at `prompt`, if any.

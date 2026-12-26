@@ -855,12 +855,14 @@ impl crate::Session {
         }
         // Polar angles relative to the last segment when the base point is where it ends.
         let last = self.last_segment.filter(|(_, b)| q.base.is_some_and(|base| base.near(*b, 1e-9 * (1.0 + b.len())))).map(|(a, b)| a.angle_to(b));
-        let cfg = TrackConfig::relative_to(&s, angbase, last);
-        // A TK run goes straight across or up whatever the polar angles are, so its last point sends
-        // no polar rays.
+        let mut cfg = TrackConfig::relative_to(&s, angbase, last);
+        // A TK run goes straight across or up whatever the polar angles are. With polar on, those
+        // two axes are its paths, so the cursor finds where the run crosses an object or a path.
         let run = self.tracking_run_from();
         let on_run = |p: Vec2| run.map_or(p, |from| super::ortho_at(from, p, s.ucs_angle));
-        let polar_base = q.base.filter(|_| run.is_none());
+        if run.is_some() && !cfg.polar_angles.is_empty() {
+            cfg.polar_angles = orthogonal(if s.ucs_angle.is_finite() { s.ucs_angle } else { 0.0 });
+        }
         let osmode = s.osmode | if s.osnaphatch { mode::HATCH } else { 0 };
         let ix = crate::spatial::index(&doc, &space);
         let (hit, near_prims) = super::osnap_with_neighborhood(&doc, &space, &ix, raw, q.aperture, osmode, q.base, q.deferred, &frozen);
@@ -876,7 +878,7 @@ impl crate::Session {
             return CursorSnap { point: on_run(h.point), snap: Some(h), track: None, wait, grid };
         }
         let mut p = grid.unwrap_or(raw);
-        if let Some(mut t) = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, polar_base, &frozen) {
+        if let Some(mut t) = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, q.base, &frozen) {
             // PolarSnap (SNAPTYPE 1): steps of POLARDIST, or of the snap X spacing when it is 0.
             let step = if s.polardist > 0.0 { s.polardist } else { s.snapunit.x };
             if s.snapmode
@@ -886,7 +888,13 @@ impl crate::Session {
                 t = snapped;
                 self.tracking.last = Some(t.clone());
             }
-            return CursorSnap { point: on_run(t.point), snap: None, track: Some(t), wait, grid };
+            let point = on_run(t.point);
+            // The run alone is already shown by its guide, so its ray to the edge of the screen isn't.
+            let plain = run.is_some() && t.object.is_none() && t.paths.iter().all(|p| p.kind == PathKind::Polar);
+            if plain {
+                self.tracking.last = None;
+            }
+            return CursorSnap { point, snap: None, track: (!plain).then_some(t), wait, grid };
         }
         if let Some(b) = q.base
             && s.orthomode

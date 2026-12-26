@@ -120,6 +120,31 @@ fn the_cursor_at_tk_is_where_a_click_carries_the_run() {
     }
 }
 
+/// The run's own axis is a tracking path: the cursor finds where it crosses an object, and
+/// PolarSnap steps along it.
+#[test]
+fn a_tk_run_snaps_where_it_crosses_an_object_and_steps_with_polar_snap() {
+    let at = |s: &mut Session, raw: Vec2| {
+        s.execute("polar", &json!({ "on": true })).unwrap();
+        s.cmdline("line *0,0 tk *10,0").unwrap();
+        let q = CursorQuery { base: Some(v(10.0, 0.0)), deferred: false, corner: false, aperture: 0.5, tol: 0.1, now: 100.0, shift: false };
+        s.snap_cursor(raw, &q)
+    };
+    let mut s = Session::new();
+    s.script("LINE 15,-5 20,5\n\n").unwrap();
+    setvar(&mut s, "OSMODE", json!(32));
+    let shown = at(&mut s, v(17.4, 0.1));
+    assert!(near(shown.point, 17.5, 0.0), "{shown:?}");
+    assert_eq!(shown.track.and_then(|t| t.object), Some("Intersection"));
+
+    let mut s = Session::new();
+    for (name, value) in [("OSMODE", 0), ("SNAPMODE", 1), ("SNAPTYPE", 1), ("POLARDIST", 3)] {
+        setvar(&mut s, name, json!(value));
+    }
+    let shown = at(&mut s, v(17.2, 0.04));
+    assert!(near(shown.point, 16.0, 0.0), "{shown:?}");
+}
+
 #[test]
 fn tk_takes_snaps_and_nests_under_from() {
     let mut s = Session::new();

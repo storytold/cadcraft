@@ -237,6 +237,8 @@ pub(super) fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
         }
         (None, None) => return,
     };
+    // At TK's "Next point" the snap keeps its marker, and the click carries the run along its axis.
+    let p = app.session.tracking_run(p).map_or(p, |(_, next)| next);
     app.canvas.cursor = Some(p);
     app.session.cursor = p;
     app.session.cursor_deferred = app.canvas.snap.and_then(|h| h.deferred);

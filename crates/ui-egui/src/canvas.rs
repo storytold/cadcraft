@@ -719,7 +719,11 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let view = frame.view;
     // Acquired tracking points and the polar / tracking paths under the cursor.
     if let Some(cursor) = app.canvas.cursor {
-        if let Some((from, to)) = app.session.tracking_run(cursor) {
+        if let Some((from, to)) = app.session.tracking_run(cursor)
+            && let Some((from, to)) = cadcraft_render::clip::clip_segment(from, to, &xf.world_bounds())
+        {
+            // Clipped first: every dot of the line is made, on screen or not, and the last tracking
+            // point can be any distance away.
             painter.extend(Shape::dotted_line(&[xf.to_screen(from), xf.to_screen(to)], t.snap, 6.0, 1.0));
         }
         draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, app.session.input_ucs().rotation());
