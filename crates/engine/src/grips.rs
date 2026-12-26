@@ -168,10 +168,12 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
                 return Some(translated(kind, delta));
             }
             let d = (to - r.base.xy()).normalized();
-            if d == Vec2::ZERO {
+            let run = r.dir.xy().len();
+            if d == Vec2::ZERO || run == 0.0 {
                 return None;
             }
-            r.dir = d.to3(0.0);
+            // A direction grip turns the ray in plan, keeping its rise and run.
+            r.dir = (d * run).to3(r.dir.z);
         }
         EntityKind::Insert(i) => {
             if index == 0 {

@@ -1,4 +1,4 @@
-use cadcraft_doc::Drawing;
+use cadcraft_doc::{Drawing, RayLine};
 use cadcraft_geom::Bounds2;
 
 use super::{
@@ -462,14 +462,24 @@ pub(super) fn replace_with_pieces(s: &mut Session, h: Handle, pieces: Vec<Entity
     Ok(out)
 }
 
+/// The signed distance along the ray in plan gives the height, even behind its base
+/// (EXTEND, or the other half of an xline). A vertical ray has no run in plan.
+fn ray_height(r: &RayLine, at: Vec2) -> f64 {
+    let dir = r.dir.xy();
+    let run = dir.len();
+    if run <= cadcraft_geom::EPS || r.dir.z == 0.0 {
+        return r.base.z;
+    }
+    r.base.z + (at - r.base.xy()).dot(dir / run) * (r.dir.z / run)
+}
+
 /// `piece`, cut from `source` (or extended or lengthened from it), with what it keeps of it: a
 /// line's Z along it, an arc's (or a circle's) centre Z, and a polyline's elevation, constant width
 /// and linetype generation. That is how AutoCAD 2024's BREAK and TRIM were observed to leave pieces
 /// (measured by 2ez4gcx for #2548; not from a published source).
 ///
 /// The rest follows the same rule without having been compared with AutoCAD: an elliptical arc's
-/// centre Z (LENGTHEN's too), a ray's base Z (and that of the line a ray or xline cut at both ends
-/// leaves), and every EXTEND, a sloped line's included.
+/// centre Z (LENGTHEN's too), the slope of a ray or xline, and every EXTEND, a sloped line's included.
 pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind {
     match (source, &mut piece) {
         (EntityKind::Line(s), EntityKind::Line(p)) => {
@@ -483,11 +493,14 @@ pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind 
         (EntityKind::Arc(s), EntityKind::Arc(p)) => p.center.z = s.center.z,
         (EntityKind::Circle(s), EntityKind::Arc(p)) => p.center.z = s.center.z,
         (EntityKind::Ellipse(s), EntityKind::Ellipse(p)) => p.center.z = s.center.z,
-        (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Ray(p)) => p.base.z = s.base.z,
-        // A ray or xline cut at both ends leaves a line; its pieces are as level as the ray's base.
+        (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Ray(p)) => {
+            p.base.z = ray_height(s, p.base.xy());
+            // The backward half of an xline reverses the whole direction, including Z.
+            p.dir = if p.dir.xy().dot(s.dir.xy()) < 0.0 { -s.dir } else { s.dir };
+        }
         (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Line(p)) => {
-            p.a.z = s.base.z;
-            p.b.z = s.base.z;
+            p.a.z = ray_height(s, p.a.xy());
+            p.b.z = ray_height(s, p.b.xy());
         }
         (EntityKind::LwPolyline(s), EntityKind::LwPolyline(p)) => {
             p.elevation = s.elevation;
