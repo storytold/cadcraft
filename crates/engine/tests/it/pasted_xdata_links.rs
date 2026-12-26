@@ -90,6 +90,65 @@ fn a_link_in_a_pasted_block_follows_it() {
     assert_eq!(named(d, &d.block("PART").unwrap().entities), [Some(2.0), Some(3.0)]);
 }
 
+/// A drawing with the block PART of a 1-long line that names a line beside its reference, which
+/// names it. The reference and the line beside it.
+fn linked_across() -> (Session, [Value; 2]) {
+    let (mut s, [first, second, _]) = linked();
+    run(&mut s, "block", json!({ "name": "PART", "base": [0, 0], "handles": [first], "keep": "delete" }));
+    let insert = run(&mut s, "insert", json!({ "name": "PART", "at": [0, 0] }))["handle"].clone();
+    let doc = s.doc_mut().unwrap();
+    let part = std::sync::Arc::make_mut(doc.blocks.get_mut("PART").unwrap());
+    let member = part.entities.iter().next().unwrap().handle;
+    part.entities.modify(member, |e| e.common.xdata.iter_mut().find(|t| t.code == 1005).unwrap().value = second.as_str().unwrap().into());
+    run(&mut s, "properties.set", json!({ "handles": [second], "xdata": { "ACME": [[1005, member.hex()]] } }));
+    (s, [insert, second])
+}
+
+/// Both links between an object and a member of a block, once both were copied.
+fn assert_linked_across(d: &Drawing, what: &str) {
+    let member = d.block("PART").unwrap().entities.iter().next().unwrap();
+    let beside = d.model.iter().filter(|e| length(e) == 2.0).last().unwrap();
+    let names = |e: &Entity| Handle::parse_hex(&e.common.xdata.iter().find(|t| t.code == 1005).unwrap().value).unwrap();
+    assert_eq!([names(member), names(beside)], [beside.handle, member.handle], "{what}");
+}
+
+#[test]
+fn links_between_an_object_and_a_block_s_follow_both() {
+    let (mut s, handles) = linked_across();
+    run(&mut s, "copyclip", json!({ "handles": handles }));
+    let text = cadcraft_engine::cmd::clipboard::system_text(&s).unwrap();
+    for what in ["the clipboard", "the system clipboard"] {
+        s.new_drawing(true);
+        line(&mut s, 8.0);
+        run(&mut s, "pasteclip", json!({ "at": [0, 0] }));
+        assert_linked_across(s.doc().unwrap(), what);
+        assert!(cadcraft_engine::cmd::clipboard::load_system_text(&mut s, &text));
+    }
+
+    let (mut s, handles) = linked_across();
+    let dir = crate::temp_dir::TempDir::new("wblock-across");
+    let path = dir.path_str("part.dxf");
+    run(&mut s, "wblock", json!({ "handles": handles, "path": path }));
+    assert_linked_across(&cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap(), "wblock");
+}
+
+/// A paste into the drawing itself copies an array's block: what its objects name outside it stays.
+#[test]
+fn a_link_in_an_array_pasted_beside_it_stays() {
+    let (mut s, [first, second, third]) = linked();
+    run(&mut s, "arrayrect", json!({ "handles": [first], "columns": 2, "rows": 1, "column_spacing": 50, "associative": true }));
+    let array = s.doc().unwrap().model.iter().last().unwrap().handle;
+    run(&mut s, "copyclip", json!({ "handles": [array.hex()] }));
+    run(&mut s, "pasteclip", json!({ "at": [0, 30] }));
+    let d = s.doc().unwrap();
+    let copies: Vec<_> = d.blocks.values().flat_map(|b| b.entities.iter()).filter(|e| length(e) == 1.0).collect();
+    assert_eq!(copies.len(), 2, "the paste has a block of its own");
+    for e in copies {
+        let links: Vec<_> = e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| json!(t.value)).collect();
+        assert_eq!(links, [second.clone(), third.clone()]);
+    }
+}
+
 /// In the drawing itself a copy names what its original does, until that is gone.
 #[test]
 fn a_link_stays_in_its_own_drawing() {

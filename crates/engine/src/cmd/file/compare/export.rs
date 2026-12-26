@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
 use super::{Comparison, MAX_OBJECTS, Signer};
-use crate::cmd::xdata_links::remap_handles;
+use crate::cmd::xdata_links::{has_handles, remap_handles};
 use crate::{Result, Session};
 
 /// Only in this drawing, or changed in it (the overlay's color).
@@ -302,10 +302,6 @@ fn add_group(
         d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members: members.clone() });
     }
     (name, members)
-}
-
-fn has_handles(e: &Entity) -> bool {
-    e.common.xdata.iter().any(|t| t.code == 1005)
 }
 
 /// Whether a definition is an xref or came with one.
