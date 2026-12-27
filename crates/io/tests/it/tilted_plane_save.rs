@@ -156,10 +156,20 @@ fn a_normal_too_short_to_name_a_plane_is_not_written() {
     // centre stays a world point: no normal may be written beside it. Just above the limit the plane
     // is a tilted one, and the centre goes out in its own coordinates with the normal.
     let text = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n8\n0\n10\n3\n20\n-5\n30\n4\n40\n2\n0\nENDSEC\n0\nEOF\n";
-    for (y, written) in [(-1e-10, false), (-1e-9, false), (-2e-9, true)] {
+    // A normal whose components are finite but whose length overflows names no plane either: the
+    // frame is the identity for it, while the written normal would be a unit one.
+    let huge = f64::MAX;
+    for (n, written) in [
+        (Vec3::new(0.0, -1e-10, 0.0), false),
+        (Vec3::new(0.0, -1e-9, 0.0), false),
+        (Vec3::new(0.0, -2e-9, 0.0), true),
+        (Vec3::new(0.0, -huge, huge), false),
+        (Vec3::new(0.0, -1e300, 0.0), true),
+    ] {
+        let y = n.y;
         let mut d = read(text.as_bytes(), "s.dxf").unwrap();
         let at = d.model.iter().next().expect("a circle").handle;
-        d.model.modify(at, |e| e.common.extrusion = Vec3::new(0.0, y, 0.0));
+        d.model.modify(at, |e| e.common.extrusion = n);
         let saved = String::from_utf8(write(&d, "s.dxf").unwrap()).unwrap();
         let circle = records(&saved, "CIRCLE");
         assert_eq!(circle.len(), 1);

@@ -1165,10 +1165,11 @@ fn thickness(w: &mut W, e: &Entity) {
 /// leaves: the reader turned that one into world coordinates and it is written as such, without a
 /// normal (an arc facing down alone keeps its normal, `write_arc`). A normal no longer than
 /// `cadcraft_geom::EPS` names no plane: `Mat4::ocs` takes it as the Z axis, so `to_ocs` would leave the
-/// points as they are beside a written normal.
+/// points as they are beside a written normal. The same goes for one whose length overflows to
+/// infinity (`Vec3::normalized` gives zero for it), though its components are finite.
 fn plane_normal(e: &Entity) -> Option<Vec3> {
     let n = e.common.extrusion;
-    (n.is_finite() && n.len() > cadcraft_geom::EPS && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
+    (n.is_finite() && n.len().is_finite() && n.len() > cadcraft_geom::EPS && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
 }
 
 /// The angles of an arc as written, in the plane `n` that is written. The reader turns the angles of
