@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{
     Drawing, Entity, EntityKind, EntityStore, MAX_MLINE_CUTS, MAX_MLINE_ELEMENTS, MAX_MLINE_VERTICES, MLine, MLineCaps, MLineCut, MLineElement,
     MLineJust, MLineStyle, MLineVertex, STANDARD_MLINE_STYLE,
@@ -294,8 +294,12 @@ fn read_style(tags: &[Tag]) -> Option<MLineStyle> {
             51 => st.start_caps.angle = t.f64().to_radians(),
             52 => st.end_caps.angle = t.f64().to_radians(),
             49 if st.elements.len() < MAX_MLINE_ELEMENTS => st.elements.push(MLineElement { offset: finite(t.f64()), ..MLineElement::default() }),
-            62 => {
-                let c = Color::from_aci(i16::try_from(t.i64()).unwrap_or(256));
+            // A true colour (420) follows the index nearest to it (62) and replaces it.
+            62 | 420 => {
+                let c = match t.code {
+                    62 => Color::from_aci(i16::try_from(t.i64()).unwrap_or(256)),
+                    _ => Color::True(Rgb::from_u32((t.i64() & 0xff_ffff) as u32)),
+                };
                 match st.elements.last_mut() {
                     Some(e) => e.color = c,
                     None => fill = c,
@@ -418,6 +422,12 @@ pub(crate) fn plan<'a>(d: &Drawing, every: impl Iterator<Item = &'a Entity>, mut
     Plan { dict, styles, names }
 }
 
+/// A colour of a style: its index (62) and, for a true colour, its RGB (420) as well.
+fn color_tags(c: Color) -> impl Iterator<Item = Tag> {
+    let rgb = if let Color::True(rgb) = c { Some(Tag::i(420, i64::from(rgb.to_u32()))) } else { None };
+    std::iter::once(Tag::i(62, i64::from(c.to_aci()))).chain(rgb)
+}
+
 /// The `ACAD_MLINESTYLE` dictionary (owned by the root dictionary `root`) and its styles.
 pub(crate) fn objects(plan: &Plan, root: &str) -> Vec<Tag> {
     let mut t = vec![Tag::s(0, "DICTIONARY"), Tag::s(5, plan.dict.clone()), Tag::s(330, root), Tag::s(100, "AcDbDictionary"), Tag::i(281, 1)];
@@ -437,13 +447,13 @@ pub(crate) fn objects(plan: &Plan, root: &str) -> Vec<Tag> {
             | caps(&s.end_caps, END_LINE, END_INNER, END_OUTER);
         t.push(Tag::i(70, flags));
         t.push(Tag::s(3, s.description.clone()));
-        t.push(Tag::i(62, i64::from(s.fill.unwrap_or(Color::ByLayer).to_aci())));
+        t.extend(color_tags(s.fill.unwrap_or(Color::ByLayer)));
         t.push(Tag::f(51, finite(s.start_caps.angle.to_degrees())));
         t.push(Tag::f(52, finite(s.end_caps.angle.to_degrees())));
         t.push(Tag::i(71, s.elements.len() as i64));
         for e in &s.elements {
             t.push(Tag::f(49, finite(e.offset)));
-            t.push(Tag::i(62, i64::from(e.color.to_aci())));
+            t.extend(color_tags(e.color));
             let lt = if e.linetype.trim().is_empty() { "BYLAYER".to_string() } else { e.linetype.to_ascii_uppercase() };
             t.push(Tag::s(6, if lt == "BYLAYER" || lt == "BYBLOCK" { lt } else { e.linetype.clone() }));
         }
