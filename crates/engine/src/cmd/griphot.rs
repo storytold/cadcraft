@@ -561,7 +561,7 @@ impl Interactive for GripEdit {
                     .take(500)
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
-                        if m.is_mirroring() && matches!(e.kind, EntityKind::MText(_)) {
+                        if m.is_mirroring() && matches!(e.kind, EntityKind::MText(_) | EntityKind::Text(_)) {
                             return mirror_preview(d, e, &m, s.anno_view());
                         }
                         let mut k = if m.is_mirroring() { d.anno_shown_in(e, s.anno_view()) } else { e.kind.clone() };

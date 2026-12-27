@@ -307,7 +307,8 @@ fn annotative_mtext(s: &mut Session, justify: &str) -> String {
 fn shown(s: &Session, h: &str, factor: f64) -> MText {
     let d = s.doc().unwrap();
     let e = d.model.iter().find(|e| e.handle.hex() == h).unwrap();
-    let EntityKind::MText(t) = d.anno_shown_in(e, Some(factor)) else { panic!("expected MTEXT") };
+    let cadcraft_doc::AnnoDraw::Scaled { factor, by } = d.anno_draw_in(e, Some(factor)) else { panic!("expected annotative text") };
+    let EntityKind::MText(t) = d.anno_placed(e, factor, by).kind else { panic!("expected MTEXT") };
     t
 }
 
@@ -346,6 +347,7 @@ fn check_preview(preview: &[cadcraft_doc::Entity], after: &MText) {
         panic!("expected an MTEXT preview")
     };
     assert!(t.insert.xy().dist(after.insert.xy()) < 1e-9 && (t.width - after.width).abs() < 1e-9);
+    assert!((t.height - after.height).abs() < 1e-9, "preview height {}, drawn height {}", t.height, after.height);
 }
 
 #[test]
@@ -437,6 +439,37 @@ fn mirror_previews_annotative_text_at_its_moved_position_and_size() {
 }
 
 #[test]
+fn grip_mirror_previews_the_scaled_style_height_of_an_imported_text() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true, "height": 2 })).unwrap();
+    let h = handle(&s.execute("text", &json!({ "at": [0, 0], "text": "A", "height": 2 })).unwrap());
+    let id = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    // The reader's placeholder must resolve to a paper height before multiplication by 50.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(id, |e| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!("expected TEXT") };
+            t.height = 1e-9;
+        })
+        .unwrap();
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    s.start_grip_edit(&[(id, 0)]).unwrap();
+    for _ in 0..4 {
+        s.cmdline("").unwrap();
+    }
+    let preview = s.preview(cadcraft_geom::Vec2::new(0.0, 100.0));
+    let height = preview
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some(t.height),
+            _ => None,
+        })
+        .expect("expected TEXT in grip preview");
+    assert!((height - 2.0 * 50.0).abs() < 1e-9, "preview height {height}");
+}
+
+#[test]
 fn grip_mirror_scales_the_style_height_before_flowing_columns() {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true, "height": 1 })).unwrap();
@@ -464,5 +497,6 @@ fn grip_mirror_scales_the_style_height_before_flowing_columns() {
     s.cmdline("10,100").unwrap();
     let after = shown(&s, &h, 50.0);
     assert!((after.insert.x + right - 20.0).abs() < 1e-9, "reflected insert {}, original right {right}", after.insert.x);
+    assert!((after.height - 50.0).abs() < 1e-9, "expected the scaled style height");
     check_preview(&preview, &after);
 }
