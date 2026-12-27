@@ -157,7 +157,11 @@ fn note_layers(e: &cadcraft_doc::Entity, set: &mut std::collections::HashSet<Str
 /// and that spells an earlier layer with letters of another case. `coming` are the objects about
 /// to be added.
 pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usize, coming: &[cadcraft_doc::Entity]) {
-    if d.layers.len() <= before {
+    // Nothing is scanned unless a name is spelled twice. Past the scan's limit a layer that
+    // objects are on could look unused, so all stay.
+    let mut seen = std::collections::HashSet::new();
+    let twice = d.layers.iter().enumerate().any(|(i, l)| !seen.insert(cadcraft_doc::name_key(&l.name)) && i >= before);
+    if !twice || !super::blocks::purge::scan_reads_everything(d) {
         return;
     }
     let mut on = object_layers(d);
@@ -172,8 +176,7 @@ pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usiz
     });
 }
 
-/// Whether `xdata` names a layer the drawing has lacked a way to make since it was accepted: one
-/// that has gone and is no layer name.
+/// Whether `xdata` names a layer that the drawing doesn't have and that can't be made.
 pub(crate) fn gone_xdata_layer(d: &cadcraft_doc::Drawing, xdata: &[cadcraft_doc::RawTag]) -> bool {
     cadcraft_doc::xdata_layer_names(xdata).any(|n| !can_make(n) && d.layer(n).is_none())
 }

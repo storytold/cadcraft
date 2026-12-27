@@ -609,6 +609,16 @@ mod tests {
         drop_unused_new(&mut d, &before, "Z");
         assert!(d.layers.iter().any(|l| l.name == "Late"));
         assert!(d.dim_styles.iter().any(|t| t.name == "Late"));
+        // Nor is a layer taken out as a second spelling: its objects may be past the limit too.
+        d.layers.push(cadcraft_doc::Layer { name: "Été".into(), ..Default::default() });
+        let own = d.layers.len();
+        d.layers.push(cadcraft_doc::Layer { name: "été".into(), ..Default::default() });
+        let mut on = (**filler.entities.iter().next().unwrap()).clone();
+        on.handle = Handle(0x5000);
+        on.common.layer = "été".into();
+        Arc::make_mut(d.blocks.get_mut("Z").unwrap()).entities.push(on);
+        crate::cmd::drop_xdata_respellings(&mut d, own, &[]);
+        assert!(d.layers.iter().any(|l| l.name == "été"));
     }
 
     #[test]

@@ -662,3 +662,36 @@ fn a_paste_brings_no_second_spelling_for_xdata() {
     assert_eq!(d.model.iter().count(), 1);
     assert_eq!(floors(d), ["Étage"]);
 }
+
+#[test]
+fn saving_an_edited_xref_brings_no_second_spelling_for_xdata() {
+    crate::refedit_xref::hooks();
+    // A host layer only XDATA names stays behind; one an object is on comes as on any save.
+    for on_it in [false, true] {
+        let dir = folder(if on_it { "respell-used" } else { "respell" });
+        let mut source = Session::new();
+        source.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+        line(&mut source);
+        let site = dir.0.join("site.dxf");
+        std::fs::write(&site, cadcraft_io::write(source.doc().unwrap(), &site).unwrap()).unwrap();
+        let host = dir.0.join("host.dxf");
+        std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), &host).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        let xref = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+        s.execute("layer.new", &json!({ "name": "étage" })).unwrap();
+        s.execute("refedit", &json!({ "handle": xref })).unwrap();
+        let h = line(&mut s);
+        name_layer(&mut s, &h, "étage");
+        if on_it {
+            s.execute("properties.set", &json!({ "handles": [h], "layer": "étage" })).unwrap();
+        }
+        s.execute("refclose", &json!({ "option": "save" })).unwrap();
+
+        let back = cadcraft_io::read(&std::fs::read(&site).unwrap(), &site).unwrap();
+        assert_eq!(values(&back, 1003), ["étage"]);
+        assert!(has_layer(&back, "Étage"));
+        assert_eq!(has_layer(&back, "étage"), on_it, "layers {:?}", back.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
+    }
+}

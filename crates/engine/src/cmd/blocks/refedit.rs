@@ -974,6 +974,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         }
         store.push(e);
     }
+    let own_layers = src.layers.len();
     bring_symbols(nd, src, &prefix, wanted, MAX_SYMBOLS)?;
     match &x.block {
         None => src.model = store,
@@ -986,6 +987,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
             }
         }
     }
+    // What XDATA alone names doesn't go beside a layer of the file spelled otherwise.
+    crate::cmd::drop_xdata_respellings(src, own_layers, &[]);
     Ok((dropped, added))
 }
 
