@@ -24,6 +24,9 @@ pub struct WorkItem {
     /// An imported object keeps its drawing handle and owning space until REFCLOSE Save moves it
     /// into the definition; one the edit created has no earlier space to leave.
     pub imported: bool,
+    /// Whether it is an image the edit attached (IMAGEATTACH), or a copy of one or of an imported image: its path is from
+    /// this drawing's folder, not from the xref's.
+    pub attached: bool,
 }
 
 /// An active in-place edit of a block reference. Never written to a file.

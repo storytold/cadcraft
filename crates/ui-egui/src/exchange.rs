@@ -41,6 +41,10 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
             .unwrap_or_else(|| no_picker(app, "PDFIMPORT", r#"pdfimport {"path": "plan.pdf", "page": 1}"#)),
         _ => app
             .pick_then(Pick::Save(format!("{stem}.svg")), |app, path| {
+                if cadcraft_doc::Format::from_path(&path) == Some(cadcraft_doc::Format::Svg) {
+                    export_svg_window(app, path);
+                    return Ok(Value::Null);
+                }
                 let params = version_params(&app.ui, &path);
                 app.run("export", params)
             })
@@ -162,6 +166,89 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     if *open {
         PDF_PENDING.with(|pending| *pending.borrow_mut() = Some(state));
+    }
+}
+
+/// A chosen SVG file and how the drawing is written to it.
+struct SvgExport {
+    /// The drawing the window was opened for; it is the one written even if another is shown now.
+    doc: Option<u64>,
+    path: String,
+    true_size: bool,
+    transparent: bool,
+    focus: bool,
+    error: Option<String>,
+}
+
+thread_local! {
+    static SVG_PENDING: std::cell::RefCell<Option<SvgExport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Open the Export SVG window for the file `path` and the active drawing.
+fn export_svg_window(app: &mut CadApp, path: String) {
+    let doc = app.session.state().ok().map(|s| s.uid);
+    SVG_PENDING.with(|pending| {
+        *pending.borrow_mut() = Some(SvgExport { doc, path, true_size: false, transparent: false, focus: true, error: None });
+    });
+    app.ui.dialog = Some("exportsvg".into());
+}
+
+/// Ask how to write the chosen SVG file: a picture to look at, or one a cutter reads at its size.
+pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let Some(mut state) = SVG_PENDING.with(|pending| pending.borrow_mut().take()) else {
+        *open = false;
+        return;
+    };
+    let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (mut export, mut cancel) = (false, false);
+    egui::Window::new(crate::tl!("Export SVG")).id(egui::Id::unique("cc_svg_export")).open(open).collapsible(false).resizable(false).show(
+        ctx,
+        |ui| {
+            ui.label(&name);
+            ui.checkbox(&mut state.true_size, crate::tl!("True size for a laser cutter or CAM"));
+            ui.indent("cc_svg_true_size", |ui| {
+                ui.weak(crate::tl!("In millimetres, without a margin, and only the layers that plot."));
+            });
+            ui.checkbox(&mut state.transparent, crate::tl!("Transparent background"));
+            if let Some(error) = &state.error {
+                let t = crate::theme::Tokens::get();
+                let shown = ui.label(egui::RichText::new(crate::tf!("Export failed: {error}", error = error)).color(t.warn));
+                // Focus stays on the Export SVG button, so the failure is announced.
+                ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
+            }
+            ui.horizontal(|ui| {
+                let button = ui.button(crate::tl!("Export SVG"));
+                if state.focus {
+                    button.request_focus();
+                    state.focus = false;
+                }
+                export = button.clicked();
+                cancel = ui.button(crate::tl!("Cancel")).clicked();
+            });
+        },
+    );
+    if crate::framework::escape_pressed(ctx) {
+        cancel = true;
+    }
+    if export && !cancel {
+        let background = if state.transparent { "transparent" } else { "white" };
+        let params = json!({ "path": state.path, "trueSize": state.true_size, "background": background });
+        let index = state.doc.and_then(|uid| app.session.docs.iter().position(|d| d.uid == uid));
+        let result = match index {
+            None => Err(crate::tl!("The drawing this window was opened for is closed; nothing was exported.").to_string()),
+            Some(i) if i != app.session.active => app.run("document.switch", json!({ "index": i })).and_then(|_| app.run("export", params)),
+            Some(_) => app.run("export", params),
+        };
+        match result {
+            Ok(_) => *open = false,
+            Err(error) => state.error = Some(error),
+        }
+    }
+    if cancel {
+        *open = false;
+    }
+    if *open {
+        SVG_PENDING.with(|pending| *pending.borrow_mut() = Some(state));
     }
 }
 

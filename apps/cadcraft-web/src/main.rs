@@ -143,12 +143,13 @@ mod web {
         // The same writers, with what an image draws short of the drawing (dashed lines past the
         // dash limit), so EXPORT, SAVEAS and PLOT can say so.
         cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-            write: |d, name, background| {
-                let background = match background {
+            write: |d, name, options| {
+                let background = match options.background {
                     cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
                     cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
                 };
-                cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+                cadcraft_io::write_framed_noted_with_svg(d, name, None, cadcraft_io::svg::SvgOptions { background, true_size: options.true_size })
+                    .map_err(|e| e.to_string())
             },
             plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
         });

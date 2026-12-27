@@ -1,5 +1,5 @@
-//! Raster images (IMAGEATTACH, IMAGE). An IMAGE entity names its file; the pixels are decoded
-//! when the drawing opens or the image is attached and kept with the open drawing
+//! Raster images (IMAGEATTACH, IMAGE, IMAGEADJUST). An IMAGE entity names its file; the pixels
+//! are decoded when the drawing opens or the image is attached and kept with the open drawing
 //! ([`Drawing::rasters`]), never in the file. An image whose file can't be found or read stays in
 //! the drawing as a crossed-out frame.
 
@@ -7,19 +7,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Image, Raster};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, Image, Raster};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
+pub(crate) mod adjust;
 mod paste;
+mod world;
 
+use super::blocks::xref::load::Outcome;
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
 use crate::image_lock::{self, ImageStore};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most image files loaded per drawing.
-const MAX_IMAGE_FILES: usize = 1000;
+pub(crate) const MAX_IMAGE_FILES: usize = 1000;
 /// Largest image file read (bytes).
 const MAX_IMAGE_BYTES: u64 = 256 << 20;
 /// Longest base64 text taken for `data`: what a file of [`MAX_IMAGE_BYTES`] encodes to.
@@ -44,11 +47,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "{path: PNG/JPEG/BMP/TIFF file (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
              (instead of reading `path`), at?: [x,y] lower-left corner (default 0,0), scale?: number (default 1: the image is one drawing unit \
              wide), width?: width in drawing units (instead of `scale`), dpi?: positive resolution (instead of width/scale), \
-             autoDpi?: use file resolution with dpi as fallback, unitMm?: millimetres per drawing unit (default 1), \
-             rotation? (degrees), name? (default: the file name)} → {name, handle, \
-             path, pixels: [w, h], size: [w, h]}",
+             autoDpi?: use file resolution with dpi as fallback, unitMm?: millimetres per drawing unit (default 1), rotation? (degrees), \
+             worldFile?: true (the .jgw, .pgw, .tfw, .bpw or .wld file beside the image; not with `data`) | path of a world file (instead of `at`, \
+             `scale`, `width`, DPI sizing and `rotation`: places the image by its coordinates, as they are, with no change of coordinate system), \
+             name? (default: the file name)} → {name, handle, path, pixels: [w, h], size: [w, h], worldFile?: the file read, \
+             at?: [x,y] the lower-left corner it gives, warnings?}",
         ),
         paste::spec(),
+        adjust::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
             .menu(&["Insert", "Raster Images"])
             .alias(&["im"])
@@ -86,19 +92,10 @@ fn run_imageedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let EntityKind::Image(old) = &e.kind else { return Err(bad(CMD, "object is not a raster image")) };
     let mut image = old.clone();
-    let percent = |key: &str, current: u8| -> Result<u8> {
-        match p.get(key) {
-            None => Ok(current),
-            Some(v) => v
-                .as_f64()
-                .filter(|n| (0.0..=100.0).contains(n))
-                .map(|n| n.round() as u8)
-                .ok_or_else(|| bad(CMD, format!("`{key}` must be a number between 0 and 100"))),
-        }
+    let percent = |key: &str| -> Result<Option<u8>> {
+        p.get(key).map(|v| adjust::percent(v).ok_or_else(|| bad(CMD, format!("`{key}` must be a number between 0 and 100")))).transpose()
     };
-    image.brightness = percent("brightness", image.brightness)?;
-    image.contrast = percent("contrast", image.contrast)?;
-    image.fade = percent("fade", image.fade)?;
+    adjust::ImageSettings { brightness: percent("brightness")?, contrast: percent("contrast")?, fade: percent("fade")? }.write(&mut image);
     if let Some(v) = p.get("transparency") {
         let enabled = v.as_bool().ok_or_else(|| bad(CMD, "`transparency` must be boolean"))?;
         if enabled {
@@ -192,10 +189,14 @@ fn images(d: &Drawing) -> impl Iterator<Item = &Image> {
 }
 
 /// The image files `d` names, each once, in the order they are first used.
-fn paths(d: &Drawing) -> Vec<String> {
+pub(crate) fn paths(d: &Drawing) -> Vec<String> {
+    distinct_paths(images(d))
+}
+
+fn distinct_paths<'a>(images: impl Iterator<Item = &'a Image>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
-    for i in images(d) {
+    for i in images {
         if !i.path.trim().is_empty() && seen.insert(i.path.as_str()) {
             paths.push(i.path.clone());
         }
@@ -211,11 +212,16 @@ fn full_path(path: &str) -> bool {
     std::path::Path::new(path.trim()).is_absolute() || b.starts_with(b"\\\\") || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
 }
 
-/// The contents of the image file saved as `path` in a drawing at `host`.
-fn read_file(path: &str, host: Option<&str>) -> std::result::Result<Vec<u8>, String> {
+/// The contents of the image file saved as `path` in a drawing at `host`. The loaders share `searches`, the folders that
+/// may still be searched for a name in other letter case.
+fn read_file(path: &str, host: Option<&str>, searches: &Mutex<usize>) -> std::result::Result<Vec<u8>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let file = super::blocks::xref::find_file(path, host).ok_or_else(|| {
+        use super::blocks::xref::find_file_within;
+        // The one name that is not there waits for its turn to search, not the files found as they are spelled.
+        let file = find_file_within(path, host, &mut 0)
+            .or_else(|| find_file_within(path, host, &mut searches.lock().unwrap_or_else(PoisonError::into_inner)));
+        let file = file.ok_or_else(|| {
             // An unsaved drawing has no folder for a relative path to be relative to.
             if host.is_none() && !full_path(path) { "file not found (save the drawing first, or give a full path)" } else { "file not found" }
         })?;
@@ -232,7 +238,7 @@ fn read_file(path: &str, host: Option<&str>) -> std::result::Result<Vec<u8>, Str
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (path, host);
+        let _ = (path, host, searches);
         Err("files are not available on the web".into())
     }
 }
@@ -294,7 +300,8 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     // The pictures of the OLE objects count against the same memory limit as the image files.
-    notes.extend(load_missing(&paths, st.path.as_deref(), &mut rasters, ole_bytes));
+    let files: Vec<(&str, Option<&str>)> = paths.iter().map(|p| (p.as_str(), st.path.as_deref())).collect();
+    notes.extend(load_missing(&files, &mut rasters, ole_bytes, MAX_IMAGE_FILES));
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -418,19 +425,184 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
     }
 }
 
-/// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
-/// `host`. Returns one message per file that could not be loaded.
-fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters, already: u64) -> Vec<String> {
+/// The image files of the xrefs of one load.
+pub(crate) struct XrefImages {
+    /// The folders that may still be searched for a name in other letter case.
+    searches: usize,
+    /// Each file found, by its full name, with the drawing it was found from. That drawing's place says what may be read:
+    /// one on a network share, which only the user can choose, may show files of that share.
+    found: BTreeMap<String, Arc<str>>,
+}
+
+impl Default for XrefImages {
+    fn default() -> Self {
+        Self { searches: MAX_IMAGE_FILES, found: BTreeMap::new() }
+    }
+}
+
+/// The pictures the xrefs just loaded, reloaded or saved back (`out`) brought into `d`, a drawing at `host`: their image
+/// files, and those of their OLE objects ([`load_pictures_of`]). An image none of the xrefs found (`images`) is looked for
+/// from `host`, as an image of `d` itself is. Returns one message per file that could not be loaded.
+pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<&str>, images: XrefImages) -> Vec<String> {
+    load_pictures_of(d);
+    let loaded = out.iter().filter(|o| !o.name.is_empty() && o.status == cadcraft_doc::XrefStatus::Loaded);
+    let loaded: BTreeSet<String> = loaded.map(|o| o.name.to_ascii_lowercase()).collect();
+    let of_them = |b: &Block| b.name.split('|').next().is_some_and(|n| loaded.contains(&n.to_ascii_lowercase()));
+    let shown = d.blocks.values().filter(|b| of_them(b)).flat_map(|b| b.entities.iter());
+    let paths = distinct_paths(shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }));
+    let from = |path: &str| images.found.get(path).map(AsRef::as_ref).or(host);
+    let files: Vec<(&str, Option<&str>)> = paths.iter().map(|p| (p.as_str(), from(p))).collect();
+    let mut rasters = d.rasters.clone();
+    let already = rasters.bytes();
+    let notes = load_missing(&files, &mut rasters, already, images.searches);
+    d.rasters = rasters;
+    notes
+}
+
+/// Load the image files `added` and the OLE pictures that came into `d`, a drawing at `host`, with
+/// objects of another drawing. Returns one message for each that could not be loaded.
+pub(crate) fn load_added(d: &mut Drawing, added: &[String], host: Option<&str>) -> Vec<String> {
+    let mut rasters = d.rasters.clone();
+    let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
+    let files: Vec<(&str, Option<&str>)> = added.iter().map(|p| (p.as_str(), host)).collect();
+    notes.extend(load_missing(&files, &mut rasters, bytes, MAX_IMAGE_FILES));
+    d.rasters = rasters;
+    notes
+}
+
+/// The image files loaded in `d` that its xrefs `names` show.
+pub(crate) fn loaded_in(d: &Drawing, names: &[String]) -> BTreeSet<String> {
+    if d.rasters.is_empty() {
+        return BTreeSet::new();
+    }
+    let names: BTreeSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let of_them = |b: &Block| b.name.split('|').next().is_some_and(|n| names.contains(&n.to_lowercase()));
+    let shown = d.blocks.values().filter(|b| of_them(b)).flat_map(|b| b.entities.iter());
+    let paths = shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(&i.path) } else { None });
+    paths.filter(|p| d.rasters.get(p).is_some()).cloned().collect()
+}
+
+/// Drop the loaded image files `files` that no image of `d` shows any more: they count against what a drawing may load.
+pub(crate) fn let_go(d: &mut Drawing, mut files: BTreeSet<String>) {
+    if files.is_empty() {
+        return;
+    }
+    for i in images(d) {
+        files.remove(&i.path);
+    }
+    for f in files {
+        d.rasters.remove(&f);
+    }
+}
+
+/// The images of `d`, the drawing in `file`, whose files are found from there: each path with the file's full one, with no more
+/// than `searches` of folders for a name in other letter case.
+fn full_names(d: &Drawing, file: Option<&str>, searches: &mut usize) -> BTreeMap<String, String> {
+    let mut find = |path: &str| super::blocks::xref::find_file_within(path, file, searches)?.to_str().map(str::to_string);
+    paths(d).into_iter().filter_map(|path| Some((path.clone(), find(&path)?))).collect()
+}
+
+/// Whether `name`, saved in the drawing in `source`, reaches `file` by the place it names (or is `file` itself, a picture
+/// that is gone), not only by the bare file name beside that drawing, which finds another file once one appears at the place.
+pub(crate) fn names_directly(name: &str, file: &str, source: &str) -> bool {
+    name == file || place(name, Some(source)).and_then(|p| Some(p.to_str()?.to_lowercase() == file.to_lowercase())) == Some(true)
+}
+
+/// The place `path`, saved in the drawing in `file`, names, whether or not there is a file.
+fn place(path: &str, file: Option<&str>) -> Option<std::path::PathBuf> {
+    crate::doc_path::resolve(path, file.map(std::path::Path::new)).ok()
+}
+
+fn put_path(e: &mut Entity, path: String) {
+    if let EntityKind::Image(i) = &mut e.kind {
+        i.path = path;
+    }
+}
+
+/// Give each image of `d` whose file `names` has the name there.
+fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
+    if names.is_empty() {
+        return;
+    }
+    let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).filter(|n| **n != i.path).cloned() } else { None };
+    d.model.modify_each(new, put_path);
+    for b in d.blocks.values_mut().filter(|b| b.entities.iter().any(|e| new(e).is_some())) {
+        Arc::make_mut(b).entities.modify_each(new, put_path);
+    }
+}
+
+/// Name in full the images of `d`, read from `file` to be shown in another drawing as an xref: from the folder of that one
+/// a relative path is another file, or none. `images` is shared by the xrefs of one load.
+pub(crate) fn name_in_full(d: &mut Drawing, file: &str, images: &mut XrefImages) {
+    let names = full_names(d, Some(file), &mut images.searches);
+    let from: Arc<str> = file.into();
+    for full in names.values() {
+        images.found.entry(full.clone()).or_insert_with(|| from.clone());
+    }
+    rename_files(d, &names);
+}
+
+/// The reverse, for `d` (a drawing at `host`) before the objects of its block `block` are written into `source`, an xref's
+/// drawing as read from `file`: images are named in full, or as the file names the same picture by the place that name
+/// says (a name that finds it only beside the drawing is not that picture's name). Those of the block in
+/// `own` came from the file and still show what they did, so they get the name given there, the file's own, whether or
+/// not the picture can be found now.
+pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str, block: &str, own: &BTreeMap<Handle, String>) {
+    // A picture that is gone goes by the place its path says.
+    let full = |found: &BTreeMap<String, String>, path: &str, from: Option<&str>| {
+        found.get(path).cloned().or_else(|| place(path, from)?.to_str().map(str::to_string))
+    };
+    // Each drawing has searches of its own: names that are gone from one must not hide the files of the other.
+    let in_source = full_names(source, Some(file), &mut { MAX_IMAGE_FILES });
+    let mut theirs: BTreeMap<String, String> = BTreeMap::new();
+    // Each name there with its file: one picture can have several.
+    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
+    let mut gone: BTreeSet<String> = BTreeSet::new();
+    for path in paths(source) {
+        if !in_source.contains_key(&path) {
+            gone.insert(path.clone());
+        }
+        if let Some(f) = full(&in_source, &path, Some(file)) {
+            spelled.insert(path.clone(), f.clone());
+            if names_directly(&path, &f, file) {
+                theirs.entry(f).or_insert(path);
+            }
+        }
+    }
+    let here = full_names(d, host, &mut { MAX_IMAGE_FILES });
+    let name = |path: String| {
+        // Gone here and there under one name: nothing tells the two apart.
+        if !here.contains_key(&path) && gone.contains(&path) {
+            return None;
+        }
+        let f = full(&here, &path, host)?;
+        if spelled.get(&path) == Some(&f) {
+            return None;
+        }
+        Some((path, theirs.get(&f).cloned().unwrap_or(f)))
+    };
+    let names = paths(d).into_iter().filter_map(name).collect();
+    rename_files(d, &names);
+    let key = super::blocks::block_entry(d, block).map(|(key, _)| key.clone());
+    if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
+        Arc::make_mut(b).entities.modify_each(|e| own.get(&e.handle).cloned(), put_path);
+    }
+}
+
+/// Read and decode into `rasters` the image files that are not in it yet: each of `files` is a path and the drawing it is
+/// looked for from. No more than `searches` folders are searched for a name in other letter case. Returns one message per
+/// file that could not be loaded.
+fn load_missing(files: &[(&str, Option<&str>)], rasters: &mut cadcraft_doc::Rasters, already: u64, searches: usize) -> Vec<String> {
     let mut notes = Vec::new();
-    let mut missing: Vec<&str> = paths.iter().map(String::as_str).filter(|p| rasters.get(p).is_none()).collect();
+    let mut missing: Vec<(&str, Option<&str>)> = files.iter().copied().filter(|(path, _)| rasters.get(path).is_none()).collect();
     if missing.len() > MAX_IMAGE_FILES {
         missing.truncate(MAX_IMAGE_FILES);
         notes.push(format!("Images: only the first {MAX_IMAGE_FILES} image files are loaded"));
     }
-    let decoded = decode_files(&missing, host, already);
+    let decoded = decode_files(&missing, already, searches);
     // Kept in the order the drawing uses them, up to the memory limit.
     let mut kept_bytes = already;
-    for (path, result) in missing.iter().zip(decoded) {
+    for ((path, _), result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
                 kept_bytes = kept_bytes.saturating_add(bytes_of(&r));
@@ -450,20 +622,21 @@ fn over_limit(path: &str) -> String {
     format!("Image {path}: not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20)
 }
 
-/// Read and decode the image files `paths` of a drawing at `host`, a few at a time (decoding is
-/// what opening a drawing with large images waits for). The results are in the order of `paths`.
-fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::result::Result<Raster, String>> {
+/// Read and decode the image `files`, each a path and the drawing it is looked for from, a few at a time (decoding is
+/// what opening a drawing with large images waits for). The results are in the order of `files`.
+fn decode_files(files: &[(&str, Option<&str>)], already: u64, searches: usize) -> Vec<std::result::Result<Raster, String>> {
     // Decoded bytes so far (`already` are kept from elsewhere), shared by the loaders: past the limit no further file is
     // started.
     let budget = Budget { spent: Mutex::new(Spent { decoded: already, decoding: 0 }), ..Budget::default() };
-    let load = |path: &str| -> std::result::Result<Raster, String> {
+    let searches = Mutex::new(searches);
+    let load = |(path, host): (&str, Option<&str>)| -> std::result::Result<Raster, String> {
         let mut decoding = budget.start().ok_or_else(|| format!("not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20))?;
-        let r = read_file(path, host).and_then(|bytes| decode(&bytes))?;
+        let r = read_file(path, host, &searches).and_then(|bytes| decode(&bytes))?;
         decoding.bytes = bytes_of(&r);
         Ok(r)
     };
-    let mut results: Vec<Option<std::result::Result<Raster, String>>> = paths.iter().map(|_| None).collect();
-    let loaders = loader_count(paths.len());
+    let mut results: Vec<Option<std::result::Result<Raster, String>>> = files.iter().map(|_| None).collect();
+    let loaders = loader_count(files.len());
     if loaders > 1 {
         // Each loader takes the next file nobody has started.
         let next = AtomicUsize::new(0);
@@ -474,8 +647,8 @@ fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::re
                 let mut done = Vec::new();
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else { break };
-                    done.push((index, load(path)));
+                    let Some(file) = files.get(index) else { break };
+                    done.push((index, load(*file)));
                 }
                 done
             })
@@ -491,7 +664,7 @@ fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::re
         }
     }
     // One loader, or files a loader that could not start or finish left behind.
-    results.into_iter().zip(paths).map(|(result, path)| result.unwrap_or_else(|| load(path))).collect()
+    results.into_iter().zip(files).map(|(result, file)| result.unwrap_or_else(|| load(*file))).collect()
 }
 
 /// The decoded bytes the loaders of one drawing share.
@@ -669,34 +842,32 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     if path.len() > MAX_PATH {
         return Err(bad(ID, "`path` is too long"));
     }
-    let mut place = placement(p)?;
-    let dpi = physical_sizing(p)?;
+    let place = requested_place(p)?;
     if p.get("name").is_some_and(|n| !(n.is_null() || n.is_string())) {
         return Err(bad(ID, "`name` must be text"));
     }
     let raster = pixels(s, p, &path)?;
     let (w, h) = (f64::from(raster.width()), f64::from(raster.height()));
-    let used_dpi = dpi.map(|(fallback, automatic, unit_mm)| {
-        // Retain square drawing pixels: the horizontal resolution determines the physical width,
-        // including when the file records different resolutions on its axes.
-        let metadata = if automatic { raster.dpi() } else { None };
-        let resolution = metadata.map_or(fallback, |d| d[0]);
-        place.width = w / resolution * 25.4 / unit_mm;
-        (resolution, automatic, metadata.is_some())
-    });
-    // One pixel in drawing units, along the image's bottom edge (`u`) and its left edge (`v`).
-    let pixel = place.width / w;
-    let u = Vec2::from_angle(place.rotation) * pixel;
-    let v = u.perp();
-    if !(pixel.is_normal() && (pixel * h).is_normal() && u.x.is_finite() && u.y.is_finite()) {
-        return Err(bad(ID, "the image would be too small or too large to draw"));
-    }
+    let (frame, placed, used_dpi) = match place {
+        Place::Given(mut place, dpi) => {
+            let used_dpi = dpi.map(|sizing| apply_physical_sizing(&mut place, &raster, w, sizing));
+            (place.frame(w, h)?, None, used_dpi)
+        }
+        Place::World(which) => {
+            let placed = world::place(s.state()?.path.as_deref(), &path, which, w, h)?;
+            // After the world file is read, so that a change up to then is seen.
+            if p.get("data").is_none() {
+                check_unchanged(s, &path)?;
+            }
+            (placed.frame, Some(placed), None)
+        }
+    };
     let wanted = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
     let name = def_name(s.doc()?, &path, &wanted);
     let image = Image {
-        insert: place.at.to3(0.0),
-        u: u.to3(0.0),
-        v: v.to3(0.0),
+        insert: frame.insert.to3(0.0),
+        u: frame.u.to3(0.0),
+        v: frame.v.to3(0.0),
         size: Vec2::new(w, h),
         path: path.clone(),
         name: name.clone(),
@@ -704,21 +875,76 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.doc_mut()?.rasters.insert(&path, raster);
     let handle = s.add_entity(EntityKind::Image(image))?;
-    if let Some((resolution, automatic, metadata)) = used_dpi {
-        let source = if metadata {
-            "file metadata"
-        } else if automatic {
-            "fallback"
-        } else {
-            "specified resolution"
-        };
-        s.echo(format!("Image resolution: {resolution:.2} DPI ({source})"));
+    if let Some(message) = used_dpi {
+        s.echo(message);
     }
-    Ok(json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": [place.width, pixel * h] }))
+    let mut r = json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": frame.size });
+    if let Some(placed) = placed {
+        r["worldFile"] = json!(placed.file);
+        r["at"] = json!([frame.insert.x, frame.insert.y]);
+        if let Some(warning) = placed.warning {
+            r["warnings"] = json!([warning]);
+            s.echo(warning);
+        }
+    }
+    Ok(r)
+}
+
+/// An image's place in the drawing.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The lower-left corner.
+    insert: Vec2,
+    /// One pixel in drawing units along the image's bottom edge, and along its left edge.
+    u: Vec2,
+    v: Vec2,
+    /// The lengths of those edges.
+    size: [f64; 2],
+}
+
+/// What places the image: a world file (`worldFile`), or the caller's numbers.
+enum Place<'a> {
+    World(&'a Value),
+    Given(Placement, Option<PhysicalSizing>),
+}
+
+/// The fallback DPI, whether to read the file's DPI, and millimetres per drawing unit.
+type PhysicalSizing = (f64, bool, f64);
+
+fn requested_place(p: &Value) -> Result<Place<'_>> {
+    let world = p.get("worldFile").filter(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    if let Some(which) = world {
+        if let Some(key) =
+            ["at", "scale", "width", "rotation", "dpi", "autoDpi", "unitMm"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+        {
+            return Err(bad(ID, format!("`{key}` can't be given with `worldFile`, which places the image")));
+        }
+        if which == &Value::Bool(true) && p.get("data").is_some() {
+            return Err(bad(ID, "with `data`, `worldFile` must be the path of the world file"));
+        }
+        Ok(Place::World(which))
+    } else {
+        Ok(Place::Given(placement(p)?, physical_sizing(p)?))
+    }
+}
+
+/// Refuse a world file for an image the drawing loaded earlier whose file holds another picture now: the drawing still
+/// shows the earlier one. A file that is gone has nothing newer to be about.
+fn check_unchanged(s: &Session, path: &str) -> Result<()> {
+    let Some(loaded) = s.doc()?.rasters.get(path) else { return Ok(()) };
+    let host = s.state()?.path.as_deref();
+    if super::blocks::xref::find_file(path, host).is_none() {
+        return Ok(());
+    }
+    let now = read_file(path, host, &Mutex::new(1)).and_then(|bytes| decode(&bytes)).map_err(|e| bad(ID, format!("{path}: {e}")))?;
+    if (now.width(), now.height()) == (loaded.width(), loaded.height()) && now.rgba() == loaded.rgba() {
+        return Ok(());
+    }
+    Err(bad(ID, format!("{path}: the file has changed since this drawing loaded it; save the drawing and open it again, then attach the image")))
 }
 
 /// Opt-in physical sizing. Existing calls without DPI keep their one-unit default.
-fn physical_sizing(p: &Value) -> Result<Option<(f64, bool, f64)>> {
+fn physical_sizing(p: &Value) -> Result<Option<PhysicalSizing>> {
     let Some(value) = p.get("dpi") else {
         if p.get("autoDpi").is_some() || p.get("unitMm").is_some() {
             return Err(bad(ID, "`dpi` is required for physical sizing"));
@@ -738,6 +964,21 @@ fn physical_sizing(p: &Value) -> Result<Option<(f64, bool, f64)>> {
     Ok(Some((fallback, automatic, unit_mm)))
 }
 
+/// The horizontal file resolution determines the width; drawing pixels stay square.
+fn apply_physical_sizing(place: &mut Placement, raster: &Raster, w: f64, (fallback, automatic, unit_mm): PhysicalSizing) -> String {
+    let metadata = if automatic { raster.dpi() } else { None };
+    let resolution = metadata.map_or(fallback, |d| d[0]);
+    place.width = w / resolution * 25.4 / unit_mm;
+    let source = if metadata.is_some() {
+        "file metadata"
+    } else if automatic {
+        "fallback"
+    } else {
+        "specified resolution"
+    };
+    format!("Image resolution: {resolution:.2} DPI ({source})")
+}
+
 /// Where and how large IMAGEATTACH puts the image.
 struct Placement {
     /// The lower-left corner.
@@ -746,6 +987,18 @@ struct Placement {
     rotation: f64,
     /// The image's width in drawing units.
     width: f64,
+}
+
+impl Placement {
+    /// The frame of an image of `w` by `h` pixels.
+    fn frame(&self, w: f64, h: f64) -> Result<Frame> {
+        let pixel = self.width / w;
+        let u = Vec2::from_angle(self.rotation) * pixel;
+        if !(pixel.is_normal() && (pixel * h).is_normal() && u.x.is_finite() && u.y.is_finite()) {
+            return Err(bad(ID, "the image would be too small or too large to draw"));
+        }
+        Ok(Frame { insert: self.at, u, v: u.perp(), size: [self.width, pixel * h] })
+    }
 }
 
 /// `at`, `rotation` and the width (`width`, else `scale`: an image is one unit wide at scale 1).
@@ -803,7 +1056,7 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
                 return Ok(loaded.clone());
             }
             let host = s.state()?.path.clone();
-            read_file(path, host.as_deref()).map_err(|e| bad(ID, format!("{path}: {e}")))?
+            read_file(path, host.as_deref(), &Mutex::new(1)).map_err(|e| bad(ID, format!("{path}: {e}")))?
         }
     };
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
@@ -980,9 +1233,18 @@ fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
         .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-/// Whether a lock change on this target is allowed (not a linked drawing or outside a REFEDIT
-/// working set). Checked for every target before any target is written.
+/// Whether a lock change on this target is allowed (not a linked drawing, a host layout while the
+/// Block Editor is editing a block definition, or outside a REFEDIT working set). Checked for
+/// every target before any target is written.
 fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
+    if matches!(store, ImageStore::Paper(_))
+        && let Some(block) = s.state()?.edited_key()
+    {
+        return Err(bad(
+            LOCK_ID,
+            format!("Cannot change a layout image's lock while the Block Editor is editing \"{block}\"; close it first (BCLOSE)."),
+        ));
+    }
     if let Some(r) = s.doc()?.refedit.as_ref() {
         if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
             return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
@@ -998,6 +1260,22 @@ fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
         return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
     }
     Ok(())
+}
+
+/// Refuse new locks that a save would lose, naming the first few such images and how many more
+/// there are, as [`image_lock::refusal`] does. Checked before any target is written.
+fn check_lock_room<'a>(d: &Drawing, targets: impl Iterator<Item = &'a LockTarget>) -> Result<()> {
+    let full: Vec<Handle> = targets
+        .filter(|t| image_lock::entity_in(d, &t.store, t.handle).is_some_and(|e| !image_lock::has_room_for_lock(&e)))
+        .map(|t| t.handle)
+        .collect();
+    if full.is_empty() {
+        return Ok(());
+    }
+    let (images, hold) = if full.len() == 1 { ("image", "holds") } else { ("images", "hold") };
+    let (names, max) = (image_lock::name_list(&full), cadcraft_doc::MAX_XDATA_GROUPS);
+    let why = format!("{images} {names} {hold} so much data of other applications (xdata) that a lock would be lost on saving");
+    Err(bad(LOCK_ID, format!("Nothing was locked: {why}. An object can have {max} xdata groups, and the lock takes 2.")))
 }
 
 /// Lock or unlock through copy-on-write. The state is read first: `doc_mut` is copy-on-write, so
@@ -1070,6 +1348,10 @@ fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize,
     let free = n - held;
     for (t, _) in targets.iter().zip(&on_locked_layer).filter(|(_, h)| !**h) {
         check_lock_change(s, &t.store, t.handle)?;
+    }
+    if want {
+        let new = targets.iter().zip(&states).zip(&on_locked_layer).filter(|((_, was), held)| !**was && !**held);
+        check_lock_room(s.doc()?, new.map(|((t, _), _)| t))?;
     }
     let mut changed_count = 0usize;
     for ((t, was), _) in targets.iter().zip(states.iter()).zip(&on_locked_layer).filter(|(_, h)| !**h) {
@@ -1293,7 +1575,7 @@ mod tests {
     #[test]
     fn decode_files_finishes_when_every_file_fails() {
         let paths = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png"];
-        let results = decode_files(&paths, None, 0);
+        let results = decode_files(&paths.map(|p| (p, None)), 0, 0);
         assert_eq!(results.len(), paths.len());
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
     }
@@ -1323,10 +1605,10 @@ mod tests {
     /// started, and the refusal says why (not that the file is missing).
     #[test]
     fn bytes_kept_by_ole_pictures_count_against_the_image_limit() {
-        let results = decode_files(&["a.png"], None, MAX_LOADED_BYTES + 1);
+        let results = decode_files(&[("a.png", None)], MAX_LOADED_BYTES + 1, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(reason.contains("more than"), "{reason}");
-        let results = decode_files(&["a.png"], None, 0);
+        let results = decode_files(&[("a.png", None)], 0, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(!reason.contains("more than"), "{reason}");
     }

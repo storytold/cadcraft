@@ -1,4 +1,6 @@
-use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Session, Space, Vec2, cmd, select};
+use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Session, Space, Vec2, Vec3, cmd, select};
+use cadcraft_doc::EntityKind;
+use cadcraft_geom::Mat4;
 
 impl Session {
     // ---------------- picking without a command ----------------
@@ -46,9 +48,9 @@ impl Session {
         // The rounding a twist set as an angle in degrees carries.
         let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
         Ok(if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
-            select::select_window_in(self.doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+            select::select_window_in(&*self.pick_doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
         } else {
-            select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            select::select_turned_window_in(&*self.pick_doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
         })
     }
 
@@ -99,7 +101,7 @@ impl Session {
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        match select::pick_in(self.doc()?, &space, self.viewport_frozen(), p, ap) {
+        match select::pick_in(&*self.pick_doc()?, &space, self.viewport_frozen(), p, ap) {
             Some(h) => self.idle_pick(h, shift),
             None => {
                 self.pending_window = Some(PendingWindow { corner: p, during_command: false });
@@ -153,7 +155,7 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        self.doc().map(|d| select::pick_all_in(d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
+        self.pick_doc().map(|d| select::pick_all_in(&d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping
@@ -232,16 +234,49 @@ impl Session {
         }
         // The viewport shows model space only: its frozen layers hide nothing on the sheet.
         let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in(d, space, frozen, p, aperture))
+        Ok(select::pick_in(&*self.pick_doc()?, space, frozen, p, aperture))
     }
 }
 
 /// An object's DXF group 10 point: the first point of its entity list, or its first grip where
-/// entity lists are not built in.
+/// entity lists are not built in. An arc's is its centre as the drawing holds it: the writer gives
+/// one facing down as seen from below, which is not where the arc lies.
 pub(crate) fn group_10(d: &Drawing, e: &Entity) -> Option<Vec2> {
+    if let cadcraft_doc::EntityKind::Arc(a) = &e.kind {
+        return Some(a.center.xy());
+    }
     let Some(codec) = cmd::file::entity_codec() else { return e.kind.grips().first().copied() };
     let (_, tags) = (codec.groups)(d, e);
     let i = tags.iter().position(|t| t.code == 10)?;
     let y = tags.get(i + 1).filter(|t| t.code == 20)?;
-    Some(Vec2::new(tags[i].value.as_f64(), y.value.as_f64()))
+    let p = Vec2::new(tags[i].value.as_f64(), y.value.as_f64());
+    // A circle, arc, solid or trace in a tilted plane is listed in that plane's own coordinates, with
+    // its normal (210): the point the pick stands at is the world one.
+    if !matches!(e.kind, EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::Solid(_) | EntityKind::Trace(_)) {
+        return Some(p);
+    }
+    let get = |code: i32| tags.iter().find(|t| t.code == code).map(|t| t.value.as_f64());
+    let (Some(nx), Some(ny), Some(nz)) = (get(210), get(220), get(230)) else { return Some(p) };
+    let z = tags.get(i + 2).filter(|t| t.code == 30).map_or(0.0, |t| t.value.as_f64());
+    let w = Mat4::ocs(Vec3::new(nx, ny, nz)).apply(Vec3::new(p.x, p.y, z));
+    Some(Vec2::new(w.x, w.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::file::{EntityCodec, set_entity_codec};
+
+    #[test]
+    fn a_tilted_circle_is_named_at_its_world_centre() {
+        set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::new(3.0, -5.0, 4.0), radius: 2.0 })).unwrap();
+        let d = s.doc().unwrap();
+        let mut e = (**d.entity(h).unwrap()).clone();
+        // Plane normal (0,-1,0): object (3,4,5) is world (3,-5,4).
+        e.common.extrusion = Vec3::new(0.0, -1.0, 0.0);
+        let p = group_10(d, &e).unwrap();
+        assert!((p.x - 3.0).abs() < 1e-9 && (p.y + 5.0).abs() < 1e-9, "{p:?}");
+    }
 }

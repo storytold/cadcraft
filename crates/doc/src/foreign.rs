@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Handle, RawTag};
 
+mod copies;
+pub use copies::follow_handles;
+
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
 /// new handle on save): a kind and an upper-case name, e.g. `("LAYER", "WALLS")`,
 /// `("TABLE", "LAYER")`, `("BLOCK", "DOOR")`, `("NOD", "")` for the named object dictionary and
@@ -26,6 +29,15 @@ pub struct ForeignObject {
     pub kind: String,
     /// Its groups after the type, as read.
     pub tags: Vec<RawTag>,
+}
+
+/// Where a visual style that came in with a block is from ([`Foreign::style_sources`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyleSource {
+    /// The `$ACADVER` of its file ([`Foreign::version`]), if known.
+    pub version: Option<String>,
+    /// It came from a file before 2013, whatever `version` says ([`Foreign::older_styles`]).
+    pub older: bool,
 }
 
 /// What an entity, table record or block carries beyond what CADCraft models.
@@ -137,6 +149,9 @@ pub struct Foreign {
     /// though `version` is a later one: the drawing was opened from an autosave, which says so
     /// (#4870).
     pub older_styles: bool,
+    /// The visual styles in the older layout whose source is not this drawing's file (`version`,
+    /// `older_styles`), by handle: those that came in with a block (#4966).
+    pub style_sources: BTreeMap<Handle, StyleSource>,
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
@@ -273,6 +288,21 @@ impl Foreign {
     pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
         if !from.trim().eq_ignore_ascii_case(to.trim()) && this.names(kinds, from) {
             std::sync::Arc::make_mut(this).rename(kinds, from, to);
+        }
+    }
+
+    /// Forget what is kept under each of `kinds` for the records whose name (upper-case) `gone`
+    /// holds for, after they were deleted: a record that takes such a name later starts without it.
+    /// A kept reference to one names no record from then on, so saving clears it. The shared copy
+    /// is cloned only when it keeps something for one of them.
+    pub fn forget_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], gone: impl Fn(&str) -> bool) {
+        let hit = |k: &ForeignKey| kinds.contains(&k.0.as_str()) && gone(&k.1);
+        if this.records.keys().any(hit) || this.targets.values().any(hit) {
+            let f = std::sync::Arc::make_mut(this);
+            f.records.retain(|k, _| !hit(k));
+            // The role stays, with the empty name no written record has: without a role the handle
+            // would read as one that never named a record, and some of those are saved as they were.
+            f.targets.values_mut().filter(|k| hit(k)).for_each(|k| k.1.clear());
         }
     }
 
@@ -535,6 +565,12 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
+    /// Where the kept visual style `style` is from: its own source, else this drawing's file.
+    pub fn style_source(&self, style: Handle) -> StyleSource {
+        let drawing = || StyleSource { version: self.version.clone(), older: self.older_styles };
+        self.style_sources.get(&style).cloned().unwrap_or_else(drawing)
+    }
+
     /// The kept objects by handle (the first of any that share one). A caller that copies several
     /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
     /// [`Foreign::adopt_linked_tree`].
@@ -625,31 +661,17 @@ impl Foreign {
                 }
             }
             kinds.push(c.kind.clone());
+            if old_visual_style(o) {
+                self.style_sources.insert(new, src.style_source(*h));
+            }
             self.objects.push(c);
         }
         // Only a tree that holds a field needs the field list (a block record's dictionary usually
         // holds none). Asked first: finding the list walks every kept object of both drawings.
-        let has_field = kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"));
-        if has_field
-            && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
+        if kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"))
+            && let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1))
         {
-            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return cleared };
-            let mut c = list.clone();
-            c.handle = h;
-            for t in &mut c.tags {
-                match t.code {
-                    5 => t.value = h.hex(),
-                    330 => t.value = "0".to_string(),
-                    _ => {}
-                }
-            }
-            if let Some(t) = c.tags.iter_mut().find(|t| t.code == 330) {
-                t.value = nod.hex();
-            }
-            self.targets.insert(nod, ("NOD".to_string(), String::new()));
-            self.dictionary.push(("ACAD_FIELDLIST".to_string(), h));
-            kinds.push(c.kind.clone());
-            self.objects.push(c);
+            kinds.extend(self.adopt_field_list(src, h, nod));
         }
         for k in kinds {
             let named = |c: &Vec<RawTag>| c.iter().any(|t| t.code == 1 && t.value.eq_ignore_ascii_case(&k));
@@ -658,6 +680,28 @@ impl Foreign {
             }
         }
         cleared
+    }
+
+    /// Copy the field list of `src`, without its fields, when this one has none: under the handle
+    /// `h`, with `nod` for the named object dictionary. Returns its type when it was copied.
+    fn adopt_field_list(&mut self, src: &Foreign, h: Handle, nod: Handle) -> Option<String> {
+        let list = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))?;
+        let mut c = list.clone();
+        c.handle = h;
+        for t in &mut c.tags {
+            match t.code {
+                5 => t.value = h.hex(),
+                330 => t.value = "0".to_string(),
+                _ => {}
+            }
+        }
+        if let Some(t) = c.tags.iter_mut().find(|t| t.code == 330) {
+            t.value = nod.hex();
+        }
+        self.targets.insert(nod, ("NOD".to_string(), String::new()));
+        self.dictionary.push(("ACAD_FIELDLIST".to_string(), h));
+        self.objects.push(c);
+        Some(list.kind.clone())
     }
 }
 
@@ -707,6 +751,34 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    /// A style keeps the version of the file it was read from through every copy, in a drawing of
+    /// another version or of none, and each copy has its own.
+    #[test]
+    fn a_copied_visual_style_keeps_the_version_of_its_file() {
+        let tag = |code, value: &str| RawTag { code, value: value.into() };
+        let file = |version: Option<&str>| Foreign {
+            objects: vec![ForeignObject {
+                handle: Handle(0x40),
+                kind: "VISUALSTYLE".into(),
+                tags: vec![tag(5, "40"), tag(330, "20"), tag(100, "AcDbVisualStyle"), tag(71, "1")],
+            }],
+            version: version.map(str::to_string),
+            ..Default::default()
+        };
+        let copy = |to: &mut Foreign, src: &Foreign, from: u64, at: u64| {
+            to.adopt_tree(src, &[Handle(from)], &[Handle(at), Handle(at + 1), Handle(at + 2)], Handle(0x20));
+        };
+        let mut between = Foreign::default();
+        for (n, version) in [Some("AC1024"), Some("AC1032"), None].into_iter().enumerate() {
+            let at = 0x100 * (n as u64 + 1);
+            copy(&mut between, &file(version), 0x40, at);
+            let mut last = file(Some("AC1027"));
+            copy(&mut last, &between, at, 0x90);
+            assert_eq!(last.style_source(Handle(0x90)).version.as_deref(), version);
+            assert_eq!(last.style_source(Handle(0x40)).version.as_deref(), Some("AC1027"), "the drawing's own style");
+        }
     }
 
     #[test]

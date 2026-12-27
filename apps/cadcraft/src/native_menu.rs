@@ -158,7 +158,9 @@ impl NativeMenu {
             if cmd == menus::RECENT_CLEAR {
                 continue;
             }
+            // Close closes an open dialog, with or without a drawing.
             let en = (typing && menus::edits_text(cmd))
+                || (cmd == "close" && app.ui.dialog.is_some())
                 || cadcraft_engine::find_command(cmd).is_none_or(|c| cadcraft_ui_egui::clipboard::offered(&app.session, c));
             item.set_enabled(en);
         }

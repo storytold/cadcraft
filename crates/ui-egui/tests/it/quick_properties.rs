@@ -1,9 +1,12 @@
-//! Quick Properties keeps a field's unconfirmed text with the drawing it was typed in.
+//! Quick Properties keeps a field's unconfirmed text with the drawing it was typed in, and applies it
+//! to the object it was typed for when a click picks another one (#4998).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::doc::{EntityKind, Handle};
+use cadcraft_engine::geom::Vec2;
 use cadcraft_ui_egui::{CadApp, Services};
-use egui::{Key, vec2};
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
@@ -60,4 +63,129 @@ fn text_typed_in_one_drawing_never_reaches_another() {
     h.state_mut().run("document.switch", json!({ "index": first })).unwrap();
     h.run_steps(3);
     assert_eq!(texts(h.state()), [(handle, "First".to_string())]);
+}
+
+/// The whole window without its palettes, Quick Properties on: a circle of radius 2 and a line, the
+/// circle selected.
+fn circle_and_line() -> (Harness<'static, CadApp>, String, String) {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.in_window_menu = false;
+    app.ui.start_tab = false;
+    app.ui.show_palettes = false;
+    app.run("qpmode", json!({ "on": true })).unwrap();
+    app.run("circle", json!({ "center": [0, 0], "radius": 2 })).unwrap();
+    app.run("line", json!({ "points": [[-20, 12], [20, 12]] })).unwrap();
+    let handles: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    let [circle, line] = <[String; 2]>::try_from(handles).unwrap();
+    app.run("zoom", json!({ "mode": "extents" })).unwrap();
+    app.run("select", json!({ "handles": [circle] })).unwrap();
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1500.0, 1100.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(8);
+    (h, circle, line)
+}
+
+/// Types `text` over the Radius, without Enter.
+fn type_radius(h: &mut Harness<'static, CadApp>, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, "Radius").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn radius(h: &Harness<'static, CadApp>, circle: &str) -> f64 {
+    let handle = Handle(u64::from_str_radix(circle, 16).unwrap());
+    let EntityKind::Circle(c) = &h.state().session.doc().unwrap().entity(handle).unwrap().kind else { panic!("no circle") };
+    c.radius
+}
+
+fn select(h: &mut Harness<'static, CadApp>, handles: &[&String]) {
+    h.state_mut().run("select", json!({ "handles": handles })).unwrap();
+    h.run_steps(3);
+}
+
+#[test]
+fn a_click_on_another_object_applies_the_value_to_the_first() {
+    let (mut h, circle, line) = circle_and_line();
+    type_radius(&mut h, "3");
+    let pos = h.state().canvas.xf.unwrap().to_screen(Vec2::new(-12.0, 12.0));
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(2);
+    // The press and the release in frames of their own, as a mouse sends them.
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    }
+    assert_eq!(radius(&h, &circle), 3.0);
+    assert!(h.state().session.selection().iter().any(|s| s.hex() == line), "the click still picks");
+    // One edit, in one undo step.
+    h.state_mut().run("undo", json!({})).unwrap();
+    assert_eq!(radius(&h, &circle), 2.0);
+}
+
+/// The window also goes away when nothing is selected any more or a command starts.
+#[test]
+fn a_value_is_applied_when_the_window_goes_away() {
+    let (mut h, circle, _) = circle_and_line();
+    type_radius(&mut h, "3");
+    select(&mut h, &[]);
+    assert_eq!(radius(&h, &circle), 3.0);
+    select(&mut h, &[&circle]);
+    type_radius(&mut h, "4");
+    h.state_mut().start("line");
+    h.run_steps(3);
+    assert_eq!(radius(&h, &circle), 4.0);
+    assert!(h.state().session.running.is_some(), "the command goes on");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Radius").is_none(), "and the window is gone");
+}
+
+/// An undo that also changes the selection keeps its result and Redo: what was being typed is dropped.
+#[test]
+fn an_undo_while_typing_is_not_edited_over() {
+    let (mut h, circle, line) = circle_and_line();
+    type_radius(&mut h, "3");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    type_radius(&mut h, "7");
+    h.state_mut().run("undo", json!({})).unwrap();
+    select(&mut h, &[&line]);
+    assert_eq!(radius(&h, &circle), 2.0);
+    h.state_mut().run("redo", json!({})).unwrap();
+    assert_eq!(radius(&h, &circle), 3.0);
+}
+
+/// A field that has the keyboard, with nothing typed in it, shows what an undo put back and leaves it so.
+#[test]
+fn a_field_nothing_is_typed_in_follows_an_undo() {
+    let (mut h, circle, line) = circle_and_line();
+    type_radius(&mut h, "3");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Radius").focus();
+    h.run_steps(2);
+    h.state_mut().run("undo", json!({})).unwrap();
+    select(&mut h, &[&circle]);
+    select(&mut h, &[&line]);
+    assert_eq!(radius(&h, &circle), 2.0);
+}
+
+#[test]
+fn esc_drops_what_was_typed() {
+    let (mut h, circle, _) = circle_and_line();
+    type_radius(&mut h, "3");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().session.selection().is_empty());
+    assert_eq!(radius(&h, &circle), 2.0);
 }

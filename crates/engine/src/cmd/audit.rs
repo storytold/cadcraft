@@ -117,7 +117,8 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         None => std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| name.clone()),
     };
     let copy = bool_or(p, "copy", false);
-    let i = s.open_drawing_unsaid(d, &title, if copy { None } else { path });
+    // Keep the source path until the references have been resolved, even for a copy.
+    let i = s.open_drawing_unsaid(d, &title, path);
     let px = s.viewport_px;
     let st = s.state_mut()?;
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
@@ -149,12 +150,25 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         st.restore_drawing(saved);
     }
     let labels = crate::cmd::blocks::roomtag::refresh_opened(&mut st.doc).opening_notes();
-    if copy && !st.is_dirty() {
-        // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
-        st.saved = Arc::new((*st.doc).clone());
+    // Load what the repaired host refers to, just as OPEN does. Audit the host before bringing
+    // in the external drawing's objects, and keep the saved baseline when AUDIT made repairs:
+    // the XREF loader normally marks the opened drawing as saved.
+    let repaired_baseline = (!report.issues.is_empty()).then(|| st.saved.clone());
+    let mark = s.log_mark();
+    file::load_referenced(s, i);
+    let st = s.state_mut()?;
+    if let Some(saved) = repaired_baseline {
+        st.saved = saved;
+    }
+    if copy {
+        st.path = None;
+        if !st.is_dirty() {
+            // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
+            st.saved = Arc::new((*st.doc).clone());
+        }
     }
     let (uid, view_refused, saved_view) = (st.uid, st.view_refused(), file::opened_on_a_view(st));
-    if view_refused {
+    if view_refused && !s.log_since(mark).iter().any(|message| message == crate::view::OPEN_TOO_LARGE) {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
     labels.into_iter().for_each(|n| s.echo(n));

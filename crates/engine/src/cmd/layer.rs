@@ -53,7 +53,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Change to ByLayer"])
             .params("{handles?, properties?: [color, linetype, lineweight, transparency, plotStyle] (default all), byBlock?: bool (default true: ByBlock values too), includeBlocks?: bool (default true: the definitions of selected block references too; changing a shared definition also changes every instance of it, including instances that were not selected)}")
             .interactive(|_| Ok(Box::new(setbylayer::SetByLayer::default()))),
-        CommandSpec::new("layiso", "Isolate Layer", run_layiso).menu(&["Format", "Layer Tools", "Isolate Layer"]).params("{handles?}"),
+        CommandSpec::new("layiso", "Isolate Layer", run_layiso)
+            .menu(&["Format", "Layer Tools", "Isolate Layer"])
+            .params("{handles?}")
+            .interactive(|_| Ok(Box::new(SelectRun::new("layiso", "LAYISO")))),
         CommandSpec::new("layuniso", "Unisolate Layer", run_layuniso).menu(&["Format", "Layer Tools", "Unisolate Layer"]),
         CommandSpec::new("layfrz", "Freeze Layer", |s, p| set_obj_layers(s, p, |l| l.frozen = true))
             .menu(&["Format", "Layer Tools", "Freeze Layer"])
@@ -229,8 +232,8 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     // Validate before borrowing the drawing mutably, so a refused call records no undo step
     // and keeps what can be redone.
     let d = s.doc()?;
-    if d.layer(&name).is_some() {
-        return Err(bad("layer.new", format!("layer `{name}` already exists")));
+    if let Some(l) = d.layers.colliding(&name) {
+        return Err(bad("layer.new", format!("layer `{}` already exists", l.name)));
     }
     let lt = loaded_linetype(d, "layer.new", p)?;
     let mut l = Layer::new(&name);
@@ -247,6 +250,11 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
+    set(s, p, &mut false)
+}
+
+/// `layer.set` as one step of a command: see [`prev_push_once`] for `kept`.
+pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.set", "`name` is required"))?.to_string();
     let new_name = str_param(p, "newName").map(str::to_string);
     // Validate on a copy before borrowing the drawing mutably, so a rejected call
@@ -264,6 +272,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("frozen").and_then(Value::as_bool) == Some(true) && old.eq_ignore_ascii_case(&cur) {
         return Err(bad("layer.set", "cannot freeze the current layer"));
     }
+    // A new name alone is no change for LAYERP, which leaves names as they are; nor is the plotting
+    // that a layer renamed to Defpoints loses, as LAYERP can't give it back.
+    let changes_settings = *layer != updated;
     if let Some(nn) = &new_name {
         if old == "0" || old.eq_ignore_ascii_case("Defpoints") {
             return Err(bad("layer.set", "cannot rename layer 0 or Defpoints"));
@@ -271,8 +282,8 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !valid_name(nn) {
             return Err(bad("layer.set", "invalid layer name"));
         }
-        if !nn.eq_ignore_ascii_case(&old) && d.layer(nn).is_some() {
-            return Err(bad("layer.set", format!("layer `{nn}` already exists")));
+        if let Some(l) = d.layers.colliding_on_rename(&old, nn) {
+            return Err(bad("layer.set", format!("layer `{}` already exists", l.name)));
         }
         // A layer that becomes Defpoints stops plotting.
         if Layer::never_plots(nn) {
@@ -282,12 +293,15 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             updated.plot = false;
         }
     }
-    if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && *layer == updated {
+    if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && !changes_settings {
         return ok();
     }
     let stops_plotting = new_name.as_deref().is_some_and(Layer::never_plots) && d.layer(&old).is_some_and(|l| l.plot);
     let mut notes = Vec::new();
     let d = s.doc_mut()?;
+    if changes_settings {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     *l = updated;
     if let Some(nn) = new_name {
@@ -327,6 +341,11 @@ fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
+    make_current(s, p, &mut false)
+}
+
+/// `layer.current` as one step of a command: see [`prev_push_once`] for `kept`.
+fn make_current(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.current", "`name` is required"))?.to_string();
     let d = s.doc()?;
     let l = d.layer(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
@@ -334,22 +353,35 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     if !l.frozen && d.header.str("CLAYER", "0") == l.name {
         return ok();
     }
+    let thaws = l.frozen;
     let d = s.doc_mut()?;
+    // LAYERP doesn't bring the old current layer back, so only a thaw needs the copy.
+    if thaws {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
     let n = l.name.clone();
-    prev_push(d);
     d.header.set_str("CLAYER", &n);
     ok()
 }
 
-/// The header variables that keep a copy of the layers, as JSON: LAYERP's and LAYUNISO's.
+/// The header variables that keep a copy of layers, as JSON: LAYERP's of all of them, and
+/// LAYUNISO's of those LAYISO turned off.
 const LAYERP: &str = "CADCRAFT_LAYERP";
 const LAYISO: &str = "CADCRAFT_LAYISO";
 
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
     d.header.set_str(LAYERP, &snap);
+}
+
+/// Keep the layers for LAYERP before the first change a command makes. LAYERP undoes the whole
+/// command, so one that changes layers in several steps passes the same `kept` to each of them.
+fn prev_push_once(d: &mut cadcraft_doc::Drawing, kept: &mut bool) {
+    if !std::mem::replace(kept, true) {
+        prev_push(d);
+    }
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -363,16 +395,23 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    delete(s, &name)?;
+    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    ok()
+}
+
+/// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
+pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
     let d = s.doc_mut()?;
-    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
+    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
-    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
+    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
-    ok()
+    Ok(())
 }
 
 fn obj_layers(s: &Session, p: &Value) -> Result<Vec<String>> {
@@ -394,6 +433,10 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
+    let d = s.doc()?;
+    if let Some(other) = d.layers.colliding(&layer).filter(|_| d.layer(&layer).is_none()) {
+        return Err(bad("laymch", format!("layer `{}` already exists", other.name)));
+    }
     move_to_layer(s, hs, &layer)
 }
 
@@ -427,22 +470,43 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d = s.doc_mut()?;
     prev_push(d);
-    d.header.set_str(LAYISO, &serde_json::to_string(&d.layers).unwrap_or_default());
+    let mut hidden: Vec<Layer> = Vec::new();
     for l in &mut d.layers {
-        if !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
+        if l.on && !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
+            hidden.push(l.clone());
             l.on = false;
         }
     }
+    d.header.set_str(LAYISO, &serde_json::to_string(&hidden).unwrap_or_default());
     if let Some(k) = keep.first() {
         d.header.set_str("CLAYER", k);
     }
     Ok(json!({ "message": format!("Layer(s) {} have been isolated.", keep.join(", ")) }))
 }
 
+/// Turns on the layers LAYISO turned off, and nothing else: any other change made to a layer since
+/// stays. A file can bring the variable in with layers that were off: those stay off.
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    restore_layers(d, layers);
+    let index = layer_index(d);
+    let off: Vec<usize> = layers
+        .iter()
+        .filter(|l| l.on)
+        .filter_map(|saved| index.get(&saved.name.to_ascii_lowercase()).copied())
+        .filter(|&i| d.layers.get(i).is_some_and(|l| !l.on))
+        .collect();
+    // With all of them on again there is nothing to change, nor to undo.
+    if off.is_empty() {
+        return ok();
+    }
+    let d = s.doc_mut()?;
+    prev_push(d);
+    for i in off {
+        if let Some(l) = d.layers.get_mut(i) {
+            l.on = true;
+        }
+    }
     ok()
 }
 
@@ -511,10 +575,21 @@ pub(super) fn state_index(d: &cadcraft_doc::Drawing, name: &str) -> Option<usize
 }
 
 fn run_state_restore(s: &mut Session, p: &Value) -> Result<Value> {
+    state_restore(s, p, &mut false)
+}
+
+/// `layerstate.restore` as one step of a command: see [`prev_push_once`] for `kept`.
+fn state_restore(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.restore", "`name` is required"))?;
     let d = s.doc_mut()?;
     let st = state_index(d, name).and_then(|i| d.layer_states.get(i)).cloned().ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
+    let before = d.layers.clone();
     restore_state(d, &st);
+    if d.layers != before {
+        let restored = std::mem::replace(&mut d.layers, before);
+        prev_push_once(d, kept);
+        d.layers = restored;
+    }
     s.state_mut()?.restored_layer_state = Some(st.name);
     ok()
 }
@@ -645,18 +720,42 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
     }
 }
 
-/// The copies of the layers LAYERP and LAYUNISO keep follow a renamed linetype, as the layers and
-/// the saved layer states do: put back as they were, they gave a layer a linetype the drawing no
-/// longer has (#4776). A copy that names it nowhere, or does not read, stays as it is.
-pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
+/// Drop deleted layers from the copies LAYERP and LAYUNISO keep: a layer made later with the name of
+/// one of them is another layer, and must not get its settings.
+pub(crate) fn forget_in_copies(d: &mut cadcraft_doc::Drawing, deleted: impl Fn(&str) -> bool) {
     for key in [LAYERP, LAYISO] {
         let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
-        let mut renamed = false;
-        for l in layers.iter_mut().filter(|l| l.linetype.eq_ignore_ascii_case(from)) {
-            l.linetype = to.to_string();
-            renamed = true;
+        let before = layers.len();
+        layers.retain(|l| !deleted(&l.name));
+        if layers.len() != before
+            && let Ok(text) = serde_json::to_string(&layers)
+        {
+            d.header.set_str(key, &text);
         }
-        if renamed && let Ok(text) = serde_json::to_string(&layers) {
+    }
+}
+
+/// The copy of the layers LAYERP keeps follows a renamed linetype, as the layers and the saved
+/// layer states do: put back as it was, it gave a layer a linetype the drawing no longer has
+/// (#4776). LAYUNISO's copy follows too, though LAYUNISO sets no linetype. A copy that names it
+/// nowhere, or does not read, stays as it is.
+pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
+    rename_linetypes_in_copies(d, |name| name.eq_ignore_ascii_case(from).then(|| to.to_string()));
+}
+
+/// [`rename_linetype_in_copies`] for any number of linetypes, with each copy read once:
+/// `renamed` gives the new name of a linetype, and nothing for one that keeps its name.
+pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed: impl Fn(&str) -> Option<String>) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let mut changed = false;
+        for l in &mut layers {
+            if let Some(to) = renamed(&l.linetype) {
+                l.linetype = to;
+                changed = true;
+            }
+        }
+        if changed && let Ok(text) = serde_json::to_string(&layers) {
             d.header.set_str(key, &text);
         }
     }
@@ -734,6 +833,7 @@ fn run_state_rename(s: &mut Session, p: &Value) -> Result<Value> {
 
 // LAYMRG and LAYDEL.
 mod merge;
+pub(crate) use merge::bind_in_viewports;
 
 #[cfg(test)]
 mod tests {
@@ -1027,6 +1127,37 @@ mod tests {
         // A valid colour-only edit of the current layer still applies.
         s.execute("layer.set", &json!({ "name": "0", "color": 3 })).unwrap();
         assert_ne!(s.doc().unwrap().layer("0").unwrap(), &before);
+    }
+
+    /// Names that differ only in the case of a letter, accented ones included, are one layer to a
+    /// reader of the saved file: the second is refused wherever a layer is named (#4392).
+    #[test]
+    fn a_layer_name_that_differs_only_in_case_is_refused() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "Étage", "color": 1 })).unwrap();
+        s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+        let line = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap()["handles"][0].clone();
+        let before = s.doc().unwrap().layers.clone();
+        for (cmd, p) in [
+            ("layer.new", json!({ "name": "étage", "color": 5 })),
+            ("layer.set", json!({ "name": "Other", "newName": "étage" })),
+            ("copytolayer", json!({ "handles": [line], "layer": "étage", "create": true })),
+            ("properties.set", json!({ "handles": [line], "layer": "étage" })),
+            ("laymch", json!({ "handles": [line], "layer": "étage" })),
+        ] {
+            // Something to redo, which a refused call leaves there.
+            s.execute("line", &json!({ "points": [[5, 0], [6, 1]] })).unwrap();
+            s.undo().unwrap();
+            let e = s.execute(cmd, &p).unwrap_err().to_string();
+            assert!(e.contains("Étage"), "{cmd}: {e}");
+            assert_eq!(*s.doc().unwrap().layers, *before, "{cmd}");
+            assert_eq!(s.state().unwrap().redo.len(), 1, "{cmd} is no step of its own");
+        }
+        // The layer itself may change its case, unless the drawing has another of that name already.
+        s.execute("layer.set", &json!({ "name": "Étage", "newName": "étage" })).unwrap();
+        assert!(s.doc().unwrap().layer("étage").is_some_and(|l| l.color == cadcraft_color::Color::Index(1)));
+        s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("Étage"));
+        s.execute("layer.set", &json!({ "name": "étage", "newName": "ÉTAGE" })).unwrap_err();
     }
 
     #[test]

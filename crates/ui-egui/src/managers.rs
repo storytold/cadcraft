@@ -19,8 +19,12 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The Multiline Style Manager (MLSTYLE).
+mod mlstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
+/// The scale rows of the Plot dialog and the Page Setup Manager.
+mod plot_scale;
 /// The Text Style dialog (STYLE) and dockable manager.
 pub(crate) mod textstyle;
 pub(crate) use textstyle::fonts as installed_fonts;
@@ -54,6 +58,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
         "mleaderstyle" | "mls" => "mleaderstyle",
+        "mlstyle" => "mlstyle",
         "pagesetup" => "pagesetup",
         "constraintsettings" | "csettings" => "csettings",
         "vports.named" => "namedvports",
@@ -78,6 +83,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "dimstyle" => dimstyle::dialog(app, ctx, open),
         "tablestyle" => table_style(app, ctx, open),
         "mleaderstyle" => mleader_style(app, ctx, open),
+        "mlstyle" => mlstyle::dialog(app, ctx, open),
         "pagesetup" => page_setup(app, ctx, open),
         "csettings" => constraint_settings(app, ctx, open),
         "namedvports" => named_vports::dialog(app, ctx, open),
@@ -131,6 +137,43 @@ fn no_drawing(ctx: &egui::Context, title: &str, open: &mut bool) {
     egui::Window::new(title).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label("Open a drawing first.");
     });
+}
+
+/// The model space of the drawing `sample` makes, drawn at `size` on the drawing area's color. The
+/// picture is kept under `id` until `key` (what the sample depends on), the size or the color changes.
+fn sample_picture(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    key: u64,
+    size: egui::Vec2,
+    sample: impl FnOnce() -> Option<cadcraft_engine::Session>,
+) -> egui::Response {
+    let (w, h) = (size.x.max(16.0) as u32, size.y.max(16.0) as u32);
+    let bg = Tokens::get().canvas;
+    let key = (key, bg.to_array());
+    let slot = egui::Id::unique((id, w, h));
+    let cached = ui.data(|m| m.get_temp::<((u64, [u8; 4]), egui::TextureHandle)>(slot)).filter(|(k, _)| *k == key).map(|(_, t)| t);
+    let texture = cached.or_else(|| {
+        let image = draw_model(sample()?.doc().ok()?, w, h, bg)?;
+        let t = ui.ctx().load_texture(id, image, egui::TextureOptions::LINEAR);
+        ui.data_mut(|m| m.insert_temp(slot, (key, t.clone())));
+        Some(t)
+    });
+    match texture {
+        Some(t) => ui.image((t.id(), size)),
+        None => ui.allocate_response(size, Sense::hover()),
+    }
+}
+
+/// Model space of `d` fitted into `w` × `h` pixels on `bg`.
+fn draw_model(d: &cadcraft_doc::Drawing, w: u32, h: u32, bg: egui::Color32) -> Option<egui::ColorImage> {
+    use cadcraft_engine::render::{self, raster};
+    let list = render::build(d, &cadcraft_doc::Space::Model, &render::Options::default());
+    let view = raster::View::fit(&list.bounds, w, h, 0.06);
+    let background = cadcraft_color::Rgb(bg.r(), bg.g(), bg.b());
+    let png = raster::render_png(&list, &view, &raster::RasterOptions { background, ..Default::default() })?;
+    let img = image::load_from_memory(&png).ok()?.to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
 
 // ---------- Linetype Manager ----------
@@ -613,7 +656,15 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             }
             // Layout plotting always prints the whole sheet, so only that area is offered.
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
-            let rows = PageRows { device: true, areas: &["layout"], scale: true, center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
+            let rows = PageRows {
+                device: true,
+                areas: &["layout"],
+                scale: Some(unit_mm),
+                center: true,
+                paper_mm: Some(unit_mm == 1.0),
+                unit_mm,
+                svg_at_one: svg_plots_at_one(d, name, page, &choices.devices),
+            };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                 if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", uid, name, opened)), page, &rows, &choices, None, chosen.len() > 1)
                 {
@@ -742,7 +793,9 @@ struct PageRows {
     device: bool,
     /// Plot area choices (`plotArea` values).
     areas: &'static [&'static str],
-    scale: bool,
+    /// Millimetres per paper unit of the scale, or `None` to hide its rows (a layout in the Plot
+    /// dialog plots at its page setup's scale).
+    scale: Option<f64>,
     center: bool,
     /// Effective paper units (`Some(true)` = millimetres, `Some(false)` = inches) for the layout's
     /// page setup, or `None` to hide the row (the Plot dialog).
@@ -750,6 +803,8 @@ struct PageRows {
     /// Millimetres per unit of a custom sheet's width and height fields: the layout's paper units,
     /// millimetres on Model (a custom Model sheet is a millimetre sheet).
     unit_mm: f64,
+    /// Say that the fit and the scale do nothing ([`svg_plots_at_one`]).
+    svg_at_one: bool,
 }
 
 /// The temp ids of a custom sheet's width and height fields: the text being typed, or typed and
@@ -826,15 +881,16 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
     out
 }
 
-/// The devices and plot style tables the page-setup rows offer.
+/// The devices, plot style tables and scales the page-setup rows offer.
 struct PageChoices {
     devices: std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>,
     styles: Vec<String>,
+    scales: Vec<cadcraft_doc::AnnoScale>,
 }
 
 impl PageChoices {
     fn new(ctx: &egui::Context, d: &cadcraft_doc::Drawing) -> Self {
-        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d) }
+        PageChoices { devices: device_choices(ctx), styles: cadcraft_doc::plot_style_table_names(d), scales: plot_scale::offered(&d.scales) }
     }
 }
 
@@ -896,15 +952,6 @@ fn area_label(a: &str) -> &str {
         "window" => crate::tl!("Window"),
         other => other,
     }
-}
-
-/// A plot scale typed as a number (paper units per drawing unit) or a ratio such as `1:50`.
-fn parse_ratio(t: &str) -> Option<f64> {
-    let v = match t.trim().split_once([':', '/']) {
-        Some((a, b)) => a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?,
-        None => t.trim().trim_end_matches(['x', 'X']).parse().ok()?,
-    };
-    (v.is_finite() && v > 0.0).then_some(v)
 }
 
 /// The page-setup rows (device, paper, orientation, plot area, fit, scale, center, lineweights,
@@ -1060,15 +1107,16 @@ fn page_rows(
             ui.end_row();
         }
     }
-    if rows.scale {
-        let label = ui.label(crate::tl!("Scale"));
-        ui.add_enabled_ui(!page.scale_to_fit, |ui| {
-            if let Some(v) = expr_field(ui, salt.with("scale"), &fmt_num(page.scale), Some(label.id)).and_then(|t| parse_ratio(&t)) {
-                change = Some(("scale", json!(v)));
-            }
-        })
-        .response
-        .on_hover_text(crate::tl!("Paper units per drawing unit, or a ratio such as 1:50"));
+    if let Some(unit_mm) = rows.scale
+        && let Some(v) = plot_scale::rows(ui, salt, (page.scale, unit_mm), &choices.scales, !page.scale_to_fit, force)
+    {
+        change = Some(("scale", json!(v)));
+    }
+    if rows.svg_at_one {
+        ui.label("");
+        let note = ui.label(RichText::new(svg_at_one_note()).color(Tokens::get().text_dim));
+        // It comes and goes with a change made elsewhere, so it is announced.
+        ui.ctx().accesskit_node_builder(note.id, |node| node.set_live(egui::accesskit::Live::Polite));
         ui.end_row();
     }
     if rows.center {
@@ -1355,6 +1403,23 @@ fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     format!("{}: {} · {orientation} · {style}", shown(name), page.paper)
 }
 
+/// Whether `layout`, plotted with the settings of `page`, goes to an SVG device that leaves out
+/// their fit or scale: SVG draws the whole sheet in place, except over a saved plot window.
+fn svg_plots_at_one(d: &cadcraft_doc::Drawing, layout: &str, page: &cadcraft_doc::PageSetup, devices: &[cadcraft_doc::PlotterConfig]) -> bool {
+    use cadcraft_render::paper::saved_plot;
+    let svg = devices.iter().any(|d| d.name.eq_ignore_ascii_case(page.device.trim()) && d.output.as_str() == "svg");
+    let window = |page: &cadcraft_doc::PageSetup| saved_plot(page).window.is_some();
+    // The Plot dialog's `page` has the plot area of the whole sheet: it plots over the layout's own
+    // window only with the fit on.
+    let windowed = window(page) || (page.scale_to_fit && d.layout(layout).is_some_and(|l| window(&l.page)));
+    svg && !windowed && (page.scale_to_fit || saved_plot(page).scale.is_some())
+}
+
+/// What a dialog says when [`svg_plots_at_one`].
+fn svg_at_one_note() -> &'static str {
+    crate::tl!("SVG draws the sheet at 1:1: Fit to paper and the scale do not apply")
+}
+
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
@@ -1375,6 +1440,10 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("device".into(), json!("None"));
                 o.insert("output".into(), json!("png"));
                 o.insert("resolution".into(), json!(dpi));
+                // A layout's SVG has no fit, centring or offset, except over a saved window.
+                if output == "svg" && st.target != "Model" {
+                    o.insert("previewOf".into(), json!("svg"));
+                }
                 o.insert("width".into(), json!(page.width_mm));
                 o.insert("height".into(), json!(page.height_mm));
                 o.insert("margins".into(), json!(page.margins_mm));
@@ -1404,7 +1473,11 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 }
             }
             if !page.scale_to_fit {
-                o.insert("scale".into(), json!(page.scale));
+                // The dialog's scale is in the paper's units. Only a paper plotted by its name keeps
+                // them: a device's and the preview's go by their size, in millimetres.
+                let by_name = !device && o.contains_key("paper");
+                let unit_mm = if by_name { 1.0 } else { cadcraft_render::paper::model_unit_mm(page) };
+                o.insert("scale".into(), json!(page.scale * unit_mm));
             }
             if page.plot_area == "window" {
                 let [x1, y1, x2, y2] = st.window;
@@ -1562,6 +1635,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     let unit_mm = if model { 1.0 } else { cadcraft_render::paper::page_unit_mm(d, &st.page) };
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
+    let svg_at_one = !export && svg_plots_at_one(d, &st.target, &st.page, &choices.devices);
     // A system printer prints the plot; other devices write a file.
     let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
     // While the system printers are still being listed, a device the page names may turn out a
@@ -1602,6 +1676,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             menu.response.labelled_by(label.id);
             ui.end_row();
         });
+        // The sheet whose tick was just clicked, or reached with Tab: its summary line is shown.
+        let mut at = None;
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
         egui::CollapsingHeader::new(crate::tl!("Plot several sheets")).id_salt("plot_several").default_open(st.sheets.len() > 1).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1619,7 +1695,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             egui::ScrollArea::vertical().id_salt("plot_sheets").max_height(120.0).auto_shrink([true, true]).show(ui, |ui| {
                 for n in &targets {
                     let mut on = st.sheets.contains(n);
-                    if ui.checkbox(&mut on, shown(n)).changed() {
+                    let tick = ui.checkbox(&mut on, shown(n));
+                    if tick.changed() || tick.gained_focus() {
+                        at = Some(n);
+                    }
+                    if tick.gained_focus() {
+                        tick.scroll_to_me(None);
+                    }
+                    if tick.changed() {
                         toggle_sheet(&mut st.sheets, &targets, n, on);
                         // The target stays one of the ticked sheets: the dialog edits and previews it.
                         if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
@@ -1639,17 +1722,24 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                 ))
                 .color(t.text_dim),
             );
-            for n in &st.sheets {
-                ui.label(sheet_summary(d, n));
-            }
+            egui::ScrollArea::vertical().id_salt("plot_summary").max_height(120.0).show(ui, |ui| {
+                for n in &st.sheets {
+                    let line = ui.label(sheet_summary(d, n));
+                    if at == Some(n) {
+                        line.scroll_to_me(None);
+                    }
+                }
+            });
         }
         if !several {
             ui.horizontal_top(|ui| {
                 egui::Grid::new("plot_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     let rows = if model {
-                        PageRows { device: !export, areas: MODEL_AREAS, scale: true, center: false, paper_mm: None, unit_mm: 1.0 }
+                        // Model has no page setup: its paper says whether the scale is in inches.
+                        let scale = Some(cadcraft_render::paper::model_unit_mm(&st.page));
+                        PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0, svg_at_one: false }
                     } else {
-                        PageRows { device: !export, areas: &["layout"], scale: false, center: false, paper_mm: None, unit_mm }
+                        PageRows { device: !export, areas: &["layout"], scale: None, center: false, paper_mm: None, unit_mm, svg_at_one }
                     };
                     let placement = model.then_some((&mut st.center, &mut st.offset_mm, offset_supported));
                     if let Some((k, v)) = page_rows(ui, salt, &st.page, &rows, &choices, placement, false) {
@@ -1783,6 +1873,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             Ok(d) if export && st.sheets.len() < 2 => export_params(d, &st, Some(dpi)),
             _ => preview_params(&st, dpi),
         };
+        // The preview shows it, but not why the fit or the scale does nothing.
+        if params.get("previewOf").is_some() && app.session.doc().is_ok_and(|d| svg_plots_at_one(d, &st.target, &st.page, &choices.devices)) {
+            info = format!("{info} · {}", svg_at_one_note());
+        }
         crate::exchange::preview_plot(app, ctx, params, info, plot_dialog(export));
         return action;
     }
@@ -2073,6 +2167,13 @@ mod plot_dialog_tests {
             preview.get("center").is_none() && preview.get("offset").is_none(),
             "disabled SVG placement controls cannot affect preview output either"
         );
+        assert!(preview.get("previewOf").is_none(), "only a layout's sheet has a place in the SVG");
+        // A layout's preview is asked for as its SVG has the sheet (#5063), on an SVG device only.
+        st.target = "Layout1".into();
+        assert_eq!(plot_params(&st, Some(150.0))["previewOf"], json!("svg"));
+        assert!(plot_params(&st, None).get("previewOf").is_none());
+        apply_page_change(&mut st.page, "device", &json!("None"));
+        assert!(plot_params(&st, Some(150.0)).get("previewOf").is_none());
 
         st.target = "Layout1".into();
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
@@ -2291,6 +2392,42 @@ mod plot_dialog_tests {
         assert_eq!(asked.borrow().as_str(), "");
     }
 
+    /// However many sheets are ticked, the dialog and its buttons stay inside the window (#4904).
+    #[test]
+    fn many_ticked_sheets_leave_the_plot_dialog_inside_the_window() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        for n in 3..=40 {
+            app.run("layout.new", json!({ "name": format!("Layout{n}") })).unwrap();
+        }
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
+        // one afresh, with one sheet ticked.
+        let dialog = loop {
+            let opened = PLOT_GEN.load(Ordering::Relaxed);
+            let one = egui::Context::default();
+            crate::framework::install_headless(&one);
+            plot_frame(&mut app, &one);
+            let mut st = temp::<PlotState>(&one, "plot_state").unwrap();
+            st.sheets = (1..=40).map(|n| format!("Layout{n}")).collect();
+            st.target = "Layout1".into();
+            // Its first frame has them ticked, so it shows the list of sheets open.
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            set_temp(&ctx, "plot_state", st);
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    plot(&mut app, ui.ctx(), &mut true, false);
+                });
+                out.textures_delta.clear();
+            }
+            if PLOT_GEN.load(Ordering::Relaxed) == opened {
+                break ctx.memory(|m| m.area_rect(egui::Id::unique("Plot"))).unwrap();
+            }
+        };
+        assert!(dialog.top() >= window.top() && dialog.bottom() <= window.bottom(), "{dialog:?}");
+    }
+
     /// The dialog left open on one drawing opens afresh on another, without that drawing's
     /// settings or its waiting Print....
     #[test]
@@ -2347,6 +2484,27 @@ mod plot_dialog_tests {
             assert!((p["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{p}");
             assert_eq!(p["window"], json!([[a.x, a.y], [b.x, b.y]]));
         }
+    }
+
+    /// `1/4" = 1'-0"` on an inch sheet is a quarter of an inch per foot, whatever the plot goes to.
+    #[test]
+    fn an_inch_scale_is_the_same_on_paper_in_the_preview_and_on_a_device() {
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let mut st = state("Model");
+        for (k, v) in [("paper", json!("ANSI A")), ("scaleToFit", json!(false)), ("scale", json!(0.25 / 12.0))] {
+            apply_page_change(&mut st.page, k, &v);
+        }
+        let mm_per_foot = |p: &Value| {
+            let o = cadcraft_io::pdf::PdfOptions::from_json(p);
+            let page = cadcraft_io::pdf::page_for(&d, &cadcraft_doc::Space::Model, &o).unwrap();
+            o.scale.unwrap() * cadcraft_render::paper::page_unit_mm(&d, &page) * 12.0
+        };
+        let preview = plot_params(&st, Some(150.0));
+        for p in [&plot_params(&st, None), &preview] {
+            assert!((mm_per_foot(p) - 6.35).abs() < 1e-9, "{p}");
+        }
+        st.page.device = "CADCraft PDF".into();
+        assert_eq!(plot_params(&st, None)["scale"], preview["scale"], "a device's paper goes by its size too");
     }
 
     #[test]

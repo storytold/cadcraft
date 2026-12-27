@@ -29,36 +29,38 @@ pub fn is_blank_mtext(s: &str) -> bool {
     if !s.contains(['\\', '{', '}']) {
         return false;
     }
-    let walked = formatted_mtext(s, 1.0, 0.0, 1.0, false);
+    let walked = formatted_mtext(s, 1.0, 0.0, 1.0, false, 1.0, 0.0);
     blank(&walked.text) && !walked.lines_drawn
 }
 
 /// Strip MTEXT formatting codes to plain text with `\n` paragraph breaks.
 /// Stacked fractions `\S1/2;` become `1/2`; `\~` is a space; braces are dropped.
 pub fn plain_mtext(s: &str) -> String {
-    formatted_mtext(s, 1.0, 0.0, 1.0, false).text
+    formatted_mtext(s, 1.0, 0.0, 1.0, false, 1.0, 0.0).text
 }
 
 /// Approximate the unwrapped `(width, height)` of the text an MTEXT shows, following the rules
-/// `cadcraft_fonts::layout_mtext_with` lays it out by. Every drawn character advances `advance`
-/// text heights at its own height and width factor, so inline `\H` and `\W` codes (absolute or
-/// relative, nested groups restored at their closing brace) scale the run that follows them. An East
-/// Asian wide character ([`is_wide`]) advances at least 1.6: a TrueType font draws it an em wide,
-/// with the text height as its cap height.
+/// `cadcraft_fonts::layout_mtext_with` lays it out by. `width_factor` and `oblique` (radians) are the
+/// text style's. Every drawn character advances `advance` text heights at its own height, width
+/// factor and tracking, so inline `\H`, `\W` and `\T` codes (absolute or relative, nested groups
+/// restored at their closing brace) scale the run that follows them; tracking that draws characters
+/// closer together is left out, since the last one keeps its width. An East Asian wide character
+/// ([`is_wide`]) advances at least 1.6: a TrueType font draws it an em wide, with the text height as
+/// its cap height.
 /// Spaces that are not drawn (at a line start, or the extra ones in a row) take no room. A line is
 /// as tall as its tallest drawn run (tall glyphs, overlines and stacked text reach further above it,
 /// descenders and stacked text below); the lines are `line_spacing` apart by the renderer's pitch
-/// (5/3 of the line's height, or of the entity height when `exact`). Inline `\Q` obliquing leans the
-/// ink past the ends of a line. Format codes past the renderer's limit are ignored, as it ignores
-/// them. `\T` tracking and the text style's width factor and obliquing are not measured, and no font
-/// is loaded: another TrueType glyph wider than `advance` (`@` or `W` in some fonts), or a wide one
-/// of a font whose cap height is under 0.625 em, can draw past the estimate.
-pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool) -> MTextSize {
-    formatted_mtext(s, base, advance, line_spacing, exact).size
+/// (5/3 of the line's height, or of the entity height when `exact`). Obliquing, the style's or an
+/// inline `\Q`, leans the ink past the ends of a line. Format codes past the renderer's limit are
+/// ignored, as it ignores them. No font is loaded: another TrueType glyph wider than `advance` (`@` or `W` in some fonts),
+/// or a wide one of a font whose cap height is under 0.625 em, can draw past the estimate.
+pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool, width_factor: f64, oblique: f64) -> MTextSize {
+    formatted_mtext(s, base, advance, line_spacing, exact, width_factor, oblique).size
 }
 
-/// The estimated size of an MTEXT's text: the widest line, the height the lines are stacked over
-/// (the renderer's block height), how far the ink rises above the top of that block, and how far it
+/// The estimated size of an MTEXT's text: the widest line, the widest `word` (a wrapped text draws one
+/// wider than its column past it, as lines break only at spaces and tabs; Thai text, which breaks
+/// between its words too, counts as one word), the height the lines are stacked over (the renderer's block height), how far the ink rises above the top of that block, and how far it
 /// falls below its bottom (descenders, underlines, stacked text). A drawn line's glyphs, overlines and
 /// stacks can reach above its height, so the first line rises past the top. `offset` is how far
 /// paragraph indents and tab stops (drawing units) can push a line's end beyond `width`, and
@@ -72,6 +74,7 @@ pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bo
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MTextSize {
     pub width: f64,
+    pub word: f64,
     pub height: f64,
     pub rise: f64,
     pub fall: f64,
@@ -210,12 +213,21 @@ impl Paragraph {
 struct Format {
     height: f64,
     factor: f64,
+    /// `\T`: the room of a character, as a factor of its normal advance.
+    tracking: f64,
     /// `\A`: the vertical alignment of tolerance stacks.
     valign: u8,
-    /// The tangent of the `\Q` oblique angle.
+    /// The tangent of the oblique angle, the style's or that of a `\Q`.
     shear: f64,
     underline: bool,
     overline: bool,
+}
+
+impl Format {
+    /// How wide a character is drawn and spaced: its width factor, and tracking that spreads it.
+    fn spread(self) -> f64 {
+        self.factor * self.tracking.max(1.0)
+    }
 }
 
 /// The running size of the lines laid out so far, one line at a time, as the renderer lays them out.
@@ -226,6 +238,11 @@ struct Lines {
     exact: bool,
     width: f64,
     widest: f64,
+    /// The width of the open word with the tabs before it that can't wrap, and of the widest one so far.
+    word: f64,
+    widest_word: f64,
+    /// Whether the open word has a character or a stack yet.
+    in_word: bool,
     /// Tallest drawn run of the open line; 0 until it has drawn something.
     tallest: f64,
     /// How far the open line's stacks reach below its baseline; 0 without any.
@@ -251,6 +268,21 @@ struct Lines {
 }
 
 impl Lines {
+    /// Room on the open line for a part of the open word.
+    fn widen(&mut self, by: f64) {
+        self.width += by;
+        self.word += by;
+        self.widest_word = self.widest_word.max(self.word);
+    }
+
+    /// The end of the open word, where the line can wrap; `false` when there is none.
+    fn end_word(&mut self) -> bool {
+        if self.in_word {
+            self.word = 0.0;
+        }
+        std::mem::take(&mut self.in_word)
+    }
+
     /// A drawn character at `height` and width `factor`.
     fn word_char(&mut self, height: f64, factor: f64) {
         if let Some(space) = self.pending_space.take() {
@@ -260,7 +292,7 @@ impl Lines {
                 self.gap = true;
             }
         }
-        self.width += height * factor * self.advance;
+        self.widen(height * factor * self.advance);
         self.tallest = self.tallest.max(height);
         self.last = height;
     }
@@ -275,28 +307,37 @@ impl Lines {
 
     /// A character other than a space or a tab.
     fn drawn_char(&mut self, c: char, format: Format) {
-        self.word_char(format.height, format.factor);
+        self.word_char(format.height, format.spread());
+        self.in_word = true;
         if is_wide(c) {
-            self.width += format.height * format.factor * (WIDE_ADVANCE - self.advance).max(0.0);
+            self.widen(format.height * format.spread() * (WIDE_ADVANCE - self.advance).max(0.0));
         }
         self.ink(format);
     }
 
-    /// A tab: past the last tab stop it moves the text on by up to a whole default interval.
+    /// A tab: past the last tab stop it moves the text on by up to a whole default interval. A line
+    /// can't wrap before its first word, so tabs there carry the word along, past the column too.
     fn tab(&mut self, height: f64) {
         self.word_char(height, 0.0);
-        self.width += self.base * DEFAULT_TAB;
+        let interval = self.base * DEFAULT_TAB;
+        self.width += interval;
+        if !self.end_word() {
+            self.word += interval;
+        }
     }
 
     /// A drawn stack, after its characters, with its separator.
     fn stack(&mut self, format: Format, separator: char) {
         // A bar or a slash takes room of its own, whatever the width factor (`seg_width`).
-        self.width += format.height
-            * match separator {
-                '#' => 0.5,
-                '^' => 0.0,
-                _ => 0.2,
-            };
+        self.widen(
+            format.height
+                * match separator {
+                    '#' => 0.5,
+                    '^' => 0.0,
+                    _ => 0.2,
+                },
+        );
+        self.in_word = true;
         self.lines_drawn |= separator != '^';
         self.ink(format);
         self.sink = self.sink.max(format.height * stack_sink(separator, format.valign));
@@ -305,6 +346,7 @@ impl Lines {
     /// A space: a row of them is one space, and none at a line start is drawn.
     fn space(&mut self, height: f64, factor: f64) {
         self.last = height;
+        self.end_word();
         if self.tallest > 0.0 || self.pending_space.is_some() {
             self.pending_space = Some(height * factor * self.advance);
         }
@@ -347,6 +389,7 @@ impl Lines {
         self.widest = self.widest.max(self.width);
         (self.width, self.tallest, self.pending_space) = (0.0, 0.0, None);
         (self.sink, self.gap) = (0.0, false);
+        (self.word, self.in_word) = (0.0, false);
     }
 }
 
@@ -358,13 +401,16 @@ struct Walked {
 }
 
 /// The shared MTEXT walker: the plain text, and the size of its runs for `base` height, a
-/// per-character `advance` in heights and the line spacing.
-fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool) -> Walked {
+/// per-character `advance` in heights, the line spacing, and the style's width factor and obliquing.
+fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool, width_factor: f64, oblique: f64) -> Walked {
     use craft_dxf::mtext_tokens::{StackMode, Token, Tokens, split_stack};
     let base = if base.is_finite() && base > 0.0 { base } else { 1.0 };
     // Relative heights stay within a thousandth to a thousand times the base height.
     let (min_height, max_height) = (base * 1e-3, if (base * 1e3).is_finite() { base * 1e3 } else { f64::MAX });
-    let mut format = Format { height: base, factor: 1.0, valign: 1, shear: 0.0, underline: false, overline: false };
+    // The fonts draw a factor this small at 1.
+    let factor = if width_factor.is_finite() && width_factor > 1e-6 { width_factor } else { 1.0 };
+    let shear = if oblique.is_finite() { oblique.tan().clamp(-10.0, 10.0) } else { 0.0 };
+    let mut format = Format { height: base, factor, tracking: 1.0, valign: 1, shear, underline: false, overline: false };
     let mut saved_formats = Vec::new();
     // Format codes applied so far, counted as the renderer counts its list of formats.
     let mut formats = 1;
@@ -377,6 +423,9 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
         exact,
         width: 0.0,
         widest: 0.0,
+        word: 0.0,
+        widest_word: 0.0,
+        in_word: false,
         tallest: 0.0,
         sink: 0.0,
         pending_space: None,
@@ -400,7 +449,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
     let text = |lines: &mut Lines, c: char, format: Format, align: Align| match c {
         '\r' => {}
         '\n' => lines.end_line(format.height, align),
-        ' ' => lines.space(format.height, format.factor),
+        ' ' => lines.space(format.height, format.spread()),
         '\t' => lines.tab(format.height),
         _ => lines.drawn_char(c, format),
     };
@@ -451,7 +500,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
                 out.push(c);
                 text(&mut lines, c, format, paragraph.align);
             }
-            Token::Argument(code @ ('H' | 'W'), argument) => {
+            Token::Argument(code @ ('H' | 'W' | 'T'), argument) => {
                 let argument = argument.trim();
                 let relative = argument.strip_suffix(['x', 'X']);
                 if let Some(value) = relative.unwrap_or(argument).trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
@@ -464,6 +513,11 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
                         'W' if value > 0.01 && value < 100.0 => {
                             let factor = if relative.is_some() { (format.factor * value).clamp(0.01, 100.0) } else { value };
                             next = Some(Format { factor, ..format });
+                        }
+                        // The range the renderer holds tracking to (`MIN_TRACKING`, `MAX_TRACKING`).
+                        'T' if value > 0.0 => {
+                            let tracking = (if relative.is_some() { format.tracking * value } else { value }).clamp(0.75, 4.0);
+                            next = Some(Format { tracking, ..format });
                         }
                         _ => {}
                     }
@@ -509,6 +563,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
     lines.end_line(lines.last, paragraph.align);
     let size = MTextSize {
         width: lines.widest,
+        word: lines.widest_word,
         height: lines.total,
         rise: lines.rise,
         fall: (lines.deepest - lines.total).max(0.0),
