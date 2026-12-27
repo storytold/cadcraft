@@ -461,32 +461,41 @@ pub(super) fn complete_field_sync(e: &mut Entity) {
     }
 }
 
-fn protected_references(d: &Drawing) -> impl Iterator<Item = (Link, &Insert)> {
+fn protected_references(d: &Drawing) -> impl Iterator<Item = (Link, Handle, &Insert)> {
     let spaces = std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
-        .chain(d.blocks.iter().filter(|(name, b)| !name.contains('|') && b.xref_path.is_none()).map(|(_, b)| &b.entities));
-    spaces.flat_map(|store| store.iter()).filter_map(|e| {
+        .chain(crate::blockedit::blocks(d).filter(|b| local_block(b)).map(|b| &b.entities));
+    labels_in(spaces)
+}
+
+fn labels_in<'a>(stores: impl Iterator<Item = &'a cadcraft_doc::EntityStore>) -> impl Iterator<Item = (Link, Handle, &'a Insert)> {
+    stores.flat_map(|store| store.iter()).filter_map(|e| {
         let EntityKind::Insert(ins) = &e.kind else { return None };
-        Some((Link::of(e)?, ins))
+        Some((Link::of(e)?, e.handle, ins))
     })
+}
+
+/// Whether `ins` is a reference to `block`, a definition of `d`.
+fn draws(d: &Drawing, ins: &Insert, block: &Arc<Block>) -> bool {
+    [d.block(&ins.block), definition(d, &ins.block)].into_iter().flatten().any(|b| Arc::ptr_eq(b, block))
 }
 
 /// A room-label field that must remain editable, including disconnected and pending labels.
 fn protected_field<T>(d: &Drawing, block: &str, check: impl Fn(Link, &Insert) -> Option<T>) -> Option<T> {
     let target = d.block(block)?;
-    protected_references(d).find_map(|(link, ins)| {
-        let same_block =
-            d.block(&ins.block).is_some_and(|b| Arc::ptr_eq(b, target)) || definition(d, &ins.block).is_some_and(|b| Arc::ptr_eq(b, target));
-        same_block.then(|| check(link, ins)).flatten()
-    })
+    protected_references(d).find_map(|(link, _, ins)| draws(d, ins, target).then(|| check(link, ins)).flatten())
 }
 
 pub(super) fn protects_field(d: &Drawing, block: &str, field: &str) -> bool {
     protected_field(d, block, |link, _| link.field.eq_ignore_ascii_case(field).then_some(())).is_some()
 }
 
-pub(super) fn has_protected_labels(d: &Drawing, block: &str) -> bool {
-    protected_field(d, block, |_, _| Some(())).is_some()
+/// Whether the drawing has room labels of `block` besides the objects in the Block Editor, whose
+/// drawing is `d`.
+pub(super) fn has_labels_outside_editor(d: &Drawing, block: &str) -> bool {
+    let Some(target) = d.block(block) else { return false };
+    let blocks = d.blocks.values().filter(|b| local_block(b)).map(|b| &b.entities);
+    labels_in(d.layouts.iter().map(|l| &l.entities).chain(blocks)).any(|(_, _, ins)| draws(d, ins, target))
 }
 
 fn pending_removal(link: &Link, block: &str) -> Option<String> {
@@ -696,9 +705,12 @@ pub(crate) fn invalid_redefinition<'a>(d: &Drawing, name: &str, replacement: imp
 /// Host labels can resolve to a different table key after an editor rename. BATTMAN can check
 /// its proposed replacement before inserting it into the editor's table.
 pub(crate) fn invalid_host_redefinition(host: &Drawing, edited: &Drawing, proposed: Option<(&str, &Block)>) -> Option<String> {
-    protected_references(host).find_map(|(link, ins)| {
-        let name = &ins.block;
-        [(host.block(name), edited.block(name)), (definition(host, name), definition(edited, name))].into_iter().find_map(|(before, after)| {
+    protected_references(host).find_map(|(link, label, ins)| {
+        // The editor can have renamed the label's block, or deleted the label with its layer.
+        let label = edited.entity(label).or_else(|| edited.blocks.values().find_map(|b| b.entities.get(label)))?;
+        let EntityKind::Insert(now) = &label.kind else { return None };
+        let (was, name) = (&ins.block, &now.block);
+        [(host.block(was), edited.block(name)), (definition(host, was), definition(edited, name))].into_iter().find_map(|(before, after)| {
             let before = before?.as_ref();
             let after = match proposed {
                 Some((key, b)) => {
@@ -1238,7 +1250,7 @@ pub(crate) fn hold(doc: &mut Arc<Drawing>) {
 pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>, worked: &HashSet<Handle>) -> std::result::Result<(), String> {
     let Some(scope) = Scope::of_source(doc, block, worked) else { return Ok(()) };
     if matches!(scope, Scope::Model(_)) {
-        let local = doc.blocks.iter().filter(|(name, b)| !name.contains('|') && b.xref_path.is_none()).map(|(_, b)| &b.entities);
+        let local = crate::blockedit::blocks(doc).filter(|b| local_block(b)).map(|b| &b.entities);
         let mut elsewhere = drawn(doc, doc.layouts.iter().map(|l| &l.entities).chain(local));
         // The labels of model space the edit left out keep their areas, and their units with them.
         let left = doc.model.iter().filter(|e| Link::of(e).is_some_and(|l| !worked.contains(&e.handle) && !worked.contains(&l.outline)));
@@ -1417,7 +1429,8 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: b
     let model = std::iter::once((Place::Space(Space::Model), &d.model));
     let layouts = d.layouts.iter().map(|l| (Place::Space(Space::Paper(l.name.clone())), &l.entities));
     // An attached drawing shows what its own file says.
-    let blocks = d.blocks.iter().filter(|(name, b)| b.xref_path.is_none() && !name.contains('|'));
+    // The labels outside the Block Editor wait until it closes.
+    let blocks = d.blocks.iter().filter(|(name, b)| b.xref_path.is_none() && !name.contains('|') && *name != crate::blockedit::OUTSIDE);
     let blocks = blocks.map(|(name, b)| (Place::Block(name.clone()), &b.entities));
     let scoped = |b: Option<&Arc<Block>>| matches!(scope, Scope::Block(s, _) if b.is_some_and(|b| Arc::ptr_eq(s, b)));
     for (place, store) in model.chain(layouts).chain(blocks) {

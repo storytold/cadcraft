@@ -343,3 +343,58 @@ fn foreign_and_hostile_tables_objects() {
     assert_eq!(again.groups, d.groups);
     assert_eq!(again.views, d.views);
 }
+
+fn soft_insulation_roundtrip(dwg: bool) {
+    use cadcraft_render::{Kind, Options, build};
+    let mut d = Drawing::new_metric();
+    let lt = library::standard_linetypes_for(&d).into_iter().find(|l| l.name == "SOFT_INSULATION_100").unwrap();
+    let name = lt.name.clone();
+    let length = lt.pattern_length() * 11.7;
+    d.linetypes.push(lt);
+    d.add(
+        &Space::Model,
+        Common { linetype: name.clone(), ..Default::default() },
+        EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(length, 0.0, 0.0) }),
+    )
+    .unwrap();
+    let reopened = if dwg {
+        cadcraft_io::dwg_worker::allow_in_process();
+        let bytes =
+            cadcraft_io::write_with(&d, "insulation.dwg", &cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false })
+                .unwrap();
+        cadcraft_io::read(&bytes, "insulation.dwg").unwrap()
+    } else {
+        let dxf = write_dxf(&d);
+        assert!(dxf.contains(library::SOFT_INSULATION_SHAPE_FILE));
+        read_dxf(dxf.as_bytes()).unwrap()
+    };
+    let pat = &reopened.linetype(&name).unwrap().pattern;
+    assert!(pat[0].length == 0.0 && library::is_soft_insulation_gap(&pat[1]));
+    let marks = |d: &Drawing| {
+        let l = build(d, &Space::Model, &Options::default());
+        l.prims
+            .iter()
+            .filter(|p| p.kind == Kind::Polyline)
+            .map(|p| l.points(p))
+            .filter(|pts| pts.iter().any(|p| p.y.abs() > 1e-6))
+            .map(|pts| cadcraft_doc::geom::Bounds2::from_points(pts.iter().copied()))
+            .collect::<Vec<_>>()
+    };
+    let before = marks(&d);
+    let after = marks(&reopened);
+    assert_eq!(before.len(), 11);
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a.min - b.min).len() < 1e-6 && (a.max - b.max).len() < 1e-6);
+    }
+}
+
+#[test]
+fn soft_insulation_dxf_roundtrip_keeps_shape_reference_and_rendering() {
+    soft_insulation_roundtrip(false);
+}
+
+#[test]
+fn soft_insulation_dwg_roundtrip_keeps_shape_reference_and_rendering() {
+    soft_insulation_roundtrip(true);
+}

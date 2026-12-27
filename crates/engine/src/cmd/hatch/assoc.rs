@@ -495,6 +495,11 @@ fn traced_layers<'a>(after: &Drawing, loops: &[&HatchLoop], ways: &[&'a [String]
     })
 }
 
+/// Whether the loops of `h`, the hatch `e` holds, are where their objects in `d` are.
+pub(crate) fn fits_objects(d: &Drawing, e: &Entity, h: &Hatch) -> bool {
+    traced_layers(d, &sourced(h), &[&traced_without(e)]).is_some()
+}
+
 /// HATCHEDIT may add or remove whole loops without moving the ones it kept. New associative
 /// loops must still match their source objects; a hatch moved on its own must not keep its link.
 /// The layers the hatch is traced without after the edit, or an error when it loses its link, with

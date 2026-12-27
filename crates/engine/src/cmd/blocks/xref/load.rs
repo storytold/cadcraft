@@ -10,12 +10,12 @@
 //! loaded further up (a circular reference) is not loaded again. Every failure leaves the xref's
 //! block empty with a status saying why; nothing here stops the host drawing from opening.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
 
@@ -467,23 +467,29 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
     out
 }
 
+/// Another xref whose name differs from `key` only by case and that shows its objects: the blocks
+/// under the name they share are the ones it brought.
+fn shown_alike(d: &Drawing, key: &str) -> Option<String> {
+    let key = d.block(key).map_or(key, |b| b.name.as_str());
+    let mut alike = d.blocks.values().filter(|b| b.xref_path.is_some() && b.name != key && b.name.eq_ignore_ascii_case(key));
+    alike.find(|b| !b.entities.is_empty()).map(|b| b.name.clone())
+}
+
 fn import_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, cx: &mut Ctx) -> Vec<Outcome> {
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
     let pictures = crate::cmd::image::loaded_in(d, names);
     let out = names
         .iter()
-        .flat_map(|n| match seen.entry(n.to_ascii_lowercase()) {
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(n.as_str());
-                load_with(d, n, host, chosen, cx)
+        .flat_map(|n| {
+            let earlier = seen.get(&n.to_ascii_lowercase()).cloned().or_else(|| shown_alike(d, n));
+            if let Some(o) = earlier {
+                // Reported, not silent: the skipped xref keeps its status and is not loaded here.
+                let detail = format!("xref \"{n}\" not loaded: it differs only by case from \"{o}\"");
+                return vec![Outcome { name: String::new(), status: XrefStatus::Unresolved, detail }];
             }
-            // Reported, not silent: the skipped xref keeps its status and is not loaded here.
-            std::collections::hash_map::Entry::Occupied(o) => vec![Outcome {
-                name: String::new(),
-                status: XrefStatus::Unresolved,
-                detail: format!("xref \"{n}\" not loaded: it differs only by case from \"{}\"", o.get()),
-            }],
+            seen.insert(n.to_ascii_lowercase(), n.clone());
+            load_with(d, n, host, chosen, cx)
         })
         .collect();
     crate::cmd::image::let_go(d, pictures);
@@ -565,7 +571,15 @@ fn fetch(
     }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
+    // As in the host ([`import_each`]): the second of two such names would clear what the first brought.
+    let mut seen = std::collections::HashMap::new();
     for n in nested {
+        if let Some(first) = seen.get(&n.to_ascii_lowercase()) {
+            cx.notes.push(format!("nested xref \"{n}\" not loaded: it differs only by case from \"{first}\""));
+            set_status(&mut x, &n, XrefStatus::Unresolved);
+            continue;
+        }
+        seen.insert(n.to_ascii_lowercase(), n.clone());
         let (status, detail) = load_in(&mut x, &n, Some(&file), false, cx, depth + 1);
         if status != XrefStatus::Loaded {
             cx.notes.push(format!("nested xref \"{n}\" not loaded: {detail}"));
@@ -661,6 +675,22 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         }
         e
     };
+    // The objects of one space or block, their hatches tied to the boundary objects' handles here.
+    // A boundary object the file doesn't have there is left out, as it is when the file is written.
+    let adopt_all = |d: &mut Drawing, from: &EntityStore| {
+        let ents: Vec<Entity> = from.iter().map(|e| adopt(d, e)).collect();
+        let now: HashMap<Handle, Handle> = from.iter().zip(&ents).map(|(was, e)| (was.handle, e.handle)).collect();
+        let mut store = EntityStore::new();
+        for mut e in ents {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                for l in &mut h.loops {
+                    l.sources = l.sources.iter().filter_map(|s| now.get(s).copied()).collect();
+                }
+            }
+            store.push(e);
+        }
+        store
+    };
     for (name, b) in &x.blocks {
         let up = name.to_ascii_uppercase();
         if up.starts_with("*MODEL_SPACE") || up.starts_with("*PAPER_SPACE") {
@@ -685,17 +715,10 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             a.editing = None;
             a
         });
-        for e in b.entities.iter() {
-            let e = adopt(d, e);
-            nb.entities.push(e);
-        }
+        nb.entities = adopt_all(d, &b.entities);
         d.blocks.insert(nb.name.clone(), Arc::new(nb));
     }
-    let mut store = EntityStore::new();
-    for e in x.model.iter() {
-        let e = adopt(d, e);
-        store.push(e);
-    }
+    let store = adopt_all(d, &x.model);
     let base = x.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let units = u8::try_from(x.header.i64("INSUNITS", 0)).unwrap_or(0);
     if let Some(b) = d.blocks.get_mut(key) {
@@ -714,10 +737,12 @@ fn set_status(d: &mut Drawing, key: &str, status: XrefStatus) {
 }
 
 /// Empty xref `key`: its objects and the blocks it brought go (its other symbols stay, with any
-/// changes made to them, until it is detached).
+/// changes made to them, until it is detached). Blocks that an xref named alike shows stay.
 pub(crate) fn clear(d: &mut Drawing, key: &str) {
-    let prefix = format!("{key}|");
-    d.blocks.retain(|n, _| !has_prefix(n, &prefix));
+    if shown_alike(d, key).is_none() {
+        let prefix = format!("{key}|");
+        d.blocks.retain(|n, _| !has_prefix(n, &prefix));
+    }
     if let Some(b) = d.blocks.get_mut(key)
         && !b.entities.is_empty()
     {
@@ -739,6 +764,14 @@ pub(crate) fn unload(d: &mut Drawing, key: &str) {
 pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
+    // Found while the definition is there: a block of its name in another case has its own references.
+    let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
+        st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if super::refers_to(d, &i.block, key))).map(|e| e.handle).collect()
+    };
+    let mut hs = refs(&d.model);
+    hs.extend(d.layouts.iter().flat_map(|l| refs(&l.entities)));
+    let nested: Vec<(String, Vec<cadcraft_doc::Handle>)> =
+        d.blocks.iter().map(|(name, b)| (name.clone(), refs(&b.entities))).filter(|(name, hs)| name != key && !hs.is_empty()).collect();
     d.blocks.remove(key);
     crate::cmd::image::let_go(d, pictures);
     let prefix = format!("{key}|");
@@ -750,23 +783,16 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     d.mleader_styles.retain(|t| !mine(&t.name));
     d.table_styles.retain(|t| !mine(&t.name));
     Foreign::forget_shared(&mut d.foreign, &["LAYER", "LTYPE", "STYLE", "DIMSTYLE"], mine);
-    let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
-        st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(key))).map(|e| e.handle).collect()
-    };
-    let mut hs = refs(&d.model);
-    hs.extend(d.layouts.iter().flat_map(|l| refs(&l.entities)));
     let mut n = hs.len();
     for h in hs {
         d.remove_entity(h);
     }
-    for b in d.blocks.values_mut() {
-        let hs = refs(&b.entities);
-        if !hs.is_empty() {
-            n += hs.len();
-            let b = Arc::make_mut(b);
-            for h in hs {
-                b.entities.remove(h);
-            }
+    for (name, hs) in nested {
+        let Some(b) = d.blocks.get_mut(&name) else { continue };
+        n += hs.len();
+        let b = Arc::make_mut(b);
+        for h in hs {
+            b.entities.remove(h);
         }
     }
     n
