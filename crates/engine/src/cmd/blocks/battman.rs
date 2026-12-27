@@ -91,7 +91,7 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change, sync: bool) -> Resul
     if let Some(editor) = &s.state()?.block_edit
         && !editor.current
         && new_tag.as_ref().is_some_and(|new| !new.eq_ignore_ascii_case(tag))
-        && super::roomtag::has_protected_labels(&editor.host.doc, name)
+        && super::roomtag::has_labels_outside_editor(s.doc()?, name)
     {
         return Err(bad("battman", "close the Block Editor (BCLOSE) before renaming attributes of this drawing's room labels"));
     }

@@ -189,6 +189,7 @@ impl DocState {
             r.brought_back = true;
         }
         self.doc = doc;
+        self.follow_block_copies();
         self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
