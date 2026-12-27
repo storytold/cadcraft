@@ -14,18 +14,31 @@ use serde_json::json;
 mod temp_dir;
 
 #[cfg(any(unix, windows))]
+fn make_link(target: &str, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    // ERROR_PRIVILEGE_NOT_HELD on Windows without Developer Mode or the symlink privilege.
+    #[cfg(windows)]
+    if made.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+        eprintln!("Windows did not grant permission to create a symbolic link");
+        return false;
+    }
+    made.expect("create the test symlink");
+    true
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock() {
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
-    #[cfg(windows)]
-    use std::os::windows::fs::symlink_file as symlink;
-
     let dir = temp_dir::TempDir::new("lock-alias");
     let data = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
     let real = dir.file("Real.dxf", &data);
     let alias = dir.join("Alias.dxf");
-    symlink(&real, &alias).unwrap();
+    if !make_link(&real, &alias) {
+        return;
+    }
     let mut s = session_with(&alias.to_string_lossy());
     s.lock_instance = Some("first".into());
     let mut locks = Locks::with_heartbeat(Duration::ZERO);
@@ -72,18 +85,15 @@ fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock(
 #[cfg(any(unix, windows))]
 #[test]
 fn an_older_alias_lock_is_seen_only_where_the_sidecar_can_be_read() {
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
-    #[cfg(windows)]
-    use std::os::windows::fs::symlink_file as symlink;
-
     use cadcraft_engine::file_access::{AutomationRoots, confine};
 
     let dir = temp_dir::TempDir::new("lock-legacy");
     let elsewhere = temp_dir::TempDir::new("other-lock");
     let file = dir.file("Real.dxf", cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap());
     let alias = dir.join("Alias.dxf");
-    symlink(&file, &alias).unwrap();
+    if !make_link(&file, &alias) {
+        return;
+    }
     let mut s = session_with(&file);
     // A window can have other tabs open while handling an agent's confined input.
     let mut locks = Locks::default();
@@ -100,11 +110,72 @@ fn an_older_alias_lock_is_seen_only_where_the_sidecar_can_be_read() {
     confine(roots.as_ref(), || {
         assert_eq!(s.execute("whohas", &json!({"path": alias})).unwrap()["holder"]["instance"], "legacy");
         std::fs::remove_file(&lock).unwrap();
-        symlink(elsewhere.file("external", data), &lock).unwrap();
+        assert!(make_link(&elsewhere.file("external", data), &lock));
         assert!(s.execute("whohas", &json!({"path": alias})).unwrap()["holder"].is_null());
         let r = s.execute("open", &json!({"path": alias})).unwrap();
         assert!(!r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("open in CADCraft by")), "{r}");
     });
+
+    let roots = AutomationRoots::new(None, Some(&dir)).unwrap();
+    confine(roots.as_ref(), || {
+        let before = std::fs::read(&file).unwrap();
+        s.execute("line", &json!({"points": [[0, 0], [1, 1]]})).unwrap();
+        let err = s.execute("saveas", &json!({"path": alias})).unwrap_err().to_string();
+        assert!(err.contains("lock") && err.contains("overwrite") && !err.contains("test on test"), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        s.execute("saveas", &json!({"path": alias, "overwrite": true})).unwrap();
+        assert_ne!(std::fs::read(&file).unwrap(), before);
+    });
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn saving_through_a_retargeted_link_moves_the_lock_after_the_write() {
+    let dir = temp_dir::TempDir::new("lock-move");
+    let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
+    let first = dir.file("first.dxf", &bytes);
+    let next = dir.file("next.dxf", &bytes);
+    let alias = dir.join("alias.dxf");
+    if !make_link(&first, &alias) {
+        return;
+    }
+    let mut s = session_with(&alias.to_string_lossy());
+    s.lock_instance = Some("window".into());
+    let mut locks = Locks::default();
+    locks.sync(&s, "window");
+    std::fs::remove_file(&alias).unwrap();
+    assert!(make_link(&next, &alias));
+    locks.sync(&s, "window");
+    assert!(holder(first.as_ref()).is_some() && holder(next.as_ref()).is_none());
+
+    s.execute("line", &json!({"points": [[0, 0], [5, 2]]})).unwrap();
+    s.execute("qsave", &json!({"overwrite": true})).unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), bytes);
+    assert_ne!(std::fs::read(&next).unwrap(), bytes);
+    locks.sync(&s, "window");
+    assert!(holder(first.as_ref()).is_none());
+    assert_eq!(holder(next.as_ref()).unwrap().instance, "window");
+    locks.release_all("window");
+}
+
+#[test]
+fn a_lock_published_while_preparing_the_drawing_stops_save_as() {
+    let dir = temp_dir::TempDir::new("lock-during-save");
+    let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
+    let from = dir.file("from.dxf", &bytes);
+    let to = dir.file("to.dxf", &bytes);
+    let mut s = session_with(&from);
+    s.execute("line", &json!({"points": [[0, 0], [5, 2]]})).unwrap();
+    // Only this test asks the writer for a specific version.
+    cadcraft_engine::cmd::file::set_write_as(|drawing, path, _| {
+        std::fs::write(lock_path(path.as_ref()), br#"{"user":"test","host":"other","instance":"second","opened":1}"#).unwrap();
+        cadcraft_io::write(drawing, path).map_err(|e| e.to_string())
+    });
+    let err = s.execute("saveas", &json!({"path": to, "version": 2018})).unwrap_err();
+    assert!(err.to_string().contains("test on other"), "{err}");
+    assert_eq!(std::fs::read(&to).unwrap(), bytes);
+    assert_eq!(s.state().unwrap().path.as_deref(), Some(from.as_str()));
+    assert!(s.state().unwrap().is_dirty());
 }
 
 fn session_with(path: &str) -> Session {

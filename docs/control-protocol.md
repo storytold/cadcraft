@@ -106,13 +106,18 @@ command id alone does not make it a protocol method.
 
 Use `engine.execute` with `{"command": "document.list"}` to list the open drawings.
 Each entry in `documents` has an `index`, session `uid`, `path`, `title`, `modified` and `current`.
-Pass both `index` and `uid` to `close` or `document.switch` to guard against a change in tab order.
+Pass both `index` and the opaque `uid` string unchanged to `close` or `document.switch`.
+If the tab moved or the client reached a different window, list the drawings again before retrying.
 
 The same lock check applies to `qsave` and `saveas` through `engine.execute` and the command
 line. A refusal names the holder and reports any change detected on disk. Save a copy under
 a different name, or pass `overwrite: true` only if you intend to replace the file.
 The window ignores its own lock. A person saving through the window gets a warning about
 another instance's lock, even when the file has not changed on disk.
+If the lock cannot be read, automation needs the same explicit permission to overwrite.
+The checks before and after preparing the drawing do not exclude concurrent writers.
+When sharing with older versions, use the same direct file path in both windows. Older
+versions may look for the lock only beside the link they opened.
 
 For example, inspect the drawing and list commands directly, then open a drawing and get its
 DXF bytes through `engine.execute` (one request per line):

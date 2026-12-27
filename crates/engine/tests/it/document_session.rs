@@ -36,6 +36,24 @@ fn a_stale_list_index_cannot_close_or_switch_to_the_wrong_drawing() {
 }
 
 #[test]
+fn a_replacement_window_cannot_reuse_a_listed_drawing_identity() {
+    let mut first = Session::new();
+    first.lock_instance = Some("first".into());
+    let item = &first.execute("document.list", &json!({})).unwrap()["documents"][0];
+    let choice = json!({"index": item["index"], "uid": item["uid"]});
+
+    let mut second = Session::new();
+    second.lock_instance = Some("second".into());
+    // Each process starts numbering its tabs at the same value.
+    second.docs[0].uid = first.docs[0].uid;
+    second.execute("line", &json!({"points": [[1, 0], [3, 0]]})).unwrap();
+    for command in ["document.switch", "close"] {
+        assert!(second.execute(command, &choice).is_err(), "{command}");
+    }
+    assert!(second.state().unwrap().is_dirty());
+}
+
+#[test]
 fn document_list_close_and_duplicate_open() {
     set_io(IoHooks {
         read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),

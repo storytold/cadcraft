@@ -457,7 +457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index, uid? (from document.list, checked before switching)}").enabled(always).noundo(),
         CommandSpec::new("document.list", "List Drawings", run_document_list)
-            .params("{} → {documents: [{index, uid, path, title, modified, current}]: pass both index and uid to close or document.switch to guard against reordered tabs}")
+            .params("{} → {documents: [{index, uid, path, title, modified, current}]: pass both index and the opaque uid to close or document.switch to guard against reordered tabs or a different window}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
@@ -772,7 +772,10 @@ fn lock_note(s: &Session, path: &str) -> Option<String> {
     if !is_drawing_file(path) {
         return None;
     }
-    let h = crate::drawlock::holder_seen_by(std::path::Path::new(path), s.lock_instance.as_deref())?;
+    let Ok(holder) = crate::drawlock::holder_seen_by(std::path::Path::new(path), s.lock_instance.as_deref()) else {
+        return Some(format!("{path}: the drawing lock could not be checked."));
+    };
+    let h = holder?;
     if s.lock_instance.as_deref() == Some(h.instance.as_str()) {
         return None;
     }
@@ -841,7 +844,10 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     {
         // Under the automation roots, the lock beside a file outside them is not looked at.
         crate::file_access::check_read(&path).map_err(|e| bad("whohas", e))?;
-        let holder = crate::drawlock::holder_seen_by(std::path::Path::new(&path), s.lock_instance.as_deref());
+        let Ok(holder) = crate::drawlock::holder_seen_by(std::path::Path::new(&path), s.lock_instance.as_deref()) else {
+            s.echo(format!("The drawing lock for {} could not be checked.", file_name(&path)));
+            return Ok(json!({ "path": path, "holder": null, "unavailable": true }));
+        };
         let msg = match &holder {
             Some(h) => format!("{} is open by {}.", file_name(&path), h.describe()),
             None => format!("Nobody has {} open (no current lock).", file_name(&path)),
@@ -849,6 +855,19 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
         s.echo(msg);
         Ok(json!({ "path": path, "holder": holder }))
     }
+}
+
+/// A live client may reach a different process on its next request. The internal tab
+/// counter starts over in each process, so expose an opaque identity scoped to this host.
+fn document_uid(s: &Session, uid: u64) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    let instance = {
+        static PROCESS: std::sync::LazyLock<String> = std::sync::LazyLock::new(crate::autosave::instance_id);
+        s.lock_instance.as_deref().unwrap_or_else(|| PROCESS.as_str())
+    };
+    #[cfg(target_arch = "wasm32")]
+    let instance = s.lock_instance.as_deref().unwrap_or("web");
+    format!("{instance}:{uid}")
 }
 
 /// A list index can name another drawing by the time a second request reaches the window.
@@ -859,7 +878,7 @@ fn document_index(s: &Session, cmd: &str, p: &Value, default: Option<usize>) -> 
         Some(v) => v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "invalid drawing index"))?,
     };
     let st = s.docs.get(index).ok_or_else(|| bad(cmd, "no such drawing"))?;
-    if p.get("uid").is_some_and(|v| v.as_u64() != Some(st.uid)) {
+    if p.get("uid").is_some_and(|v| *v != document_uid(s, st.uid)) {
         return Err(bad(cmd, "drawing identity does not match this index. Check document.list again."));
     }
     Ok(index)
@@ -891,7 +910,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
 /// current, so an agent can tell its copies apart (#4588).
 fn run_document_list(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "documents": s.docs.iter().enumerate().map(|(i, st)| json!({
-        "index": i, "uid": st.uid, "path": st.path, "title": st.title, "modified": st.is_dirty(), "current": i == s.active
+        "index": i, "uid": document_uid(s, st.uid), "path": st.path, "title": st.title, "modified": st.is_dirty(), "current": i == s.active
     })).collect::<Vec<_>>() }))
 }
 
@@ -979,10 +998,8 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<Opt
     if overwrite {
         return Ok(lock);
     }
-    // Agent input queued by the window keeps its automation roots on later frames.
-    let interactive = s.save_origin == crate::Origin::Person && !s.in_script && !s.program_input && crate::file_access::current().is_none();
     let reason = match on_disk(s, path) {
-        crate::disk_stamp::OnDisk::Same if interactive || lock.is_none() => return Ok(lock),
+        crate::disk_stamp::OnDisk::Same if interactive_save(s) || lock.is_none() => return Ok(lock),
         crate::disk_stamp::OnDisk::Same => None,
         crate::disk_stamp::OnDisk::Changed => Some(format!("{path} changed on disk after it was opened: another program or person saved it.")),
         crate::disk_stamp::OnDisk::Unchecked(e) => {
@@ -990,10 +1007,19 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<Opt
         }
     };
     let reasons = reason.into_iter().chain(lock).collect::<Vec<_>>().join(" ");
-    Err(bad(
+    Err(refuse_save(cmd, &reasons))
+}
+
+fn interactive_save(s: &Session) -> bool {
+    // Agent input queued by the window keeps its automation roots on later frames.
+    s.save_origin == crate::Origin::Person && !s.in_script && !s.program_input && crate::file_access::current().is_none()
+}
+
+fn refuse_save(cmd: &str, reasons: &str) -> EngineError {
+    bad(
         cmd,
         format!("{reasons} Nothing was saved. Save under another name (saveas), reopen the file, or pass `overwrite: true` to replace it anyway."),
-    ))
+    )
 }
 
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
@@ -1019,7 +1045,17 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
     } else {
         write_bytes(s.doc()?, cmd, path, opts)?
     };
-    if let Some(note) = lock {
+    // Another window may have opened the destination while the writer was busy.
+    // Recheck the sidecar before any backup or replacement, without reading the whole
+    // drawing a second time. This is still an advisory check, not an exclusive lock.
+    let latest = lock_note(s, path);
+    if !overwrite
+        && !interactive_save(s)
+        && let Some(note) = &latest
+    {
+        return Err(refuse_save(cmd, note));
+    }
+    if let Some(note) = latest.or(lock) {
         notes.push(note);
     }
     let n = commit_save(s, path, &bytes, store)?;
@@ -1348,6 +1384,10 @@ fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&st
     let st = s.state_mut()?;
     st.saved = st.drawing().clone();
     st.path = Some(path.to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        st.lock_target = OnceLock::from(crate::drawlock::target(std::path::Path::new(path)));
+    }
     st.title = file_name(path);
     st.disk = Some(crate::disk_stamp::DiskStamp::of(bytes));
     // A BEgin group still open when the drawing is saved ends there.

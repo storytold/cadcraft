@@ -112,47 +112,64 @@ mod native {
 
     /// Choose the same drawing for a file and its symlinks. Never resolve a held path again
     /// to touch or release it, since the link can change while the drawing is open.
-    fn target(drawing: &Path) -> PathBuf {
+    pub(crate) fn target(drawing: &Path) -> PathBuf {
         std::fs::canonicalize(drawing).unwrap_or_else(|_| drawing.to_owned())
     }
 
     /// The fresh lock on the drawing, including locks an older window wrote beside an alias.
     pub fn holder(drawing: &Path) -> Option<Holder> {
-        holder_seen_by(drawing, None)
+        holder_seen_by(drawing, None).ok().flatten()
     }
 
     /// Another window's lock takes precedence over ours if both spellings have locks.
-    pub(crate) fn holder_seen_by(drawing: &Path, own: Option<&str>) -> Option<Holder> {
-        crate::file_access::check_read(drawing).ok()?;
+    pub(crate) fn holder_seen_by(drawing: &Path, own: Option<&str>) -> std::io::Result<Option<Holder>> {
+        crate::file_access::check_read(drawing).map_err(std::io::Error::other)?;
         holder_for(&target(drawing), [drawing], own)
     }
 
-    fn holder_for<'a>(resolved: &'a Path, aliases: impl IntoIterator<Item = &'a Path>, own: Option<&str>) -> Option<Holder> {
+    fn holder_for<'a>(resolved: &'a Path, aliases: impl IntoIterator<Item = &'a Path>, own: Option<&str>) -> std::io::Result<Option<Holder>> {
         let paths = std::iter::once(resolved).chain(aliases.into_iter().filter(|p| *p != resolved));
-        let mut ours = None;
-        for h in paths.filter_map(holder_at) {
-            if Some(h.instance.as_str()) != own {
-                return Some(h);
+        let mut result = Ok(None);
+        for path in paths {
+            match read_holder(path) {
+                Ok(Some(h)) if Some(h.instance.as_str()) != own => return Ok(Some(h)),
+                Ok(Some(h)) if result.is_ok() => result = Ok(Some(h)),
+                Err(e) => result = Err(e),
+                _ => {}
             }
-            ours = Some(h);
         }
-        ours
+        result
     }
 
-    /// Read just this sidecar. It can be a link, so authorizing the drawing alone is insufficient.
     fn holder_at(drawing: &Path) -> Option<Holder> {
+        read_holder(drawing).ok().flatten()
+    }
+
+    /// Authorize the sidecar separately, as it can be a link. Report an unreadable
+    /// lock separately so a caller can require explicit overwrite permission.
+    fn read_holder(drawing: &Path) -> std::io::Result<Option<Holder>> {
         let lock = lock_path(drawing);
-        crate::file_access::check_read(&lock).ok()?;
-        let meta = std::fs::metadata(&lock).ok()?;
+        crate::file_access::check_read(&lock).map_err(std::io::Error::other)?;
+        let meta = match std::fs::metadata(&lock) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
         if !meta.is_file() || meta.len() > MAX_LOCK_BYTES {
-            return None;
+            return Ok(None);
         }
         // A time in the future (clock changes, another computer's clock) counts as fresh.
-        let age = meta.modified().ok().map(|m| SystemTime::now().duration_since(m).unwrap_or_default())?;
+        let age = SystemTime::now().duration_since(meta.modified()?).unwrap_or_default();
         if age >= Duration::from_secs(STALE_SECS) {
-            return None;
+            return Ok(None);
         }
-        serde_json::from_slice(&std::fs::read(&lock).ok()?).ok()
+        read_record(&std::fs::File::open(lock)?)
+    }
+
+    fn read_record(file: &std::fs::File) -> std::io::Result<Option<Holder>> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(MAX_LOCK_BYTES + 1).read_to_end(&mut bytes)?;
+        Ok(serde_json::from_slice(&bytes).ok())
     }
 
     /// This instance's lock contents for `drawing`, staged next to its lock file.
@@ -199,7 +216,7 @@ mod native {
         let lock = lock_path(drawing);
         if lock.exists() {
             // Taken meanwhile by another app (its lock is fresh again): leave it.
-            if holder_at(drawing).is_some_and(|o| o.instance != h.instance) {
+            if read_holder(drawing)?.is_some_and(|o| o.instance != h.instance) {
                 return Ok(false);
             }
             write(drawing, h)?;
@@ -255,9 +272,6 @@ mod native {
     pub struct Locks {
         /// How often held locks are touched and others' locks looked at again.
         beat: Duration,
-        /// Original path and resolved target per tab. A newly opened tab can follow a
-        /// replacement symlink while the earlier one keeps its original lock.
-        targets: HashMap<u64, (String, PathBuf)>,
         /// Drawings this app holds the lock of, with when it was last touched.
         held: HashMap<PathBuf, Instant>,
         /// Drawings open here that someone else holds, with when that was last checked.
@@ -275,7 +289,7 @@ mod native {
     impl Locks {
         /// Locks touched (and others' looked at again) every `beat` instead of [`HEARTBEAT_SECS`].
         pub fn with_heartbeat(beat: Duration) -> Self {
-            Locks { beat, targets: HashMap::new(), held: HashMap::new(), others: HashMap::new(), notes: Vec::new() }
+            Locks { beat, held: HashMap::new(), others: HashMap::new(), notes: Vec::new() }
         }
 
         /// Bring the locks in line with the drawings open in `s`: take the lock of a drawing just
@@ -286,17 +300,14 @@ mod native {
             // A frame processing queued agent input can be confined to just one folder.
             // Leave unrelated tabs and their sidecars for a normal window frame.
             let confined = crate::file_access::current().is_some();
-            let paths: HashMap<_, _> = s.docs.iter().filter_map(|d| d.path.as_deref().filter(|p| lockable(p)).map(|p| (d.uid, p))).collect();
-            self.targets.retain(|id, (p, _)| paths.get(id) == Some(&p.as_str()));
-            for (id, p) in paths {
-                if confined && crate::file_access::check_read(p).is_err() {
-                    continue;
-                }
-                self.targets.entry(id).or_insert_with(|| (p.to_owned(), target(Path::new(p))));
-            }
             // Check every spelling for older locks, but claim and release once per target.
             let mut open: HashMap<&Path, Vec<&str>> = HashMap::new();
-            for (p, resolved) in self.targets.values() {
+            for doc in &s.docs {
+                let Some(p) = doc.path.as_deref().filter(|p| lockable(p)) else { continue };
+                if confined && doc.lock_target.get().is_none() && crate::file_access::check_read(p).is_err() {
+                    continue;
+                }
+                let resolved = doc.lock_target.get_or_init(|| target(Path::new(p)));
                 open.entry(resolved).or_default().push(p);
             }
             self.held.retain(|p, _| {
@@ -335,7 +346,8 @@ mod native {
                 }
                 let Some(&original) = aliases.first() else { continue };
                 match holder_for(path, aliases.iter().map(Path::new), Some(instance)) {
-                    Some(h) if h.instance != instance => {
+                    Err(_) => continue,
+                    Ok(Some(h)) if h.instance != instance => {
                         if !self.others.contains_key(path) {
                             self.notes.push(also_open(Path::new(original), original, &h));
                         }
@@ -360,11 +372,41 @@ mod native {
             }
         }
 
+        /// Keep an existing lease alive during a confined routine. Never claim a new lock,
+        /// re-create a missing file or touch another owner's lock on behalf of the routine.
+        pub(crate) fn refresh_held(&mut self, instance: &str) {
+            for (path, at) in &mut self.held {
+                if at.elapsed() < self.beat {
+                    continue;
+                }
+                let lock = lock_path(path);
+                // Check ownership and change the timestamp on the same open file. If
+                // another window replaces it in between, its new lock is left alone.
+                if crate::file_access::check_write(&lock).is_ok()
+                    && std::fs::symlink_metadata(&lock).is_ok_and(|m| m.is_file())
+                    && let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&lock)
+                    && read_record(&file).is_ok_and(|record| record.is_some_and(|h| h.instance == instance))
+                    && file.set_modified(SystemTime::now()).is_ok()
+                {
+                    *at = Instant::now();
+                }
+            }
+        }
+
         /// How long until [`Locks::sync`] next has a lock to touch or look at again (the
         /// shortest wait over held locks and others'), so an idle host still wakes up for it;
         /// `None` when no drawing open here has a lock.
         pub fn next_beat(&self) -> Option<Duration> {
-            self.held.values().chain(self.others.values()).map(|at| self.beat.saturating_sub(at.elapsed())).min()
+            self.held
+                .iter()
+                .chain(&self.others)
+                .filter_map(|(path, at)| {
+                    let wait = self.beat.saturating_sub(at.elapsed());
+                    // A normal frame will retry a denied path. A zero deadline here would
+                    // otherwise force every confined frame to request another one.
+                    (!wait.is_zero() || crate::file_access::check_write(lock_path(path)).is_ok()).then_some(wait)
+                })
+                .min()
         }
 
         /// The notes [`Locks::sync`] made since the last call.
@@ -378,7 +420,6 @@ mod native {
                 release(&p, instance);
             }
             self.others.clear();
-            self.targets.clear();
         }
     }
 

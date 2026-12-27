@@ -160,7 +160,7 @@ sandbox as well if other programs can change these folders.
 | `render {width?, height?, fit?, window?, background?, plot_style?}` | A PNG image of the drawing, or of just the area `window` `[[x0,y0],[x1,y1]]` (one sheet or room of a large drawing; 1600 px wide with the window's shape unless sized). `background`: `"dark"` (the canvas; the default without a plot style), `"white"` (the default with one, as a plot prints on paper), `"paper"` or `"#rrggbb"`; colour 7 is drawn white on a dark background and black on a light one, as on a plot. `plot_style`: a plot style table, e.g. `monochrome.ctb` (every colour black) or `grayscale.ctb`; `"none"` (or `""`) draws every object with its own properties, also in a layout that shows its own plot styles (without `plot_style` such a layout draws with its table, as on screen). An unknown value is refused. The result is an image content block (`content[0].type` is `"image"`), not text. |
 | `find_text {contains?, query?, layer?, tag?, block?, layout?, window?, limit?, offset?}` | The readable texts — TEXT, MTEXT without formatting codes, block attributes, multileaders — with text, insertion point, height, rotation, style, layer and handle; filtered by content (`contains`, or `query` as an alias; any case; both together only with the same value, else an error), layer, attribute tag or block (wildcards `*` `?` `#`, comma-separated lists; both keep attributes only), a layout (insertion points inside the model area its viewports that are on show, through their twist and clip; layer visibility, such as a layer frozen in a viewport, is not checked), and a window around the insertion points. An attribute's `layer` is the layer it is on (its own, else its definition's unless that is `0`, else the insert's), and the `layer` filter compares that same value, so the rows returned for a layer all report it. Read-only (the `texts` command). |
 | `new_drawing {metric?}`, `open {path}`, `save {path?, version?, binary?, portableFonts?, overwrite?}`, `cancel` | Omit `path` to save in place. A null or empty path is refused. Save As needs a file path and takes `version` (2000…2018), `binary` and `portableFonts` as `execute saveas` does. A `.svg`, `.png` or `.pdf` path exports and keeps the drawing's name and unsaved changes. Opening another copy reports the existing index. `open` warns about a fresh drawing lock held by another instance. |
-| `execute {"command": "document.list"}` | Lists each open drawing's `index`, `uid`, `path`, `title`, `modified` and `current`. Pass both `index` and `uid` in the params of `close` or `document.switch` to refuse the action if another drawing has taken its place. The session keeps a separate `uid` for each copy. `close` returns `{closed, discarded}`. |
+| `execute {"command": "document.list"}` | Lists each open drawing's `index`, `uid`, `path`, `title`, `modified` and `current`. Pass both `index` and `uid` in the params of `close` or `document.switch` to refuse the action if another drawing has taken its place. The `uid` is an opaque string. Each copy and each running window has its own identity. List the drawings again after a mismatch. `close` returns `{closed, discarded}`. |
 | `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). A headless session given several roots of a kind names the first there and lists them all in `read_folders` or `write_folders`. |
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 
@@ -183,7 +183,13 @@ If another instance holds a fresh drawing lock, `save` refuses to write the file
 the holder. This also applies to `execute` with `qsave` or `saveas`, whether headless or
 connected to a window. A window ignores its own lock. Save to a different path to keep both
 copies. Pass `overwrite: true` only if you mean to replace the file despite the lock or a
-change on disk.
+change on disk. A lock outside the allowed folders cannot be checked. In that case the
+same explicit permission is required and the holder's details stay private.
+
+These are advisory checks before and after the drawing is prepared. They do not reserve
+the destination during the write. Older versions can keep a lock beside a symbolic link
+instead of its target. When sharing a drawing with an older version, open the target
+directly in both windows or save separate copies.
 
 ## A typical session
 
