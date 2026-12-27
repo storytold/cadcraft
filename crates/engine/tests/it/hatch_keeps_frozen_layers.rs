@@ -123,6 +123,54 @@ fn the_fill_follows_a_rename_of_the_frozen_layer_and_a_reload() {
     }
 }
 
+/// LAYMRG moves the hidden part to another layer: the hatch is still traced without it, also after
+/// an undo and after a reload.
+#[test]
+fn the_fill_stays_when_the_frozen_layer_is_merged_into_another() {
+    let mut d = drawn();
+    d.run("layer.new", json!({ "name": "Inside" }));
+    d.run("laymrg", json!({ "from": "Hidden", "to": "Inside" }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+    d.run("undo", json!({}));
+    d.run("undo", json!({}));
+    assert!(d.s.doc().unwrap().layer("Hidden").is_some());
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0), "the merge was undone");
+    d.run("laymrg", json!({ "from": "Hidden", "to": "Inside" }));
+    cadcraft_io::dwg_worker::allow_in_process();
+    let saved = d.s.doc().unwrap().clone();
+    // DWG is not in every build.
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
+        let bytes = cadcraft_io::write(&saved, name).unwrap();
+        d.s.open_drawing(cadcraft_io::read(&bytes, name).unwrap(), name, None);
+        d.run("layout.set", json!({ "name": "Model" }));
+        d.move_block(-60.0);
+        assert_eq!(d.fill(), (40.0, 20.0), "{name}");
+    }
+}
+
+/// The hatch is bounded by parts on one of the two layers and made without those on the other. Once
+/// merged, no layers left out give it any more: it keeps its shape and lets go of its objects,
+/// whichever of the two layers is merged away.
+#[test]
+fn merging_the_frozen_layer_with_one_the_hatch_uses_unlinks_it_as_it_is() {
+    for (from, to) in [("Hidden", "Walls"), ("Walls", "Hidden")] {
+        let mut d = drawn();
+        d.run("layer.new", json!({ "name": "Walls" }));
+        let outer = d.s.doc().unwrap().block("PART").unwrap().entities.iter().find(|e| e.common.layer == "0").unwrap().handle;
+        let part = std::sync::Arc::make_mut(d.s.doc_mut().unwrap().blocks.get_mut("PART").unwrap());
+        part.entities.modify(outer, |e| e.common.layer = "Walls".into());
+        d.run("laymrg", json!({ "from": from, "to": to }));
+        assert!(d.s.log.iter().any(|l| l.contains("no longer associative")), "{from} into {to}: {:?}", d.s.log);
+        d.move_block(100.0);
+        let h = only_hatch(&d.s);
+        let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+        assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0), "{from} into {to}");
+    }
+}
+
 /// A hatch made where the whole block is drawn still follows the whole block.
 #[test]
 fn a_hatch_of_the_whole_block_follows_the_whole_block() {
