@@ -1,3 +1,4 @@
+use crate::EnteredZ;
 use crate::cmd::curves;
 
 use super::{
@@ -115,7 +116,7 @@ impl LineM {
             return Step::Done;
         };
         s.last_point = end.at.xy();
-        s.last_point_z = (s.last_point, end.at.z);
+        s.last_point_z = (s.last_point, EnteredZ { z: end.at.z, given: true });
         self.pts.push(end.at.xy());
         self.zs.push(end.at.z);
         self.tangent = end.arc.then_some(end.dir);
@@ -203,7 +204,7 @@ impl Interactive for LineM {
                 self.pts.push(b);
                 self.zs.push(z);
                 s.last_point = b;
-                s.last_point_z = (b, z);
+                s.last_point_z = (b, EnteredZ { z, given: true });
                 // A typed length is no point, and a picked one is not where the line ends.
                 s.last_segment = Some((a, b));
             }
@@ -251,7 +252,7 @@ impl Interactive for LineM {
                     // LASTPOINT tells which way a clockwise arc ran: Enter must find the same end
                     // again after the next Undo.
                     s.last_point = *a;
-                    s.last_point_z = (*a, *z);
+                    s.last_point_z = (*a, EnteredZ { z: *z, given: true });
                 }
                 Ok(Step::Continue)
             }

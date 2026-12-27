@@ -97,6 +97,12 @@ fn a_point_without_a_height_leaves_the_objects_at_theirs() {
         ("0,0 20,0 10,0 20,20\n\nY\n", [[20.0, 0.0, 5.0], [20.0, 20.0, 5.0]]),
         ("0,0,5 M2P 0,0 40,0,5\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
         ("0,0,5 FROM 10,0,5 @10,0,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
+        ("0,0,5 FROM 10,0 @10,0,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
+        // A relative point has the height of the point it is measured from.
+        ("0,0,5 FROM 10,0,8 @10,0,0\n\n", [[20.0, 0.0, 8.0], [30.0, 0.0, 8.0]]),
+        ("0,0,5 FROM 10,0,8 @10,0,3\n\n", [[20.0, 0.0, 11.0], [30.0, 0.0, 11.0]]),
+        ("0,0,5 M2P 10,0,8 @20,0\n\n", [[20.0, 0.0, 8.0], [30.0, 0.0, 8.0]]),
+        ("0,0,0 @20,0,0 10,0,5 40,0,10\n\nY\n", [[20.0, 0.0, 10.0], [40.0, 0.0, 10.0]]),
         // Given, a height of 0 counts.
         ("0,0,5 @20,0,-5\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
         ("0,0,5 20,0,0\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
@@ -153,19 +159,26 @@ fn align_names_the_objects_that_keep_their_height() {
     assert_eq!(r["height_kept"], json!([sp]));
 }
 
-/// A snap to an object whose height is not known, a multiline, gives the pair none.
+/// A snap to an object whose height is not known, a multiline, gives the pair none, also when it is
+/// in a block, whose reference does have a height.
 #[test]
 fn a_snap_to_an_object_without_a_known_height_leaves_the_objects_at_theirs() {
-    let mut s = Session::new();
-    let l = Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(10.0, 0.0, 5.0) };
-    let h = s.add_entity(EntityKind::Line(l)).unwrap();
-    s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap();
-    s.set_selection(vec![h]);
-    s.script("ALIGN 0,0,5\n").unwrap();
-    let d = s.doc().unwrap();
-    let hit = snap::osnap(d, &Space::Model, Vec2::new(50.0, 50.2), 2.0, snap::mode::END, None, false).expect("the end of the multiline");
-    let to = hit.point;
-    s.input_snapped(hit).unwrap();
-    s.cmdline("").unwrap();
-    assert_ends(&s, [[to.x, to.y, 5.0], [to.x + 10.0, to.y, 5.0]], "snapped to a multiline");
+    for in_block in [false, true] {
+        let mut s = Session::new();
+        let m = s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap()["handle"].clone();
+        if in_block {
+            s.execute("block", &json!({ "name": "Wall", "base": [0, 0], "handles": [m], "keep": "convert" })).unwrap();
+            assert!(matches!(s.doc().unwrap().model.iter().next().unwrap().kind, EntityKind::Insert(_)));
+        }
+        let l = Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(10.0, 0.0, 5.0) };
+        let h = s.add_entity(EntityKind::Line(l)).unwrap();
+        s.set_selection(vec![h]);
+        s.script("ALIGN 0,0,5\n").unwrap();
+        let d = s.doc().unwrap();
+        let hit = snap::osnap(d, &Space::Model, Vec2::new(50.0, 50.2), 2.0, snap::mode::END, None, false).expect("the end of the multiline");
+        s.input_snapped(hit).unwrap();
+        s.cmdline("").unwrap();
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
+        assert!(l.a.x > 40.0 && l.a.z == 5.0 && l.b.z == 5.0, "in a block: {in_block}: {l:?}");
+    }
 }

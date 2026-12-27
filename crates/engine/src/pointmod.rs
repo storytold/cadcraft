@@ -381,11 +381,13 @@ impl Session {
                     self.point_mods.push(Frame::From { base: Some(p) });
                     // `@dx,dy` at "<Offset>:" is measured from the base point.
                     self.last_point = p;
+                    self.last_point_z = (p, self.point_z);
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::Mid { first: None, .. } => {
                     self.point_mods.push(Frame::Mid { first: Some(p), z: self.point_z });
                     self.last_point = p;
+                    self.last_point_z = (p, self.point_z);
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::Filter { keep, first: None } => {

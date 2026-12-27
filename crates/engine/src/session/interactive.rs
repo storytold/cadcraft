@@ -474,22 +474,29 @@ impl Session {
             };
             z.filter(|z| z.is_finite())
         };
-        let own = if self.settings.osnapz { Some(elevation) } else { on_source().or_else(|| cmd::inquiry::found_z(self, hit.point)) };
-        let z = own.unwrap_or(elevation);
-        EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given: own.is_some() }
+        let own = if self.settings.osnapz { Some(elevation) } else { on_source() };
+        // The object found at the point can be another one, or the reference that holds the source.
+        let found = own.or_else(|| cmd::inquiry::found_z(self, hit.point));
+        let z = found.unwrap_or(elevation);
+        EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given: own.is_some() || (hit.source.is_none() && found.is_some()) }
     }
 
     /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
     /// a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
         self.last_point = p;
-        self.last_point_z = (p, 0.0);
+        self.last_point_z = (p, EnteredZ::default());
     }
 
     /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
     pub fn last_point3(&self) -> Vec3 {
+        self.last_point.to3(self.last_height().z)
+    }
+
+    /// LASTPOINT's Z, and whether that point named one.
+    pub(crate) fn last_height(&self) -> EnteredZ {
         let (p, z) = self.last_point_z;
-        self.last_point.to3(if p == self.last_point { z } else { 0.0 })
+        if p == self.last_point { z } else { EnteredZ::default() }
     }
 
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
@@ -782,7 +789,7 @@ impl Session {
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z());
+                        self.last_point_z = (*p, self.point_z);
                     }
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));

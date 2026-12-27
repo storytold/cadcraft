@@ -28,7 +28,7 @@ pub(crate) struct PendingInput {
     select_single: bool,
     /// LASTPOINT and its Z, when a selection window, a typed selection mode or a modifier with its
     /// first point is pending.
-    last_point: Option<(Vec2, (Vec2, f64))>,
+    last_point: Option<(Vec2, (Vec2, crate::EnteredZ))>,
 }
 
 impl PendingInput {

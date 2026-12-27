@@ -206,7 +206,7 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(EnteredZ::default(), |p| typed_z(tt, p.z));
+                self.point_z = at.map_or(EnteredZ::default(), |p| typed_z(tt, p.z, self.last_height()));
                 let r = self.input(Input::Point(v));
                 self.point_z = EnteredZ::default();
                 self.point_typed = None;
@@ -214,7 +214,7 @@ impl Session {
             }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = typed_z(tt, p.z);
+                self.point_z = typed_z(tt, p.z, self.last_height());
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = EnteredZ::default();
@@ -484,12 +484,12 @@ fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
     Some(None)
 }
 
-/// The Z `z` a point typed as `text` was read with. The point names it with a third number, or as a
-/// relative form that keeps the Z of LASTPOINT; a relative step of 0 up names none of its own.
-fn typed_z(text: &str, z: f64) -> EnteredZ {
-    let third = text.splitn(3, ',').nth(2);
-    let level = text.trim_start().starts_with('@') && third.and_then(units::parse_distance) == Some(0.0);
-    EnteredZ { z, given: z != 0.0 || (third.is_some() && !level) }
+/// The Z `z` a point typed as `text` was read with, `last` being LASTPOINT's. The point names it
+/// with a third number. A relative one has a height when LASTPOINT has one, or when it steps up
+/// or down itself.
+fn typed_z(text: &str, z: f64, last: EnteredZ) -> EnteredZ {
+    let given = if text.trim_start().starts_with('@') { last.given || z != last.z } else { z != 0.0 || text.splitn(3, ',').nth(2).is_some() };
+    EnteredZ { z, given }
 }
 
 #[cfg(test)]
