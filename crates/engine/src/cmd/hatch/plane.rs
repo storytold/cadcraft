@@ -14,7 +14,7 @@ use cadcraft_geom::{Bounds2, Line, Mat3, Polyline, Vec2};
 use super::{candidate_extents, dedup_loops, object_polys, outline_tol, trace_tol};
 use crate::Session;
 use crate::cmd::props::{common_elevation, elevation_of, shared_z};
-use crate::snap::{Budget, Inside, block_leaves, plan_z};
+use crate::snap::{Budget, Clips, Inside, block_leaves, plan_z};
 
 /// Objects gone through in one block reference. A loop is traced along what a reference draws,
 /// however much that is, so this is far above a snap's limit.
@@ -88,8 +88,8 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
         plan_z(&e.common, ins, (0.0, 1.0)),
         0,
         &mut budget,
-        Inside::drawn(frozen),
-        &mut |be, m, z| {
+        Inside::clipped(frozen),
+        &mut |be, m, z, leaf| {
             let fill = match &be.kind {
                 EntityKind::Hatch(h) => h.solid,
                 k => matches!(k, EntityKind::Solid(_) | EntityKind::Trace(_)),
@@ -107,6 +107,9 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
             for i in loops {
                 let Some(x) = edges.get_mut(*i).filter(|x| x.bounds.intersects(&b)) else { continue };
                 let polys = polys.get_or_insert_with(|| {
+                    if matches!(leaf.clips, Clips::Cut(..)) {
+                        return crate::select::clipped_polylines(d, be, tol, frozen, *m, &leaf);
+                    }
                     let tol = tol / m.apply_vec(Vec2::X).len().max(m.apply_vec(Vec2::Y).len()).max(1e-12);
                     let mut ps = if fill || is_wide(be) {
                         // A reference is traced along what it draws: the sides of a wide polyline,

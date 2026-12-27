@@ -3,7 +3,7 @@
 //! the outer boundary, or moving the hatch on its own, ends the link.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline, Solid};
+use cadcraft_engine::doc::{Block, Circle, ClipBoundary, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline, Solid};
 use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, shoelace};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -768,10 +768,51 @@ fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
     assert!(close(hatched(vec![("Room", 6.0, vec![floor, room(0.0)])], 6.0, 1.0), 0.0), "a fill inside the walls");
     let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
     let solid = EntityKind::Solid(Solid { corners });
+    // A clip wholly inside a fill creates four new edges. The outer reference places them.
+    let clip = ClipBoundary::new(vec![Vec2::new(2.0, 2.0), Vec2::new(6.0, 6.0)]);
+    let cut = Insert { block: "Slab".into(), insert: Vec3::new(-3.0, -3.0, 0.0), clip: Some(clip), ..Insert::default() };
+    let blocks = vec![("Slab", 0.0, vec![solid.clone()]), ("Room", 6.0, vec![EntityKind::Insert(cut)])];
+    assert!(close(hatched(blocks, 6.0, 1.0), corners[0].z), "the cut edges of a fill");
     assert!(close(hatched(vec![("Room", 6.0, vec![solid, room(0.0)])], 6.0, 1.0), 0.0), "a SOLID inside the walls");
     // Walls at two heights share no plane: the hatch stays at the reference's height.
     assert!(close(hatched(vec![("Room", 6.0, walls(0.0))], 6.0, 1.0), 0.0), "four lines");
     assert!(close(hatched(vec![("Room", 6.0, walls(2.0))], 6.0, 1.0), 6.0), "lines at two heights");
+}
+
+/// The same room is bounded by the floor when its walls are clipped away, and by the
+/// walls when the clip is inverted. Neither is at the insertion height.
+#[test]
+fn a_hatch_ignores_walls_hidden_by_a_nested_clip() {
+    let wall = |x, y| Vec3::new(x, y, 3.0);
+    let points = [wall(0.0, 0.0), wall(10.0, 0.0), wall(10.0, 10.0), wall(0.0, 10.0)];
+    let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
+    for (inverted, expected) in [(false, corners[0].z), (true, points[0].z)] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name": "XCLIPFRAME", "value": 0})).unwrap();
+        let mut details = Block::new("Details");
+        for (i, (a, b)) in points.into_iter().zip(points.into_iter().cycle().skip(1)).enumerate() {
+            details.entities.push(Entity::new(Handle(0x900 + i as u64), EntityKind::Line(Line { a, b })));
+        }
+        details.entities.push(Entity::new(Handle(0x904), EntityKind::Line(Line { a: wall(20.0, 0.0), b: wall(30.0, 0.0) })));
+        let mut room = Block::new("Room");
+        let clip = ClipBoundary { inverted, ..ClipBoundary::new(vec![Vec2::new(19.0, -1.0), Vec2::new(31.0, 1.0)]) };
+        let inner = Insert { block: "Details".into(), clip: Some(clip), ..Insert::default() };
+        room.entities.push(Entity::new(Handle(0x905), EntityKind::Insert(inner)));
+        room.entities.push(Entity::new(Handle(0x906), EntityKind::Solid(Solid { corners })));
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert("Details".into(), Arc::new(details));
+        d.blocks.insert("Room".into(), Arc::new(room));
+        s.add_entity(EntityKind::Insert(Insert { block: "Room".into(), ..Insert::default() })).unwrap();
+        s.start("hatch").unwrap();
+        s.input(cadcraft_engine::Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+        let elevation = |e: &Entity| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None };
+        let shown = s.preview(Vec2::ZERO).iter().find_map(elevation);
+        s.input(cadcraft_engine::Input::Enter).unwrap();
+        let d = s.doc().unwrap();
+        let made = d.model.iter().find_map(|e| elevation(e));
+        let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        assert_eq!([shown, made, reopened.model.iter().find_map(|e| elevation(e))], [Some(expected); 3], "inverted={inverted}");
+    }
 }
 
 /// The preview follows an edit made while HATCH waits, as the hatch made then does.

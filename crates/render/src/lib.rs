@@ -1037,7 +1037,7 @@ pub use table::{
 };
 
 mod blocks;
-pub use blocks::attribute_shown;
+pub use blocks::{attribute_shown, xclip_region};
 mod dim_block;
 mod dim_draw;
 mod display;
@@ -1054,7 +1054,8 @@ pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
-    Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
+    Options, build, build_block_entity, build_entities, build_entities_in_viewport, build_entities_near, build_plot,
+    build_straight_entities_in_viewport,
 };
 pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};
@@ -1062,7 +1063,7 @@ use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
-pub use viewports::{clip_list, viewport_clip, viewport_content};
+pub use viewports::{clip_list, clip_list_to_reference, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
