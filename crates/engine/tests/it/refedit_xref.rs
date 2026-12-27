@@ -1173,6 +1173,74 @@ fn a_block_of_an_xref_edited_in_place_does_not_open_in_the_block_editor() {
     s.execute("bedit", &json!({ "name": "site|Tree" })).unwrap();
 }
 
+/// A symbol of the xref keeps its name while the xref is edited in place: Save wrote the new name
+/// into the file, also on objects the edit left alone. The host's own symbols can be renamed.
+#[test]
+fn symbols_of_an_xref_are_not_renamed_while_it_is_edited_in_place() {
+    let (mut s, dir, wall, insert) = attached("rename-symbols");
+    let file = dir.join("site.dxf");
+    let mut d = read(&file);
+    let lt = cadcraft_doc::Linetype { name: "Fence".into(), ..d.linetype("Continuous").unwrap().clone() };
+    d.linetypes.push(lt);
+    let style = cadcraft_doc::TextStyle { name: "Notes".into(), ..d.text_style("Standard").unwrap().clone() };
+    d.text_styles.push(style);
+    let dim = cadcraft_doc::DimStyle { name: "Plan".into(), ..d.dim_style("Standard").unwrap().clone() };
+    d.dim_styles.push(dim);
+    save(&d, &file);
+    s.execute("-xref", &json!({ "option": "reload", "names": "site" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "Host" })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
+
+    let renames = [
+        ("rename", json!({ "table": "layer", "from": "site|Walls", "to": "New" })),
+        ("layer.set", json!({ "name": "site|Walls", "newName": "New" })),
+        ("rename", json!({ "table": "linetype", "from": "site|Fence", "to": "New" })),
+        ("rename", json!({ "table": "style", "from": "site|Notes", "to": "New" })),
+        ("style.rename", json!({ "from": "site|Notes", "to": "New" })),
+        ("rename", json!({ "table": "dimstyle", "from": "site|Plan", "to": "New" })),
+        ("dimstyle.rename", json!({ "from": "site|Plan", "to": "New" })),
+        ("rename", json!({ "table": "block", "from": "site|Tree", "to": "New" })),
+    ];
+    for (id, p) in &renames {
+        let err = s.execute(id, p).unwrap_err().to_string();
+        assert!(err.contains("REFCLOSE"), "{id} {p}: {err}");
+    }
+    s.execute("rename", &json!({ "table": "layer", "from": "Host", "to": "Host2" })).unwrap();
+
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = read(&file);
+    assert!(saved.layer("New").is_none() && saved.entity(wall).unwrap().common.layer == "Walls");
+}
+
+/// While a block of an xref is edited in place, the xref itself is not redefined as a block of the
+/// drawing, by BLOCK, by INSERT of a file or by LISP.
+#[test]
+fn an_xref_is_not_redefined_while_a_block_of_it_is_edited_in_place() {
+    let (mut s, dir, _, insert) = attached("redefine-xref");
+    let other = dir.join("other.dxf");
+    save(&read(&dir.join("site.dxf")), &other);
+    s.execute("refedit", &json!({ "handle": insert, "nested": "site|Tree" })).unwrap();
+    let circle = hx(s.execute("circle", &json!({ "center": [105, 0], "radius": 3 })).unwrap());
+    for (id, p) in [
+        ("block", json!({ "name": "site", "base": [0, 0], "handles": [circle] })),
+        ("insert", json!({ "name": "site", "file": other.to_str().unwrap(), "at": [0, 0] })),
+    ] {
+        let err = s.execute(id, &p).unwrap_err().to_string();
+        assert!(err.contains("REFCLOSE"), "{id}: {err}");
+    }
+    s.lisp_eval(
+        r#"(entmake '((0 . "BLOCK") (2 . "site") (70 . 0) (10 0.0 0.0 0.0))) (entmake '((0 . "LINE") (10 0.0 0.0 0.0) (11 1.0 1.0 0.0))) (entmake '((0 . "ENDBLK")))"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.doc().unwrap().block("site").unwrap().xref_path.is_some(), "still the xref");
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(read(&dir.join("site.dxf")).block("Tree").unwrap().entities.len(), 2);
+}
+
 /// Whatever changed what the xref shows during the edit, Save doesn't write it over the file: it is
 /// refused and the edit stays open. A change to the edited block itself, such as another order of
 /// its objects (BATTMAN), is saved.

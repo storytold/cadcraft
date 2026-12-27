@@ -675,6 +675,7 @@ fn attrib_text_styles(a: &cadcraft_doc::Attrib) -> impl Iterator<Item = String> 
 fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("style.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("style.rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "style.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("style.rename", "the Standard style cannot be renamed"));
@@ -921,6 +922,7 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("dimstyle.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("dimstyle.rename", "`to` is required"))?.to_string();
     let to = super::dimstyle_cli::check_name(&to).map_err(|_| bad("dimstyle.rename", "bad style name"))?;
+    super::blocks::refedit::check_rename(s.doc()?, "dimstyle.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("dimstyle.rename", "the Standard style cannot be renamed"));
@@ -1143,6 +1145,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let table = str_param(p, "table").unwrap_or("layer").to_ascii_lowercase();
     let from = str_param(p, "from").ok_or_else(|| bad("rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").ok_or_else(|| bad("rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "rename", &from)?;
     match table.as_str() {
         "layer" => {
             // The command body, not `execute`: RENAME records the one undo step.

@@ -1453,6 +1453,25 @@ pub(crate) fn saves_xref(snap: &Drawing, after: &Drawing) -> bool {
     !still_open && stamp(after) != stamp(snap) && undo_barrier(after, snap).is_some()
 }
 
+/// Whether block `name` may not be redefined now: REFEDIT edits it in place, or it is the xref whose
+/// block is being edited.
+pub(crate) fn holds_block(d: &Drawing, name: &str) -> bool {
+    d.refedit.as_ref().is_some_and(|r| r.block == name || r.xref.as_ref().is_some_and(|x| x.xref == name))
+}
+
+/// Refuse to rename `name` when it is a symbol of the xref being edited in place (`site|Walls`):
+/// REFCLOSE Save knows the file's own symbols by those names, and would write the new name into the
+/// file as another symbol, also on the objects the edit doesn't touch.
+pub(crate) fn check_rename(d: &Drawing, cmd: &str, name: &str) -> Result<()> {
+    let Some(x) = d.refedit.as_ref().and_then(|r| r.xref.as_ref()) else { return Ok(()) };
+    match name.trim().split_once('|') {
+        Some((xref, _)) if xref.eq_ignore_ascii_case(&x.xref) => {
+            Err(bad(cmd, format!("\"{name}\" belongs to xref \"{}\", which is being edited in place; finish with REFCLOSE first", x.xref)))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Whether `h` may not be edited because a reference is being edited and it is not in the working set.
 pub(crate) fn locked(d: &Drawing, h: Handle) -> bool {
     d.refedit.as_ref().is_some_and(|r| !r.is_working(h))
