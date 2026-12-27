@@ -446,7 +446,8 @@ pub(super) fn fillet_curvy(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2
         Some(a) => {
             let z = super::touch_z(s, (h1, best.p1), (h2, best.p2))?;
             let space = s.doc()?.space_of(h1).unwrap_or_else(|| s.space());
-            Ok(Some(super::push_entity(s, &space, e1.common.clone(), crate::cmd::helpers::arc_at(&a, z))?))
+            let common = super::fillet::fillet_properties(&e1.common);
+            Ok(Some(super::push_entity(s, &space, common, crate::cmd::helpers::arc_at(&a, z))?))
         }
         None => Ok(None),
     }

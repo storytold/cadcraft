@@ -226,6 +226,7 @@ fn common(expected: &Common, actual: &Common, context: &str) {
         ltscale,
         transparency,
         visible,
+        arc_continuation: _,
         thickness,
         extrusion,
         plot_style,
@@ -233,6 +234,7 @@ fn common(expected: &Common, actual: &Common, context: &str) {
         anno_moves,
         xdata,
     } = expected;
+    assert!(!actual.arc_continuation.clockwise, "{context}: drawing direction is session history");
     equal(layer, &actual.layer, context, "layer");
     equal(color, &actual.color, context, "color");
     equal(linetype, &actual.linetype, context, "linetype");

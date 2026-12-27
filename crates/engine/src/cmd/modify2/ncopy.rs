@@ -2,7 +2,7 @@ use super::{
     Accept, Common, EntityKind, Handle, Input, Interactive, MAX_BLOCK_DEPTH, MAX_GEN, Mat3, Prompt, Result, Session, Step, Value, Vec2, bad, curves,
     json, other, point_param, push_entity, targets,
 };
-use crate::cmd::modify::place_at;
+use crate::cmd::modify::{place_at, place_in_plan};
 use crate::snap::plan_z;
 
 // =====================================================================================
@@ -44,8 +44,7 @@ fn nested_leaves(
             }
             EntityKind::AttDef(_) => {}
             k => {
-                let mut copy = (**e).clone();
-                copy.kind.transform(&mm);
+                let mut copy = place_in_plan(e, &mm);
                 if let Some(z) = z {
                     place_at(z, b.base.z, k, &mut copy);
                 }

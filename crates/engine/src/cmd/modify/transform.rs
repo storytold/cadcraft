@@ -24,6 +24,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, spans.get(&e.handle).copied());
+        reflect_arc_direction(e, m);
         e.common.transform_moves(m);
     })
 }
@@ -254,7 +255,17 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let spans = mirror_spans(s.doc()?, hs, m);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied()))
+    edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied());
+        reflect_arc_direction(e, m);
+    })
+}
+
+/// Reflection swaps the stored ends to keep the geometry counterclockwise.
+pub(super) fn reflect_arc_direction(e: &mut Entity, m: &Mat3) {
+    if matches!(e.kind, EntityKind::Arc(_)) && m.is_mirroring() {
+        e.common.arc_continuation.clockwise ^= true;
+    }
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,

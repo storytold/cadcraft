@@ -90,6 +90,17 @@ impl ArcV {
             ],
         }
     }
+    /// Direction before converting to CCW storage. A negative radius or chord selects
+    /// the major arc, whereas a negative included angle reverses the drawing direction.
+    fn clockwise(self, v: &[Val], ctrl: bool) -> bool {
+        match (self, v) {
+            (ArcV::ThreeP, &[Val::P(a), Val::P(b), Val::P(c)]) => curves::clockwise_turn(a, b - a, c),
+            (ArcV::Sca | ArcV::Csa | ArcV::Sea, &[_, _, Val::N(angle)]) => angle < 0.0,
+            (ArcV::Sed, &[Val::P(st), Val::P(e), Val::N(d)]) => curves::clockwise_turn(st, Vec2::from_angle(d), e),
+            (ArcV::Cse, _) => ctrl,
+            _ => false,
+        }
+    }
     fn build(self, v: &[Val], ctrl: bool) -> Option<EntityKind> {
         let p = |i: usize| v.get(i).and_then(|x| x.p());
         let n = |i: usize| v.get(i).and_then(|x| x.n());
@@ -215,7 +226,7 @@ impl Interactive for SeqM {
             return match i {
                 Input::Point(e) => {
                     let a = curves::arc_sed(st, e, dir).ok_or_else(|| other("Invalid end point."))?;
-                    s.add_entity(raised(arc(&a), self.z))?;
+                    curves::add_drawn_arc(s, raised(arc(&a), self.z), curves::clockwise_turn(st, dir, e))?;
                     Ok(Step::Done)
                 }
                 Input::Enter => Ok(Step::Cancel),
@@ -265,7 +276,8 @@ impl Interactive for SeqM {
                     s.add_entity(raised(k, self.z))?;
                     s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 } else {
-                    s.add_entity(raised(k, self.z))?;
+                    let clockwise = self.v.clockwise(&self.vals, s.ctrl_down);
+                    curves::add_drawn_arc(s, raised(k, self.z), clockwise)?;
                 }
                 Ok(Step::Done)
             }
@@ -300,7 +312,7 @@ fn direction_param(p: &Value) -> Option<f64> {
     }
 }
 
-fn arc_from_params(p: &Value) -> Result<EntityKind> {
+fn arc_from_params(p: &Value) -> Result<(EntityKind, bool)> {
     let st = point_param(p, "start");
     let c = point_param(p, "center");
     let e = point_param(p, "end");
@@ -308,28 +320,31 @@ fn arc_from_params(p: &Value) -> Result<EntityKind> {
     let len = p.get("length").and_then(Value::as_f64).filter(|v| v.is_finite());
     let rad = p.get("radius").and_then(Value::as_f64).filter(|v| v.is_finite());
     let dir = direction_param(p);
-    let a = match (st, c, e) {
-        (Some(st), Some(c), Some(e)) => Some(Arc::from_start_center_end(st, c, e)),
+    let (a, clockwise) = match (st, c, e) {
+        (Some(st), Some(c), Some(e)) => (Some(Arc::from_start_center_end(st, c, e)), false),
         (Some(st), Some(c), None) => match (ang, len) {
-            (Some(a), _) => curves::arc_sca(st, c, a),
-            (None, Some(l)) => curves::arc_scl(st, c, l),
+            (Some(a), _) => (curves::arc_sca(st, c, a), a < 0.0),
+            (None, Some(l)) => (curves::arc_scl(st, c, l), false),
             _ => return Err(bad("arc", "start+center needs `end`, `angle` or `length`")),
         },
         (Some(st), None, Some(e)) => match (ang, dir, rad) {
-            (Some(a), _, _) => curves::arc_sea(st, e, a),
-            (None, Some(d), _) => curves::arc_sed(st, e, Vec2::from_angle(d)),
-            (None, None, Some(r)) => curves::arc_ser(st, e, r),
+            (Some(a), _, _) => (curves::arc_sea(st, e, a), a < 0.0),
+            (None, Some(d), _) => {
+                let dir = Vec2::from_angle(d);
+                (curves::arc_sed(st, e, dir), curves::clockwise_turn(st, dir, e))
+            }
+            (None, None, Some(r)) => (curves::arc_ser(st, e, r), false),
             _ => return Err(bad("arc", "start+end needs `angle`, `direction` or `radius`")),
         },
         _ => return Err(bad("arc", "give start with center and/or end (see params)")),
     };
     let a = a.filter(|a| a.radius > 1e-12 && a.radius.is_finite()).ok_or_else(|| bad("arc", "these values do not define an arc"))?;
-    Ok(arc(&a))
+    Ok((arc(&a), clockwise))
 }
 
 pub(super) fn run_arc_variant(s: &mut Session, p: &Value) -> Result<Value> {
-    let k = arc_from_params(p)?;
-    added(s.add_entity(k)?)
+    let (k, clockwise) = arc_from_params(p)?;
+    added(curves::add_drawn_arc(s, k, clockwise)?)
 }
 
 pub(super) fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
@@ -339,8 +354,7 @@ pub(super) fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
         _ => curves::last_curve_end(s).map(|e| (e.at.xy(), e.dir, e.at.z)).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?,
     };
     let a = curves::arc_sed(st, e, dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
-    let h = s.add_entity(raised(arc(&a), z))?;
-    // The next continuation starts where this arc was drawn to, not at its stored CCW end.
+    let h = curves::add_drawn_arc(s, raised(arc(&a), z), curves::clockwise_turn(st, dir, e))?;
     s.last_point = e;
     added(h)
 }
@@ -373,7 +387,7 @@ impl Interactive for ArcContinueM {
         match i {
             Input::Point(e) => {
                 let a = curves::arc_sed(st, e, dir).ok_or_else(|| other("Invalid end point."))?;
-                s.add_entity(raised(arc(&a), z))?;
+                curves::add_drawn_arc(s, raised(arc(&a), z), curves::clockwise_turn(st, dir, e))?;
                 Ok(Step::Done)
             }
             Input::Enter => Ok(Step::Cancel),

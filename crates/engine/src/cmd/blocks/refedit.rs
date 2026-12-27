@@ -83,17 +83,15 @@ fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
 /// object's own transparency: the renderer fades what is outside the working set by the current
 /// XFADECTL, so changing XFADECTL during the edit shows at once.
 fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
-    let mut c = e.clone();
+    let mut c = crate::cmd::modify::place_in_plan(e, to_world);
     c.handle = h;
-    c.kind.transform(to_world);
     c
 }
 
 /// A drawing object as it belongs in the block, with the block object's handle `h`.
 fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
-    let mut c = e.clone();
+    let mut c = crate::cmd::modify::place_in_plan(e, inv);
     c.handle = h;
-    c.kind.transform(inv);
     c
 }
 
