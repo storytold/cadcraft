@@ -201,6 +201,10 @@ pub fn refusal(d: &Drawing, name: &str) -> Option<String> {
     if b.anonymous || b.name.starts_with('*') {
         return Some(format!("\"{}\" is an anonymous block made by another object; it can't be edited in the Block Editor.", b.name));
     }
+    // Its save would put objects in the xref's block that REFCLOSE Save can't tell from another file's.
+    if d.refedit.as_ref().is_some_and(|r| r.xref.is_some() && r.block.eq_ignore_ascii_case(&b.name)) {
+        return Some(format!("Block \"{}\" is being edited in place; finish with REFCLOSE first.", b.name));
+    }
     None
 }
 

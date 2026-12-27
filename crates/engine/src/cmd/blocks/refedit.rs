@@ -741,6 +741,9 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                 "The objects of this edit are no longer in the drawing, so there is nothing to save: UNDO what removed them, or end the edit with REFCLOSE Discard",
             ));
         }
+        if let Some(x) = &r.xref {
+            still_the_block_opened(&nd, &r, x)?;
+        }
         let done = commit_block(&mut nd, &r)?;
         objects = done.objects;
         if let Some(x) = &r.xref {
@@ -1007,6 +1010,26 @@ fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, done: &Committed, x: 
     unchanged(file, x, load::stamp(file))?;
     let backup = replace_file(file, real, &bytes).map_err(|e| bad("refclose", e))?;
     Ok(Written { backup, version: as_version, lost, associations: dropped })
+}
+
+/// Refuse a save when the block being edited shows something else than the file the edit began with:
+/// its xref is not loaded or no longer one, or an object of the block was not there then. Loading an
+/// xref gives its objects new handles, so another file and a reload show here. Another order or
+/// fewer objects (BATTMAN, AUDIT) are changes to the block itself, and are saved.
+fn still_the_block_opened(d: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<()> {
+    let opened: HashSet<Handle> = x.sources.iter().map(|(h, _)| *h).collect();
+    let same = d.block(&x.xref).is_some_and(|b| b.xref_path.is_some() && b.xref_status == XrefStatus::Loaded)
+        && d.blocks.get(&r.block).is_some_and(|b| b.entities.iter().all(|e| opened.contains(&e.handle)));
+    if same {
+        return Ok(());
+    }
+    Err(bad(
+        "refclose",
+        format!(
+            "xref \"{}\" is not as it was when the edit began, so {} is not overwritten; the edit stays open: UNDO what changed the xref, or end the edit with REFCLOSE Discard",
+            x.xref, x.file
+        ),
+    ))
 }
 
 /// Refuse when `now` (the xref's file as it is, or as just read) is not the file the edit began
