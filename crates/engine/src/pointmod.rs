@@ -219,9 +219,13 @@ impl Session {
     }
 
     /// The last point of the TK run that asks for its next one, also while an object snap override
-    /// (`END`) waits for that point.
+    /// (`END`) waits for that point. `None` while a LISP routine asks for input: the answer goes to
+    /// the routine, and the run waits.
     pub(crate) fn tracking_run_from(&self) -> Option<Vec2> {
         self.running.as_ref()?;
+        if self.lisp_prompt().is_some() {
+            return None;
+        }
         match self.point_mods.iter().rev().find(|f| !matches!(f, Frame::Snap { .. }))? {
             Frame::Track { last, .. } => *last,
             _ => None,

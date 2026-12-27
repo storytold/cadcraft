@@ -145,6 +145,19 @@ fn a_tk_run_snaps_where_it_crosses_an_object_and_steps_with_polar_snap() {
     assert!(near(shown.point, 16.0, 0.0), "{shown:?}");
 }
 
+/// A LISP routine that asks for a point while a TK run waits gets the point under the cursor.
+#[test]
+fn a_lisp_point_prompt_is_not_held_on_a_waiting_tk_run() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "LINE" "0,0" "TK" "10,0") (getpoint "Where: "))"#).unwrap();
+    assert!(s.prompt_text().starts_with("Where"), "{}", s.prompt_text());
+    let q = CursorQuery { base: None, deferred: false, corner: false, aperture: 0.5, tol: 0.1, now: 100.0, shift: false };
+    assert!(near(s.snap_cursor(v(17.0, 5.0), &q).point, 17.0, 5.0));
+    assert!(s.tracking_run(v(17.0, 5.0)).is_none(), "no guide");
+    s.input(Input::Point(v(17.0, 5.0))).unwrap();
+    assert!(s.tracking_run(v(17.0, 5.0)).is_some(), "the run goes on: {}", s.prompt_text());
+}
+
 #[test]
 fn tk_takes_snaps_and_nests_under_from() {
     let mut s = Session::new();

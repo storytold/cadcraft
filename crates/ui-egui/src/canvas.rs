@@ -28,7 +28,7 @@ mod viewport;
 mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
-use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
+use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, on_run, override_cursor};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
@@ -1433,6 +1433,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Context, dyn_frame: Option<crate::dyninput::Frame>) {
     if let Some(w) = raw {
         let mut eff = effective_point(app, w, xf, ctx);
+        // A typed snap (`END`) at TK's "Next point" looks for its point under the pointer, not where
+        // the run is: a click that misses there must not find another one on the run.
+        if app.session.snap_override().is_some_and(|mode| mode != 0) && app.session.tracking_run(w).is_some() {
+            eff = w;
+            app.canvas.track = None;
+        }
         // A locked Dynamic Input value (`40,` or `40<` typed, or a Tab-locked second value) holds the
         // cursor and overrides snaps.
         if let Some(f) = dyn_frame
@@ -1440,6 +1446,10 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             && crate::dyninput::holds_cursor(&e, app.cmd.second_locked())
         {
             eff = crate::dyninput::constrain(&e, &f, eff, app.cmd.second_locked());
+            // At TK the click carries the run along its axis, whatever angle is locked.
+            if app.session.snap_override().is_none_or(|mode| mode == 0) {
+                eff = on_run(app, eff);
+            }
             app.canvas.snap = None;
             app.canvas.track = None;
         }

@@ -200,6 +200,11 @@ fn snap_cycle(app: &mut CadApp, raw: Vec2, ap: f64) -> Option<usize> {
     c.map(|c| c.index)
 }
 
+/// Where a click at `p` carries the TK run that asks for its next point; `p` itself without one.
+pub(super) fn on_run(app: &CadApp, p: Vec2) -> Vec2 {
+    app.session.tracking_run(p).map_or(p, |(_, next)| next)
+}
+
 /// The cursor under a one-pick object snap override (`Session::snap_override`: END, NON…) or
 /// while Tab cycles the candidates: the snap of that mode (or the cycled candidate) replaces
 /// what the running snaps found; with none, a running snap no longer holds the cursor.
@@ -229,16 +234,16 @@ pub(super) fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
     let p = match (hit, app.canvas.snap) {
         (Some(h), _) => {
             app.canvas.snap = Some(h);
-            h.point
+            // At TK's "Next point" the snap keeps its marker, and the click carries the run along its axis.
+            on_run(app, h.point)
         }
         (None, Some(_)) => {
             app.canvas.snap = None;
-            raw
+            // A typed snap that finds nothing is looked for again where the click is.
+            if over.is_some_and(|mode| mode != 0) { raw } else { on_run(app, raw) }
         }
         (None, None) => return,
     };
-    // At TK's "Next point" the snap keeps its marker, and the click carries the run along its axis.
-    let p = app.session.tracking_run(p).map_or(p, |(_, next)| next);
     app.canvas.cursor = Some(p);
     app.session.cursor = p;
     app.session.cursor_deferred = app.canvas.snap.and_then(|h| h.deferred);
