@@ -15,6 +15,7 @@ mod dxf_layer_states;
 mod dxf_mleader;
 mod dxf_read;
 mod dxf_table;
+mod dxf_table_content;
 mod dxf_write;
 mod dxf_xref;
 pub mod pdf;

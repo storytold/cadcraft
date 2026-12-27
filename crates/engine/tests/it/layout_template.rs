@@ -728,3 +728,46 @@ fn fields_and_geometric_constraints_come_along() {
     let left_out = r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("Dimensional constraints left out: 1"));
     assert!(left_out, "{r}");
 }
+
+/// A table that shows a field brings its content object (a second copy of its cells) along for it,
+/// and an edit of the copied table reaches that object.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn the_content_of_a_table_with_a_field_follows_its_copy() {
+    use cadcraft_engine::doc::foreign::ForeignObject;
+    use cadcraft_engine::doc::{Common, Handle, Table, TableCell};
+    hooks();
+    let cell = |text: &str| TableCell { text: text.into(), ..TableCell::default() };
+    let mut src = office().doc().unwrap().clone();
+    let table = Table { row_heights: vec![5.0], col_widths: vec![20.0; 2], cells: vec![vec![cell("today"), cell("beta")]], ..Table::default() };
+    src.add(&Space::Paper("A3 Sheet".into()), Common::default(), EntityKind::Table(table)).unwrap();
+    // A table has the object once it was in a DWG.
+    let mut src = cadcraft_io::read(&cadcraft_io::write(&src, "t.dwg").unwrap(), "t.dwg").unwrap();
+    let f = std::sync::Arc::make_mut(&mut src.foreign);
+    let content = f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").expect("a content object");
+    let list = content.tags.iter().position(|t| t.value == "AcDbFormattedTableData").unwrap();
+    let tag = |code, value: &str| RawTag { code, value: value.into() };
+    content.tags.splice(list - 1..list, [tag(92, "1"), tag(360, "F0001")]);
+    let tags = vec![tag(5, "F0001"), tag(330, &content.handle.hex()), tag(100, "AcDbField"), tag(1, "_text"), tag(2, "AcVar Date")];
+    f.objects.push(ForeignObject { handle: Handle(0xF0001), kind: "FIELD".into(), tags });
+
+    let dir = TempDir::new("layout-template-table");
+    let path = dir.file("table.dxf", cadcraft_io::write(&src, "table.dxf").unwrap());
+    let mut s = Session::new();
+    run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A3 Sheet"] }));
+    let mut d = s.doc().unwrap().clone();
+    let copy = of_kind(d.layout("A3 Sheet").unwrap(), |k| matches!(k, EntityKind::Table(_)))[0].handle;
+    let has = |d: &Drawing, text: &str| {
+        let content = d.foreign.objects.iter().find(|o| o.kind == "TABLECONTENT").expect("a content object");
+        content.tags.iter().any(|t| t.code == 1 && t.value == text)
+    };
+    assert!(has(&d, "beta"));
+    d.modify_entity(copy, |e| {
+        if let EntityKind::Table(t) = &mut e.kind {
+            t.cells[0][1].text = "NEW".into();
+        }
+    })
+    .unwrap();
+    let again = cadcraft_io::read(&cadcraft_io::write(&d, "job.dxf").unwrap(), "job.dxf").unwrap();
+    assert!(has(&again, "NEW") && has(&again, "today") && !has(&again, "beta"));
+}

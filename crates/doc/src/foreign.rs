@@ -155,6 +155,10 @@ pub struct Foreign {
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
+    /// Tables with a kept content object (TABLECONTENT, a second copy of their cells), as they
+    /// were read: a table that differs from it now is saved with its content brought up to date.
+    /// By handle.
+    pub tables: BTreeMap<Handle, std::sync::Arc<crate::Table>>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
@@ -707,7 +711,7 @@ impl Foreign {
 
 /// The handle of the object that owns the one with these `tags`: its first group 330 outside the
 /// `102 {NAME` … `102 }` groups, which hold its reactors.
-fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+pub fn owner_of(tags: &[RawTag]) -> Option<Handle> {
     let mut in_group = false;
     for t in tags {
         match t.code {

@@ -651,7 +651,12 @@ fn copy_fields(d: &mut Drawing, src: &Foreign, links: &BTreeMap<Handle, Handle>)
         }
         if let Some(tree) = field_tree(&index, src.entities.get(from).and_then(|x| x.xdict)) {
             let xdict = take(d, &tree, *to);
-            Arc::make_mut(&mut d.foreign).entities.entry(*to).or_default().xdict = xdict;
+            let foreign = Arc::make_mut(&mut d.foreign);
+            foreign.entities.entry(*to).or_default().xdict = xdict;
+            // A table's fields are in its content object, which is compared with the table on save.
+            if let Some(table) = src.tables.get(from) {
+                foreign.tables.insert(*to, table.clone());
+            }
         }
     }
     // An attribute is known by its reference's handle, its tag and its place.

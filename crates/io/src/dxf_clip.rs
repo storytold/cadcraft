@@ -65,12 +65,12 @@ impl Free {
     }
 }
 
-fn raw(code: i32, value: impl ToString) -> RawTag {
+pub(crate) fn raw(code: i32, value: impl ToString) -> RawTag {
     RawTag { code, value: value.to_string() }
 }
 
 /// The handle of dictionary entry `name` (group 3 followed by 350/360).
-fn entry(tags: &[RawTag], name: &str) -> Option<Handle> {
+pub(crate) fn entry(tags: &[RawTag], name: &str) -> Option<Handle> {
     tags.windows(2)
         .find(|w| matches!(w, [k, v] if k.code == 3 && k.value.eq_ignore_ascii_case(name) && matches!(v.code, 350 | 360)))
         .and_then(|w| w.get(1))
@@ -78,7 +78,7 @@ fn entry(tags: &[RawTag], name: &str) -> Option<Handle> {
 }
 
 /// Remove dictionary entry `name`; returns the handle it named.
-fn remove_entry(tags: &mut Vec<RawTag>, name: &str) -> Option<Handle> {
+pub(crate) fn remove_entry(tags: &mut Vec<RawTag>, name: &str) -> Option<Handle> {
     let mut old = None;
     let mut i = 0;
     while let (Some(k), Some(v)) = (tags.get(i), tags.get(i + 1)) {
@@ -98,9 +98,9 @@ fn number(tags: &[RawTag], code: i32) -> Option<f64> {
 
 /// Where each handle's object is in `Foreign::objects` (the first, as a scan would find it), so
 /// a file with many references and objects isn't searched once per reference.
-type Index = HashMap<Handle, usize>;
+pub(crate) type Index = HashMap<Handle, usize>;
 
-fn index(f: &Foreign) -> Index {
+pub(crate) fn index(f: &Foreign) -> Index {
     let mut idx = Index::with_capacity(f.objects.len());
     for (i, o) in f.objects.iter().enumerate() {
         idx.entry(o.handle).or_insert(i);
@@ -108,7 +108,7 @@ fn index(f: &Foreign) -> Index {
     idx
 }
 
-fn object<'a>(f: &'a Foreign, idx: &Index, h: Handle) -> Option<&'a ForeignObject> {
+pub(crate) fn object<'a>(f: &'a Foreign, idx: &Index, h: Handle) -> Option<&'a ForeignObject> {
     f.objects.get(*idx.get(&h)?)
 }
 

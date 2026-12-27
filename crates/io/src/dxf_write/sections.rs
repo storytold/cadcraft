@@ -1828,6 +1828,9 @@ pub(super) fn tags_kept_for(
     // XCLIP boundaries go into the foreign data the raw writer places on the references.
     let clipped = crate::dxf_clip::prepare(d);
     let d: &Drawing = clipped.as_ref().unwrap_or(d);
+    // So does what an edited table's content object says.
+    let tables = crate::dxf_table_content::prepare(d);
+    let d: &Drawing = tables.as_ref().unwrap_or(d);
     // Structural handles start above every entity handle.
     let mut w = W {
         t: Vec::new(),
