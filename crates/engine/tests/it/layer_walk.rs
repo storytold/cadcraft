@@ -343,3 +343,22 @@ fn an_edit_during_the_walk_is_on_show() {
     s.cmdline("K").unwrap();
     assert_eq!(visible(&doc(&s)), ["0"]);
 }
+
+/// A saved layer state can make a layer current that was off: undoing that with LAYERP goes back to
+/// the layer that was current before, not to the one the state chose.
+#[test]
+fn layerp_after_a_restored_state_goes_back_to_the_layer_that_was_current() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "B", "current": true })).unwrap();
+    s.execute("layerstate.save", &json!({ "name": "S" })).unwrap();
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "B", "on": false })).unwrap();
+    let look = |s: &Session| {
+        let d = s.doc().unwrap();
+        (d.header.str("CLAYER", ""), d.layer("B").unwrap().on)
+    };
+    s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+    assert_eq!(look(&s), ("B".to_string(), true));
+    s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(look(&s), ("0".to_string(), false));
+}

@@ -517,3 +517,50 @@ fn a_hatch_on_a_copied_layout_follows_the_boundary_there() {
     assert!(close(bounds(&on_copy).min.y, 15.0), "{:?}", bounds(&on_copy));
     assert_eq!(on_copy.loops.len(), 2, "the island is still there");
 }
+
+/// A hatch lies at the height of its boundary, picked or selected, associative or not; between
+/// objects at different heights it lies on the ground.
+#[test]
+fn a_hatch_lies_at_the_height_of_its_boundary() {
+    let at = |z: f64, p: Value| {
+        let mut s = Session::new();
+        let outer = handle(&s.execute("pline", &json!({"points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true})).unwrap());
+        let island = handle(&s.execute("circle", &json!({"center": [5, 5], "radius": 2})).unwrap());
+        s.execute("change", &json!({"handles": [outer], "elevation": 9})).unwrap();
+        s.execute("change", &json!({"handles": [island], "elevation": z})).unwrap();
+        let mut p = p;
+        if p.get("points").is_none() {
+            p["handles"] = json!([outer, island]);
+        }
+        let h = s.execute("hatch", &p).unwrap();
+        hatch(&s, h["handles"][0].as_str().unwrap()).elevation
+    };
+    for p in [json!({}), json!({"points": [[1, 1]]}), json!({"associative": false})] {
+        assert_eq!(at(9.0, p.clone()), 9.0, "{p}");
+        assert_eq!(at(4.0, p.clone()), 0.0, "{p}: boundaries at two heights");
+    }
+}
+
+/// With HPSEPARATE each hatch of the preview lies at the height of its own boundary, as the
+/// hatches made from it do.
+#[test]
+fn separate_hatches_show_at_their_own_heights_before_they_are_made() {
+    let mut s = Session::new();
+    for (x, z) in [(0, 9), (20, 4)] {
+        let c = handle(&s.execute("circle", &json!({"center": [x, 0], "radius": 5})).unwrap());
+        s.execute("change", &json!({"handles": [c], "elevation": z})).unwrap();
+    }
+    s.execute("setvar", &json!({"name": "HPSEPARATE", "value": 1})).unwrap();
+    s.start("hatch").unwrap();
+    for x in [0.0, 20.0] {
+        s.input(cadcraft_engine::Input::Point(Vec2::new(x, 0.0))).unwrap();
+    }
+    let heights = |kinds: Vec<EntityKind>| -> Vec<f64> {
+        kinds.iter().filter_map(|k| if let EntityKind::Hatch(h) = k { Some(h.elevation) } else { None }).collect()
+    };
+    assert_eq!(heights(s.preview(Vec2::ZERO).into_iter().map(|e| e.kind).collect()), [9.0, 4.0], "shown");
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    let mut made = heights(s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect());
+    made.sort_by(f64::total_cmp);
+    assert_eq!(made, [4.0, 9.0], "made");
+}
