@@ -73,6 +73,14 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         }
         return Ok((made, locked));
     }
+    // The texts share one MTEXT, so one stored without a height gets the height it is drawn at.
+    for (_, k, _) in &mut items {
+        match k {
+            EntityKind::Text(t) => t.height = d.text_height(t),
+            EntityKind::MText(m) => m.height = d.mtext_height(m),
+            _ => {}
+        }
+    }
     if o.top_down {
         items = top_down(d, items);
     }

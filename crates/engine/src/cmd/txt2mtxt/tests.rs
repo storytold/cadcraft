@@ -152,6 +152,30 @@ fn a_text_without_a_height_is_ordered_by_where_it_is_drawn() {
     assert!(mtexts(&s)[0].1.contents.starts_with("above"), "{}", mtexts(&s)[0].1.contents);
 }
 
+/// A text stored without a height keeps the height it is drawn at, first or not, and counts in the
+/// width of the wrapped text.
+#[test]
+fn a_text_without_a_height_keeps_its_drawn_height() {
+    for none in [0, 1] {
+        let mut s = Session::new();
+        s.execute("style", &json!({"name": "TALL", "height": 4})).unwrap();
+        let mut hs = Vec::new();
+        for y in [10, 0] {
+            hs.push(s.execute("text", &json!({"at": [0, y], "text": "TEXT", "height": 1})).unwrap()["handle"].as_str().unwrap().to_string());
+        }
+        let clear = |e: &mut cadcraft_doc::Entity| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+            (t.height, t.style) = (1e-9, "TALL".into());
+        };
+        s.doc_mut().unwrap().modify_entity(handles(&hs)[none], clear).unwrap();
+        s.execute("txt2mtxt", &json!({"handles": hs, "wrap": true})).unwrap();
+        let m = &mtexts(&s)[0].1;
+        let want = [(4.0, "TEXT {\\H1;TEXT}"), (1.0, "TEXT {\\H4;TEXT}")][none];
+        assert_eq!((m.height, m.contents.as_str()), want);
+        assert!(m.width > 4.0, "{}", m.width);
+    }
+}
+
 #[test]
 fn selection_order_wrap_and_one_mtext_per_text() {
     let mut s = Session::new();
