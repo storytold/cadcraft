@@ -199,3 +199,32 @@ fn lock_position_count_skips_xrefs_and_the_dialog_does_not_ask() {
     assert!(!loss.contains_key("attribute lock position"), "{loss:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn soft_insulation_saves_warn_about_the_external_shape_even_when_unused() {
+    install();
+    let dir = std::env::temp_dir().join(format!("cadcraft-save-insulation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+    let mut s = Session::new();
+    let warns = |r: &serde_json::Value| {
+        r["warnings"].as_array().is_some_and(|notes| {
+            notes.iter().any(|note| note.as_str().is_some_and(|note| note.contains(cadcraft_doc::library::SOFT_INSULATION_SHAPE_FILE)))
+        })
+    };
+    assert!(!warns(&s.execute("document.bytes", &json!({"format":"dxf"})).unwrap()));
+    s.execute("linetype", &json!({"load":"*"})).unwrap();
+    for (cmd, params) in [
+        ("saveas", json!({"path":path("insulation.dxf")})),
+        ("qsave", json!({})),
+        ("saveas", json!({"path":path("binary.dxf"), "binary":true, "version":2018})),
+        ("document.bytes", json!({"format":"dxf","version":2018})),
+        ("document.bytes", json!({"format":"dwg"})),
+    ] {
+        let r = s.execute(cmd, &params).unwrap();
+        assert!(warns(&r), "{cmd}: {r}");
+    }
+    assert!(!warns(&s.execute("document.bytes", &json!({"format":"svg"})).unwrap()));
+    assert!(!dir.join(cadcraft_doc::library::SOFT_INSULATION_SHAPE_FILE).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -8,6 +8,57 @@ use crate::{DashElement, Drawing, Linetype};
 
 pub mod files;
 
+/// CADCraft's original, non-text SHX shape (source and compiled file in crates/fonts/src/shx).
+pub const SOFT_INSULATION_SHAPE_FILE: &str = "cadcraft-soft-insulation-loop.shx";
+pub const SOFT_INSULATION_SHAPE_NUMBER: u16 = 1;
+/// The seamless shape extends a short distance before and after its advance. Reserve that
+/// distance at both ends of an open run. Measured from our own SHP: 31 units of a 136-unit advance.
+pub const SOFT_INSULATION_END_PAD_RATIO: f64 = 31.0 / 136.0;
+
+/// The native insulation motif advances by its carrier gap, meeting the next shape at the
+/// centre line. Other uses (e.g. rotated or differently offset) are ordinary SHX symbols.
+pub fn is_soft_insulation_gap(el: &DashElement) -> bool {
+    el.shape == Some(SOFT_INSULATION_SHAPE_NUMBER)
+        && el.text.is_none()
+        && el.style.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(SOFT_INSULATION_SHAPE_FILE))
+        && el.length < 0.0
+        && el.scale.is_finite()
+        && el.scale > 0.0
+        && (el.length.abs() - 136.0 * el.scale).abs() <= el.length.abs() * 1e-9
+        && el.offset.x == el.length
+        && el.offset.y == 0.0
+        && el.rotation == 0.0
+        && !el.absolute
+}
+
+/// The library carrier (a dot and a gap) with its seamless original shape. The dot makes
+/// the definition a conventional DXF linetype, with no horizontal connector between cells.
+pub fn is_soft_insulation(lt: &Linetype) -> bool {
+    matches!(lt.pattern.as_slice(), [dot, gap] if dot.length == 0.0
+        && dot.text.is_none() && dot.shape.is_none() && is_soft_insulation_gap(gap))
+}
+
+fn soft_insulation() -> Linetype {
+    // Original design: four SHX vector units per millimetre in the metric library,
+    // 400 units high, with an advance of 136. The adjoining flanks meet seamlessly.
+    let unit = 1.0 / (4.0 * 25.4);
+    let gap = -136.0 * unit;
+    Linetype {
+        name: "SOFT_INSULATION_100".into(),
+        description: "Soft insulation (100 mm high at scale 1 in a metric drawing)".into(),
+        pattern: vec![
+            DashElement::dash(0.0),
+            DashElement {
+                shape: Some(SOFT_INSULATION_SHAPE_NUMBER),
+                style: Some(SOFT_INSULATION_SHAPE_FILE.into()),
+                scale: unit,
+                offset: cadcraft_geom::Vec2::new(gap, 0.0),
+                ..DashElement::dash(gap)
+            },
+        ],
+    }
+}
+
 /// The standard linetype library, defined in inches. Load it into a drawing with
 /// [`standard_linetypes_for`], which scales it for metric drawings.
 pub fn standard_linetypes() -> Vec<Linetype> {
@@ -48,6 +99,7 @@ pub fn standard_linetypes() -> Vec<Linetype> {
             ],
         },
         s("ZIGZAG", "Zig zag /\\/\\/\\/\\/", &[0.0001, -0.2, 0.0001, -0.2]),
+        soft_insulation(),
     ]
 }
 

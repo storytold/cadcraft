@@ -165,6 +165,58 @@ fn a_pasted_multiline_brings_its_style_and_linetypes() {
     assert_eq!(walls, [&wall_style("ByLayer")]);
 }
 
+/// What the styles, overrides and attributes of the pasted objects name comes along too.
+#[test]
+fn pasted_objects_bring_what_their_styles_overrides_and_attributes_name() {
+    let text_styles = ["TABLE TEXT", "DIM TEXT", "OVERRIDE TEXT"];
+    let linetypes = ["DIM LINE", "EXTENSION 1", "EXTENSION 2", "OVERRIDE LINE", "ATTRIBUTE LINE", "LAYER LINE"];
+    let mut s = Session::new();
+    for n in text_styles.iter().chain(&["UNUSED TEXT"]) {
+        s.execute("style", &json!({ "name": n, "font": "Arial" })).unwrap();
+    }
+    s.execute("style.current", &json!({ "name": "Standard" })).unwrap();
+    let d = s.doc_mut().unwrap();
+    for n in linetypes.iter().chain(&["UNUSED LINE"]) {
+        d.linetypes.push(Linetype::simple(n, "", &[1.0, -0.5]));
+    }
+    d.layers.push(Layer { color: Color::Index(1), linetype: "LAYER LINE".into(), ..Layer::new("TAGS") });
+
+    let dim_style =
+        json!({ "name": "D", "current": true, "DIMTXSTY": "DIM TEXT", "DIMLTYPE": "DIM LINE", "DIMLTEX1": "EXTENSION 1", "DIMLTEX2": "EXTENSION 2" });
+    s.execute("dimstyle", &dim_style).unwrap();
+    let dim = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap()["handle"].clone();
+    s.execute("dimstyle.override", &json!({ "handles": [dim], "DIMTXSTY": "OVERRIDE TEXT", "DIMLTYPE": "OVERRIDE LINE" })).unwrap();
+    s.execute("tablestyle", &json!({ "name": "T", "current": true })).unwrap();
+    s.execute("tablestyle.cellstyle", &json!({ "style": "T", "name": "Data", "textStyle": "TABLE TEXT" })).unwrap();
+    s.execute("table", &json!({ "at": [0, -10], "rows": 2, "cols": 2 })).unwrap();
+    let tag = s.execute("attdef", &json!({ "tag": "NR", "default": "7", "at": [0, 0], "height": 1 })).unwrap()["handle"].clone();
+    s.execute("block", &json!({ "name": "MARK", "base": [0, 0], "handles": [tag], "keep": "delete" })).unwrap();
+    let mark = s.execute("insert", &json!({ "name": "MARK", "at": [30, 0] })).unwrap()["handle"].clone();
+    let mark = Handle::parse_hex(mark.as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(mark, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("no block reference") };
+            i.attribs[0].props.layer = Some("TAGS".into());
+            i.attribs[0].props.linetype = Some("ATTRIBUTE LINE".into());
+        })
+        .unwrap();
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+
+    s.new_drawing(true);
+    s.execute("pasteorig", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.len(), 3);
+    for n in text_styles {
+        assert!(d.text_style(n).is_some(), "text style {n}");
+    }
+    for n in linetypes {
+        assert!(d.linetype(n).is_some(), "linetype {n}");
+    }
+    assert_eq!(d.layer("TAGS").map(|l| l.color), Some(Color::Index(1)), "the layer of the attribute, as it was");
+    assert!(d.text_style("UNUSED TEXT").is_none() && d.linetype("UNUSED LINE").is_none(), "nothing the objects don't use");
+}
+
 #[test]
 fn pasteorig_pastes_only_into_another_drawing() {
     let mut s = Session::empty();

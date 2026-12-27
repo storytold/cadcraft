@@ -1,5 +1,5 @@
-//! SHX tests. Every font here is compiled from shape source written for these tests: no font
-//! file is read from disk or committed.
+//! SHX tests. Text fonts are compiled from synthetic shape source written for the tests;
+//! the original native insulation drafting shape is tested separately.
 
 use std::f64::consts::PI;
 
@@ -651,4 +651,39 @@ fn codes_128_to_159_draw_the_shape_of_that_number() {
     // A DOS 862 Hebrew font: code 130 is gimel's place (its shape advances 0x82 & 0x1F = 2).
     let hebrew = ShxText::new(Some(std::sync::Arc::new(hebrew_font(0x80..=0x9A))), None, "", false);
     assert_eq!((units(&hebrew, "%%130"), units(&hebrew, "\u{05D2}")), (2.0, 2.0));
+}
+
+#[test]
+fn soft_insulation_source_matches_embedded_non_intersecting_shape() {
+    let bytes = compile(include_str!("cadcraft-soft-insulation-loop.shp")).unwrap();
+    assert_eq!(bytes.as_slice(), include_bytes!("cadcraft-soft-insulation-loop.shx"));
+    let f = find("cadcraft-soft-insulation-loop.shx").unwrap();
+    assert!(!f.is_font());
+    let glyph = f.glyph(1, false).unwrap();
+    assert_eq!(glyph.strokes.len(), 1);
+    let line = &glyph.strokes[0];
+    assert!(line.len() > 2);
+    assert!(close(line[0], Vec2::ZERO));
+    assert!(close(*line.last().unwrap(), glyph.advance));
+    assert!(glyph.advance.x > 0.0 && glyph.advance.y.abs() < 1e-6);
+    let bounds = cadcraft_geom::Bounds2::from_points(line.iter().copied());
+    let pad = glyph.advance.x * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO;
+    assert!((bounds.min.x + pad).abs() < 1e-6 && (bounds.max.x - glyph.advance.x - pad).abs() < 1e-6);
+    assert!(bounds.min.y < 0.0 && bounds.max.y > 0.0);
+    assert!((bounds.min.y + bounds.max.y).abs() < 1e-6);
+    assert!(line.windows(2).any(|w| w[1].x < w[0].x && w[1].y < w[0].y));
+    // Repetitions overlap in x but never cross; the end and start flank have the same direction.
+    let first = (line[1] - line[0]).normalized();
+    let last = (line[line.len() - 1] - line[line.len() - 2]).normalized();
+    assert!(close(first, last));
+    let mut joined = line.clone();
+    for repeat in 1..4 {
+        joined.extend(line.iter().skip(1).map(|p| *p + glyph.advance * f64::from(repeat)));
+    }
+    let edges: Vec<_> = joined.windows(2).map(|w| cadcraft_geom::Line { a: w[0], b: w[1] }).collect();
+    for (i, edge) in edges.iter().enumerate() {
+        for other in edges.iter().skip(i + 2) {
+            assert!(cadcraft_geom::line_line(edge, other).is_none(), "self-intersecting insulation shape");
+        }
+    }
 }
