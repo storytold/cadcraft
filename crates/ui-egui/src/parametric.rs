@@ -784,7 +784,8 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     });
     let commands = [action, delete];
     if commands.iter().any(Option::is_some) {
-        let mut why = None;
+        // Every refusal of this pass: an edit's is not lost to that of the Delete after it.
+        let mut why = Vec::new();
         // The old and new name of a row renamed just now: a Delete clicked on it follows.
         let mut renamed: Option<(Value, Value)> = None;
         for (command, mut p) in commands.into_iter().flatten() {
@@ -796,16 +797,15 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
             let names = p.get("name").cloned().zip(p.get("rename").cloned());
             match app.run(command, p) {
                 Ok(_) => renamed = names,
-                Err(e) => why = Some(e),
+                Err(e) => why.push(e),
             }
         }
         let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
-        ctx.data_mut(|d| match why {
-            Some(why) => {
-                d.insert_temp(refusal_id, Refusal { state_seen, pass, why });
-            }
-            None => {
+        ctx.data_mut(|d| {
+            if why.is_empty() {
                 d.remove::<Refusal>(refusal_id);
+            } else {
+                d.insert_temp(refusal_id, Refusal { state_seen, pass, why: why.join("; ") });
             }
         });
         // The refusal is drawn on the next frame, which nothing else may ask for.

@@ -173,6 +173,21 @@ fn delete_follows_a_rename_made_in_the_same_pass() {
 }
 
 #[test]
+fn an_edit_and_a_delete_refused_together_both_say_why() {
+    let mut h = harness();
+    let field = h.get_by_role_and_label(Role::TextInput, "rad1").rect().center();
+    click(&mut h, field);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(Event::Text("nope".into()));
+    h.run_steps(2);
+
+    // No Enter: the click ends the edit, which is refused, and so is the delete.
+    delete_row(&mut h, "rad1");
+    assert!(h.query_by_label_contains("nope").is_some(), "the edit's reason");
+    assert!(says_why(&h), "the delete's reason");
+}
+
+#[test]
 fn delete_is_not_lost_to_an_expression_still_being_typed() {
     let mut h = harness();
     let field = h.get_by_role_and_label(Role::TextInput, "user1").rect().center();
