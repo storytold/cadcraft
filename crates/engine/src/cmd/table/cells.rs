@@ -185,30 +185,65 @@ fn style_index(d: &Drawing, name: Option<&str>) -> Option<usize> {
     d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name))
 }
 
-/// After an edit of the table style `before`, recalculate the formulas of its tables when
-/// `formulas`, and grow the rows whose text the edit gave another height.
-pub(crate) fn restyle_tables(d: &mut Drawing, before: &TableStyle, formulas: bool) {
-    let after = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&before.name)).cloned().unwrap_or_default();
-    super::edit_tables(d, |d, t| {
-        if !t.style.eq_ignore_ascii_case(&before.name) {
-            return None;
+/// An unchanged cell style can still repair a stale formula result (e.g. after FIND).
+/// Look before taking write access, using the same tables that `edit_tables` can edit.
+fn formulas_need_refresh(d: &Drawing, style: &TableStyle) -> bool {
+    std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|st| st.iter()).any(|e| {
+        let EntityKind::Table(t) = &e.kind else { return false };
+        if !t.style.eq_ignore_ascii_case(&style.name) || crate::cmd::blocks::refedit::locked(d, e.handle) {
+            return false;
         }
-        let mut next = t.clone();
-        let mut rows = if formulas { formula::recalc(&mut next, &after) } else { Vec::new() };
-        let changed_formula = !rows.is_empty();
-        rows.extend(super::rows_resized_by(&next, before, &after));
-        super::fit_rows(d, &mut next, rows);
-        (changed_formula || next.row_heights != t.row_heights).then_some(next)
-    });
+        !formula::recalc(&mut t.clone(), style).is_empty()
+    })
+}
+
+/// Apply a prepared table style edit, refresh its tables when requested and optionally set its
+/// header name. Do not take write access when none of these changes the drawing.
+pub(crate) fn restyle_tables(
+    s: &mut Session,
+    idx: Option<usize>,
+    before: TableStyle,
+    after: TableStyle,
+    formulas: bool,
+    current: Option<&str>,
+) -> Result<()> {
+    let changed = idx.is_none() || before != after;
+    let refresh = changed || (formulas && formulas_need_refresh(s.doc()?, &after));
+    if !refresh && current.is_none() {
+        return Ok(());
+    }
+    let d = s.doc_mut()?;
+    if changed {
+        if let Some(i) = idx {
+            d.table_styles[i] = after.clone();
+        } else {
+            d.table_styles.push(after.clone());
+        }
+    }
+    if let Some(name) = current {
+        d.header.set_str("CTABLESTYLE", name);
+    }
+    if refresh {
+        super::edit_tables(d, |d, t| {
+            if !t.style.eq_ignore_ascii_case(&before.name) {
+                return None;
+            }
+            let mut next = t.clone();
+            let mut rows = if formulas { formula::recalc(&mut next, &after) } else { Vec::new() };
+            let changed_formula = !rows.is_empty();
+            rows.extend(super::rows_resized_by(&next, &before, &after));
+            super::fit_rows(d, &mut next, rows);
+            (changed_formula || next.row_heights != t.row_heights).then_some(next)
+        });
+    }
+    Ok(())
 }
 
 /// Define, change or delete cell style `p.name` of a table style. Its tables are left to
 /// [`restyle_tables`].
-fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
+fn define_cell_style(st: &mut TableStyle, p: &Value) -> Result<Value> {
     let id = "tablestyle.cellstyle";
-    let i = style_index(d, str_param(p, "style")).ok_or_else(|| bad(id, "no such table style"))?;
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` of the cell style is required"))?;
-    let Some(st) = d.table_styles.get_mut(i) else { return Err(bad(id, "no such table style")) };
     if bool_or(p, "delete", false) {
         if CellStyle::is_builtin(name) {
             st.cell_styles.retain(|c| !c.name.eq_ignore_ascii_case(name));
@@ -229,29 +264,38 @@ fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
             cs.name = name.chars().take(255).collect();
         }
         apply_fields(&mut cs, p).map_err(|m| bad(id, m))?;
+        let cs = cs.sanitized();
+        // Repeating an explicit override must not move it to the end of the style list.
+        // Still pass it to the writer: a now-redundant built-in override must be removed.
+        let old_index = st.cell_styles.iter().position(|c| c == &cs);
+        let old_count = st.cell_styles.len();
         st.set_cell_style(cs);
+        if let Some(i) = old_index
+            && st.cell_styles.len() == old_count
+            && let Some(last) = st.cell_styles.pop()
+        {
+            st.cell_styles.insert(i, last);
+        }
     }
     let styles: Vec<Value> = st.cell_style_names().iter().map(|n| serde_json::to_value(st.cell_style(n)).unwrap_or(Value::Null)).collect();
     Ok(json!({ "style": st.name, "cellStyles": styles }))
 }
 
 fn run_cellstyle_def(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
-    let before = style_index(d, str_param(p, "style")).and_then(|i| d.table_styles.get(i)).cloned();
-    let r = define_cell_style(d, p)?;
-    if let Some(before) = before {
-        restyle_tables(d, &before, true);
-    }
+    let d = s.doc()?;
+    let i = style_index(d, str_param(p, "style")).ok_or_else(|| bad("tablestyle.cellstyle", "no such table style"))?;
+    let before = d.table_styles[i].clone();
+    let mut next = before.clone();
+    let r = define_cell_style(&mut next, p)?;
+    restyle_tables(s, Some(i), before, next, true, None)?;
     Ok(r)
 }
 
 /// TABLESTYLE's `cellStyle` parameter: `{name, …}` cell style fields for the style just edited.
 /// Whether it was given.
-pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> Result<bool> {
+pub(crate) fn tablestyle_cell_style(st: &mut TableStyle, p: &Value) -> Result<bool> {
     if let Some(cs) = p.get("cellStyle").filter(|v| v.is_object()) {
-        let mut q = cs.clone();
-        q["style"] = json!(style);
-        define_cell_style(d, &q)?;
+        define_cell_style(st, cs)?;
         return Ok(true);
     }
     Ok(false)
