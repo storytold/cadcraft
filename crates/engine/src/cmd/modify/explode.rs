@@ -329,11 +329,13 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     };
     let (dim_c, ext_c, text_c) = (in_color(style.dim_line_color), in_color(style.ext_line_color), in_color(style.text_color));
     let line_entity = |(i, l): (usize, &Vec<Vec2>)| {
-        let common = match g.line_roles.get(i) {
+        let mut common = match g.line_roles.get(i) {
             Some(cadcraft_render::LineRole::Ext) => &ext_c,
             _ => &dim_c,
         }
         .clone();
+        // And with the lineweight and linetype it is drawn with, ByBlock being the dimension's own.
+        (common.lineweight, common.linetype) = cadcraft_render::dim_line_pen(d, &style, &g, i, (e.common.lineweight, &e.common.linetype));
         if l.len() == 2 {
             Some(Entity { handle: Handle(0), common, kind: line(*l.first()?, *l.get(1)?) })
         } else {

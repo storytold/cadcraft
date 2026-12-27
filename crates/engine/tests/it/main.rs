@@ -77,6 +77,7 @@ mod dim_explode_text;
 mod dim_layer;
 mod dim_nested_circle;
 mod dim_paper_lfac;
+mod dim_pens;
 mod dim_properties;
 mod dim_radial_inside;
 mod dim_radial_outside;
