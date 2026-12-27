@@ -800,10 +800,10 @@ dependencies = [
 name = "cadcraft-cli"
 version = "0.22.1"
 dependencies = [
+ "cadcraft-constraints",
  "cadcraft-engine",
  "cadcraft-io",
  "cadcraft-mcp",
- "cadcraft-render",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -876,6 +876,7 @@ dependencies = [
  "cadcraft-geom",
  "craft-dxf",
  "craft-font-catalog",
+ "craft-fonts-build",
  "craft-shx",
  "encoding_rs",
  "harfrust 0.16.2",
@@ -888,6 +889,7 @@ dependencies = [
 name = "cadcraft-geom"
 version = "0.22.1"
 dependencies = [
+ "craft-dxf",
  "serde",
 ]
 
@@ -904,6 +906,7 @@ dependencies = [
  "craft-dwg",
  "craft-dxf",
  "craft-image-codecs",
+ "craft-mime",
  "craft-pdf",
  "craft-print",
  "craft-svg",
@@ -924,7 +927,6 @@ name = "cadcraft-mcp"
 version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
- "cadcraft-io",
  "cadcraft-render",
  "clap",
  "craft-automation",
@@ -932,11 +934,10 @@ dependencies = [
  "craft-jsonrpc",
  "craft-mcp",
  "getrandom 0.4.3",
- "hmac",
+ "hmac 0.13.0",
  "libc",
- "log",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tiny-skia",
 ]
 
@@ -948,9 +949,13 @@ dependencies = [
  "cadcraft-doc",
  "cadcraft-fonts",
  "cadcraft-geom",
+ "craft-dxf",
  "craft-image-codecs",
+ "craft-metafile",
+ "kurbo",
  "lyon_tessellation",
  "rayon",
+ "rstar",
  "serde_json",
  "tiny-skia",
 ]
@@ -959,6 +964,7 @@ dependencies = [
 name = "cadcraft-ui-egui"
 version = "0.22.1"
 dependencies = [
+ "arboard",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-engine",
@@ -970,6 +976,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-control",
+ "craft-fonts-build",
  "craft-host",
  "craft-image-codecs",
  "craft-keymap",
@@ -998,6 +1005,7 @@ dependencies = [
  "cadcraft-fonts",
  "cadcraft-io",
  "cadcraft-ui-egui",
+ "craft-ui",
  "craft-web-api",
  "craft-web-host",
  "eframe",
@@ -1243,6 +1251,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1459,7 +1473,7 @@ dependencies = [
  "craft-ui",
  "egui",
  "getrandom 0.3.4",
- "hmac",
+ "hmac 0.12.1",
  "log",
  "png 0.17.16",
  "serde",
@@ -1750,6 +1764,17 @@ dependencies = [
  "craft-tiff",
  "quick-xml 0.41.0",
  "serde",
+]
+
+[[package]]
+name = "craft-metafile"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "kurbo",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2300,6 +2325,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2388,6 +2422,7 @@ dependencies = [
  "block-buffer 0.12.2",
  "const-oid",
  "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
@@ -3640,6 +3675,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -5670,9 +5714,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -6487,9 +6531,9 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -6497,18 +6541,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6517,9 +6561,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -8634,6 +8678,7 @@ name = "xtask"
 version = "0.22.1"
 dependencies = [
  "chrono",
+ "craft-fonts-build",
  "serde_json",
 ]
 

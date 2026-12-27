@@ -3,22 +3,28 @@ use super::{
     Accept, DimKind, Dimension, EntityKind, Handle, Input, Interactive, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, Vec3,
     bad, json, point_param, str_param, targets, v3,
 };
+use crate::cmd::props::LeftOut;
 
 pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
-    let st = style(s);
-    let d = s.doc_mut()?;
+    let (hs, left_out) = LeftOut::split_dimensions(s, targets(s, p)?)?;
     let mut n = 0;
-    for h in hs {
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.style = st.clone();
-                dm.block = None;
-                n += 1;
-            }
-        });
+    // With no dimension it may change the drawing is not touched, so no undo step is made.
+    if !hs.is_empty() {
+        let st = style(s);
+        let d = s.doc_mut()?;
+        for h in hs {
+            let _ = d.modify_entity(h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.style = st.clone();
+                    dm.block = None;
+                    n += 1;
+                }
+            });
+        }
     }
-    Ok(json!({ "updated": n }))
+    let mut r = json!({ "updated": n });
+    left_out.add_to(&mut r, n);
+    Ok(r)
 }
 
 /// DIMOVERRIDE: per-dimension style overrides (`clear` removes them); `text` sets the text.
@@ -26,7 +32,9 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_none() {
         return crate::cmd::props::dim_override(s, p);
     }
-    let hs = targets(s, p)?;
+    // The dimensions it may not change are left out here, for the text and the variables alike.
+    let all = targets(s, p)?;
+    let (hs, left_out) = LeftOut::split_dimensions(s, all.clone())?;
     let t = str_param(p, "text").unwrap_or("").to_string();
     // Dimension variables given next to `text` are applied first, so an unknown name still errors before anything changes.
     let vars: serde_json::Map<String, Value> = p
@@ -36,26 +44,33 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     let mut ignored = Value::Null;
     if !vars.is_empty() {
         let mut rest = vars;
-        rest.insert("handles".into(), json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+        // Every target goes to the variables, which leave the same dimensions out and refuse a
+        // handle that names no object, as they did.
+        rest.insert("handles".into(), json!(all.iter().map(|h| h.hex()).collect::<Vec<_>>()));
         ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
     }
-    let d = s.doc_mut()?;
     // The dimensions that took the text: an object among the targets that is no dimension is
-    // left as it is and not counted, as for the variables (`dim_override`).
+    // left as it is and not counted, as for the variables (`dim_override`). With none to change
+    // the drawing is not touched, so no undo step is made.
     let mut changed = 0;
-    for h in &hs {
-        let _ = d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.text = t.clone();
-                dm.block = None;
-                changed += 1;
-            }
-        });
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            let _ = d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.text = t.clone();
+                    dm.block = None;
+                    changed += 1;
+                }
+            });
+        }
     }
-    match ignored {
-        Value::Null => Ok(json!({ "changed": changed })),
-        ig => Ok(json!({ "changed": changed, "ignored": ig })),
-    }
+    let mut r = match ignored {
+        Value::Null => json!({ "changed": changed }),
+        ig => json!({ "changed": changed, "ignored": ig }),
+    };
+    left_out.add_to(&mut r, changed);
+    Ok(r)
 }
 
 pub(super) fn dims_of(s: &Session, hs: &[Handle]) -> Vec<Handle> {
@@ -64,7 +79,7 @@ pub(super) fn dims_of(s: &Session, hs: &[Handle]) -> Vec<Handle> {
 }
 
 pub(super) fn run_reassociate(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = dims_of(s, &targets(s, p)?);
+    let (hs, left_out) = LeftOut::split_dimensions(s, targets(s, p)?)?;
     let space = s.space();
     let mut plan = Vec::new();
     {
@@ -77,34 +92,44 @@ pub(super) fn run_reassociate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut points = 0;
     let mut n = 0;
-    let d = s.doc_mut()?;
-    for (h, a) in plan {
-        points += a.len();
-        n += usize::from(!a.is_empty());
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.assoc = a;
-            }
-        });
+    if !plan.is_empty() {
+        let d = s.doc_mut()?;
+        for (h, a) in plan {
+            points += a.len();
+            n += usize::from(!a.is_empty());
+            let _ = d.modify_entity(h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.assoc = a;
+                }
+            });
+        }
     }
-    Ok(json!({ "dimensions": hs.len(), "associated": n, "points": points, "message": format!("{n} of {} dimension(s) associated.", hs.len()) }))
+    let mut r =
+        json!({ "dimensions": hs.len(), "associated": n, "points": points, "message": format!("{n} of {} dimension(s) associated.", hs.len()) });
+    // Every dimension it could write to was given its points anew, attached or not.
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
 }
 
 pub(super) fn run_disassociate(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = dims_of(s, &targets(s, p)?);
-    let d = s.doc_mut()?;
+    let (hs, left_out) = LeftOut::split_dimensions(s, targets(s, p)?)?;
     let mut n = 0;
-    for h in &hs {
-        let _ = d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind
-                && !dm.assoc.is_empty()
-            {
-                dm.assoc.clear();
-                n += 1;
-            }
-        });
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            let _ = d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind
+                    && !dm.assoc.is_empty()
+                {
+                    dm.assoc.clear();
+                    n += 1;
+                }
+            });
+        }
     }
-    Ok(json!({ "disassociated": n, "message": format!("{n} disassociated.") }))
+    let mut r = json!({ "disassociated": n, "message": format!("{n} disassociated.") });
+    left_out.add_to(&mut r, n);
+    Ok(r)
 }
 
 /// DIMTEDIT: move/rotate/justify dimension text.
@@ -115,53 +140,101 @@ pub(super) fn run_tedit(s: &mut Session, p: &Value, mode: &str) -> Result<Value>
 }
 
 pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = dims_of(s, &targets(s, p)?);
-    if hs.is_empty() {
+    let all = dims_of(s, &targets(s, p)?);
+    if all.is_empty() {
         return Err(bad("dimtedit", "select dimensions"));
     }
+    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
     let mode = str_param(p, "mode").unwrap_or("").to_ascii_lowercase();
     let at = point_param(p, "at");
     let angle = p.get("angle").and_then(Value::as_f64).filter(|a| a.is_finite()).map(f64::to_radians);
     if mode == "angle" && angle.is_none() {
         return Err(bad("dimtedit", "`angle` (degrees) is required"));
     }
-    let d = s.doc_mut()?;
-    let dimscale = d.header.f64("DIMSCALE", 1.0);
-    for h in &hs {
-        let st = match d.entity(*h).map(|e| &e.kind) {
-            Some(EntityKind::Dimension(dm)) => d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides),
-            _ => continue,
-        };
-        d.modify_entity(*h, |e| {
-            let EntityKind::Dimension(dm) = &mut e.kind else { return };
-            dm.block = None;
-            if let Some(q) = at {
-                dm.text_mid = v3(q);
-                dm.user_text_pos = true;
-                // DIMTMOVE 0: the dimension line moves with the text.
-                st.follow_text(dm, dimscale);
-            }
-            match mode.as_str() {
-                "home" => {
-                    dm.user_text_pos = false;
-                    dm.text_rotation = 0.0;
-                    dm.overrides.remove("textJust");
+    // With no dimension it may change the drawing is not touched, so no undo step is made.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        let dimscale = d.header.f64("DIMSCALE", 1.0);
+        for h in &hs {
+            let st = match d.entity(*h).map(|e| &e.kind) {
+                Some(EntityKind::Dimension(dm)) => d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides),
+                _ => continue,
+            };
+            d.modify_entity(*h, |e| {
+                let EntityKind::Dimension(dm) = &mut e.kind else { return };
+                dm.block = None;
+                if let Some(q) = at {
+                    dm.text_mid = v3(q);
+                    dm.user_text_pos = true;
+                    // DIMTMOVE 0: the dimension line moves with the text.
+                    st.follow_text(dm, dimscale);
                 }
-                "angle" => dm.text_rotation = angle.unwrap_or(0.0),
-                "left" | "center" | "right" => {
-                    dm.user_text_pos = false;
-                    let j = match mode.as_str() {
-                        "left" => 1,
-                        "right" => 2,
-                        _ => 0,
-                    };
-                    dm.overrides.insert("textJust".into(), json!(j));
+                match mode.as_str() {
+                    "home" => {
+                        dm.user_text_pos = false;
+                        dm.text_rotation = 0.0;
+                        dm.overrides.remove("textJust");
+                        home_text_inside(dm);
+                    }
+                    "angle" => dm.text_rotation = angle.unwrap_or(0.0),
+                    "left" | "center" | "right" => {
+                        dm.user_text_pos = false;
+                        let j = match mode.as_str() {
+                            "left" => 1,
+                            "right" => 2,
+                            _ => 0,
+                        };
+                        dm.overrides.insert("textJust".into(), json!(j));
+                        // DIMJUST only places text that is already between the extension lines; text
+                        // that does not fit goes outside, so Left/Center/Right also keep it inside
+                        // (DIMTIX) or nothing moves (#3114).
+                        if matches!(dm.kind, DimKind::Linear { .. } | DimKind::Aligned) {
+                            keep_text_inside(dm);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-        })?;
+            })?;
+        }
     }
-    Ok(json!({ "changed": hs.len() }))
+    let mut r = json!({ "changed": hs.len() });
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
+}
+
+/// The dimension's own DIMTIX override, under any spelling, taken out.
+fn take_text_inside(dm: &mut Dimension) -> Option<Value> {
+    let keys: Vec<String> = dm.overrides.keys().filter(|k| cadcraft_doc::DimStyle::field_name(k) == Some("textInside")).cloned().collect();
+    keys.into_iter().filter_map(|k| dm.overrides.remove(&k)).last()
+}
+
+/// DIMTIX on for DIMTEDIT Left/Center/Right, remembering the override it replaces the first time.
+fn keep_text_inside(dm: &mut Dimension) {
+    let before = take_text_inside(dm);
+    if !dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE) {
+        dm.overrides.insert(Dimension::TEXT_INSIDE_BEFORE.into(), before.unwrap_or(Value::Null));
+    }
+    dm.overrides.insert("textInside".into(), json!(true));
+}
+
+/// Forget the DIMTIX override [`keep_text_inside`] saved once an explicit edit changes or clears
+/// DIMTIX, so Home leaves the newer setting alone.
+pub(in crate::cmd) fn forget_text_inside(dm: &mut Dimension) {
+    dm.overrides.remove(Dimension::TEXT_INSIDE_BEFORE);
+}
+
+/// Home: undo [`keep_text_inside`]. A DIMTIX override it did not set, or one changed since, stays.
+pub(super) fn home_text_inside(dm: &mut Dimension) {
+    let Some(before) = dm.overrides.remove(Dimension::TEXT_INSIDE_BEFORE) else { return };
+    match take_text_inside(dm) {
+        Some(now) if now != json!(true) => {
+            dm.overrides.insert("textInside".into(), now);
+        }
+        Some(_) if !before.is_null() => {
+            dm.overrides.insert("textInside".into(), before);
+        }
+        _ => {}
+    }
 }
 
 /// The direction of a linear or aligned dimension line, independent of its extension lines.
@@ -201,30 +274,83 @@ fn angular_arc(dimension: &Dimension) -> Option<AngularArc> {
     (vertex.is_finite() && point.is_finite() && radius.is_finite() && radius > cadcraft_geom::EPS).then_some(AngularArc { vertex, point, radius })
 }
 
-fn space_angular_dimensions(s: &mut Session, base: Handle, dimension: &Dimension, handles: &[Handle], spacing: f64) -> Result<Value> {
+/// DIMSPACE's answer: how many dimensions it spaced, and how many it left as they are.
+fn spaced(n: usize, left_out: &LeftOut) -> Value {
+    let mut r = json!({ "spaced": n });
+    left_out.add_to(&mut r, n);
+    r
+}
+
+/// The distances from the base line that DIMSPACE gives the dimensions it may move: `free` holds
+/// their distances now, nearest first, and the answer is in that order. Each goes `spacing` beyond
+/// the line before it. A dimension it may not move (`held`) stays a line of the stack where it is:
+/// the ones beyond it, and the ones whose place would reach it or lie less than half a spacing in
+/// front of it, are spaced from it, so none is put on it or close in front of it.
+fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
+    // A spacing of 0 puts them all on the base line, whatever else is there.
+    if spacing <= cadcraft_geom::EPS {
+        return vec![0.0; free.len()];
+    }
+    let mut held = held.to_vec();
+    held.sort_by(f64::total_cmp);
+    let (mut line, mut next) = (0.0, 0);
+    free.iter()
+        .map(|&now| {
+            // One pass over `held` serves all of `free`: it is nearest first and `line` only moves
+            // out, so a line at or before `line` is behind for good, and past the first one that is
+            // out of reach they all are.
+            while let Some(&h) = held.get(next) {
+                if h > line {
+                    // Beyond the next place, and by half a spacing or more, it leaves that place free.
+                    let place = line + spacing;
+                    let (on_it, close) = (h <= place + cadcraft_geom::EPS, h < place + spacing / 2.0 - cadcraft_geom::EPS);
+                    if h > now && !on_it && !close {
+                        break;
+                    }
+                    line = h;
+                }
+                next += 1;
+            }
+            line += spacing;
+            line
+        })
+        .collect()
+}
+
+fn space_angular_dimensions(
+    s: &mut Session,
+    base: Handle,
+    dimension: &Dimension,
+    handles: &[Handle],
+    held: &[Handle],
+    spacing: f64,
+    left_out: &LeftOut,
+) -> Result<Value> {
     let base_arc = angular_arc(dimension).ok_or_else(|| bad("dimspace", "base dimension has no valid angular arc"))?;
     let drawing = s.doc()?;
     let space =
         drawing.space_of(base).and_then(|owner| drawing.space(&owner)).ok_or_else(|| bad("dimspace", "base dimension has no drawing space"))?;
-    let mut arcs: Vec<_> = handles
-        .iter()
-        .filter_map(|&handle| {
-            let EntityKind::Dimension(target) = &space.get(handle)?.kind else { return None };
-            let arc = angular_arc(target)?;
-            ((arc.vertex - base_arc.vertex).len() <= cadcraft_geom::EPS).then_some((handle, arc))
-        })
-        .collect();
+    let arc_of = |handle: &Handle| {
+        let EntityKind::Dimension(target) = &space.get(*handle)?.kind else { return None };
+        let arc = angular_arc(target)?;
+        ((arc.vertex - base_arc.vertex).len() <= cadcraft_geom::EPS).then_some(arc)
+    };
+    let mut arcs: Vec<_> = handles.iter().filter_map(|handle| Some((*handle, arc_of(handle)?))).collect();
     if arcs.is_empty() {
-        return Ok(json!({ "spaced": 0 }));
+        return Ok(spaced(0, left_out));
     }
     arcs.sort_by(|(_, a), (_, b)| a.radius.total_cmp(&b.radius));
+    // The arcs it may not move keep their radius, and no other arc is put on one.
+    let beyond_base = |arc: &AngularArc| arc.radius - base_arc.radius;
+    let held: Vec<f64> = held.iter().filter_map(arc_of).map(|arc| beyond_base(&arc)).collect();
+    let places = spaced_places(&arcs.iter().map(|(_, arc)| beyond_base(arc)).collect::<Vec<_>>(), &held, spacing);
 
     // Keep each arc in its original quadrant and validate the whole edit before touching the drawing.
     let placements = arcs
         .into_iter()
-        .enumerate()
-        .map(|(index, (handle, arc))| {
-            let radius = base_arc.radius + spacing * (index as f64 + 1.0);
+        .zip(places)
+        .map(|((handle, arc), place)| {
+            let radius = base_arc.radius + place;
             let direction = (arc.point.xy() - arc.vertex.xy()) / arc.radius;
             let point = (arc.vertex.xy() + direction * radius).to3(arc.point.z);
             point.is_finite().then_some((handle, point)).ok_or_else(|| bad("dimspace", "spacing places a dimension outside the drawing range"))
@@ -244,7 +370,7 @@ fn space_angular_dimensions(s: &mut Session, base: Handle, dimension: &Dimension
             }
         })?;
     }
-    Ok(json!({ "spaced": placements.len() }))
+    Ok(spaced(placements.len(), left_out))
 }
 
 /// DIMSPACE: equal spacing of parallel linear dimensions or angular dimensions with a common vertex.
@@ -252,7 +378,12 @@ fn space_angular_dimensions(s: &mut Session, base: Handle, dimension: &Dimension
 /// uses twice the base dimension's text height.
 pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
     let base = hex_param(p, "base").ok_or_else(|| bad("dimspace", "`base` dimension is required"))?;
-    let hs: Vec<Handle> = dims_of(s, &targets(s, p)?).into_iter().filter(|h| *h != base).collect();
+    // The base is only read, so it may be on a locked layer; the others are moved.
+    let others: Vec<Handle> = dims_of(s, &targets(s, p)?).into_iter().filter(|h| *h != base).collect();
+    let (hs, left_out) = LeftOut::split_dimensions(s, others.clone())?;
+    // The ones it may not move stay where they are, and no other dimension is put on one.
+    let movable: std::collections::HashSet<Handle> = hs.iter().copied().collect();
+    let held: Vec<Handle> = others.into_iter().filter(|h| !movable.contains(h)).collect();
     let d = s.doc()?;
     let Some(EntityKind::Dimension(b)) = d.entity(base).map(|e| e.kind.clone()) else { return Err(bad("dimspace", "`base` is not a dimension")) };
     let spacing = p.get("spacing").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or_else(|| {
@@ -265,30 +396,30 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
         2.0 * text_height
     });
     if matches!(b.kind, DimKind::Angular | DimKind::Angular3P) {
-        return space_angular_dimensions(s, base, &b, &hs, spacing);
+        return space_angular_dimensions(s, base, &b, &hs, &held, spacing, &left_out);
     }
     let dir = dimension_line_direction(&b).ok_or_else(|| bad("dimspace", "base must be a linear, aligned, or angular dimension"))?;
     let n = dir.perp();
     let base_off = (b.defpt.xy() - b.p13.xy()).dot(n);
     let side = if base_off >= 0.0 { 1.0 } else { -1.0 };
     // Order the others by their current distance from the base line.
-    let mut others: Vec<(Handle, f64)> = hs
-        .iter()
-        .filter_map(|h| match d.entity(*h).map(|e| &e.kind) {
-            Some(EntityKind::Dimension(o)) if dimension_line_direction(o).is_some_and(|target| dir.cross(target).abs() <= cadcraft_geom::EPS) => {
-                Some((*h, (o.defpt.xy() - b.defpt.xy()).dot(n) * side))
-            }
-            _ => None,
-        })
-        .collect();
+    let beyond_base = |h: &Handle| match d.entity(*h).map(|e| &e.kind) {
+        Some(EntityKind::Dimension(o)) if dimension_line_direction(o).is_some_and(|target| dir.cross(target).abs() <= cadcraft_geom::EPS) => {
+            Some((o.defpt.xy() - b.defpt.xy()).dot(n) * side)
+        }
+        _ => None,
+    };
+    let mut others: Vec<(Handle, f64)> = hs.iter().filter_map(|h| Some((*h, beyond_base(h)?))).collect();
     if others.is_empty() {
-        return Ok(json!({ "spaced": 0 }));
+        return Ok(spaced(0, &left_out));
     }
     others.sort_by(|a, c| a.1.total_cmp(&c.1));
+    let held: Vec<f64> = held.iter().filter_map(beyond_base).collect();
+    let places = spaced_places(&others.iter().map(|o| o.1).collect::<Vec<_>>(), &held, spacing);
     let line_pt = b.defpt.xy();
     let dm = s.doc_mut()?;
-    for (i, (h, _)) in others.iter().enumerate() {
-        let target = line_pt + n * (side * spacing * (i as f64 + 1.0));
+    for ((h, _), place) in others.iter().zip(places) {
+        let target = line_pt + n * (side * place);
         dm.modify_entity(*h, |e| {
             if let EntityKind::Dimension(o) = &mut e.kind {
                 let cur = o.defpt.xy();
@@ -299,7 +430,7 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
             }
         })?;
     }
-    Ok(json!({ "spaced": others.len() }))
+    Ok(spaced(others.len(), &left_out))
 }
 
 /// DIMSPACE at the command line: select the base dimension, select the dimensions to space, then
@@ -322,6 +453,9 @@ impl DimSpaceM {
         let r = run_dimspace(s, &Value::Object(p))?;
         s.set_selection(Vec::new());
         s.echo(format!("{} dimension(s) spaced.", r.get("spaced").and_then(Value::as_u64).unwrap_or(0)));
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Step::Done)
     }
 }
@@ -406,6 +540,9 @@ impl OverrideM {
         }
         let r = crate::cmd::props::dim_override(s, &Value::Object(p))?;
         s.echo(format!("{} dimension(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Step::Done)
     }
 }

@@ -767,7 +767,7 @@ fn same_name_in_two_drawings_uses_the_active_drawings_geometry() {
 
 #[test]
 fn aligned_sparse_marks_still_get_a_visible_swatch() {
-    let family = cadcraft_doc::library::PatternLine { angle: 0., origin: (70., 0.), delta: (100., 1.), dashes: vec![1., -99.] };
+    let family = cadcraft_doc::library::PatternLine { angle: 0., origin: (70., 0.), delta: (100., 1.), dashes: vec![1., -99.], file: None };
     assert!(!cadcraft_render::pattern_swatch(&[family], 1.).is_empty());
 }
 

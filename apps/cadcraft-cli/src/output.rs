@@ -145,7 +145,7 @@ pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mu
 }
 
 pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
-    let d = s.doc()?;
+    let d = &*s.state()?.shown_drawing();
     let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
@@ -154,11 +154,10 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
     for note in notes {
         io.errln(format_args!("{}: {note}", out.display()));
     }
+    if let Some(m) = cadcraft_engine::cmd::file::left_out_message(d, &out.to_string_lossy()) {
+        io.errln(format_args!("{m}"));
+    }
     if cadcraft_engine::cmd::file::drops_unknown(out) {
-        let lost = cadcraft_engine::cmd::file::not_saved(d);
-        if let Some(m) = cadcraft_engine::cmd::file::not_saved_message(&lost) {
-            io.errln(format_args!("{m}"));
-        }
         for note in cadcraft_engine::cmd::file::dwg_notes(d) {
             io.errln(format_args!("{note}"));
         }

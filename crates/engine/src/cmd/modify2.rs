@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["pe"])
             .params(
                 "{handle | handles, option: close|open|join|width|fit|spline|decurve|reverse|ltypegen|vertex, width?, handles2? (join), fuzz?, \
-                 action?: move|insert|straighten|break|width|regen, index?, index2? (straighten, break), to?, startWidth?, endWidth?, \
+                 joinType?: extend|add|both, action?: move|insert|straighten|break|width|regen, index?, index2? (straighten, break), to?, startWidth?, endWidth?, \
                  tangents?: [{index, angle (deg) | direction}] (fit), convert?: bool}",
             )
             .interactive(|_| Ok(Box::new(PeditM::default()))),
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("lengthen", "Lengthen", run_lengthen)
             .menu(&["Modify", "Lengthen"])
             .alias(&["len"])
-            .params("{handle, pick?: [x,y] (end), delta? | deltaAngle? (deg) | percent? | total? | totalAngle? (deg) | to?: [x,y]} ({handle} alone measures)")
+            .params("{handle, pick?: [x,y] (end; on a vertical line end B moves), delta? | deltaAngle? (deg) | percent? | total? | totalAngle? (deg) | to?: [x,y]} ({handle} alone measures)")
             .interactive(|_| Ok(Box::new(LengthenM::default()))),
         CommandSpec::new("align", "Align", run_align)
             .menu(&["Modify", "3D Operations", "Align"])
@@ -187,8 +187,8 @@ mod trimext;
 
 use align::{AlignM, run_align};
 use blend::{BlendM, run_blend};
-use fillet::trim_for_fillet;
 pub(crate) use fillet::{fillet_curves, fillet_polyline};
+use fillet::{touch_z, trim_for_fillet};
 pub(crate) use lengthen::LenMode;
 use lengthen::{LengthenM, run_lengthen};
 use ncopy::{NcopyM, run_ncopy};

@@ -106,7 +106,11 @@ fn drop_unused(d: &mut Drawing, names: &[String]) {
             _ => false,
         };
         let in_spaces = d.model.iter().any(used) || d.layouts.iter().any(|l| l.entities.iter().any(used));
-        let in_blocks = d.blocks.values().any(|b| b.entities.iter().any(used) || b.array.as_ref().is_some_and(|a| a.source.eq_ignore_ascii_case(n)));
+        // A replacement outside the visible item grid is still listed in the parameters and comes back when the array grows.
+        let in_blocks = d.blocks.values().any(|b| {
+            b.entities.iter().any(used)
+                || b.array.as_ref().is_some_and(|a| a.source.eq_ignore_ascii_case(n) || a.replaced.iter().any(|r| r.block.eq_ignore_ascii_case(n)))
+        });
         if !in_spaces && !in_blocks {
             d.blocks.remove(n);
         }
@@ -179,7 +183,8 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
 
 /// The centre of objects `hs` (world).
 fn centroid(d: &Drawing, hs: &[Handle]) -> Vec2 {
-    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)));
     Some(b.center()).filter(|c| c.is_finite()).unwrap_or_default()
 }
 
@@ -245,16 +250,9 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     p.source.clone_from(&ns.name);
     d.blocks.insert(ns.name.clone(), Arc::new(ns));
     // A replacement is placed as the source is, so its base point moves the same way (each block
-    // once, however many items share it). Records no item uses keep their names.
-    let used: Vec<bool> = {
-        let block_for = p.block_lookup();
-        p.replaced.iter().map(|r| block_for(r.i, r.j, r.level) == r.block).collect()
-    };
+    // once, however many items share it), also one outside the grid: it comes back when the array grows.
     let mut moved: HashMap<String, String> = HashMap::new();
-    for (r, used) in p.replaced.iter_mut().zip(used) {
-        if !used {
-            continue;
-        }
+    for r in &mut p.replaced {
         let key = r.block.to_ascii_uppercase();
         if let Some(n) = moved.get(&key) {
             r.block.clone_from(n);
@@ -297,7 +295,7 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     let first_new = d.handseed;
     let mut b = (*blk).clone();
     if let Some(a) = &mut b.array {
-        a.editing = Some(SourceEdit { array: h, item, objects: out.clone(), first_new });
+        a.editing = Some(SourceEdit { array: h, item, objects: out.clone(), first_new, ..SourceEdit::default() });
     }
     d.blocks.insert(b.name.clone(), Arc::new(b));
     s.set_selection(out.clone());
@@ -310,6 +308,9 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
 fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let d = s.doc()?;
     let (blk_name, ed) = open_edit(d).ok_or_else(|| other("No array is being edited."))?;
+    if let Some(place) = crate::blockedit::edit_is_elsewhere(d, ed.array).filter(|_| save) {
+        return Err(other(format!("The objects of this edit {place}, or enter ARRAYCLOSE No to discard the changes.")));
+    }
     let space = d.space_of(ed.array).unwrap_or_default();
     let names: Vec<String> = {
         let b = d.block(&blk_name);
@@ -320,7 +321,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     if let Some(st) = d.space(&space) {
         let fresh: Vec<Handle> = st
             .iter()
-            .filter(|e| e.handle.0 >= ed.first_new && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
+            .filter(|e| ed.is_new(e.handle) && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
             .map(|e| e.handle)
             .collect();
         objs.extend(fresh);
