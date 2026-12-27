@@ -611,7 +611,7 @@ fn in_block_visible(d: &Drawing, e: &Entity, count: Counting, frozen: &[String])
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
     // A reference is walked whatever hides its layer 0 here: on layer "0" it takes the layer that
     // hides it, but what it has on layers of their own still draws.
-    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false } } else { count };
+    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false, ..count } } else { count };
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
     !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, count, frozen)
@@ -626,9 +626,14 @@ struct Counting {
     /// reference, which is off and hides them (the renderer still draws the reference's objects
     /// on layers of their own). Never set when `off_counts` is.
     zero_hidden: bool,
+    /// The measured MTEXT itself is its frame, without room for ink outside it ([`frame_bounds`]).
+    frame_only: bool,
 }
 
 impl Counting {
+    const DRAWN: Counting = Counting { off_counts: false, zero_hidden: false, frame_only: false };
+    const EXTENTS: Counting = Counting { off_counts: true, ..Counting::DRAWN };
+
     /// What counts inside block reference `e`, in a measure that counts `self` where `e` is: the
     /// layer "0" of its objects is `e`'s layer, hidden when that is turned off and the measure
     /// leaves such layers out; on layer "0" itself `e` takes the hidden state of where it is.
@@ -769,6 +774,10 @@ fn blank(s: &str) -> bool {
 /// width, tracking and obliquing, by its style and inline codes) and where its paragraphs are aligned
 /// in the wrap width, at the height it is laid out at ([`Drawing::mtext_height`]).
 fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
+    mtext_box_with(d, t, true)
+}
+
+fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
     let sized;
     let t = match d.mtext_height(t) {
         h if h == t.height => t,
@@ -837,6 +846,7 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         x1 = (1.0 - anchor) * w + right;
     }
     // Oblique ink leans past the ends of its line.
+    let (rise, fall, lean_left, lean_right) = if ink { (rise, fall, lean_left, lean_right) } else { (0.0, 0.0, 0.0, 0.0) };
     x0 -= lean_left;
     x1 += lean_right;
     let top = match t.attach {
@@ -853,13 +863,20 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
 
 /// The box of what `e` draws (block contents on layers turned off left out).
 pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
-    bounds_of(d, e, depth, false, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, depth, Counting::DRAWN, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The box `e` takes in the drawing's extents: as [`entity_bounds`], but block contents on a layer
 /// turned off count, as AutoCAD 2024's ZOOM Extents counts them (a frozen layer's do not).
 pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
-    bounds_of(d, e, 0, true, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, 0, Counting::EXTENTS, &[], &mut HashMap::new(), &mut HashMap::new())
+}
+
+/// The box of `e`'s frame, for placing what takes its place: [`entity_bounds`], but an MTEXT
+/// without the room its box allows outside the frame for tall glyphs, descenders and slanted ink.
+pub fn frame_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
+    let count = Counting { frame_only: true, ..Counting::DRAWN };
+    bounds_of(d, e, 0, count, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The bounds of block contents measured so far, kept across the entities of one unchanged
@@ -877,12 +894,12 @@ pub struct BlockBoundsCache<'a> {
 
 /// [`entity_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn entity_bounds_cached<'a>(d: &'a Drawing, e: &Entity, depth: usize, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, depth, false, &[], &mut cache.drawn, &mut HashMap::new())
+    bounds_of(d, e, depth, Counting::DRAWN, &[], &mut cache.drawn, &mut HashMap::new())
 }
 
 /// [`extent_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, 0, true, &[], &mut cache.extents, &mut HashMap::new())
+    bounds_of(d, e, 0, Counting::EXTENTS, &[], &mut cache.extents, &mut HashMap::new())
 }
 
 /// The boxes of what one layout viewport draws: [`entity_bounds`] with the block contents on the
@@ -927,7 +944,7 @@ impl<'a> ViewportBounds<'a> {
     /// The box of what the viewport draws of `e`. Like [`entity_bounds`] it does not look at the
     /// layer `e` itself is on: whether the viewport draws `e` at all is the caller's to check.
     pub fn entity_bounds(&mut self, d: &'a Drawing, e: &Entity) -> Bounds2 {
-        bounds_of(d, e, 0, false, self.frozen, &mut self.blocks, &mut self.in_drawing)
+        bounds_of(d, e, 0, Counting::DRAWN, self.frozen, &mut self.blocks, &mut self.in_drawing)
     }
 }
 
@@ -937,7 +954,7 @@ fn bounds_of<'a>(
     d: &'a Drawing,
     e: &Entity,
     depth: usize,
-    off_counts: bool,
+    counting: Counting,
     frozen: &[String],
     blocks: &mut Blocks<'a>,
     in_drawing: &mut Blocks<'a>,
@@ -947,12 +964,12 @@ fn bounds_of<'a>(
     // reference is, an attribute set on it or the contents of a reference that is on it, is hidden
     // when that layer is. A reference made up only to be measured (a multileader's block, which
     // draws on the leader's layer) is not an object of the drawing and is on no layer.
-    let zero_hidden = !off_counts
+    let zero_hidden = !counting.off_counts
         && depth == 0
         && matches!(e.kind, EntityKind::Insert(_))
         && (d.layer("0").is_some_and(|l| !l.visible()) || frozen_in(frozen, "0"))
         && d.entity(e.handle).is_some();
-    let count = Counting { off_counts, zero_hidden };
+    let count = Counting { zero_hidden, ..counting };
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
@@ -1099,6 +1116,8 @@ fn bounds_in<'a>(
     count: Counting,
     frozen: &[String],
 ) -> Bounds2 {
+    // Only what is measured itself: block contents keep their room, so the cached boxes stay one kind.
+    let ink = !(count.frame_only && depth == 0);
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
@@ -1107,10 +1126,10 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(d, &crate::MText { rotation: 0.0, ..t.clone() }),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box_with(d, &crate::MText { rotation: 0.0, ..t.clone() }, ink),
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box(d, t),
+        EntityKind::MText(t) => mtext_box_with(d, t, ink),
         EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {
@@ -1308,6 +1327,15 @@ mod tests {
             columns: None,
             background: None,
         }
+    }
+
+    #[test]
+    fn the_frame_of_mtext_has_no_room_for_ink_outside_it() {
+        let e = Entity::new(crate::Handle(1), EntityKind::MText(mtext("{\\Q-20;Ay}", 0.0)));
+        let frame = frame_bounds(&Drawing::default(), &e);
+        assert_eq!((frame.min.x, frame.max.y), (10.0, 10.0));
+        let drawn = entity_bounds(&Drawing::default(), &e, 0);
+        assert!(drawn.max.y > 10.0 && drawn.min.x < 10.0);
     }
 
     #[test]

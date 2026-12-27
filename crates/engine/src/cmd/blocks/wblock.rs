@@ -218,7 +218,7 @@ pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Han
 /// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
 /// handle to new) of the objects they follow. A dimension point whose object has no copy is no
 /// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
-pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+pub(in crate::cmd) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
     ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
 }
 

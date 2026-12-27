@@ -1,15 +1,20 @@
-use super::common::{T, common, ocs_n, outside_app};
+use super::common::{T, common, entity_groups, first_outside_app, ocs_n, outside_app};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
 /// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
-/// them even when it is its block reference's, as its definition may be on another layer.
+/// them even when it is its block reference's, as its definition may be on another layer. Layer
+/// and linetype are taken from anywhere in the record; colour and lineweight only from the groups
+/// [`common`] reads them from, so one it does not read leaves the definition's.
 pub(super) fn attrib_props(t: &T) -> AttribProps {
     let c = common(t);
+    let own = |code| first_outside_app(t.0, code);
+    let groups = entity_groups(t.0);
+    let read = |code| first_outside_app(&groups, code).is_some();
     AttribProps {
-        layer: t.s(8).filter(|l| !l.is_empty()),
-        color: (t.i(62).is_some() || t.i(420).is_some()).then_some(c.color),
-        linetype: t.s(6).filter(|l| !l.is_empty()),
-        lineweight: t.i(370).is_some().then_some(c.lineweight),
+        layer: own(8).map(Tag::str).filter(|l| !l.is_empty()),
+        color: (read(62) || read(420)).then_some(c.color),
+        linetype: own(6).map(Tag::str).filter(|l| !l.is_empty()),
+        lineweight: read(370).then_some(c.lineweight),
     }
 }
 
