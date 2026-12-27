@@ -201,6 +201,32 @@ fn a_layouts_saved_sheet_view_is_kept_when_its_xrefs_load() {
 }
 
 #[test]
+fn zoom_on_open_includes_model_references_without_moving_the_saved_sheet() {
+    use serde_json::json;
+
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("fit-model-xref");
+    let path = xref_host(&dir, Some(A), 40_000.0, true);
+    let mut host = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    host.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+    let text = String::from_utf8(cadcraft_io::write(&host, "saved.dxf").unwrap()).unwrap();
+    let saved = dir.file("saved.dxf", with_tilemode(&text, 0));
+    for enabled in [0, 1] {
+        let mut s = Session::new();
+        s.execute("options", &json!({ "ZOOMONOPEN": enabled })).unwrap();
+        s.execute("open", &json!({ "path": saved })).unwrap();
+        assert_eq!(paper(&s), A);
+        s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+        let height = s.state().unwrap().view().height;
+        if enabled == 1 {
+            assert!(height >= 80_000.0, "the only geometry is in the reference: {height}");
+        } else {
+            assert!((height - 10.0).abs() < 1e-6, "preserve the stored model view: {height}");
+        }
+    }
+}
+
+#[test]
 fn a_refused_model_fit_from_an_xref_does_not_refuse_the_layout_shown() {
     crate::refedit_xref::hooks();
     let dir = crate::temp_dir::TempDir::new("open-layout-xref-refused");

@@ -184,6 +184,7 @@ dimensions are edited).
 |---|---|---|
 | ZOOM Extents, All, Window, Previous, In/Out, Center, Scale, Object | yes | yes, 50-entry history (`cmd/view.rs:107-149`) |
 | ZOOM Realtime (drag), Dynamic | yes | yes (`zoom.realtime`, `zoom.dynamic`, `cmd/view.rs`) |
+| Fit model extents on open | — | Options › Open and Save › Zoom to model extents on open (`ZOOMONOPEN`, #4026). Off by default to keep saved views. Sheet views are preserved. |
 | Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR (3–100, default 60) is the percentage one wheel notch zooms by; ZOOMWHEEL 1 reverses the wheel (#3959) |
 | Crosshair size (CURSORSIZE 1–100, Options) | yes; 100 spans the whole drawing area | yes (#951): a share of the drawing area's height; at 100 the arms run out to every edge wherever the cursor is |
 | Middle-drag pan, double-middle-click extents | yes | yes (`canvas.rs:538-583`) |

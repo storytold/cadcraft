@@ -15,10 +15,10 @@ impl Session {
     }
 
     /// Append a loaded drawing, end a running command, make it active, bump the epoch and return
-    /// its index. The view is the one the drawing was saved at; without one, its model extents
-    /// fitted (`view::open_fit`: aspect-corrected, 10% to spare, minimum height 1e-6),
-    /// keeping the current tile's twist. Extents too large for a view keep the default view (centre (6, 4.5), height 10),
-    /// turned by that twist, and the command line says so (#3812).
+    /// its index. Open on the saved view by default. With ZOOMONOPEN or no saved view,
+    /// fit the model extents (`view::open_fit`, aspect-corrected with 10% to spare),
+    /// keeping the current tile's twist. An empty model keeps its saved view. A fit
+    /// too large for a view keeps the saved or default view and says so (#3812).
     pub fn open_drawing(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
         let i = self.open_drawing_unsaid(d, title, path);
         if self.docs[i].view_refused() {
@@ -42,20 +42,23 @@ impl Session {
         // The view the file was saved at is the one every other reader opens on. Fitting the
         // extents instead showed a drawing whose extents are dominated by far-off geometry at a
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
-        // (#1602). The extents remain the fallback for a drawing that stores no view.
+        // (#1602). Only fit over a saved view when the user opted in.
         let saved = crate::view::saved_view(&st.doc);
+        // Keep the saved view of a blank model, so the first frame does not zoom to limits.
+        // An unresolved reference can have empty extents but still needs a fit once loaded.
+        st.opened_on_saved_model_view = saved.is_some() && (!self.settings.zoom_on_open || st.doc.model.is_empty());
         let ext = st.doc.extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
         let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
         let mut too_large = false;
-        if let Some(v) = saved {
+        if let Some(v) = saved.filter(|_| st.opened_on_saved_model_view) {
             st.set_view_quiet(View { twist, ..v });
         } else if let Some(v) = crate::view::open_fit(ext, twist, self.viewport_px) {
             st.set_view_quiet(v);
         } else {
-            // Nothing to fit, or too large for a view: the default view, keeping the twist.
+            // An empty or unrepresentable fit must not throw away a usable saved view.
             too_large = !ext.is_empty();
-            st.set_view_quiet(View { twist, ..st.view() });
+            st.set_view_quiet(View { twist, ..saved.unwrap_or_else(|| st.view()) });
         }
         // Each layout opens on the part of its sheet it was saved showing (its own paper-space
         // viewport); without one, its first switch fits it as before.
@@ -80,13 +83,13 @@ impl Session {
         self.active
     }
 
-    /// Fit the Model tab's view of drawing `i` to its model extents again when the file stored no view: the extents
+    /// Refit the Model tab of drawing `i` when it opened on extents. The extents
     /// changed after it was opened (the pictures of OLE objects were loaded). The Model tab is fitted whichever tab is
     /// shown; a layout keeps its own view.
     pub(crate) fn fit_unsaved_view(&mut self, i: usize) {
         let px = self.viewport_px;
         let Some(st) = self.docs.get_mut(i) else { return };
-        if crate::view::saved_view(&st.doc).is_some() {
+        if st.opened_on_saved_model_view {
             return;
         }
         let ext = st.doc.extents(&Space::Model);

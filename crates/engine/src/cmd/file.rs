@@ -733,7 +733,7 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
 /// its first frame, as for a Model tab with no saved view.
 pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
     match &st.space {
-        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Model => st.opened_on_saved_model_view,
         cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
     }
 }
@@ -1743,6 +1743,75 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    #[test]
+    fn zoom_on_open_fits_the_model_again_at_the_real_canvas_size_and_leaves_the_file_clean() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space};
+        use cadcraft_geom::{Vec2, Vec3};
+
+        let mut d = Drawing::new_metric();
+        let line = Line { a: Vec3::new(1e6, 20.0, 0.0), b: Vec3::new(1e6 + 900.0, 80.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+        d.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 400.0);
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let i = s.open_drawing(d.clone(), "far.dxf", None);
+        let reply = super::opened(&s, i, true);
+        assert_eq!(reply["saved_view"], false, "let the window fit the first frame");
+        let before = s.docs[i].view();
+        assert!(before.center.x > 1e6 && before.height * 3.0 >= 900.0, "{before:?}");
+
+        s.viewport_px = (400.0, 1200.0);
+        s.fit_on_first_frame().unwrap();
+        let fitted = s.docs[i].view();
+        assert!(fitted.height > before.height && fitted.height / 3.0 >= 900.0, "{fitted:?}");
+        assert!(!s.docs[i].is_dirty());
+        assert_eq!(s.docs[i].doc.header.saved_view(), d.header.saved_view());
+
+        s.execute("options", &json!({"ZOOMONOPEN": 0})).unwrap();
+        let j = s.open_drawing(d, "far.dxf", None);
+        assert_eq!(super::opened(&s, j, true)["saved_view"], true);
+        assert!(s.docs[j].view().center.x < 1e6);
+        assert_eq!(s.docs[i].view(), fitted, "the preference affects only later opens");
+    }
+
+    #[test]
+    fn zoom_on_open_keeps_a_blank_models_saved_view() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        let center = cadcraft_geom::Vec2::new(700.0, 900.0);
+        d.header.set_saved_view(center, 20.0);
+        let mut s = Session::new();
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let i = s.open_drawing(d, "blank.dxf", None);
+        assert_eq!(s.docs[i].view().center, center);
+        assert_eq!(super::opened(&s, i, true)["saved_view"], true);
+    }
+
+    #[test]
+    fn zoom_on_open_fits_the_model_behind_a_saved_layout_without_moving_the_sheet() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space, Viewport};
+        use cadcraft_geom::{Vec2, Vec3};
+
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+        let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+        d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+        let line = Line { a: Vec3::new(1e6, 20.0, 0.0), b: Vec3::new(1e6 + 900.0, 80.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+
+        let mut s = Session::new();
+        let original = s.open_drawing(d.clone(), "original.dwg", None);
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let fit = s.open_drawing(d, "fit.dwg", None);
+        assert_eq!(s.docs[fit].space, Space::Paper("A".into()));
+        assert_eq!(s.docs[fit].view(), s.docs[original].view());
+        assert_eq!(super::opened(&s, fit, true)["saved_view"], true);
+        assert!(s.docs[fit].model_view().center.x > 1e6);
+        assert!(!s.docs[fit].is_dirty());
+    }
 
     /// A drawing opened on a layout tab reports a saved view only when it was read from the file
     /// (the layout's sheet viewport): a fit made at open time used the session's stale canvas

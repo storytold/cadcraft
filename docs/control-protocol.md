@@ -98,6 +98,11 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
 
+To fit the entire model when opening drawings, call `engine.execute` with
+`{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.
+Use `0` (the default) to restore the saved model view when available. Layouts keep their
+sheet views. Changing this setting leaves drawings already open at their current zoom.
+
 To run a command listed by `engine.commands`, put its id in `params.command` and its arguments
 in the nested `params.params` object, using `engine.execute` as the top-level method. This
 includes `open` and `document.bytes`, and the UI commands in the desktop app's catalog.

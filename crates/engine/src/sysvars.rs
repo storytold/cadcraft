@@ -84,6 +84,7 @@ const SESSION_VARS: &[&str] = &[
     "MAXARRAY",
     "ZOOMFACTOR",
     "ZOOMWHEEL",
+    "ZOOMONOPEN",
     "MEASUREINIT",
     "LASTPOINT",
     "AREA",
@@ -218,6 +219,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "MAXARRAY" => json!(st.maxarray),
         "ZOOMFACTOR" => json!(st.zoomfactor),
         "ZOOMWHEEL" => json!(i32::from(st.zoomwheel)),
+        "ZOOMONOPEN" => json!(i32::from(st.zoom_on_open)),
         "MEASUREINIT" => json!(i32::from(st.measureinit)),
         "LASTPOINT" => {
             let p = s.last_point3();
@@ -531,6 +533,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "MAXARRAY" => st.maxarray = as_f64(v).ok_or_else(bad)?.clamp(100.0, 10_000_000.0) as u64,
         "ZOOMFACTOR" => st.zoomfactor = as_i(v).filter(|z| (3..=100).contains(z)).ok_or_else(bad)? as u32,
         "ZOOMWHEEL" => st.zoomwheel = small(v, 1).ok_or_else(bad)? == 1,
+        "ZOOMONOPEN" => st.zoom_on_open = small(v, 1).ok_or_else(bad)? == 1,
         "MEASUREINIT" => st.measureinit = small(v, 1).ok_or_else(bad)? == 1,
         "FONTALT" => cadcraft_fonts::ttf::set_font_alt(v.as_str().ok_or_else(bad)?),
         "FONTFALLBACK" => cadcraft_fonts::ttf::set_fallback_fonts(v.as_str().ok_or_else(bad)?),

@@ -62,7 +62,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     }
     let path = st.path.clone();
     // Fit in the frame of the saved twist, which open_drawing has restored.
-    let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.model_view().twist);
+    let (refit, twist) = (!st.opened_on_saved_model_view, st.model_view().twist);
     // open_drawing has already said so when the shown view was the refused Model fit.
     let host_too_large = st.view_refused();
     // Room labels corrected on opening are a change to save.

@@ -73,6 +73,8 @@ pub struct DocState {
     /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
     /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
+    /// Remember the choice at open time for late-loading references and the first canvas fit.
+    pub(crate) opened_on_saved_model_view: bool,
     /// The name of the saved layer state last restored in this drawing (`layerstate.restore`, by
     /// any route), followed through a rename and dropped with a delete. When several saved states
     /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
@@ -142,6 +144,7 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            opened_on_saved_model_view: false,
             restored_layer_state: None,
             viewport_doc: ViewportDoc::default(),
         }
