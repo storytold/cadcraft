@@ -164,6 +164,8 @@ pub struct LispState {
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.
     acad_loaded: bool,
+    /// A drawing whose startup files wait ([`Session::hold_lisp_startup`]).
+    startup_held: Option<u64>,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).

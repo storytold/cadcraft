@@ -49,6 +49,7 @@ mod mtext_editor;
 mod panel_state;
 mod renamedlg;
 pub mod spacemouse;
+mod stand_in;
 pub mod switch;
 mod tab_wheel;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
@@ -378,6 +379,8 @@ pub struct CadApp {
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
+    /// The blank drawing standing in for files being read at launch ([`Self::mark_stand_in`]).
+    stand_in: Option<stand_in::StandIn>,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -561,6 +564,7 @@ impl CadApp {
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
+            stand_in: None,
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -1286,8 +1290,13 @@ impl CadApp {
         let unattended = self.opening.unattended_paths();
         for (path, outcome) in self.opening.poll() {
             self.opening.unattended = unattended.contains(&path);
+            // Asked before anything below changes what is active.
+            let spare = self.unused_stand_in(&path);
             // A drawing may have been opened or saved at this path while the read was pending.
             if self.select_open_drawing(&path) {
+                if let Some(uid) = spare {
+                    self.close_stand_in(uid);
+                }
                 continue;
             }
             // A recent file that is gone can never be opened again: drop it from the list. A path
@@ -1303,9 +1312,15 @@ impl CadApp {
             if let Err(e) = &r {
                 self.session.echo(e.clone());
             }
+            let read = r.is_ok();
             self.opened(r);
+            // After `opened`, which finds the new drawing by its index.
+            if let Some(uid) = spare.filter(|_| read) {
+                self.close_stand_in(uid);
+            }
         }
         self.opening.unattended = false;
+        self.forget_stand_in_once_read();
         self.load_pending_lisp();
     }
 
@@ -1315,6 +1330,7 @@ impl CadApp {
     pub fn cancel_opening(&mut self) -> bool {
         let cancelled = self.opening.cancel_all();
         let Some(first) = cancelled.first() else { return false };
+        self.forget_stand_in_once_read();
         let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
         for p in &cancelled {
             self.session.echo(crate::tf!("Open cancelled: {file}", file = name(p)));
