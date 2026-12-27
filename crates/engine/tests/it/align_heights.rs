@@ -123,7 +123,7 @@ fn a_point_without_a_height_leaves_the_objects_at_theirs() {
 }
 
 /// Points rounded to the decimals the command line shows still fit; an upright pair turns
-/// nothing, and one that leans by a whole unit is refused.
+/// nothing, and one that leans by a whole unit is refused, however long it is.
 #[test]
 fn align_judges_a_tilt_by_the_distance_it_misses_by() {
     let line = |s: &mut Session| s.add_entity(EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 3.0) })).unwrap().hex();
@@ -136,8 +136,14 @@ fn align_judges_a_tilt_by_the_distance_it_misses_by() {
     let h = line(&mut s);
     s.execute("align", &json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0, 0, 100], "d2": [0, 1e-6, 100] })).unwrap();
     assert_ends(&s, [[0.0, 0.0, 0.0], [10.0, 0.0, 3.0]], "upright");
-    let lean = json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0, 0, 100_000], "d2": [100, 0, 100_000], "scale": true });
+    let lean = json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0, 0, 100_000], "d2": [1, 0, 100_000], "scale": true });
     s.execute("align", &lean).unwrap_err();
+    // Leaning alike on both sides, it says which way to turn.
+    s.execute("align", &json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [5, 0, 100_000], "d2": [0, 5, 100_000] })).unwrap();
+    assert_ends(&s, [[0.0, 0.0, 0.0], [0.0, 10.0, 3.0]], "leaning alike");
+    // The rounding of the source points grows with the scale.
+    let grown = json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [10, 0, 3.3333], "d2": [3000, 0, 1000], "scale": true });
+    s.execute("align", &grown).unwrap();
 }
 
 /// Enter after a refused point ends the command: the first pair alone is not what was asked for.

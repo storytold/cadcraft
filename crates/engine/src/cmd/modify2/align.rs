@@ -23,9 +23,18 @@ struct Alignment {
     heights: Option<(f64, f64)>,
 }
 
-/// How far, as a part of its length, the second pair may miss once turned: what coordinates copied
-/// at the four decimals the command line shows are rounded by.
+/// How far, as a part of its length, a short pair may miss what is asked of it.
 const FIT: f64 = 1e-4;
+
+/// How far a pair of any length may: what coordinates copied at the four decimals the command line
+/// shows are rounded by. Each is up to 0.00005 off, so the vector between two points up to 0.0001
+/// along each axis, 0.00018 in all; that of the source and that of the destination, 0.00035.
+const ROUNDED: f64 = 4e-4;
+
+/// The most a pair `len` long may miss by. Coordinates scaled by `k` have their rounding scaled too.
+fn slack(len: f64, k: f64) -> f64 {
+    (FIT * len).min(ROUNDED * k.max(1.0))
+}
 
 /// The move that takes `s1` to `d1` and turns the direction of `s2` to that of `d2`, with `scale`
 /// also its length. Objects turn about the Z axis only: two pairs that tilt them are refused. A
@@ -43,11 +52,11 @@ fn alignment(s1: Place, d1: Place, pair2: Option<(Place, Place)>, scale: bool) -
     }
     // Turning about Z keeps how far a direction goes across and how far up.
     let k = ld / ls;
-    if rises.is_some() && (vs.len() * k - vd.len()).hypot(rs * k - rd) > FIT * ld {
+    if rises.is_some() && (vs.len() * k - vd.len()).hypot(rs * k - rd) > slack(ld, k) {
         return Err(other("The second pair of points tilts the objects out of the XY plane; ALIGN cannot do that."));
     }
-    // An upright pair has no direction seen from above.
-    if vs.len() > FIT * ls && vd.len() > FIT * ld {
+    // An upright pair has no direction seen from above: what it leans by can be rounding alone.
+    if vs.len() > slack(ls, 1.0) && vd.len() > slack(ld, 1.0) {
         a.m = Mat3::rotate_about(d1.p, vd.angle() - vs.angle()).then_before(a.m);
     }
     if scale {
