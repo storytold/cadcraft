@@ -27,7 +27,7 @@ mod dyngrip;
 mod extract;
 pub(crate) mod refedit;
 pub(crate) mod roomtag;
-mod wblock;
+pub(in crate::cmd) mod wblock;
 pub(crate) use wblock::renumber;
 mod xclip;
 
