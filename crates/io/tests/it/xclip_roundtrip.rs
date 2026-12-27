@@ -200,6 +200,8 @@ fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
             g40_indices.push(i + 1);
         }
     }
+    let g11 = (at..end).step_by(2).find(|i| lines[*i] == "11").unwrap() + 1;
+    let g21 = (at..end).step_by(2).find(|i| lines[*i] == "21").unwrap() + 1;
     assert_eq!(g40_indices.len(), 24);
     // Group 40 stores two 3x4 matrices row by row:
     // Matrix 1 (elements 0..11): inverse insert transform
@@ -208,6 +210,10 @@ fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
     // Index 19 = Matrix 2 row 1, col 3 (Ty translation)
     lines[g40_indices[15]] = "10.0".to_string();
     lines[g40_indices[19]] = "5.0".to_string();
+    // The clip boundary frame's origin (groups 11/21/31) is where the boundary transform maps
+    // (0, 0) in boundary space back to WCS: the inverse of that translation.
+    lines[g11] = "-10.0".to_string();
+    lines[g21] = "-5.0".to_string();
 
     let mutated = lines.join("\r\n") + "\r\n";
     let loaded = read(mutated.as_bytes(), "a.dxf").unwrap();
@@ -216,13 +222,42 @@ fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
     assert!(ins_clip.points[0].near(Vec2::new(10.0, 15.0), 1e-9));
     assert!(ins_clip.points[1].near(Vec2::new(70.0, 75.0), 1e-9));
 
+    // The diagonal line (0,0)-(100,100) moved by (150,0) is clipped to block-space
+    // (10,15)-(70,75): its visible bounds are (160,15)-(220,75) in the drawing.
+    let visible = |d: &Drawing| cadcraft_render::build(d, &Space::Model, &cadcraft_render::Options::default()).bounds;
+    let shown = visible(&loaded);
+    assert!(
+        shown.min.near(Vec2::new(160.0, 15.0), 1e-6) && shown.max.near(Vec2::new(220.0, 75.0), 1e-6),
+        "visible region with the nonzero clip origin: {shown:?}"
+    );
+
+    // An origin that disagrees with the boundary transform must leave the filter foreign
+    // instead of clipping at another place.
+    let mut wrong_origin = lines.clone();
+    wrong_origin[g11] = "0.0".to_string();
+    wrong_origin[g21] = "0.0".to_string();
+    let wrong = read((wrong_origin.join("\r\n") + "\r\n").as_bytes(), "a.dxf").unwrap();
+    assert!(clips(&wrong)[0].is_none(), "a conflicting clip origin must not be applied");
+    assert!(
+        wrong.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("SPATIAL_FILTER")),
+        "a conflicting SPATIAL_FILTER must be preserved in foreign objects"
+    );
+
     for v in [Version::R2004, Version::R2010, Version::R2018] {
         let dxf_back = read(&save(&loaded, "resaved.dxf", v), "resaved.dxf").unwrap();
         same(&clips(&dxf_back), &clips(&loaded));
+        let shown_dxf = visible(&dxf_back);
+        assert!(shown_dxf.min.near(shown.min, 1e-6) && shown_dxf.max.near(shown.max, 1e-6), "DXF {}: {shown_dxf:?}", v.year());
 
         let dwg_back = read(&save(&loaded, "resaved.dwg", v), "resaved.dwg").unwrap();
         same(&clips(&dwg_back), &clips(&loaded));
+        let shown_dwg = visible(&dwg_back);
+        assert!(shown_dwg.min.near(shown.min, 1e-6) && shown_dwg.max.near(shown.max, 1e-6), "DWG {}: {shown_dwg:?}", v.year());
     }
+    // Saving writes the canonical origin (the boundary transform is a rotation or identity, so
+    // its frame origin is (0, 0)) while keeping the same clipped outline.
+    let resaved = String::from_utf8(save(&loaded, "resaved.dxf", Version::R2018)).unwrap();
+    assert_eq!(raw_filter_origins(&resaved), vec![(0.0, 0.0, 0.0)]);
 
     // Index 13 = Matrix 2 row 0, col 1 (shear term c). A sheared filter cannot be represented
     // losslessly as a planar 2D clip and must remain in `foreign.objects` untouched.
@@ -289,6 +324,34 @@ fn raw_spatial_filters(dxf_text: &str) -> Vec<(i32, Vec<Vec2>)> {
                 i += 2;
             }
             out.push((count.unwrap_or(-1), verts));
+        } else {
+            i += 2;
+        }
+    }
+    out
+}
+
+/// Extracts the `(11, 21, 31)` clip-origin groups from every `SPATIAL_FILTER` in raw DXF text.
+fn raw_filter_origins(dxf_text: &str) -> Vec<(f64, f64, f64)> {
+    let lines: Vec<&str> = dxf_text.lines().map(str::trim).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if lines[i] == "0" && lines[i + 1] == "SPATIAL_FILTER" {
+            let (mut x, mut y, mut z) = (None, None, None);
+            i += 2;
+            while i + 1 < lines.len() && lines[i] != "0" {
+                match lines[i] {
+                    "11" => x = lines[i + 1].parse::<f64>().ok(),
+                    "21" => y = lines[i + 1].parse::<f64>().ok(),
+                    "31" => z = lines[i + 1].parse::<f64>().ok(),
+                    _ => {}
+                }
+                i += 2;
+            }
+            if let (Some(x), Some(y), Some(z)) = (x, y, z) {
+                out.push((x, y, z));
+            }
         } else {
             i += 2;
         }

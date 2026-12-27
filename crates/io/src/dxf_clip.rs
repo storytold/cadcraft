@@ -96,6 +96,16 @@ fn number(tags: &[RawTag], code: i32) -> Option<f64> {
     tags.iter().find(|t| t.code == code)?.value.trim().parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
+/// A 3D point from groups `codes`, each defaulting to 0 when absent; `None` when a present group
+/// is not a finite number.
+fn point3(tags: &[RawTag], codes: (i32, i32, i32)) -> Option<(f64, f64, f64)> {
+    let one = |code: i32| match tags.iter().find(|t| t.code == code) {
+        None => Some(0.0),
+        Some(t) => t.value.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
+    };
+    Some((one(codes.0)?, one(codes.1)?, one(codes.2)?))
+}
+
 /// Where each handle's object is in `Foreign::objects` (the first, as a scan would find it), so
 /// a file with many references and objects isn't searched once per reference.
 type Index = HashMap<Handle, usize>;
@@ -216,6 +226,9 @@ fn normal_points_up(tags: &[RawTag]) -> bool {
 ///   transformation (maps coordinates from WCS to block local space).
 /// - Group 40 (second 12 values): 3×4 matrix representing the transformation into the coordinate
 ///   system of the clip boundary ($WCS \to \text{Boundary}$).
+/// - Groups 11/21/31: the origin of the clip boundary's coordinate system in WCS; it must be the
+///   point the boundary transform maps to boundary-space (0, 0), or the filter is left foreign.
+///   The Z value does not affect CADCraft's planar XY clip and is canonicalized to 0 on save.
 ///
 /// Since boundary vertices (group 10/20) are stored in the clip boundary's coordinate system,
 /// transforming them into the block's local coordinates requires inverting the boundary transform
@@ -253,12 +266,22 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     if dot.abs() > 1e-4 * u_len * v_len {
         return None;
     }
+    // Groups 11/21/31 define the origin of the clip boundary's frame in WCS: the point that maps to
+    // (0, 0) in boundary space. A filter whose origin disagrees with its boundary transform would
+    // clip at another place, so it stays foreign with its raw data.
+    let boundary_from_world = boundary_xf.inverse()?;
+    let origin = point3(&o.tags, (11, 21, 31))?;
+    let frame = boundary_from_world.apply(Vec2::ZERO);
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * (1.0 + a.abs().max(b.abs()));
+    if !close(origin.0, frame.x) || !close(origin.1, frame.y) {
+        return None;
+    }
     let verts = vertices(&o.tags, count)?;
     let raw_outline = boundary.unwrap_or(&verts);
     if !(2..=MAX_CLIP_VERTICES).contains(&raw_outline.len()) {
         return None;
     }
-    let net = boundary_xf.inverse()?.then(inverse);
+    let net = boundary_from_world.then(inverse);
     // Expand a 2-corner rectangle to 4 corners whenever the net transform from boundary space
     // to block space introduces rotation, preserving its rotated orientation in block space.
     let rotated_rect;
@@ -419,11 +442,12 @@ fn spatial_filter(h: Handle, owner: Handle, clip: &ClipBoundary, to_world: &Mat3
     }
     tags.extend([raw(330, owner.hex()), raw(100, "AcDbFilter"), raw(100, "AcDbSpatialFilter"), raw(70, clip.points.len())]);
     let (boundary_xf, points) = filter_geometry(clip, to_world);
+    let origin = boundary_xf.inverse().map_or(Vec2::ZERO, |m| m.apply(Vec2::ZERO));
     for q in points {
         tags.push(raw(10, q.x));
         tags.push(raw(20, q.y));
     }
-    tags.extend([raw(210, 0.0), raw(220, 0.0), raw(230, 1.0), raw(11, 0.0), raw(21, 0.0), raw(31, 0.0)]);
+    tags.extend([raw(210, 0.0), raw(220, 0.0), raw(230, 1.0), raw(11, origin.x), raw(21, origin.y), raw(31, 0.0)]);
     tags.extend([raw(71, i32::from(clip.enabled)), raw(72, 0), raw(73, 0)]);
     for v in matrix_values(inverse).into_iter().chain(matrix_values(&boundary_xf)) {
         tags.push(raw(40, v));
@@ -668,6 +692,7 @@ mod tests {
     /// Builds a mock SPATIAL_FILTER [`ForeignObject`] with a 10×10 rectangle boundary:
     /// (0,0), (10,0), (10,10), (0,10).
     fn make_test_filter(inverse: &Mat3, own: &Mat3) -> ForeignObject {
+        let origin = own.inverse().map_or(Vec2::ZERO, |m| m.apply(Vec2::ZERO));
         let mut tags = vec![
             raw(100, "AcDbFilter"),
             raw(100, "AcDbSpatialFilter"),
@@ -683,6 +708,9 @@ mod tests {
             raw(210, 0.0),
             raw(220, 0.0),
             raw(230, 1.0),
+            raw(11, origin.x),
+            raw(21, origin.y),
+            raw(31, 0.0),
             raw(71, 1),
             raw(72, 0),
             raw(73, 0),
@@ -745,6 +773,32 @@ mod tests {
         assert!(clip.points[2].near(Vec2::new(-15.0, 15.0), 1e-9));
         assert!(clip.points[3].near(Vec2::new(-15.0, 20.0), 1e-9));
     }
+    /// A filter's clip origin (groups 11/21/31) is the boundary frame's origin: it is accepted
+    /// only when it agrees with the boundary transform, and invalid values stay foreign.
+    #[test]
+    fn parse_filter_checks_the_clip_origin() {
+        let own = Mat3::translate(Vec2::new(100.0, 50.0));
+        let with_origin = |x: &str, y: &str, z: &str| {
+            let mut filter = make_test_filter(&Mat3::IDENTITY, &own);
+            for (code, value) in [(11, x), (21, y), (31, z)] {
+                filter.tags.iter_mut().find(|t| t.code == code).unwrap().value = value.into();
+            }
+            filter
+        };
+        // make_test_filter wrote the frame origin (-100, -50); a finite Z is kept out of the 2D clip.
+        assert!(parse_filter(&with_origin("-100", "-50", "0"), None).is_some());
+        assert!(parse_filter(&with_origin("-100", "-50", "7"), None).is_some());
+        for (x, y, z) in
+            [("-99", "-50", "0"), ("-100", "-49.9", "0"), ("NaN", "-50", "0"), ("-100", "inf", "0"), ("abc", "-50", "0"), ("-100", "-50", "NaN")]
+        {
+            assert!(parse_filter(&with_origin(x, y, z), None).is_none(), "origin ({x}, {y}, {z}) must stay foreign");
+        }
+        // Absent groups default to 0, which disagrees with a translated boundary frame.
+        let mut missing = with_origin("-100", "-50", "0");
+        missing.tags.retain(|t| !matches!(t.code, 11 | 21 | 31));
+        assert!(parse_filter(&missing, None).is_none());
+    }
+
     /// Verifies `parse_filter` rejects sheared boundary matrices to preserve foreign data.
     #[test]
     fn parse_filter_rejects_sheared_boundary_transform() {
@@ -842,6 +896,7 @@ mod tests {
             let rot = Mat3::rotate(deg.to_radians());
             let trans = Mat3::translate(Vec2::new(15.0, -10.0));
             for (inverse, boundary_xf) in [(Mat3::IDENTITY, rot), (rot, Mat3::IDENTITY), (rot, trans)] {
+                let origin = boundary_xf.inverse().map_or(Vec2::ZERO, |m| m.apply(Vec2::ZERO));
                 let mut tags = vec![
                     raw(100, "AcDbFilter"),
                     raw(100, "AcDbSpatialFilter"),
@@ -853,6 +908,9 @@ mod tests {
                     raw(210, 0.0),
                     raw(220, 0.0),
                     raw(230, 1.0),
+                    raw(11, origin.x),
+                    raw(21, origin.y),
+                    raw(31, 0.0),
                     raw(71, 1),
                     raw(72, 0),
                     raw(73, 0),
