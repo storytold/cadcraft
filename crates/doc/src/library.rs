@@ -77,12 +77,39 @@ fn scaled(mut lt: Linetype, k: f64) -> Linetype {
 }
 
 /// A hatch pattern line family: angle (degrees), origin, offset (shift along, spacing), dashes.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PatternLine {
     pub angle: f64,
     pub origin: (f64, f64),
     pub delta: (f64, f64),
     pub dashes: Vec<f64>,
+    /// The numbers a file gave this line, kept so an unedited line writes back exactly what was
+    /// read (#4586). Not part of the line's identity: ignored by `==` and not serialised.
+    #[serde(default, skip)]
+    pub file: Option<FileLine>,
+}
+
+impl PartialEq for PatternLine {
+    fn eq(&self, other: &Self) -> bool {
+        self.angle == other.angle && self.origin == other.origin && self.delta == other.delta && self.dashes == other.dashes
+    }
+}
+
+/// A pattern line as a file held it (angle in degrees, base point, offset, dash lengths as drawn),
+/// with the unit-scale form derived from it and the hatch it was derived for. The writer reuses
+/// the file values only while the line and the hatch still equal what is recorded here.
+#[derive(Clone, Debug)]
+pub struct FileLine {
+    pub angle_deg: f64,
+    pub base: (f64, f64),
+    pub offset: (f64, f64),
+    pub dashes: Vec<f64>,
+    /// The line's `angle`, `origin`, `delta` and `dashes` as derived from the values above.
+    pub derived: (f64, (f64, f64), (f64, f64), Vec<f64>),
+    /// The hatch's angle (radians), effective pattern scale and origin it was derived under.
+    pub hatch_angle: f64,
+    pub hatch_scale: f64,
+    pub hatch_origin: (f64, f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +120,7 @@ pub struct HatchPattern {
 }
 
 fn pl(angle: f64, origin: (f64, f64), delta: (f64, f64), dashes: &[f64]) -> PatternLine {
-    PatternLine { angle, origin, delta, dashes: dashes.to_vec() }
+    PatternLine { angle, origin, delta, dashes: dashes.to_vec(), file: None }
 }
 
 /// The standard hatch pattern library.
@@ -205,21 +232,7 @@ pub fn standard_patterns() -> Vec<HatchPattern> {
             description: "Staircase effect",
             lines: vec![pl(0.0, (0.0, 0.0), (0.125, 0.125), &[0.125, -0.125]), pl(90.0, (0.125, 0.0), (0.125, 0.125), &[0.125, -0.125])],
         },
-        // Drawn at the scale of the pattern CAD programs ship under this name (about 16x
-        // coarser than first drawn here: AR-CONC hatches came out hundreds of times too dense).
-        scaled_pattern(
-            HatchPattern {
-                name: "AR-CONC",
-                description: "Random dot and stone pattern",
-                lines: vec![
-                    pl(50.0, (0.0, 0.0), (0.4, 0.25), &[0.15, -0.6]),
-                    pl(355.0, (0.0, 0.0), (0.27, 0.3), &[0.12, -0.5]),
-                    pl(100.0, (0.12, 0.05), (0.35, 0.33), &[0.1, -0.55]),
-                    pl(0.0, (0.07, 0.02), (0.21, 0.17), &[0.0, -0.4]),
-                ],
-            },
-            16.0,
-        ),
+        HatchPattern { name: "AR-CONC", description: "Random dot and stone pattern", lines: ar_conc() },
         // Drawn at the scale of the pattern CAD programs ship under this name (about 16x
         // coarser than first drawn here: AR-CONC hatches came out hundreds of times too dense).
         scaled_pattern(
@@ -237,6 +250,39 @@ pub fn standard_patterns() -> Vec<HatchPattern> {
     ]
 }
 
+/// AR-CONC, concrete: stones (small triangles, sides about 0.5 to 0.75) about two units apart
+/// and dots about one unit apart, so an object a few units across shows the pattern at scale 1.
+/// (It was a few long strokes several units apart, which left such objects nearly blank, #3140.)
+/// Both stones repeat on one lattice (the second is drawn on the basis `b − a`, `−a` of the
+/// first's `a`, `b`) with the second in the middle of each cell, so no two stones cross.
+fn ar_conc() -> Vec<PatternLine> {
+    let (a, b) = ((2.3, 0.0), (0.8, 2.0));
+    let mut lines = stone(a, b, 0.3, (0.0, 0.0)).to_vec();
+    lines.extend(stone((b.0 - a.0, b.1 - a.1), (-a.0, -a.1), 0.25, (2.0, 1.1)));
+    lines.extend([
+        pl(0.0, (0.45, 0.3), (0.61, 1.13), &[0.0, -1.73]),
+        pl(63.0, (1.6, 0.35), (0.47, 1.29), &[0.0, -2.11]),
+        pl(141.0, (0.2, 1.5), (0.9, 1.51), &[0.0, -1.97]),
+    ]);
+    lines
+}
+
+/// The three line families of a small triangle repeated on the lattice spanned by `a` and `b`:
+/// its corners are `at`, `at + t·a` and `at + t·b`, so its sides run along `a`, `b − a` and `b`.
+/// Each family's lines pass through every repeat of its side, which is the family's dash.
+fn stone(a: (f64, f64), b: (f64, f64), t: f64, at: (f64, f64)) -> [PatternLine; 3] {
+    // The side along `d` from `o`; `e` is the lattice step to the next line of the family.
+    let side = |d: (f64, f64), e: (f64, f64), o: (f64, f64)| {
+        let len = d.0.hypot(d.1);
+        let u = (d.0 / len, d.1 / len);
+        let (along, across) = (e.0 * u.0 + e.1 * u.1, u.0 * e.1 - u.1 * e.0);
+        // The next line on the positive side: hatches step from line to line by a positive spacing.
+        let delta = if across < 0.0 { (-along, -across) } else { (along, across) };
+        pl(d.1.atan2(d.0).to_degrees(), o, delta, &[t * len, -(1.0 - t) * len])
+    };
+    [side(a, b, at), side((b.0 - a.0, b.1 - a.1), a, (at.0 + t * a.0, at.1 + t * a.1)), side(b, a, at)]
+}
+
 pub fn pattern(name: &str) -> Option<HatchPattern> {
     standard_patterns().into_iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
@@ -248,6 +294,44 @@ pub fn pattern(name: &str) -> Option<HatchPattern> {
 pub fn pattern_for(d: &Drawing, name: &str) -> Option<HatchPattern> {
     let p = pattern(name)?;
     Some(if d.header.i64("MEASUREMENT", 0) == 1 { scaled_pattern(p, 25.4) } else { p })
+}
+
+/// The pattern name of a user-defined hatch, as the DXF Reference writes it (group 2). Its families
+/// are not a named pattern's: a hatch stores them at unit scale, turned by its angle and spaced by
+/// its scale (groups 52, 41 and 77 of a DXF file), so [`user_defined_lines`] makes them for a file
+/// that lists none (AutoCAD's own are written with 78 = 0).
+pub const USER_PATTERN: &str = "_USER";
+
+/// Whether `name` is a user-defined hatch's pattern name ([`USER_PATTERN`], in any case).
+pub fn is_user_pattern(name: &str) -> bool {
+    name.eq_ignore_ascii_case(USER_PATTERN)
+}
+
+/// Names owned by the standard library or the native user-defined hatch form.
+pub fn is_reserved_pattern_name(name: &str) -> bool {
+    is_user_pattern(name) || pattern(name).is_some()
+}
+
+/// Hatch pattern scales must be greater than this limit. For a user-defined hatch, the scale is its line spacing.
+pub const MIN_HATCH_PATTERN_SCALE: f64 = 1e-9;
+
+/// Whether the scale can be used for hatch pattern lines.
+pub fn is_supported_hatch_pattern_scale(scale: f64) -> bool {
+    scale.is_finite() && scale > MIN_HATCH_PATTERN_SCALE
+}
+
+/// The effective scale of a stored hatch. Use unit scale when its scale is unusable.
+pub fn effective_hatch_pattern_scale(scale: f64) -> f64 {
+    if is_supported_hatch_pattern_scale(scale) { scale } else { 1.0 }
+}
+
+/// The line families of a user-defined hatch at unit scale, as a pattern definition has them: lines
+/// along the hatch's angle, its scale apart, and with `double` a second family at right angles to
+/// them. The hatch's angle turns the families and its scale spaces them, so a hatch of spacing
+/// `s` and lines at `a` stores angle `a`, scale `s` and these families.
+pub fn user_defined_lines(double: bool) -> Vec<PatternLine> {
+    let family = || PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: Vec::new(), file: None };
+    if double { vec![family(), PatternLine { angle: 90.0, ..family() }] } else { vec![family()] }
 }
 
 /// `p` with every length (origins, offsets, dashes) multiplied by `k`.

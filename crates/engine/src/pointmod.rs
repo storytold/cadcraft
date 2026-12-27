@@ -61,6 +61,13 @@ impl Axes {
     pub fn combine(self, first: Vec2, second: Vec2) -> Vec2 {
         Vec2::new(if self.x { first.x } else { second.x }, if self.y { first.y } else { second.y })
     }
+
+    /// [`Axes::combine`] with the coordinates read in the UCS `ucs`, where the user typed and saw
+    /// the points: `.X` takes the first point's X along the UCS X axis, not the world's.
+    pub fn combine_in(self, ucs: &crate::ucs::UcsFrame, first: Vec2, second: Vec2) -> Vec2 {
+        let r = ucs.to_wcs(self.combine(ucs.to_ucs(first), ucs.to_ucs(second)));
+        if r.is_finite() { r } else { self.combine(first, second) }
+    }
 }
 
 /// A pending point modifier.
@@ -68,8 +75,8 @@ impl Axes {
 pub enum Frame {
     /// `FROM`: the base point once given, then the offset point.
     From { base: Option<Vec2> },
-    /// `M2P`/`MTP`: the first point once given, then the second.
-    Mid { first: Option<Vec2> },
+    /// `M2P`/`MTP`: the first point once given (with its Z), then the second.
+    Mid { first: Option<Vec2>, z: f64 },
     /// A point filter: the point to take `keep` from once given, then the rest.
     Filter { keep: Axes, first: Option<Vec2> },
     /// `<a`: the next point lies on the line through `base` in direction `dir` (a unit vector).
@@ -83,6 +90,17 @@ pub enum Frame {
     /// `TK` (tracking): a run of points, each straight across or up from the one before; Enter
     /// ends it and hands down the last.
     Track { last: Option<Vec2> },
+}
+
+impl Frame {
+    /// Whether it was given its first point, which `@` is measured from next.
+    pub(crate) fn has_point(self) -> bool {
+        match self {
+            Frame::From { base: p } | Frame::Mid { first: p, .. } | Frame::Filter { first: p, .. } | Frame::Track { last: p } => p.is_some(),
+            Frame::Angle { .. } => true,
+            Frame::Snap { .. } | Frame::TempTrack => false,
+        }
+    }
 }
 
 /// The object snap overrides and the words they are typed as: any start of a word of three
@@ -120,18 +138,31 @@ pub fn snap_name(m: u32) -> &'static str {
 }
 
 /// The candidate snaps near `cursor` for Tab cycling: the snap [`crate::snap::osnap`] picks
-/// first, then the closest snap of each other mode in `osmode`, nearest first, without repeats.
+/// first, then every other snap of the modes in `osmode` under the aperture (each endpoint of
+/// each object, each intersection …; [`crate::snap::osnap_all`]), best first, without repeats.
 pub fn snap_candidates(d: &Drawing, space: &Space, cursor: Vec2, aperture: f64, osmode: u32, base: Option<Vec2>, deferred: bool) -> Vec<SnapHit> {
-    if osmode & !mode::HATCH == 0 || osmode & mode::OFF != 0 {
+    snap_candidates_with_frozen(d, space, cursor, aperture, osmode, base, deferred, &[])
+}
+
+/// [`snap_candidates`] skipping entities (and block leaves) on `frozen` layers in `space`.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_candidates_with_frozen(
+    d: &Drawing,
+    space: &Space,
+    cursor: Vec2,
+    aperture: f64,
+    osmode: u32,
+    base: Option<Vec2>,
+    deferred: bool,
+    frozen: &[String],
+) -> Vec<SnapHit> {
+    // A base that is not a number would give meaningless perpendiculars and tangents.
+    if osmode & !mode::HATCH == 0 || osmode & mode::OFF != 0 || base.is_some_and(|b| !b.is_finite()) {
         return Vec::new();
     }
-    let osnap = |m: u32| crate::snap::osnap(d, space, cursor, aperture, m, base, deferred);
-    let extra = osmode & mode::HATCH;
-    let mut per_mode: Vec<SnapHit> = mode::ALL.iter().filter(|(b, _)| osmode & b != 0).filter_map(|(b, _)| osnap(*b | extra)).collect();
-    per_mode.sort_by(|a, b| a.point.dist(cursor).total_cmp(&b.point.dist(cursor)));
-    let mut out: Vec<SnapHit> = osnap(osmode).into_iter().collect();
-    for h in per_mode {
-        if !out.iter().any(|o| o.mode == h.mode && o.point.near(h.point, aperture * 1e-6)) {
+    let mut out: Vec<SnapHit> = crate::snap::osnap_with_frozen(d, space, cursor, aperture, osmode, base, deferred, frozen).into_iter().collect();
+    for h in crate::snap::osnap_all_with_frozen(d, space, cursor, aperture, osmode, base, deferred, frozen) {
+        if !out.iter().any(|o| o.same(&h, aperture)) {
             out.push(h);
         }
     }
@@ -148,6 +179,16 @@ pub fn accepts(prompt: &Prompt) -> bool {
     prompt.accept.point && !prompt.picks_objects()
 }
 
+/// What became of a point handed to the pending modifiers.
+enum Took {
+    /// They are done: the command's point.
+    Command(Vec2),
+    /// The modifier at this place kept it, counted from 1 at the bottom ([`Session::pending_mods`]).
+    Modifier(usize),
+    /// It was refused, or went on as an input of its own.
+    Nothing,
+}
+
 impl Session {
     /// The prompt shown while modifiers are pending, built over the command's own prompt.
     pub(crate) fn overlay_prompt(&self, cmd: Prompt) -> Prompt {
@@ -155,8 +196,8 @@ impl Session {
         self.point_mods.iter().fold(cmd, |p, f| match *f {
             Frame::From { base: None } => Prompt::new("Base point", point),
             Frame::From { base: Some(b) } => Prompt::new("<Offset>", point).base(b),
-            Frame::Mid { first: None } => Prompt::new("First point of mid", point),
-            Frame::Mid { first: Some(f) } => Prompt::new("Second point of mid", point).base(f),
+            Frame::Mid { first: None, .. } => Prompt::new("First point of mid", point),
+            Frame::Mid { first: Some(f), .. } => Prompt::new("Second point of mid", point).base(f),
             Frame::Filter { keep, first: None } => Prompt::new(format!("{} of", keep.name()), point).base_opt(p.base),
             Frame::Filter { keep, first: Some(_) } => Prompt::new(format!("(need {})", keep.need()), point).base_opt(p.base),
             Frame::TempTrack => Prompt::new("Specify temporary OTRACK point", point),
@@ -202,7 +243,7 @@ impl Session {
         let b = b.to_ascii_lowercase();
         match b.as_str() {
             "from" | "fro" => Some(Frame::From { base: None }),
-            "m2p" | "mtp" => Some(Frame::Mid { first: None }),
+            "m2p" | "mtp" => Some(Frame::Mid { first: None, z: 0.0 }),
             "tt" => Some(Frame::TempTrack),
             // TK, or TRACKING from three letters (TRA, TRACK).
             "tk" => Some(Frame::Track { last: None }),
@@ -236,131 +277,172 @@ impl Session {
         // A distance at "Next point" of TK: straight across or up from the last tracking point,
         // the way the cursor lies from it.
         if let Some(Frame::Track { last: Some(l) }) = self.point_mods.last().copied()
-            && crate::prompt::parse_point_with(t, self.last_point, &self.angle_settings()).is_none()
+            && self.parse_typed_point(t, self.last_point).is_none()
             && let Some(d) = crate::units::parse_distance(t)
         {
-            let dir = (crate::snap::ortho(l, self.cursor) - l).normalized();
-            let dir = if dir == Vec2::ZERO || !dir.is_finite() { Vec2::X } else { dir };
-            return Some(self.modifier_point(l + dir * d));
+            let ucs = self.drafting_settings().ucs_angle;
+            let dir = (crate::snap::ortho_at(l, self.cursor, ucs) - l).normalized();
+            // With the cursor on the tracking point itself: along the UCS X axis, which the point
+            // tracking then keeps (world X would be cut short in a turned UCS).
+            let dir = if dir == Vec2::ZERO || !dir.is_finite() { Vec2::from_angle(ucs) } else { dir };
+            let to = self.input_target();
+            let (r, taken) = self.give_modifier_point(l + dir * d);
+            // As for a typed point, which goes through `Session::input`, a routine paused for it carries on, also
+            // when the distance is a value of CAL's.
+            self.lisp_after_command_input(to, taken);
+            return Some(r);
         }
         if let Some(Frame::Angle { base, dir }) = self.point_mods.last().copied() {
             // Typed coordinates are explicit: they win over the override.
-            if crate::prompt::parse_point_with(t, self.last_point, &self.angle_settings()).is_some() {
+            if self.parse_typed_point(t, self.last_point).is_some() {
                 self.point_mods.pop();
                 return None;
             }
             if let Some(d) = crate::units::parse_distance(t) {
                 self.point_mods.pop();
-                return Some(self.modifier_point(base + dir * d));
+                let to = self.input_target();
+                let (r, taken) = self.give_modifier_point(base + dir * d);
+                // This is no `Session::input`, which lets a routine paused for the point carry on.
+                self.lisp_after_command_input(to, taken);
+                return Some(r);
             }
         }
         None
     }
 
-    /// An input while modifiers are pending.
-    pub(crate) fn modifier_input(&mut self, input: Input) -> Result<()> {
+    /// An input while modifiers are pending, and what took it: 0 for the command, or how many modifiers were pending
+    /// up to the one that kept it. `None` when nothing did, or when it went on as an input of its own.
+    pub(crate) fn modifier_input(&mut self, input: Input) -> (Result<()>, Option<usize>) {
         // An angle override only constrains a point: anything else goes to the prompt below it.
         if let Some(Frame::Angle { .. }) = self.point_mods.last()
             && !matches!(input, Input::Point(_) | Input::Deferred(_))
         {
             self.point_mods.pop();
-            return self.input(input);
+            return (self.input(input), None);
         }
         match input {
-            Input::Point(p) => self.modifier_point(p),
+            Input::Point(p) => self.give_modifier_point(p),
             // A deferred tangent/perpendicular picked under a TAN/PER override.
             Input::Deferred(d) if matches!(self.point_mods.as_slice(), [Frame::Snap { .. }]) => {
                 self.point_mods.clear();
-                self.input(Input::Deferred(d))
+                (self.input(Input::Deferred(d)), None)
             }
-            Input::Deferred(d) => self.modifier_point(d.at),
+            Input::Deferred(d) => self.give_modifier_point(d.at),
             // Enter ends tracking with its last point; otherwise it drops the modifiers and
             // returns to the command's prompt.
             Input::Enter => match self.point_mods.last().copied() {
                 Some(Frame::Track { last: Some(l) }) => {
                     self.point_mods.pop();
-                    self.modifier_point(l)
+                    self.give_modifier_point(l)
                 }
                 _ => {
                     self.point_mods.clear();
-                    Ok(())
+                    (Ok(()), Some(self.pending_mods() + 1))
                 }
             },
             Input::Cancel => {
                 self.point_mods.clear();
-                self.input(Input::Cancel)
+                (self.input(Input::Cancel), None)
             }
             Input::Keyword(_) | Input::Text(_) | Input::Pick(_) => {
                 self.echo("Invalid point.");
-                Ok(())
+                (Ok(()), None)
             }
         }
     }
 
     /// A point given while modifiers are pending: complete the top frame, and when it has its
-    /// point, hand that to the frame (or command) below.
-    pub(crate) fn modifier_point(&mut self, mut p: Vec2) -> Result<()> {
+    /// point, hand that to the frame (or command) below. Also says what took the point, as
+    /// [`Self::modifier_input`] counts it.
+    fn give_modifier_point(&mut self, p: Vec2) -> (Result<()>, Option<usize>) {
+        // The frames below may give the point another Z (a snap's, a midpoint's); the next
+        // point starts from the Z it comes with.
+        let z = self.point_z;
+        let result = match self.modifier_point_frames(p) {
+            Ok(Took::Command(p)) => (self.feed(Some(Input::Point(p))), Some(0)),
+            Ok(Took::Modifier(depth)) => (Ok(()), Some(depth)),
+            Ok(Took::Nothing) => (Ok(()), None),
+            Err(e) => (Err(e), None),
+        };
+        self.point_z = z;
+        result
+    }
+
+    /// Hands `p` down the pending frames, until one keeps it or the command's point is done.
+    fn modifier_point_frames(&mut self, mut p: Vec2) -> Result<Took> {
         if !p.is_finite() {
             self.echo("Invalid point.");
-            return Ok(());
+            return Ok(Took::Nothing);
         }
         while let Some(top) = self.point_mods.pop() {
+            let depth = self.pending_mods() + 1;
             match top {
                 Frame::From { base: None } => {
                     self.point_mods.push(Frame::From { base: Some(p) });
                     // `@dx,dy` at "<Offset>:" is measured from the base point.
                     self.last_point = p;
-                    return Ok(());
+                    return Ok(Took::Modifier(depth));
                 }
-                Frame::Mid { first: None } => {
-                    self.point_mods.push(Frame::Mid { first: Some(p) });
+                Frame::Mid { first: None, .. } => {
+                    self.point_mods.push(Frame::Mid { first: Some(p), z: self.point_z });
                     self.last_point = p;
-                    return Ok(());
+                    return Ok(Took::Modifier(depth));
                 }
                 Frame::Filter { keep, first: None } => {
                     self.point_mods.push(Frame::Filter { keep, first: Some(p) });
-                    return Ok(());
+                    return Ok(Took::Modifier(depth));
                 }
                 Frame::TempTrack => {
                     self.tracking.acquire_temporary(p);
                     self.last_point = p;
-                    return Ok(());
+                    return Ok(Took::Modifier(depth));
                 }
                 Frame::Track { last } => {
                     // Each point after the first goes straight across or up from the last one.
-                    let q = last.map_or(p, |l| crate::snap::ortho(l, p));
+                    let q = last.map_or(p, |l| crate::snap::ortho_at(l, p, self.drafting_settings().ucs_angle));
                     self.point_mods.push(Frame::Track { last: Some(q) });
                     self.last_point = q;
-                    return Ok(());
+                    return Ok(Took::Modifier(depth));
                 }
                 // The offset point is already measured from the base (`@` reads the last point).
                 Frame::From { base: Some(_) } => {}
-                Frame::Mid { first: Some(f) } => p = (f + p) * 0.5,
-                Frame::Filter { keep, first: Some(f) } => p = keep.combine(f, p),
+                Frame::Mid { first: Some(f), z } => {
+                    p = (f + p) * 0.5;
+                    // Midway in Z too: between two snapped levels, or typed `x,y,z` points.
+                    self.point_z = (z + self.point_z) * 0.5;
+                }
+                Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
                 Frame::Snap { mode: 0 } => {}
                 Frame::Snap { mode } => {
                     // Snap the point with this mode alone, within the aperture.
                     let prompt = self.current_prompt();
-                    let space = self.space();
+                    let (doc, space, frozen) = {
+                        let st = self.state()?;
+                        (st.doc.clone(), st.edit_space(), st.viewport_frozen().to_vec())
+                    };
                     let aperture = self.pixel_size() * self.settings.aperture.max(1.0);
                     let hatch = if self.settings.osnaphatch { mode::HATCH } else { 0 };
                     let base = prompt.as_ref().and_then(|q| q.base);
                     let deferred = prompt.as_ref().is_some_and(|q| q.deferred);
-                    let hit = crate::snap::osnap(self.doc()?, &space, p, aperture, mode | hatch, base, deferred);
+                    let hit = crate::snap::osnap_with_frozen(&doc, &space, p, aperture, mode | hatch, base, deferred, &frozen);
                     match hit {
-                        Some(h) if self.point_mods.is_empty() => return self.input_snapped(h),
-                        Some(h) => p = h.point,
+                        Some(h) if self.point_mods.is_empty() => return self.input_snapped(h).map(|()| Took::Nothing),
+                        Some(h) => {
+                            // The Z of what it snapped to, as for a snapped pick (OSNAPZ-aware).
+                            self.point_z = if h.viewport.is_none() { self.snap_z(&h) } else { 0.0 };
+                            p = h.point;
+                        }
                         None => {
                             self.echo(format!("No {} found for specified point.", snap_name(mode)));
-                            return Ok(());
+                            return Ok(Took::Nothing);
                         }
                     }
                 }
             }
         }
         self.point_mods.clear();
-        self.feed(Some(Input::Point(p)))
+        Ok(Took::Command(p))
     }
 }
 

@@ -152,6 +152,19 @@ fn fit_spline(s: &mut Session) -> String {
 }
 
 #[test]
+fn close_gives_a_closed_fit_its_own_tangent() {
+    // SPLINEDIT Close refits the fit points closed: the open ends' tangents don't carry over, the
+    // closed curve takes its own where it closes, as SPLINE ... Close builds it.
+    let mut s = Session::new();
+    let fit = json!([[0, 0], [4, 0], [6, 3], [1, 4]]);
+    let sp = h(&s.execute("spline", &json!({ "fit": fit, "startTangent": [0, 1] })).unwrap());
+    s.execute("splinedit", &json!({ "handle": sp, "option": "close" })).unwrap();
+    let closed = spline(&s, &sp);
+    let own = h(&s.execute("spline", &json!({ "fit": fit, "closed": true })).unwrap());
+    assert_eq!(closed, spline(&s, &own));
+}
+
+#[test]
 fn fit_data_options_at_the_command_line() {
     let mut s = Session::new();
     let sp = fit_spline(&mut s);
@@ -281,9 +294,10 @@ fn control_edits_drop_fit_data_and_keep_closed_splines_closed() {
     let x = spline(&s, &sp);
     assert!(x.fit.is_empty() && x.control[1] == Vec2::new(1.0, 5.0));
 
-    let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4], [-2, 2]], "closed": true })).unwrap());
+    // Control points that wrap round (uniform knots): the first `degree` repeat at the end.
+    let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4], [-2, 2]], "closed": true, "knots": "uniform" })).unwrap());
     let before = spline(&s, &c);
-    assert!(before.is_periodic());
+    assert!(before.wraps() && before.is_periodic());
     let u = before.control.len() - before.degree;
     s.execute("splinedit", &json!({ "handle": c, "option": "vertexmove", "index": 0, "to": [-1, -1] })).unwrap();
     let x = spline(&s, &c);
@@ -297,6 +311,23 @@ fn control_edits_drop_fit_data_and_keep_closed_splines_closed() {
     let (lo, hi) = x.domain();
     assert!(x.eval(lo).near(x.eval(hi), 1e-9), "still closed");
     assert!(s.execute("splinedit", &json!({ "handle": c, "option": "vertexdelete", "index": 99 })).is_err());
+
+    // Clamped (chord-length knots, as AutoCAD 2024 builds a closed fit spline): only the first
+    // control point repeats, at the end. Moving it leaves a corner where the curve closes.
+    let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4], [-2, 2]], "closed": true })).unwrap());
+    let before = spline(&s, &c);
+    assert!(before.is_periodic() && !before.wraps());
+    let last = before.control.len() - 1;
+    s.execute("splinedit", &json!({ "handle": c, "option": "vertexmove", "index": 0, "to": [-1, -1] })).unwrap();
+    let x = spline(&s, &c);
+    assert_eq!((x.control[0], x.control[last]), (Vec2::new(-1.0, -1.0), Vec2::new(-1.0, -1.0)), "both ends move");
+    assert!(x.closed && !x.is_periodic(), "a corner where it closes");
+    s.execute("splinedit", &json!({ "handle": c, "option": "vertexdelete", "index": 2 })).unwrap();
+    let x = spline(&s, &c);
+    assert!(x.is_valid() && x.closed && x.control.len() == before.control.len() - 1);
+    let (lo, hi) = x.domain();
+    assert!(x.eval(lo).near(x.eval(hi), 1e-9), "still closed");
+    assert!(s.execute("splinedit", &json!({ "handle": c, "option": "vertexdelete", "index": 0 })).is_err(), "the start point stays");
 }
 
 /// Largest distance from samples of `a` to the curve `b` (a shape comparison).
@@ -368,4 +399,229 @@ fn edit_vertex_add_and_elevate_order_keep_the_shape() {
         assert!(s.execute("splinedit", &json!({ "handle": c, "option": "elevate", "order": order })).is_err(), "{order}");
     }
     assert!(s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd" })).is_err());
+}
+
+#[test]
+fn elevate_order_takes_a_whole_number_as_typed() {
+    // AutoCAD 2024 at "Enter new order <4>:" on a cubic: +5, 05 and the LISP real 5.0 make it order
+    // 5, and 4 keeps it; 5.0, 5., 1e1, 4.5, 3, 27 and a point from LISP get "Requires an integer
+    // between 4 and 26." and the prompt again. At order 5 the range starts at 5 (measured).
+    let control = json!({ "control": [[0, 0], [2, 3], [4, 0], [6, 3], [8, 0]] });
+    let refused = |s: &mut Session, bad: &str, message: &str| {
+        let asked = s.prompt_text();
+        let logged = s.log.len();
+        s.cmdline(bad).unwrap();
+        let said: Vec<&str> = s.log.iter().skip(logged).map(String::as_str).filter(|l| l.starts_with("Requires")).collect();
+        assert_eq!(said, [message], "{bad}");
+        assert_eq!(s.prompt_text(), asked, "{bad}");
+    };
+    for typed in ["+5", "05", "(+ 2.5 2.5)"] {
+        let mut s = Session::new();
+        let sp = h(&s.execute("spline", &control).unwrap());
+        s.cmdline("splinedit 0,0 e e").unwrap();
+        assert_eq!(s.current_prompt().map(|p| p.display()).as_deref(), Some("Enter new order <4>:"));
+        for bad in ["5.0", "5.", "1e1", "4.5", "3", "27", "(list 1 2)"] {
+            refused(&mut s, bad, "Requires an integer between 4 and 26.");
+        }
+        assert_eq!(spline(&s, &sp).degree, 3);
+        s.cmdline(typed).unwrap();
+        assert_eq!(spline(&s, &sp).degree, 4, "{typed}");
+        assert!(s.prompt_text().contains("vertex editing option"), "{}", s.prompt_text());
+        // Now order 5: 4 is below it, 5 keeps it.
+        s.cmdline("e").unwrap();
+        assert_eq!(s.current_prompt().map(|p| p.display()).as_deref(), Some("Enter new order <5>:"));
+        refused(&mut s, "4", "Requires an integer between 5 and 26.");
+        s.cmdline("5").unwrap();
+        assert_eq!(spline(&s, &sp).degree, 4, "{typed}");
+        assert!(s.prompt_text().contains("vertex editing option"), "{typed}: {}", s.prompt_text());
+    }
+    // 26 is the highest order (AutoCAD 2024: taken, degree 25).
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &control).unwrap());
+    s.cmdline("splinedit 0,0 e e 26").unwrap();
+    assert_eq!(spline(&s, &sp).degree, 25);
+    // 4 keeps a cubic as it is, and so does Enter.
+    for keep in ["4", ""] {
+        let mut s = Session::new();
+        let sp = h(&s.execute("spline", &control).unwrap());
+        let before = spline(&s, &sp);
+        s.cmdline("splinedit 0,0 e e").unwrap();
+        s.cmdline(keep).unwrap();
+        assert!(s.prompt_text().contains("vertex editing option"), "{keep:?}: {}", s.prompt_text());
+        assert_eq!(spline(&s, &sp).control, before.control, "{keep:?}");
+    }
+}
+
+#[test]
+fn the_polyline_precision_is_a_whole_number_as_typed() {
+    // AutoCAD 2024 at "Specify a precision <10>:": +5, 05, 0, 99 and the LISP real 5.0 are taken;
+    // 5.0, 5., 4.5, 1e1, 8/2, 100, -1, a point and the real 4.6 from LISP are refused and asked
+    // again (measured).
+    let control = json!({ "control": [[0, 0], [2, 3], [4, 0], [6, 3], [8, 0]] });
+    for (typed, precision) in [("+5", 5), ("05", 5), ("0", 0), ("99", 99), ("", 10), ("(+ 2.5 2.5)", 5)] {
+        // The same spline converted through the JSON form, for the vertices to expect.
+        let mut s = Session::new();
+        let sp = h(&s.execute("spline", &control).unwrap());
+        s.execute("splinedit", &json!({ "handle": sp, "option": "polyline", "precision": precision })).unwrap();
+        let EntityKind::LwPolyline(want) = kind(&s, &sp) else { panic!("converted") };
+
+        let mut s = Session::new();
+        let sp = h(&s.execute("spline", &control).unwrap());
+        s.cmdline("splinedit 0,0 p").unwrap();
+        let asked = s.prompt_text();
+        for bad in ["5.0", "5.", "4.5", "1e1", "8/2", "100", "-1", "(list 1 2)", "(+ 2.3 2.3)"] {
+            let logged = s.log.len();
+            s.cmdline(bad).unwrap();
+            let said: Vec<&str> = s.log.iter().skip(logged).map(String::as_str).filter(|l| l.starts_with("Requires")).collect();
+            assert_eq!(said, ["Requires an integer between 0 and 99."], "{bad}");
+            assert_eq!(s.prompt_text(), asked, "{bad}");
+        }
+        s.cmdline(typed).unwrap();
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        let EntityKind::LwPolyline(got) = kind(&s, &sp) else { panic!("{typed:?} converted") };
+        assert_eq!(pts(&got), pts(&want), "{typed:?}");
+    }
+}
+
+#[test]
+fn the_json_polyline_precision_is_a_whole_number_from_0_to_99() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "control": [[0, 0], [2, 3], [4, 0], [6, 3], [8, 0]] })).unwrap());
+    for bad in [json!(100), json!(-1), json!(4.5), json!(5.0), json!("5")] {
+        assert!(s.execute("splinedit", &json!({ "handle": sp, "option": "polyline", "precision": bad })).is_err(), "{bad}");
+        assert!(matches!(kind(&s, &sp), EntityKind::Spline(_)), "{bad}");
+    }
+    s.execute("splinedit", &json!({ "handle": sp, "option": "polyline", "precision": 99 })).unwrap();
+    assert!(matches!(kind(&s, &sp), EntityKind::LwPolyline(_)));
+    // Without a precision, or with null, it is 10, the prompt's default.
+    let [a, b, c] = [json!({ "precision": 10 }), json!({}), json!({ "precision": null })].map(|mut p| {
+        let sp = h(&s.execute("spline", &json!({ "control": [[0, 0], [2, 3], [4, 0], [6, 3], [8, 0]] })).unwrap());
+        p["handle"] = json!(sp);
+        p["option"] = json!("polyline");
+        s.execute("splinedit", &p).unwrap();
+        let EntityKind::LwPolyline(poly) = kind(&s, &sp) else { panic!("converted") };
+        pts(&poly)
+    });
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+}
+
+/// SPLINEDIT Add at an end of an open spline, or past it, keeps the curve: its shape and both end
+/// points. The knot went in at the end parameter itself, which left the curve ending at the origin.
+#[test]
+fn a_control_point_added_at_an_end_keeps_the_spline() {
+    for at in [[10.0, 10.0], [90.0, 45.0], [120.0, 60.0], [-20.0, 0.0]] {
+        let mut s = Session::new();
+        let c = h(&s.execute("spline", &json!({ "control": [[10, 10], [30, 60], [60, -10], [90, 45]] })).unwrap());
+        let before = spline(&s, &c);
+        let ends = |sp: &Spline| {
+            let (lo, hi) = sp.domain();
+            [sp.eval(lo), sp.eval(hi)]
+        };
+        s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd", "at": at })).unwrap();
+        let after = spline(&s, &c);
+        assert!(after.is_valid() && after.control.len() > before.control.len(), "{at:?}");
+        assert!(shape_gap(&before, &after) < 1e-6 && shape_gap(&after, &before) < 1e-6, "{at:?}: the shape changed");
+        for (was, is) in ends(&before).into_iter().zip(ends(&after)) {
+            assert!(was.dist(is) < 1e-6, "{at:?}: an end moved from {was:?} to {is:?}");
+        }
+        let last = after.tessellate(0.01).last().copied();
+        assert!(last.is_some_and(|p| p.dist(ends(&before)[1]) < 1e-6), "{at:?}: drawn to {last:?}");
+    }
+
+    // The same at the seam of a closed spline, where the control points are clamped first.
+    let mut s = Session::new();
+    let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4]], "closed": true })).unwrap());
+    let before = spline(&s, &c);
+    let seam = before.eval(before.domain().0);
+    s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd", "at": [seam.x, seam.y] })).unwrap();
+    let after = spline(&s, &c);
+    assert!(after.closed && after.is_valid() && shape_gap(&before, &after) < 1e-6 && shape_gap(&after, &before) < 1e-6);
+}
+
+/// #4807: Undo after Join gives back the objects that went into the polyline, each with its handle
+/// and its place in the draw order.
+#[test]
+fn pedit_undo_after_join_restores_the_joined_objects() {
+    let mut s = Session::new();
+    s.script("LINE 10,0 10,5\n\nPLINE 0,0 10,0\n\nARC 10,5 15,10 10,15\nCIRCLE 50,50 1\n").unwrap();
+    let model = |s: &Session| s.doc().unwrap().model.iter().map(|e| (e.handle, e.kind.clone())).collect::<Vec<_>>();
+    let before = model(&s);
+    let pline = before.iter().find(|e| matches!(e.1, EntityKind::LwPolyline(_))).unwrap().0;
+    s.set_selection(vec![pline]);
+    // A Join that takes nothing in is no step for Undo.
+    for t in ["PEDIT", "J", "ALL", "", "J", "ALL", "", "W", "1"] {
+        s.cmdline(t).unwrap();
+    }
+    let joined = model(&s);
+    assert_eq!(joined.len(), 2, "the polyline and the circle: {joined:?}");
+    s.cmdline("U").unwrap();
+    assert_eq!(model(&s).len(), 2, "only the width is undone");
+    s.cmdline("U").unwrap();
+    assert_eq!(model(&s), before);
+    // Joined again, it is one polyline once more, and U takes the whole command back.
+    for t in ["J", "ALL", "", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none() && model(&s).len() == 2, "{}", s.prompt_text());
+    s.cmdline("U").unwrap();
+    assert_eq!(model(&s), before);
+}
+
+/// An Undo that cannot be done changes nothing: the polyline is gone for the moment, or the layer
+/// of a joined object is.
+#[test]
+fn pedit_undo_after_join_is_refused_whole() {
+    let joined = || {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "TMP" })).unwrap();
+        s.script("PLINE 0,0 10,0\n\nLINE 10,0 10,5\n\n").unwrap();
+        let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("properties.set", &json!({ "handles": [hs[1]], "layer": "TMP" })).unwrap();
+        let pline = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.set_selection(vec![pline]);
+        for t in ["PEDIT", "J", "ALL", ""] {
+            s.cmdline(t).unwrap();
+        }
+        (s, hs[0].clone())
+    };
+    let shapes = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+    // A refusal goes to the command history and PEDIT stays open.
+    let refused = |s: &mut Session, why: &str| {
+        let mark = s.log.len();
+        s.cmdline("U").unwrap();
+        assert!(s.log.iter().skip(mark).any(|l| l.contains(why)), "{why}: {:?}", s.log);
+        assert!(s.running.is_some(), "{why}: PEDIT ended");
+    };
+
+    let (mut s, pline) = joined();
+    let before = shapes(&s);
+    s.execute("erase", &json!({ "handles": [pline] })).unwrap();
+    refused(&mut s, "no such object");
+    s.execute("oops", &json!({})).unwrap();
+    for t in ["W", "2", "U"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(shapes(&s), before, "only the width is undone");
+
+    // An option refused while the polyline is erased takes no step off: the first Undo after it
+    // undoes the option run since, the second the Join.
+    for option in ["R", "D"] {
+        let (mut s, pline) = joined();
+        s.execute("erase", &json!({ "handles": [pline] })).unwrap();
+        s.cmdline(option).unwrap();
+        s.execute("oops", &json!({})).unwrap();
+        s.cmdline("R").unwrap();
+        assert_ne!(shapes(&s), before, "{option}: reversed");
+        s.cmdline("U").unwrap();
+        assert_eq!(shapes(&s), before, "{option}: only the Reverse is undone");
+        s.cmdline("U").unwrap();
+        assert_eq!(shapes(&s).len(), 2, "{option}: the Join is undone");
+    }
+
+    let (mut s, _) = joined();
+    s.execute("layer.delete", &json!({ "name": "TMP" })).unwrap();
+    let before = shapes(&s);
+    refused(&mut s, "cannot come back");
+    assert_eq!(shapes(&s), before, "the polyline keeps the part that was the line");
 }

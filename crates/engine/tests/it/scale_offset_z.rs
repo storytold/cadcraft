@@ -5,7 +5,7 @@
 //! has no thickness while a polyline's keeps it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Arc, Circle, Common, EntityKind, Handle, Line, LwPolyline, Point};
+use cadcraft_engine::doc::{Arc, Circle, Common, EntityKind, Handle, Hatch, Line, LwPolyline, Point, PolyfaceMesh};
 use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use serde_json::json;
 
@@ -136,6 +136,69 @@ fn json_scale_takes_the_base_points_z() {
     assert_eq!(z(&s, h), (a, b));
 }
 
+/// Scale `kind`, at world height 5 with its normal along `up` Z, by 3 about a base point at Z 2:
+/// its elevation must put it at 2 + 3 * (5 - 2) = 11. Not measured: worked out from the elevation
+/// running along the normal.
+fn scales_to_height_11(kind: EntityKind, up: f64) {
+    let mut s = Session::new();
+    let space = s.space();
+    let common = Common { extrusion: Vec3::new(0.0, 0.0, up), ..Common::default() };
+    let h = s.doc_mut().unwrap().add(&space, common, kind).unwrap();
+    s.execute("scale", &json!({ "handles": [h.hex()], "base": [0.0, 0.0, 2.0], "factor": 3.0 })).unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    let elevation = match &e.kind {
+        EntityKind::LwPolyline(p) => p.elevation,
+        EntityKind::Hatch(x) => x.elevation,
+        k => panic!("{k:?}"),
+    };
+    assert!(close(e.common.extrusion.z, up) && close(elevation, 11.0 * up), "normal {up}: {elevation}");
+}
+
+fn triangle() -> Vec<PolyVertex> {
+    [(0.0, 0.0), (4.0, 0.0), (4.0, 2.0)].iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect()
+}
+
+#[test]
+fn scale_scales_the_world_height_of_a_polyline_facing_down() {
+    for up in [1.0, -1.0] {
+        let p = LwPolyline { vertices: triangle(), closed: true, const_width: 0.0, elevation: 5.0 * up, plinegen: false };
+        scales_to_height_11(EntityKind::LwPolyline(p), up);
+    }
+}
+
+#[test]
+fn scale_scales_the_world_height_of_a_hatch_facing_down() {
+    for up in [1.0, -1.0] {
+        let x: Hatch = serde_json::from_value(json!({
+            "pattern": "SOLID", "solid": true, "loops": [{ "vertices": triangle(), "outer": true }], "elevation": 5.0 * up
+        }))
+        .unwrap();
+        scales_to_height_11(EntityKind::Hatch(x), up);
+    }
+}
+
+#[test]
+fn grip_scale_keeps_a_polyline_or_hatch_facing_down_at_its_grips_height() {
+    let p = LwPolyline { vertices: triangle(), closed: true, const_width: 0.0, elevation: -5.0, plinegen: false };
+    let x: Hatch = serde_json::from_value(json!({
+        "pattern": "SOLID", "solid": true, "loops": [{ "vertices": triangle(), "outer": true }], "elevation": -5.0
+    }))
+    .unwrap();
+    for kind in [EntityKind::LwPolyline(p), EntityKind::Hatch(x)] {
+        let mut s = Session::new();
+        let space = s.space();
+        let common = Common { extrusion: Vec3::new(0.0, 0.0, -1.0), ..Common::default() };
+        let h = s.doc_mut().unwrap().add(&space, common, kind).unwrap();
+        s.execute("grip.scale", &json!({ "handles": [h.hex()], "baseHandle": h.hex(), "index": 0, "factor": 3.0 })).unwrap();
+        let elevation = match get(&s, h).0 {
+            EntityKind::LwPolyline(p) => p.elevation,
+            EntityKind::Hatch(x) => x.elevation,
+            k => panic!("{k:?}"),
+        };
+        assert!(close(elevation, -5.0), "{elevation}");
+    }
+}
+
 #[test]
 fn move_and_rotate_leave_heights_alone() {
     let mut s = Session::new();
@@ -181,4 +244,15 @@ fn offset_keeps_a_polylines_elevation_and_thickness() {
     assert!(close(k.elevation, 12.5) && close(t, 1.0), "{} {t}", k.elevation);
     let first = k.vertices.first().unwrap().p;
     assert!(close(first.x, 0.0) && close(first.y, 3.0), "{first:?}");
+}
+
+#[test]
+fn scale_scales_a_polyface_meshs_vertex_heights() {
+    let mut s = Session::new();
+    let vertices = vec![Vec3::new(0.0, 0.0, 2.0), Vec3::new(10.0, 0.0, 2.0), Vec3::new(0.0, 10.0, 6.0)];
+    let m = add(&mut s, EntityKind::PolyfaceMesh(PolyfaceMesh { vertices, faces: vec![[1, 2, 3, 0]] }), 0.0);
+    scale(&mut s, m, "0.0 0.0");
+    let EntityKind::PolyfaceMesh(k) = get(&s, m).0 else { panic!() };
+    let want = [Vec3::new(0.0, 0.0, 3.4), Vec3::new(17.0, 0.0, 3.4), Vec3::new(0.0, 17.0, 10.2)];
+    assert!(k.vertices.iter().zip(want).all(|(a, b)| near3(*a, b)), "{:?}", k.vertices);
 }

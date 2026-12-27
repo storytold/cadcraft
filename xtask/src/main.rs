@@ -6,9 +6,11 @@
 mod assets;
 mod ico;
 mod layers;
+mod licences;
 mod parity;
 mod stats;
 mod version;
+mod web_fonts;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -19,14 +21,20 @@ usage: cargo xtask <command>
 commands:
   assets          check that every icon/image/font/asset is attributed in ATTRIBUTION.md
   layers          enforce the crate dependency layering (plan/architecture.md §3)
+  licences        every dependency's licence expression has an option whose every licence is on
+                  deny.toml's allowlist; prints the licence elected from each `OR`
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   test            cargo nextest run (cargo test without nextest) plus the doctests
   i18n            print the strings each interface language shows in English (never fails)
   ci              fmt --check, clippy -D warnings, test, i18n, assets, layers, wasm (stops at first failure)
-  corpus [--download]
-                  show where test corpora live; --download fetches PngSuite into corpus/pngsuite
+  corpus [DIR] [--out DIR] [--keep-saved] [--same-format] [--baseline FILE [--update-baseline | --baseline-exact]]
+                  open -> save -> reopen every DXF/DWG of a real-file corpus (DIR, default
+                  $CADCRAFT_CORPUS_DIR or ../cadcraft-corpus) and write report.md + report.json
+                  (default DIR/report); runs `cadcraft-cli roundtrip` in release mode. With --baseline FILE it
+                  fails when a file does worse than the baseline says (--update-baseline rewrites it)
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   parity          recompute the AutoCAD menu-breadth checklist in docs/parity-checklist.md
+  web-fonts       publish served web interface fonts into $TRUNK_STAGING_DIR/fonts/ui/ (Trunk hook)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
 ";
@@ -37,13 +45,15 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("assets") => assets::run(&root()),
         Some("layers") => cmd_layers(),
+        Some("licences") => licences::run(&root()),
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test(),
         Some("i18n") => cmd_i18n(),
         Some("ci") => cmd_ci(),
-        Some("corpus") => cmd_corpus(rest.contains(&"--download")),
+        Some("corpus") => cmd_corpus(&rest),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => parity::run(&root()),
+        Some("web-fonts") => web_fonts::run(&root()),
         Some("ico") => ico::run(&rest),
         Some("version") => version::run(&root(), &rest),
         Some("-h" | "--help" | "help") | None => {
@@ -120,8 +130,8 @@ fn cmd_layers() -> Result<(), String> {
     }
 }
 
-/// Workspace packages that must build for wasm32: all L0–L5 crates plus
-/// the egui shell.
+/// Workspace packages that must build for wasm32: the L0–L4 and standalone
+/// crates, the egui shell and the web app.
 fn wasm_set() -> Result<Vec<String>, String> {
     let crates = layers::from_metadata(&metadata()?)?;
     Ok(crates
@@ -129,7 +139,7 @@ fn wasm_set() -> Result<Vec<String>, String> {
         .filter(|c| match layers::classify(&c.name) {
             Some(layers::Class::Layer(l)) => l <= 4 || layers::short_name(&c.name) == "ui-egui",
             Some(layers::Class::Standalone) => true,
-            _ => false,
+            _ => c.name == "cadcraft-web",
         })
         .map(|c| c.name)
         .collect())
@@ -226,7 +236,55 @@ fn cmd_ci() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_corpus(_download: bool) -> Result<(), String> {
-    println!("Test corpora live in storytold/cadcraft-corpus (planned); never commit large binaries here.");
-    Ok(())
+/// `corpus [DIR] [options]`: the round-trip report over a real-file corpus (gaps FF1, FF5). The
+/// corpus lives outside this repo (storytold/cadcraft-corpus); its files are never committed here.
+fn cmd_corpus(args: &[&str]) -> Result<(), String> {
+    // `cadcraft-cli` runs from the repository root: relative paths are made absolute against the
+    // folder `cargo xtask` was run from first, so they mean what the user typed.
+    let here = std::env::current_dir().map_err(|e| format!("current folder: {e}"))?;
+    let mut pass: Vec<String> = Vec::new();
+    let mut dir: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match *a {
+            "--out" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                pass.extend([a.to_string(), here.join(v).display().to_string()]);
+            }
+            "--baseline" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                pass.extend([a.to_string(), here.join(v).display().to_string()]);
+            }
+            s if s.starts_with("--baseline=") => {
+                let v = &s["--baseline=".len()..];
+                pass.extend(["--baseline".to_string(), here.join(v).display().to_string()]);
+            }
+            "--tolerance" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                pass.extend([a.to_string(), v.to_string()]);
+            }
+            s if s.starts_with("--out=") => {
+                let v = &s["--out=".len()..];
+                pass.extend(["--out".to_string(), here.join(v).display().to_string()]);
+            }
+            s if s.starts_with("--") => pass.push(s.to_string()),
+            s if dir.is_none() => dir = Some(s.to_string()),
+            _ => return Err("corpus takes one DIR".into()),
+        }
+    }
+    let dir = dir
+        .or_else(|| std::env::var("CADCRAFT_CORPUS_DIR").ok())
+        .unwrap_or_else(|| root().parent().map(|p| p.join("cadcraft-corpus").display().to_string()).unwrap_or_else(|| "../cadcraft-corpus".into()));
+    let dir = here.join(&dir);
+    if !dir.is_dir() {
+        return Err(format!(
+            "no corpus at `{}`: clone storytold/cadcraft-corpus next to this repo, set CADCRAFT_CORPUS_DIR or pass DIR \
+             (never commit corpus files to this repo)",
+            dir.display()
+        ));
+    }
+    let dir = dir.display().to_string();
+    let mut c = cargo();
+    c.args(["run", "--release", "-q", "-p", "cadcraft-cli", "--", "roundtrip", &dir]).args(&pass);
+    run(c, &format!("cadcraft-cli roundtrip {dir} {}", pass.join(" ")))
 }

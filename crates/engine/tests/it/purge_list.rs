@@ -1,8 +1,10 @@
 //! PURGE.LIST reports what PURGE would remove, by kind, without removing anything; PURGE takes
 //! `names` as wildcard patterns or as a list of exact names (the Purge dialog's checked items).
 
+use std::sync::Arc;
+
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+use cadcraft_engine::doc::{Block, Common, EntityKind, Line, Space};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
 
@@ -151,4 +153,34 @@ fn names_that_are_not_text_purge_nothing() {
     let mut s = drawing();
     s.execute("purge", &json!({ "type": "layers", "names": null })).unwrap();
     assert!(names(&list(&mut s), "layers").is_empty());
+}
+
+/// Blocks whose names differ only by case are two blocks: a listed name takes the one spelled that
+/// way, and only a name spelled like neither takes both.
+#[test]
+fn an_exact_name_takes_the_block_spelled_that_way() {
+    let siblings = || {
+        let mut s = Session::new();
+        for name in ["TAG", "tag"] {
+            s.doc_mut().unwrap().blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        s
+    };
+    for names in [json!(["tag"]), json!({ "blocks": ["tag"] })] {
+        let mut s = siblings();
+        let r = s.execute("purge", &json!({ "type": "blocks", "names": names })).unwrap();
+        assert_eq!(r["purged"]["blocks"], json!(["tag"]), "{names}");
+        assert!(s.doc().unwrap().blocks.contains_key("TAG"));
+    }
+    let mut s = siblings();
+    s.execute("purge", &json!({ "type": "blocks", "names": ["Tag"] })).unwrap();
+    assert!(s.doc().unwrap().blocks.is_empty());
+    // Case outside ASCII is not folded: asking for É, which is in use, does not take é.
+    let mut s = Session::new();
+    for name in ["É", "é"] {
+        s.doc_mut().unwrap().blocks.insert(name.into(), Arc::new(Block::new(name)));
+    }
+    s.execute("insert", &json!({ "name": "É", "at": [0, 0] })).unwrap();
+    s.execute("purge", &json!({ "type": "blocks", "names": ["É"] })).unwrap();
+    assert!(s.doc().unwrap().blocks.contains_key("é"));
 }

@@ -1,4 +1,4 @@
-use super::text::{apply_override, inspected, linear_text};
+use super::text::{apply_override, inspected, linear_text, post};
 use super::{Arrowhead, DimConfig, DimGeometry, DimKind, Vec2, ext_line, readable};
 use crate::units::format_angle_with_separator;
 use cadcraft_geom::{Arc, ccw_sweep};
@@ -178,12 +178,13 @@ pub(super) fn draw_angular(config: &DimConfig<'_>, g: &mut DimGeometry, text_ang
     g.measurement = sweep;
     // DIMAZIN 1 / 2 suppress leading / trailing zeros (DIMZIN's bits 4 / 8).
     let azin = (st.angular_zero_suppression & 3) * 4;
-    let txt = format_angle_with_separator(sweep, st.angular_unit, st.angular_decimals, azin, &st.decimal_separator);
-    // DIMPOST is a linear-dimension prefix/suffix; angles have their own format only.
+    // DIMPOST wraps the angle too, as AutoCAD 2026 does to its own 2-line and 3-point
+    // angular dimensions ("36.9° m" for a style with "<> m"; issue #1653, after #376).
+    let txt = post(&st.post, &format_angle_with_separator(sweep, st.angular_unit, st.angular_decimals, azin, &st.decimal_separator));
     g.mtext = inspected(apply_override(&txt, d), d);
     let mut pts = Vec::new();
     arc.tessellate(r * 1e-3, &mut pts);
-    g.dim(pts);
+    g.curve(pts);
     let sp = arc.start_point();
     let ep = arc.end_point();
     // The arc's ends with the outward tangents there, paired with leg 1 and leg 2: when
@@ -261,7 +262,7 @@ pub(super) fn draw_arc_length(config: &DimConfig<'_>, g: &mut DimGeometry, text_
     g.measurement = meas;
     let mut pts = Vec::new();
     arc.tessellate(arc.radius * 1e-3, &mut pts);
-    g.dim(pts);
+    g.curve(pts);
     for (i, (p, q)) in [(d.p13.xy(), arc.start_point()), (d.p14.xy(), arc.end_point())].into_iter().enumerate() {
         g.ext_n(ext_line(p, q, st, k), i == 1);
     }
@@ -276,7 +277,9 @@ pub(super) fn draw_arc_length(config: &DimConfig<'_>, g: &mut DimGeometry, text_
     if st.arc_symbol == 1 {
         // A small arc over the text.
         let (tw, tht) = measure(&g.mtext);
-        let (x, y) = (Vec2::from_angle(text_angle), Vec2::from_angle(text_angle).perp());
+        // The symbol turns with the text, a DIMTEDIT Angle included.
+        let a = if d.text_rotation != 0.0 && d.text_rotation.is_finite() { d.text_rotation } else { text_angle };
+        let (x, y) = (Vec2::from_angle(a), Vec2::from_angle(a).perp());
         let half = (tw / 2.0).max(th / 2.0);
         let base = text_mid + y * (tht / 2.0 + gap / 2.0);
         let sym: Vec<Vec2> = (0..=12)
@@ -285,7 +288,7 @@ pub(super) fn draw_arc_length(config: &DimConfig<'_>, g: &mut DimGeometry, text_
                 base + x * (t * half) + y * ((1.0 - t * t).max(0.0).sqrt() * th * 0.35)
             })
             .collect();
-        g.text_mark(sym);
+        g.curve_mark(sym);
     }
     *text_angle_out = text_angle;
     *text_mid_out = text_mid;

@@ -1,0 +1,45 @@
+name: Lockfile
+
+# Fails when .github/workflows/actions.lock is out of sync with the workflows, or when a locked pin
+# no longer verifies upstream, so a moved tag cannot slip a different commit into a run.
+# Docs: https://gh.io/actions-lockfile
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  lockfile:
+    name: Lockfile is in sync
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # A run step is outside what actions.lock pins, and gh cannot pin a binary extension to a
+      # commit, so the verifier is the v0.4.1 release binary checked against its SHA-256.
+      - name: Install gh-actions-lock
+        env:
+          VERSION: v0.4.1
+          SHA256: 39deb2fe714dbf74b073d8245fc7f3d50cd0eee18d5c0900e9e849ae933ae17e
+        run: |
+          dir="$RUNNER_TEMP/gh-actions-lock"
+          mkdir -p "$dir"
+          gh release download "$VERSION" -R github/gh-actions-lock -p linux-amd64 -O "$dir/gh-actions-lock"
+          echo "$SHA256  $dir/gh-actions-lock" | sha256sum -c -
+          chmod +x "$dir/gh-actions-lock"
+          (cd "$dir" && gh extension install .)
+      - name: Verify the lockfile
+        run: gh actions-lock --verify
