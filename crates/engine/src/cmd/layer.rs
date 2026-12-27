@@ -353,8 +353,12 @@ fn make_current(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     if !l.frozen && d.header.str("CLAYER", "0") == l.name {
         return ok();
     }
+    let thaws = l.frozen;
     let d = s.doc_mut()?;
-    prev_push_once(d, kept);
+    // LAYERP doesn't bring the old current layer back, so only a thaw needs the copy.
+    if thaws {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
     let n = l.name.clone();
