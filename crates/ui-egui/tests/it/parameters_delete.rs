@@ -7,7 +7,7 @@ use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::{Live, Role};
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::json;
 
 /// Two circles with a radius constraint each (`rad1`, `rad2`), a horizontal line, and `user1`
@@ -111,6 +111,65 @@ fn a_refusal_keeps_the_focus_and_ends_with_the_window() {
     h.state_mut().ui.dialog = Some("parameters".into());
     h.run_steps(3);
     assert!(!says_why(&h));
+}
+
+#[test]
+fn a_long_refusal_leaves_the_table_where_it_is() {
+    let mut h = harness();
+    let row = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::Button, "Delete rad1").rect();
+    let before = row(&h);
+
+    // A name nobody has, long enough to wrap the reason.
+    let unknown = "x".repeat(400);
+    let field = h.get_by_role_and_label(Role::TextInput, "user1").rect().center();
+    click(&mut h, field);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(Event::Text(unknown.clone()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+
+    // The whole reason is there for a screen reader, on one line.
+    let shown = h.get_by_label_contains(&unknown);
+    assert_eq!(shown.accesskit_node().live(), Live::Polite);
+    assert_eq!(row(&h), before);
+}
+
+#[test]
+fn delete_follows_a_rename_made_in_the_same_pass() {
+    // A name that is taken, and one that is refused: the row goes either way.
+    for typed in ["width", "1x"] {
+        let mut h = harness();
+        let name = h.get(By::new().role(Role::Label).label("user1").include_labels()).rect().center();
+        h.event(Event::PointerMoved(name));
+        h.run_steps(2);
+        for pressed in [true, false, true, false] {
+            h.event(Event::PointerButton { pos: name, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        h.event(Event::Text(typed.into()));
+        h.run_steps(2);
+
+        // The button is held down, then Enter and the release reach the dialog in one frame
+        // (`event` would give each its own).
+        let pos = h.get_by_role_and_label(Role::Button, "Delete user1").rect().center();
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.event(button(true));
+        h.run_steps(1);
+        let enter = Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([enter, button(false)]);
+        h.run_steps(3);
+
+        let d = h.state().session.doc().unwrap();
+        let left: Vec<&str> = d.parametric.parameters.iter().map(|p| p.name.as_str()).collect();
+        assert!(left.is_empty(), "{typed}: {left:?}");
+        assert!(h.query_by_label_contains("no parameter").is_none(), "{typed}");
+        // Only the refused name is reported.
+        assert_eq!(h.query_by_label_contains("invalid parameter name").is_some(), typed == "1x", "{typed}");
+    }
 }
 
 #[test]

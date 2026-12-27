@@ -710,7 +710,8 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
             ui.scope(|ui| {
                 ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
                 if let Some(r) = &refusal {
-                    let shown = ui.colored_label(t.warn, &r.why);
+                    // Long names are cut off, not wrapped; hovering and a screen reader get it all.
+                    let shown = ui.add(egui::Label::new(egui::RichText::new(&r.why).color(t.warn)).truncate());
                     // Focus stays where it was, so the refusal is announced.
                     ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
                 }
@@ -784,9 +785,18 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     let commands = [action, delete];
     if commands.iter().any(Option::is_some) {
         let mut why = None;
-        for (command, p) in commands.into_iter().flatten() {
-            if let Err(e) = app.run(command, p) {
-                why = Some(e);
+        // The old and new name of a row renamed just now: a Delete clicked on it follows.
+        let mut renamed: Option<(Value, Value)> = None;
+        for (command, mut p) in commands.into_iter().flatten() {
+            if let Some((old, new)) = &renamed
+                && p.get("delete") == Some(old)
+            {
+                p = json!({ "delete": new });
+            }
+            let names = p.get("name").cloned().zip(p.get("rename").cloned());
+            match app.run(command, p) {
+                Ok(_) => renamed = names,
+                Err(e) => why = Some(e),
             }
         }
         let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
