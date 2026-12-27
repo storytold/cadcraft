@@ -251,6 +251,44 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
     std::iter::once(TABLEX.to_string()).chain(xdata_chunks(&json)).collect()
 }
 
+/// The CADCraft `1000` strings of the tables and table styles among `tags`.
+fn table_strings(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
+    let (mut table, mut ours) = (false, false);
+    tags.iter_mut().filter(move |t| {
+        match t.code {
+            0 => (table, ours) = (matches!(t.str().trim(), "ACAD_TABLE" | "TABLESTYLE"), false),
+            1001 => ours = table && t.str().trim().eq_ignore_ascii_case(APP),
+            _ => {}
+        }
+        ours && t.code == 1000
+    })
+}
+
+/// Write the carets of the tables' JSON for the DWG bridge as a DXF's `^ `, which takes one
+/// character of the DWG where the JSON's `\u005e` takes six: a formula has one for each power. One
+/// before a space stays: acadrust writes both of `^` and `^ ` back as `^ `.
+pub(crate) fn carets_to_bridge(tags: &mut [Tag]) {
+    for t in table_strings(tags) {
+        let s = t.str();
+        if s.contains(CARET) {
+            let short = s.replace("\\u005e ", "\0").replace(CARET, "^ ").replace('\0', "\\u005e ");
+            *t = Tag::s(1000, short);
+        }
+    }
+}
+
+/// Undo [`carets_to_bridge`] in the DXF a DWG is read through.
+pub(crate) fn carets_from_bridge(tags: &mut [Tag]) {
+    for t in table_strings(tags) {
+        if t.str().contains("^ ") {
+            *t = Tag::s(1000, t.str().replace("^ ", "^"));
+        }
+    }
+}
+
+/// A caret in our JSON.
+const CARET: &str = "\\u005e";
+
 /// Most bytes of one application's extended data on one object of a DWG: its size is a signed 16-bit
 /// number, and acadrust leaves out the whole of a larger one.
 pub(crate) const DWG_MAX_XDATA: usize = 32_767;
@@ -261,14 +299,15 @@ pub(crate) fn may_exceed_dwg(t: &Table) -> bool {
     (table_xdata(t).iter().map(|s| s.len() + 1).sum::<usize>() + t.style.len() + 16) * 4 > DWG_MAX_XDATA
 }
 
-/// The handles of the tables among the written `tags` whose CADCraft xdata takes more than
+/// The handles of the tables among the bridge's `tags` whose CADCraft xdata takes more than
 /// [`DWG_MAX_XDATA`] bytes in a DWG of `version`, which before 2007 stores it in `code_page`.
 pub(crate) fn tables_exceeding_dwg(tags: &[Tag], version: Version, code_page: &str) -> Vec<String> {
     let encoded = |s: &str| craft_dxf::write_ascii_in_page(&[Tag::s(1000, s)], code_page).len();
     let empty = encoded("");
     let size = |t: &Tag| match t.code {
-        1000 if version >= Version::R2007 => 3 + 2 * t.str().encode_utf16().count(),
-        1000 => 4 + encoded(&t.str()) - empty,
+        // The bridge's `^ ` is one character of the DWG.
+        1000 if version >= Version::R2007 => 3 + 2 * t.str().replace("^ ", "^").encode_utf16().count(),
+        1000 => 4 + encoded(&t.str().replace("^ ", "^")) - empty,
         1040 => 9,
         _ => 3,
     };

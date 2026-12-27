@@ -368,3 +368,21 @@ fn a_dwg_note_names_the_table_whose_formulas_are_not_kept() {
         assert!(kept > 3 && lost < 2000, "{version:?}: {kept}");
     }
 }
+
+/// A power is one character of a DWG, not the six of its JSON escape, so a schedule of 500 rows
+/// keeps its formulas (review of #5162).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn powers_take_no_more_of_a_dwg_than_they_need() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let row = |r: usize| vec![TableCell::default(), TableCell { formula: Some(format!("=3.14*(B{}/2)^2", r + 3)), ..Default::default() }];
+    let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; 500], cells: (0..500).map(row).collect(), ..Table::default() };
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    for version in [Version::R2000, Version::R2004, Version::R2010, Version::R2018] {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+        assert!(first_table(&back).cells == table.cells, "{version:?}");
+        assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "{version:?}");
+    }
+}

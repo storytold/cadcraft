@@ -303,6 +303,7 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
+    crate::dxf_table::carets_to_bridge(&mut tags);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
@@ -374,7 +375,8 @@ pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them) and which tables, so it does the counting.
-    let (tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    crate::dxf_table::carets_to_bridge(&mut tags);
     let mut notes = match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
