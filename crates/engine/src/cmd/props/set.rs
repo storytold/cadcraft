@@ -479,7 +479,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
             if let Some(name) = crate::cmd::unusable_xdata_layer(d, &after, &e.common.xdata) {
-                return Err(bad("properties.set", format!("{}: xdata group 1003 names \"{name}\", which is not a layer name", h.hex())));
+                let why = match d.layers.colliding(name) {
+                    Some(other) => format!("but layer \"{}\" already exists", other.name),
+                    None => "which is not a layer name".to_string(),
+                };
+                return Err(bad("properties.set", format!("{}: xdata group 1003 names \"{name}\", {why}", h.hex())));
             }
         }
     }

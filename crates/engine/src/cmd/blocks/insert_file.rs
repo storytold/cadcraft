@@ -6,10 +6,10 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, name_key};
 use serde_json::{Value, json};
 
 use super::super::file::io;
@@ -236,9 +236,11 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
 /// dropped can name one.
 fn restore_xdata_layers(d: &mut Drawing, src: &Drawing) {
     let named = d.xdata_layers();
+    // Each name once, whatever the case of its letters, without a scan of the table for each.
+    let mut have: HashSet<String> = d.layers.iter().map(|l| name_key(&l.name)).collect();
     // In the source's order, so the table is the same every time.
     for l in src.layers.iter().filter(|l| named.contains(&l.name.to_ascii_lowercase())) {
-        if d.layer(&l.name).is_some() {
+        if !have.insert(name_key(&l.name)) {
             continue;
         }
         if d.linetype(&l.linetype).is_none()
@@ -797,6 +799,31 @@ mod tests {
         define_from(&mut s, &src, "Part", true, None).unwrap();
         let d = s.doc().unwrap();
         assert!(d.layer("Linked").is_some() && d.linetype("WithText").is_some() && d.text_style("InLinetype").is_some());
+    }
+
+    /// The drawing's `Étage` and the file's `étage` are one name in a saved file: the layer is not
+    /// put back beside it for a dictionary's XDATA.
+    #[test]
+    fn the_block_library_puts_back_no_second_spelling_of_a_layer() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        src.model.push(reference(0x50, "Kept"));
+        src.layers.push(cadcraft_doc::Layer { name: "étage".into(), ..Default::default() });
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "KEPT".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject {
+            handle: Handle(0x61),
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, "61"), tag(330, "60"), tag(1001, "DEMOAPP"), tag(1003, "étage")],
+        });
+        let mut s = Session::new();
+        s.doc_mut().unwrap().ensure_layer("Étage");
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.layer("Étage").is_some() && d.layer("étage").is_none());
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.

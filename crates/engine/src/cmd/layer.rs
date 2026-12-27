@@ -151,6 +151,14 @@ pub(crate) fn can_make(name: &str) -> bool {
 /// a command that writes XDATA must not leave it naming a layer the file won't hold.
 pub(crate) fn ensure_xdata_layers(d: &mut cadcraft_doc::Drawing, xdata: &[cadcraft_doc::RawTag]) {
     for name in cadcraft_doc::xdata_layer_names(xdata).filter(|n| can_make(n)) {
+        make_xdata_layer(d, name);
+    }
+}
+
+/// Make the layer `name`, unless the drawing has it, possibly spelled with letters of another case:
+/// a file takes `Étage` and `étage` for one name, so a second layer is never made beside it.
+fn make_xdata_layer(d: &mut cadcraft_doc::Drawing, name: &str) {
+    if d.layers.colliding(name).is_none() {
         d.ensure_layer(name);
     }
 }
@@ -164,18 +172,20 @@ pub(crate) fn ensure_kept_xdata_layers(d: &mut cadcraft_doc::Drawing, handles: &
     let names: std::collections::BTreeSet<String> =
         d.kept_xdata(handles).flat_map(cadcraft_doc::xdata_layer_names).filter(|n| can_make(n)).map(str::to_string).collect();
     for name in &names {
-        d.ensure_layer(name);
+        make_xdata_layer(d, name);
     }
 }
 
-/// The first layer name in the XDATA `xdata` that the drawing lacks and no layer can be made for.
+/// The first layer name in the XDATA `xdata` that the drawing lacks and no layer can be made for:
+/// not a layer name, or a layer the drawing has in letters of another case.
 /// A name the object already carries (`had`, as a file can hold one) is let be.
 pub(crate) fn unusable_xdata_layer<'a>(
     d: &cadcraft_doc::Drawing,
     xdata: &'a [cadcraft_doc::RawTag],
     had: &[cadcraft_doc::RawTag],
 ) -> Option<&'a str> {
-    cadcraft_doc::xdata_layer_names(xdata).find(|n| !can_make(n) && d.layer(n).is_none() && !cadcraft_doc::xdata_layer_names(had).any(|h| h == *n))
+    cadcraft_doc::xdata_layer_names(xdata)
+        .find(|n| d.layer(n).is_none() && (!can_make(n) || d.layers.colliding(n).is_some()) && !cadcraft_doc::xdata_layer_names(had).any(|h| h == *n))
 }
 
 pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {

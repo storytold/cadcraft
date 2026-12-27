@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::color::{Color, Rgb};
-use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, RawTag, TableStyle};
+use cadcraft_doc::{
+    Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, RawTag, TableStyle, name_key,
+};
 use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
@@ -280,12 +282,8 @@ fn add_group(
     // The layers this drawing has, looked up once per object rather than scanned.
     let mut layers: HashSet<String> = d.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
     for (e, color) in objs {
-        // A damaged drawing's XDATA can name a layer no drawing can have: none is made for it.
-        let named = cadcraft_doc::xdata_layer_names(&e.common.xdata).filter(|n| crate::cmd::layer::can_make(n));
-        for layer in std::iter::once(e.common.layer.as_str()).chain(named) {
-            if layers.insert(layer.to_ascii_uppercase()) {
-                d.layers.push(Layer::new(layer));
-            }
+        if layers.insert(e.common.layer.to_ascii_uppercase()) {
+            d.layers.push(Layer::new(&e.common.layer));
         }
         let h = d.new_handle();
         let mut copy = Entity { handle: h, ..(*e).clone() };
@@ -300,6 +298,16 @@ fn add_group(
         members.push(h);
     }
     crate::cmd::blocks::roomtag::relink(d, &copies);
+    // The layers XDATA names, after the objects' own, so none is made beside one spelled in letters
+    // of another case. A damaged drawing's XDATA can name a layer no drawing can have.
+    let mut keys: HashSet<String> = d.layers.iter().map(|l| name_key(&l.name)).collect();
+    for (e, _) in objs {
+        for layer in cadcraft_doc::xdata_layer_names(&e.common.xdata).filter(|n| crate::cmd::layer::can_make(n)) {
+            if keys.insert(name_key(layer)) {
+                d.layers.push(Layer::new(layer));
+            }
+        }
+    }
     let name = free_name(name, d.groups.len(), |n| d.groups.iter().any(|g| g.name.eq_ignore_ascii_case(n)));
     if !members.is_empty() {
         d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members: members.clone() });

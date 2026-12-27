@@ -1246,9 +1246,12 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     }
     for mut e in ents {
         d.ensure_layer(&e.common.layer);
-        crate::cmd::ensure_xdata_layers(d, &e.common.xdata);
         e.handle = d.new_handle();
         b.entities.push(e);
+    }
+    // After the members' own layers, so XDATA that spells one in other letters makes no second one.
+    for e in b.entities.iter() {
+        crate::cmd::ensure_xdata_layers(d, &e.common.xdata);
     }
     let name = b.name.clone();
     d.blocks.insert(name.clone(), Arc::new(b));

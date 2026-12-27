@@ -370,6 +370,51 @@ fn the_layers_of_an_xref_keep_the_templates_settings() {
     }
 }
 
+/// What a file keeps for an attribute is copied after the xrefs' layers are renamed, so its XDATA
+/// follows them.
+#[test]
+fn an_attributes_kept_xdata_follows_a_renamed_xrefs_layers() {
+    use cadcraft_engine::doc::foreign::ForeignExtra;
+    hooks();
+    // A generated name: where it is taken, the template's gets another.
+    let name = "$TD_AUDIT_GENERATED_(1)";
+    let frame = format!("{name}|Frame");
+    let dir = TempDir::new("layout-template-attrib-xdata");
+    let mut title = Session::new();
+    run(&mut title, "layer.new", json!({ "name": "Frame", "current": true }));
+    run(&mut title, "line", json!({ "points": [[0, 0], [9, 9]] }));
+    save(&mut title, &dir, "title.dxf");
+    let mut office = Session::new();
+    save(&mut office, &dir, "office.dxf");
+    let tag = run(&mut office, "attdef", json!({ "tag": "PROJECT", "prompt": "Project", "default": "-", "at": [0, 0], "height": 2 }));
+    run(&mut office, "block", json!({ "name": "TAGGED", "base": [0, 0], "handles": [tag["handle"]], "keep": "delete" }));
+    run(&mut office, "layout.new", json!({ "name": "A1", "viewport": false }));
+    run(&mut office, "layout.set", json!({ "name": "A1" }));
+    run(&mut office, "xattach", json!({ "path": "title.dxf", "name": name }));
+    let insert = run(&mut office, "insert", json!({ "name": "TAGGED", "at": [50, 20], "attribs": { "PROJECT": "Bridge" } }));
+    let mut src = office.doc().unwrap().clone();
+    let group = |code, value: &str| RawTag { code, value: value.into() };
+    let kept = ForeignExtra { xdata: vec![group(1001, "DEMOAPP"), group(1003, &frame), group(1000, &frame)], ..Default::default() };
+    let key = |insert: &str| ("ATTRIB".to_string(), format!("{insert}/PROJECT/0"));
+    std::sync::Arc::make_mut(&mut src.foreign).records.insert(key(insert["handle"].as_str().unwrap()), kept);
+    let path = dir.file("tagged.dxf", cadcraft_io::write(&src, "tagged.dxf").unwrap());
+
+    let mut s = Session::new();
+    save(&mut s, &dir, "job.dxf");
+    run(&mut s, "xattach", json!({ "path": "title.dxf", "name": name }));
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A1"] }));
+    let d = s.doc().unwrap();
+    let inserts = of_kind(d.layout("A1").unwrap(), |k| matches!(k, EntityKind::Insert(_)));
+    let block = |e: &Entity| if let EntityKind::Insert(i) = &e.kind { i.block.clone() } else { String::new() };
+    let xref = inserts.iter().map(|e| block(e)).find(|b| b != "TAGGED").unwrap();
+    assert_ne!(xref, name, "{r}");
+    let tagged = inserts.iter().find(|e| block(e) == "TAGGED").unwrap();
+    let xdata = &d.foreign.records[&key(&tagged.handle.hex())].xdata;
+    let of = |code| xdata.iter().find(|t| t.code == code).map(|t| t.value.as_str());
+    assert_eq!(of(1003), Some(format!("{xref}|Frame").as_str()), "{r}");
+    assert_eq!(of(1000), Some(frame.as_str()), "text stays as written");
+}
+
 /// A damaged file with two layouts of one name gives both, each once.
 #[test]
 fn two_layouts_of_one_name_both_come() {

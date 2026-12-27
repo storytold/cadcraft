@@ -564,3 +564,72 @@ fn endblk_publishes_no_block_whose_xdata_names_a_layer_that_has_gone() {
     let result = s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "ENDBLK")))"# })).unwrap();
     assert!(s.doc().unwrap().block("BL").is_none(), "{result}");
 }
+
+/// The layer names of the drawing that read `étage` in some case of their letters.
+fn floors(d: &Drawing) -> Vec<&str> {
+    d.layers.iter().map(|l| l.name.as_str()).filter(|n| n.to_lowercase() == "étage").collect()
+}
+
+#[test]
+fn a_reference_differing_in_case_from_a_layer_is_not_written() {
+    codec();
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    let h = line(&mut s);
+    let error = s.execute("properties.set", &json!({ "handles": [h], "xdata": { "DEMOAPP": [[1003, "étage"]] } })).unwrap_err().to_string();
+    assert!(error.contains("Étage"), "{error}");
+    for code in [
+        r#"(entmake '((0 . "LINE") (10 0 0 0) (11 5 0 0) (-3 ("DEMOAPP" (1003 . "étage")))))"#,
+        r#"(entmod (append (entget (entlast)) '((-3 ("DEMOAPP" (1003 . "étage"))))))"#,
+    ] {
+        let result = s.execute("lisp", &json!({ "code": code })).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!((d.model.iter().count(), values(d, 1003).len()), (1, 0), "{code}: {result}");
+    }
+    assert_eq!(floors(s.doc().unwrap()), ["Étage"]);
+}
+
+#[test]
+fn what_comes_back_makes_no_second_spelling_of_a_layer() {
+    for (kept, restore) in [(false, "oops"), (false, "entdel"), (true, "oops"), (true, "entdel")] {
+        let context = format!("{kept}, {restore}");
+        let mut s = Session::new();
+        let h = line(&mut s);
+        if kept {
+            let handle = s.doc().unwrap().model.iter().next().unwrap().handle;
+            let extra = ForeignExtra { xdata: vec![tag(1001, "DEMOAPP"), tag(1003, "étage")], ..ForeignExtra::default() };
+            Arc::make_mut(&mut s.doc_mut().unwrap().foreign).entities.insert(handle, extra);
+        } else {
+            name_layer(&mut s, &h, "étage");
+        }
+        if restore == "oops" {
+            s.execute("erase", &json!({ "handles": [h] })).unwrap();
+        } else {
+            s.execute("lisp", &json!({ "code": "(setq e (entlast)) (entdel e)" })).unwrap();
+        }
+        s.execute("purge", &json!({})).unwrap();
+        s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+        if restore == "oops" {
+            s.execute("oops", &json!({})).unwrap();
+        } else {
+            s.execute("lisp", &json!({ "code": "(entdel e)" })).unwrap();
+        }
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.iter().count(), 1, "{context}");
+        assert_eq!(floors(d), ["Étage"], "{context}");
+    }
+}
+
+#[test]
+fn endblk_makes_no_second_spelling_of_a_members_layer() {
+    codec();
+    let mut s = Session::new();
+    let code = r#"(entmake '((0 . "BLOCK") (2 . "BL") (70 . 0) (10 0 0 0)))
+        (entmake '((0 . "LINE") (10 0 0 0) (11 5 0 0) (-3 ("DEMOAPP" (1003 . "étage")))))
+        (entmake '((0 . "LINE") (8 . "Étage") (10 0 0 0) (11 5 0 0)))
+        (entmake '((0 . "ENDBLK")))"#;
+    let result = s.execute("lisp", &json!({ "code": code })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.block("BL").is_some(), "{result}");
+    assert_eq!(floors(d), ["Étage"], "{result}");
+}

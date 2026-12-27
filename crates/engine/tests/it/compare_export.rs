@@ -113,13 +113,15 @@ const GRAY: Color = Color::Index(8);
 fn a_layer_is_made_for_an_xdata_reference_only_when_a_layer_can_have_the_name() {
     let mut s = compared();
     let line = s.doc().unwrap().model.iter().find(|e| e.kind.type_name() == "Line").unwrap().handle;
-    let xdata = [(1001, "DEMOAPP"), (1003, "a/b"), (1003, "Edge "), (1003, "Missing")];
+    s.doc_mut().unwrap().ensure_layer("Étage");
+    let xdata = [(1001, "DEMOAPP"), (1003, "a/b"), (1003, "Edge "), (1003, "Missing"), (1003, "étage")];
     let xdata: Vec<RawTag> = xdata.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
     s.doc_mut().unwrap().modify_entity(line, |e| e.common.xdata = xdata).unwrap();
     s.execute("compareexport", &json!({})).unwrap();
     let d = s.doc().unwrap();
     assert!(d.layer("Missing").is_some());
     assert!(d.layer("a/b").is_none() && d.layer("Edge ").is_none(), "{:?}", d.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert!(d.layer("Étage").is_some() && d.layer("étage").is_none(), "no second spelling of one name");
 }
 
 #[test]
