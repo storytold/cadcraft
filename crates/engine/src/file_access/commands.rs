@@ -128,6 +128,7 @@ pub const NO_FILES: &[&str] = &[
     "unisolateobjects",
     "xclip",
     "xclipframe",
+    "imageedit",
     "imageframe",
     "imagepositionlock",
     "imageadjust",

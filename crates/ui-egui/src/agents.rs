@@ -192,6 +192,13 @@ impl Agents {
         Arc::clone(&self.roots)
     }
 
+    /// The roots also apply to deferred UI file probes while the agent link serves requests:
+    /// an agent can inspect a later paint even after its command's thread-local scope ends.
+    /// The separate, unrestricted `--control` server has no agent link.
+    pub(crate) fn active_roots(&self) -> Option<Arc<AutomationRoots>> {
+        self.link.as_ref().and_then(|link| link.status().port).map(|_| self.roots())
+    }
+
     /// `ui.inspect`'s `agents`: the link's status, the flag and the switch.
     pub fn inspect(&self) -> Value {
         let mut v = serde_json::to_value(self.status()).unwrap_or_default();

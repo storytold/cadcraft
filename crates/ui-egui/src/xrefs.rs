@@ -50,7 +50,7 @@ pub(crate) fn close_palette(app: &mut CadApp) -> Result<Value, String> {
 
 /// A picked file inside the host drawing's folder is attached by its relative path, so the
 /// project folder can move.
-fn relative_to_host(app: &CadApp, picked: &str) -> String {
+pub(crate) fn relative_to_host(app: &CadApp, picked: &str) -> String {
     let host = app.session.state().ok().and_then(|st| st.path.clone());
     let dir = host.as_deref().and_then(|h| std::path::Path::new(h).parent());
     match dir.and_then(|d| std::path::Path::new(picked).strip_prefix(d).ok()) {

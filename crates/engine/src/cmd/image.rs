@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, Image, Raster};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 pub(crate) mod adjust;
@@ -46,17 +46,22 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("imageattach", "Raster Image Reference...", run_imageattach).alias(&["iat"]).params(
             "{path: PNG/JPEG/BMP/TIFF file (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
              (instead of reading `path`), at?: [x,y] lower-left corner (default 0,0), scale?: number (default 1: the image is one drawing unit \
-             wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), worldFile?: true (the .jgw, .pgw, .tfw, .bpw or .wld file \
-             beside the image file; not with `data`) | path of a world file (instead of `at`, `scale`, `width` and `rotation`: places the image by its coordinates, as they \
-             are, with no change of coordinate system), name? (default: the file name)} → {name, handle, path, pixels: [w, h], size: [w, h], \
-             worldFile?: the file read, at?: [x,y] the lower-left corner it gives, warnings?}",
+             wide), width?: width in drawing units (instead of `scale`), dpi?: positive resolution (instead of width/scale), \
+             autoDpi?: use file resolution with dpi as fallback, unitMm?: millimetres per drawing unit (default 1), rotation? (degrees), \
+             worldFile?: true (the .jgw, .pgw, .tfw, .bpw or .wld file beside the image; not with `data`) | path of a world file (instead of `at`, \
+             `scale`, `width`, DPI sizing and `rotation`: places the image by its coordinates, as they are, with no change of coordinate system), \
+             name? (default: the file name)} → {name, handle, path, pixels: [w, h], size: [w, h], worldFile?: the file read, \
+             at?: [x,y] the lower-left corner it gives, warnings?}",
         ),
         paste::spec(),
         adjust::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
+            .menu(&["Insert", "Raster Images"])
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
             .noundo(),
+        CommandSpec::new("imageedit", "Edit Raster Image", run_imageedit)
+            .params("{handle?, brightness?, contrast?, fade?, transparency?, clipping?, clip?, insert?, width?, height?, rotation?} → {handle}"),
         CommandSpec::new("imageframe", "Image Frame", run_imageframe)
             .params("{value?: 0|1|2} (none: report) → {value, message}")
             .transparent()
@@ -69,6 +74,102 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .interactive(|_| Ok(Box::new(ImagePositionLockM::default()))),
     ]
+}
+
+/// Move or adjust one image, retaining the source pixels and the other placements of its file.
+fn run_imageedit(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "imageedit";
+    let handles = super::targets(s, p)?;
+    let [h] = handles.as_slice() else { return Err(bad(CMD, "select exactly one image")) };
+    let h = *h;
+    let d = s.doc()?;
+    if d.space_of(h).as_ref() != Some(&s.space()) {
+        return Err(bad(CMD, "the image must be in the current space"));
+    }
+    let e = d.entity(h).ok_or_else(|| bad(CMD, "object not found"))?;
+    if d.layer(&e.common.layer).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h) {
+        return Err(bad(CMD, "the image is locked"));
+    }
+    let EntityKind::Image(old) = &e.kind else { return Err(bad(CMD, "object is not a raster image")) };
+    let mut image = old.clone();
+    let percent = |key: &str| -> Result<Option<u8>> {
+        p.get(key).map(|v| adjust::percent(v).ok_or_else(|| bad(CMD, format!("`{key}` must be a number between 0 and 100")))).transpose()
+    };
+    adjust::ImageSettings { brightness: percent("brightness")?, contrast: percent("contrast")?, fade: percent("fade")? }.write(&mut image);
+    if let Some(v) = p.get("transparency") {
+        let enabled = v.as_bool().ok_or_else(|| bad(CMD, "`transparency` must be boolean"))?;
+        if enabled {
+            image.display |= 8;
+        } else {
+            image.display &= !8;
+        }
+    }
+    if let Some(v) = p.get("clipping") {
+        image.clipping = v.as_bool().ok_or_else(|| bad(CMD, "`clipping` must be boolean"))?;
+    }
+    if let Some(v) = p.get("clip") {
+        let clip = v.as_array().filter(|v| v.len() <= 100_000).ok_or_else(|| bad(CMD, "`clip` must be an array of at most 100000 points"))?;
+        image.clip = clip.iter().map(point_value).collect::<Option<Vec<_>>>().ok_or_else(|| bad(CMD, "`clip` must contain finite points"))?;
+        if image.clip.len() == 1 {
+            return Err(bad(CMD, "a clip needs two opposite corners or a polygon"));
+        }
+    }
+    if let Some(v) = p.get("insert") {
+        let a = v.as_array().filter(|a| (2..=3).contains(&a.len())).ok_or_else(|| bad(CMD, "`insert` must be [x,y] or [x,y,z]"))?;
+        let xy = point_value(v).ok_or_else(|| bad(CMD, "`insert` must contain finite coordinates"))?;
+        let z = if a.len() == 3 { a[2].as_f64().filter(|z| z.is_finite()).ok_or_else(|| bad(CMD, "invalid Z coordinate"))? } else { image.insert.z };
+        image.insert = xy.to3(z);
+    }
+    let positive = |key: &str| -> Result<Option<f64>> {
+        p.get(key)
+            .map(|v| v.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| bad(CMD, format!("`{key}` must be a positive finite number"))))
+            .transpose()
+    };
+    let (width, height) = (positive("width")?, positive("height")?);
+    if let Some(width) = width {
+        let factor = width / (image.size.x * image.u.xy().len());
+        if !factor.is_normal() || factor <= 0.0 {
+            return Err(bad(CMD, "invalid image width"));
+        }
+        image.u = image.u * factor;
+        if height.is_none() {
+            image.v = image.v * factor;
+        }
+    }
+    if let Some(height) = height {
+        let factor = height / (image.size.y * image.v.xy().len());
+        if !factor.is_normal() || factor <= 0.0 {
+            return Err(bad(CMD, "invalid image height"));
+        }
+        image.v = image.v * factor;
+    }
+    if let Some(v) = p.get("rotation") {
+        let deg = v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(CMD, "`rotation` must be finite"))?;
+        let angle = deg.rem_euclid(360.0).to_radians() - image.u.y.atan2(image.u.x);
+        let (sin, cos) = angle.sin_cos();
+        let rotate = |v: Vec3| Vec3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, v.z);
+        image.u = rotate(image.u);
+        image.v = rotate(image.v);
+    }
+    let u = image.u.xy() * image.size.x;
+    let v = image.v.xy() * image.size.y;
+    let o = image.insert.xy();
+    if ![o, o + u, o + v, o + u + v].iter().all(|q| q.is_finite())
+        || !u.len().is_normal()
+        || !v.len().is_normal()
+        || !image.u.z.is_finite()
+        || !image.v.z.is_finite()
+    {
+        return Err(bad(CMD, "the image placement is not drawable"));
+    }
+    // IMLOCK protects geometry, while display adjustments remain available.
+    if image_lock::is_locked(e) && !image_lock::same_placement_exactly(old, &image) {
+        return Err(image_lock::refusal(&[h]));
+    }
+    if image != *old {
+        s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::Image(image))?;
+    }
+    Ok(json!({"handle": h.hex()}))
 }
 
 /// Whether `ext` (lower case, no dot) is an image file type IMAGEATTACH reads.
@@ -741,33 +842,24 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     if path.len() > MAX_PATH {
         return Err(bad(ID, "`path` is too long"));
     }
-    let world = p.get("worldFile").filter(|v| !matches!(v, Value::Null | Value::Bool(false)));
-    if world.is_some()
-        && let Some(key) = ["at", "scale", "width", "rotation"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
-    {
-        return Err(bad(ID, format!("`{key}` can't be given with `worldFile`, which places the image")));
-    }
-    if world == Some(&Value::Bool(true)) && p.get("data").is_some() {
-        return Err(bad(ID, "with `data`, `worldFile` must be the path of the world file"));
-    }
-    let place = match world {
-        Some(which) => Place::World(which),
-        None => Place::Given(placement(p)?),
-    };
+    let place = requested_place(p)?;
     if p.get("name").is_some_and(|n| !(n.is_null() || n.is_string())) {
         return Err(bad(ID, "`name` must be text"));
     }
     let raster = pixels(s, p, &path)?;
     let (w, h) = (f64::from(raster.width()), f64::from(raster.height()));
-    let (frame, placed) = match place {
-        Place::Given(place) => (place.frame(w, h)?, None),
+    let (frame, placed, used_dpi) = match place {
+        Place::Given(mut place, dpi) => {
+            let used_dpi = dpi.map(|sizing| apply_physical_sizing(&mut place, &raster, w, sizing));
+            (place.frame(w, h)?, None, used_dpi)
+        }
         Place::World(which) => {
             let placed = world::place(s.state()?.path.as_deref(), &path, which, w, h)?;
             // After the world file is read, so that a change up to then is seen.
             if p.get("data").is_none() {
                 check_unchanged(s, &path)?;
             }
-            (placed.frame, Some(placed))
+            (placed.frame, Some(placed), None)
         }
     };
     let wanted = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
@@ -783,6 +875,9 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.doc_mut()?.rasters.insert(&path, raster);
     let handle = s.add_entity(EntityKind::Image(image))?;
+    if let Some(message) = used_dpi {
+        s.echo(message);
+    }
     let mut r = json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": frame.size });
     if let Some(placed) = placed {
         r["worldFile"] = json!(placed.file);
@@ -810,7 +905,27 @@ struct Frame {
 /// What places the image: a world file (`worldFile`), or the caller's numbers.
 enum Place<'a> {
     World(&'a Value),
-    Given(Placement),
+    Given(Placement, Option<PhysicalSizing>),
+}
+
+/// The fallback DPI, whether to read the file's DPI, and millimetres per drawing unit.
+type PhysicalSizing = (f64, bool, f64);
+
+fn requested_place(p: &Value) -> Result<Place<'_>> {
+    let world = p.get("worldFile").filter(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    if let Some(which) = world {
+        if let Some(key) =
+            ["at", "scale", "width", "rotation", "dpi", "autoDpi", "unitMm"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+        {
+            return Err(bad(ID, format!("`{key}` can't be given with `worldFile`, which places the image")));
+        }
+        if which == &Value::Bool(true) && p.get("data").is_some() {
+            return Err(bad(ID, "with `data`, `worldFile` must be the path of the world file"));
+        }
+        Ok(Place::World(which))
+    } else {
+        Ok(Place::Given(placement(p)?, physical_sizing(p)?))
+    }
 }
 
 /// Refuse a world file for an image the drawing loaded earlier whose file holds another picture now: the drawing still
@@ -826,6 +941,42 @@ fn check_unchanged(s: &Session, path: &str) -> Result<()> {
         return Ok(());
     }
     Err(bad(ID, format!("{path}: the file has changed since this drawing loaded it; save the drawing and open it again, then attach the image")))
+}
+
+/// Opt-in physical sizing. Existing calls without DPI keep their one-unit default.
+fn physical_sizing(p: &Value) -> Result<Option<PhysicalSizing>> {
+    let Some(value) = p.get("dpi") else {
+        if p.get("autoDpi").is_some() || p.get("unitMm").is_some() {
+            return Err(bad(ID, "`dpi` is required for physical sizing"));
+        }
+        return Ok(None);
+    };
+    if p.get("width").is_some() || p.get("scale").is_some() {
+        return Err(bad(ID, "use dpi or width/scale, not both"));
+    }
+    let positive = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n > 0.0);
+    let fallback = positive(value).ok_or_else(|| bad(ID, "`dpi` must be positive"))?;
+    let automatic = match p.get("autoDpi") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(ID, "`autoDpi` must be boolean"))?,
+    };
+    let unit_mm = p.get("unitMm").map_or(Some(1.0), positive).ok_or_else(|| bad(ID, "`unitMm` must be positive"))?;
+    Ok(Some((fallback, automatic, unit_mm)))
+}
+
+/// The horizontal file resolution determines the width; drawing pixels stay square.
+fn apply_physical_sizing(place: &mut Placement, raster: &Raster, w: f64, (fallback, automatic, unit_mm): PhysicalSizing) -> String {
+    let metadata = if automatic { raster.dpi() } else { None };
+    let resolution = metadata.map_or(fallback, |d| d[0]);
+    place.width = w / resolution * 25.4 / unit_mm;
+    let source = if metadata.is_some() {
+        "file metadata"
+    } else if automatic {
+        "fallback"
+    } else {
+        "specified resolution"
+    };
+    format!("Image resolution: {resolution:.2} DPI ({source})")
 }
 
 /// Where and how large IMAGEATTACH puts the image.
@@ -911,39 +1062,56 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
 }
 
-fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
-    let host = s.state()?.path.clone();
-    let d = s.doc()?;
-    // Per file: its definition name and how many images show it.
+/// One referenced raster file, derived exclusively from the in-memory drawing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageReference {
+    pub name: String,
+    pub path: String,
+    pub references: usize,
+    pub pixels: Option<[u32; 2]>,
+}
+
+/// The file references and their loaded pixels, without touching the filesystem.
+pub fn image_references(d: &Drawing) -> Vec<ImageReference> {
     let mut uses: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
     for i in images(d) {
         uses.entry(i.path.as_str()).or_insert((i.name.as_str(), 0)).1 += 1;
     }
-    let rows: Vec<Value> = paths(d)
-        .iter()
+    paths(d)
+        .into_iter()
         .map(|path| {
             let (name, references) = uses.get(path.as_str()).copied().unwrap_or_default();
-            let mut row = describe(d, path, host.as_deref());
-            row["name"] = json!(name);
-            row["references"] = json!(references);
-            row
+            let pixels = d.rasters.get(&path).map(|r| [r.width(), r.height()]);
+            ImageReference { name: name.to_string(), path, references, pixels }
+        })
+        .collect()
+}
+
+/// Resolve an image through the same drawing-relative search and read roots as IMAGE.
+/// This can touch network drives; the UI calls it on a background thread.
+pub fn image_file_found_at(path: &str, host: Option<&str>) -> Option<String> {
+    super::blocks::xref::find_file(path, host).map(|f| f.to_string_lossy().into_owned())
+}
+
+fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
+    let host = s.state()?.path.clone();
+    let rows: Vec<Value> = image_references(s.doc()?)
+        .into_iter()
+        .map(|row| {
+            let found_at = image_file_found_at(&row.path, host.as_deref());
+            let status = match (row.pixels, &found_at) {
+                (Some(_), _) => "Loaded",
+                (None, None) => "Not Found",
+                // The file is there but could not be read as an image.
+                (None, Some(_)) => "Not loaded",
+            };
+            json!({
+                "name": row.name, "path": row.path, "references": row.references,
+                "foundAt": found_at, "status": status, "pixels": row.pixels
+            })
         })
         .collect();
     Ok(json!({ "images": rows }))
-}
-
-/// The state of image file `path` of drawing `d` (saved at `host`): where it is and whether its
-/// pixels are loaded.
-fn describe(d: &Drawing, path: &str, host: Option<&str>) -> Value {
-    let loaded = d.rasters.get(path);
-    let found_at = super::blocks::xref::find_file(path, host).map(|f| f.to_string_lossy().into_owned());
-    let status = match (loaded, &found_at) {
-        (Some(_), _) => "Loaded",
-        (None, None) => "Not Found",
-        // The file is there but could not be read as an image.
-        (None, Some(_)) => "Not loaded",
-    };
-    json!({ "path": path, "foundAt": found_at, "status": status, "pixels": loaded.map(|r| json!([r.width(), r.height()])) })
 }
 
 // ---------------- image position lock ----------------

@@ -41,7 +41,7 @@ impl ImageSettings {
     pub(crate) fn common(s: &Session, hs: &[Handle]) -> Option<Self> {
         hs.iter().filter_map(|h| image(s, *h)).map(Self::of).reduce(Self::shared)
     }
-    fn write(self, i: &mut Image) {
+    pub(super) fn write(self, i: &mut Image) {
         for (new, to) in [(self.brightness, &mut i.brightness), (self.contrast, &mut i.contrast), (self.fade, &mut i.fade)] {
             if let Some(v) = new {
                 *to = v.min(100);
