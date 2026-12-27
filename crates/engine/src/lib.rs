@@ -552,10 +552,10 @@ impl Session {
             common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
         }
         // Text, dimensions, multileaders, hatches and block references of annotative styles are
-        // annotative, supporting the current annotation scale.
+        // annotative, supporting the annotation scale of the view they are made in.
         let d = self.doc()?;
         if d.annotative_by_style(&kind) {
-            common.anno_scales = vec![d.current_anno_scale()];
+            common.anno_scales = vec![self.state()?.new_anno_scale()];
         }
         // Lines, arcs, circles, points, polylines and 2D solids take the current 3D thickness
         // (THICKNESS). RECTANG sets its own, and text never takes it.

@@ -243,7 +243,8 @@ struct Call<'a> {
     tag: Option<String>,
     dim_vars: DimVars,
     prep: Prepared,
-    anno_scale: AnnoScale,
+    /// With `annotative: true`: the annotation scale each object then supports.
+    anno_scales: HashMap<Handle, AnnoScale>,
     /// The scale the call's viewports take, when it is theirs to take.
     viewport_scale: Option<f64>,
 }
@@ -538,7 +539,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(left_out.result(0, &[]));
     }
     let prep = Prepared::new(d, p, &hs);
-    let anno_scale = d.current_anno_scale();
+    let anno_scales = if p.get("annotative").and_then(Value::as_bool) == Some(true) {
+        let st = s.state()?;
+        hs.iter().map(|h| (*h, st.anno_scale_for(*h))).collect()
+    } else {
+        HashMap::new()
+    };
     let c = Call {
         hatch_lines,
         p,
@@ -552,7 +558,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         tag,
         dim_vars,
         prep,
-        anno_scale,
+        anno_scales,
         viewport_scale,
     };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
@@ -759,11 +765,14 @@ fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: 
 /// scale, transparency, thickness and visibility.
 fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
     let p = c.p;
-    // Annotative: Yes supports the current annotation scale; No drops every scale.
+    // Annotative: Yes supports the annotation scale of the view it is edited in; No drops every scale.
     if let Some(a) = p.get("annotative").and_then(Value::as_bool)
         && cadcraft_doc::can_be_annotative(&e.kind)
     {
-        cadcraft_doc::set_annotative(e, a, &c.anno_scale);
+        match c.anno_scales.get(&e.handle) {
+            Some(scale) if a => cadcraft_doc::set_annotative(e, true, scale),
+            _ => cadcraft_doc::set_annotative(e, false, &AnnoScale::unit()),
+        }
         if let EntityKind::Dimension(dm) = &mut e.kind {
             dm.block = None;
         }

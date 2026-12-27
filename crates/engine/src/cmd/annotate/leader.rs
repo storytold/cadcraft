@@ -371,9 +371,8 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
     if let (true, Some(t)) = (z.annotative, annotation)
         && matches!(s.doc()?.entity(t).map(|e| &e.kind), Some(EntityKind::MText(_)))
     {
-        let d = s.doc_mut()?;
-        let cur = d.current_anno_scale();
-        d.modify_entity(t, |e| cadcraft_doc::set_annotative(e, true, &cur))?;
+        let scale = s.state()?.new_anno_scale();
+        s.doc_mut()?.modify_entity(t, |e| cadcraft_doc::set_annotative(e, true, &scale))?;
     }
     Ok(std::iter::once(leader).chain(annotation).collect())
 }

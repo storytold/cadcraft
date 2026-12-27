@@ -235,6 +235,20 @@ impl DocState {
     pub fn anno_view(&self) -> Option<f64> {
         self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
     }
+    /// The annotation scale `h` supports when it becomes annotative now: that of a new object
+    /// ([`DocState::new_anno_scale`]), or the current one for an object on a sheet, which no
+    /// viewport shows.
+    pub fn anno_scale_for(&self, h: Handle) -> cadcraft_doc::AnnoScale {
+        if self.doc.model.contains(h) { self.new_anno_scale() } else { self.doc.current_anno_scale() }
+    }
+    /// The annotation scale an object made now supports: in the active MSPACE
+    /// viewport the scale of the drawing's list that has the viewport's ratio, so the viewport
+    /// shows it; elsewhere, and in a viewport at a ratio the list doesn't have, the current one.
+    pub fn new_anno_scale(&self) -> cadcraft_doc::AnnoScale {
+        let current = self.doc.current_anno_scale();
+        let Some(view) = self.anno_view().filter(|f| !current.has_factor(*f)) else { return current };
+        self.doc.scales.iter().find(|s| s.is_valid() && s.has_factor(view)).cloned().unwrap_or(current)
+    }
     /// The drawing to pick and select in ([`crate::select`]): the drawing itself, or, inside an
     /// MSPACE viewport that draws annotative objects otherwise than the current annotation scale
     /// does, a copy whose current annotation scale is the viewport's, so they are hit where the

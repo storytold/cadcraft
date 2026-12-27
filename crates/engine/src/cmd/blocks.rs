@@ -409,14 +409,14 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     let r = make_block(s, &name, base, &hs, keep, description)?;
     // An annotative block: its references (the converted selection too) are annotative.
     if bool_or(p, "annotative", false) {
+        let scale = s.state()?.new_anno_scale();
         let d = s.doc_mut()?;
-        let cur = d.current_anno_scale();
         let key = block_entry(d, &name).map(|(key, _)| key.clone());
         if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {
-            d.modify_entity(h, |e| cadcraft_doc::set_annotative(e, true, &cur))?;
+            d.modify_entity(h, |e| cadcraft_doc::set_annotative(e, true, &scale))?;
         }
     }
     Ok(json!({ "block": name, "insert": r.map(|h| h.hex()) }))
