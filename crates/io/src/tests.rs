@@ -396,6 +396,133 @@ fn entity_groups_after_the_entitys_own_subclass_marker_are_read() {
     }
 }
 
+/// Common groups written after the entity's geometry, or split between AcDbEntity and the
+/// entity's own subclass, are read for the types whose own data does not use the codes (#2856);
+/// an MTEXT's column width (48) stays its own.
+#[test]
+fn entity_groups_anywhere_in_a_plain_record_are_read() {
+    let common = "62\n3\n370\n50\n6\nDASHED\n48\n2\n380\n1\n";
+    let after = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n100\n{marker}\n{own}8\nDzialki\n{common}");
+    let split = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n8\nDzialki\n100\n{marker}\n{common}{own}");
+    let point = "10\n0\n20\n0\n30\n0\n";
+    let line = format!("{point}11\n1\n21\n1\n31\n0\n");
+    let circle = format!("{point}40\n1\n");
+    let mut records = Vec::new();
+    for layout in [&after as &dyn Fn(&str, &str, &str) -> String, &split] {
+        records.push(layout("LINE", "AcDbLine", &line));
+        records.push(layout("CIRCLE", "AcDbCircle", &circle));
+        records.push(layout("ARC", "AcDbCircle", &format!("{circle}100\nAcDbArc\n50\n0\n51\n90\n")));
+        records.push(layout("TEXT", "AcDbText", &format!("{circle}1\nA\n100\nAcDbText\n")));
+        records.push(layout("INSERT", "AcDbBlockReference", &format!("2\nB\n{point}")));
+        records.push(layout("POINT", "AcDbPoint", point));
+        records.push(layout("INSERT", "AcDbMInsertBlock", &format!("2\nB\n{point}70\n2\n71\n3\n44\n5\n45\n5\n")));
+        records.push(layout("LWPOLYLINE", "AcDbPolyline", "90\n2\n70\n0\n10\n0\n20\n0\n10\n1\n20\n1\n"));
+    }
+    let mtext = format!("0\nMTEXT\n100\nAcDbEntity\n8\nDzialki\n100\nAcDbMText\n{circle}1\nA\n75\n1\n76\n1\n48\n5\n49\n1\n62\n3\n");
+    // A colour or plot style set inside AcDbEntity wins over a later one, with the layer inside too or not.
+    let inside = format!(
+        "0\nLINE\n100\nAcDbEntity\n8\nDzialki\n62\n3\n380\n1\n100\nAcDbLine\n{line}420\n255\n380\n0\n0\nLINE\n100\nAcDbEntity\n62\n3\n380\n1\n100\nAcDbLine\n8\nDzialki\n420\n255\n380\n0\n{line}"
+    );
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{}{inside}{mtext}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let read: Vec<_> = d.model.iter().collect();
+    assert_eq!(read.len(), records.len() + 3);
+    let (last, read) = read.split_last().unwrap();
+    let (plain, inside) = read.split_at(records.len());
+    for (n, e) in plain.iter().enumerate() {
+        let c = &e.common;
+        let got = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale, c.plot_style.as_str());
+        assert_eq!(got, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 2.0, "ByBlock"), "{n} {}", e.kind.type_name());
+    }
+    for e in inside {
+        let c = &e.common;
+        assert_eq!((c.layer.as_str(), c.color, c.plot_style.as_str()), ("Dzialki", Color::from_aci(3), "ByBlock"), "inside AcDbEntity");
+    }
+    assert_eq!((last.common.color, last.common.ltscale), (Color::ByLayer, 1.0), "the MTEXT's own groups");
+}
+
+/// A record that owns the ones after it (an INSERT its ATTRIBs, a POLYLINE its VERTEXes) takes
+/// no common group from them.
+#[test]
+fn entity_groups_do_not_reach_into_the_next_record() {
+    let head = |kind: &str, marker: &str| format!("0\n{kind}\n100\nAcDbEntity\n8\nOwn\n100\n{marker}\n10\n0\n20\n0\n30\n0\n");
+    let other = "100\nAcDbEntity\n8\nOther\n62\n3\n370\n50\n48\n2\n380\n1\n";
+    let insert = format!(
+        "{}66\n1\n2\nB\n0\nATTRIB\n{other}100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n0\nSEQEND\n{other}",
+        head("INSERT", "AcDbBlockReference")
+    );
+    let polyline = format!(
+        "{}66\n1\n70\n0\n0\nVERTEX\n{other}100\nAcDbVertex\n100\nAcDb2dVertex\n10\n0\n20\n0\n0\nVERTEX\n{other}100\nAcDbVertex\n100\nAcDb2dVertex\n10\n1\n20\n1\n0\nSEQEND\n{other}",
+        head("POLYLINE", "AcDb2dPolyline")
+    );
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{insert}{polyline}0\nENDSEC\n0\nEOF\n");
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    assert_eq!(d.model.iter().count(), 2);
+    for e in d.model.iter() {
+        let c = &e.common;
+        let got = (c.layer.as_str(), c.color, c.lineweight, c.ltscale, c.plot_style.as_str());
+        let plain = Common::default();
+        assert_eq!(got, ("Own", Color::ByLayer, plain.lineweight, 1.0, plain.plot_style.as_str()), "{}", e.kind.type_name());
+    }
+}
+
+/// An application-defined group (`102 {` to `102 }`) holds the application's own codes. They are
+/// not the entity's colour or plot style, and a 100 among them does not end its common groups.
+#[test]
+fn application_group_codes_are_not_common_groups() {
+    let line = |prefix: &str, late: &str| format!("0\nLINE\n100\nAcDbEntity\n{prefix}8\nOwn\n100\nAcDbLine\n10\n0\n20\n0\n11\n1\n21\n1\n{late}");
+    let app = |groups: &str| format!("102\n{{APP\n{groups}102\n}}\n");
+    let records = [
+        line(&app("62\n1\n"), "62\n3\n"),
+        line(&format!("{}62\n3\n", app("62\n1\n")), ""),
+        line(&format!("{}62\n3\n380\n1\n", app("100\nOther\n")), ""),
+        line(&format!("62\n3\n{}", app("380\n1\n")), ""),
+    ];
+    let text = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let read: Vec<_> = d.model.iter().map(|e| (e.common.color, e.common.plot_style.as_str())).collect();
+    let (own_colour, none) = (Color::from_aci(3), Common::default().plot_style);
+    assert_eq!(read, [(own_colour, none.as_str()), (own_colour, none.as_str()), (own_colour, "ByBlock"), (own_colour, none.as_str())]);
+}
+
+/// Nor are they an ATTRIB's own layer, colour, linetype, lineweight or visibility.
+#[test]
+fn application_group_codes_are_not_an_attributes_own_properties() {
+    let app = "102\n{APP\n8\nTheirs\n6\nTHEIRS\n62\n1\n370\n50\n60\n1\n102\n}\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nHost\n2\nB\n10\n0\n20\n0\n66\n1\n0\nATTRIB\n100\nAcDbEntity\n{app}8\nOwn\n\
+         100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n0\nSEQEND\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let insert = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    let a = &insert.attribs[0];
+    assert_eq!((a.props.layer.as_deref(), a.props.color, a.props.linetype.as_deref(), a.props.lineweight), (Some("Own"), None, None, None));
+    assert!(!a.modes.hidden);
+}
+
+/// An ATTRIB's colour or lineweight written where it is not read leaves its definition's, not an
+/// explicit ByLayer.
+#[test]
+fn an_attributes_unread_colour_and_lineweight_are_not_overrides() {
+    let attrib =
+        |late: &str| format!("0\nATTRIB\n100\nAcDbEntity\n8\nOwn\n100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n{late}");
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nHost\n2\nB\n10\n0\n20\n0\n66\n1\n{}{}0\nSEQEND\n0\nENDSEC\n0\nEOF\n",
+        attrib("62\n3\n370\n50\n"),
+        attrib("420\n255\n"),
+    );
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let insert = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    assert_eq!(insert.attribs.len(), 2);
+    for a in &insert.attribs {
+        assert_eq!((a.props.layer.as_deref(), a.props.color, a.props.lineweight), (Some("Own"), None, None));
+    }
+}
+
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
 #[test]
 fn repeated_sortents_tables_use_the_last() {
@@ -1163,6 +1290,7 @@ fn pdf_layout_one_to_one_with_viewport() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -1541,6 +1669,7 @@ fn viewport_frozen_layers_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -1732,6 +1861,7 @@ fn frozen_vp_dxf() -> (Drawing, Vec<(String, String)>) {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     });
@@ -1879,6 +2009,7 @@ fn viewport_layer_colors_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -5629,19 +5760,46 @@ fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
 }
 
+/// New CLASS records name the application of their type in DXF (raster images; multileaders and
+/// wipeouts, #4450), and the generic one in the text for the DWG writer.
 #[test]
-fn raster_class_applications_in_dxf_and_dwg_bridge() {
+fn class_applications_in_dxf_and_dwg_bridge() {
     let mut d = Drawing::new_imperial();
     let image = Image { path: "logo.png".into(), ..Image::default() };
-    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0)];
+    let mleader = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        landing: Vec3::new(10.0, 5.0, 0.0),
+        dogleg: 2.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: None,
+    };
+    for kind in [EntityKind::Image(image), EntityKind::Wipeout(Wipeout { boundary }), EntityKind::MLeader(mleader)] {
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    d.header.set_i64("WIPEOUTFRAME", 0);
 
+    let wipeout = "WipeOut|ACAD Express Tool|www.autodesk.com";
+    let applications = [
+        ("IMAGE", "ISM"),
+        ("IMAGEDEF", "ISM"),
+        ("IMAGEDEF_REACTOR", "ISM"),
+        ("RASTERVARIABLES", "ISM"),
+        ("MULTILEADER", "ACDB_MLEADER_CLASS"),
+        ("MLEADERSTYLE", "ACDB_MLEADERSTYLE_CLASS"),
+        ("WIPEOUT", wipeout),
+        ("WIPEOUTVARIABLES", wipeout),
+    ];
     let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
-    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+    for (text, to_dwg) in [(dxf_2018(&d), false), (bridge, true)] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
-        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
-            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        for (name, application) in applications {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap_or_else(|| panic!("no CLASS {name}"));
+            assert_eq!(group(class, "3"), Some(if to_dwg { "ObjectDBX Classes" } else { application }), "CLASS {name}");
         }
     }
 }
@@ -5725,6 +5883,71 @@ fn proxy_file() -> Vec<u8> {
         ],
     );
     pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes()
+}
+
+/// #4449: a raster class read with the generic application is saved to DXF with `ISM` instead. The
+/// places of the classes, which number the proxies' classes, and every other record stay as read.
+#[test]
+fn source_raster_classes_name_the_imaging_module() {
+    const RASTER: [&str; 4] = ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"];
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    // Each record as (type, application), then the class each proxy numbers.
+    let table = |pairs: &[(String, String)]| -> (Vec<(String, String)>, Vec<String>) {
+        let classes: Vec<(String, String)> =
+            dxf_records(pairs, "CLASS").iter().map(|r| (group(r, "1").unwrap().to_string(), group(r, "3").unwrap().to_string())).collect();
+        let number =
+            |r: &[(String, String)]| r.iter().skip_while(|q| !q.1.starts_with("AcDbProxy")).find(|q| q.0 == "91").unwrap().1.parse::<usize>();
+        let proxies = ["ACAD_PROXY_OBJECT", "ACAD_PROXY_ENTITY"].iter().flat_map(|k| dxf_records(pairs, k));
+        let of = proxies.map(|r| classes[number(r).unwrap() - 500].0.clone()).collect();
+        (classes, of)
+    };
+    for (source, saved) in [("ObjectDBX Classes", "ISM"), ("ACME Imaging", "ACME Imaging")] {
+        // The raster classes go between VISUALSTYLE and WIDGETX, whose proxies then number 505.
+        let mut pairs = dxf_pairs(&String::from_utf8(proxy_file()).unwrap());
+        let widget = pairs.iter().position(|q| q.0 == "1" && q.1 == "WIDGETX").unwrap() - 1;
+        let raster = RASTER
+            .iter()
+            .flat_map(|n| [p("0", "CLASS"), p("1", n), p("2", "AcDbRaster"), p("3", source), p("90", "0"), p("280", "0"), p("281", "0")]);
+        pairs.splice(widget..widget, raster);
+        pairs.iter_mut().filter(|q| q.0 == "91" && q.1 == "501").for_each(|q| q.1 = "505".to_string());
+        let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+        let d = read(&bytes, "p.dxf").unwrap();
+        let (classes, proxies) = table(&dxf_pairs(&write_dxf(&d)));
+        let app = |n: &str| if RASTER.contains(&n) { saved } else { "ObjectDBX Classes" };
+        let want: Vec<(String, String)> =
+            ["VISUALSTYLE"].iter().chain(&RASTER).chain(&["WIDGETX"]).map(|n| (n.to_string(), app(n).to_string())).collect();
+        assert_eq!(classes[..want.len()], want, "source application {source}");
+        assert_eq!(proxies, ["VISUALSTYLE", "WIDGETX", "WIDGETX"], "source application {source}");
+        // What goes to the DWG writer keeps the names as read.
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+        let kept = table(&dxf_pairs(&bridge)).0;
+        let applications: Vec<&str> = kept.iter().filter(|c| RASTER.contains(&c.0.as_str())).map(|c| c.1.as_str()).collect();
+        assert_eq!(applications, [source; 4], "for the DWG writer");
+    }
+}
+
+/// #4449: the same without proxies, when the class comes with a kept object: an IMAGEDEF that no
+/// image uses, in a dictionary entry CADCraft doesn't model.
+#[test]
+fn a_kept_image_definition_names_the_imaging_module() {
+    let mut pairs = dxf_pairs(&write_dxf(&Drawing::new_metric()));
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    let classes = pairs.iter().position(|q| q.1 == "CLASSES").unwrap() + 1;
+    pairs.splice(classes..classes, [p("0", "CLASS"), p("1", "IMAGEDEF"), p("2", "AcDbRasterImageDef"), p("3", "ObjectDBX Classes")]);
+    let nod = pairs.iter().position(|q| q.1 == "OBJECTS").unwrap() + 1;
+    let nod_handle = pairs[nod + 1].1.clone();
+    let entries = nod + pairs[nod..].iter().position(|q| q.0 == "281").unwrap() + 1;
+    pairs.splice(entries..entries, [p("3", "SCANS"), p("350", "AAA1")]);
+    let end = nod + pairs[nod..].iter().position(|q| q.1 == "ENDSEC").unwrap();
+    pairs.splice(end..end, [p("0", "IMAGEDEF"), p("5", "AAA1"), p("330", &nod_handle), p("100", "AcDbRasterImageDef"), p("1", "scan.png")]);
+    let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+    let saved = dxf_pairs(&write_dxf(&read(&bytes, "scan.dxf").unwrap()));
+    assert_eq!(dxf_records(&saved, "IMAGEDEF").len(), 1, "the definition is kept");
+    let applications: Vec<_> =
+        dxf_records(&saved, "CLASS").iter().filter(|r| group(r, "1") == Some("IMAGEDEF")).map(|r| group(r, "3").unwrap().to_string()).collect();
+    assert_eq!(applications, ["ISM"]);
 }
 
 /// #3229: a file with a proxy object in the 2010 layout (as the DWG bridge brings it from a 2010

@@ -78,8 +78,9 @@ filled in only while the drawing they came from stays the open one.
 
 In the open app `{last}` is the last value in a handle field of a command's result that reads
 as a handle. Headless also checks that the object exists in the drawing; here the drawing is
-the app's, so a result that lists names in such a field (the block names of `drawing.inspect`,
-for one) can replace the handle, or join an `append_to` group. Chain from the command that made the object.
+the app's, so a name listed in such a field can count as one too. The block names of
+`drawing.inspect`, for example, can join an `append_to` group, but they leave `{last}` as it was, as
+that command only reports. Chain from the command that made the object.
 
 Only the drawings, `--save` and `--export` paths are made absolute. A path inside a `--cmd`, a
 `--commands` entry or a script is the app's to resolve, in its own folder, so give those absolute. The app uses its

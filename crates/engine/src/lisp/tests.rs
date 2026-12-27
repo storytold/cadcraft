@@ -969,6 +969,48 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// The groups of an application-defined group (`102 "{..."` to `102 "}"`) in a list are the
+/// application's: they are not the entity's visibility or colour, whether they stand before or
+/// after the entity's own marker. A group 60 outside one still hides the entity.
+#[test]
+fn application_groups_in_an_entity_list_are_not_common_groups() {
+    let mut s = session();
+    let line = |app: &str| {
+        format!("(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") {app} (100 . \"AcDbLine\") (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))")
+    };
+    let made = |s: &mut Session| s.doc().unwrap().model.iter().last().unwrap().handle;
+    let inside = "(102 . \"{APP\") (60 . 1) (62 . 3) (102 . \"}\")";
+    // After the entity's own marker.
+    ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") (100 . \"AcDbLine\") (102 . \"{APP\") (60 . 1) (62 . 3) (102 . \"}\") (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))",
+    );
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible, "a 60 inside an application group does not hide the entity");
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer, "nor does its 62 colour it");
+    // Before it, inside AcDbEntity.
+    ok(&mut s, &line(inside));
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible);
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer);
+    // Outside an application group the late 60 is read.
+    ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") (100 . \"AcDbLine\") (102 . \"{APP\") (62 . 3) (102 . \"}\") (60 . 1) (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))",
+    );
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(!c.visible, "a 60 after the group still counts");
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer);
+    // entmod takes the same list the same way.
+    ok(&mut s, "(setq d (entget (entlast)))");
+    ok(&mut s, "(entmod (append (subst (cons 60 0) (assoc 60 d) d) '((100 . \"AcDbLine\") (102 . \"{APP\") (60 . 1) (102 . \"}\"))))");
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible, "an entmod's 60 inside an application group does not hide the entity");
+}
+
 /// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
 #[test]
 fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
@@ -2790,10 +2832,103 @@ fn menucmd_and_grtext_are_defined() {
     assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
     assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
     assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
-    // DIESEL is not evaluated: nil, and the command line says why.
-    s.log.clear();
-    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
-    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
+}
+
+/// What `(menucmd "M=...")` gives for `expr`.
+fn macro_value(s: &mut Session, expr: &str) -> String {
+    let quoted = expr.replace('\\', "\\\\").replace('"', "\\\"");
+    let shown = ok(s, &format!("(menucmd \"M={quoted}\")"));
+    shown[1..shown.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
+}
+
+/// #3002: the values and the examples of Autodesk's guide.
+#[test]
+fn menucmd_evaluates_macro_expressions() {
+    let mut s = session();
+    ok(
+        &mut s,
+        "(progn (setvar \"USERS1\" \"PART12\") (setvar \"USERR1\" 2.5) (setenv \"CADCRAFT_TEST_3002\" \"set\") (setenv \" CADCRAFT_TEST_3002 \" \"blanks\"))",
+    );
+    let cases = [
+        ("Layer: $(getvar, clayer).", "Layer: 0."),
+        // Quoted text is copied, not evaluated.
+        ("\"$(getvar,clayer)=\"\"\"$(getvar,clayer)\"\"\"\"", "$(getvar,clayer)=\"0\""),
+        ("$(+,$(getvar,userr1),10)", "12.5"),
+        ("$(-,10,1,2) $(*,2,3,4) $(/,1,4) $(+,0.1,0.2)", "7 24 0.25 0.3"),
+        ("$(=,2,2.0)$(!=,1,2)$(<,1,2)$(>,1,2)$(<=,2,2)$(>=,1,2)", "111010"),
+        ("$(and,7,5,4) $(or,1,4) $(xor,7,2)", "4 5 5"),
+        ("$(eq,$(getvar,users1),PART12)$(eq,a,A)", "10"),
+        ("$(if,$(=,$(getvar,tilemode),1),model,paper)", "model"),
+        ("$(if,0,yes)", ""),
+        // The branches and items not chosen are not evaluated.
+        ("$(if,1,a,$(nosuch)) $(nth,1,$(nosuch),b)", "a b"),
+        ("$(index,1,\"4,5,6\") $(index,0,$(getvar,limmin))", "5 0"),
+        ("$(fix,-3.7) $(strlen,abcd) $(upper,abc)", "-3 4 ABC"),
+        ("$(substr,abcdef,2,3) $(substr,abcdef,5)", "bcd ef"),
+        ("$(eval,\"$(+,1,2)\")", "3"),
+        ("$(rtos,1.23456,2,2) $(angtos,3.14159265359,0,1)", "1.23 180.0"),
+        ("$(getenv,CADCRAFT_TEST_3002)$(getenv,CADCRAFT_TEST_NONE_3002)", "set"),
+        ("$(getenv,\" CADCRAFT_TEST_3002 \")", "blanks"),
+        ("$(edtime,2451062.20367484,DDD\",\" DD MON YYYY - H:MMam/pm)", "Sat, 05 Sep 1998 - 4:53am"),
+        ("$(edtime,2451062.70367484,DDDD D MONTH M/MO/YY HH:MM:SS.MSEC)", "Saturday 5 September 9/09/98 16:53:17.506"),
+        ("$(edtime,2451062.01,HH:MM A/P)", "12:14 A"),
+    ];
+    for (expr, want) in cases {
+        assert_eq!(macro_value(&mut s, expr), want, "{expr}");
+    }
+    // The clock: the DATE variable and time 0 are the same moment within one expression.
+    let same = "$(eq,$(edtime,0,YYYYMODDHHMMSSMSEC),$(edtime,$(getvar,date),YYYYMODDHHMMSSMSEC))";
+    assert_eq!(macro_value(&mut s, same), "1");
+}
+
+/// #3002: a mistake is marked in the text, and no expression runs away.
+#[test]
+fn a_wrong_macro_expression_is_marked_in_its_text() {
+    let mut s = session();
+    let cases = [
+        ("a$(+,1", "a$?"),
+        ("a\"b", "a$?"),
+        ("x$(nosuch,1)y", "x$(nosuch)??y"),
+        ("$(+,1,b)", "$(+,??)"),
+        ("$(/,1,0)", "$(/,??)"),
+        ("$(+,1,2,3,4,5,6,7,8,9,10)", "$(+,??)"),
+        ("$(getvar,nosuchvar)", "$(getvar,??)"),
+        ("$(nth,2,a,b)", "$(nth,??)"),
+        ("$(nth)", "$(nth,??)"),
+        ("$(if,1)", "$(if,??)"),
+        ("$(+,1.7976931348623157e308)", "$(+,??)"),
+        ("$(substr,abc,0)", "$(substr,??)"),
+        ("$(edtime,1e300,D)", "$(edtime,??)"),
+        ("$(edtime,-1e300,D)", "$(edtime,??)"),
+        ("$(rtos,1,9)", "$(rtos,??)"),
+        ("$", "$"),
+        ("$()", "$()??"),
+    ];
+    for (expr, want) in cases {
+        assert_eq!(macro_value(&mut s, expr), want, "{expr}");
+    }
+    // Text past the limit is not read, or is cut there when an expression made it.
+    assert_eq!(macro_value(&mut s, &format!("{}$(", "a".repeat(20_000))), "$(++)");
+    let half = "a".repeat(10_000);
+    ok(&mut s, &format!("(setvar \"USERS2\" \"{half}\")"));
+    let long = macro_value(&mut s, "$(getvar,users2)$(getvar,users2)$(");
+    assert!(long.len() < 20_000 && long.ends_with("$(++)"), "{} bytes", long.len());
+    // A variable that evaluates itself twice, and one that doubles its text.
+    for v in ["$(eval,$(getvar,users1))$(eval,$(getvar,users1))", "é$(eval,$(getvar,users1))é"] {
+        ok(&mut s, &format!("(setvar \"USERS1\" \"{v}\")"));
+        assert!(macro_value(&mut s, "$(eval,$(getvar,users1))").contains("$(++)"), "{v}");
+    }
+}
+
+/// #3002: an expression reads no more of the computer's environment than `(getenv)` does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_macro_expression_held_to_folders_reads_no_process_variable() {
+    let mut s = session();
+    assert!(!macro_value(&mut s, "$(getenv,PATH)").is_empty());
+    let dir = std::env::temp_dir();
+    let roots = crate::file_access::AutomationRoots::new(Some(&dir), Some(&dir)).unwrap();
+    crate::file_access::confine(roots.as_ref(), || assert_eq!(macro_value(&mut s, "$(getenv,PATH)"), ""));
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the

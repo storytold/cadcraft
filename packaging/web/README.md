@@ -98,8 +98,8 @@ page over `postMessage`, with plain window messages that carry a `type`:
 | Message | Direction | Fields |
 |---|---|---|
 | `cadcraft:ready` | app → page | `version`, `appVersion`: the app is listening; send a drawing now |
-| `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
-| `cadcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). The page stores it and reports failures itself. |
+| `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open. SAVE then writes the drawing back under this `name`; one sent without a `name`, or imported (SVG, PDF), has no file yet |
+| `cadcraft:save` | app → page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). `saveAs: true` means a new file that the drawing keeps from now on (SAVEAS, or the first save of a drawing without a file): don't replace an existing file of that name without asking. `false` means the drawing's own file, or an export, which has its own name. The page stores it and reports failures itself: the app counts the file as saved once the message is sent, and there is no answer to tell it otherwise. So after a `saveAs: true` that the page didn't store (the user declined, or storing failed), the next SAVE comes with that same `name` and `saveAs: false`; ask again before replacing a file |
 | `cadcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
 | `cadcraft:failed` | app → page | `error`: the app couldn't start, or a file couldn't be opened that the page sent with `cadcraft:open` or that was picked or dropped in the app: a drawing (DXF, DWG or SVG), a PDF, an SHX font, or a file of any other type. One message per failure, except that the files past the picker's 64-file limit share one. Not posted: a LISP file (`.lsp`) that fails to load, because it is loaded rather than opened (the error shows on the command line, and in the status bar when the file is refused; one too large or that couldn't be read is still posted), and `OPEN` in JSON form (`open {...}`), with the error on the command line only. Typing `OPEN` shows the picker and ignores a file name typed after it |
 
@@ -133,13 +133,32 @@ canvas.addEventListener("cadcraft:ready", () => {
     detail: { name: "plan.dxf", bytes: drawingBytes }, // ArrayBuffer or Uint8Array
   }));
 });
+// New files not stored yet, by name, with the latest request for each. The app isn't told when you
+// decline one: it counts the drawing as saved, and its next SAVE comes under the same name with
+// `saveAs: false`. When the user gives that file up, delete its name here and call
+// `updateLeaveGuard()`.
+const unstored = new Map();
+let dirty = false;
+const updateLeaveGuard = () => warnBeforeLeaving(dirty || unstored.size > 0);
 // Every file the app would otherwise download (SAVE, SAVEAS, exports) arrives here.
-canvas.addEventListener("cadcraft:save", (event) => {
-  const { name, bytes } = event.detail; // bytes is an ArrayBuffer
-  storeFile(name, bytes);
+canvas.addEventListener("cadcraft:save", async (event) => {
+  const { name, saveAs, bytes } = event.detail; // bytes is an ArrayBuffer
+  if (saveAs || unstored.has(name)) {
+    const request = {};
+    unstored.set(name, request);
+    updateLeaveGuard();
+    // Asks before replacing a file of that name; true once the file is stored.
+    const stored = await storeNewFile(name, bytes);
+    // An earlier request must not clear a later one that is still open or was declined.
+    if (stored && unstored.get(name) === request) unstored.delete(name);
+    updateLeaveGuard();
+  } else {
+    storeFile(name, bytes);
+  }
 });
 canvas.addEventListener("cadcraft:dirty", (event) => {
-  warnBeforeLeaving(event.detail.dirty);
+  dirty = event.detail.dirty;
+  updateLeaveGuard();
 });
 canvas.addEventListener("cadcraft:failed", (event) => {
   showError(event.detail.error);

@@ -906,6 +906,7 @@ dependencies = [
  "craft-dwg",
  "craft-dxf",
  "craft-image-codecs",
+ "craft-mime",
  "craft-pdf",
  "craft-print",
  "craft-svg",

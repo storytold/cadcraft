@@ -537,29 +537,36 @@ fn handles_are_forgotten_once_another_drawing_was_open_as_headless() {
 }
 
 /// As headless (#4835): a command that only reports on objects leaves `{last}` as it was, while an
-/// `as` on its own entry takes the handle it reports.
+/// `as` on its own entry takes the handle it reports. XCLIP only reports when it queries (#5062).
 #[test]
 fn a_report_keeps_last_and_can_still_be_named() {
-    let report = r#"properties {"handles":["B2"]}"#;
     let erase = |handles: Value| json!({"command": "erase", "params": {"handles": handles}});
-    let entries = |last: Value| json!([{"command": "line"}, {"command": "properties", "params": {"handles": ["B2"]}, "as": "reported"}, last]);
-    let by_last = CommandsFile::new("report-last", &entries(erase(json!(["{last}"]))));
-    let by_ref = CommandsFile::new("report-ref", &entries(erase(json!(["{ref:reported}"]))));
-    for (args, want) in [
-        (&["--cmd", LINE, "--cmd", report, "--cmd", ERASE_LAST][..], "A1"),
-        (&["--commands", by_last.path()], "A1"),
-        (&["--commands", by_ref.path()], "B2"),
+    // (command, its parameters, what `{last}` stands for after it)
+    for (id, params, last) in [
+        ("properties", json!({"handles": ["B2"]}), "A1"),
+        ("xclip", json!({"handles": ["B2"], "option": "query"}), "A1"),
+        ("xclip", json!({"handles": ["B2"], "option": "delete"}), "B2"),
     ] {
-        let (addr, rx) = fake_app(|req| match (req["method"].as_str(), req["params"]["command"].as_str()) {
-            (Some("ui.inspect"), _) => inspect(1),
-            (_, Some("line")) => json!({"result": {"handles": ["A1"]}}),
-            (_, Some("properties")) => json!({"result": [{"handle": "B2", "type": "Circle"}]}),
-            _ => json!({"result": null}),
-        });
-        let out = run(&[&["--connect", addr.as_str()], args].concat());
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        let erased = requests(&rx).into_iter().find(|r| r["params"]["command"] == "erase").expect("erase was sent");
-        assert_eq!(erased["params"]["params"]["handles"], json!([want]), "{args:?}");
+        let step = format!("{id} {params}");
+        let entries = |then: Value| json!([{"command": "line"}, {"command": id, "params": params, "as": "reported"}, then]);
+        let by_last = CommandsFile::new("report-last", &entries(erase(json!(["{last}"]))));
+        let by_ref = CommandsFile::new("report-ref", &entries(erase(json!(["{ref:reported}"]))));
+        for (args, want) in [
+            (&["--cmd", LINE, "--cmd", &step, "--cmd", ERASE_LAST][..], last),
+            (&["--commands", by_last.path()], last),
+            (&["--commands", by_ref.path()], "B2"),
+        ] {
+            let (addr, rx) = fake_app(move |req| match (req["method"].as_str(), req["params"]["command"].as_str()) {
+                (Some("ui.inspect"), _) => inspect(1),
+                (_, Some("line")) => json!({"result": {"handles": ["A1"]}}),
+                (_, Some("properties" | "xclip")) => json!({"result": [{"handle": "B2"}]}),
+                _ => json!({"result": null}),
+            });
+            let out = run(&[&["--connect", addr.as_str()], args].concat());
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let erased = requests(&rx).into_iter().find(|r| r["params"]["command"] == "erase").expect("erase was sent");
+            assert_eq!(erased["params"]["params"]["handles"], json!([want]), "{args:?}, {step}");
+        }
     }
 }
 
