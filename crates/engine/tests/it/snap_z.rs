@@ -6,7 +6,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, LwPolyline, Point, Space};
-use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_engine::geom::{PolyVertex, Spline, Vec2, Vec3};
 use cadcraft_engine::snap::{self, mode};
 
 fn survey(s: &mut Session) {
@@ -377,4 +377,20 @@ fn an_arc_continues_at_the_level_of_the_last_end() {
         type_all(&mut s, &["20,10"]);
         assert_eq!((s.doc().unwrap().model.iter().count(), level(&s)), (2, Some(-5.0)), "{go_on:?}");
     }
+}
+
+/// A spline has no Z to give, so an intersection with one gives the Z of the object drawn first, as
+/// between other objects: a flat spline drawn later doesn't take the line's level away.
+#[test]
+fn an_intersection_with_a_spline_drawn_later_keeps_the_lines_level() {
+    let mut s = Session::new();
+    type_all(&mut s, &["line", "0,0,7", "10,0,7", ""]);
+    // It crosses the line at its middle fit point.
+    let points = [Vec2::new(2.0, -4.0), Vec2::new(4.0, 0.0), Vec2::new(8.0, 1.0)];
+    s.add_entity(EntityKind::Spline(Spline::from_fit_points(&points))).unwrap();
+    s.cmdline("zoom e").ok();
+    s.start("circle").unwrap();
+    click(&mut s, Vec2::new(4.05, 0.05), mode::INT);
+    type_all(&mut s, &["1"]);
+    assert_eq!(level(&s), Some(7.0));
 }

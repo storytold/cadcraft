@@ -496,18 +496,18 @@ fn collect_in(
                     near_prims.get(i),
                     near_prims.get(j),
                 ) {
-                    (Some(pi), Some(pj), _, _) => Some((i, pi, None::<&Prim>, Some(pj))),
-                    (Some(pi), None, _, Some(pj_prim)) => Some((i, pi, Some(pj_prim), None)),
-                    (None, Some(pj), Some(pi_prim), _) => Some((j, pj, Some(pi_prim), None)),
+                    (Some(pi), Some(pj), _, _) => Some((pi, None::<&Prim>, Some(pj))),
+                    (Some(pi), None, _, Some(pj_prim)) => Some((pi, Some(pj_prim), None)),
+                    (None, Some(pj), Some(pi_prim), _) => Some((pj, Some(pi_prim), None)),
                     _ => None,
                 };
-                if let Some((sp_idx, prep, other_prim, other_prep)) = exact_match
+                if let Some((prep, other_prim, other_prep)) = exact_match
                     && let Some(hits) = exact_spline_hits(prep, other_prim, other_prep, false, probe)
                 {
                     for x in hits {
                         if x.dist(cursor) <= aperture {
                             cands.push((real, x));
-                            src.cands.push(src.prims.get(sp_idx).copied().flatten());
+                            src.cands.push(src.prims.get(i).copied().flatten());
                         }
                     }
                     if osmode & mode::APP != 0
@@ -517,7 +517,7 @@ fn collect_in(
                         for x in app_hits {
                             if x.is_finite() && x.dist(cursor) <= aperture {
                                 cands.push((mode::APP, x));
-                                src.cands.push(src.prims.get(sp_idx).copied().flatten());
+                                src.cands.push(src.prims.get(i).copied().flatten());
                             }
                         }
                     }
