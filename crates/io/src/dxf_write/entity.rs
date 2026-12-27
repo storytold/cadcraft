@@ -160,7 +160,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.p(11, el.major);
             // An axis along the normal is no ellipse of that plane (a rotated flat one that kept the
             // normal of a plane it left): written in world form, as before.
-            let n = plane_normal(e).filter(|n| n.dot(el.major).abs() <= 1e-6 * n.len() * el.major.len());
+            let n = plane_normal(e).filter(|&n| perpendicular(n, el.major));
             write_plane_normal(w, e, n);
             w.f(40, el.ratio);
             let (start, end) = ellipse_params(n, el.start, el.end);
@@ -1172,6 +1172,17 @@ fn plane_normal(e: &Entity) -> Option<Vec3> {
     (n.is_finite() && n.len().is_finite() && n.len() > cadcraft_geom::EPS && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
 }
 
+/// Whether `axis` lies in the plane of normal `n` (to 1e-6 of their lengths). A zero axis does. Both
+/// are scaled by their largest component first, so a huge axis does not overflow its length.
+fn perpendicular(n: Vec3, axis: Vec3) -> bool {
+    let scaled = |v: Vec3| {
+        let max = v.x.abs().max(v.y.abs()).max(v.z.abs());
+        if max > 0.0 && max.is_finite() { Vec3::new(v.x / max, v.y / max, v.z / max) } else { v }
+    };
+    let (n, axis) = (scaled(n), scaled(axis));
+    n.dot(axis).abs() <= 1e-6 * n.len() * axis.len()
+}
+
 /// The angles of an arc as written, in the plane `n` that is written. The reader turns the angles of
 /// any extrusion with negative z round; they are turned back for a tilted plane.
 fn arc_angles(n: Option<Vec3>, start: f64, end: f64) -> (f64, f64) {
@@ -1211,9 +1222,12 @@ fn plane_thickness(w: &mut W, e: &Entity, n: Option<Vec3>) {
 }
 
 /// World point `p` in the object coordinate system of extrusion `n`: the inverse of the readers'
-/// OCS to WCS (the frame is orthonormal, so its transpose).
+/// OCS to WCS (the frame is orthonormal, so its transpose). The frame is that of the direction
+/// [`extrusion`] writes, not of the stored vector: a reader builds its frame from the written
+/// numbers, and the arbitrary axis algorithm switches its reference axis at 1/64, where the last
+/// bit of a separately normalized vector could otherwise choose the other axis.
 fn to_ocs(n: Vec3, p: Vec3) -> Vec3 {
-    let m = cadcraft_geom::Mat4::ocs(n).m;
+    let m = cadcraft_geom::Mat4::ocs(unit_extrusion(n).unwrap_or(n)).m;
     Vec3::new(
         m[0][0] * p.x + m[1][0] * p.y + m[2][0] * p.z,
         m[0][1] * p.x + m[1][1] * p.y + m[2][1] * p.z,
@@ -1221,20 +1235,24 @@ fn to_ocs(n: Vec3, p: Vec3) -> Vec3 {
     )
 }
 
-/// The extrusion (210) of an entity whose points are world coordinates, when it is not the Z axis.
-fn extrusion(w: &mut W, e: &Entity) {
-    // Zero and non-finite vectors are not a direction: nothing is written. `Vec3::normalized` would
-    // also drop a tiny one (its zero threshold is the drawing tolerance) and turn infinity into NaN.
-    let v = e.common.extrusion;
+/// The unit direction of extrusion `v` as group 210 holds it, `None` for a vector that is not a
+/// direction (zero or not finite).
+fn unit_extrusion(v: Vec3) -> Option<Vec3> {
+    // Zero and non-finite vectors are not a direction. `Vec3::normalized` would also drop a tiny
+    // one (its zero threshold is the drawing tolerance) and turn infinity into NaN.
     let max = v.x.abs().max(v.y.abs()).max(v.z.abs());
     if !v.is_finite() || max == 0.0 {
-        return;
+        return None;
     }
     // Scaled by the largest component first: the length of a huge one would overflow to infinity.
     let v = Vec3::new(v.x / max, v.y / max, v.z / max);
     let len = v.len();
-    let n = Vec3::new(v.x / len, v.y / len, v.z / len);
-    if n != Vec3::Z {
+    Some(Vec3::new(v.x / len, v.y / len, v.z / len))
+}
+
+/// The extrusion (210) of an entity whose points are world coordinates, when it is not the Z axis.
+fn extrusion(w: &mut W, e: &Entity) {
+    if let Some(n) = unit_extrusion(e.common.extrusion).filter(|&n| n != Vec3::Z) {
         w.p(210, n);
     }
 }

@@ -186,6 +186,52 @@ fn a_normal_too_short_to_name_a_plane_is_not_written() {
 }
 
 #[test]
+fn a_circle_keeps_its_place_at_the_arbitrary_axis_switch() {
+    // The arbitrary axis algorithm takes another reference axis from 1/64 on. A normal there is
+    // written as a unit vector of its own, and the centre must be in the frame of that vector, so
+    // that a reader, which builds its frame from the written numbers, puts it back.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n8\n0\n10\n3\n20\n-5\n30\n4\n40\n2\n0\nENDSEC\n0\nEOF\n";
+    let edge = 1.0f64 / 64.0;
+    for k in -40i64..=40 {
+        for scale in [1.0, 3.0, 1e-3, 1e5] {
+            let x = f64::from_bits((edge.to_bits() as i64 + k) as u64);
+            let n = Vec3::new(x, 0.0, (1.0 - x * x).sqrt()) * scale;
+            let mut d = read(text.as_bytes(), "s.dxf").unwrap();
+            let at = d.model.iter().next().expect("a circle").handle;
+            d.model.modify(at, |e| e.common.extrusion = n);
+            for name in ["s.dxf", "s.dwg"] {
+                let saved = if name == "s.dwg" {
+                    cadcraft_io::dwg_worker::allow_in_process();
+                    write_with(&d, name, &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap()
+                } else {
+                    write(&d, name).unwrap()
+                };
+                let back = read(&saved, name).unwrap();
+                let EntityKind::Circle(c) = &back.model.iter().next().unwrap().kind else { panic!("no circle") };
+                assert!(close(c.center, Vec3::new(3.0, -5.0, 4.0)), "{name} k = {k}, scale = {scale}: {:?}", c.center);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_ellipse_axis_too_long_to_measure_is_not_taken_for_one_in_the_plane() {
+    // The axis (1.7e308, 1.7e308, 0) is not in the plane of normal (1,0,1), and its length overflows:
+    // no normal is written for the ellipse, as for any axis out of the plane.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nELLIPSE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n0\n40\n0.5\n41\n0\n42\n6.283185307179586\n0\nENDSEC\n0\nEOF\n";
+    let mut d = read(text.as_bytes(), "s.dxf").unwrap();
+    let at = d.model.iter().next().expect("an ellipse").handle;
+    d.model.modify(at, |e| {
+        e.common.extrusion = Vec3::new(1.0, 0.0, 1.0);
+        let EntityKind::Ellipse(el) = &mut e.kind else { unreachable!() };
+        el.major = Vec3::new(1.7e308, 1.7e308, 0.0);
+    });
+    let saved = String::from_utf8(write(&d, "s.dxf").unwrap()).unwrap();
+    let ellipse = records(&saved, "ELLIPSE");
+    assert!(ellipse.len() == 1 && num(&ellipse[0], "210").is_none(), "{ellipse:?}");
+}
+
+#[test]
 fn a_solid_that_left_its_plane_is_written_in_world_form() {
     // What an exploded dimension leaves: arrowhead corners in the XY plane under the extrusion of
     // a vertical one. Its corners are not at one elevation of that plane, so no plane is written.
