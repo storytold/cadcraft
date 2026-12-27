@@ -139,7 +139,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.data_mut(|d| d.insert_temp(sizing_id, sizing.clone()));
     let rows = rows(app, ui);
     let host = app.session.try_state().and_then(|st| st.path.clone());
-    let files = status::files(ui, uid, host, &rows);
+    let files = status::files(app, ui, uid, host, &rows);
     let row_status = |row: &ImageReference| status::row_status(row, files.as_deref());
     let search_id = egui::Id::unique("raster-image-search");
     let mut search = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();

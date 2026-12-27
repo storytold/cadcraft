@@ -18,15 +18,15 @@ pub(super) fn row_status(row: &ImageReference, found: Option<&BTreeSet<String>>)
     }
 }
 
-pub(super) fn files(ui: &egui::Ui, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Option<Arc<BTreeSet<String>>> {
+pub(super) fn files(app: &crate::CadApp, ui: &egui::Ui, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Option<Arc<BTreeSet<String>>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native::files(ui, uid, host, rows)
+        native::files(app, ui, uid, host, rows)
     }
     #[cfg(target_arch = "wasm32")]
     {
         // The web app cannot resolve external drawing-relative files; loaded pixels still show.
-        let _ = (uid, host, rows);
+        let _ = (app, uid, host, rows);
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         Some(Arc::new(BTreeSet::new()))
     }
@@ -49,6 +49,18 @@ mod native {
     }
 
     impl Query {
+        fn for_rows(app: &crate::CadApp, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Self {
+            Self {
+                uid,
+                host,
+                paths: Arc::new(rows.iter().filter(|row| row.pixels.is_none()).map(|row| row.path.clone()).collect()),
+                // A docking command (or ui.set) may only show the palette on a later,
+                // unconfined paint. Use the live agent link's roots even then, including
+                // when the panel was already open and an agent can inspect its result.
+                roots: file_access::current().or_else(|| app.agents.active_roots()),
+            }
+        }
+
         /// File status can be reused after an edit that changes only placements, but never
         /// across drawings, Save As, changed file references or different read authority.
         fn same_as(&self, other: &Self) -> bool {
@@ -139,15 +151,16 @@ mod native {
         }
     }
 
-    pub(super) fn files(ui: &egui::Ui, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Option<Arc<BTreeSet<String>>> {
+    pub(super) fn files(
+        app: &crate::CadApp,
+        ui: &egui::Ui,
+        uid: u64,
+        host: Option<String>,
+        rows: &[ImageReference],
+    ) -> Option<Arc<BTreeSet<String>>> {
         let id = egui::Id::unique("raster-image-file-status");
         let now = ui.input(|i| i.time);
-        let query = Query {
-            uid,
-            host,
-            paths: Arc::new(rows.iter().filter(|row| row.pixels.is_none()).map(|row| row.path.clone()).collect()),
-            roots: file_access::current(),
-        };
+        let query = Query::for_rows(app, uid, host, rows);
         let mut cache = ui.data(|d| d.get_temp::<Cache>(id)).unwrap_or_default();
         cache.refresh(&query, now);
         let found = cache.matching(&query).map(|done| done.found.clone());
@@ -224,6 +237,47 @@ mod native {
             assert_eq!(row_status(&row, Some(&run_probe(&query))), "Not loaded");
             let denied = Query { roots: Some(AutomationRoots::none()), ..query };
             assert_eq!(row_status(&row, Some(&run_probe(&denied))), "Not Found");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+
+        #[test]
+        fn an_agent_opening_images_keeps_the_probe_confined_on_later_paints() {
+            use craft_automation::agents::{AgentLink, AgentSwitch};
+            use serde_json::json;
+
+            let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let folder = std::env::temp_dir().join(format!("cadcraft-image-agent-{}-{unique}", std::process::id()));
+            let inbox = folder.join("agents");
+            std::fs::create_dir_all(&inbox).unwrap();
+            let inside = inbox.join("allowed.png");
+            let outside = folder.join("outside.png");
+            std::fs::write(&inside, b"").unwrap();
+            std::fs::write(&outside, b"").unwrap();
+            let rows: Vec<_> = [&inside, &outside]
+                .into_iter()
+                .map(|path| ImageReference { name: String::new(), path: path.to_string_lossy().into_owned(), references: 1, pixels: None })
+                .collect();
+            let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            let uid = app.session.state().unwrap().uid;
+            let ambient = Query::for_rows(&app, uid, None, &rows);
+            assert_eq!(run_probe(&ambient), BTreeSet::from([rows[0].path.clone(), rows[1].path.clone()]));
+
+            let ctx = egui::Context::default();
+            let link = AgentLink::new(Some(folder.clone()), "CADCraft test");
+            app.agents = crate::agents::Agents::new(link, AgentSwitch::fixed(true, true), Some(folder.clone())).with_default_folder(Some(inbox));
+            app.agents.sync(&ctx);
+            assert!(app.agents.status().port.is_some());
+            let roots = app.agents.roots();
+            file_access::confine(Some(&roots), || app.run("ui.dock", json!({"operation": "open", "panel": "images"}))).unwrap();
+            assert!(app.ui.docking.layout().contains(&crate::docking::Panel::Images));
+            assert!(file_access::current().is_none(), "the opening command has ended");
+
+            // The next paint constructs its query outside the command's scope.
+            // It must neither reuse the ambient result nor probe the denied reference.
+            let deferred = Query::for_rows(&app, uid, None, &rows);
+            assert!(!deferred.same_as(&ambient));
+            assert_eq!(run_probe(&deferred), BTreeSet::from([rows[0].path.clone()]));
+            drop(app);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
