@@ -204,7 +204,7 @@ fn with_header(dxf: &str, name: &str, value: &str) -> String {
 
 #[test]
 fn a_stored_layer_table_from_a_file_does_not_make_defpoints_plot() {
-    // LAYERP and LAYUNISO put back a table kept in a header variable.
+    // LAYERP puts back a table kept in a header variable; LAYUNISO only turns on the layers in its own.
     for (variable, cmd) in [("CADCRAFT_LAYERP", "layerp"), ("CADCRAFT_LAYISO", "layuniso")] {
         let mut s = Session::new();
         s.execute("layer.new", &json!({ "name": "A" })).unwrap();
@@ -217,7 +217,7 @@ fn a_stored_layer_table_from_a_file_does_not_make_defpoints_plot() {
         *s.doc_mut().unwrap() = cadcraft_io::read(dxf.as_bytes(), "a.dxf").unwrap();
         s.execute(cmd, &json!({})).unwrap();
         assert!(!plots(&s, "Defpoints"), "{cmd}");
-        assert!(!plots(&s, "A"), "{cmd}: the stored table was put back");
+        assert_eq!(plots(&s, "A"), cmd == "layuniso", "{cmd}: only LAYERP puts the stored settings back");
         assert!(plots(&s, "0"), "{cmd}");
     }
 }

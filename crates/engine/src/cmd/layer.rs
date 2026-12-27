@@ -346,7 +346,8 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
-/// The header variables that keep a copy of the layers, as JSON: LAYERP's and LAYUNISO's.
+/// The header variables that keep a copy of layers, as JSON: LAYERP's of all of them, and
+/// LAYUNISO's of those LAYISO turned off.
 const LAYERP: &str = "CADCRAFT_LAYERP";
 const LAYISO: &str = "CADCRAFT_LAYISO";
 
@@ -434,22 +435,31 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d = s.doc_mut()?;
     prev_push(d);
-    d.header.set_str(LAYISO, &serde_json::to_string(&d.layers).unwrap_or_default());
+    let mut hidden: Vec<Layer> = Vec::new();
     for l in &mut d.layers {
-        if !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
+        if l.on && !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
+            hidden.push(l.clone());
             l.on = false;
         }
     }
+    d.header.set_str(LAYISO, &serde_json::to_string(&hidden).unwrap_or_default());
     if let Some(k) = keep.first() {
         d.header.set_str("CLAYER", k);
     }
     Ok(json!({ "message": format!("Layer(s) {} have been isolated.", keep.join(", ")) }))
 }
 
+/// Turns on the layers LAYISO turned off, and nothing else: any other change made to a layer since
+/// stays. A file can bring the variable in with layers that were off: those stay off.
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    restore_layers(d, layers);
+    let index = layer_index(d);
+    for saved in layers.iter().filter(|l| l.on) {
+        if let Some(l) = index.get(&saved.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
+            l.on = true;
+        }
+    }
     ok()
 }
 
@@ -652,9 +662,10 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
     }
 }
 
-/// The copies of the layers LAYERP and LAYUNISO keep follow a renamed linetype, as the layers and
-/// the saved layer states do: put back as they were, they gave a layer a linetype the drawing no
-/// longer has (#4776). A copy that names it nowhere, or does not read, stays as it is.
+/// The copy of the layers LAYERP keeps follows a renamed linetype, as the layers and the saved
+/// layer states do: put back as it was, it gave a layer a linetype the drawing no longer has
+/// (#4776). LAYUNISO's copy follows too, though LAYUNISO sets no linetype. A copy that names it
+/// nowhere, or does not read, stays as it is.
 pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
     rename_linetypes_in_copies(d, |name| name.eq_ignore_ascii_case(from).then(|| to.to_string()));
 }
