@@ -1,3 +1,4 @@
+use super::super::macro_expr;
 use super::args::{R, arity, int, string};
 use super::{Arc, Ctx, Flow, LispError, Sym, Value, charge_bytes, real_text, to_text};
 
@@ -98,24 +99,14 @@ pub(super) fn grtext(a: &[Value]) -> R {
 }
 
 /// `(menucmd str)`: menu commands (pop up, swap or check items) have no menu to act on, so they
-/// return nil. `M=` returns its text, as DIESEL gives back text with no `$(...)` in it; DIESEL
-/// expressions are not evaluated yet: they return nil and say so on the command line.
+/// return nil. `M=` returns its text with the `$(...)` expressions in it evaluated.
 pub(super) fn menucmd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let text = string(&a[0])?;
-    let rest = match text.get(..2) {
-        Some(p) if p.eq_ignore_ascii_case("M=") => text.get(2..).unwrap_or_default(),
-        _ => return Ok(Flow::Value(Value::Nil)),
-    };
-    if !rest.contains("$(") {
-        return Ok(Flow::Value(Value::str(rest)));
-    }
-    let out = std::mem::take(&mut ctx.env.out);
-    if !out.is_empty() {
-        ctx.s.echo(out);
-    }
-    ctx.s.echo("menucmd: DIESEL expressions are not evaluated yet; returning nil".to_string());
-    Ok(Flow::Value(Value::Nil))
+    Ok(Flow::Value(match text.get(..2) {
+        Some(p) if p.eq_ignore_ascii_case("M=") => Value::str(&macro_expr::evaluate(ctx, &text[2..])?),
+        _ => Value::Nil,
+    }))
 }
 
 /// A real as `princ` shows it (for messages).

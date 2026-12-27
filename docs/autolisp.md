@@ -106,8 +106,10 @@ reached", malformed source is a reader error, and every built-in checks its argu
   read-char write-char findfile`
 - **Menus and status line:** `grtext` shows nothing (there is no status line or screen-menu box)
   and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
-  `"M=text"` returns the text, but a DIESEL expression (`$(...)`) is not evaluated yet: it returns
-  nil and says so on the command line.
+  `"M=text"` returns the text with its DIESEL expressions (`$(getvar,clayer)`) evaluated. A mistake
+  is marked in the text: `$?` (a missing parenthesis or quote), `$(name,??)` (wrong arguments),
+  `$(name)??` (no such function) or `$(++)` (the text or its value is over 16 KiB, or it calls too much). On the web the clock (`$(getvar,date)`,
+  `$(edtime,0,...)`) is not available and gives the mark for wrong arguments.
 - **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
   argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
   8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no

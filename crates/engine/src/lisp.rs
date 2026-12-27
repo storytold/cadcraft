@@ -13,6 +13,7 @@ mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
+mod macro_expr;
 mod objects;
 pub mod read;
 mod startup;
