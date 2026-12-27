@@ -140,10 +140,8 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
     } else if mode == UndoMode::Back {
         let st = s.state()?;
         let confirm = on_param(p, "confirm").unwrap_or(true);
-        // Back ends an open BEgin group first, which drops the marks set inside it.
         let depth = st.undo.len();
-        let top = st.undo_ctl.group.map_or(depth, |g| g.min(depth));
-        let mark = st.undo_ctl.marks.iter().copied().rfind(|m| *m <= top);
+        let mark = st.undo_ctl.marks.iter().copied().rfind(|m| *m <= depth);
         // Cancelling a command that changed the drawing first records one more step to take back.
         let depth = depth + usize::from(s.cancel_step_baseline()?.is_some());
         let will_undo = mark != Some(depth) && (mark.is_some() || confirm);
@@ -227,12 +225,14 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// UNDO Back: undo to the last mark (which goes with it), or with no mark everything when
-/// `confirm` is true.
+/// `confirm` is true. A mark set inside the open BEgin group leaves the group open: ending it first
+/// would drop that mark and undo past it.
 fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
     let st = s.state_mut()?;
-    st.end_undo_group();
-    let depth = st.undo.len();
-    st.undo_ctl.marks.retain(|m| *m <= depth);
+    st.drop_undone_marks();
+    if !st.mark_in_group() {
+        st.end_undo_group();
+    }
     let target = match st.undo_ctl.marks.pop() {
         Some(m) => m,
         None if confirm => 0,

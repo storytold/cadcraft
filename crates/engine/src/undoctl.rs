@@ -38,11 +38,13 @@ pub struct UndoCtl {
     pub marks: Vec<usize>,
     /// Undo-stack depth when the open BEgin group started.
     pub group: Option<usize>,
+    /// How many of the marks were set before that group.
+    pub group_marks: usize,
 }
 
 impl Default for UndoCtl {
     fn default() -> Self {
-        UndoCtl { control: Control::All, auto: true, combine_view: true, combine_layer: true, marks: Vec::new(), group: None }
+        UndoCtl { control: Control::All, auto: true, combine_view: true, combine_layer: true, marks: Vec::new(), group: None, group_marks: 0 }
     }
 }
 
@@ -93,7 +95,7 @@ impl DocState {
         }
         // Marks above the current depth were undone; a new step makes them unreachable for good.
         let depth = self.undo.len();
-        self.undo_ctl.marks.retain(|m| *m <= depth);
+        self.drop_undone_marks();
         if let Some(g) = self.undo_ctl.group
             && g > depth
         {
@@ -113,14 +115,29 @@ impl DocState {
 
     /// UNDO Mark at the current depth. Returns the number of marks.
     pub fn undo_mark(&mut self) -> usize {
-        let depth = self.undo.len();
-        let marks = &mut self.undo_ctl.marks;
-        marks.retain(|m| *m <= depth);
-        marks.push(depth);
-        if marks.len() > MAX_MARKS {
-            marks.remove(0);
+        self.drop_undone_marks();
+        let ctl = &mut self.undo_ctl;
+        ctl.marks.push(self.undo.len());
+        if ctl.marks.len() > MAX_MARKS {
+            ctl.marks.remove(0);
+            ctl.group_marks = ctl.group_marks.saturating_sub(1);
         }
-        marks.len()
+        ctl.marks.len()
+    }
+
+    /// Forget the marks above the current depth: their steps were undone.
+    pub(crate) fn drop_undone_marks(&mut self) {
+        let depth = self.undo.len();
+        let ctl = &mut self.undo_ctl;
+        ctl.marks.retain(|m| *m <= depth);
+        ctl.group_marks = ctl.group_marks.min(ctl.marks.len());
+    }
+
+    /// Whether the last mark was set inside the open BEgin group. Its depth alone doesn't tell: a
+    /// mark set just before BEgin and one set just after it have the same.
+    pub(crate) fn mark_in_group(&self) -> bool {
+        let ctl = &self.undo_ctl;
+        ctl.group.is_some() && ctl.marks.len() > ctl.group_marks
     }
 
     /// The marks still reachable from the current depth.
@@ -133,7 +150,9 @@ impl DocState {
     /// group first (returns true then).
     pub fn begin_undo_group(&mut self) -> bool {
         let ended = self.end_undo_group();
+        self.drop_undone_marks();
         self.undo_ctl.group = Some(self.undo.len());
+        self.undo_ctl.group_marks = self.undo_ctl.marks.len();
         ended
     }
 

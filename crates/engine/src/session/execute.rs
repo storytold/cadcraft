@@ -849,17 +849,21 @@ mod tests {
         assert_eq!(s.doc().unwrap().model.len(), 1);
     }
 
-    /// Back ends the open group first, which drops the mark set inside it, so it would go past
-    /// that mark into the barrier.
+    /// Back stops at a mark set inside the open group. The next one has no mark left and would go
+    /// into the barrier.
     #[test]
-    fn undo_back_refused_past_mark_inside_open_group_keeps_command_running() {
+    fn undo_back_in_an_open_group_stops_at_its_mark_and_is_refused_past_it() {
         let mut s = Session::new();
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         s.execute("undo", &json!({ "mode": "begin" })).unwrap();
         push_refclose_save_barrier(&mut s);
         s.execute("undo", &json!({ "mode": "mark" })).unwrap();
         start_copy_at_base_point(&mut s);
+        let r = s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert_eq!(r["message"], "Back at the mark");
+        assert!(s.running.is_none(), "UNDO Back at the mark cancels COPY");
 
+        start_copy_at_base_point(&mut s);
         let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
         assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
