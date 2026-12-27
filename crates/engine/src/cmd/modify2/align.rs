@@ -1,34 +1,55 @@
 use super::{
-    Accept, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, bool_or, curves, json,
-    line, point_param, point_req, targets,
+    Accept, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, bad, bool_or, curves,
+    json, line, other, targets,
 };
+use crate::cmd::point3_value;
+use cadcraft_geom::Vec3;
 
 // =====================================================================================
 // ALIGN
 // =====================================================================================
 
-pub(crate) fn align_matrix(s1: Vec2, d1: Vec2, pair2: Option<(Vec2, Vec2)>, scale: bool) -> Mat3 {
-    let mut m = Mat3::translate(d1 - s1);
-    if let Some((s2, d2)) = pair2 {
-        let vs = s2 - s1;
-        let vd = d2 - d1;
-        if vs.len() > 1e-12 && vd.len() > 1e-12 {
-            m = Mat3::rotate_about(d1, vd.angle() - vs.angle()).then_before(m);
-            if scale {
-                m = Mat3::scale_about(d1, vd.len() / vs.len()).then_before(m);
-            }
-        }
+/// What ALIGN does to the objects: `m` seen from above, scaling by `f`, and the height of the
+/// first source point landing at that of its destination.
+struct Alignment {
+    m: Mat3,
+    f: f64,
+    heights: (f64, f64),
+}
+
+/// The move that takes `s1` to `d1` and turns the direction of `s2` to that of `d2`, with `scale`
+/// also its length. Objects turn about the Z axis only: two pairs that tilt them are refused.
+fn alignment(s1: Vec3, d1: Vec3, pair2: Option<(Vec3, Vec3)>, scale: bool) -> Result<Alignment> {
+    let mut a = Alignment { m: Mat3::translate(d1.xy() - s1.xy()), f: 1.0, heights: (s1.z, d1.z) };
+    let Some((s2, d2)) = pair2 else { return Ok(a) };
+    let (vs, vd) = (s2 - s1, d2 - d1);
+    let (ls, ld) = (vs.len(), vd.len());
+    if ls <= 1e-12 || ld <= 1e-12 {
+        return Ok(a);
     }
-    m
+    // How steep each direction is: turning about Z keeps it.
+    if (vs.z / ls - vd.z / ld).abs() > 1e-9 {
+        return Err(other("The second pair of points tilts the objects out of the XY plane; ALIGN cannot do that."));
+    }
+    a.m = Mat3::rotate_about(d1.xy(), vd.xy().angle() - vs.xy().angle()).then_before(a.m);
+    if scale {
+        a.f = ld / ls;
+        a.m = Mat3::scale_about(d1.xy(), a.f).then_before(a.m);
+    }
+    Ok(a)
+}
+
+fn align(s: &mut Session, hs: &[Handle], a: &Alignment) -> Result<Vec<Handle>> {
+    crate::cmd::modify::place_entities(s, hs, &a.m, a.f, a.heights, false)
 }
 
 pub(super) fn run_align(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let s1 = point_req("align", p, "s1")?;
-    let d1 = point_req("align", p, "d1")?;
-    let pair2 = point_param(p, "s2").zip(point_param(p, "d2"));
-    let m = align_matrix(s1, d1, pair2, bool_or(p, "scale", false));
-    let r = crate::cmd::modify::transform_entities(s, &hs, &m, false)?;
+    let point = |key: &str| p.get(key).map_or(Ok(None), |v| point3_value("align", key, v));
+    let required = |key: &str| point(key)?.ok_or_else(|| bad("align", format!("`{key}` ([x, y] or [x, y, z]) is required")));
+    let (s1, d1) = (required("s1")?, required("d1")?);
+    let a = alignment(s1, d1, point("s2")?.zip(point("d2")?), bool_or(p, "scale", false))?;
+    let r = align(s, &hs, &a)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>(), "skipped": crate::cmd::modify::skipped_json(s, &hs) }))
 }
 
@@ -36,7 +57,8 @@ pub(super) fn run_align(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) struct AlignM {
     sel: SelectPhase,
     objs: Vec<Handle>,
-    pts: Vec<Vec2>,
+    /// Source and destination points in turn, with their heights ([`Session::point_z`]).
+    pts: Vec<Vec3>,
     ask_scale: bool,
 }
 
@@ -44,8 +66,7 @@ impl AlignM {
     fn finish(&self, s: &mut Session, scale: bool) -> Result<Step> {
         let (Some(s1), Some(d1)) = (self.pts.first().copied(), self.pts.get(1).copied()) else { return Ok(Step::Cancel) };
         let pair2 = self.pts.get(2).copied().zip(self.pts.get(3).copied());
-        let m = align_matrix(s1, d1, pair2, scale);
-        crate::cmd::modify::transform_entities(s, &self.objs, &m, false)?;
+        align(s, &self.objs, &alignment(s1, d1, pair2, scale)?)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -71,9 +92,9 @@ impl Interactive for AlignM {
         }
         match self.pts.len() {
             0 => Prompt::new("Specify first source point", Accept::POINT),
-            1 => Prompt::new("Specify first destination point", Accept::POINT).base_opt(self.pts.first().copied()),
+            1 => Prompt::new("Specify first destination point", Accept::POINT).base_opt(self.pts.first().map(|p| p.xy())),
             2 => Prompt::new("Specify second source point", Accept::POINT),
-            3 => Prompt::new("Specify second destination point", Accept::POINT).base_opt(self.pts.get(2).copied()),
+            3 => Prompt::new("Specify second destination point", Accept::POINT).base_opt(self.pts.get(2).map(|p| p.xy())),
             _ => Prompt::new("Specify third source point or <continue>", Accept::POINT),
         }
     }
@@ -94,7 +115,12 @@ impl Interactive for AlignM {
         }
         match i {
             Input::Point(p) => {
+                let p = p.to3(s.point_z());
                 if self.pts.len() < 4 {
+                    if let [s1, d1, s2] = self.pts[..] {
+                        // Refused here, the prompt asks for another destination point.
+                        alignment(s1, d1, Some((s2, p)), false)?;
+                    }
                     self.pts.push(p);
                 } else {
                     s.echo("Third pair ignored (2D align).");
@@ -118,8 +144,7 @@ impl Interactive for AlignM {
     }
     fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
         match self.pts.as_slice() {
-            [a] => vec![line(*a, c)],
-            [_, _, a] => vec![line(*a, c)],
+            [a] | [_, _, a] => vec![line(a.xy(), c)],
             _ => Vec::new(),
         }
     }

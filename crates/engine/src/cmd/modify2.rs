@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("align", "Align", run_align)
             .menu(&["Modify", "3D Operations", "Align"])
             .alias(&["al"])
-            .params("{handles?, s1, d1, s2?, d2?, scale?: bool}")
+            .params("{handles?, s1, d1, s2?, d2?, scale?: bool} (points [x, y] or [x, y, z])")
             .interactive(|_| Ok(Box::new(AlignM::default()))),
         CommandSpec::new("blend", "Blend", run_blend)
             .menu(&["Modify", "Blend"])

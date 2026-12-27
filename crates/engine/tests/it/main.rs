@@ -2,6 +2,7 @@
 mod temp_dir;
 
 mod acadver;
+mod align_heights;
 mod angle_prompts;
 mod angle_settings;
 mod annotate_options;

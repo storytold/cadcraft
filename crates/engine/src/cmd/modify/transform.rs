@@ -260,19 +260,25 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
-    let m = Mat3::scale_about(base.xy(), f);
+    place_entities(s, hs, &Mat3::scale_about(base.xy(), f), f, (base.z, base.z), copy)
+}
+
+/// Transform `hs` in 3D: `m`, which scales by `f`, seen from above, and every height, the
+/// thickness too, by `f`, with the height `from_z` landing at `to_z`.
+pub(crate) fn place_entities(s: &mut Session, hs: &[Handle], m: &Mat3, f: f64, (from_z, to_z): (f64, f64), copy: bool) -> Result<Vec<Handle>> {
     crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, &m, copy)?;
+    refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
     edit_entities(s, hs, copy, &pairs, |e| {
-        e.kind.transform(&m);
-        e.common.transform_moves(&m);
+        e.kind.transform(m);
+        e.common.transform_moves(m);
         // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
-        // height's negative, so the base point's height is negated too.
+        // height's negative, so the two heights are negated too.
         let down = e.common.extrusion.z < 0.0 && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
-        e.kind.scale_heights(if down { -base.z } else { base.z }, f);
+        let up = if down { -1.0 } else { 1.0 };
+        e.kind.place_heights(up * from_z, f, up * to_z);
         e.common.thickness *= f;
         if let Some(d) = &originals {
             crate::assoc::refresh_copy(e, d);
