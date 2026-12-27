@@ -30,6 +30,7 @@ mod attribute_value_baseline;
 mod audit_read_notes;
 mod base64_compat;
 mod bedit_layout_commands;
+mod bind_viewport;
 mod block_description;
 mod block_editor_names;
 mod block_keep;
