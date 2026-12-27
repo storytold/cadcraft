@@ -3,7 +3,7 @@
 //! don't keep it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, EntityKind, Handle, RawTag};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, RawTag, Unknown};
 use cadcraft_engine::geom::Vec3;
 use serde_json::json;
 
@@ -346,4 +346,25 @@ fn an_object_that_cannot_be_moved_keeps_its_xdata_in_place() {
         s.execute(if in_place { "refclose" } else { "bclose" }, &json!({})).unwrap();
         assert_eq!(kept(&s), before, "in place: {in_place}");
     }
+}
+
+/// REFEDIT turns an OLE frame with its reference, though ROTATE refuses to: its xdata turns with it.
+#[test]
+fn an_ole_frame_turned_by_its_reference_takes_its_xdata_along() {
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let (mut s, r) = world_block(1.0, 0.0, json!({ "name": "B", "at": [100, 0], "rotation": 90 }));
+    let d = s.doc_mut().unwrap();
+    let common = Common { xdata: vec![tag(1001, "DEMOAPP"), tag(1011, "30"), tag(1021, "-19"), tag(1031, "0")], ..Common::default() };
+    let tags = vec![tag(10, "30"), tag(20, "-19"), tag(11, "35"), tag(21, "-22")];
+    let kind = EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() });
+    let frame = cadcraft_engine::doc::Entity { handle: d.new_handle(), common, kind };
+    std::sync::Arc::make_mut(d.blocks.get_mut("B").unwrap()).entities.push(frame.clone());
+    s.execute("refedit", &json!({ "handle": r })).unwrap();
+    let shown = *model_handles(&s).last().unwrap();
+    let at = world(&s, shown, 1011);
+    assert!((at[0] - 119.0).abs() < 1e-9 && (at[1] - 30.0).abs() < 1e-9, "{at:?}");
+    s.execute("properties.set", &json!({ "handles": [shown.hex()], "color": "red" })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    let kept = s.doc().unwrap().block("B").unwrap().entities.iter().last().unwrap().common.xdata.clone();
+    assert_eq!(kept, frame.common.xdata);
 }

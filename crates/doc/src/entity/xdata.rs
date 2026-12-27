@@ -272,28 +272,37 @@ pub fn transform_xdata_back(xdata: &mut [RawTag], original: &[RawTag], to_shown:
     let (was, shown) = (xdata_apps(original), xdata_apps(&shown));
     let edited = xdata.to_vec();
     transform_xdata(xdata, back);
-    // The original groups of the application at hand and how they were shown, and where its data starts.
-    let mut app: (&[RawTag], &[RawTag], usize) = (&[], &[], 0);
+    // The original groups of the application at hand and how they were shown.
+    let mut app: (&[RawTag], &[RawTag]) = (&[], &[]);
+    // What follows the last value found: where it is now, and where it was.
+    let mut next = (0, 0);
     for (i, t) in edited.iter().enumerate() {
         // How many of a value's groups change: a point's height doesn't.
         let len = match t.code {
             1001 => {
                 let same = was.iter().zip(&shown).find(|((name, _), _)| name.eq_ignore_ascii_case(t.value.trim()));
-                app = same.map_or((&[], &[], 0), |((_, was), (_, shown))| (*was, *shown, i + 1));
+                app = same.map_or((&[], &[]), |((_, was), (_, shown))| (*was, *shown));
+                next = (i + 1, 0);
                 continue;
             }
             1011..=1013 if point_at(&edited, i, t.code).is_some() => 2,
             1041 | 1042 => 1,
             _ => continue,
         };
-        let (was, shown, start) = app;
+        let (was, shown) = app;
         let now = edited.get(i..i + len);
         let unchanged = |at: &usize| shown.get(*at..*at + len) == now && (len == 1 || point_at(was, *at, t.code).is_some());
-        // Mostly where it was, else wherever other groups put in or taken out left it.
-        if let Some(at) = std::iter::once(i.saturating_sub(start)).chain(0..was.len()).find(unchanged)
+        let height = |of: &[RawTag], at: usize| point_at(of, at, t.code).map(|(_, z)| z);
+        // Mostly as far from the last one as it was, else after it or anywhere, where other groups
+        // put in or taken out left it.
+        let places = || std::iter::once(next.1 + i.saturating_sub(next.0)).chain(next.1..was.len()).chain(0..was.len());
+        // Two points can be shown at the same x and y: the one at this height first.
+        let same = places().find(|at| unchanged(at) && height(shown, *at) == height(&edited, i));
+        if let Some(at) = same.or_else(|| places().find(unchanged))
             && let (Some(to), Some(from)) = (xdata.get_mut(i..i + len), was.get(at..at + len))
         {
             to.clone_from_slice(from);
+            next = (i + len, at + len);
         }
     }
 }
@@ -496,5 +505,33 @@ mod tests {
         assert_eq!(x[2..2 + want.len()], want[..]);
         assert_eq!(x.last(), Some(&t(1031, "0.3")));
         assert_eq!(real(&x[x.len() - 3]).ok(), Some(5.0 + 512345.67));
+    }
+
+    /// Points shown at the same x and y each get their own text back: told apart by their height,
+    /// else by their order.
+    #[test]
+    fn points_shown_at_the_same_place_keep_their_own_text() {
+        let (there, back) = (Mat3::translate(Vec2::new(-512345.67, 0.0)), Mat3::translate(Vec2::new(512345.67, 0.0)));
+        let point = |x: &str, z: &str| vec![t(1011, x), t(1021, "0"), t(1031, z)];
+        let there_and_back = |original: &[RawTag], edit: &dyn Fn(&mut Vec<RawTag>)| {
+            let mut x = original.to_vec();
+            transform_xdata(&mut x, &there);
+            assert_eq!(x[1].value, x[4].value, "shown at the same place");
+            edit(&mut x);
+            transform_xdata_back(&mut x, original, &there, &back);
+            x
+        };
+        let app = vec![t(1001, "A")];
+        let original = [app.clone(), point("0.1", "1"), point("0.09999999997671694", "2")].concat();
+        // The first point is taken out.
+        let x = there_and_back(&original, &|x| drop(x.drain(1..4)));
+        assert_eq!(x, [app.clone(), point("0.09999999997671694", "2")].concat());
+        // Only the height of the second is changed.
+        let x = there_and_back(&original, &|x| x[6].value = "7".into());
+        assert_eq!(x, [app.clone(), point("0.1", "1"), point("0.09999999997671694", "7")].concat());
+        // At one height, with a group put in between them.
+        let original = [app.clone(), point("0.1", "1"), point("0.100000000001", "1")].concat();
+        let x = there_and_back(&original, &|x| x.insert(4, t(1070, "1")));
+        assert_eq!(x, [app, point("0.1", "1"), vec![t(1070, "1")], point("0.100000000001", "1")].concat());
     }
 }

@@ -104,7 +104,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::blocks::roomtag::check_transfer(&d, "pasteclip", [&e])?;
         e.kind.transform(m);
         // An object that can't be moved keeps its xdata as it is too.
-        if e.kind.transforms_by(m) {
+        if e.kind.transforms() {
             e.common.transform(m);
         }
         d.ensure_layer(&e.common.layer);

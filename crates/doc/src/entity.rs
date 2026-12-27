@@ -512,12 +512,6 @@ impl EntityKind {
         !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
     }
 
-    /// Whether [`EntityKind::transform`] by `m` moves this object: an OLE frame only moves and
-    /// scales evenly.
-    pub fn transforms_by(&self, m: &Mat3) -> bool {
-        self.transforms() && (!matches!(self, EntityKind::Unknown(_)) || crate::ole_frame_accepts(m))
-    }
-
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,
     /// its elevation. With [`EntityKind::transform`] scaling about the base point's XY this is a
     /// uniform 3D scale about the base point, as AutoCAD 2024's SCALE makes it. Sizes `transform`
