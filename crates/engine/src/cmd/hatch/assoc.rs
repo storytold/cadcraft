@@ -95,8 +95,9 @@ fn fits_record(layers: &[String], others: usize) -> bool {
 }
 
 /// Point every hatch traced without a layer at its new name: `renames` holds the new names by
-/// lower-case old name. A record the new names make too long to write is not written: the hatch
-/// keeps its shape and loses its link. Returns the messages to show.
+/// lower-case old name, the same one for layers merged into one. A record the new names make too
+/// long to write is not written: the hatch keeps its shape and loses its link. Returns the messages
+/// to show.
 pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, String>) -> Vec<String> {
     let mut notes = Vec::new();
     if renames.is_empty() {
@@ -115,6 +116,9 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
             }
         }
         any.then(|| {
+            // Layers merged into one are named once.
+            let mut seen = HashSet::new();
+            layers.retain(|l| seen.insert(l.to_ascii_lowercase()));
             let fits = fits_record(&layers, other_xdata_bytes(e));
             (e.handle, layers, h.associative, fits)
         })

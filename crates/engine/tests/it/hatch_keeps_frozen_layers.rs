@@ -301,6 +301,23 @@ fn a_rename_that_makes_the_record_too_long_unlinks_the_hatch() {
     assert!(text < 12 * 1024, "{text}");
 }
 
+/// Many hidden layers merged into one: the record names it once, so it doesn't outgrow a file.
+#[test]
+fn merging_many_frozen_layers_into_one_keeps_the_link() {
+    let layers: Vec<String> = (0..100).map(|i| format!("Services-{i:03}")).collect();
+    let mut squares = vec![(0.0, 20.0, ["0"; 4])];
+    squares.extend(layers.chunks(4).map(|c| (0.0, 10.0, [c[0].as_str(), &c[1], &c[2], &c[3]])));
+    let (mut s, refs, _) = blocks_seen(&squares, &["NEAR"], &layers, &[]);
+    s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31" })).unwrap();
+    let all = "L".repeat(255);
+    s.execute("layer.new", &json!({ "name": all })).unwrap();
+    s.execute("laymrg", &json!({ "from": layers, "to": all })).unwrap();
+    s.execute("move", &json!({ "handles": [refs[0].hex()], "from": [0, 0], "to": [50, 0] })).unwrap();
+    let h = only_hatch(&s);
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert_eq!((h.associative, b.min.x.round(), b.width().round()), (true, 50.0, 20.0), "{:?}", s.log);
+}
+
 /// Another application's xdata on the hatch uses the room the record is written in: a rename that
 /// keeps the record under its own limit but takes the entity's xdata past 16K unlinks the hatch.
 #[test]
