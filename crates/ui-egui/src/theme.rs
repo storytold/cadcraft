@@ -456,6 +456,15 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
                 stack.insert(family, usize::MAX, "system-thai", data.clone());
             }
         }
+        // The validated Japanese face, for the same reason as Thai.
+        if language == "ja"
+            && let Some(face) = japanese_font()
+        {
+            let data = egui::FontData::from_blob(face.bytes.clone(), face.index);
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, "system-japanese", data.clone());
+            }
+        }
         // Install the validated Hebrew face in every interface so `can_show("he")` and the
         // language picker agree even on macOS hosts where Raanana.ttc is the only Hebrew face.
         if let Some(face) = hebrew_font() {
@@ -1106,6 +1115,95 @@ pub fn shows_thai(language: &str) -> bool {
     language == "th" && can_show("th")
 }
 
+/// The Japanese characters the Japanese interface shows: its catalog and its own name (kana,
+/// kanji and Japanese punctuation).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn japanese_letters() -> &'static std::collections::BTreeSet<char> {
+    static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
+    LETTERS.get_or_init(|| {
+        include_str!("i18n/ja.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('\t').nth(2))
+            .flat_map(str::chars)
+            .chain("日本語".chars())
+            .filter(|c| {
+                matches!(c, '\u{3000}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
+                    | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
+            })
+            .collect()
+    })
+}
+
+/// Whether `face` has every Japanese character the Japanese interface shows (rejects malformed
+/// fonts and faces without Japanese, such as a Latin-only file at a Japanese font's usual path).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn covers_japanese(face: &cadcraft_fonts::ttf::Face) -> bool {
+    japanese_letters().iter().all(|c| face.has_glyph(*c))
+}
+
+/// A Japanese face for the 日本語 interface: one from the optional craft-fonts input, else one
+/// installed where the OS or common packages put it (inside a collection, the first face that
+/// covers the catalog, so a CJK collection yields its Japanese face). Nothing is bundled or
+/// downloaded; without one the interface stays English. Only looked for when Japanese is asked
+/// about. Checked once.
+pub fn japanese_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
+    static FOUND: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            for font in cadcraft_fonts::CRAFT_FONTS.iter().filter(|f| f.scripts.contains(&"Jpan")) {
+                if font.bytes.len() as u64 > MAX_UI_FONT_BYTES {
+                    continue;
+                }
+                if let Some(face) = cadcraft_fonts::ttf::faces(&std::sync::Arc::new(font.bytes.to_vec())).into_iter().find(covers_japanese) {
+                    return Some(face);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let candidates: &[&str] = if cfg!(target_os = "macos") {
+                    &[
+                        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                        "/System/Library/Fonts/Supplemental/Hiragino Sans GB.ttc",
+                    ]
+                } else if cfg!(windows) {
+                    &[
+                        "C:\\Windows\\Fonts\\YuGothR.ttc",
+                        "C:\\Windows\\Fonts\\YuGothM.ttc",
+                        "C:\\Windows\\Fonts\\meiryo.ttc",
+                        "C:\\Windows\\Fonts\\msgothic.ttc",
+                    ]
+                } else {
+                    &[
+                        "/usr/share/fonts/opentype/noto/NotoSansCJKjp-Regular.otf",
+                        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+                        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+                        "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
+                    ]
+                };
+                for path in installed(candidates) {
+                    if let Some(face) = read_capped(&path, MAX_UI_FONT_BYTES)
+                        .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().find(covers_japanese))
+                    {
+                        return Some(face);
+                    }
+                }
+            }
+            None
+        })
+        .as_ref()
+}
+
+/// Whether the interface in `language` shows the Japanese characters (日本語 in the language
+/// picker): only the Japanese interface loads the validated Japanese font, so only it does.
+pub fn shows_japanese(language: &str) -> bool {
+    language == "ja" && can_show("ja")
+}
+
 /// The Hangul letters the Korean interface shows: its catalog and its own name.
 fn hangul_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
@@ -1213,7 +1311,8 @@ pub fn shows_hangul(language: &str) -> bool {
 /// system interface font with its tone-marked letters ([`vietnamese_font`]), ქართული the
 /// embedded Georgian face, தமிழ் an installed Tamil font ([`tamil_font`]) or the embedded Tamil face,
 /// বাংলা an installed Bangla font ([`bangla_font`]) or the embedded Bangla face, and ไทย an
-/// installed Thai font ([`thai_font`]) or the embedded Thai face.
+/// installed Thai font ([`thai_font`]) or the embedded Thai face, and 日本語 an installed
+/// Japanese font ([`japanese_font`]) or the embedded Japanese face.
 pub fn can_show(language: &str) -> bool {
     match language {
         "ko" => shows_hangul("ko"),
@@ -1224,6 +1323,7 @@ pub fn can_show(language: &str) -> bool {
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
         "bn" => bangla_font().is_some() || embedded_script("Beng"),
         "th" => thai_font().is_some() || embedded_script("Thai"),
+        "ja" => japanese_font().is_some() || embedded_script("Jpan"),
         // Traditional Chinese needs a Hant face (or an installed CJK font, which covers
         // both scripts); a Hans-only embedded face lacks Traditional-only glyphs.
         "zh-TW" => cjk_face_for("zh-TW").is_some() || embedded_script("Hant"),

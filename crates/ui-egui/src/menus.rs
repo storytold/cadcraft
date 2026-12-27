@@ -391,6 +391,16 @@ const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
 };
 
+const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Japanese font, so the interface stays in English. Use the desktop app for Japanese."
+} else if cfg!(windows) {
+    "No Japanese font is installed, so the interface stays in English. Install one (Yu Gothic or Meiryo) and restart CADCraft to use Japanese."
+} else if cfg!(target_os = "macos") {
+    "No Japanese font is installed, so the interface stays in English. Install one (Hiragino Sans) and restart CADCraft to use Japanese."
+} else {
+    "No Japanese font is installed, so the interface stays in English. Install one (Noto Sans CJK JP or IPA Gothic) and restart CADCraft to use Japanese."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -414,6 +424,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             "bn" => NO_BANGLA_FONT,
             "th" => NO_THAI_FONT,
+            "ja" => NO_JAPANESE_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }

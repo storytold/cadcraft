@@ -71,9 +71,11 @@ pub enum Preference {
     Bangla,
     #[serde(rename = "th")]
     Thai,
+    #[serde(rename = "ja")]
+    Japanese,
 }
 impl Preference {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -104,12 +106,13 @@ impl Preference {
         Self::Finnish,
         Self::Bangla,
         Self::Thai,
+        Self::Japanese,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
     /// (the source language), then the rest by the language's own name with accents folded, so
     /// Čeština sits under C and Magyar under M. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Bangla, Tamil, Thai, Georgian, then the CJK languages.
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Bangla, Tamil, Thai, Georgian, then the CJK languages (Japanese among them).
     /// The order follows the registry's native name even where the dialog shows an English label
     /// instead (Korean without a Hangul face), so the list does not reorder when a font appears.
     pub fn for_picker() -> Vec<Self> {
@@ -164,6 +167,7 @@ impl Preference {
             Self::Finnish => "fi",
             Self::Bangla => "bn",
             Self::Thai => "th",
+            Self::Japanese => "ja",
         }
     }
 
@@ -255,6 +259,14 @@ impl Preference {
                     "Thai"
                 }
             }
+            // Its letters need a Japanese font, loaded only in the Japanese interface, as for Tamil.
+            Self::Japanese => {
+                if crate::theme::shows_japanese(CURRENT.with(Cell::get)) {
+                    "日本語"
+                } else {
+                    "Japanese"
+                }
+            }
         }
     }
 
@@ -299,6 +311,7 @@ impl Preference {
             Self::Finnish => "fi",
             Self::Bangla => "bn",
             Self::Thai => "th",
+            Self::Japanese => "ja",
         }
     }
 }
@@ -314,7 +327,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 29] = [
+pub static LANGUAGES: [Language; 30] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -404,6 +417,10 @@ pub static LANGUAGES: [Language; 29] = [
     // ไทย (Thai) has no grammatical plural, so one form covers every count, as for Korean. Its
     // letters come from an installed Thai font or the craft-fonts `Thai` face (`theme::can_show`).
     Language { code: "th", name: "ไทย", source: include_str!("i18n/th.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new() },
+    // 日本語 (Japanese) has no grammatical plural, so one form covers every count, as for Korean.
+    // Its letters come from an installed Japanese font or the craft-fonts `Jpan` face
+    // (`theme::can_show`).
+    Language { code: "ja", name: "日本語", source: include_str!("i18n/ja.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new() },
     // Dutch integer plurals follow the English rule: one (1), other.
     // Catalog lives in storytold/craft-i18n (`locales/nl/cadcraft.tsv`); falls back to English until cutover.
     Language { code: "nl", name: "Nederlands", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
