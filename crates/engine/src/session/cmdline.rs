@@ -205,18 +205,18 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(0.0, |p| p.z);
+                self.point_z = at.and_then(|p| typed_height(tt, p.z));
                 let r = self.input(Input::Point(v));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = p.z;
+                self.point_z = typed_height(tt, p.z);
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
@@ -256,9 +256,9 @@ impl Session {
                 Some(p) => {
                     let ucs = self.input_ucs();
                     let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
-                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
+                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map(|z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
                     let r = self.input(Input::Point(xy));
-                    self.point_z = 0.0;
+                    self.point_z = None;
                     r
                 }
                 None => {
@@ -477,6 +477,12 @@ fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
         }
     }
     Some(None)
+}
+
+/// The height a point typed as `text` gives, when it names one: a third number, or a relative form
+/// that keeps the Z of LASTPOINT. `z` is the Z the point was read with.
+fn typed_height(text: &str, z: f64) -> Option<f64> {
+    (z != 0.0 || text.matches(',').count() == 2).then_some(z)
 }
 
 #[cfg(test)]

@@ -449,9 +449,9 @@ impl Session {
         // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
         // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
         // picked through a layout viewport stays at z = 0.
-        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
+        self.point_z = (hit.viewport.is_none() && hit.mode != 0).then(|| self.snap_z(&hit));
         let result = self.input(hit.input());
-        self.point_z = 0.0;
+        self.point_z = None;
         self.picked_viewport = previous;
         result
     }
@@ -495,6 +495,12 @@ impl Session {
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
     pub fn point_z(&self) -> f64 {
+        self.point_height().unwrap_or(0.0)
+    }
+
+    /// [`Session::point_z`], or `None` for a point given without a height: picked in empty space,
+    /// or typed as `x,y`. A typed or snapped height of 0 is `Some(0.0)`.
+    pub(crate) fn point_height(&self) -> Option<f64> {
         self.point_z
     }
 
@@ -774,7 +780,7 @@ impl Session {
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z);
+                        self.last_point_z = (*p, self.point_z());
                     }
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));

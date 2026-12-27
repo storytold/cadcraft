@@ -85,3 +85,66 @@ fn align_moves_a_polyline_facing_down_to_the_height() {
     let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
     assert!((p.elevation + 8.0).abs() < 1e-9, "{p:?}");
 }
+
+/// A point given without a height leaves the heights of its pair out: snapped ends at height 5
+/// and free picks turn and move the line at the height it has.
+#[test]
+fn a_point_without_a_height_leaves_the_objects_at_theirs() {
+    let cases = [
+        ("0,0,5 20,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
+        ("0,0,5 20,0,5 10,0,5 20,10\n\nN\n", [[20.0, 0.0, 5.0], [20.0, 10.0, 5.0]]),
+        ("0,0 20,0 10,0 20,20\n\nY\n", [[20.0, 0.0, 5.0], [20.0, 20.0, 5.0]]),
+        // Given, a height of 0 counts.
+        ("0,0,5 20,0,0\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
+    ];
+    for (typed, want) in cases {
+        let mut s = Session::new();
+        let l = Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(10.0, 0.0, 5.0) };
+        let h = s.add_entity(EntityKind::Line(l)).unwrap();
+        s.set_selection(vec![h]);
+        s.script(&format!("ALIGN {typed}")).unwrap();
+        assert_ends(&s, want, typed);
+    }
+    let (mut s, h) = sloping();
+    s.execute("align", &json!({ "handles": [h], "s1": [0, 0, 2], "d1": [4, 5] })).unwrap();
+    assert_ends(&s, [[4.0, 5.0, 2.0], [16.0, 5.0, 11.0]], "JSON");
+}
+
+/// Points rounded to the decimals the command line shows still fit; an upright pair turns
+/// nothing, and one that leans by a whole unit is refused.
+#[test]
+fn align_judges_a_tilt_by_the_distance_it_misses_by() {
+    let line = |s: &mut Session| s.add_entity(EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 3.0) })).unwrap().hex();
+    let mut s = Session::new();
+    let h = line(&mut s);
+    s.execute("align", &json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [10, 0, 3], "d2": [7.0711, 7.0711, 3] })).unwrap();
+    assert!((ends(&s)[1] - Vec3::new(7.0711, 7.0711, 3.0)).len() < 1e-3, "{:?}", ends(&s));
+
+    let mut s = Session::new();
+    let h = line(&mut s);
+    s.execute("align", &json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0, 0, 100], "d2": [0, 1e-6, 100] })).unwrap();
+    assert_ends(&s, [[0.0, 0.0, 0.0], [10.0, 0.0, 3.0]], "upright");
+    let lean = json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0, 0, 100_000], "d2": [100, 0, 100_000], "scale": true });
+    s.execute("align", &lean).unwrap_err();
+}
+
+/// Enter after a refused point ends the command: the first pair alone is not what was asked for.
+#[test]
+fn enter_after_a_refused_tilt_moves_nothing() {
+    let (mut s, h) = sloping();
+    let before = ends(&s);
+    s.set_selection(vec![cadcraft_engine::doc::Handle::parse_hex(&h).unwrap()]);
+    let _ = s.cmdline("ALIGN 0,0,2 5,5,2 12,0,11 5,17,2");
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(ends(&s), before);
+}
+
+/// A spline has no height to change, which the answer says.
+#[test]
+fn align_names_the_objects_that_keep_their_height() {
+    let (mut s, h) = sloping();
+    let sp = s.execute("spline", &json!({ "fit": [[0, 0], [5, 5], [10, 0]] })).unwrap()["handle"].as_str().unwrap().to_string();
+    let r = s.execute("align", &json!({ "handles": [h, sp], "s1": [0, 0, 0], "d1": [0, 0, 8] })).unwrap();
+    assert_eq!(r["height_kept"], json!([sp]));
+}
