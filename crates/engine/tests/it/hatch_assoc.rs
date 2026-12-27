@@ -3,7 +3,7 @@
 //! the outer boundary, or moving the hatch on its own, ends the link.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline};
+use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline};
 use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, shoelace};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -721,6 +721,10 @@ fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
     let nested = || vec![("Room", 1.0, vec![room(3.0)]), ("Floor", 4.0, vec![insert("Room", 5.0, 3.0)])];
     assert!(close(hatched(nested(), 6.0, 1.0), 13.0), "nested: 3 is at 11 in Floor, 7 above its base");
     assert!(close(hatched(nested(), 6.0, 2.0), 20.0), "nested, Z scale 2");
+    // A round room is traced along chords, and a wall that only ends at it is no boundary of it.
+    let round = EntityKind::Circle(Circle { center: Vec3::new(0.0, 0.0, 0.0), radius: 10.0 });
+    let beside = EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 2.0), b: Vec3::new(20.0, 0.0, 2.0) });
+    assert!(close(hatched(vec![("Room", 6.0, vec![round, beside])], 6.0, 1.0), 0.0), "a round room");
     // Walls at two heights share no plane: the hatch stays at the reference's height.
     let wall = |a: (f64, f64), b: (f64, f64), z: f64| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, z), b: Vec3::new(b.0, b.1, z) });
     let walls = |z: f64| {

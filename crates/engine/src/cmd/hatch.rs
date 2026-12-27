@@ -13,6 +13,7 @@ use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_
 use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use super::helpers::lwpoly;
@@ -29,6 +30,7 @@ pub(crate) use assoc::{
 };
 mod edit;
 mod pick;
+mod plane;
 mod window;
 use super::has_doc;
 pub(crate) use assoc::{remap_sources as remap_copied_sources, update as refill_associative};
@@ -916,10 +918,8 @@ impl HatchSettings {
                 .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
-    /// The hatch of `loops`, at the height of the objects they come from.
-    fn hatch(&self, s: &Session, mut loops: Vec<HatchLoop>) -> EntityKind {
-        let sources = loops.iter().flat_map(|l| l.sources.iter().copied());
-        let elevation = s.try_doc().and_then(|d| super::props::common_elevation(d, sources)).unwrap_or(0.0);
+    /// The hatch of `loops` at the height `elevation` ([`plane::height`]).
+    fn hatch(&self, mut loops: Vec<HatchLoop>, elevation: f64) -> EntityKind {
         if !self.associative {
             loops.iter_mut().for_each(|l| l.sources.clear());
         }
@@ -1105,7 +1105,8 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
     };
     let mut out = Vec::new();
     for loops in groups.into_iter().filter(|g| !g.is_empty()) {
-        let hatch = st.hatch(s, loops);
+        let elevation = plane::height(s, &loops);
+        let hatch = st.hatch(loops, elevation);
         let h = s.add_entity(hatch)?;
         // Hatches go under other objects (HPDRAWORDER = behind boundary).
         let space = s.space();
@@ -1270,6 +1271,8 @@ struct HatchM {
     settings: HatchSettings,
     /// Loops by pick (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
+    /// The heights of the hatches the preview shows, worked out once after each answer.
+    heights: OnceCell<Vec<f64>>,
     asking: Option<HatchAsk>,
     /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
     /// -HATCH Properties.
@@ -1286,6 +1289,7 @@ impl HatchM {
             legacy: legacy && !gradient,
             settings: HatchSettings::from(s, &Value::Null, gradient),
             loops: Vec::new(),
+            heights: OnceCell::new(),
             asking: None,
             properties: false,
             selecting: s.person_input() && s.last_used.hatch_select,
@@ -1499,6 +1503,7 @@ impl Interactive for HatchM {
         ]))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        self.heights.take();
         if let Some(a) = self.asking.take() {
             let taken = match &i {
                 Input::Point(p) if a == HatchAsk::Origin => {
@@ -1578,10 +1583,13 @@ impl Interactive for HatchM {
         if self.loops.is_empty() {
             return Vec::new();
         }
-        if self.settings.separate {
-            return self.loops.iter().filter(|g| !g.is_empty()).map(|g| self.settings.hatch(s, g.clone())).collect();
-        }
-        vec![self.settings.hatch(s, self.loops.iter().flatten().cloned().collect())]
+        let groups: Vec<Vec<HatchLoop>> = if self.settings.separate {
+            self.loops.iter().filter(|g| !g.is_empty()).cloned().collect()
+        } else {
+            vec![self.loops.iter().flatten().cloned().collect()]
+        };
+        let heights = self.heights.get_or_init(|| groups.iter().map(|g| plane::height(s, g)).collect());
+        groups.into_iter().zip(heights).map(|(g, z)| self.settings.hatch(g, *z)).collect()
     }
 }
 
