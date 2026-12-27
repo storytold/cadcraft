@@ -67,6 +67,7 @@ mod options_right_click;
 mod page_setup_custom_size;
 mod page_setup_paper_units;
 mod pagesetup_multi;
+mod parameters_delete;
 mod parameters_rename;
 mod pdf_import_dialog;
 mod pickdrag;

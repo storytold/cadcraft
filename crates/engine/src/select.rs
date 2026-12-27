@@ -734,7 +734,7 @@ mod hit_geom_cache {
                 scales: d.scales.clone(),
                 rasters: d.rasters.downgrade(),
                 hidden_objects: d.hidden_objects.clone(),
-                fonts: cadcraft_fonts::ttf::revision(),
+                fonts: font_revision(),
             }
         }
 
@@ -755,7 +755,7 @@ mod hit_geom_cache {
                 && self.scales == d.scales
                 && self.rasters.is(&d.rasters)
                 && self.hidden_objects == d.hidden_objects
-                && self.fonts == cadcraft_fonts::ttf::revision()
+                && self.fonts == font_revision()
         }
     }
 
@@ -811,6 +811,30 @@ mod hit_geom_cache {
     thread_local! {
         /// How many times this thread compared a cache's context with a drawing.
         pub(super) static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[cfg(not(test))]
+    fn font_revision() -> [u64; 3] {
+        cadcraft_fonts::ttf::revision()
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// The font revision this thread's cache takes for the current one ([`pin_fonts`]).
+        static PINNED_FONTS: Cell<Option<[u64; 3]>> = const { Cell::new(None) };
+    }
+
+    /// From here on, this test's cache doesn't see the fonts change. They are shared by the whole
+    /// program: a test on another thread that changes them between two lookups starts this
+    /// thread's cache over, and a test that counts builds would find one too many.
+    #[cfg(test)]
+    pub(super) fn pin_fonts() {
+        PINNED_FONTS.set(Some(cadcraft_fonts::ttf::revision()));
+    }
+
+    #[cfg(test)]
+    fn font_revision() -> [u64; 3] {
+        PINNED_FONTS.get().unwrap_or_else(cadcraft_fonts::ttf::revision)
     }
 
     #[cfg(not(test))]
@@ -4900,6 +4924,7 @@ mod hit_geom_cache_tests {
     /// that reads its lines, never for one that reads what it fills.
     #[test]
     fn an_object_with_a_very_large_fill_is_kept_without_it() {
+        hit_geom_cache::pin_fonts();
         let d = Drawing::new_metric();
         let e = Entity::new(Handle(1_000_006), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) }));
         let builds = std::cell::Cell::new(0);
@@ -4928,6 +4953,7 @@ mod hit_geom_cache_tests {
     /// there: a dimension's text scales by a negative DIMLFAC only in a layout.
     #[test]
     fn cached_geometry_follows_a_move_to_a_layout() {
+        hit_geom_cache::pin_fonts();
         let mut d = Drawing::new_metric();
         let h = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
         let builds = std::cell::Cell::new(0);

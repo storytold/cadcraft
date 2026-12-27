@@ -138,6 +138,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
+    ("ui.cmdline.width", "Command Line Width", &[], None),
     ("ui.cmdline.clear", "Clear Command History", &[], None),
     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
     ("ui.dialog.find", "Find and Replace", &[], Some("Cmd+F")),
@@ -200,6 +201,12 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     // Explicit opens remain idempotent; typed QUICKCALC with JSON parameters uses the engine's CAL alias.
     if id == "ui.panel.quickcalc" || (matches!(id, "quickcalc" | "qc") && params.is_null()) {
         return Some(crate::palettes::quickcalc::open(app));
+    }
+    // Typed or from a menu (no parameters): LAYWALK starts the command and opens its window.
+    // -LAYWALK stays on the command line, and JSON calls keep the JSON form.
+    if id == "laywalk" && params.is_null() {
+        crate::laywalkdlg::open(app);
+        return Some(Ok(Value::Null));
     }
     if let Some(r) = crate::plotstyles::route(app, id, params) {
         return Some(r);
@@ -631,6 +638,18 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             }
             Ok(json!({ "lines": app.ui.history_lines }))
         }
+        // The floating command line's width in points; null: it follows the drawing area's.
+        "ui.cmdline.width" => {
+            match params.get("width") {
+                Some(Value::Null) => app.ui.cmdline_width = None,
+                Some(w) => match w.as_f64().and_then(crate::cmdline::valid_width) {
+                    Some(w) => app.ui.cmdline_width = Some(w),
+                    None => return Some(Err("width must be a number or null".into())),
+                },
+                None => {}
+            }
+            Ok(json!({ "width": app.ui.cmdline_width }))
+        }
         "ui.cmdline.clear" => {
             app.session.log.clear();
             Ok(Value::Null)
@@ -709,12 +728,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // window on it (edit mode: only Exit). JSON calls keep the JSON form.
         "arrayedit" if params.is_null() && app.session.state().is_ok() => {
             crate::arraydlg::open_edit(app);
-            Ok(Value::Null)
-        }
-        // Typed or from a menu (no parameters): LAYWALK starts the command and opens its window.
-        // -LAYWALK stays on the command line, and JSON calls keep the JSON form.
-        "laywalk" if params.is_null() => {
-            crate::laywalkdlg::open(app);
             Ok(Value::Null)
         }
         // Typed or from a menu (no parameters): IMAGEADJUST starts the command and opens the Adjust
