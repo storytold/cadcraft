@@ -594,7 +594,17 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
             let bytes = crate::capped_read::read_capped_with(path, MAX_DRAWING_BYTES, control).map_err(|e| {
                 if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { bad("open", format!("{shown}: {e}")) }
             })?;
-            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| if control.cancelled() { cancelled() } else { e })
+            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| {
+                if control.cancelled() {
+                    return cancelled();
+                }
+                // A format reader's error ("no sections found") doesn't name the file: with several
+                // files opened at once, the alert for the failures has to say which one failed.
+                match e {
+                    EngineError::BadParams { cmd, msg } if !msg.contains(text_path) => bad(&cmd, format!("{shown}: {msg}")),
+                    e => e,
+                }
+            })
         });
         match r {
             Ok(r) => r.map_err(|e| e.to_string()),
