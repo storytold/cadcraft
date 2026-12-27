@@ -253,7 +253,7 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        let points_in = Some((st.uid, st.shown_drawing, st.edit_space()));
+        let points_in = Some((st.uid, st.shown_drawing_id, st.edit_space()));
         self.running = Some(Running {
             id: "grip".into(),
             machine,
@@ -261,7 +261,7 @@ impl Session {
             started,
             selection_before,
             doc_uid: st.uid,
-            drawing: st.shown_drawing,
+            drawing: st.shown_drawing_id,
             points_in,
             mods_in: None,
         });

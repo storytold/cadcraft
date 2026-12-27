@@ -44,7 +44,7 @@ pub struct DocState {
     pub(crate) editor_epoch: u64,
     /// Which drawing this document shows: 0 for its own, another number for each opening of the
     /// Block Editor. BCLOSE brings back the number with the drawing.
-    pub(crate) shown_drawing: u64,
+    pub(crate) shown_drawing_id: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -131,7 +131,7 @@ impl DocState {
             regens: 0,
             names_epoch: 0,
             editor_epoch: 0,
-            shown_drawing: 0,
+            shown_drawing_id: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -183,6 +183,7 @@ impl DocState {
             return;
         }
         self.doc = doc;
+        self.follow_block_copies();
         self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
