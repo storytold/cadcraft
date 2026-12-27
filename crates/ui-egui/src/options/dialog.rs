@@ -275,7 +275,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.add_enabled_ui(!docked, |ui| {
             ui.horizontal(|ui| {
                 let mut follows = app.ui.cmdline_width.is_none();
-                let automatic = || app.canvas.rect.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
+                let automatic = || app.cmd.area.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
                 let mut width = app.ui.cmdline_width.unwrap_or_else(automatic);
                 if ui.checkbox(&mut follows, crate::tl!("Automatic")).changed() {
                     let set = crate::cmdline::valid_width(width.into()).filter(|_| !follows);

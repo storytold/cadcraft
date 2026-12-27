@@ -56,6 +56,8 @@ pub struct CmdLine {
     pub ime_rect: Option<(Rect, Rect)>,
     /// The strip below the drawing the command line is docked in ([`dock`]); `None` while it floats.
     strip: Option<Rect>,
+    /// The whole drawing area [`dock`] last laid the command line out in, all its viewports together.
+    pub(crate) area: Option<Rect>,
     /// The command line's IME context generation: a new one each time it starts collecting text,
     /// as egui asks of an IME owner that (re)gains focus.
     ime_generation: u64,
@@ -847,6 +849,7 @@ pub fn submit(app: &mut CadApp) {
 /// and return what is left for the drawing. The strip has room for the bar and the history lines
 /// asked for, whether or not there are that many yet, and is at most half of `area`.
 pub fn dock(app: &mut CadApp, area: Rect) -> Rect {
+    app.cmd.area = Some(area);
     app.cmd.strip = (app.options.dock_command_line && app.ui.show_command_line).then(|| {
         let lines = match app.ui.history_lines.min(MAX_LINES) {
             0 => 0.0,
@@ -1668,6 +1671,31 @@ mod tests {
         app.run("ui.cmdline.width", serde_json::json!({ "width": null })).unwrap();
         frame(&mut app, &ctx, Vec::new());
         assert_eq!(shown(&app), first);
+    }
+
+    /// The bar spans the drawing area, not the current viewport.
+    #[test]
+    fn turning_automatic_off_with_two_viewports_keeps_the_width_of_the_bar() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("-vports", serde_json::json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let bar = h.state().cmd.ime_rect.unwrap().0.width();
+        assert!(bar > automatic_width(h.state().canvas.rect.unwrap()) + 1.0, "wider than one viewport asks for: {bar}");
+        h.state_mut().ui.dialog = Some("options:display".into());
+        h.run_steps(3);
+        h.get_by_label("Automatic").click();
+        h.run_steps(3);
+        let set = h.state().ui.cmdline_width.expect("Automatic is off");
+        assert!((set - bar).abs() <= 1.0, "set {set}, shown {bar}");
     }
 
     #[test]
