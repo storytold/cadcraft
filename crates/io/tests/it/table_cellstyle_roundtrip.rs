@@ -386,3 +386,28 @@ fn powers_take_no_more_of_a_dwg_than_they_need() {
         assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "{version:?}");
     }
 }
+
+/// The table's data is read back for its carets, not the name of its style before it: a DWG names
+/// the style and the table's use of it alike.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_table_finds_its_style_with_a_caret_in_a_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let cells = vec![vec![TableCell { formula: Some("=2^3".into()), style: "C^D".into(), ..Default::default() }]];
+    let mut d = Drawing::new_metric();
+    let mut style = TableStyle { name: "A^B".into(), ..TableStyle::default() };
+    let own = CellStyle { name: "C^D".into(), ..style.base_cell_style(CellStyle::DATA).unwrap().clone() };
+    style.cell_styles.push(own);
+    d.table_styles.push(style);
+    let table = Table { col_widths: vec![20.0], row_heights: vec![8.0], cells, style: "A^B".into(), ..Table::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    // A DWG 2000 has no table styles.
+    for version in [Version::R2004, Version::R2010, Version::R2018] {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+        let read = first_table(&back);
+        let style = back.table_styles.iter().find(|s| s.name == read.style);
+        assert!(style.is_some_and(|s| s.cell_styles.iter().any(|c| c.name == "C^D")), "{version:?}: {:?}", read.style);
+        assert_eq!(read.cells, table.cells, "{version:?}");
+    }
+}

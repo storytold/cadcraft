@@ -251,16 +251,19 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
     std::iter::once(TABLEX.to_string()).chain(xdata_chunks(&json)).collect()
 }
 
-/// The CADCraft `1000` strings of the tables and table styles among `tags`.
-fn table_strings(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
-    let (mut table, mut ours) = (false, false);
+/// The strings with CADCraft's JSON of the tables and table styles among `tags`. A table's style
+/// comes before it and stays as it is: the style itself has that name.
+fn json_strings(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
+    let (mut table, mut ours, mut json) = (false, false, false);
     tags.iter_mut().filter(move |t| {
         match t.code {
-            0 => (table, ours) = (matches!(t.str().trim(), "ACAD_TABLE" | "TABLESTYLE"), false),
-            1001 => ours = table && t.str().trim().eq_ignore_ascii_case(APP),
+            0 => (table, ours, json) = (matches!(t.str().trim(), "ACAD_TABLE" | "TABLESTYLE"), false, false),
+            1001 => (ours, json) = (table && t.str().trim().eq_ignore_ascii_case(APP), false),
+            // No name has a quote.
+            1000 if ours => json |= t.str().starts_with("{\""),
             _ => {}
         }
-        ours && t.code == 1000
+        json && t.code == 1000
     })
 }
 
@@ -268,7 +271,7 @@ fn table_strings(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
 /// character of the DWG where the JSON's `\u005e` takes six: a formula has one for each power. One
 /// before a space stays: acadrust writes both of `^` and `^ ` back as `^ `.
 pub(crate) fn carets_to_bridge(tags: &mut [Tag]) {
-    for t in table_strings(tags) {
+    for t in json_strings(tags) {
         let s = t.str();
         if s.contains(CARET) {
             let short = s.replace("\\u005e ", "\0").replace(CARET, "^ ").replace('\0', "\\u005e ");
@@ -279,7 +282,7 @@ pub(crate) fn carets_to_bridge(tags: &mut [Tag]) {
 
 /// Undo [`carets_to_bridge`] in the DXF a DWG is read through.
 pub(crate) fn carets_from_bridge(tags: &mut [Tag]) {
-    for t in table_strings(tags) {
+    for t in json_strings(tags) {
         if t.str().contains("^ ") {
             *t = Tag::s(1000, t.str().replace("^ ", "^"));
         }
