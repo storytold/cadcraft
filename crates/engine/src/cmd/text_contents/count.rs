@@ -95,7 +95,8 @@ enum Place {
 /// code of what the text shows as typed (`%%` and `1`, `\U+D80` and `0`), which would change the
 /// characters the text shows.
 fn numbered(s: &str, markup: Markup, place: &Place, number: &str) -> Option<String> {
-    let scan = Scan::new(s, markup);
+    // A symbol is found by its letter, as any other character: the font makes no difference here.
+    let scan = Scan::new(s, markup, false);
     let (before, _) = s.split_at_checked(scan.lead)?;
     let end = |at: usize| if scan.unended && at == s.len() { ";" } else { "" };
     // The number alone, with the format the text starts with.
@@ -123,7 +124,7 @@ fn numbered(s: &str, markup: Markup, place: &Place, number: &str) -> Option<Stri
             let mut i = 0;
             let mut found = false;
             while let Some(run) = scan.shown.get(i..i + find.len()).filter(|r| !r.is_empty()) {
-                if run.iter().zip(&find).all(|(p, c)| p.c == *c && matches!(p.piece, Piece::Char | Piece::Code)) {
+                if run.iter().zip(&find).all(|(p, c)| p.c == *c && matches!(p.piece, Piece::Char | Piece::Code | Piece::Symbol)) {
                     found = true;
                     for (k, n) in new.iter_mut().skip(i).take(find.len()).enumerate() {
                         *n = Some(if k == 0 { number.to_string() } else { String::new() });
@@ -141,7 +142,7 @@ fn numbered(s: &str, markup: Markup, place: &Place, number: &str) -> Option<Stri
             scan.rewrite(s, |i| new.get(i).cloned().flatten())
         }
     };
-    let now = Scan::new(&new, markup).shown.into_iter().map(|p| p.c);
+    let now = Scan::new(&new, markup, false).shown.into_iter().map(|p| p.c);
     // Elsewhere the text may take in what is put next to a code left open (`\Sa\` reads on to the
     // end), so only its own characters are looked for.
     let keeps = if exact { now.eq(shows.iter().copied()) } else { is_subsequence(&shows, now) };

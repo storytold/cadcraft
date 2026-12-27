@@ -42,7 +42,7 @@ pub(crate) use hover_details::path_len;
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -130,6 +130,8 @@ pub struct CanvasState {
     pub gpu: Option<crate::gpu::GpuTarget>,
     /// The wgpu device, for background rebuilds to create their buffers (see [`rebuild`]).
     pub gpu_device: Option<egui_wgpu::wgpu::Device>,
+    /// The renderer holding what was uploaded, to free it when no drawing is open.
+    pub(crate) gpu_renderer: Option<std::sync::Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>>,
     /// The mesh last handed to the GPU (see [`crate::gpu::CanvasCallback::key`]).
     mesh_key: Option<u64>,
     mesh_slot: crate::gpu::MeshSlot,
@@ -301,9 +303,33 @@ impl CanvasState {
         }
     }
 
-    /// No drawing is open: let go of the last one.
+    /// No drawing is open: let go of the last one, and of what was made to draw it, here and on
+    /// the GPU. Up to gigabytes, it stayed until another drawing was shown.
     pub(crate) fn drawings_closed(&mut self) {
         self.built_of = None;
+        self.job = None;
+        if self.list.take().is_none() {
+            return;
+        }
+        self.prim_index = PrimIndex::default();
+        self.infinite = Vec::new();
+        self.hl_infinite = Vec::new();
+        self.hover_hl_infinite = Vec::new();
+        self.vp.clear();
+        self.vp_sel.clear();
+        self.vp_hover.clear();
+        self.anno_others.clear();
+        self.hover_part.clear();
+        self.only.clear();
+        (self.mesh_key, self.drag_key, self.hl_key, self.hover_hl_key) = (None, None, None, None);
+        for slot in [&self.mesh_slot, &self.drag_slot, &self.hl_slot, &self.hover_hl_slot] {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = None;
+            }
+        }
+        if let Some(renderer) = &self.gpu_renderer {
+            crate::gpu::free_meshes(&mut renderer.write());
+        }
     }
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
@@ -908,6 +934,14 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         if active_viewport.is_none() && edit_text_at(app, pp) {
             return None;
         }
+        // The same for an image on the sheet: the Adjust Image window.
+        if active_viewport.is_none()
+            && app.session.running.is_none()
+            && let Some(h) = image_at(app, pp, scale)
+        {
+            crate::imagedlg::open_on(app, h);
+            return Some(true);
+        }
         if !in_active {
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
@@ -947,6 +981,17 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
         hatch_dialog = true;
+    }
+    // Double-click an image (no command running) to adjust it in the Adjust Image window; the
+    // click is used up, as for an array.
+    if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = image_at(app, xf.to_world(hp), scale)
+    {
+        crate::imagedlg::open_on(app, h);
+        return Some(true);
     }
     // Double-click an array (no command running) to edit it in the live Array window. The click is
     // used up: it must not also start a grip edit on the array's grips below.
@@ -1217,6 +1262,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.zoom_pending = false;
         let _ = app.session.fit_on_first_frame();
     }
+    // A running IMAGEADJUST shows on its images before it is kept.
+    images::set_preview(ui.ctx(), app.session.image_adjust());
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);

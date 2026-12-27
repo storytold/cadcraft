@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::qselect::wildcard;
+use crate::cmd::text_contents::{attmode_of, drawn};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -318,11 +319,10 @@ impl LeftOut {
 
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
 /// index), and how many references with a matching attribute were left out. A reference given more
-/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
-/// shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
+/// than once is taken once. Attributes that are not drawn count only with `undrawn`.
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, undrawn: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
-    let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
+    let attmode = attmode_of(d);
     let mut out = Vec::new();
     let mut left = LeftOut::default();
     let mut seen = std::collections::HashSet::new();
@@ -332,7 +332,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
             continue;
         }
         let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
-            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+            !a.constant && (undrawn || drawn(a, attmode)) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
         });
         match barred(d, *h) {
             Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),

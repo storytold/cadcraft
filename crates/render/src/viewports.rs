@@ -41,7 +41,7 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
 /// Whether a viewport draws anything: id 1 is the paper-space view itself, and a hidden viewport
 /// shows neither its border nor its contents. A viewport whose own layer is frozen still shows
 /// model space (#4610): freezing the viewports' layer is how sheets hide the borders.
-fn viewport_shown(d: &Drawing, e: &Entity, vp: &cadcraft_doc::Viewport) -> bool {
+pub(crate) fn viewport_shown(d: &Drawing, e: &Entity, vp: &cadcraft_doc::Viewport) -> bool {
     vp.id != 1 && e.common.visible && !d.is_hidden_object(e.handle)
 }
 
@@ -53,6 +53,12 @@ fn viewport_rect(vp: &cadcraft_doc::Viewport) -> Option<Bounds2> {
         let half = Vec2::new(vp.width / 2.0, vp.height / 2.0);
         Bounds2::new(center - half, center + half)
     })
+}
+
+/// Whether a viewport's size, centre, view and scale are usable: without them it shows no model space.
+pub(crate) fn views_model(vp: &cadcraft_doc::Viewport) -> bool {
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    ok(vp.width) && ok(vp.height) && ok(vp.view_height) && vp.center.xy().is_finite() && vp.view_center.is_finite() && ok(vp.scale())
 }
 
 /// Model space seen through the layout viewport `handle` of `space`, in paper units, clipped to
@@ -110,15 +116,10 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     if b.spent() && b.list.truncated {
         return;
     }
-    let center = vp.center.xy();
-    let ok = |v: f64| v.is_finite() && v > 0.0;
-    if !(ok(vp.width) && ok(vp.height) && ok(vp.view_height) && center.is_finite() && vp.view_center.is_finite()) {
+    if !views_model(vp) {
         return;
     }
-    let s = vp.height / vp.view_height;
-    if !ok(s) {
-        return;
-    }
+    let s = vp.scale();
     // The layers with the properties AutoCAD's VP overrides give them in this viewport.
     let seen_through = cadcraft_doc::vp_layers::seen_through(d, handle);
     let d = seen_through.as_ref().unwrap_or(d);

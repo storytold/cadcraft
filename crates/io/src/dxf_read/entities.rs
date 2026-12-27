@@ -756,6 +756,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("DIMENSION", EntityKind::Dimension(dm)) => {
             dm.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            crate::dxf_ext::restore_true_colors(tags, &mut dm.overrides);
             if dm.overrides.get("textInside") == Some(&serde_json::Value::Bool(true))
                 && let Some(before) = crate::dxf_ext::read_text_inside_before(tags)
             {
@@ -780,6 +781,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         // A leader carries the same `ACAD` DSTYLE overrides as a dimension (#3721).
         ("LEADER", EntityKind::Leader(l)) => {
             l.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            crate::dxf_ext::restore_true_colors(tags, &mut l.overrides);
         }
         ("ACAD_TABLE", EntityKind::Table(_)) => {
             let t = T(tags);

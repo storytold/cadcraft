@@ -319,7 +319,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         // The first hit's surroundings, taken before a replacement rewrites the text.
         let mut snippet: Option<(String, usize, usize)> = None;
         let r = rep.as_deref().unwrap_or(&find);
-        let mut apply = |t: &mut String| {
+        let mut apply = |t: &mut String| -> bool {
             let (nt, n) = replace_in(t, &find, r, case, whole);
             if n > 0 {
                 hits += n;
@@ -330,19 +330,31 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     *t = nt;
                 }
             }
+            n > 0
         };
         match &mut k {
-            EntityKind::Text(t) => apply(&mut t.value),
-            EntityKind::MText(t) => apply(&mut t.contents),
-            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| apply(&mut a.text.value)),
-            EntityKind::Dimension(dm) => apply(&mut dm.text),
+            EntityKind::Text(t) => _ = apply(&mut t.value),
+            EntityKind::MText(t) => _ = apply(&mut t.contents),
+            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| _ = apply(&mut a.text.value)),
+            EntityKind::Dimension(dm) => _ = apply(&mut dm.text),
             EntityKind::MLeader(m) => {
                 if let Some(t) = &mut m.text {
-                    apply(&mut t.contents)
+                    _ = apply(&mut t.contents);
                 }
             }
             // A formula cell's text is computed, so recalculation would discard a replacement in it.
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
+            EntityKind::Table(t) => {
+                let mut rows = Vec::new();
+                for (r, row) in t.cells.iter_mut().enumerate() {
+                    if row.iter_mut().filter(|c| rep.is_none() || c.formula.is_none()).fold(false, |hit, c| hit | apply(&mut c.text)) && rep.is_some()
+                    {
+                        rows.push(r);
+                    }
+                }
+                if !rows.is_empty() {
+                    super::table::fit_rows(d, t, rows);
+                }
+            }
             _ => {}
         }
         if hits > 0 {

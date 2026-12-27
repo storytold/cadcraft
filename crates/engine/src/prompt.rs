@@ -1,6 +1,6 @@
 //! Interactive commands: prompts, inputs and the command-line coordinate grammar.
 
-use cadcraft_doc::{EntityKind, Handle};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde::Serialize;
 
@@ -392,6 +392,13 @@ pub trait Interactive: Send {
         false
     }
 
+    /// While this command waited, the group `old` got the name `new`, or none: it was ungrouped, or
+    /// the name now belongs to another group.
+    fn group_named(&mut self, _old: &str, _new: Option<&str>) {}
+
+    /// While this command waited, the parameter `old` of the drawing `was` got the name `new`.
+    fn parameter_named(&mut self, _was: &Drawing, _old: &str, _new: &str) {}
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
@@ -470,6 +477,13 @@ pub trait Interactive: Send {
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
+    /// Image window and the canvas, which shows them before they are kept.
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        None
+    }
+    /// Replace what the running IMAGEADJUST has set, as the window's sliders change it.
+    fn set_image_adjust(&mut self, _set: crate::ImageSettings) {}
     /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None
@@ -495,6 +509,11 @@ pub trait Interactive: Send {
     /// Ask the next canvas point to be the polar centre. False when the command has no centre.
     fn array_pick_center(&mut self) -> bool {
         false
+    }
+    /// The layout viewport handle whose view twist this command edits and records on exit
+    /// (DVIEW), if any.
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        None
     }
 }
 
