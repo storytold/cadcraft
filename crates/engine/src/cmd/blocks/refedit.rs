@@ -732,8 +732,6 @@ fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
         Some("block definitions the drawing had before the edit were changed or removed")
     } else if unfinished(s) {
         Some("another command or LISP routine has not finished")
-    } else if r.brought_back {
-        Some("a command brought the edit back after it had been closed")
     } else if r.begun_outside {
         Some("a command begun before the edit ended during it")
     } else if r.added_later {
