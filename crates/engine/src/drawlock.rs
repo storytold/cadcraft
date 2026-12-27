@@ -332,10 +332,19 @@ mod native {
                     // STALE_SECS): then it is theirs, and noted below. A lock removed meanwhile (by
                     // hand, a sync tool) is taken again below, as is one that names an app that is
                     // gone: touching that one would bring it back to life.
-                    if owned(path, instance).unwrap_or(false) {
-                        if touch(path).is_err() {
-                            let _ = write(path, &me(instance));
+                    let ours = match owned(path, instance) {
+                        Ok(true) => {
+                            if touch(path).is_err() {
+                                let _ = write(path, &me(instance));
+                            }
+                            true
                         }
+                        // It can't be read now, but no app takes over a lock touched this recently:
+                        // left untouched it would go stale with the drawing still open here.
+                        Err(_) => at.elapsed() < Duration::from_secs(STALE_SECS) && touch(path).is_ok(),
+                        Ok(false) => false,
+                    };
+                    if ours {
                         self.held.insert(p, Instant::now());
                         continue;
                     }
@@ -471,6 +480,51 @@ mod native {
             #[cfg(unix)]
             std::fs::set_permissions(&lock, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
             assert_eq!(holder(&file).map(|h| h.instance), Some("1-a".to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A held lock that can't be read for a while is still touched, so that it doesn't go stale
+        /// while the drawing is open; not when it was last touched long enough ago for another app to
+        /// have taken it over.
+        #[test]
+        fn a_held_lock_that_cannot_be_read_stays_fresh() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-unread-held-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            let lock = lock_path(&file);
+            let path = file.to_string_lossy().to_string();
+            let mut s = Session::empty();
+            s.open_drawing(cadcraft_doc::Drawing::new_metric(), "Plan", Some(path.clone()));
+            let mut locks = Locks::with_heartbeat(Duration::ZERO);
+            locks.sync(&s, "1-a");
+            assert!(locks.held.contains_key(&path));
+            let old = SystemTime::now() - Duration::from_secs(STALE_SECS - 60);
+            std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(old).unwrap();
+            // Reading is refused while writing isn't.
+            #[cfg(windows)]
+            let block = {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_SHARE_WRITE: u32 = 2;
+                std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_WRITE).open(&lock).unwrap()
+            };
+            #[cfg(unix)]
+            std::fs::set_permissions(&lock, std::os::unix::fs::PermissionsExt::from_mode(0o200)).unwrap();
+            let age = || std::fs::metadata(&lock).unwrap().modified().unwrap().elapsed().unwrap_or_default();
+            // Root reads it all the same.
+            if std::fs::read(&lock).is_err() {
+                // The clock of a computer just started can't go back that far.
+                if let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(STALE_SECS)) {
+                    let mut asleep = Locks::with_heartbeat(Duration::ZERO);
+                    asleep.held.insert(path.clone(), long_ago);
+                    asleep.sync(&s, "1-a");
+                    assert!(!asleep.held.contains_key(&path) && age() > Duration::from_secs(60));
+                }
+                locks.sync(&s, "1-a");
+                assert!(locks.held.contains_key(&path) && age() < Duration::from_secs(60));
+            }
+            #[cfg(windows)]
+            drop(block);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
