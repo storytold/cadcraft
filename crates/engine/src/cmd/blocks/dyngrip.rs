@@ -305,8 +305,13 @@ mod tests {
         d.blocks.insert("B".into(), std::sync::Arc::new(blk));
         let ins = cadcraft_doc::Insert { block: "B".into(), attribs: (0..N).map(|i| attrib(tag('A', i))).collect(), ..Default::default() };
         let h = d.add(&cadcraft_doc::Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
-        let t = std::time::Instant::now();
-        assert_eq!(drawn(&d, h).len(), N);
-        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        // The tags differ first at byte 1000: `A` for an attribute, `D` for a definition.
+        let (shown, [a_d, d_a, same]) = cadcraft_doc::TagKey::with_cross_probes(1000, || drawn(&d, h));
+        assert_eq!(shown.len(), N);
+        // Each attribute is looked up among the definitions: fewer comparisons than one each means a
+        // scan went past the index, N * N means every pair was compared, and more than N * N / 8
+        // within one set means the index was built again for each attribute.
+        assert!((N..N * N / 8).contains(&(a_d + d_a)), "attributes against definitions: {a_d} + {d_a}");
+        assert!(same < N * N / 8, "within one set: {same}");
     }
 }
