@@ -178,6 +178,7 @@ pub(super) fn grip_to_measure(app: &CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2) ->
         || app.session.pending_window.is_some()
         || app.canvas.layout.active(&app.session)
         || app.canvas.cycle.is_some()
+        || app.canvas.dyn_menu.is_some()
         || crate::framework::overlay_open(app, ui.ctx())
     {
         return None;
