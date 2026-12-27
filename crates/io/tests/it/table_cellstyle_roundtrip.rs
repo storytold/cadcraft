@@ -470,3 +470,42 @@ fn a_table_finds_its_style_with_a_caret_in_a_dwg() {
         assert_eq!(read.cells, table.cells, "{version:?}");
     }
 }
+
+/// Splitting the table's data for a DWG adds nothing to its size, so 690 rows of plain formulas fill
+/// a DWG 2018 to its last bytes (review of #5162).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_table_that_just_fits_a_dwg_keeps_its_formulas() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let row =
+        |r: usize| vec![TableCell::default(), TableCell::default(), TableCell { formula: Some(format!("=A{0}*B{0}", r + 1)), ..Default::default() }];
+    let table = Table { col_widths: vec![20.0; 3], row_heights: vec![8.0; 690], cells: (0..690).map(row).collect(), ..Table::default() };
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    let options = SaveOptions { version: Some(Version::R2018), binary: false };
+    let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+    assert!(first_table(&back).cells == table.cells);
+    assert_eq!(cadcraft_io::dwg_notes(&d, Version::R2018), Vec::<String>::new());
+}
+
+/// The note counts a table's size in the code page the DWG is written in, also when the drawing
+/// names one that the DWG writer doesn't know (review of #5162).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_note_counts_in_the_code_page_of_the_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let row = |r: usize| {
+        let formula = Some(format!("=A{}*2", r + 1));
+        vec![TableCell::default(), TableCell { formula, style: "门窗明细表".into(), ..Default::default() }]
+    };
+    let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; 600], cells: (0..600).map(row).collect(), ..Table::default() };
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    for (page, kept) in [("GBK", false), ("ANSI_936", true)] {
+        d.header.set_str("DWGCODEPAGE", page);
+        let options = SaveOptions { version: Some(Version::R2004), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+        assert_eq!(first_table(&back).cells == table.cells, kept, "{page}");
+        assert_eq!(cadcraft_io::dwg_notes(&d, Version::R2004).is_empty(), kept, "{page}");
+    }
+}

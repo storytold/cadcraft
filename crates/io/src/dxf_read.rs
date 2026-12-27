@@ -302,7 +302,7 @@ fn read_budgeted(
     }
     let mut tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
     if from_dwg {
-        crate::dxf_table::carets_from_bridge(&mut tags);
+        crate::dxf_table::table_json_from_bridge(&mut tags);
     }
     let secs = section_slices(&tags);
     if secs.is_empty() {
