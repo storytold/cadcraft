@@ -736,14 +736,71 @@ fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
     assert!(close(hatched(vec![("Room", 6.0, vec![wide(true)])], 6.0, 1.0), 0.0), "wide walls");
     let thin = EntityKind::Line(Line { a: Vec3::new(0.0, 10.0, 2.0), b: Vec3::new(0.0, 0.0, 2.0) });
     assert!(close(hatched(vec![("Room", 0.0, vec![wide(false), thin])], 6.0, 1.0), 6.0), "wide walls and a line at another height");
-    // Walls at two heights share no plane: the hatch stays at the reference's height.
     let wall = |a: (f64, f64), b: (f64, f64), z: f64| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, z), b: Vec3::new(b.0, b.1, z) });
     let walls = |z: f64| {
         let c = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
         vec![wall(c[0], c[1], z), wall(c[1], c[2], 0.0), wall(c[2], c[3], 0.0), wall(c[3], c[0], 0.0)]
     };
+    // A solid fill bounds the room where nothing else does; inside walls, its height is its own.
+    let fill = |z: f64, vs: [(f64, f64); 4]| {
+        let vertices = vs.map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        EntityKind::Hatch(Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: z,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        })
+    };
+    let strip = |z: f64| fill(z, [(-1.0, 0.0), (0.0, 0.0), (0.0, 10.0), (-1.0, 10.0)]);
+    let open = || walls(0.0).into_iter().take(3);
+    assert!(close(hatched(vec![("Room", 6.0, open().chain([strip(0.0)]).collect())], 6.0, 1.0), 0.0), "a fill for a wall");
+    assert!(close(hatched(vec![("Room", 6.0, open().chain([strip(2.0)]).collect())], 6.0, 1.0), 6.0), "a fill at another height");
+    let floor = fill(2.0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    assert!(close(hatched(vec![("Room", 6.0, vec![floor, room(0.0)])], 6.0, 1.0), 0.0), "a fill inside the walls");
+    // Walls at two heights share no plane: the hatch stays at the reference's height.
     assert!(close(hatched(vec![("Room", 6.0, walls(0.0))], 6.0, 1.0), 0.0), "four lines");
     assert!(close(hatched(vec![("Room", 6.0, walls(2.0))], 6.0, 1.0), 6.0), "lines at two heights");
+}
+
+/// The preview follows an edit made while HATCH waits, as the hatch made then does.
+#[test]
+fn the_preview_of_a_hatch_follows_its_boundary_to_another_height() {
+    let mut s = Session::new();
+    let c = handle(&s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap());
+    s.start("hatch").unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::ZERO)).unwrap();
+    let shown = |s: &Session| s.preview(Vec2::ZERO).iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+    assert_eq!(shown(&s), Some(0.0));
+    s.execute("change", &json!({"handles": [c], "elevation": 4})).unwrap();
+    assert_eq!(shown(&s), Some(4.0));
+}
+
+/// An annotative reference is drawn larger than it is stored; its room is found all the same.
+#[test]
+fn a_hatch_in_an_annotative_block_lies_at_the_height_the_room_is_drawn_at() {
+    let mut s = Session::new();
+    let mut b = Block { base: Vec3::new(0.0, 0.0, 6.0), annotative: true, ..Block::new("Tag") };
+    b.entities.push(Entity::new(Handle(0x900), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 5.0 })));
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("Tag".into(), Arc::new(b));
+    let half = d.anno_scale("1:2").cloned().unwrap();
+    d.header.set("CANNOSCALE", cadcraft_engine::doc::HVal::Str("1:2".into()));
+    let common = cadcraft_engine::doc::Common { anno_scales: vec![half], ..Default::default() };
+    let tag = Insert { block: "Tag".into(), insert: Vec3::new(0.0, 0.0, 14.0), ..Insert::default() };
+    d.add(&cadcraft_engine::doc::Space::Model, common, EntityKind::Insert(tag)).unwrap();
+    let h = handle(&s.execute("hatch", &json!({"points": [[0, 0]]})).unwrap());
+    let h = hatch(&s, &h);
+    assert!(bounds(&h).width() > 15.0, "drawn at twice its size");
+    assert!(close(h.elevation, 2.0), "14 less twice the base point's 6, not {}", h.elevation);
 }
 
 /// With HPSEPARATE each hatch of the preview lies at the height of its own boundary, as the

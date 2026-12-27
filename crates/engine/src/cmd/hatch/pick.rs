@@ -2,8 +2,6 @@
 //! origin, or the hatches to edit), kept in the session for the dialog to take. It never changes
 //! the drawing.
 
-use std::cell::OnceCell;
-
 use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
@@ -107,8 +105,8 @@ enum Pick {
 pub(super) struct HatchPickM {
     mode: Option<PickMode>,
     picks: Vec<Pick>,
-    /// The height of the hatch the preview shows, worked out once after each answer.
-    heights: OnceCell<Vec<f64>>,
+    /// The height of the hatch the preview shows, worked out once after each answer or edit.
+    heights: plane::Shown,
 }
 
 impl HatchPickM {
@@ -151,7 +149,7 @@ impl Interactive for HatchPickM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        self.heights.take();
+        self.heights.clear();
         let Some(mode) = self.mode else {
             match &i {
                 Input::Keyword(t) | Input::Text(t) => self.mode = mode_named(t),
@@ -244,8 +242,8 @@ impl Interactive for HatchPickM {
             return Vec::new();
         }
         let groups = [loops];
-        let heights = self.heights.get_or_init(|| plane::heights(s, &groups));
+        let heights = self.heights.heights(s, &groups);
         let settings = HatchSettings::from(s, &Value::Null, false);
-        groups.into_iter().zip(heights).map(|(g, z)| settings.hatch(g, *z)).collect()
+        groups.into_iter().zip(heights).map(|(g, z)| settings.hatch(g, z)).collect()
     }
 }

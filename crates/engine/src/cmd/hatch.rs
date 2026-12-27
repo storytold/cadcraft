@@ -13,7 +13,6 @@ use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_
 use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
-use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use super::helpers::lwpoly;
@@ -1271,8 +1270,8 @@ struct HatchM {
     settings: HatchSettings,
     /// Loops by pick (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
-    /// The heights of the hatches the preview shows, worked out once after each answer.
-    heights: OnceCell<Vec<f64>>,
+    /// The heights of the hatches the preview shows, worked out once after each answer or edit.
+    heights: plane::Shown,
     asking: Option<HatchAsk>,
     /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
     /// -HATCH Properties.
@@ -1289,7 +1288,7 @@ impl HatchM {
             legacy: legacy && !gradient,
             settings: HatchSettings::from(s, &Value::Null, gradient),
             loops: Vec::new(),
-            heights: OnceCell::new(),
+            heights: plane::Shown::default(),
             asking: None,
             properties: false,
             selecting: s.person_input() && s.last_used.hatch_select,
@@ -1503,7 +1502,7 @@ impl Interactive for HatchM {
         ]))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        self.heights.take();
+        self.heights.clear();
         if let Some(a) = self.asking.take() {
             let taken = match &i {
                 Input::Point(p) if a == HatchAsk::Origin => {
@@ -1588,8 +1587,8 @@ impl Interactive for HatchM {
         } else {
             vec![self.loops.iter().flatten().cloned().collect()]
         };
-        let heights = self.heights.get_or_init(|| plane::heights(s, &groups));
-        groups.into_iter().zip(heights).map(|(g, z)| self.settings.hatch(g, *z)).collect()
+        let heights = self.heights.heights(s, &groups);
+        groups.into_iter().zip(heights).map(|(g, z)| self.settings.hatch(g, z)).collect()
     }
 }
 

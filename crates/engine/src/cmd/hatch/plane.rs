@@ -5,6 +5,7 @@
 //! point, the Z scale and the objects themselves decide. So the objects inside it that the loop
 //! runs along are found again, and theirs are the heights that count.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, HatchLoop, ViewportBounds};
@@ -43,6 +44,10 @@ pub(super) fn heights(s: &Session, groups: &[Vec<HatchLoop>]) -> Vec<f64> {
     groups
         .iter()
         .map(|g| {
+            // As without a block, when there is none.
+            if !g.iter().flat_map(|l| &l.sources).any(is_insert) {
+                return own(g).unwrap_or(0.0);
+            }
             // Every loop takes its own from `traced`, also after one without a height.
             let zs: Vec<Option<f64>> = g
                 .iter()
@@ -58,12 +63,14 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
     let tol = outline_tol(ext);
     let frozen = s.viewport_frozen();
     let mut view = ViewportBounds::new(frozen);
-    let EntityKind::Insert(ins) = &e.kind else {
+    // An annotative reference is traced at the scale it is drawn at.
+    let shown = cadcraft_doc::is_annotative(e).then(|| d.anno_shown(e));
+    let EntityKind::Insert(ins) = shown.as_ref().unwrap_or(&e.kind) else {
         let z = elevation_of(e).flatten();
         let polys = object_polys(d, e, &mut view, tol, ext);
         for i in loops {
             if let Some(x) = edges.get_mut(*i) {
-                polys.iter().for_each(|p| x.along(p, z));
+                polys.iter().for_each(|p| x.along(p, z, false));
             }
         }
         return;
@@ -79,8 +86,8 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
         &mut budget,
         Inside::drawn(frozen),
         &mut |be, m, z| {
-            // Not taken as boundaries outside a block either ([`super::outlines`]).
-            if matches!(be.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
+            let fill = matches!(&be.kind, EntityKind::Hatch(h) if h.solid);
+            if !fill && matches!(be.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
                 return;
             }
             let b = view.entity_bounds(d, be);
@@ -94,8 +101,9 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
                 let Some(x) = edges.get_mut(*i).filter(|x| x.bounds.intersects(&b)) else { continue };
                 let polys = polys.get_or_insert_with(|| {
                     let tol = tol / m.apply_vec(Vec2::X).len().max(m.apply_vec(Vec2::Y).len()).max(1e-12);
-                    let mut ps = if is_wide(be) {
-                        // A reference is traced along what it draws: the sides of a wide polyline.
+                    let mut ps = if fill || is_wide(be) {
+                        // A reference is traced along what it draws: the sides of a wide polyline,
+                        // the outline of a fill.
                         let mut drawn = be.clone();
                         if drawn.common.layer == "0" {
                             drawn.common.layer.clone_from(&e.common.layer);
@@ -107,23 +115,66 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
                     ps.iter_mut().flatten().for_each(|p| *p = m.apply(*p));
                     ps
                 });
-                polys.iter().for_each(|p| x.along(p, z));
+                polys.iter().for_each(|p| x.along(p, z, fill));
             }
         },
     );
+    // An object not reached may lie along a loop too.
+    if budget.spent() {
+        for i in loops {
+            if let Some(x) = edges.get_mut(*i) {
+                x.complete = false;
+            }
+        }
+    }
 }
 
 fn is_wide(e: &Entity) -> bool {
     matches!(&e.kind, EntityKind::LwPolyline(p) if p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0))
 }
 
+/// The heights of the hatches a command's preview shows, kept until the drawing changes or they
+/// are cleared: a preview is drawn again at each move of the cursor.
+#[derive(Default)]
+pub(super) struct Shown(RefCell<Option<Kept>>);
+
+/// The drawing and its revision, and the heights worked out in it.
+type Kept = ((u64, u64), Vec<f64>);
+
+impl Shown {
+    pub(super) fn clear(&mut self) {
+        *self.0.get_mut() = None;
+    }
+
+    pub(super) fn heights(&self, s: &Session, groups: &[Vec<HatchLoop>]) -> Vec<f64> {
+        let now = s.state().map_or((0, 0), |st| (st.uid, st.revision));
+        let mut kept = self.0.borrow_mut();
+        match &*kept {
+            Some((at, zs)) if *at == now => zs.clone(),
+            _ => kept.insert((now, heights(s, groups))).1.clone(),
+        }
+    }
+}
+
 /// An object an edge may lie on: how far it passes from the edge, and its height where known.
 type Found = (f64, Option<f64>);
 
+/// A point on an edge of a loop, and what passes there.
+struct OnEdge {
+    at: Vec2,
+    dir: Vec2,
+    found: Vec<Found>,
+    /// Solid fills, which count only where nothing else passes: one inside walls has their
+    /// outline, often at a height of its own.
+    fills: Vec<Found>,
+}
+
 /// The edges of a loop, each by a point on it, with the objects found along them.
 struct Edges {
-    /// The point, the edge's direction and what passes there, ordered by the point's X.
-    points: Vec<(Vec2, Vec2, Vec<Found>)>,
+    /// Ordered by X.
+    points: Vec<OnEdge>,
+    /// Whether everything that may lie along the loop was gone through.
+    complete: bool,
     bounds: Bounds2,
     /// How far a flattened curve may lie from the loop.
     tol: f64,
@@ -139,17 +190,19 @@ impl Edges {
         let mut points: Vec<_> = pts
             .windows(2)
             .filter_map(|w| match w {
-                [a, b] if a.is_finite() && b.is_finite() && a.dist(*b) > same => Some((a.lerp(*b, 0.381), (*b - *a).normalized(), Vec::new())),
+                [a, b] if a.is_finite() && b.is_finite() && a.dist(*b) > same => {
+                    Some(OnEdge { at: a.lerp(*b, 0.381), dir: (*b - *a).normalized(), found: Vec::new(), fills: Vec::new() })
+                }
                 _ => None,
             })
             .collect();
-        points.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-        let bounds = Bounds2::from_points(points.iter().map(|p| p.0)).expand(tol);
-        Edges { points, bounds, tol, same }
+        points.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
+        let bounds = Bounds2::from_points(points.iter().map(|p| p.at)).expand(tol);
+        Edges { points, complete: true, bounds, tol, same }
     }
 
-    /// Notes an object at height `z`, one of whose outlines is `pts`, at the edges it runs along.
-    fn along(&mut self, pts: &[Vec2], z: Option<f64>) {
+    /// Notes an object at height `z` (a solid `fill` or not), one of whose outlines is `pts`, at the edges it runs along.
+    fn along(&mut self, pts: &[Vec2], z: Option<f64>, fill: bool) {
         for w in pts.windows(2) {
             let &[a, b] = w else { continue };
             if !a.is_finite() || !b.is_finite() || a == b {
@@ -157,13 +210,16 @@ impl Edges {
             }
             let (line, dir) = (Line { a, b }, (b - a).normalized());
             let (from, to) = (a.x.min(b.x) - self.tol, a.x.max(b.x) + self.tol);
-            let first = self.points.partition_point(|p| p.0.x < from);
-            for (p, edge, found) in self.points.iter_mut().skip(first).take_while(|p| p.0.x <= to) {
-                let dist = line.dist(*p);
+            let first = self.points.partition_point(|p| p.at.x < from);
+            for p in self.points.iter_mut().skip(first).take_while(|p| p.at.x <= to) {
+                let dist = line.dist(p.at);
+                let found = if fill { &mut p.fills } else { &mut p.found };
                 // One that only crosses the edge there doesn't bound it.
-                if dist <= self.tol && edge.dot(dir).abs() > 0.7 && found.iter().all(|f| dist <= f.0 + self.same) {
+                if dist <= self.tol && p.dir.dot(dir).abs() > 0.7 && found.iter().all(|f| dist <= f.0 + self.same) {
                     found.retain(|f| f.0 <= dist + self.same);
-                    found.push((dist, z));
+                    if !found.contains(&(dist, z)) {
+                        found.push((dist, z));
+                    }
                 }
             }
         }
@@ -171,7 +227,10 @@ impl Edges {
 
     /// The height all the objects along the edges share.
     fn height(self) -> Option<f64> {
-        let zs = self.points.into_iter().flat_map(|p| p.2).map(|f| f.1).collect::<Option<Vec<_>>>()?;
+        if !self.complete {
+            return None;
+        }
+        let zs = self.points.into_iter().flat_map(|p| if p.found.is_empty() { p.fills } else { p.found }).map(|f| f.1).collect::<Option<Vec<_>>>()?;
         if zs.is_empty() { None } else { shared_z(zs) }
     }
 }

@@ -1049,6 +1049,10 @@ impl Budget {
     pub(crate) fn new(objects: usize) -> Self {
         Budget { left: objects, aside: objects, off: false }
     }
+    /// Whether a count has run out, so that objects may have been passed over.
+    pub(crate) fn spent(&self) -> bool {
+        self.left == 0 || self.aside == 0
+    }
     /// Takes `n` objects from the count in use, or all it has left when they are fewer; whether
     /// they were there.
     fn take(&mut self, n: usize) -> bool {
