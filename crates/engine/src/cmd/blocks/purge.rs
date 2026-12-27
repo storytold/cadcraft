@@ -174,7 +174,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
-    let mut frontier: Vec<String> = Vec::new();
+    let mut frontier: Vec<String> = crate::blockedit::needed(d);
     for st in &d.dim_styles {
         frontier.extend(
             [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block]

@@ -69,8 +69,8 @@ fn a_new_layer_with_the_old_name_is_left_as_it_is() {
     let (mut s, line) = drawing();
     s.execute("layoff", &json!({ "handles": [line] })).unwrap();
     rename(&mut s, "A", "A2");
-    s.execute("layer.new", &json!({ "name": "A" })).unwrap();
-    s.execute("layer.set", &json!({ "name": "A", "on": false })).unwrap();
+    // Off from the start: turning it off afterwards would be the change LAYERP undoes.
+    s.execute("layer.new", &json!({ "name": "A", "on": false })).unwrap();
     s.execute("layerp", &json!({})).unwrap();
     assert_eq!((is_on(&s, "A2"), is_on(&s, "A")), (Some(true), Some(false)));
 }

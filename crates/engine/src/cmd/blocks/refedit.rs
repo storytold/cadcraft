@@ -38,6 +38,7 @@ use super::super::curves::handle_value;
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::references_block;
 use super::xref::load::{self, Sym};
+use crate::blockedit::copies::follow_links;
 use crate::cmd::file::Version;
 use crate::cmd::{CommandSpec, bad, bool_or, has_doc, str_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -124,6 +125,65 @@ fn put(d: &mut Drawing, r: &RefEdit, e: Entity) -> Result<()> {
     d.ensure_layer(&e.common.layer);
     d.space_mut(&r.space).ok_or_else(|| bad("refedit", "the space of the reference is gone"))?.push(e);
     Ok(())
+}
+
+/// The block object each copy in the drawing stands for, working or faded.
+fn sources(r: &RefEdit) -> BTreeMap<Handle, Handle> {
+    r.items.iter().filter_map(|i| Some((i.copy, i.source?))).chain(r.ghosts.iter().copied()).collect()
+}
+
+/// Point the links of the working dimensions and hatches to `from` at `to`, the copy that takes
+/// its place when an object enters or leaves the working set.
+fn relink_working(doc: &mut Drawing, r: &RefEdit, from: Handle, to: Handle) -> Result<()> {
+    let moved = BTreeMap::from([(from, to)]);
+    for i in &r.items {
+        let linked = doc.entity(i.copy).map(|e| &e.kind).filter(|k| matches!(k, EntityKind::Dimension(_) | EntityKind::Hatch(_)));
+        let Some(mut kind) = linked.cloned() else { continue };
+        follow_links(&mut kind, &moved);
+        if doc.entity(i.copy).is_some_and(|e| e.kind != kind) {
+            doc.modify_entity(i.copy, |e| e.kind = kind).map_err(|e| bad("refset", e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// End the link of the faded hatches of `ents`, the block's objects as they are saved, that aren't
+/// where their boundary is: one out of the working set doesn't follow it. Only those the edit may
+/// have parted are traced: `blk` has the objects as they were.
+fn detach_parted_hatches(nd: &Drawing, r: &RefEdit, blk: &Block, inv: &Mat3, ents: &mut [Entity]) {
+    let working: HashSet<Handle> = r.items.iter().filter_map(|i| i.source).collect();
+    // An object left alone can still have been to the drawing and back.
+    let edited: HashSet<Handle> = ents
+        .iter()
+        .filter(|e| {
+            blk.entities
+                .get(e.handle)
+                .is_none_or(|was| e.kind != was.kind && e.kind != to_block(inv, &to_host(&r.to_world, was, was.handle), was.handle).kind)
+        })
+        .map(|e| e.handle)
+        .collect();
+    let parted = |e: &Entity| match &e.kind {
+        EntityKind::Hatch(h) if h.associative && blk.entities.get(e.handle).is_some() && !working.contains(&e.handle) => {
+            edited.contains(&e.handle) || h.loops.iter().flat_map(|l| &l.sources).any(|s| edited.contains(s))
+        }
+        _ => false,
+    };
+    let check: HashSet<Handle> = ents.iter().filter(|e| parted(e)).map(|e| e.handle).collect();
+    if check.is_empty() {
+        return;
+    }
+    // The block's objects as a drawing's, where a hatch finds its boundary.
+    let mut alone = nd.clone();
+    alone.model = EntityStore::new();
+    ents.iter().for_each(|e| alone.model.push(e.clone()));
+    for e in ents.iter_mut().filter(|e| check.contains(&e.handle)) {
+        if let EntityKind::Hatch(h) = &e.kind
+            && !crate::cmd::hatch::fits_objects(&alone, e, h)
+            && let EntityKind::Hatch(h) = &mut e.kind
+        {
+            crate::cmd::hatch::detach(h);
+        }
+    }
 }
 
 fn hexes(hs: impl IntoIterator<Item = Handle>) -> Vec<String> {
@@ -492,13 +552,19 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         xref,
     };
     let doc = s.doc_mut()?;
-    for e in blk.entities.iter() {
-        let working = chosen.as_ref().is_none_or(|c| c.contains(&e.handle));
-        let h = doc.new_handle();
-        put(doc, &r, to_host(&to_world, e, h))?;
-        if working {
+    // Associative dimensions and hatches of the working set follow the copies of their objects.
+    let copies: BTreeMap<Handle, Handle> = blk.entities.iter().map(|e| (e.handle, doc.new_handle())).collect();
+    let mut linked: Vec<Entity> = blk.entities.iter().filter_map(|e| Some(to_host(&to_world, e, *copies.get(&e.handle)?))).collect();
+    super::wblock::relink(&mut linked, &copies);
+    crate::assoc::resnap(doc, &mut linked);
+    for (e, copy) in blk.entities.iter().zip(linked) {
+        let h = copy.handle;
+        if chosen.as_ref().is_none_or(|c| c.contains(&e.handle)) {
+            put(doc, &r, copy)?;
             r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false, attached: false });
         } else {
+            // A faded one stays as the block has it, whatever its objects do.
+            put(doc, &r, to_host(&to_world, e, h))?;
             r.ghosts.push((h, e.handle));
         }
     }
@@ -593,7 +659,19 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
                 let c = doc.new_handle();
-                put(doc, &r, to_host(&r.to_world, cur, c))?;
+                let mut joined = to_host(&r.to_world, cur, c);
+                follow_links(&mut joined.kind, &sources(&r).into_iter().map(|(copy, src)| (src, copy)).collect());
+                // With the objects it measures, to drop a link to one that moved meanwhile.
+                let measured: Vec<Entity> = match &joined.kind {
+                    EntityKind::Dimension(dm) => dm.assoc.iter().filter_map(|a| doc.entity(a.handle)).map(|e| (**e).clone()).collect(),
+                    _ => Vec::new(),
+                };
+                let mut group: Vec<Entity> = std::iter::once(joined).chain(measured).collect();
+                crate::assoc::resnap(doc, &mut group);
+                if let Some(joined) = group.into_iter().next() {
+                    put(doc, &r, joined)?;
+                }
+                relink_working(doc, &r, *h, c)?;
                 r.items.push(WorkItem { copy: c, source: Some(src), imported: false, attached: false });
                 added += 1;
             }
@@ -609,13 +687,17 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             && let Some(e) = doc.entity(*h).map(|e| (**e).clone())
         {
             // Back to the block, edits kept, shown faded.
-            let kept = match blk.entities.get(src) {
+            let mut kept = match blk.entities.get(src) {
                 Some(original) => saved_object(&inv, &r, original, &e),
                 None => to_block(&inv, &e, src),
             };
+            // An object drawn during the edit has no handle in the block yet: a link to it keeps
+            // naming its copy until REFCLOSE.
+            follow_links(&mut kept.kind, &sources(&r));
             doc.remove_entity(*h);
             let g = doc.new_handle();
             put(doc, &r, to_host(&r.to_world, &kept, g))?;
+            relink_working(doc, &r, *h, g)?;
             r.ghosts.push((g, src));
             if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
                 *previous = kept;
@@ -649,13 +731,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut objects = 0;
     let mut written = None;
     if save {
-        if let Some(block) = crate::blockedit::edited_in(&nd, r.insert) {
-            return Err(bad(
-                "refclose",
-                format!(
-                    "The objects of this edit are in block \"{block}\": open it with BEDIT to save them; the edit stays open (REFCLOSE Discard ends it)"
-                ),
-            ));
+        if let Some(place) = crate::blockedit::edit_is_elsewhere(&nd, r.insert) {
+            return Err(bad("refclose", format!("The objects of this edit {place}; the edit stays open (REFCLOSE Discard ends it)")));
         }
         // Purged with the block that held them, the edit's objects would pass for erased ones and leave the block empty.
         if nd.entity(r.insert).is_none() {
@@ -664,8 +741,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                 "The objects of this edit are no longer in the drawing, so there is nothing to save: UNDO what removed them, or end the edit with REFCLOSE Discard",
             ));
         }
-        let (n, added) = commit_block(&mut nd, &r)?;
-        objects = n;
+        let done = commit_block(&mut nd, &r)?;
+        objects = done.objects;
         if let Some(x) = &r.xref {
             // Opened in another tab since the edit began: that tab would hold a stale drawing.
             if open_in_another_tab(s, std::path::Path::new(&x.file)) {
@@ -676,7 +753,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             }
             // The file first: when it can't be written the edit stays open (Discard ends it).
             let host = s.state().ok().and_then(|st| st.path.clone());
-            written = Some(write_back(s.doc()?, &nd, &r, &added, x, host.as_deref())?);
+            written = Some(write_back(s.doc()?, &nd, &r, &done, x, host.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
@@ -730,9 +807,19 @@ struct Written {
     associations: usize,
 }
 
+/// What [`commit_block`] put in the block.
+struct Committed {
+    /// How many objects the block has now.
+    objects: usize,
+    /// Those that were the drawing's or attached.
+    added: HashSet<Handle>,
+    /// The dimensions attached to objects when the edit ended, also to some not in the block.
+    attached: HashSet<Handle>,
+}
+
 /// Replace the block's objects by the working set (and move the drawing objects added to it
-/// into the block). Returns the number of objects the block has now, and which of them were the drawing's or attached.
-fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>)> {
+/// into the block).
+fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     // A drawing object REFSET added keeps its handle and owning space until this save moves it into
     // the definition. One that became locked while it stood in the edit would change both under its
     // lock, so the save is refused before an object leaves its space or takes a definition handle.
@@ -776,16 +863,27 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
     }
     let mut moved = Vec::new();
     let mut added = HashSet::new();
+    let mut links = sources(r);
     for i in r.items.iter().filter(|i| i.source.is_none()) {
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
             ents.push(to_block(&inv, &c, h));
+            links.insert(i.copy, h);
             moved.push(i.copy);
             if i.imported || i.attached {
                 added.insert(h);
             }
         }
     }
+    let attached = ents.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect();
+    // Dimensions and hatches follow the block's own objects again. What the edit erased or left
+    // out of the block is in no one's reach there: links to it end.
+    let kept: BTreeMap<Handle, Handle> = ents.iter().map(|e| (e.handle, e.handle)).collect();
+    links.retain(|_, h| kept.contains_key(h));
+    links.extend(kept);
+    super::wblock::relink(&mut ents, &links);
+    crate::assoc::resnap(nd, &mut ents);
+    detach_parted_hatches(nd, r, &blk, &inv, &mut ents);
     if references_block(nd, &ents, &r.block) {
         return Err(bad("refclose", format!("Block \"{}\" would reference itself; remove that reference or use REFCLOSE Discard.", r.block)));
     }
@@ -804,7 +902,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
     for h in moved {
         nd.remove_entity(h);
     }
-    Ok((n, added))
+    Ok(Committed { objects: n, added, attached })
 }
 
 // ---------------- writing an xref back ----------------
@@ -849,8 +947,8 @@ fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<
 }
 
 /// Write the edited block of `nd` (committed) into xref source `x`. `before` is the drawing, at `host`, as it was before
-/// that: its block tells the objects taken out of the working set with edits from those taken out as they were. `added` are the block's objects that were the drawing's own or attached.
-fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, host: Option<&str>) -> Result<Written> {
+/// that: its block tells the objects taken out of the working set with edits from those taken out as they were.
+fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, done: &Committed, x: &XrefSource, host: Option<&str>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -866,13 +964,13 @@ fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handl
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
     let mut nd = nd.clone();
-    let own = own_image_names(before, &nd, r, added, x, &src);
+    let own = own_image_names(before, &nd, r, &done.added, x, &src);
     crate::cmd::image::name_for_source(&mut nd, host, &src, &x.file, &r.block, &own);
     // What the file's labels hold is told apart before the edit, which can change their samples.
     // Only the labels of objects the edit worked on: the rest of the file stays as it was.
     let mut worked = working_handles(r, x, before.blocks.get(&r.block).map(AsRef::as_ref));
     super::roomtag::receive_source(&mut src, x.block.as_deref(), &worked);
-    let (dropped, new) = put_edit(&nd, r, x, &mut src)?;
+    let (dropped, new) = put_edit(&nd, r, &done.attached, x, &mut src)?;
     worked.extend(new);
     let mut src = Arc::new(src);
     // A nested block edit changes only the labels drawn with that block, not others in a shared file.
@@ -944,9 +1042,9 @@ fn working_handles(r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> HashS
 /// with their source handles and names, and the host symbols they use. Returns how many of the
 /// dimensions written lose associations: those of the file's own dimensions (loading the xref
 /// dropped them; a dimension erased during the edit isn't written, so it doesn't count) and those
-/// of a dimension attached to objects of the host (drawn during the edit), whose handles mean
-/// nothing in the xref's file; and the handles the objects new to the file got.
-fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Result<(usize, Vec<Handle>)> {
+/// of a dimension drawn during the edit and `attached` to objects, of the xref or of the host; and
+/// the handles the objects new to the file got.
+fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSource, src: &mut Drawing) -> Result<(usize, Vec<Handle>)> {
     let file = std::path::Path::new(&x.file);
     let blk = nd.block(&r.block).ok_or_else(|| bad("refclose", format!("block \"{}\" is gone", r.block)))?;
     if let Some(name) = &x.block
@@ -956,7 +1054,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     }
     let prefix = format!("{}|", x.xref);
     let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
-    let mut store = EntityStore::new();
+    let mut ents: Vec<Entity> = Vec::new();
+    let mut file_handles: BTreeMap<Handle, Handle> = BTreeMap::new();
     let mut wanted: Vec<(Sym, String)> = Vec::new();
     // The file's own dimensions attached to objects, in the part the edit replaces.
     let replaced = match &x.block {
@@ -971,22 +1070,27 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
-        e.handle = source.unwrap_or_else(|| src.new_handle());
+        let host_assoc = attached.contains(&e.handle);
+        let to = source.unwrap_or_else(|| src.new_handle());
+        file_handles.insert(e.handle, to);
+        e.handle = to;
         if source.is_none() {
             added.push(e.handle);
             super::roomtag::cut(&mut e);
         }
         rename_into_source(&mut e, &prefix, &mut wanted);
-        let host_assoc = match &mut e.kind {
-            EntityKind::Dimension(dm) if !dm.assoc.is_empty() => {
-                dm.assoc.clear();
-                true
-            }
-            _ => false,
-        };
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.assoc.clear();
+        }
         if host_assoc || source.is_some_and(|h| associative.contains(&h)) {
             dropped = dropped.saturating_add(1);
         }
+        ents.push(e);
+    }
+    // Hatches name their boundary objects by the handles these have in the file.
+    let mut store = EntityStore::new();
+    for mut e in ents {
+        follow_links(&mut e.kind, &file_handles);
         store.push(e);
     }
     bring_symbols(nd, src, &prefix, wanted, MAX_SYMBOLS)?;
