@@ -332,8 +332,8 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         && deltas.iter().all(|d| d.dist(first) <= 1e-9 * (1.0 + first.len()))
         && first.len() > 0.0
     {
-        // An ordinate's `defpt` is its fixed datum (the UCS origin when it was placed, else the
-        // world origin); it must not follow the feature.
+        // An ordinate's `defpt` is its fixed datum, whatever was stored when it was placed (a
+        // picked point, the UCS origin or the world origin); it must not follow the feature.
         let ordinate = matches!(nd.kind, DimKind::Ordinate { .. });
         for name in POINTS {
             if !(moved.iter().any(|m| m == name) || ordinate && name == "defpt")
