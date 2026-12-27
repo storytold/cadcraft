@@ -2007,8 +2007,9 @@ impl Map<'_> {
 
     /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
     /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
-    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
-    /// below the seed, where a new object could take it, now or once the file is reopened.
+    /// unless it was a kept object's (renumbered here) or a record's that is not written (a purged
+    /// layer's), a written record holds it now, or it is not below the seed, where a new object could
+    /// take it, now or once the file is reopened.
     ///
     /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
     /// of the file stays as read, even above the seed, unless it named a kept object or a record that
@@ -2024,7 +2025,7 @@ impl Map<'_> {
             if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
                 return r.value.clone();
             }
-            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !named && !self.taken.contains(&v);
             if r.code == 1005 && free { v } else { "0".into() }
         });
         Tag::s(r.code, mapped)
