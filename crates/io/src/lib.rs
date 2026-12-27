@@ -143,6 +143,8 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
         // As for the other formats below: a cancel after the reader's last check is still a cancel.
         stop()?;
         d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
+        // The DXF reader's own warning about names went with the notes replaced above.
+        dxf_read::warn_spaced_layers(&mut d);
         return Ok((d, Some(dxf)));
     }
     let d = match (Format::from_path(name), ext(name).as_str()) {

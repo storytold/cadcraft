@@ -342,7 +342,8 @@ fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
 /// A DIMLAYER value as the setting keeps it: exactly "" or "." is the current layer, anything else
-/// must be a valid layer name and is kept as typed, as LAYER keeps the names it makes.
+/// must be a valid layer name and is kept as typed; a layer made for it is named without edge
+/// spaces ([`cadcraft_doc::Drawing::new_layer_name`]).
 pub(crate) fn dim_layer_name(text: &str) -> Option<String> {
     if text.is_empty() || text == "." {
         return Some(String::new());
@@ -640,6 +641,20 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 // A point variable takes `x,y` typed at the command line too.
                 Some(HVal::Point(_)) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
                 None => val,
+            };
+            // The current layer is made when an object is drawn on it, so a new name loses its
+            // edge spaces here, as LAYER's does, and a blank one is refused.
+            let value = match value {
+                // Under any number of `$`, which the header drops when it stores the value.
+                HVal::Str(name) if n.trim_start_matches('$') == "CLAYER" => {
+                    let d = s.doc()?;
+                    // A blank name is only good for a layer a file already holds.
+                    if name.trim().is_empty() && d.layer(&name).is_none() {
+                        return Err(bad());
+                    }
+                    HVal::Str(d.new_layer_name(&name).to_string())
+                }
+                other => other,
             };
             set_header_if_changed(s, &n, value)?;
         }

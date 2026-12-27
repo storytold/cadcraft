@@ -8,6 +8,8 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.invertothers", "Property must be on, frozen or locked"));
     }
     let d = s.doc()?;
+    // The exact name first, then the one without edge spaces, as LAYER finds a layer.
+    let name = d.new_layer_name(name);
     if d.layer(name).is_none() {
         return Err(bad("layer.invertothers", "Layer does not exist"));
     }

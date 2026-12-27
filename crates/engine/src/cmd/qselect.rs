@@ -273,6 +273,7 @@ fn run_qselect(s: &mut Session, p: &Value) -> Result<Value> {
     let color = p.get("color").filter(|c| !c.is_null());
     let cands = candidates(s, p)?;
     let d = s.doc()?;
+    let layer = layer.map(|l| d.new_layer_name(l));
     let mut matched = Vec::new();
     let mut excluded = Vec::new();
     for h in &cands {
