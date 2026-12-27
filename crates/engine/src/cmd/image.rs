@@ -126,6 +126,8 @@ fn read_file(path: &str, host: Option<&str>, searches: Option<&Mutex<usize>>) ->
                 .or_else(|| find_file_within(path, host, &mut searches.lock().unwrap_or_else(PoisonError::into_inner)))
         } else {
             let file = chosen_path(path, host.map(std::path::Path::new));
+            // Before looking for it: the answer must not tell whether a file outside the automation roots is there.
+            crate::file_access::check_read(&file)?;
             file.is_file().then_some(file)
         };
         let file = file.ok_or_else(|| {

@@ -446,6 +446,32 @@ fn imageattach_never_attaches_another_file_of_the_same_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Outside the automation folders the prompt says the same whether a file is there or not.
+#[test]
+fn imageattach_does_not_tell_whether_a_file_outside_the_automation_roots_exists() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    hooks();
+    let dir = folder("roots");
+    let (inside, outside) = (dir.join("in"), dir.join("out"));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("there.png"), png()).unwrap();
+    std::fs::write(inside.join("mine.png"), png()).unwrap();
+    let roots = AutomationRoots::new(Some(&inside), Some(&inside)).unwrap();
+    let answer = |file: PathBuf| {
+        let mut s = Session::new();
+        confine(roots.as_ref(), || {
+            s.start("imageattach").unwrap();
+            s.input(cadcraft_engine::Input::Text(file.to_string_lossy().into_owned())).unwrap();
+        });
+        s.log.iter().map(|l| l.replace(&*file.to_string_lossy(), "FILE")).collect::<Vec<_>>()
+    };
+    let there = answer(outside.join("there.png"));
+    assert_eq!(there, answer(outside.join("none.png")));
+    assert_ne!(there, answer(inside.join("mine.png")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Enter takes the defaults: at the origin, one unit wide, not rotated. Points answer the scale
 /// and rotation prompts by their distance and direction from the insertion point.
 #[test]
