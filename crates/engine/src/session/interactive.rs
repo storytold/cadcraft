@@ -484,10 +484,14 @@ impl Session {
         self.set_last_point3(p.to3(0.0));
     }
 
-    /// Make `p` LASTPOINT with its Z: the grip a grip edit starts from.
+    /// Make `p` LASTPOINT with its Z: the grip a grip edit starts from. A point that is not finite
+    /// is left out, as in [`Session::feed`].
     pub(crate) fn set_last_point3(&mut self, p: Vec3) {
+        if !p.xy().is_finite() {
+            return;
+        }
         self.last_point = p.xy();
-        self.last_point_z = (p.xy(), p.z);
+        self.last_point_z = (p.xy(), if p.z.is_finite() { p.z } else { 0.0 });
     }
 
     /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).

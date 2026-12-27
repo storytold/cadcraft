@@ -34,7 +34,7 @@ enum Ask {
     /// Reference: the reference angle/length, typed or as a first point.
     RefFirst,
     /// Reference: the second point of the reference angle/length.
-    RefSecond(Vec2),
+    RefSecond(Vec3),
     /// Reference: the new angle/length (the reference value is known).
     RefNew(f64),
     /// A multifunctional grip option that takes a point or value (Add Vertex, Lengthen…).
@@ -403,10 +403,10 @@ impl GripEdit {
             Ok(if rotate { a.angle_to(b) } else { a.dist(b) })
         };
         match (self.ask, i) {
-            (Ask::RefFirst, Input::Point(p)) => self.ask = Ask::RefSecond(p),
+            (Ask::RefFirst, Input::Point(p)) => self.ask = Ask::RefSecond(p.to3(s.point_z)),
             (Ask::RefFirst, Input::Text(t)) => self.ask = Ask::RefNew(value(&t)?),
             (Ask::RefFirst, Input::Enter) => self.ask = Ask::RefNew(if rotate { 0.0 } else { 1.0 }),
-            (Ask::RefSecond(a), Input::Point(p)) => self.ask = Ask::RefNew(between(a, p)?),
+            (Ask::RefSecond(a), Input::Point(p)) => self.ask = Ask::RefNew(between(a.xy(), p)?),
             (Ask::RefNew(r), Input::Point(p)) => {
                 if rotate {
                     let m = self.matrix(p).ok_or_else(|| other("Requires a positive length."))?;
@@ -455,7 +455,7 @@ impl GripEdit {
         match self.ask {
             Ask::Mode => self.mode_input(s, i),
             Ask::Base => match i {
-                Input::Point(p) => {
+                Input::Point(p) if p.is_finite() => {
                     self.base = p;
                     self.base_z = None;
                     self.origin = p.to3(s.point_z);
@@ -493,7 +493,7 @@ impl Interactive for GripEdit {
             Ask::Base => Prompt::new("Specify base point", Accept::POINT),
             Ask::RefFirst if self.mode == GripMode::Rotate => Prompt::new("Specify reference angle", Accept::POINT_OR_NUMBER).default("0"),
             Ask::RefFirst => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).default("1"),
-            Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base(a),
+            Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base(a.xy()),
             Ask::RefNew(_) if self.mode == GripMode::Rotate => Prompt::new("Specify new angle", Accept::POINT_OR_NUMBER).base(base),
             Ask::RefNew(_) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).base(base),
             Ask::Action(a) => {
@@ -543,8 +543,8 @@ impl Interactive for GripEdit {
         // The next point is measured from the base again, not from the one just given (a copy, a
         // reference point, the pick of a grip, a point that was refused). The second reference
         // point is measured from the first.
-        if !matches!(step, Ok(Step::Done | Step::Cancel)) && !self.picking && !matches!(self.ask, Ask::RefSecond(_)) {
-            s.set_last_point3(self.origin);
+        if !matches!(step, Ok(Step::Done | Step::Cancel)) && !self.picking {
+            s.set_last_point3(if let Ask::RefSecond(first) = self.ask { first } else { self.origin });
         }
         step
     }
@@ -560,7 +560,7 @@ impl Interactive for GripEdit {
                 return out;
             }
             Ask::Mode | Ask::RefNew(_) => self.base,
-            Ask::RefSecond(a) => return vec![line(a, c)],
+            Ask::RefSecond(a) => return vec![line(a.xy(), c)],
             Ask::Base | Ask::RefFirst => return Vec::new(),
         };
         let Ok(d) = s.doc() else { return Vec::new() };

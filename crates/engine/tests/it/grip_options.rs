@@ -468,6 +468,24 @@ fn a_relative_point_after_a_refused_one_or_a_reference_is_measured_from_the_base
 }
 
 #[test]
+fn a_refused_reference_or_base_point_leaves_the_last_point_as_it_was() {
+    // The second reference point is the first again, only higher.
+    let (mut s, _) = hot_end();
+    typed(&mut s, &["", "", "R", "20,20,2", "20,20,5"]);
+    assert!(s.running.is_some(), "refused: {:?}", s.log);
+    assert_eq!(s.last_point3(), Vec3::new(20.0, 20.0, 2.0));
+
+    // A base point no drawing can have, from a caller of the engine.
+    let (mut s, a) = hot_end();
+    typed(&mut s, &["B"]);
+    let _ = s.input(cadcraft_engine::Input::Point(Vec2::new(f64::INFINITY, 0.0)));
+    assert_eq!(s.last_point3(), Vec3::new(10.0, 0.0, 0.0));
+    // The prompt stays, and takes a base point.
+    typed(&mut s, &["0,0", "@4,0"]);
+    assert!(near(ends(&s, a).1, 14.0, 0.0), "{:?}", ends(&s, a));
+}
+
+#[test]
 fn a_grip_picked_in_the_typed_command_is_what_relative_points_start_from() {
     let mut s = Session::new();
     let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
