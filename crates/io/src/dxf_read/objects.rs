@@ -290,6 +290,10 @@ impl<'a> Objects<'a> {
                         t.style = name;
                     }
                     t.text_height = height;
+                    // What the table says of its title goes before the guess from the merged cells.
+                    if let Some(off) = off.0 {
+                        t.title = !off;
+                    }
                     let mut inferred = (!rows.is_empty()).then(|| t.clone());
                     crate::dxf_table::set_row_kinds(t, &rows, suppressed);
                     if let Some(inferred) = &mut inferred {

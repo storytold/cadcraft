@@ -12,18 +12,23 @@ fn table_of(d: &Drawing) -> Table {
 /// A four-row table with a merged first row, as another program would leave it: without CADCraft's
 /// data, in a DWG of the version `version`, after `edit`.
 fn foreign(version: acadrust::DxfVersion, header_on: bool, edit: impl FnOnce(&mut ForeignTable)) -> Vec<u8> {
+    foreign_of(3, version, header_on, edit)
+}
+
+/// [`foreign`] with `columns` columns; a single one has no merged cells.
+fn foreign_of(columns: usize, version: acadrust::DxfVersion, header_on: bool, edit: impl FnOnce(&mut ForeignTable)) -> Vec<u8> {
     cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_imperial();
     d.table_styles.push(TableStyle { name: "Parts".into(), header: header_on, ..TableStyle::default() });
     let mut cells: Vec<Vec<TableCell>> =
-        (0..4).map(|r| (0..3).map(|c| TableCell { text: format!("{r}-{c}"), ..TableCell::default() }).collect()).collect();
-    cells[0][0].merged = Some((1, 3));
+        (0..4).map(|r| (0..columns).map(|c| TableCell { text: format!("{r}-{c}"), ..TableCell::default() }).collect()).collect();
+    cells[0][0].merged = (columns > 1).then_some((1, columns as u32));
     let table = Table {
         style: "Parts".into(),
         title: true,
         header: header_on,
         row_heights: vec![0.4; 4],
-        col_widths: vec![2.0; 3],
+        col_widths: vec![2.0; columns],
         cells,
         ..Table::default()
     };
@@ -114,4 +119,41 @@ fn an_older_table_has_the_text_heights_it_gives_its_rows() {
     assert_eq!(heights(0x70_0000, &[0.5, 0.4, 0.3]), [(title, title), (header, header), (data, data), (own, data)]);
     // Only the rows its flags name.
     assert_eq!(heights(0x50_0000, &[0.5, 0.3]), [(title, title), (None, None), (data, data), (own, data)]);
+}
+
+/// What an older table says of its title goes before the guess from the merged first row: a single
+/// column has none. Its rows keep their text heights once another cell is changed.
+#[test]
+fn an_older_table_has_the_title_row_it_says() {
+    let version = acadrust::DxfVersion::AC1018;
+    let title_off = |off: bool, row_heights: &[f64]| {
+        let flags = if row_heights.is_empty() { 1 } else { 0x70_0001 };
+        let row_heights = row_heights.to_vec();
+        move |t: &mut ForeignTable| {
+            t.legacy_style_override =
+                Some(acadrust::entities::table::LegacyTableStyleOverride { flags, title_suppressed: Some(off), row_heights, ..Default::default() });
+        }
+    };
+    assert_eq!(row_kinds(&foreign(version, true, title_off(true, &[]))), ["Header", "Data", "Data", "Data"]);
+
+    let bytes = foreign_of(1, version, true, title_off(false, &[0.5, 0.4, 0.3]));
+    let check = |t: &Table, when: &str| {
+        assert_eq!(kinds_of(t), ["Title", "Header", "Data", "Data"], "{when}");
+        let heights: Vec<_> = t.cells.iter().map(|row| row[0].text_height).collect();
+        assert_eq!(heights, [Some(0.5), Some(0.4), Some(0.3), Some(0.3)], "{when}");
+    };
+    let mut d = cadcraft_io::read(&bytes, "parts.dwg").unwrap();
+    check(&table_of(&d), "as read");
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::Table(t) = &mut e.kind {
+            t.cells[3][0].text = "Washer".into();
+        }
+    })
+    .unwrap();
+    for name in ["parts.dxf", "parts.dwg"] {
+        let saved = table_of(&cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap());
+        assert_eq!(saved.cells[3][0].text, "Washer");
+        check(&saved, name);
+    }
 }
