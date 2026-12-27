@@ -330,6 +330,24 @@ impl Insert {
             .then_before(Mat3::translate(-base))
     }
 
+    /// What `m`, a transform that scales unevenly, does to this reference: the factors along its
+    /// own X and Y axes (X negative when it mirrors) and the angle it then has. `None` when `m`
+    /// scales evenly, and when it skews the reference, its axes no longer at a right angle: no
+    /// block reference draws that.
+    pub fn stretched(&self, m: &Mat3) -> Option<(Vec2, f64)> {
+        if m.similarity_scale().is_some() {
+            return None;
+        }
+        let x = m.apply_vec(Vec2::from_angle(self.rotation));
+        let y = m.apply_vec(Vec2::from_angle(self.rotation + std::f64::consts::FRAC_PI_2));
+        let (along, across) = (x.len(), y.len());
+        let square = along > 0.0 && across > 0.0 && x.dot(y).abs() <= 1e-6 * along * across;
+        square.then(|| {
+            let (along, angle) = if m.is_mirroring() { (-along, x.angle() + std::f64::consts::PI) } else { (along, x.angle()) };
+            (Vec2::new(along, across), cadcraft_geom::norm_angle(angle))
+        })
+    }
+
     /// The rows and columns of this reference's array (MINSERT) that are drawn, measured, picked
     /// and snapped to: each 1 to [`MAX_ARRAY_LINES`].
     pub fn array_size(&self) -> (u32, u32) {

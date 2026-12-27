@@ -13,6 +13,7 @@ mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
+mod macro_expr;
 mod objects;
 pub mod read;
 mod startup;
@@ -679,6 +680,7 @@ impl Session {
             } else if let Some((last, number)) = self.person_last.clone() {
                 // The routine's own commands ran after it: the person's command is the repeat.
                 self.last_command = Some(last);
+                self.repeat_lisp = None;
                 self.last_command_number = number;
             }
         }
