@@ -2,10 +2,14 @@
 //! one, and a shortcut the user gives wins over CADCraft's own; the command that had it loses it,
 //! and the dialog says so. They are kept with the other preferences (`shortcuts`).
 //!
+//! A command defined in LISP (`(defun c:NAME …)`) is kept as `c:name`. It belongs to a drawing, not
+//! to the app, so its shortcut is kept whether or not the drawing open now defines it.
+//!
 //! Recording a shortcut (click, press the keys, Esc to cancel) and the conflict rules come from
 //! the storey shortcuts of #1703 (@Alex-BB44).
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
 use serde_json::{Value, json};
@@ -134,8 +138,15 @@ fn owner(id: &str) -> &str {
     id.strip_prefix("ui.").filter(|c| cadcraft_engine::find_command(c).is_some()).unwrap_or(id)
 }
 
+/// The command name in the id of a LISP command (`c:name`, lower case), if `id` is one. The name is
+/// one LISP can define; whether a drawing does is asked when the shortcut is pressed.
+pub(crate) fn lisp_name(id: &str) -> Option<&str> {
+    let bad = |c: char| c.is_whitespace() || c.is_control() || c.is_ascii_uppercase() || "()'\";".contains(c);
+    id.strip_prefix("c:").filter(|n| !n.is_empty() && id.len() <= MAX_LEN && !n.contains(bad))
+}
+
 fn known(id: &str) -> bool {
-    cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
+    lisp_name(id).is_some() || cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
 }
 
 /// The shortcuts in force: the user's first, then CADCraft's own unless the user gave that
@@ -206,7 +217,12 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
         return Err(format!("more than {MAX_KEYS} shortcuts"));
     }
     if key.is_empty() {
-        user.insert(id.to_string(), String::new());
+        // A LISP command has no built-in shortcut to switch off, so nothing is kept for it.
+        if lisp_name(id).is_some() {
+            user.remove(id);
+        } else {
+            user.insert(id.to_string(), String::new());
+        }
         return Ok(Vec::new());
     }
     let s = parse(key).ok_or_else(|| format!("{key}: not a shortcut"))?;
@@ -220,6 +236,7 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
             replaced.push(other.clone());
         }
     }
+    user.retain(|other, k| !k.is_empty() || lisp_name(other).is_none());
     // A built-in owner already lost the key to the user command that had it.
     let held = !replaced.is_empty();
     for (o, other) in defaults() {
@@ -246,7 +263,11 @@ pub fn from_prefs(v: &Value) -> UserKeys {
         if id.len() > MAX_LEN || k.len() > MAX_LEN || !known(id) || FIXED.contains(&id.as_str()) {
             continue;
         }
-        if !k.is_empty() {
+        if k.is_empty() {
+            if lisp_name(id).is_some() {
+                continue;
+            }
+        } else {
             let Some(s) = parse(k).filter(allowed) else { continue };
             if taken.iter().any(|o| same(o, &s)) {
                 continue;
@@ -260,7 +281,7 @@ pub fn from_prefs(v: &Value) -> UserKeys {
 
 /// `ui.shortcuts`: from a menu or typed, the Keyboard Shortcuts dialog; with parameters
 /// `{set?: {command: shortcut or ""}, reset?: bool}` the JSON form, which answers the user's
-/// shortcuts and the commands that lost theirs.
+/// shortcuts and the commands that lost theirs. A command defined in LISP is named `c:name`.
 pub fn command(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if params.is_null() {
         app.ui.dialog = Some(DIALOG.into());
@@ -364,25 +385,36 @@ pub(crate) fn start_recording(ctx: &egui::Context, id: &str) {
 }
 
 /// The commands the editor lists, sorted by the label shown: (id, label, what tells same labels
-/// apart: the command name to type, or the menu an interface command sits in).
-fn rows() -> Vec<(&'static str, String, String)> {
-    let mut v: Vec<(&'static str, String, String)> = Vec::new();
+/// apart: the command name to type, or the menu an interface command sits in). The commands the
+/// drawing's LISP defines are among them, and those with a shortcut that this drawing doesn't define.
+fn rows(app: &CadApp) -> Vec<(Cow<'static, str>, String, String)> {
+    let mut v: Vec<(Cow<'static, str>, String, String)> = Vec::new();
     for c in cadcraft_engine::command_specs() {
         if !c.label.is_empty() && !v.iter().any(|(id, ..)| *id == c.id) {
-            v.push((c.id, crate::i18n::t(c.label).to_string(), c.id.to_ascii_uppercase()));
+            v.push((c.id.into(), crate::i18n::t(c.label).to_string(), c.id.to_ascii_uppercase()));
         }
     }
     for (id, label, menu, _) in crate::menus::UI_COMMANDS {
         if !label.is_empty() && !menu.is_empty() && owner(id) == *id && !v.iter().any(|(i, ..)| i == id) {
             let path: Vec<&str> = menu.iter().take(menu.len().saturating_sub(1)).map(|m| crate::i18n::menu(m)).collect();
-            v.push((id, crate::i18n::t(label).to_string(), path.join(" ▸ ")));
+            v.push(((*id).into(), crate::i18n::t(label).to_string(), path.join(" ▸ ")));
         }
     }
-    v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(b.0)));
+    let defined: BTreeSet<String> = app.session.lisp_commands().iter().map(|n| format!("c:{}", n.to_ascii_lowercase())).collect();
+    for id in defined.iter().filter(|id| lisp_name(id).is_some()) {
+        v.push((id.clone().into(), label_of(id), crate::tl!("LISP command").to_string()));
+    }
+    for id in app.ui.shortcuts.keys().filter(|id| lisp_name(id).is_some() && !defined.contains(*id)) {
+        v.push((id.clone().into(), label_of(id), crate::tl!("Not in this drawing").to_string()));
+    }
+    v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
     v
 }
 
 fn label_of(id: &str) -> String {
+    if let Some(name) = lisp_name(id) {
+        return name.to_ascii_uppercase();
+    }
     cadcraft_engine::find_command(id)
         .map(|c| crate::i18n::t(c.label).to_string())
         .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| crate::i18n::t(c.1).to_string()))
@@ -438,13 +470,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.text_edit_singleline(&mut filter).labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
-            let rows: Vec<(&'static str, String, String)> = rows()
+            let rows: Vec<(Cow<'static, str>, String, String)> = rows(app)
                 .into_iter()
                 .filter(|(_, label, detail)| f.is_empty() || label.to_lowercase().contains(&f) || detail.to_lowercase().contains(&f))
                 .collect();
             let row_h = ui.spacing().interact_size.y + 4.0;
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for (id, label, detail) in rows.get(range).unwrap_or_default() {
+                    let id = id.as_ref();
                     ui.horizontal(|ui| {
                         let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
                             ui.allocate_ui_with_layout(vec2(w, row_h - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -454,14 +487,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         };
                         cell(ui, 190.0, RichText::new(label.as_str()));
                         cell(ui, 140.0, RichText::new(detail.as_str()).color(t.text_dim).small());
-                        let fixed = FIXED.contains(id);
+                        let fixed = FIXED.contains(&id);
                         let key = shown(&app.ui.shortcuts, id, default_key(id));
-                        let text = if recording.as_deref() == Some(*id) {
+                        let text = if recording.as_deref() == Some(id) {
                             crate::tl!("Press the keys").to_string()
                         } else {
                             key.as_deref().map_or_else(|| crate::tl!("None").to_string(), |k| crate::menus::shortcut_label(k, mac))
                         };
-                        let b = egui::Button::new(text).selected(recording.as_deref() == Some(*id)).min_size(vec2(120.0, 0.0));
+                        let b = egui::Button::new(text).selected(recording.as_deref() == Some(id)).min_size(vec2(120.0, 0.0));
                         if ui.add_enabled(!fixed, b).clicked() {
                             recording = Some(id.to_string());
                             note = None;
@@ -469,10 +502,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         if !fixed && key.is_some() && ui.small_button(crate::tl!("Clear")).clicked() {
                             let _ = assign(&mut app.ui.shortcuts, id, "");
                         }
-                        if app.ui.shortcuts.contains_key(*id)
+                        if app.ui.shortcuts.contains_key(id)
+                            && lisp_name(id).is_none()
                             && ui.small_button(crate::tl!("Default")).on_hover_text(crate::tl!("Back to CADCraft's shortcut")).clicked()
                         {
-                            app.ui.shortcuts.remove(*id);
+                            app.ui.shortcuts.remove(id);
                         }
                     });
                 }
@@ -669,6 +703,19 @@ mod tests {
         assert!(assign(&mut user, "copyclip", "Cmd+K").is_err(), "the clipboard keys stay");
         assert!(assign(&mut user, "pasteblock", "Cmd+K").is_err(), "Shift+Cmd+V is a clipboard event too");
         assert!(user.is_empty());
+    }
+
+    #[test]
+    fn a_lisp_command_that_loses_its_key_leaves_nothing_and_bad_names_are_refused() {
+        let mut user = UserKeys::new();
+        assert_eq!(assign(&mut user, "c:grab", "F4"), Ok(vec![]));
+        assert_eq!(assign(&mut user, "line", "F4"), Ok(vec!["c:grab".to_string()]));
+        assert_eq!(user, UserKeys::from([("line".to_string(), "F4".to_string())]));
+        let long = format!("c:{}", "x".repeat(5000));
+        for id in ["c:", "c:a b", "c:(quit)", "c:a\nb", long.as_str()] {
+            assert!(assign(&mut user, id, "F6").is_err(), "{id}");
+            assert!(from_prefs(&json!({ id: "F6" })).is_empty(), "{id}");
+        }
     }
 
     #[test]

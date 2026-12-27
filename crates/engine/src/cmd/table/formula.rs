@@ -525,8 +525,8 @@ fn finite(v: f64) -> R<f64> {
 }
 
 /// Evaluate every formula of `t` and store the results as the cells' text (formatted by each
-/// cell's style). Returns whether any text changed.
-pub fn recalc(t: &mut Table, style: &TableStyle) -> bool {
+/// cell's style). Returns the row indices whose cell text changed.
+pub fn recalc(t: &mut Table, style: &TableStyle) -> Vec<usize> {
     let rows = t.row_heights.len().min(t.cells.len());
     let cols = t.col_widths.len();
     let mut cells: Vec<(usize, usize)> = Vec::new();
@@ -538,7 +538,7 @@ pub fn recalc(t: &mut Table, style: &TableStyle) -> bool {
         }
     }
     if cells.is_empty() {
-        return false;
+        return Vec::new();
     }
     let mut results: HashMap<(usize, usize), R<f64>> = HashMap::new();
     let over = cells.len() > MAX_FORMULAS;
@@ -619,7 +619,7 @@ pub fn recalc(t: &mut Table, style: &TableStyle) -> bool {
         done.entry(*rc).or_insert(Err(FormulaError::Cycle));
     }
     // Show the results.
-    let mut changed = false;
+    let mut changed = Vec::new();
     for (r, c) in cells {
         let cs = style.cell_style(t.cell_style_name(r, c));
         let Some(cell) = t.cells.get_mut(r).and_then(|row| row.get_mut(c)) else { continue };
@@ -631,7 +631,7 @@ pub fn recalc(t: &mut Table, style: &TableStyle) -> bool {
         };
         if cell.text != text {
             cell.text = text;
-            changed = true;
+            changed.push(r);
         }
     }
     changed

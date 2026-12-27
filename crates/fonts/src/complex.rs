@@ -417,8 +417,8 @@ fn glyph_chars(face: &Face, cs: &[char], glyphs: &[Glyph], end: usize) -> Vec<Ve
         let ids = if chars.len() <= MAX_MATCHED_CLUSTER { face.glyph_ids(chars) } else { Vec::new() };
         let gids: Vec<u32> = glyphs.get(i..j).unwrap_or_default().iter().map(|g| g.gid).collect();
         let any = cluster_chars(chars, &ids, &gids, false).unwrap_or_default();
-        // Output that keeps one character per glyph (render, PDF) writes each glyph's first: typed
-        // order must not leave fewer of them than the plain assignment.
+        // A glyph that shows no character is drawn as an outline only: typed order must not leave
+        // more of those than the plain assignment.
         let firsts = |s: &[Vec<char>]| s.iter().filter(|c| !c.is_empty()).count();
         let shows = cluster_chars(chars, &ids, &gids, true).filter(|t| firsts(t) >= firsts(&any)).unwrap_or(any);
         for (o, s) in out.iter_mut().skip(i).zip(shows) {

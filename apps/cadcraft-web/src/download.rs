@@ -3,6 +3,7 @@
 //! produces a file: drawing saves today (installed as the engine's
 //! [`cadcraft_engine::cmd::file::set_deliver`] hook), plots next.
 
+use cadcraft_engine::cmd::file::Delivery;
 use wasm_bindgen::JsCast as _;
 use web_sys::js_sys;
 
@@ -12,8 +13,9 @@ const REVOKE_AFTER_MS: i32 = 60_000;
 /// Start a browser download of `bytes` as a file called `name` with MIME type `mime`.
 ///
 /// `Ok` once the download was triggered. Where it lands (or whether the user cancels a "save as"
-/// prompt of the browser) is up to the browser and can't be observed from the page.
-pub fn download(name: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+/// prompt of the browser) is up to the browser and can't be observed from the page. Every
+/// [`Delivery`] is the same download.
+pub fn download(name: &str, mime: &str, bytes: &[u8], _delivery: Delivery) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("a file name is required".into());
     }

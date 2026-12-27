@@ -185,6 +185,27 @@ fn save_anyway_in_the_lossy_save_warning_asks_too() {
     assert_eq!(on_disk(&path), WRITTEN);
 }
 
+/// Overwrite is no answer about content the save came to lose while the question was up: that is
+/// asked before anything is written (#4933).
+#[test]
+fn overwrite_asks_about_a_loss_that_came_up_meanwhile() {
+    let dir = Folder::new("disk-new-loss");
+    let (mut app, path) = opened(&dir, "plan.dwg", Services::default());
+    std::fs::write(&path, THEIRS).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_changed.is_some());
+    let mline = EntityKind::Unknown(Unknown { dxf_type: "MLINE".into(), tags: vec![RawTag { code: 8, value: "0".into() }], graphics: Vec::new() });
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), mline).unwrap();
+
+    app.answer_save_changed(Choice::Overwrite);
+    assert!(app.save_loss.is_some());
+    assert_eq!(on_disk(&path), THEIRS);
+
+    app.answer_save_loss(save_loss::Choice::SaveAnyway);
+    app.answer_save_changed(Choice::Overwrite);
+    assert_eq!(on_disk(&path), WRITTEN);
+}
+
 /// Overwrite answers for the file the question named. A save under another name while the
 /// question is up (the control channel, a script) moves the drawing to another file; QSAVE would
 /// then write there, so the answer saves nothing.

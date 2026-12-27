@@ -1398,7 +1398,11 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
         && was.loops.iter().any(|l| !l.sources.is_empty())
     {
-        let same_elevation = (new.elevation - was.elevation).abs() <= 4.0 * f64::EPSILON * new.elevation.abs().max(was.elevation.abs());
+        // The elevation runs along the hatch's normal, and the list of a hatch facing down gives it
+        // along +Z, so the two are compared as heights in the world.
+        let height = |elevation: f64, normal_z: f64| if normal_z < 0.0 { -elevation } else { elevation };
+        let (now, before) = (height(new.elevation, common.extrusion.z), height(was.elevation, old.common.extrusion.z));
+        let same_elevation = (now - before).abs() <= 4.0 * f64::EPSILON * now.abs().max(before.abs());
         let same = new.associative
             && same_elevation
             && new.loops.len() == was.loops.len()
@@ -1534,7 +1538,7 @@ fn block_slots(ctx: &mut Ctx<'_>) -> Arc<BlockSlots> {
         return v.clone();
     }
     let mut m = HashMap::new();
-    for b in st.doc.blocks.values() {
+    for b in crate::blockedit::blocks(&st.doc) {
         let mut it = b.entities.iter().peekable();
         while let Some(e) = it.next() {
             m.insert(e.handle, (e.clone(), it.peek().map(|n| n.handle)));
@@ -2041,9 +2045,7 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                 ])
             })
             .collect(),
-        "BLOCK" => d
-            .blocks
-            .values()
+        "BLOCK" => crate::blockedit::blocks(d)
             .map(|b| {
                 // Group 70: 4 = external reference, 8 = overlay, 32 = resolved (loaded).
                 let flags = match b.xref_path {

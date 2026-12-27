@@ -111,6 +111,301 @@ fn line_enters(g: &DimGeometry, b: &cadcraft_geom::Bounds2) -> bool {
     g.lines_of(LineRole::Dim).flat_map(|l| l.windows(2)).any(|w| (0..=2000).any(|i| inside(w[0] + (w[1] - w[0]) * (f64::from(i) / 2000.0))))
 }
 
+#[test]
+fn placed_number_breaks_the_line_at_the_number() {
+    let horizontal = lin((0.0, 0.0), (32.0, 0.0), (16.0, 4.0), 0.0);
+    let slope = Dimension { kind: DimKind::Aligned, ..lin((0.0, 0.0), (24.0, 18.0), (-3.0, 4.0), 0.0) };
+    for (mut d, at) in [(horizontal, (9.0, 4.0)), (slope, (5.0, 10.0))] {
+        d.user_text_pos = true;
+        d.text_mid = Vec3::new(at.0, at.1, 0.0);
+        let g = dimension_geometry(&d, &st_with(|s| s.text_inside_horizontal = true), 1.0);
+        let ink = bbox(&g.text);
+        assert!(!line_enters(&g, &ink), "line crosses digits at {at:?}");
+        let (a, b) = g.dim_axis.unwrap();
+        let u = (b - a).normalized();
+        // The line still runs up to both sides of the label, including the unused midpoint.
+        for point in [a.mid(g.text_pos), a.mid(b), g.text_pos.mid(b)] {
+            assert!(
+                g.lines_of(LineRole::Dim).flat_map(|l| l.windows(2)).any(|w| { (w[0] - point).dot(u) * (w[1] - point).dot(u) <= 0.0 }),
+                "missing line at {point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn placed_number_clear_of_the_line_leaves_it_whole() {
+    for above in [0, 1] {
+        let st = st_with(|s| s.text_above = above);
+        let mut d = lin((0.0, 0.0), (32.0, 0.0), (16.0, 4.0), 0.0);
+        d.user_text_pos = true;
+        d.text_mid = Vec3::new(9.0, 6.0, 0.0);
+        if above == 1 {
+            st.follow_text(&mut d, 1.0);
+        }
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert!(bbox(&g.text).min.y > d.defpt.y);
+        assert!(g.lines_of(LineRole::Dim).any(|l| l.iter().any(|p| p.x < d.text_mid.x) && l.iter().any(|p| p.x > d.text_mid.x)));
+    }
+}
+
+#[test]
+fn placed_number_on_axis_respects_above_line_style() {
+    // The anchor can still be on the axis when a style changes after placement.
+    for (end, normal) in [((80.0, 0.0), Vec2::Y), ((64.0, 48.0), Vec2::new(-0.6, 0.8))] {
+        let mut d = lin((0.0, 0.0), end, (0.0, 0.0), 0.0);
+        if end.1 != 0.0 {
+            d.kind = DimKind::Aligned;
+        }
+        let axis = Vec2::new(end.0, end.1).normalized();
+        let st = DimStyle::iso25();
+        let auto = dimension_geometry(&d, &st, 1.0);
+        assert!(auto.text_pos.dot(normal) > 0.0);
+        for distance in [40.0, 20.0] {
+            d.user_text_pos = true;
+            d.text_mid = Vec3::new(axis.x * distance, axis.y * distance, 0.0);
+            let g = dimension_geometry(&d, &st, 1.0);
+            assert!((g.text_pos.dot(axis) - distance).abs() < 1e-8);
+            assert!(!g.text.is_empty() && g.text.iter().flatten().all(|p| p.dot(normal) > 0.0), "digits at {:?}", g.text_pos);
+            assert!((g.text_pos - auto.text_pos).dot(normal).abs() < 1e-8);
+            for drawing in [&auto, &g] {
+                assert!(drawing.lines_of(LineRole::Dim).any(|l| l[0].dot(axis) < distance && l.last().unwrap().dot(axis) > distance));
+            }
+        }
+    }
+}
+
+#[test]
+fn placed_number_already_above_the_line_is_not_lifted_twice() {
+    let mut d = lin((0.0, 0.0), (80.0, 0.0), (40.0, 10.0), 0.0);
+    d.user_text_pos = true;
+    d.text_mid = Vec3::new(20.0, 16.0, 0.0);
+    let st = DimStyle::iso25();
+    for follow in [false, true] {
+        if follow {
+            st.follow_text(&mut d, 1.0);
+        }
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(bbox(&g.text).min.y > d.defpt.y);
+    }
+}
+
+fn placed_at(y: f64, text: &str) -> Dimension {
+    Dimension { user_text_pos: true, text_mid: Vec3::new(20.0, y, 0.0), text: text.into(), ..lin((0.0, 0.0), (80.0, 0.0), (40.0, 10.0), 0.0) }
+}
+
+fn runs_under(g: &DimGeometry, x: f64) -> bool {
+    g.lines_of(LineRole::Dim).flat_map(|l| l.windows(2)).any(|w| (w[0].x - x) * (w[1].x - x) < 0.0)
+}
+
+#[test]
+fn placed_number_on_coincident_feet_ignores_ticks() {
+    let d = zero_projection();
+    let st = DimStyle { tick_size: 2.0, dim_line_extend: 0.0, ..DimStyle::iso25() };
+    let g = dimension_geometry(&d, &st, 1.0);
+    assert_eq!(g.lines_of(LineRole::Dim).count(), 2);
+    assert_eq!(g.text_pos, d.text_mid.xy());
+}
+
+fn zero_projection() -> Dimension {
+    Dimension { user_text_pos: true, text_mid: Vec3::new(0.5, 20.0, 0.0), text: "0".into(), ..lin((0.0, 0.0), (0.0, 10.0), (0.0, 20.0), 0.0) }
+}
+
+#[test]
+fn placed_number_on_coincident_feet_clears_arrow_stubs() {
+    let d = zero_projection();
+    for text_above in [0, 1] {
+        let g = dimension_geometry(&d, &DimStyle { text_above, ..DimStyle::iso25() }, 1.0);
+        assert!(!line_enters(&g, &bbox(&g.text)));
+        assert!(runs_under(&g, -4.0) && runs_under(&g, 4.0));
+        assert_eq!(g.text_pos.x, d.text_mid.x);
+        assert_eq!(g.text_pos.y > d.defpt.y, text_above == 1);
+    }
+}
+
+// The right arrow stub spans x = 0.3 to 0.66 at y = 10.
+fn short_dimension(text: &str, x: f64, y: f64) -> (Dimension, DimStyle) {
+    let d = Dimension { user_text_pos: true, text_mid: Vec3::new(x, y, 0.0), text: text.into(), ..lin((0.0, 0.0), (0.3, 0.0), (0.0, 10.0), 0.0) };
+    let st = DimStyle { arrow_size: 0.18, force_line_inside: false, suppress_dim1: true, text_above: 0, ..DimStyle::iso25() };
+    (d, st)
+}
+
+fn short_zero(x: f64, font: TextFont, text_fill: u8) -> DimGeometry {
+    let (d, mut st) = short_dimension("0", x, 10.0);
+    st.text_fill = text_fill;
+    dimension_geometry_with(&d, &st, 1.0, &DimText { font, ..Default::default() })
+}
+
+#[test]
+fn placed_number_clears_a_stub_along_a_stroke_but_leaves_a_parallel_one_alone() {
+    // The bar of the 7, its second stroke, is half the height above its centre.
+    let (mut d, mut st) = short_dimension("7", 0.7, 10.0 - 2.5 / 2.0);
+    st.text_fill = 1;
+    let masked = dimension_geometry(&d, &st, 1.0);
+    let stub = masked.lines_of(LineRole::Dim).next().unwrap();
+    let bar = cadcraft_geom::Line::new(masked.text[1][0], masked.text[1][1]);
+    assert!(stub.iter().all(|p| bar.dist(*p) < 1e-9));
+    st.text_fill = 0;
+    assert!(dimension_geometry(&d, &st, 1.0).lines_of(LineRole::Dim).next().is_none());
+    d.text_mid.y += 0.001;
+    assert!(runs_under(&dimension_geometry(&d, &st, 1.0), 0.5));
+}
+
+#[test]
+fn placed_number_clears_ink_inside_a_duplicated_contour() {
+    let (d, st) = short_dimension("●", 0.48, 10.0);
+    let font = DimText { font: TextFont::resolve(crate::tests::fixture_font()), ..Default::default() };
+    let g = dimension_geometry_with(&d, &st, 1.0, &font);
+    assert_eq!(g.text_glyphs[0].len(), 2);
+    assert!(g.lines_of(LineRole::Dim).next().is_none());
+}
+
+#[test]
+fn placed_number_clears_only_the_drawn_parts_of_an_outlined_zero() {
+    use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, TextStyle};
+    let mut doc = Drawing::new_metric();
+    let (mut d, mut st) = short_dimension("0", -0.85, 10.0);
+    d.style = "Stub".into();
+    st.name = d.style.clone();
+    st.text_style = "Ring".into();
+    doc.text_styles.push(TextStyle { name: st.text_style.clone(), font: crate::tests::fixture_font().into(), ..Default::default() });
+    doc.dim_styles.push(st);
+    let is_stub = |a: Vec2, b: Vec2| a.dist(Vec2::new(0.3, 10.0)) < 1e-9 && b.dist(Vec2::new(0.66, 10.0)) < 1e-9;
+    let draws_stub = |doc: &Drawing, d: &Dimension, fill| {
+        let entity = Entity::new(Handle(1), EntityKind::Dimension(d.clone()));
+        let list = crate::build_entities_in_viewport(doc, [&entity], &crate::Options { fill, ..Default::default() }, &[]);
+        list.prims.iter().any(|p| matches!(list.points(p), [a, b] if is_stub(*a, *b)))
+    };
+    assert!(!draws_stub(&doc, &d, true));
+    assert!(draws_stub(&doc, &d, false));
+    doc.header.set_i64("TEXTFILL", 0);
+    assert!(draws_stub(&doc, &d, true));
+    assert!(runs_under(&crate::dimension_in(&doc, &d), 0.5));
+    // A saved block will be drawn with filled text on reopen.
+    let block = crate::dim_block_entities(&doc, &d, "0", false);
+    assert!(!block.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if is_stub(l.a.xy(), l.b.xy()))));
+    // Move the outline itself across the stub.
+    d.text_mid.x = -0.4;
+    assert!(!draws_stub(&doc, &d, true));
+    // TEXTFILL leaves the background enabled. A no-fill preview removes it.
+    d.overrides.insert("textFill".into(), 1.into());
+    assert!(draws_stub(&doc, &d, true));
+    assert!(!draws_stub(&doc, &d, false));
+}
+
+#[test]
+fn placed_number_clears_a_stub_inside_filled_ink_unless_masked() {
+    let font = TextFont::resolve(crate::tests::fixture_font());
+    let masked = short_zero(-0.85, font.clone(), 1);
+    let stub = masked.lines_of(LineRole::Dim).next().unwrap();
+    assert!(!masked.text_fill.is_empty());
+    let zero = &masked.text_glyphs[0];
+    assert_eq!(zero.len(), 2);
+    for p in stub {
+        assert!(cadcraft_geom::point_in_polygon(&zero[0], *p));
+        assert!(!cadcraft_geom::point_in_polygon(&zero[1], *p));
+    }
+    let visible = short_zero(-0.85, font, 0);
+    assert!(visible.lines_of(LineRole::Dim).next().is_none());
+}
+
+#[test]
+fn placed_number_keeps_a_stub_in_the_hole_of_a_truetype_zero() {
+    let g = short_zero(0.48, TextFont::resolve(crate::tests::fixture_font()), 0);
+    assert_eq!(g.text_glyphs[0].len(), 2);
+    assert!(runs_under(&g, 0.31) && runs_under(&g, 0.65));
+}
+
+#[test]
+fn placed_number_keeps_a_stub_inside_a_stroke_font_zero() {
+    let g = short_zero(0.48, TextFont::Stroke, 0);
+    assert!(g.text_glyphs.is_empty());
+    assert!(line_enters(&g, &bbox(&g.text)));
+    assert!(runs_under(&g, 0.31) && runs_under(&g, 0.65));
+}
+
+#[test]
+fn placed_number_with_a_background_keeps_its_position_and_line() {
+    let d = placed_at(10.0, "");
+    for text_fill in [1, 2] {
+        let g = dimension_geometry(&d, &DimStyle { text_fill, ..DimStyle::iso25() }, 1.0);
+        assert!(!g.text_fill.is_empty());
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(runs_under(&g, 20.0));
+    }
+}
+
+#[test]
+fn placed_number_over_a_missing_piece_of_line_stays_put() {
+    let mut d = placed_at(10.0, "");
+    let st = DimStyle::iso25();
+    let half = dimension_geometry(&d, &DimStyle { suppress_dim1: true, ..st.clone() }, 1.0);
+    assert_eq!(half.text_pos, d.text_mid.xy());
+    d.marks.breaks.push(cadcraft_doc::DimBreak { at: d.text_mid, size: 12.0, ..Default::default() });
+    assert_eq!(dimension_geometry(&d, &st, 1.0).text_pos, d.text_mid.xy());
+}
+
+#[test]
+fn placed_number_between_paragraphs_needs_neither_lift_nor_gap() {
+    let d = placed_at(10.0, r"<>\P25");
+    for text_above in [0, 1] {
+        let g = dimension_geometry(&d, &DimStyle { text_above, ..DimStyle::iso25() }, 1.0);
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(runs_under(&g, 20.0));
+    }
+}
+
+#[test]
+fn placed_number_gap_fits_only_the_crossed_paragraph() {
+    let d = placed_at(8.0, r"<>\P12345678");
+    let g = dimension_geometry(&d, &DimStyle { text_above: 0, ..DimStyle::iso25() }, 1.0);
+    let (upper, lower): (Vec<_>, Vec<_>) = g.text.iter().cloned().partition(|s| s[0].y > d.text_mid.y);
+    assert!(!line_enters(&g, &bbox(&upper)));
+    assert!(runs_under(&g, bbox(&lower).min.x) && runs_under(&g, bbox(&lower).max.x));
+    let lifted = dimension_geometry(&d, &DimStyle::iso25(), 1.0);
+    assert!(bbox(&lifted.text).min.y > d.defpt.y && runs_under(&lifted, 20.0));
+}
+
+#[test]
+fn placed_number_gap_clears_the_drawn_upper_tolerance() {
+    let st = DimStyle { text_above: 4, tolerance: true, tol_plus: 0.2, tol_minus: 0.1, ..DimStyle::iso25() };
+    let mut d = placed_at(10.0, "");
+    st.follow_text(&mut d, 1.0);
+    let g = dimension_geometry(&d, &st, 1.0);
+    let upper: Vec<_> = g.text.iter().filter(|s| s.iter().any(|p| p.y > d.defpt.y)).cloned().collect();
+    let b = bbox(&upper);
+    assert!(b.min.y < d.defpt.y && b.max.y > d.defpt.y);
+    assert!(!line_enters(&g, &b));
+    assert!(runs_under(&g, 5.0) && runs_under(&g, 60.0));
+}
+
+#[test]
+fn placed_number_clears_alternate_unit_brackets_at_automatic_height() {
+    for text_above in [2, 3] {
+        let st = DimStyle { text_above, alt: true, alt_factor: 0.03937, alt_decimals: 3, ..DimStyle::iso25() };
+        let auto = dimension_geometry(&lin((0.0, 0.0), (80.0, 0.0), (40.0, 10.0), 0.0), &st, 1.0);
+        let d = placed_at(auto.text_pos.y, "");
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(!line_enters(&g, &bbox(&g.text)), "DIMTAD {text_above}");
+        assert!(runs_under(&g, 5.0) && runs_under(&g, 60.0));
+    }
+}
+
+#[test]
+fn placed_number_lifts_alternate_unit_brackets_clear_like_automatic_text() {
+    let st = DimStyle { alt: true, alt_factor: 0.03937, alt_decimals: 3, ..DimStyle::iso25() };
+    let mut d = placed_at(10.0, "");
+    st.follow_text(&mut d, 1.0);
+    let g = dimension_geometry(&d, &st, 1.0);
+    d.user_text_pos = false;
+    let auto = dimension_geometry(&d, &st, 1.0);
+    assert!(bbox(&auto.text).min.y > d.defpt.y);
+    assert!(bbox(&g.text).min.y > d.defpt.y);
+    assert!((g.text_pos.y - auto.text_pos.y).abs() < 1e-8 && runs_under(&g, 20.0));
+}
+
 /// #2768: horizontal `\X` text on a vertical or sloped dimension line: both parts lie on the line,
 /// which leaves them out and goes on past them.
 #[test]
