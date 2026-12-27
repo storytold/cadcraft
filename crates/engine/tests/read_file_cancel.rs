@@ -36,6 +36,9 @@ fn install() {
     set_io(IoHooks {
         read: |_, name| {
             PLAIN_NAMES.lock().unwrap().push(name.to_string());
+            if name.contains("undecodable") {
+                return Err("no sections found".into());
+            }
             Ok(Drawing::new_metric())
         },
         write: |_, _| Ok(Vec::new()),
@@ -102,6 +105,26 @@ fn a_read_cancelled_while_the_reader_runs_is_reported_as_cancelled() {
     let p = dir.file("cancel-inside.dxf");
     let e = read_file_with(&p, &ReadControl::new()).err().expect("the drawing read after the cancel is dropped");
     assert!(e.ends_with(OPEN_CANCELLED) && e.contains("cancel-inside.dxf"), "named like any failed open: {e}");
+}
+
+#[test]
+fn a_decode_error_names_the_file() {
+    install();
+    let dir = Dir::new("decode");
+    let e = read_file(&dir.file("undecodable.dxf")).err().expect("the reader refuses it");
+    assert!(e.contains("undecodable.dxf") && e.contains("no sections found"), "names the file and the reason: {e}");
+    assert_eq!(e.matches("undecodable.dxf").count(), 1, "named once: {e}");
+}
+
+#[test]
+fn a_decode_error_of_opened_contents_names_the_file() {
+    install();
+    let mut s = cadcraft_engine::Session::new();
+    let data = cadcraft_engine::cmd::file::base64_encode(b"not a drawing");
+    let e = s.execute("open", &serde_json::json!({ "data": data, "name": "undecodable-upload.dxf" })).expect_err("the reader refuses it");
+    let e = e.to_string();
+    assert!(e.contains("undecodable-upload.dxf") && e.contains("no sections found"), "names the file and the reason: {e}");
+    assert_eq!(e.matches("undecodable-upload.dxf").count(), 1, "named once: {e}");
 }
 
 #[test]

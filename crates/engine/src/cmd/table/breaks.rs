@@ -94,7 +94,7 @@ fn run_break(s: &mut Session, p: &Value) -> Result<Value> {
             b.offsets.clear();
         }
         t.breaks = if b == TableBreak::default() { None } else { Some(b) };
-        Ok(())
+        Ok(Vec::new())
     })?;
     let h = r.get("handle").and_then(Value::as_str).and_then(Handle::parse_hex);
     let parts = match h.and_then(|h| s.doc().ok()?.entity(h)).map(|e| &e.kind) {
@@ -279,8 +279,9 @@ fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
         // The limit is enforced on the bytes read, not on reported metadata, so a device or FIFO
         // that misreports its length can't be buffered to EOF.
         let bytes = crate::capped_read::read_capped(file, MAX_LINK_BYTES).map_err(|e| bad(id, format!("{path}: {e}")))?;
-        let text = String::from_utf8_lossy(&bytes);
-        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+        // A spreadsheet saves "Unicode text" as UTF-16 with a byte order mark and a plain CSV in
+        // the Windows code page: both are read as the text they hold, not as damaged UTF-8.
+        Ok(craft_csv::decode_text(&bytes))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -342,9 +343,12 @@ fn update(s: &mut Session, h: Handle, folder: Option<&std::path::Path>, chosen: 
     let data = parse_csv(&text, separator(&link.path, &text));
     let mut size = (0, 0);
     edit(s, &json!({ "handle": h.hex() }), id, |t| {
+        let (old_rows, old_cols) = (t.cells.len(), t.col_widths.len());
         fill(t, link.start_row, &data);
         size = (t.cells.len(), t.col_widths.len());
-        Ok(())
+        // Fewer columns also narrow the merged cells above the data.
+        let first = if t.col_widths.len() < old_cols { 0 } else { link.start_row.min(old_rows) };
+        Ok((first..t.cells.len()).collect())
     })?;
     Ok(size)
 }
@@ -354,7 +358,7 @@ fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "remove", false) {
         edit(s, p, id, |t| {
             t.data_link = None;
-            Ok(())
+            Ok(Vec::new())
         })?;
         return Ok(json!({ "removed": true }));
     }
@@ -363,7 +367,7 @@ fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
     let r = edit(s, p, id, |t| {
         let start_row = start.unwrap_or(usize::from(t.title)).min(t.cells.len());
         t.data_link = Some(DataLink { path: path.clone(), start_row });
-        Ok(())
+        Ok(Vec::new())
     })?;
     let h = r.get("handle").and_then(Value::as_str).and_then(Handle::parse_hex).ok_or_else(|| bad(id, "no table"))?;
     let (rows, cols) = update(s, h, None, true)?;
