@@ -52,7 +52,7 @@ pub(super) fn spec() -> CommandSpec {
     CommandSpec::new("roomtag", "Room Label...", run)
         .menu(&["Draw", "Block", "Room Label..."])
         .interactive(|_| Ok(Box::new(prompts::RoomTagM::default())))
-        .params("{block (existing block name or Starter), height? (when creating Starter; defaults to TEXTSIZE), outline: handle of a closed polyline in the current space, at?: [x,y] (default the middle of the outline), attribs?: {TAG: value}, areaTag? (the attribute that takes the area; default AREA), unit?: \"m2\" | \"ft2\" (for a label that names both), scale?: number | [x, y], rotation? (degrees)} → {handle, area, unknownTags?}. Place a room label linked to a closed polyline. At the command line choose its block (or Starter), the area attribute and unit when asked, the outline, the insertion point and the remaining attributes. Starter updates m² and ft² automatically from drawing units. To keep a fixed unit, edit its unit text to SQM or SQ.FT.")
+        .params("{block (existing block name or Starter), height? (when creating Starter; defaults to TEXTSIZE), outline: handle of a closed polyline in the current space, at?: [x,y] (default the middle of the outline), attribs?: {TAG: value}, areaTag? (the attribute that takes the area; default AREA), unit?: \"m2\" | \"ft2\" (for a label that names both), scale?: number | [x, y], rotation? (degrees)} → {handle, area, unknownTags?, warnings?}. Place a room label linked to a closed polyline. At the command line choose its block (or Starter), the area attribute and unit when asked, the outline, the insertion point and the remaining attributes. Starter updates m² and ft² automatically from drawing units. To keep a fixed unit, edit its unit text to SQM or SQ.FT.")
         .enabled(|s| {
             has_doc(s)?;
             if s.doc().is_ok_and(|d| d.refedit.is_some()) {
@@ -1736,5 +1736,5 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
     if !others.is_empty() {
         s.echo(format!("Not following the outline: {}.", others.join(", ")));
     }
-    Ok(Placement::Placed(attedit::with_unknown_tags(s, label, &values, json!({ "handle": label.hex(), "area": read.text }))))
+    Ok(Placement::Placed(attedit::inserted(s, label, &values, json!({ "handle": label.hex(), "area": read.text }))))
 }

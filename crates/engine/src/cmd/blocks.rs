@@ -499,7 +499,7 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
         let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
         return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
     }
-    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+    Ok(with_cleared(attedit::inserted(s, h, &vals, json!({ "handle": h.hex() })), cleared))
 }
 
 /// `scale`: one factor, or [x, y] for different X and Y scale factors.
