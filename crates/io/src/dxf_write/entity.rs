@@ -708,6 +708,11 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
             // run when the file is finished (`dxf_raw`).
             dstyle_xdata(w, &l.overrides, cx);
+            let colors = dxf_ext::true_colors_xdata(&l.overrides);
+            if !colors.is_empty() {
+                w.s(1001, dxf_ext::APP);
+                w.xdata(colors);
+            }
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.

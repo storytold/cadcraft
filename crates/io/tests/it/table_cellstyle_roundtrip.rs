@@ -232,6 +232,62 @@ fn cell_styles_rows_and_formulas_roundtrip() {
     assert!(std.cell_styles.is_empty());
 }
 
+/// A Data style with its own height says nothing about the heights of the title and the header.
+#[test]
+fn a_data_style_of_its_own_height_leaves_the_style_height_alone() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
+    let mut data = st.cell_style(CellStyle::DATA);
+    data.text_height = 3.0;
+    st.set_cell_style(data);
+    d.table_styles.push(st.clone());
+    let mut files = vec![("t.dxf", Version::R2000), ("t.dxf", Version::R2018)];
+    // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        files.push(("t.dwg", Version::R2018));
+    }
+    for (file, version) in files {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, file, &options).unwrap(), file).unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+        assert_eq!((read.text_height, read.margin), (st.text_height, st.margin), "{file} {version:?}");
+        for kind in [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA] {
+            assert_eq!(read.cell_style(kind).text_height, st.cell_style(kind).text_height, "{file} {version:?} {kind}");
+        }
+    }
+}
+
+/// Another program changed the height and the margins in the groups but kept our xdata.
+#[test]
+fn a_height_and_margin_changed_since_come_from_the_groups() {
+    // The style lists its own Header or Data, with a fill and the style's height.
+    for (listed, unlisted) in [(CellStyle::HEADER, CellStyle::DATA), (CellStyle::DATA, CellStyle::HEADER)] {
+        let mut d = Drawing::new_metric();
+        let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
+        let filled = CellStyle { fill: Some(Color::Index(2)), ..st.cell_style(listed) };
+        st.set_cell_style(filled);
+        d.table_styles.push(st.clone());
+        let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let (mut own, mut edited) = (false, String::new());
+        for [code, value] in lines.as_chunks::<2>().0 {
+            if code.trim() == "0" {
+                own = *value == "TABLESTYLE";
+            }
+            let value = match code.trim() {
+                "140" if own => "5.0",
+                "40" | "41" if own => "2.0",
+                _ => *value,
+            };
+            edited += &format!("{code}\r\n{value}\r\n");
+        }
+        let back = cadcraft_io::read(edited.as_bytes(), "t.dxf").unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+        assert_eq!((read.text_height, read.margin, read.cell_style(unlisted).text_height), (5.0, 2.0, 5.0), "{listed} listed");
+    }
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();

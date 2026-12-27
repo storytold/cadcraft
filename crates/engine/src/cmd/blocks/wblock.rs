@@ -104,10 +104,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
             // The written drawing is a drawing of its own.
             let mut d = src.clone();
             d.detach_floor();
+            d.blocks.remove(crate::blockedit::OUTSIDE);
             d
         }
         Source::Block(name, base) => {
-            let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
+            let b = src.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
             let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
             // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects
@@ -173,12 +174,24 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     d.mline_styles = src.mline_styles.clone();
     d.scales = src.scales.clone();
     d.blocks = src.blocks.clone();
+    d.blocks.remove(crate::blockedit::OUTSIDE);
     d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::ZERO));
+    // No new handle is one of the source's: a link to an object that is not written names nothing.
+    d.handseed = d.handseed.max(src.handseed);
     // The copied blocks keep their objects' handles, so the new ones start above them.
     let kept: Vec<Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.handle)).collect();
     for h in kept {
         d.bump_handseed(h);
     }
+    // Those the source's seed is not above are skipped one by one: its objects in the reserved band,
+    // and the layers, styles and other records of its file. The copies' own data replaces this list.
+    for e in src.model.iter().chain(src.layouts.iter().flat_map(|l| l.entities.iter())) {
+        d.reserve_handle(e.handle);
+    }
+    let mut taken = src.foreign.handles.clone();
+    taken.extend(src.foreign.targets.iter().map(|(h, k)| (*h, k.clone())));
+    taken.extend(src.foreign.objects.iter().map(|o| (o.handle, Default::default())));
+    std::sync::Arc::make_mut(&mut d.foreign).handles = taken;
     let mut ents: Vec<Entity> = ents.collect();
     let copies = renumber(&mut d, &mut ents);
     for mut e in ents {
@@ -186,6 +199,9 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
         d.model.push(e);
     }
     super::roomtag::relink(&mut d, &copies);
+    // What CADCraft doesn't model goes along too: -WBLOCK erases the objects it writes.
+    let kept = src.foreign.for_copies_elsewhere(&mut copies.iter().copied().collect(), || d.new_handle());
+    d.foreign = std::sync::Arc::new(kept);
     super::purge::purge_unused(&mut d);
     d
 }
@@ -202,7 +218,7 @@ pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Han
 /// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
 /// handle to new) of the objects they follow. A dimension point whose object has no copy is no
 /// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
-pub(super) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+pub(in crate::cmd) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
     ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
 }
 

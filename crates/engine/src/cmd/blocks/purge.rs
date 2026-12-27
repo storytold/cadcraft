@@ -11,7 +11,7 @@ use cadcraft_doc::{Block, Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
 use serde_json::{Map, Value, json};
 
 use super::super::qselect::wildcard;
-use super::super::{bad, find_command, str_param};
+use super::super::{bad, find_command, layer, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// The named objects PURGE can remove. `USAGE` runs the same scan.
@@ -174,7 +174,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
-    let mut frontier: Vec<String> = Vec::new();
+    let mut frontier: Vec<String> = crate::blockedit::needed(d);
     for st in &d.dim_styles {
         frontier.extend(
             [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block]
@@ -231,7 +231,7 @@ fn is(name: &str, list: &[&str]) -> bool {
 
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
 /// overrides, and the copy of its style a multiline keeps.
-fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
     match &e.kind {
         EntityKind::Dimension(dm) => out.extend(
@@ -271,7 +271,7 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
             d.blocks.keys().filter(|k| !used.contains(&k.to_ascii_uppercase())).cloned().collect()
         }
         Kind::Layers => {
-            let used = super::super::layer::used_layers(d);
+            let used = layer::used_layers(d);
             let cur = d.header.str("CLAYER", "0");
             d.layers
                 .iter()
@@ -490,6 +490,18 @@ fn purge_kind(s: &mut Session, kind: Kind, names: &str, r: &mut Report) -> Resul
                 if d.remove_entity(h).is_some() {
                     r.add(kind, &h.hex());
                 }
+            }
+        }
+        Kind::Layers => {
+            let mut gone = HashSet::new();
+            for n in matching(s.doc()?, kind, names) {
+                if layer::delete(s, &n).is_ok() {
+                    r.add(kind, &n);
+                    gone.insert(n.to_ascii_lowercase());
+                }
+            }
+            if !gone.is_empty() {
+                layer::forget_in_copies(s.doc_mut()?, |l| gone.contains(&l.to_ascii_lowercase()));
             }
         }
         _ => {

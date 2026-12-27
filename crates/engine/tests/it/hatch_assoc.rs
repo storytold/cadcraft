@@ -241,6 +241,143 @@ fn moving_or_copying_the_hatch_alone_ends_the_link() {
     assert!(!hatch(&s, &h).associative);
 }
 
+/// The handles a command returned, in order.
+fn handles(v: &Value) -> Vec<String> {
+    v["handles"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect()
+}
+
+fn sorted_sources(h: &Hatch) -> Vec<String> {
+    let mut v: Vec<String> = h.loops.iter().flat_map(|l| &l.sources).map(|h| h.hex()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn copying_the_hatch_with_its_boundary_keeps_the_copy_associative() {
+    let mut s = Session::new();
+    let (mut ls, h) = square_of_lines(&mut s);
+    ls.push(h.clone());
+    let out = handles(&s.execute("copy", &json!({ "handles": ls, "delta": [30, 0] })).unwrap());
+    assert_eq!(out.len(), 5);
+    let (copied_lines, copy) = (out[..4].to_vec(), out[4].clone());
+    let ch = hatch(&s, &copy);
+    assert!(ch.associative, "the copy follows its own boundary");
+    let mut want = copied_lines.clone();
+    want.sort();
+    assert_eq!(sorted_sources(&ch), want, "the copy's loop names the copied lines");
+    assert!(bounds(&ch).min.dist(Vec2::new(30.0, 0.0)) < 1e-6);
+    // Stretch the copied right edge out by 5: the copy fills 15 x 10, the original stays 10 x 10.
+    s.execute("stretch", &json!({ "window": [[38, -1], [42, 11]], "delta": [5, 0] })).unwrap();
+    let ch = hatch(&s, &copy);
+    assert!(ch.associative);
+    assert!(close(area(&ch), 150.0), "copy area {}", area(&ch));
+    let oh = hatch(&s, &h);
+    assert!(oh.associative);
+    assert!(close(area(&oh), 100.0), "original area {}", area(&oh));
+}
+
+#[test]
+fn copying_the_hatch_with_part_of_its_boundary_ends_the_copys_link() {
+    let mut s = Session::new();
+    let (ls, h) = square_of_lines(&mut s);
+    let sel = vec![ls[0].clone(), ls[1].clone(), ls[2].clone(), h.clone()];
+    let out = handles(&s.execute("copy", &json!({ "handles": sel, "delta": [30, 0] })).unwrap());
+    let ch = hatch(&s, &out[3]);
+    assert!(!ch.associative, "three of four lines don't enclose the copy");
+    assert!(hatch(&s, &h).associative);
+}
+
+#[test]
+fn mirroring_the_hatch_onto_itself_with_part_of_its_boundary_ends_the_copys_link() {
+    let mut s = Session::new();
+    let (ls, h) = square_of_lines(&mut s);
+    let sel = vec![ls[0].clone(), ls[1].clone(), ls[2].clone(), h.clone()];
+    let out = handles(&s.execute("mirror", &json!({ "handles": sel, "p1": [5, 0], "p2": [5, 10] })).unwrap());
+    let ch = hatch(&s, &out[3]);
+    assert!(!ch.associative, "a copy made with part of its boundary keeps no link, even where the original boundary still encloses it");
+    assert!(sorted_sources(&ch).is_empty());
+    assert!(hatch(&s, &h).associative);
+}
+
+#[test]
+fn copying_a_selection_that_names_an_object_twice_copies_it_once() {
+    let mut s = Session::new();
+    let (mut ls, h) = square_of_lines(&mut s);
+    ls.push(h);
+    let twice: Vec<String> = ls.iter().chain(ls.iter()).cloned().collect();
+    let out = handles(&s.execute("copy", &json!({ "handles": twice, "delta": [30, 0] })).unwrap());
+    assert_eq!(out.len(), 5, "one copy per object");
+    let ch = hatch(&s, &out[4]);
+    assert!(ch.associative);
+    let mut want = out[..4].to_vec();
+    want.sort();
+    assert_eq!(sorted_sources(&ch), want);
+}
+
+#[test]
+fn copying_the_hatch_with_its_boundary_twice_links_each_copy_to_its_own_lines() {
+    let mut s = Session::new();
+    let (mut ls, h) = square_of_lines(&mut s);
+    ls.push(h);
+    let out = handles(&s.execute("copy", &json!({ "handles": ls, "delta": [30, 0], "count": 2 })).unwrap());
+    assert_eq!(out.len(), 10);
+    for set in out.chunks(5) {
+        let ch = hatch(&s, &set[4]);
+        assert!(ch.associative);
+        let mut want = set[..4].to_vec();
+        want.sort();
+        assert_eq!(sorted_sources(&ch), want);
+    }
+}
+
+#[test]
+fn mirroring_the_hatch_with_its_boundary_keeps_the_copy_associative() {
+    let mut s = Session::new();
+    let (mut ls, h) = square_of_lines(&mut s);
+    ls.push(h.clone());
+    let out = handles(&s.execute("mirror", &json!({ "handles": ls, "p1": [20, 0], "p2": [20, 10] })).unwrap());
+    let ch = hatch(&s, &out[4]);
+    assert!(ch.associative, "the mirrored copy follows its own boundary");
+    let mut want = out[..4].to_vec();
+    want.sort();
+    assert_eq!(sorted_sources(&ch), want);
+    assert!(bounds(&ch).min.dist(Vec2::new(30.0, 0.0)) < 1e-6);
+    assert!(hatch(&s, &h).associative);
+}
+
+/// ROTATE and SCALE with the copy option copy a hatch together with its boundary; the copy names
+/// the copied lines and the original keeps its own.
+fn assert_copy_follows_copied_lines(s: &Session, out: &[String], original: &str) {
+    assert_eq!(out.len(), 5);
+    let ch = hatch(s, &out[4]);
+    assert!(ch.associative, "the copy follows its own boundary");
+    let mut want = out[..4].to_vec();
+    want.sort();
+    assert_eq!(sorted_sources(&ch), want, "the copy's loop names the copied lines");
+    assert!(hatch(s, original).associative);
+}
+
+#[test]
+fn rotating_a_copy_of_the_hatch_with_its_boundary_keeps_the_copy_associative() {
+    let mut s = Session::new();
+    let (mut ls, h) = square_of_lines(&mut s);
+    ls.push(h.clone());
+    let out = handles(&s.execute("rotate", &json!({ "handles": ls, "base": [20, 0], "angle": 90, "copy": true })).unwrap());
+    assert_copy_follows_copied_lines(&s, &out, &h);
+    assert!(close(area(&hatch(&s, &out[4])), 100.0));
+}
+
+#[test]
+fn scaling_a_copy_of_the_hatch_with_its_boundary_keeps_the_copy_associative() {
+    let mut s = Session::new();
+    let (mut ls, h) = square_of_lines(&mut s);
+    ls.push(h.clone());
+    let out = handles(&s.execute("scale", &json!({ "handles": ls, "base": [30, 0], "factor": 2, "copy": true })).unwrap());
+    assert_copy_follows_copied_lines(&s, &out, &h);
+    assert!(close(area(&hatch(&s, &out[4])), 400.0));
+    assert!(close(area(&hatch(&s, &h)), 100.0));
+}
+
 #[test]
 fn imported_boundary_flags_survive_refill_and_copy() {
     let mut session = Session::new();
@@ -516,4 +653,51 @@ fn a_hatch_on_a_copied_layout_follows_the_boundary_there() {
     assert!(on_copy.associative);
     assert!(close(bounds(&on_copy).min.y, 15.0), "{:?}", bounds(&on_copy));
     assert_eq!(on_copy.loops.len(), 2, "the island is still there");
+}
+
+/// A hatch lies at the height of its boundary, picked or selected, associative or not; between
+/// objects at different heights it lies on the ground.
+#[test]
+fn a_hatch_lies_at_the_height_of_its_boundary() {
+    let at = |z: f64, p: Value| {
+        let mut s = Session::new();
+        let outer = handle(&s.execute("pline", &json!({"points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true})).unwrap());
+        let island = handle(&s.execute("circle", &json!({"center": [5, 5], "radius": 2})).unwrap());
+        s.execute("change", &json!({"handles": [outer], "elevation": 9})).unwrap();
+        s.execute("change", &json!({"handles": [island], "elevation": z})).unwrap();
+        let mut p = p;
+        if p.get("points").is_none() {
+            p["handles"] = json!([outer, island]);
+        }
+        let h = s.execute("hatch", &p).unwrap();
+        hatch(&s, h["handles"][0].as_str().unwrap()).elevation
+    };
+    for p in [json!({}), json!({"points": [[1, 1]]}), json!({"associative": false})] {
+        assert_eq!(at(9.0, p.clone()), 9.0, "{p}");
+        assert_eq!(at(4.0, p.clone()), 0.0, "{p}: boundaries at two heights");
+    }
+}
+
+/// With HPSEPARATE each hatch of the preview lies at the height of its own boundary, as the
+/// hatches made from it do.
+#[test]
+fn separate_hatches_show_at_their_own_heights_before_they_are_made() {
+    let mut s = Session::new();
+    for (x, z) in [(0, 9), (20, 4)] {
+        let c = handle(&s.execute("circle", &json!({"center": [x, 0], "radius": 5})).unwrap());
+        s.execute("change", &json!({"handles": [c], "elevation": z})).unwrap();
+    }
+    s.execute("setvar", &json!({"name": "HPSEPARATE", "value": 1})).unwrap();
+    s.start("hatch").unwrap();
+    for x in [0.0, 20.0] {
+        s.input(cadcraft_engine::Input::Point(Vec2::new(x, 0.0))).unwrap();
+    }
+    let heights = |kinds: Vec<EntityKind>| -> Vec<f64> {
+        kinds.iter().filter_map(|k| if let EntityKind::Hatch(h) = k { Some(h.elevation) } else { None }).collect()
+    };
+    assert_eq!(heights(s.preview(Vec2::ZERO).into_iter().map(|e| e.kind).collect()), [9.0, 4.0], "shown");
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    let mut made = heights(s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect());
+    made.sort_by(f64::total_cmp);
+    assert_eq!(made, [4.0, 9.0], "made");
 }
