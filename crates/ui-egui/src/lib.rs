@@ -369,6 +369,8 @@ pub struct CadApp {
     /// Why the last drawing could not be opened, until [`CadApp::take_open_error`] reads it or a
     /// later drawing opens.
     open_error: Option<String>,
+    /// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
+    pub(crate) plot_generation: u32,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     /// The Save As dialog's choices while it is open ([`saveas`]).
@@ -555,6 +557,7 @@ impl CadApp {
             cmd: cmdline::CmdLine::default(),
             status: None,
             open_error: None,
+            plot_generation: 0,
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
