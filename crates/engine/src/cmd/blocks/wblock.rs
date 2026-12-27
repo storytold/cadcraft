@@ -130,6 +130,12 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         }
     };
     let mut d = std::sync::Arc::new(d);
+    // The whole drawing keeps the editor's model and the definition. Other sources already get new handles.
+    if matches!(what, Source::Whole)
+        && let Some(name) = s.state()?.edited_key()
+    {
+        crate::blockedit::copies::for_export(&mut d, name);
+    }
     super::roomtag::refresh(&mut d);
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
