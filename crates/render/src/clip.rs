@@ -338,9 +338,10 @@ pub struct PolyClip {
     tris_whole: bool,
 }
 
-/// Most (input triangle, region triangle) pairs one clip, or one sweep of an append over many fills
-/// cut to an outline, examines: a crafted file can hold millions of each, and pairs that clip to nothing never grow the
-/// output (#4268).
+/// Most (input triangle, region triangle) pairs one clip examines: a crafted file can hold millions
+/// of each, and pairs that clip to nothing never grow the output (#4268). An append over many fills
+/// cut to an outline gives each this many until one is stopped here, and the fills after that one
+/// none.
 pub(crate) const MAX_CLIP_PAIRS: usize = 64_000_000;
 
 #[cfg(test)]
@@ -511,7 +512,7 @@ impl PolyClip {
     }
     /// [`PolyClip::clip_triangles_within`] spending `pairs`, the (input triangle, region triangle)
     /// pairs it may still examine, however little each one yields: false once a triangle needs
-    /// more than are left. The fills of one sweep of an append share a budget: together they examine no more than one may.
+    /// more than are left.
     pub(crate) fn clip_triangles_spending(&self, tris: &[Vec2], max: usize, pairs: &mut usize) -> (Vec<Vec2>, bool) {
         let max = max.min(MAX_OUTLINE_FILL_POINTS);
         let mut out = Vec::new();
@@ -543,6 +544,12 @@ impl PolyClip {
             }
         }
         (out, true)
+    }
+
+    /// The pairs a triangle cut against the region costs ([`PolyClip::clip_triangles_spending`]):
+    /// one for each region triangle.
+    pub(crate) fn pairs_per_triangle(&self) -> usize {
+        self.tris.len()
     }
 
     /// Clip a segment the other way round (an inverted XCLIP): the pieces outside the region.
