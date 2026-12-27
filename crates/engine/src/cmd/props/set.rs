@@ -130,6 +130,9 @@ struct Prepared {
     /// Multileaders with block content: the block's attachment anchor X (its extents centre or
     /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
     mleader_block_x: HashMap<Handle, f64>,
+    /// Block references with a negative Y scale given a new scale: the rotation of each attribute's
+    /// definition, `None` for an attribute the block doesn't define.
+    attdef_rotations: HashMap<Handle, Vec<Option<f64>>>,
 }
 
 impl Prepared {
@@ -139,7 +142,8 @@ impl Prepared {
         let moves_text = p.get("textPositionX").is_some() || p.get("textPositionY").is_some();
         let sets_dogleg = p.get("dogleg").and_then(Value::as_f64).is_some_and(|x| x.is_finite() && x >= 0.0);
         let posts = ["prefix", "suffix", "altPrefix", "altSuffix"].iter().any(|k| p.get(*k).is_some());
-        if !(two_points || moves_text || sets_dogleg || posts) {
+        let scales = p.get("scale").is_some();
+        if !(two_points || moves_text || sets_dogleg || posts || scales) {
             return out;
         }
         for h in hs {
@@ -175,6 +179,9 @@ impl Prepared {
                         out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
                     }
                 }
+                EntityKind::Insert(i) if scales && i.scale.y < 0.0 && !i.attribs.is_empty() => {
+                    out.attdef_rotations.insert(*h, attdef_rotations(d, i));
+                }
                 _ => {}
             }
         }
@@ -183,6 +190,20 @@ impl Prepared {
         }
         out
     }
+}
+
+/// The rotation of the definition of each of `i`'s attributes: of attributes with one tag, the
+/// first is of the block's first definition with it, and so on.
+fn attdef_rotations(d: &Drawing, i: &Insert) -> Vec<Option<f64>> {
+    let mut defs: HashMap<String, std::collections::VecDeque<f64>> = HashMap::new();
+    for e in d.block(&i.block).iter().flat_map(|b| b.entities.iter()) {
+        if let EntityKind::AttDef(a) = &e.kind
+            && !a.constant
+        {
+            defs.entry(a.tag.to_ascii_uppercase()).or_default().push_back(a.text.rotation);
+        }
+    }
+    i.attribs.iter().map(|a| defs.get_mut(&a.tag.to_ascii_uppercase())?.pop_front()).collect()
 }
 
 /// Give TEXT a justification. It keeps the point it is placed by, so the text moves (as
@@ -600,7 +621,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
-                EntityKind::Insert(i) => insert(i, &c, took),
+                EntityKind::Insert(i) => insert(i, &c, h, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 EntityKind::Viewport(v) => viewport(v, &c, took),
@@ -1080,7 +1101,7 @@ fn mtext_spacing(t: &mut MText, c: &Call<'_>, used: &mut Used<'_>) {
     }
 }
 
-fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
+fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     if let Some(x) = c.num("rotation") {
         let turn = x.to_radians() - i.rotation;
         i.rotation = x.to_radians();
@@ -1110,18 +1131,31 @@ fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
             let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y);
             let placed = |sx, sy| Mat3::translate(at).then_before(Mat3::rotate(i.rotation)).then_before(Mat3::scale(sx, sy));
             let (old, new) = (placed(i.scale.x, i.scale.y), placed(x, x));
+            let by_x = Mat3::scale_about(at, x / i.scale.x);
             let m = match old.inverse() {
                 Some(back) if !even => new.then_before(back),
-                _ => Mat3::scale_about(at, x / i.scale.x),
+                _ => by_x,
             };
-            for a in &mut i.attribs {
+            let defined = c.prep.attdef_rotations.get(&h);
+            for (n, a) in i.attribs.iter_mut().enumerate() {
                 let mut k = EntityKind::Text(a.text.clone());
+                let rotation = defined.and_then(|r| r.get(n).copied().flatten());
+                if let (EntityKind::Text(t), Some(rotation)) = (&mut k, rotation) {
+                    // INSERT leaves the text of a mirrored reference facing as its definition does,
+                    // and turning the reference later turns it. The reference has one angle for both,
+                    // so the definition says how the text faced before it was turned.
+                    let mut placed = EntityKind::Text(Text { rotation, ..t.clone() });
+                    placed.transform(&old);
+                    if let EntityKind::Text(placed) = placed {
+                        t.rotation = placed.rotation;
+                    }
+                }
                 // Out of the old scales and into the new ones: the text of a mirrored reference
                 // keeps reading forward, so its stretch isn't undone by one matrix for both.
-                if !even && k.transform_back(&old) {
+                if !even && (i.scale.y > 0.0 || rotation.is_some()) && k.transform_back(&old) {
                     k.transform(&new);
                 } else {
-                    k.transform(&m);
+                    k.transform(if i.scale.y < 0.0 { &by_x } else { &m });
                 }
                 if let EntityKind::Text(t) = k {
                     a.text = t;

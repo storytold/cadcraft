@@ -192,28 +192,38 @@ fn an_attribute_without_a_height_takes_its_references_scales() {
     }
 }
 
+/// A reference to a block with an attribute at an angle.
+fn tagged_reference(scale: &Value, rotation: f64, multiline: bool) -> Session {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [4, 3], "height": 2, "rotation": 35})).unwrap();
+    if multiline {
+        let d = s.doc_mut().unwrap();
+        let h = d.model.iter().last().unwrap().handle;
+        d.modify_entity(h, |e| {
+            let EntityKind::AttDef(a) = &mut e.kind else { panic!("not a definition") };
+            let text = json!({"insert": [4, 3, 0], "height": 2.0, "contents": "HELP", "rotation": 0.6});
+            a.multiline = Some(serde_json::from_value(json!({"mtext": text, "readAs": "HELP"})).unwrap());
+        })
+        .unwrap();
+    }
+    let h = last(&s);
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": scale, "rotation": rotation})).unwrap();
+    s
+}
+
+fn assert_like_a_new_reference(s: &Session, scale: &Value, rotation: f64, case: &str) {
+    let (got, expected) = (drawn(s), drawn(&tagged_reference(scale, rotation, false)));
+    assert!(!expected.is_empty() && got.len() == expected.len());
+    for (a, b) in got.iter().zip(&expected) {
+        assert!(a.near(*b, 1e-6), "{case}: {a:?} is not {b:?}");
+    }
+}
+
 #[test]
 fn scale_in_properties_evens_out_the_attributes() {
-    let build = |scale: Value, rotation: f64, multiline: bool| {
-        let mut s = Session::new();
-        s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [4, 3], "height": 2, "rotation": 35})).unwrap();
-        if multiline {
-            let d = s.doc_mut().unwrap();
-            let h = d.model.iter().last().unwrap().handle;
-            d.modify_entity(h, |e| {
-                let EntityKind::AttDef(a) = &mut e.kind else { panic!("not a definition") };
-                let text = json!({"insert": [4, 3, 0], "height": 2.0, "contents": "HELP", "rotation": 0.6});
-                a.multiline = Some(serde_json::from_value(json!({"mtext": text, "readAs": "HELP"})).unwrap());
-            })
-            .unwrap();
-        }
-        let h = last(&s);
-        s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
-        s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": scale, "rotation": rotation})).unwrap();
-        s
-    };
     for (scale, rotation, multiline) in [([3, 1], 25.0, false), ([3, 1], 25.0, true), ([3, -1], 90.0, false), ([3, -1], 30.0, false)] {
-        let mut s = build(json!(scale), rotation, multiline);
+        let mut s = tagged_reference(&json!(scale), rotation, multiline);
         let angle = |s: &Session| match &s.doc().unwrap().model.iter().last().unwrap().kind {
             EntityKind::Insert(i) => i.attribs[0].multiline.as_ref().map(|m| m.mtext.rotation),
             _ => panic!("not a reference"),
@@ -224,10 +234,29 @@ fn scale_in_properties_evens_out_the_attributes() {
         // A multiline attribute has the mean size, but keeps its angle.
         assert_eq!(angle(&s), turned);
         if !multiline {
-            let (got, expected) = (drawn(&s), drawn(&build(json!([2, 2]), rotation, false)));
-            assert!(!expected.is_empty() && got.len() == expected.len());
-            for (a, b) in got.iter().zip(&expected) {
-                assert!(a.near(*b, 1e-6), "scale {scale:?} at {rotation}: {a:?} is not {b:?}");
+            assert_like_a_new_reference(&s, &json!([2, 2]), rotation, &format!("scale {scale:?} at {rotation}"));
+        }
+    }
+}
+
+/// A reference has one angle, whether it was inserted at it or turned later, but the text of a
+/// mirrored one is turned only by the second.
+#[test]
+fn scale_in_properties_fits_a_mirrored_reference_turned_after_insert() {
+    for scale in [[1, -1], [3, -1]] {
+        for inserted in [0.0, 30.0] {
+            for how in ["rotate", "properties", "together"] {
+                let mut s = tagged_reference(&json!(scale), inserted, false);
+                let hs = [last(&s)];
+                let turned = inserted + 90.0;
+                match how {
+                    "rotate" => drop(s.execute("rotate", &json!({"handles": hs, "base": [5, 5], "angle": 90})).unwrap()),
+                    "properties" => drop(s.execute("properties.set", &json!({"handles": hs, "rotation": turned})).unwrap()),
+                    _ => {}
+                }
+                let set = if how == "together" { json!({"handles": hs, "rotation": turned, "scale": 2}) } else { json!({"handles": hs, "scale": 2}) };
+                s.execute("properties.set", &set).unwrap();
+                assert_like_a_new_reference(&s, &json!([2, 2]), turned, &format!("scale {scale:?} at {inserted}, {how}"));
             }
         }
     }
