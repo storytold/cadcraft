@@ -207,6 +207,36 @@ fn the_preview_of_an_export_exports() {
     assert!(h.query_by_label("Export to PDF...").is_none() && h.query_by_label("Print...").is_some());
 }
 
+/// Model's saved device has no say in Export to PDF: a Model page set up for a PNG device or a
+/// system printer still asks for a `.pdf` file, prints nothing, and the saved device stays as it
+/// was.
+#[test]
+fn an_export_ignores_models_saved_device() {
+    let _alone = alone();
+    for (device, paper, width, height) in [("CADCraft PNG", "ISO A4 (210.00 x 297.00 MM)", 210.0, 297.0), ("Office", "A4", 210.0, 297.0)] {
+        let mut s = session();
+        s.doc_mut().unwrap().model_page = Some(cadcraft_doc::PageSetup {
+            device: device.into(),
+            paper: paper.into(),
+            width_mm: width,
+            height_mm: height,
+            ..cadcraft_doc::PageSetup::default()
+        });
+        let dir = TempDir::new("export-pdf");
+        let file = dir.join("plan.pdf");
+        let (mut h, asked) = export(s, &file, 0);
+        assert!(h.query_by_label("Apply to Model").is_none(), "{device}: no Apply to Model in an export");
+        assert!(h.query_by_label("Multi-Plot").is_none(), "{device}: the batch dialog belongs to Plot");
+        press(&mut h, "OK");
+        assert_eq!(*asked.borrow(), ["Drawing1.pdf"], "{device}: a PDF file is asked for");
+        let opts = written(&file);
+        assert!(opts.get("output").is_none_or(|o| o == "pdf"), "{device}: {opts}");
+        assert!(opts.get("device").is_none_or(|d| d == "None"), "{device}: Model's saved device is not sent: {opts}");
+        assert_eq!(h.state().session.doc().unwrap().model_page.as_ref().unwrap().device, device, "{device}: the saved page is left alone");
+    }
+    assert_eq!(JOBS.load(Ordering::Relaxed), 0, "nothing is printed");
+}
+
 #[test]
 fn several_sheets_export_to_one_file() {
     let _alone = alone();

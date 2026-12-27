@@ -81,6 +81,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 
 /// Commands that touch no file.
 pub const NO_FILES: &[&str] = &[
+    "modelpagesetup",
+    "multiplot",
     "ucs",
     "ucs.3point",
     "ucs.origin",

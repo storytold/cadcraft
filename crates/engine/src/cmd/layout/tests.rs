@@ -789,6 +789,70 @@ fn plot_goes_through_the_hook() {
     }
 }
 
+/// An explicit `modelView` (Multi-Plot's plan view for detected sheet frames) is not
+/// overwritten by the live Model tab's view twist.
+#[test]
+fn explicit_model_view_beats_the_live_twist() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    if io().and_then(|h| h.plot).is_none() {
+        return;
+    }
+    let mut s = session_with_model();
+    let view = s.state().unwrap().view();
+    s.state_mut().unwrap().set_view(crate::View { twist: std::f64::consts::FRAC_PI_2, ..view });
+    let opts = |r: Value| -> Value {
+        let text = String::from_utf8(super::super::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+        let start = text.find('{').unwrap();
+        serde_json::from_str(&text[start..]).unwrap()
+    };
+    let live = opts(s.execute("plot", &json!({ "layout": "Model" })).unwrap());
+    assert!(
+        live["modelView"]["twist"].as_f64().is_some_and(|t| (t - std::f64::consts::FRAC_PI_2).abs() < 1e-9),
+        "the live twist is sent by default: {live}"
+    );
+    let plan = opts(s.execute("plot", &json!({ "layout": "Model", "modelView": { "twist": 0.0, "center": [0.0, 0.0] } })).unwrap());
+    assert_eq!(plan["modelView"], json!({ "twist": 0.0, "center": [0.0, 0.0] }), "an explicit plan view wins: {plan}");
+}
+
+/// A saved Model page setup's device is not named in the call, so `plot {layout: Model, output: png}`
+/// with no path still returns a PNG, not the saved PDF device's format; the other way round too.
+#[test]
+fn model_plot_explicit_output_is_not_overridden_by_the_saved_model_device() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    if io().and_then(|h| h.plot).is_none() {
+        return; // another test installed hooks without a plotter first
+    }
+    let a4 = cadcraft_render::paper_size("A4").unwrap();
+    let saved = |device: &str| PageSetup {
+        device: device.into(),
+        paper: a4.name.into(),
+        width_mm: a4.width_mm,
+        height_mm: a4.height_mm,
+        ..PageSetup::default()
+    };
+    let text = |r: &Value| String::from_utf8(super::super::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    let mut s = Session::new();
+    s.doc_mut().unwrap().model_page = Some(saved("CADCraft PDF"));
+    let r = s.execute("plot", &json!({ "layout": "Model", "output": "png" })).unwrap();
+    assert_eq!(r["format"], "png", "an explicit output is kept over the saved PDF device: {r}");
+    assert!(text(&r).contains("\"output\":\"png\""), "the plotter is asked for PNG: {}", text(&r));
+    // With no explicit output the saved device still decides.
+    let r = s.execute("plot", &json!({ "layout": "Model" })).unwrap();
+    assert_eq!(r["format"], "pdf", "the saved Model device still picks the output: {r}");
+    // A saved PNG device does not turn an explicit svg into PNG either.
+    s.doc_mut().unwrap().model_page = Some(saved("CADCraft PNG"));
+    let r = s.execute("plot", &json!({ "layout": "Model", "output": "svg" })).unwrap();
+    assert_eq!(r["format"], "svg", "an explicit output is kept over the saved PNG device: {r}");
+}
+
 #[test]
 fn hostile_layout_params() {
     let mut s = session_with_model();
@@ -1075,4 +1139,66 @@ fn layout_set_falls_back_to_sheet_when_all_layers_hidden() {
     assert!((v.center.x - expected_center.x).abs() < 1e-6, "center.x={}", v.center.x);
     assert!((v.center.y - expected_center.y).abs() < 1e-6, "center.y={}", v.center.y);
     assert!((v.height - expected_height).abs() < 1e-6, "height={}", v.height);
+}
+
+#[test]
+fn modelpagesetup_saves_model_plot_settings_and_model_page_reads_them() {
+    let mut s = Session::new();
+    let r = s
+        .execute(
+            "modelpagesetup",
+            &json!({
+                "paper": "A3",
+                "landscape": true,
+                "margins": [5.0, 5.0, 5.0, 5.0],
+                "scaleToFit": false,
+                "scale": 0.5,
+                "plotArea": "window",
+                "window": [[1.0, 2.0], [300.0, 200.0]],
+                "center": true,
+                "lineweights": false,
+                "plotTransparency": true,
+                "plotStyleTable": "monochrome.ctb",
+                "displayPlotStyles": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["layout"], "Model");
+    let page = s.doc().unwrap().model_page.clone().unwrap();
+    assert_eq!(page.paper, cadcraft_render::paper_size("A3").unwrap().name);
+    assert!(page.landscape && !page.scale_to_fit && page.center && !page.lineweights && page.plot_transparency && page.show_plot_styles);
+    assert_eq!(page.scale, 0.5);
+    assert_eq!(page.plot_area, "window");
+    assert_eq!(page.plot_window, [1.0, 2.0, 300.0, 200.0]);
+    assert_eq!(page.margins_mm, [5.0; 4]);
+    assert_eq!(page.plot_style_table, "monochrome.ctb");
+    // The page a Model plot starts from is the saved setup.
+    let started = cadcraft_render::paper::model_page(s.doc().unwrap());
+    assert_eq!((started.paper.as_str(), started.plot_area.as_str(), started.scale), (page.paper.as_str(), "window", 0.5));
+    // Reporting without changes returns the saved page.
+    let got = s.execute("modelpagesetup", &json!({})).unwrap();
+    assert_eq!(got["page"]["paper"], page.paper);
+    // Model has no layout plot area.
+    assert!(s.execute("modelpagesetup", &json!({ "plotArea": "layout" })).is_err());
+    // Undo takes the saved setup back out.
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().model_page.is_none());
+}
+
+#[test]
+fn modelpagesetup_rejects_malformed_margins_arrays() {
+    let mut s = Session::new();
+    for bad in [
+        json!([10, "x", 10, 10, 10]),
+        json!([10, "x", 10, 10]),
+        json!([10, 10, 10, 10, 10]),
+        json!([10, 10, 10]),
+        json!("10,10,10,10"),
+        json!([10, 10, 10, 1001]),
+    ] {
+        assert!(s.execute("modelpagesetup", &json!({ "margins": bad.clone() })).is_err(), "margins {bad} must be refused");
+    }
+    assert!(s.doc().unwrap().model_page.is_none(), "a refused setup saves nothing");
+    s.execute("modelpagesetup", &json!({ "margins": [1, 2, 3, 4] })).unwrap();
+    assert_eq!(s.doc().unwrap().model_page.as_ref().unwrap().margins_mm, [1.0, 2.0, 3.0, 4.0]);
 }

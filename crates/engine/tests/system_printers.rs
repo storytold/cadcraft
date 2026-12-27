@@ -172,3 +172,44 @@ fn the_printer_paper_follows_the_sheet_plotted() {
     assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120" })).is_err());
     assert!(JOBS.lock().unwrap().is_empty());
 }
+
+/// The chosen printer paper goes out by its name: a borderless A4 stays "A4 (borderless)" and
+/// is not swapped for the bordered "A4" of the same size. The plot's own margins win over the
+/// printer paper's printable margins.
+#[test]
+fn a_chosen_borderless_printer_paper_is_kept() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    // The Plot dialog's Model parameters: the chosen paper with the page's own margins.
+    let r = s
+        .execute(
+            "plot",
+            &json!({
+                "layout": "Model", "device": "Office_T120", "paper": "A4 (borderless)",
+                "margins": [0.0, 0.0, 0.0, 0.0], "fit": false, "scale": 1.0,
+                "plotArea": "extents", "center": true
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["job"], "Office_T120-7", "{r}");
+    let job = JOBS.lock().unwrap().pop().unwrap();
+    assert_eq!(job.1, "A4 (borderless)", "the borderless paper chosen is sent, not the bordered A4");
+    assert_eq!(job.4["margins"], json!([0.0, 0.0, 0.0, 0.0]));
+    assert_eq!((job.4["width"].as_f64(), job.4["height"].as_f64()), (Some(210.0), Some(297.0)));
+    // The plot's own margins win over the printer paper's (A4 has 5 mm margins).
+    s.execute(
+        "plot",
+        &json!({
+            "layout": "Model", "device": "Office_T120", "paper": "A4",
+            "margins": [12.0, 13.0, 14.0, 15.0], "landscape": false
+        }),
+    )
+    .unwrap();
+    let job = JOBS.lock().unwrap().pop().unwrap();
+    assert_eq!(job.1, "A4");
+    assert_eq!(job.4["margins"], json!([12.0, 13.0, 14.0, 15.0]), "the saved margins are kept: {:?}", job.4);
+    // Without the plot's own margins the printer paper's margins bound the sheet, as before.
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "paper": "A4", "landscape": false })).unwrap();
+    let job = JOBS.lock().unwrap().pop().unwrap();
+    assert_eq!(job.4["margins"], json!([5.0, 5.0, 5.0, 5.0]));
+}

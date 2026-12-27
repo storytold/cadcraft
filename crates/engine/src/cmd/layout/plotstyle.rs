@@ -215,16 +215,20 @@ pub(crate) fn table_choice_changes(d: &Drawing, name: &str, model: bool) -> bool
     (model && model_differs(d, &model_name(name))) || needs_folder_copy(d, name)
 }
 
-/// Remember `name` as Model's plot style table. Model keeps no other page settings here, so its
-/// page setup is the one the DXF writer gives it otherwise, with this table; `"None"` or an empty
-/// name clears it. A folder table is copied into the drawing. Returns whether anything changed.
+/// Remember `name` as Model's plot style table. A drawing without a saved Model page setup gets
+/// the default one (ISO A4 in a metric drawing, ANSI A otherwise) with this table; `"None"` or an
+/// empty name clears it. A folder table is copied into the drawing. Returns whether anything changed.
 pub(crate) fn set_model_table(d: &mut Drawing, name: &str) -> bool {
     let name = model_name(name);
     let changed = model_differs(d, &name);
     if changed {
-        d.model_page
-            .get_or_insert_with(|| cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..Default::default() })
-            .plot_style_table = name.clone();
+        if d.model_page.is_none() {
+            let page = cadcraft_render::paper::default_model_page(d);
+            d.model_page = Some(page);
+        }
+        if let Some(page) = d.model_page.as_mut() {
+            page.plot_style_table = name.clone();
+        }
     }
     keep_folder_copy(d, &name) || changed
 }
