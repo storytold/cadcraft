@@ -185,6 +185,10 @@ fn an_edit_and_a_delete_refused_together_both_say_why() {
     delete_row(&mut h, "rad1");
     assert!(h.query_by_label_contains("nope").is_some(), "the edit's reason");
     assert!(says_why(&h), "the delete's reason");
+    // Both in the one line, in the order they happened.
+    let why = h.get_by_label_contains("is used by `user1`").accesskit_node().value().unwrap_or_default();
+    let (edit, delete) = (why.find("nope"), why.find("is used by `user1`"));
+    assert!(edit.is_some() && edit < delete, "{why}");
 }
 
 #[test]
