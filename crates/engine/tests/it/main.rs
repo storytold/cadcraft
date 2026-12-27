@@ -212,6 +212,7 @@ mod ole_picture;
 mod oops_command;
 mod open_on_layout;
 mod options_profile;
+mod orient_fit_text;
 mod osnap_opened_drawings;
 mod overkill;
 mod parallel_display_list;
