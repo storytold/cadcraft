@@ -254,3 +254,47 @@ fn self_check_says_what_count_covered() {
     let r: Value = s.execute("count", &json!({"space": "all"})).unwrap();
     assert_eq!(r["selfCheck"]["caps"], json!({ "blockDepth": 16 }), "the infinite LOOP hits the depth cap: {r}");
 }
+
+/// Door (dynamic) holds a BOLT. Two references, the first with a visibility state of its own, which
+/// moves it to an anonymous block. Returns the session and that reference's handle.
+fn changed_door() -> (Session, String) {
+    let mut s = super::dynamic_block_data::session_with(false);
+    define(&mut s, "BOLT", vec![circle(0.0, 1.0)]);
+    let changed = s.doc().unwrap().model.handles()[0];
+    s.execute("insert", &json!({"name": "Door", "at": [50, 0]})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let h = d.new_handle();
+    let mut door = (**d.blocks.get("Door").unwrap()).clone();
+    door.entities.push(Entity::new(h, insert("BOLT", 0.0, 1, 1)));
+    d.blocks.insert("Door".into(), Arc::new(door));
+    s.execute("blocks.reference.set", &json!({"handle": changed.hex(), "name": "Visibility1", "value": "Closed"})).unwrap();
+    let EntityKind::Insert(i) = &s.doc().unwrap().entity(changed).unwrap().kind else { panic!("not a reference") };
+    assert!(i.block.starts_with('*'), "the changed reference shows an anonymous block: {}", i.block);
+    (s, changed.hex())
+}
+
+#[test]
+fn a_changed_dynamic_block_reference_counts_as_its_block() {
+    let (mut s, changed) = changed_door();
+    let r = s.execute("count", &json!({})).unwrap();
+    assert_eq!(r["blocks"], json!({"BOLT": 2, "Door": 2}), "both doors, and the bolt in each once: {r}");
+    assert_eq!(r["spaces"]["Model"], r["blocks"], "{r}");
+    // Asked for by name, and by picking the changed reference.
+    for p in [json!({"block": "door"}), json!({"object": changed})] {
+        let r = s.execute("count", &p).unwrap();
+        assert_eq!((r["block"].clone(), r["count"].clone()), (json!("Door"), json!(2)), "{p}: {r}");
+        let hs = r["handles"].as_array().unwrap();
+        assert!(hs.len() == 2 && hs.contains(&json!(changed)), "{p}: {r}");
+    }
+}
+
+#[test]
+fn a_changed_dynamic_block_reference_nested_in_a_block_counts_as_its_block() {
+    let (mut s, changed) = changed_door();
+    s.execute("block", &json!({"name": "Room", "base": [0, 0], "handles": [changed]})).unwrap();
+    let r = s.execute("count", &json!({})).unwrap();
+    assert_eq!(r["blocks"], json!({"BOLT": 2, "Door": 2, "Room": 1}), "{r}");
+    assert_eq!(r["nested"], json!({"BOLT": 2, "Door": 1}), "{r}");
+    let r = s.execute("count", &json!({"block": "Door"})).unwrap();
+    assert_eq!(r["handles"].as_array().map(Vec::len), Some(2), "the room holds a door: {r}");
+}

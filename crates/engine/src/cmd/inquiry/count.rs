@@ -9,6 +9,7 @@ use cadcraft_doc::{CellStyle, Drawing, Entity, EntityKind, Handle, Insert, MAX_B
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
+use super::super::blocks::bedit::dynamic_definition;
 use super::super::table::{fit_all_rows, fit_columns, make_table, text_col_width};
 use super::super::{bad, bool_or, point_req, str_param, targets};
 
@@ -112,6 +113,8 @@ fn copies(i: &Insert) -> u64 {
 struct Expander<'a> {
     d: &'a Drawing,
     memo: HashMap<(String, usize), Rc<BTreeMap<String, u64>>>,
+    /// Anonymous block → the name its references count under.
+    anonymous: HashMap<String, String>,
     work: u64,
     truncated: bool,
     /// A block at the end of the depth cap still held references.
@@ -121,11 +124,20 @@ struct Expander<'a> {
 impl<'a> Expander<'a> {
     /// An expander that has not traversed any block yet.
     fn new(d: &'a Drawing) -> Self {
-        Expander { d, memo: HashMap::new(), work: 0, truncated: false, depth_capped: false }
+        Expander { d, memo: HashMap::new(), anonymous: HashMap::new(), work: 0, truncated: false, depth_capped: false }
     }
     /// The definition's own name for a referenced block (names are case-insensitive).
     fn canonical(&self, name: &str) -> String {
         self.d.block(name).map_or_else(|| name.to_string(), |b| b.name.clone())
+    }
+    /// The name a reference to block `name` (canonical) counts under: a dynamic block reference
+    /// with values of its own shows an anonymous block, and counts as the dynamic block.
+    fn counted_as(&mut self, name: &str) -> String {
+        if !name.starts_with('*') {
+            return name.to_string();
+        }
+        let d = self.d;
+        self.anonymous.entry(name.to_string()).or_insert_with(|| dynamic_definition(d, name).unwrap_or_else(|| name.to_string())).clone()
     }
     /// References inside block `name` and its nested blocks, `levels` deep: name → copies.
     fn expand(&mut self, name: &str, levels: usize) -> Rc<BTreeMap<String, u64>> {
@@ -154,8 +166,9 @@ impl<'a> Expander<'a> {
                 let m = copies(i);
                 let inner = self.canonical(&i.block);
                 let sub = self.expand(&inner, levels - 1);
+                let counted = self.counted_as(&inner);
                 self.work = self.work.saturating_add(1).saturating_add(sub.len() as u64);
-                add(&mut out, &inner, m);
+                add(&mut out, &counted, m);
                 for (k, v) in sub.iter() {
                     add(&mut out, k, m.saturating_mul(*v));
                 }
@@ -172,7 +185,8 @@ fn add(m: &mut BTreeMap<String, u64>, k: &str, n: u64) {
     *v = v.saturating_add(n);
 }
 
-/// Anonymous blocks (`*U3`: arrays, dynamic block copies) are traversed but not reported.
+/// Anonymous blocks (`*U3`: arrays) are traversed but not reported; a dynamic block's anonymous
+/// copy has been renamed to the dynamic block by then ([`Expander::counted_as`]).
 fn reported(name: &str) -> bool {
     !name.starts_with('*')
 }
@@ -211,12 +225,13 @@ fn tally(d: &Drawing, scope: &Scope, nested: bool, want: Option<&str>) -> Tally 
         };
         t.analyzed = t.analyzed.saturating_add(1);
         let name = x.canonical(&i.block);
+        let counted = x.counted_as(&name);
         let m = copies(i);
-        let mut holds = want.is_some_and(|w| w.eq_ignore_ascii_case(&name));
+        let mut holds = want.is_some_and(|w| w.eq_ignore_ascii_case(&counted));
         let per = t.spaces.entry(space).or_default();
-        if reported(&name) {
-            add(&mut t.blocks, &name, m);
-            add(per, &name, m);
+        if reported(&counted) {
+            add(&mut t.blocks, &counted, m);
+            add(per, &counted, m);
         }
         if nested {
             let sub = x.expand(&name, MAX_BLOCK_DEPTH.saturating_sub(1));
@@ -330,6 +345,9 @@ fn list(t: &Tally, scope: &Scope) -> Value {
 
 /// Count block `b` (its references, nested ones included) in `scope`.
 fn count_block(d: &Drawing, scope: &Scope, nested: bool, b: &str) -> Value {
+    // A picked dynamic block reference with values of its own names its anonymous copy.
+    let definition = dynamic_definition(d, b);
+    let b = definition.as_deref().unwrap_or(b);
     let t = tally(d, scope, nested, Some(b));
     let name = d.block(b).map_or_else(|| b.to_string(), |blk| blk.name.clone());
     let n = t.blocks.get(&name).copied().unwrap_or(0);
