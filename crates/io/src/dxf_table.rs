@@ -60,7 +60,7 @@ pub(crate) fn cell_styles_xdata(s: &TableStyle) -> Vec<String> {
     let text_height = (s.cell_style(CellStyle::DATA).text_height != s.text_height).then_some(s.text_height);
     let payload = CellStylesPayload { v: 1, text_height, styles: s.cell_styles.clone() };
     let Ok(json) = serde_json::to_string(&payload) else { return Vec::new() };
-    std::iter::once(CELLSTYLES.to_string()).chain(xdata_chunks(&json)).collect()
+    std::iter::once(CELLSTYLES.to_string()).chain(json_strings(&json)).collect()
 }
 
 /// A colour from an ACI group value.
@@ -256,12 +256,24 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
         return Vec::new();
     }
     let Ok(json) = serde_json::to_string(&x) else { return Vec::new() };
-    std::iter::once(TABLEX.to_string()).chain(xdata_chunks(&json)).collect()
+    std::iter::once(TABLEX.to_string()).chain(json_strings(&json)).collect()
+}
+
+/// A table's JSON in `1000` strings ([`xdata_chunks`]), its carets escaped so none is read as a
+/// control character's.
+fn json_strings(json: &str) -> Vec<String> {
+    xdata_chunks(&json.replace('^', CARET))
+}
+
+/// The text style a cell style of a DWG names, as the DXF it is read through spells the style's own
+/// name: with a space after each caret.
+pub(crate) fn text_style_of_bridge(name: &str) -> String {
+    name.replace("^ ", "^").replace('^', "^ ")
 }
 
 /// The strings with CADCraft's JSON of the tables and table styles among `tags`. A table's style
 /// comes before it and stays as it is: the style itself has that name.
-fn json_strings(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
+fn json_tags(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
     let (mut table, mut ours, mut json) = (false, false, false);
     tags.iter_mut().filter(move |t| {
         match t.code {
@@ -279,7 +291,7 @@ fn json_strings(tags: &mut [Tag]) -> impl Iterator<Item = &mut Tag> {
 /// character of the DWG where the JSON's `\u005e` takes six: a formula has one for each power. One
 /// before a space stays: acadrust writes both of `^` and `^ ` back as `^ `.
 pub(crate) fn carets_to_bridge(tags: &mut [Tag]) {
-    for t in json_strings(tags) {
+    for t in json_tags(tags) {
         let s = t.str();
         if s.contains(CARET) {
             let short = s.replace("\\u005e ", "\0").replace(CARET, "^ ").replace('\0', "\\u005e ");
@@ -290,7 +302,7 @@ pub(crate) fn carets_to_bridge(tags: &mut [Tag]) {
 
 /// Undo [`carets_to_bridge`] in the DXF a DWG is read through.
 pub(crate) fn carets_from_bridge(tags: &mut [Tag]) {
-    for t in json_strings(tags) {
+    for t in json_tags(tags) {
         if t.str().contains("^ ") {
             *t = Tag::s(1000, t.str().replace("^ ", "^"));
         }

@@ -1106,8 +1106,7 @@ pub(crate) fn constraint_chunks(constraints: &[Constraint], parametric: &Paramet
 }
 
 /// JSON text split into XRECORD strings of at most 250 characters. Backslashes are written as
-/// `\u005c` so no chunk contains a DXF `\U+` escape, and carets as `\u005e` so none is read as a
-/// control character's.
+/// `\u005c` so no chunk contains a DXF `\U+` escape.
 fn json_chunks(json: &str) -> Vec<String> {
     let mut safe = String::with_capacity(json.len());
     let mut it = json.chars().peekable();
@@ -1121,8 +1120,6 @@ fn json_chunks(json: &str) -> Vec<String> {
                 }
                 None => safe.push('\\'),
             }
-        } else if c == '^' {
-            safe.push_str("\\u005e");
         } else {
             safe.push(c);
         }

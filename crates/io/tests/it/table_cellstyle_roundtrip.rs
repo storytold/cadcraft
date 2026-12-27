@@ -452,7 +452,8 @@ fn a_table_finds_its_style_with_a_caret_in_a_dwg() {
     let cells = vec![vec![TableCell { formula: Some("=2^3".into()), style: "C^D".into(), ..Default::default() }]];
     let mut d = Drawing::new_metric();
     let mut style = TableStyle { name: "A^B".into(), ..TableStyle::default() };
-    let own = CellStyle { name: "C^D".into(), ..style.base_cell_style(CellStyle::DATA).unwrap().clone() };
+    d.text_styles.push(TextStyle { name: "T^1".into(), ..TextStyle::default() });
+    let own = CellStyle { name: "C^D".into(), text_style: "T^1".into(), ..style.base_cell_style(CellStyle::DATA).unwrap().clone() };
     style.cell_styles.push(own);
     d.table_styles.push(style);
     let table = Table { col_widths: vec![20.0], row_heights: vec![8.0], cells, style: "A^B".into(), ..Table::default() };
@@ -463,7 +464,9 @@ fn a_table_finds_its_style_with_a_caret_in_a_dwg() {
         let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
         let read = first_table(&back);
         let style = back.table_styles.iter().find(|s| s.name == read.style);
-        assert!(style.is_some_and(|s| s.cell_styles.iter().any(|c| c.name == "C^D")), "{version:?}: {:?}", read.style);
+        let cell_style =
+            style.and_then(|s| s.cell_styles.iter().find(|c| c.name == "C^D")).unwrap_or_else(|| panic!("{version:?}: {:?}", read.style));
+        assert!(back.text_style(&cell_style.text_style).is_some(), "{version:?}: {:?}", cell_style.text_style);
         assert_eq!(read.cells, table.cells, "{version:?}");
     }
 }
