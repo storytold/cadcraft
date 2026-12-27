@@ -1163,10 +1163,12 @@ fn thickness(w: &mut W, e: &Entity) {
 /// say): its extrusion when that leaves the Z axis, either way up, by more than the 1e-3 of its
 /// Z component the readers allow as noise. `None` for the ordinary plane and for (0,0,-1), which MIRROR
 /// leaves: the reader turned that one into world coordinates and it is written as such, without a
-/// normal (an arc facing down alone keeps its normal, `write_arc`).
+/// normal (an arc facing down alone keeps its normal, `write_arc`). A normal no longer than
+/// `cadcraft_geom::EPS` names no plane: `Mat4::ocs` takes it as the Z axis, so `to_ocs` would leave the
+/// points as they are beside a written normal.
 fn plane_normal(e: &Entity) -> Option<Vec3> {
     let n = e.common.extrusion;
-    (n.is_finite() && n.len() > 1e-12 && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
+    (n.is_finite() && n.len() > cadcraft_geom::EPS && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
 }
 
 /// The angles of an arc as written, in the plane `n` that is written. The reader turns the angles of

@@ -151,6 +151,31 @@ fn the_noise_limit_of_a_normal_decides_between_flat_and_tilted_for_an_arc_facing
 }
 
 #[test]
+fn a_normal_too_short_to_name_a_plane_is_not_written() {
+    // `Mat4::ocs` takes a normal no longer than the drawing tolerance (1e-9) as the Z axis, so the
+    // centre stays a world point: no normal may be written beside it. Just above the limit the plane
+    // is a tilted one, and the centre goes out in its own coordinates with the normal.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n8\n0\n10\n3\n20\n-5\n30\n4\n40\n2\n0\nENDSEC\n0\nEOF\n";
+    for (y, written) in [(-1e-10, false), (-1e-9, false), (-2e-9, true)] {
+        let mut d = read(text.as_bytes(), "s.dxf").unwrap();
+        let at = d.model.iter().next().expect("a circle").handle;
+        d.model.modify(at, |e| e.common.extrusion = Vec3::new(0.0, y, 0.0));
+        let saved = String::from_utf8(write(&d, "s.dxf").unwrap()).unwrap();
+        let circle = records(&saved, "CIRCLE");
+        assert_eq!(circle.len(), 1);
+        assert_eq!(num(&circle[0], "220").is_some(), written, "y = {y}: {circle:?}");
+        let centre = (num(&circle[0], "10"), num(&circle[0], "20"), num(&circle[0], "30"));
+        if !written {
+            assert_eq!(centre, (Some(3.0), Some(-5.0), Some(4.0)), "y = {y}: {circle:?}");
+        }
+        // Either way the circle reads back where it was.
+        let back = read(saved.as_bytes(), "s.dxf").unwrap();
+        let (a, b) = (d.model.get(at).unwrap(), back.model.iter().next().unwrap());
+        assert!(near(&serde_json::to_value(&a.kind).unwrap(), &serde_json::to_value(&b.kind).unwrap()), "y = {y}");
+    }
+}
+
+#[test]
 fn a_solid_that_left_its_plane_is_written_in_world_form() {
     // What an exploded dimension leaves: arrowhead corners in the XY plane under the extrusion of
     // a vertical one. Its corners are not at one elevation of that plane, so no plane is written.
