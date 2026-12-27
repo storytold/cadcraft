@@ -159,17 +159,10 @@ fn a_table_with_other_rows_or_columns_goes_without_the_old_object() {
         t.col_widths.push(1.0);
         t.cells.iter_mut().for_each(|r| r.push(cell("c")));
     };
-    let styled = |t: &mut Table| t.row_styles = vec!["Header".into(), "Data".into()];
-    // The object has a cell's style and text height in groups that are not brought up to date.
-    let cell_styled = |t: &mut Table| t.cells[0][1].style = "Header".into();
-    let cell_height = |t: &mut Table| t.cells[0][1].text_height = Some(0.5);
-    let edits: [(&dyn Fn(&mut Table), &[&str]); 6] = [
+    let edits: [(&dyn Fn(&mut Table), &[&str]); 3] = [
         (&row, &["alpha", "beta", "gamma", "delta", "new", "row"]),
         (&less, &["gamma", "delta"]),
         (&column, &["alpha", "beta", "c", "gamma", "delta", "c"]),
-        (&styled, &["alpha", "beta", "gamma", "delta"]),
-        (&cell_styled, &["alpha", "beta", "gamma", "delta"]),
-        (&cell_height, &["alpha", "beta", "gamma", "delta"]),
     ];
     for (f, expected) in edits {
         let mut d = reopened();
@@ -239,6 +232,11 @@ fn a_cell_with_two_contents_gets_the_new_text_alone() {
     let two = [&[(95, "2")], &more[..], &more[..6], &[(1, "beta")]].concat();
     let mut d = with_groups(reopened(), &one, &two);
     assert_eq!(contents(&saved(&d)), [vec!["alpha"], vec!["more", "beta"], vec!["gamma"], vec!["delta"]]);
+    // A text height is that of both.
+    let mut high = d.clone();
+    edit(&mut high, |t| t.cells[0][1].text_height = Some(0.5));
+    let high = saved(&high);
+    assert_eq!((heights(&high), contents(&high).swap_remove(1)), (vec![0.5; 3], vec!["more".to_string(), "beta".into()]));
     // Before, a DWG was saved with the old text in the table itself.
     edit(&mut d, |t| t.cells[0][1].text = "NEW".into());
     assert_eq!(contents(&saved(&d)), [["alpha"], ["NEW"], ["gamma"], ["delta"]]);
@@ -297,25 +295,31 @@ fn the_formats_of_the_cells_stay() {
     assert_eq!(colors(&back), ["1", "3"]);
 }
 
+/// The groups of a content that is the text `text`, up to its last flags.
+fn value(text: &str) -> [(i32, &str); 11] {
+    [
+        (302, "CONTENT"),
+        (1, "CELLCONTENT_BEGIN"),
+        (90, "1"),
+        (300, "VALUE"),
+        (93, "0"),
+        (90, "4"),
+        (1, text),
+        (94, "0"),
+        (300, ""),
+        (302, ""),
+        (304, "ACVALUE_END"),
+    ]
+}
+
+/// Those of a content that is the field of handle `h`.
+fn field(h: &str) -> [(i32, &str); 4] {
+    [(302, "CONTENT"), (1, "CELLCONTENT_BEGIN"), (90, "2"), (340, h)]
+}
+
 #[test]
 fn a_field_goes_with_the_text_it_gave() {
     // The cell beta shows a field of the table, which holds another in delta.
-    let value = |text| {
-        [
-            (302, "CONTENT"),
-            (1, "CELLCONTENT_BEGIN"),
-            (90, "1"),
-            (300, "VALUE"),
-            (93, "0"),
-            (90, "4"),
-            (1, text),
-            (94, "0"),
-            (300, ""),
-            (302, ""),
-            (304, "ACVALUE_END"),
-        ]
-    };
-    let field = |h| [(302, "CONTENT"), (1, "CELLCONTENT_BEGIN"), (90, "2"), (340, h)];
     let mut d = with_groups(reopened(), &value("beta"), &field("F0001"));
     d = with_groups(d, &value("delta"), &field("F0002"));
     d = with_groups(d, &[(92, "0"), (100, "AcDbFormattedTableData")], &[(92, "2"), (360, "F0001"), (360, "F0002"), (100, "AcDbFormattedTableData")]);
@@ -472,14 +476,13 @@ fn a_value_has_the_groups_of_the_others() {
     }
 }
 
-#[test]
-fn a_copy_edited_on_its_own_has_a_content_object_of_its_own() {
-    let mut d = reopened();
+/// `d` with a copy of its first table, as the block editor makes copies, and the copy's handle:
+/// `free`, from which on no kept object has one.
+fn with_copy(mut d: Drawing, free: u64) -> (Drawing, cadcraft_doc::Handle) {
     let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
     let mut copy = (**d.entity(h).unwrap()).clone();
-    // Handles no kept object has, as the block editor takes them.
-    copy.handle = cadcraft_doc::Handle(0x9000);
-    let mut next = 0x9000;
+    copy.handle = cadcraft_doc::Handle(free);
+    let mut next = free;
     let fresh = || {
         next += 1;
         cadcraft_doc::Handle(next)
@@ -488,11 +491,20 @@ fn a_copy_edited_on_its_own_has_a_content_object_of_its_own() {
     let mut kept = (*d.foreign).clone();
     kept.keep_for_copies(&mut copies, fresh);
     d.foreign = std::sync::Arc::new(kept);
-    if let EntityKind::Table(t) = &mut copy.kind {
-        t.cells[0][0].text = "COPY".into();
-    }
     let h = copy.handle;
     d.model.push(copy);
+    (d, h)
+}
+
+#[test]
+fn a_copy_edited_on_its_own_has_a_content_object_of_its_own() {
+    let (mut d, h) = with_copy(reopened(), 0x9000);
+    d.modify_entity(h, |e| {
+        if let EntityKind::Table(t) = &mut e.kind {
+            t.cells[0][0].text = "COPY".into();
+        }
+    })
+    .unwrap();
     let back = saved(&d);
     let objects: Vec<Vec<&str>> = back
         .foreign
@@ -515,4 +527,299 @@ fn a_copy_edited_on_its_own_has_a_content_object_of_its_own() {
     let geometry = object(&back, "TABLEGEOMETRY").expect("the geometry of the other table").handle;
     let named = |t: &RawTag| t.code == 361 && cadcraft_doc::Handle::parse_hex(&t.value) == Some(geometry);
     assert!(object(&back, "XRECORD").unwrap().tags.iter().any(named));
+}
+
+/// The table of handle `h` without its first row.
+fn without_a_row(d: &mut Drawing, h: cadcraft_doc::Handle) {
+    d.modify_entity(h, |e| {
+        if let EntityKind::Table(t) = &mut e.kind {
+            t.row_heights.remove(0);
+            t.cells.remove(0);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_copy_keeps_the_geometry_when_the_first_tables_objects_go() {
+    let d = reopened();
+    let first = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    let (d, second) = with_copy(d, 0x9000);
+    let (d, third) = with_copy(d, 0xA000);
+    let remove = |d: &mut Drawing, h| {
+        d.remove_entity(h).unwrap();
+    };
+    let edits: [(&str, &dyn Fn(&mut Drawing), usize); 5] = [
+        ("a row less", &|d| without_a_row(d, first), 2),
+        ("removed", &|d| remove(d, first), 2),
+        ("a row less and a copy removed", &|d| (remove(d, second), without_a_row(d, first)).1, 1),
+        ("both removed", &|d| (remove(d, second), remove(d, first)).1, 1),
+        ("only the copies removed", &|d| (remove(d, second), remove(d, third)).1, 1),
+    ];
+    for (what, f, left) in edits {
+        let mut d = d.clone();
+        f(&mut d);
+        let back = saved(&d);
+        let geometry = object(&back, "TABLEGEOMETRY").unwrap_or_else(|| panic!("{what}: no geometry"));
+        let named = |t: &RawTag| t.code == 361 && cadcraft_doc::Handle::parse_hex(&t.value) == Some(geometry.handle);
+        let records = || back.foreign.objects.iter().filter(|o| o.kind == "XRECORD" && o.tags.iter().any(|t| t.code == 361));
+        assert_eq!(records().count(), left, "{what}");
+        assert!(records().all(|o| o.tags.iter().any(named)), "{what}: an empty reference");
+        let owner = cadcraft_doc::foreign::owner_of(&geometry.tags);
+        assert!(records().any(|o| Some(o.handle) == owner), "{what}: the owner");
+    }
+    // Nothing is left when all go.
+    let mut d = d;
+    for h in [first, second, third] {
+        without_a_row(&mut d, h);
+    }
+    let back = saved(&d);
+    for kind in ["TABLECONTENT", "TABLEGEOMETRY", "XRECORD"] {
+        assert!(object(&back, kind).is_none(), "{kind}");
+    }
+}
+
+/// The table with a red beta, a field in gamma and the block DOOR in the last cell, which shows no
+/// text, as another program's file has them.
+fn rich() -> Drawing {
+    let mut d = reopened();
+    edit(&mut d, |t| t.cells[1][1].text.clear());
+    let mut d = colored(saved(&d), "beta", "1");
+    d.blocks.insert("DOOR".into(), std::sync::Arc::new(cadcraft_doc::Block::new("DOOR")));
+    d = with_groups(d, &value("gamma"), &field("F0001"));
+    let block = [
+        (95, "1"),
+        (302, "CONTENT"),
+        (1, "CELLCONTENT_BEGIN"),
+        (90, "4"),
+        (340, "F0002"),
+        (91, "0"),
+        (309, "CELLCONTENT_END"),
+        (1, "FORMATTEDCELLCONTENT_BEGIN"),
+        (170, "0"),
+        (309, "FORMATTEDCELLCONTENT_END"),
+    ];
+    d = with_groups(d, &[(95, "0")], &block);
+    d = with_groups(d, &[(92, "0"), (100, "AcDbFormattedTableData")], &[(92, "1"), (360, "F0001"), (100, "AcDbFormattedTableData")]);
+    let owner = object(&d, "TABLECONTENT").unwrap().handle.hex();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let tags = [(5, "F0001"), (330, owner.as_str()), (100, "AcDbField"), (1, "AcVar"), (2, "F0001")];
+    let tags = tags.into_iter().map(|(code, v)| RawTag { code, value: v.into() }).collect();
+    f.objects.push(ForeignObject { handle: cadcraft_doc::Handle(0xF0001), kind: "FIELD".into(), tags });
+    f.targets.insert(cadcraft_doc::Handle(0xF0002), ("BLOCK_RECORD".into(), "DOOR".into()));
+    let d = saved(&d);
+    assert_rich(&d, "as read");
+    d
+}
+
+fn assert_rich(d: &Drawing, what: &str) {
+    let tags = content(d);
+    assert!(tags.iter().any(|t| t.code == 62 && t.value == "1"), "{what}: the colour");
+    let kinds: Vec<&str> = tags.windows(2).filter(|w| w[0].value == "CELLCONTENT_BEGIN" && w[1].code == 90).map(|w| w[1].value.as_str()).collect();
+    assert_eq!(kinds, ["1", "1", "2", "4"], "{what}: the field and the block");
+    let named = |kind: &str| {
+        let at = tags.windows(3).find(|w| w[0].value == "CELLCONTENT_BEGIN" && w[1].value == kind && w[2].code == 340);
+        cadcraft_doc::Handle::parse_hex(&at.unwrap()[2].value).unwrap()
+    };
+    assert_eq!(object(d, "FIELD").map(|o| o.handle), Some(named("2")), "{what}: the field object");
+    assert_eq!(d.foreign.targets.get(&named("4")).map(|k| k.1.as_str()), Some("DOOR"), "{what}: the block");
+}
+
+/// The table turned, mirrored or scaled by `m`.
+fn transform(d: &mut Drawing, m: cadcraft_doc::geom::Mat3) {
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    d.modify_entity(h, |e| e.kind.transform(&m)).unwrap();
+}
+
+/// The groups of the content object that are no handles.
+fn plain(d: &Drawing) -> Vec<RawTag> {
+    content(d).iter().filter(|t| !cadcraft_doc::foreign::is_handle_group(t.code) && t.code != 5).cloned().collect()
+}
+
+#[test]
+fn a_turned_or_mirrored_table_keeps_its_content_object_as_read() {
+    use cadcraft_doc::geom::{Mat3, Vec2};
+    let was = rich();
+    for degrees in [10.0_f64, 45.0, 120.0] {
+        for mirror in [false, true] {
+            let mut d = was.clone();
+            let turn = Mat3::rotate_about(Vec2::new(1.0, 2.0), degrees.to_radians());
+            transform(&mut d, if mirror { Mat3::scale(-1.0, 1.0).then(turn) } else { turn });
+            let back = saved(&d);
+            assert_rich(&back, &format!("{degrees} {mirror}"));
+            assert_eq!(plain(&back), plain(&was), "{degrees} {mirror}");
+        }
+    }
+    // By 10 degrees the factor is not exactly 1: without room for that, each length is another one.
+    assert_ne!(Mat3::rotate_about(Vec2::new(1.0, 2.0), 10.0_f64.to_radians()).scale_factor(), 1.0);
+}
+
+#[test]
+fn a_table_of_the_same_rows_and_columns_keeps_what_its_cells_have() {
+    let scaled = |d: &mut Drawing| transform(d, cadcraft_doc::geom::Mat3::scale(2.0, 2.0));
+    let styled = |d: &mut Drawing| {
+        d.table_styles.push(cadcraft_doc::TableStyle { name: "Mine".into(), ..Default::default() });
+        edit(d, |t| t.style = "Mine".into());
+    };
+    let title = |d: &mut Drawing| edit(d, |t| t.title = true);
+    let rows = |d: &mut Drawing| edit(d, |t| t.row_styles = vec!["Header".into(), "Data".into()]);
+    let cell_styled = |d: &mut Drawing| edit(d, |t| t.cells[1][1].style = "Header".into());
+    let height = |d: &mut Drawing| edit(d, |t| t.cells.iter_mut().flatten().for_each(|c| c.text_height = Some(0.5)));
+    let edits: [(&str, &dyn Fn(&mut Drawing)); 6] = [
+        ("scale", &scaled),
+        ("table style", &styled),
+        ("title", &title),
+        ("row styles", &rows),
+        ("cell style", &cell_styled),
+        ("cell heights", &height),
+    ];
+    let was = rich();
+    for (what, f) in edits {
+        let mut d = was.clone();
+        f(&mut d);
+        let back = saved(&d);
+        assert_rich(&back, what);
+        assert_eq!(texts(&back), ["alpha", "beta", "gamma", ""], "{what}");
+        assert_eq!(table(&back), table(&d), "{what}");
+        // A DWG save takes the field and the block from the object.
+        let kinds = |d: &Drawing| {
+            let starts = |w: &&[RawTag]| w[0].value == "CELLCONTENT_BEGIN" && w[1].code == 90;
+            content(d).windows(2).filter(starts).map(|w| w[1].value.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&again(&d, "table.dwg")), ["1", "1", "2", "4"], "{what}");
+    }
+}
+
+/// The number after each mark `mark` of the content object.
+fn numbers<'a>(d: &'a Drawing, mark: &str) -> Vec<&'a str> {
+    content(d).windows(2).filter(|w| w[0].code == 1 && w[0].value == mark && w[1].code == 90).map(|w| w[1].value.as_str()).collect()
+}
+
+#[test]
+fn styles_follow() {
+    let mut d = reopened();
+    assert_eq!((numbers(&d, "TABLEROW_BEGIN"), numbers(&d, "TABLECELL_BEGIN")), (vec!["1", "2"], vec!["0"; 4]));
+    let style = |d: &Drawing| {
+        let last = content(d).last().unwrap();
+        assert_eq!(last.code, 340);
+        d.foreign.targets.get(&cadcraft_doc::Handle::parse_hex(&last.value).unwrap()).unwrap().1.clone()
+    };
+    assert_eq!(style(&d), "STANDARD");
+    d.table_styles.push(cadcraft_doc::TableStyle { name: "Mine é".into(), ..Default::default() });
+    edit(&mut d, |t| {
+        t.style = "Mine é".into();
+        t.title = true;
+        t.row_styles = vec!["Header".into()];
+        t.cells[1][0].style = "Data".into();
+        t.cells[1][1].style = "Custom".into();
+    });
+    let back = saved(&d);
+    assert_eq!(style(&back), "MINE é");
+    assert_eq!((numbers(&back, "TABLEROW_BEGIN"), numbers(&back, "TABLECELL_BEGIN")), (vec!["2", "2"], vec!["0", "0", "3", "0"]));
+    // A row in a style of the user has the number of its place. The others are as before.
+    let mut d = back;
+    edit(&mut d, |t| {
+        t.style = "Standard".into();
+        t.row_styles = vec!["Custom".into()];
+        t.cells[1][0].style.clear();
+    });
+    let mut back = saved(&d);
+    assert_eq!(style(&back), "STANDARD");
+    assert_eq!((numbers(&back, "TABLEROW_BEGIN"), numbers(&back, "TABLECELL_BEGIN")), (vec!["1", "2"], vec!["0"; 4]));
+    // Its place changes without the row's style.
+    edit(&mut back, |t| t.title = false);
+    let mut back = saved(&back);
+    assert_eq!(numbers(&back, "TABLEROW_BEGIN"), ["3", "2"]);
+    // Numbers of the file's own cell styles stay, but for a row or a cell in another style now.
+    let f = std::sync::Arc::make_mut(&mut back.foreign);
+    let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+    let marks = |t: &RawTag| t.code == 1 && matches!(t.value.as_str(), "TABLEROW_BEGIN" | "TABLECELL_BEGIN");
+    let at: Vec<usize> = (0..tags.len()).filter(|i| marks(&tags[*i])).collect();
+    for i in at {
+        tags[i + 1].value = "101".into();
+    }
+    edit(&mut back, |t| {
+        t.title = true;
+        t.cells[0][0].text = "NEW".into();
+        t.cells[0][1].style = "Data".into();
+        t.row_styles = vec!["Custom".into(), "Header".into()];
+    });
+    let back = saved(&back);
+    assert_eq!((numbers(&back, "TABLEROW_BEGIN"), numbers(&back, "TABLECELL_BEGIN")), (vec!["101", "2"], vec!["101", "3", "101", "101"]));
+}
+
+/// The text heights (144) of the content object whose format has one of its own, with its flags.
+fn heights(d: &Drawing) -> Vec<f64> {
+    let tags = content(d);
+    let starts = (0..tags.len()).filter(|i| tags[*i].code == 1 && tags[*i].value == "CONTENTFORMAT_BEGIN");
+    let of = |i: usize| {
+        let own = tags[i + 1].value.parse::<i64>().unwrap() & 0x80 != 0;
+        own.then(|| tags[i..].iter().find(|t| t.code == 144).unwrap().value.parse().unwrap())
+    };
+    starts.filter_map(of).collect()
+}
+
+/// How many formats of the content object (TABLEFORMAT) say that they have a text height of their own.
+fn height_overrides(d: &Drawing) -> usize {
+    let flags = |w: &&[RawTag]| w[0].value == "TABLEFORMAT_BEGIN" && w[2].value == "1" && w[3].code == 91;
+    content(d).windows(4).filter(flags).filter(|w| w[3].value.parse::<i64>().unwrap() & 0x80 != 0).count()
+}
+
+#[test]
+fn a_cells_own_text_height_follows() {
+    // In a cell with a colour of its own and in one without anything.
+    let mut d = rich();
+    assert_eq!(heights(&d), [0.0; 0]);
+    let set = |d: &mut Drawing, h: Option<f64>| {
+        edit(d, |t| {
+            t.cells[0][0].text_height = h;
+            t.cells[0][1].text_height = h;
+        });
+    };
+    let own = |d: &Drawing| table(d).cells.iter().flatten().map(|c| c.text_height).collect::<Vec<_>>();
+    set(&mut d, Some(0.5));
+    let mut d = saved(&d);
+    // Of the content and of the cell, as the table's own groups have it.
+    assert_eq!(heights(&d), [0.5; 4]);
+    assert_eq!(height_overrides(&d), 2);
+    assert_eq!(own(&d), [Some(0.5), Some(0.5), None, None]);
+    assert_eq!(own(&again(&d, "table.dwg")), own(&d));
+    // With another text too, and with none of its own again.
+    edit(&mut d, |t| t.cells[0][0].text = "NEW".into());
+    set(&mut d, Some(0.75));
+    let mut d = saved(&d);
+    assert_eq!((heights(&d), contents(&d).swap_remove(0)), (vec![0.75; 4], vec!["NEW".to_string()]));
+    let mut high = d.clone();
+    set(&mut d, None);
+    let back = saved(&d);
+    assert_eq!((heights(&back), height_overrides(&back)), (Vec::new(), 0));
+    assert_eq!(own(&again(&back, "table.dwg")), [None; 4]);
+    assert_rich(&back, "no height");
+    // Another program can say it in the property words, after those of the overrides.
+    let f = std::sync::Arc::make_mut(&mut high.foreign);
+    let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+    let words =
+        |w: &[RawTag]| (w[0].code == 90 && w[1].code == 91 || w[0].code == 91 && w[1].code == 92) && w[0].value.parse::<i64>().unwrap() & 0x80 != 0;
+    let at: Vec<usize> = (1..tags.len()).filter(|i| words(&tags[i - 1..=*i])).collect();
+    assert_eq!(at.len(), 6);
+    for i in at {
+        tags[i].value = "128".into();
+    }
+    set(&mut high, None);
+    assert_eq!(own(&again(&high, "table.dwg")), [None; 4]);
+}
+
+#[test]
+fn a_scaled_table_is_scaled_once() {
+    let mut d = reopened();
+    edit(&mut d, |t| t.cells[0][0].text_height = Some(0.5));
+    transform(&mut d, cadcraft_doc::geom::Mat3::scale(2.0, 2.0));
+    for name in ["saved.dxf", "table.dwg"] {
+        let back = again(&again(&d, name), name);
+        assert_eq!(table(&back), table(&d), "{name}");
+        assert_eq!(before(&back, 40, "TABLECOLUMN_END"), [4.0, 4.0], "{name}");
+        // A DWG has it once.
+        let heights = heights(&back);
+        assert!(!heights.is_empty() && heights.iter().all(|h| *h == 0.5), "{name}: {heights:?}");
+    }
 }

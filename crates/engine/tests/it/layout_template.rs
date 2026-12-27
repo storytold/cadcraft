@@ -747,13 +747,17 @@ fn the_content_of_a_table_with_a_field_follows_its_copy() {
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 fn the_content_of_a_table_from_an_older_template_keeps_its_form() {
     use cadcraft_io::Version;
-    for (version, modern) in [(Version::R2004, false), (Version::R2018, true)] {
+    // The groups of the value, up to its end mark.
+    let forms: [(Version, &[(i32, &str)]); 2] =
+        [(Version::R2004, &[(90, "4"), (1, "NEW")]), (Version::R2018, &[(93, "0"), (90, "4"), (1, "NEW"), (94, "0"), (300, ""), (302, "")])];
+    for (version, form) in forms {
         let (mut d, copy) = copied_table_with_a_field(["", ""], version);
         assert!(!table_content(&d).iter().any(|t| t.code == 300 && t.value == "VALUE"));
         let again = saved_with(&mut d, copy, ["", "NEW"]);
         let content = table_content(&again);
         let value = content.iter().position(|t| t.code == 300 && t.value == "VALUE").expect("the new text");
-        assert_eq!(content[value + 1].code == 93, modern, "{version:?}");
+        let groups: Vec<(i32, &str)> = content[value + 1..].iter().take_while(|t| t.code != 304).map(|t| (t.code, t.value.as_str())).collect();
+        assert_eq!(groups, form, "{version:?}");
     }
 }
 
