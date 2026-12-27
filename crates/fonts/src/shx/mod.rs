@@ -1,5 +1,6 @@
 //! SHX shape fonts: text fonts, big fonts (East Asian double-byte) and Unicode fonts that a
-//! drawing's text styles name, read at run time from files the user has. None is bundled.
+//! drawing's text styles name, read at run time from files the user has. No text font is bundled.
+//! The original CADCraft insulation drafting shape (not a text font) is embedded.
 //!
 //! - [`ShxFont::parse`] reads the compiled containers (`shapes 1.0/1.1`, `bigfont 1.0`,
 //!   `unifont 1.0`) and [`ShxFont::glyph`] runs a shape's pen program (the vector length and
@@ -7,7 +8,7 @@
 //!   polylines in font units. Every count, offset and loop in a file is bounded: a hostile or
 //!   truncated file never panics, it reads as far as it is valid or not at all.
 //! - [`compile`] turns shape source (`.shp`) into a compiled file, as COMPILE does. The tests
-//!   build every font they use with it: no font file is in this repository.
+//!   build their synthetic text fonts with it; the insulation SHX is built from our adjacent SHP source.
 //! - Fonts are found by name through the font table (`table`): registered bytes
 //!   ([`register`], the web build's files opened alongside a drawing), an app-set
 //!   [`FontProvider`], the folders of opened drawings ([`add_drawing_dir`]) and the support

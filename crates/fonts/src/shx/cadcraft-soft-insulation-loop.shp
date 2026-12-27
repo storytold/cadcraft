@@ -1,0 +1,7 @@
+; CADCraft original drafting shape, MIT OR Apache-2.0.
+; Four vector units per millimetre at nominal scale. Independently chosen
+; cap radius 65, centre height 135, half pitch 68. The 16-63-65
+; right triangle sets the cap transitions; the flanks run (-29,119)
+; from the centreline. Exact half-circle arcs join the short bulge arcs.
+*1,36,SOFT_INSULATION
+1,8,(-29,119),12,(-2,16,-8),10,(65,-044),12,(-2,-16,-8),8,(-29,-119),8,(-29,-119),12,(-2,-16,8),10,(65,044),12,(-2,16,8),8,(-29,119),0
