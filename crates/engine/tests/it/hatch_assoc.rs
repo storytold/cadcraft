@@ -3,9 +3,10 @@
 //! the outer boundary, or moving the hatch on its own, ends the link.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Handle, Hatch, HatchLoop};
-use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, shoelace};
+use cadcraft_engine::doc::{Block, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline};
+use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, shoelace};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 fn hatch(s: &Session, h: &str) -> Hatch {
     let h = Handle::parse_hex(h).unwrap();
@@ -676,6 +677,58 @@ fn a_hatch_lies_at_the_height_of_its_boundary() {
         assert_eq!(at(9.0, p.clone()), 9.0, "{p}");
         assert_eq!(at(4.0, p.clone()), 0.0, "{p}: boundaries at two heights");
     }
+}
+
+/// A room inside a block is hatched at the height the block's reference draws it at, not at the
+/// reference's own: the block's base point, the Z scale and the references in between count.
+#[test]
+fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
+    /// A polyline from corner `a` to corner `b`, at `z`.
+    fn rect(a: f64, b: f64, z: f64) -> EntityKind {
+        let vertices = [(a, a), (b, a), (b, b), (a, b)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        EntityKind::LwPolyline(LwPolyline { vertices, closed: true, const_width: 0.0, elevation: z, plinegen: false })
+    }
+    fn insert(block: &str, z: f64, scale_z: f64) -> EntityKind {
+        let (insert, scale) = (Vec3::new(0.0, 0.0, z), Vec3::new(1.0, 1.0, scale_z));
+        EntityKind::Insert(Insert { block: block.into(), insert, scale, ..Insert::default() })
+    }
+    // Each block is its base point's Z and its objects; the last is the one inserted.
+    let hatched = |blocks: Vec<(&str, f64, Vec<EntityKind>)>, z: f64, scale_z: f64| {
+        let mut s = Session::new();
+        let mut top = "";
+        for (name, base, kinds) in blocks {
+            let mut b = Block { base: Vec3::new(0.0, 0.0, base), ..Block::new(name) };
+            kinds.into_iter().enumerate().for_each(|(i, k)| b.entities.push(Entity::new(Handle(0x900 + i as u64), k)));
+            s.doc_mut().unwrap().blocks.insert(name.into(), Arc::new(b));
+            top = name;
+        }
+        s.add_entity(insert(top, z, scale_z)).unwrap();
+        s.start("hatch").unwrap();
+        s.input(cadcraft_engine::Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+        let shown = s.preview(Vec2::ZERO).iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+        s.input(cadcraft_engine::Input::Enter).unwrap();
+        let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+        assert_eq!(shown, made, "the preview is at the height of the hatch");
+        made.unwrap()
+    };
+    let room = |z: f64| rect(0.0, 10.0, z);
+    let table = || rect(4.0, 6.0, 0.75);
+    assert!(close(hatched(vec![("Room", 6.0, vec![room(0.0)])], 6.0, 1.0), 0.0), "the base point cancels the insertion point");
+    assert!(close(hatched(vec![("Room", 0.0, vec![room(0.0)])], 6.0, 1.0), 6.0), "a block based at 0");
+    assert!(close(hatched(vec![("Room", 6.0, vec![room(0.0), table()])], 6.0, 1.0), 0.0), "an object that is no boundary doesn't count");
+    assert!(close(hatched(vec![("Room", 1.0, vec![room(3.0)])], 6.0, 2.0), 10.0), "Z scale 2");
+    assert!(close(hatched(vec![("Room", 1.0, vec![room(3.0)])], 6.0, -2.0), 2.0), "Z scale -2");
+    let nested = || vec![("Room", 1.0, vec![room(3.0)]), ("Floor", 4.0, vec![insert("Room", 5.0, 3.0)])];
+    assert!(close(hatched(nested(), 6.0, 1.0), 13.0), "nested: 3 is at 11 in Floor, 7 above its base");
+    assert!(close(hatched(nested(), 6.0, 2.0), 20.0), "nested, Z scale 2");
+    // Walls at two heights share no plane: the hatch stays at the reference's height.
+    let wall = |a: (f64, f64), b: (f64, f64), z: f64| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, z), b: Vec3::new(b.0, b.1, z) });
+    let walls = |z: f64| {
+        let c = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        vec![wall(c[0], c[1], z), wall(c[1], c[2], 0.0), wall(c[2], c[3], 0.0), wall(c[3], c[0], 0.0)]
+    };
+    assert!(close(hatched(vec![("Room", 6.0, walls(0.0))], 6.0, 1.0), 0.0), "four lines");
+    assert!(close(hatched(vec![("Room", 6.0, walls(2.0))], 6.0, 1.0), 6.0), "lines at two heights");
 }
 
 /// With HPSEPARATE each hatch of the preview lies at the height of its own boundary, as the
