@@ -63,11 +63,35 @@ pub(super) fn outside_app(tags: &[Tag]) -> impl Iterator<Item = (usize, &Tag)> {
     })
 }
 
+/// The first group `code` of `tags` outside application-defined groups.
+pub(super) fn first_outside_app(tags: &[Tag], code: i32) -> Option<&Tag> {
+    outside_app(tags).find(|(_, t)| t.code == code).map(|(_, t)| t)
+}
+
 /// The AcDbEntity group codes a writer can put after the entity's own subclass marker instead
 /// (DXF Reference, Common Group Codes for Entities): paper space, layout, layer, linetype,
 /// material, colour, lineweight, linetype scale, visibility, true colour, colour name,
-/// transparency, plot style and shadow mode.
-const ENTITY_CODES: [i32; 14] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 440, 390, 284];
+/// transparency, plot style (also 380, ByBlock) and shadow mode.
+const ENTITY_CODES: [i32; 15] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 440, 380, 390, 284];
+
+/// Subclasses whose own data uses none of [`ENTITY_CODES`]. In a record made only of these (and
+/// AcDbEntity) such a code can only mean the common property, wherever it stands.
+const PLAIN_SUBCLASSES: [&str; 14] = [
+    "AcDbArc",
+    "AcDbBlockReference",
+    "AcDbCircle",
+    "AcDbEllipse",
+    "AcDbFace",
+    "AcDbLine",
+    "AcDbMInsertBlock",
+    "AcDbPoint",
+    "AcDbPolyline",
+    "AcDbRay",
+    "AcDbSpline",
+    "AcDbText",
+    "AcDbTrace",
+    "AcDbXline",
+];
 
 /// The groups of the AcDbEntity subclass: the record up to the entity's own subclass marker (all
 /// of it in files without markers, and in lists with no AcDbEntity marker, whose layer and colour
@@ -75,48 +99,71 @@ const ENTITY_CODES: [i32; 14] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 
 /// codes: an MTEXT's column width is 48. Markers inside an application-defined group (`102 {`
 /// to `102 }`, whose codes are the application's) do not count.
 ///
-/// Some writers leave the AcDbEntity subclass without a layer and put its groups right after the
-/// entity's own marker (#2856). Every entity has a layer, so its absence marks that layout, and
-/// the run of [`ENTITY_CODES`] that starts after the marker is read too. The run ends at the
-/// first other code, so the entity's own groups that reuse a code are not taken for it. Only
-/// such a record pays for the copy.
-fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
+/// Some writers put these groups after the entity's own marker (#2856). In a record of
+/// [`PLAIN_SUBCLASSES`] they are read wherever they stand, as the DXF Reference asks of a reader
+/// ("Do not write programs that rely on the order given here"); a property set inside AcDbEntity
+/// wins over a later one. Any other record may reuse the codes, so only one whose AcDbEntity
+/// subclass has no layer is read further, and only the run of [`ENTITY_CODES`] right after the
+/// marker, without its plot style (380, 390). Only a record with such groups pays for the copy.
+///
+/// The result may still hold application-defined groups: read it through [`outside_app`].
+pub(super) fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
     let outside_app = || outside_app(tags);
     let marked = outside_app().any(|(_, t)| t.code == 100 && t.str() == "AcDbEntity");
     let end = outside_app().find(|(_, t)| (marked && t.code == 100 && t.str() != "AcDbEntity") || t.code == 101).map_or(tags.len(), |(i, _)| i);
     let groups = tags.get(..end).unwrap_or(tags);
     let after_own_marker = marked && tags.get(end).is_some_and(|t| t.code == 100);
-    if !after_own_marker || self::outside_app(groups).any(|(_, t)| t.code == 8) {
+    if !after_own_marker {
         return Cow::Borrowed(groups);
     }
-    let run = tags.get(end + 1..).unwrap_or_default().iter().take_while(|t| ENTITY_CODES.contains(&t.code));
-    Cow::Owned(groups.iter().chain(run).cloned().collect())
+    let own = || outside_app().skip_while(|(i, _)| *i < end).map(|(_, t)| t).take_while(|t| t.code != 101);
+    let plain = own().filter(|t| t.code == 100).all(|marker| PLAIN_SUBCLASSES.iter().any(|name| marker.str() == *name));
+    let late: Vec<&Tag> = if plain {
+        // A true colour (420) wins over an index (62), and a named plot style (390) over ByBlock
+        // (380), whatever their order: a later one must not override what AcDbEntity set.
+        let has = |code| self::outside_app(groups).any(|(_, t)| t.code == code);
+        let (indexed, by_block) = (has(62), has(380));
+        own().filter(|t| ENTITY_CODES.contains(&t.code) && !(indexed && t.code == 420) && !(by_block && matches!(t.code, 380 | 390))).collect()
+    } else if self::outside_app(groups).any(|(_, t)| t.code == 8) {
+        Vec::new()
+    } else {
+        let run = tags.get(end + 1..).unwrap_or_default().iter().take_while(|t| t.code != 380 && ENTITY_CODES.contains(&t.code));
+        run.filter(|t| t.code != 390).collect()
+    };
+    if late.is_empty() {
+        return Cow::Borrowed(groups);
+    }
+    Cow::Owned(groups.iter().chain(late).cloned().collect())
 }
 
 pub(super) fn common(t: &T) -> Common {
     let groups = entity_groups(t.0);
-    let e = T(&groups);
-    let mut c = Common { layer: e.s(8).unwrap_or_else(|| "0".into()), linetype: e.s(6).unwrap_or_else(|| "ByLayer".into()), ..Common::default() };
-    if let Some(v) = e.i(62) {
+    let own = |code| first_outside_app(&groups, code);
+    let mut c = Common {
+        layer: own(8).map_or_else(|| "0".into(), Tag::str),
+        linetype: own(6).map_or_else(|| "ByLayer".into(), Tag::str),
+        ..Common::default()
+    };
+    if let Some(v) = own(62).map(Tag::i64) {
         c.color = Color::from_aci(v as i16);
         if v < 0 {
             c.color = Color::ByLayer;
             c.visible = true;
         }
     }
-    if let Some(tc) = e.i(420) {
+    if let Some(tc) = own(420).map(Tag::i64) {
         c.color = Color::True(Rgb::from_u32(tc as u32));
     }
-    if let Some(lw) = e.i(370) {
+    if let Some(lw) = own(370).map(Tag::i64) {
         c.lineweight = Lineweight::from_dxf(lw as i16);
     }
-    if let Some(s) = e.f(48) {
+    if let Some(s) = own(48).map(Tag::f64) {
         c.ltscale = if s > 0.0 { s } else { 1.0 };
     }
-    if e.i(60) == Some(1) {
+    if own(60).map(Tag::i64) == Some(1) {
         c.visible = false;
     }
-    if let Some(v) = e.i(440) {
+    if let Some(v) = own(440).map(Tag::i64) {
         c.transparency = transparency_440(v);
     }
     c.thickness = t.fd(39, 0.0);
@@ -255,6 +302,59 @@ pub(super) fn plan_of_tilted(n: Vec3, elevation: f64, vertices: &[PolyVertex], c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A type whose own data may reuse a common code keeps it: nothing past its marker is taken
+    /// while AcDbEntity names the layer.
+    #[test]
+    fn a_type_that_reuses_common_codes_is_not_read_past_its_marker() {
+        let others = [
+            "AcDbMText",
+            "AcDbHatch",
+            "AcDbDimension",
+            "AcDbMLeader",
+            "AcDbTable",
+            "AcDbMPolygon",
+            "AcDbProxyEntity",
+            "AcDbViewport",
+            "AcDbMline",
+            "AcDbAttributeDefinition",
+        ];
+        for marker in others {
+            let tags = [
+                Tag::s(100, "AcDbEntity"),
+                Tag::s(8, "A"),
+                Tag::s(100, marker),
+                Tag::s(10, "0"),
+                Tag::s(62, "3"),
+                Tag::s(48, "5"),
+                Tag::s(370, "50"),
+            ];
+            let groups = entity_groups(&tags);
+            assert!(matches!(groups, Cow::Borrowed(_)), "{marker}");
+            assert_eq!(groups.len(), 2, "{marker}");
+        }
+        // With no layer in AcDbEntity, the run after the marker is read, without its plot style.
+        let tags = [
+            Tag::s(100, "AcDbEntity"),
+            Tag::s(100, "AcDbHatch"),
+            Tag::s(8, "A"),
+            Tag::s(390, "1F"),
+            Tag::s(62, "3"),
+            Tag::s(380, "1"),
+            Tag::s(48, "2"),
+        ];
+        assert_eq!(entity_groups(&tags).iter().map(|t| t.code).collect::<Vec<_>>(), [100, 8, 62]);
+    }
+
+    /// A record with nothing after its geometry is read from its own tags, up to its own marker.
+    #[test]
+    fn a_record_with_nothing_late_is_borrowed_unchanged() {
+        let tags =
+            [Tag::s(5, "A"), Tag::s(100, "AcDbEntity"), Tag::s(8, "A"), Tag::s(62, "3"), Tag::s(100, "AcDbLine"), Tag::s(10, "0"), Tag::s(11, "1")];
+        let groups = entity_groups(&tags);
+        assert!(matches!(groups, Cow::Borrowed(_)));
+        assert_eq!(groups.len(), 4);
+    }
 
     /// A normal on the Z axis, either way up and of any length, moves no point, so [`tilted`]
     /// answers without sampling the object's arcs; any other normal gathers them.

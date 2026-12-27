@@ -27,7 +27,7 @@ mod dyngrip;
 mod extract;
 pub(crate) mod refedit;
 pub(crate) mod roomtag;
-mod wblock;
+pub(in crate::cmd) mod wblock;
 pub(crate) use wblock::renumber;
 mod xclip;
 
@@ -354,7 +354,8 @@ fn insert_scaled(
     value: &dyn Fn(usize, &Attrib) -> Option<String>,
     grid: Grid,
 ) -> Result<Handle> {
-    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let blk = s.doc()?.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).cloned();
+    let blk = blk.ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
     s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
 }
 
@@ -498,7 +499,7 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
         let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
         return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
     }
-    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+    Ok(with_cleared(attedit::inserted(s, h, &vals, json!({ "handle": h.hex() })), cleared))
 }
 
 /// `scale`: one factor, or [x, y] for different X and Y scale factors.

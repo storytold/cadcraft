@@ -354,6 +354,24 @@ fn every_copy_of_a_block_array_is_picked_inside_its_text() {
     assert_eq!(pick(d, &Space::Model, gap + Vec2::new(25.0, 10.0), 0.01), None, "between the copies");
 }
 
+/// So is the last copy of an array with more than 100,000 texts in it, also where the copies of
+/// each row lie on top of each other.
+#[test]
+fn the_last_copy_of_a_very_large_block_array_is_picked_inside_its_text() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    for (y, spacing) in [(100.0, 50.0), (-10_000.0, 0.0)] {
+        let r = s
+            .execute("minsert", &json!({"name": "Word", "at": [100, y], "rows": 400, "columns": 300, "rowSpacing": 20, "columnSpacing": spacing}))
+            .unwrap();
+        let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        let d = s.doc().unwrap();
+        let gap = turned_box(d, &text_def(d, "Word")).0 + Vec2::new(100.0 + spacing * 299.0, y + 20.0 * 399.0);
+        assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "columns {spacing} apart");
+    }
+}
+
 /// A constant attribute definition's value, which the block draws with its geometry, picks the
 /// reference inside its text, as an attribute does.
 #[test]
