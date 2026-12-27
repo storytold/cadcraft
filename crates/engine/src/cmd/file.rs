@@ -1016,6 +1016,10 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             std::sync::Arc::make_mut(st.drawing_arc_mut()).header.set_str("ACADVER", v.code());
             st.saved = st.drawing().clone();
         }
+        // The file may hold again what the user agreed to lose, as after an undo.
+        if s.state()?.loss_agreed.is_some() && s.state()?.loss_agreed != save_loss(s) {
+            s.state_mut()?.loss_agreed = None;
+        }
     }
     Ok((n, notes))
 }
@@ -1533,6 +1537,23 @@ fn table_message(format: &str, lost: &std::collections::BTreeMap<String, usize>)
             list.join(", ")
         )
     })
+}
+
+/// What a save leaves out of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveLoss {
+    pub path: String,
+    /// The version of the file: which objects a DXF loses depends on it, even when their count is
+    /// the same.
+    pub version: Version,
+    pub lost: std::collections::BTreeMap<String, usize>,
+}
+
+/// What QSAVE of the active drawing would leave out now, `lost` being empty when nothing; `None`
+/// when the drawing has no file.
+pub fn save_loss(s: &Session) -> Option<SaveLoss> {
+    let path = s.try_state()?.path.clone()?;
+    Some(SaveLoss { version: drawing_version(s, &path), lost: loss_on_save(s, &path), path })
 }
 
 /// What saving the active drawing to `path` would leave out, before anything is written: empty

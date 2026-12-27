@@ -171,20 +171,45 @@ fn save_as_from_the_dwg_warning_suggests_dxf_and_leaves_the_default() {
     cleanup(&path);
 }
 
-/// Once a save lost nothing the file has it all again, as after an undo.
+/// Once a save lost nothing the file has it all again, as after an undo. The user can make that save
+/// under the same name too, and a script can.
 #[test]
 fn a_loss_agreed_to_is_asked_again_after_a_save_without_one() {
-    let (mut app, path) = opened("undone", &[]);
-    let add = |app: &mut CadApp| app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
-    let h = add(&mut app);
+    let user = |app: &mut CadApp, _: &str| menus::activate(app, "qsave");
+    let script = |app: &mut CadApp, _: &str| _ = app.session.execute("qsave", &json!({})).unwrap();
+    let save_as = |app: &mut CadApp, path: &str| _ = app.session.execute("saveas", &json!({ "path": path })).unwrap();
+    for (n, save) in [user, script, save_as as fn(&mut CadApp, &str)].into_iter().enumerate() {
+        let (mut app, path) = opened(&format!("undone-{n}"), &[]);
+        let add = |app: &mut CadApp| app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
+        let h = add(&mut app);
+        menus::activate(&mut app, "qsave");
+        app.answer_save_loss(Choice::SaveAnyway);
+        app.session.doc_mut().unwrap().remove_entity(h).unwrap();
+        save(&mut app, &path.to_string_lossy());
+        assert!(app.save_loss.is_none());
+        add(&mut app);
+        menus::activate(&mut app, "qsave");
+        assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some("1 MLINE"), "{n}");
+        cleanup(&path);
+    }
+}
+
+/// A save that was not made leaves the file as it was, and the answer too.
+#[test]
+fn a_loss_agreed_to_is_not_asked_again_after_a_save_that_was_not_made() {
+    use cadcraft_ui_egui::save_changed;
+    let (mut app, path) = opened("unmade", &["MLINE"]);
+    let changed = |bytes: &[u8]| std::fs::write(&path, bytes).unwrap();
+    app.session.state_mut().unwrap().disk = Some(cadcraft_engine::disk_stamp::DiskStamp::of(ORIGINAL));
+    changed(b"another program");
     menus::activate(&mut app, "qsave");
     app.answer_save_loss(Choice::SaveAnyway);
-    app.session.doc_mut().unwrap().remove_entity(h).unwrap();
+    assert!(app.save_changed.is_some());
+    app.answer_save_changed(save_changed::Choice::Cancel);
+    changed(ORIGINAL);
     menus::activate(&mut app, "qsave");
     assert!(app.save_loss.is_none());
-    add(&mut app);
-    menus::activate(&mut app, "qsave");
-    assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some("1 MLINE"));
+    assert_ne!(std::fs::read(&path).unwrap(), ORIGINAL);
     cleanup(&path);
 }
 
