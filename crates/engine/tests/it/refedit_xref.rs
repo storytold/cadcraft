@@ -1075,6 +1075,48 @@ fn undo_after_a_saved_xref_edit_does_not_bring_the_edit_back() {
     assert_eq!(read(&file).model.len(), 4);
 }
 
+/// UNDO End makes one step of a group, but not across a REFCLOSE Save: U takes back what the group
+/// did after the save and stops there. A discarded edit wrote nothing, so the group stays one step,
+/// also when the xref's file changed and was reloaded during the edit.
+#[test]
+fn a_closed_undo_group_does_not_reach_past_a_saved_xref_edit() {
+    for (save, reload) in [(true, false), (false, false), (false, true)] {
+        let (mut s, dir, _, insert) = attached("undo-group-refclose");
+        let file = dir.join("site.dxf");
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let host = s.doc().unwrap().model.len();
+        run(&mut s, "undo", json!({ "mode": "begin" }));
+        run(&mut s, "line", json!({ "points": [[0, 50], [10, 50]] }));
+        run(&mut s, "refedit", json!({ "handle": insert }));
+        run(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+        if reload {
+            let mut other = read(&file);
+            line(&mut other, "0", (0.0, 90.0), (5.0, 90.0));
+            self::save(&other, &file);
+            run(&mut s, "-xref", json!({ "option": "reload", "names": "site" }));
+        }
+        run(&mut s, "refclose", json!({ "option": if save { "save" } else { "discard" } }));
+        run(&mut s, "line", json!({ "points": [[0, 60], [10, 60]] }));
+        run(&mut s, "line", json!({ "points": [[0, 70], [10, 70]] }));
+        run(&mut s, "undo", json!({ "mode": "end" }));
+        let whole = s.doc().unwrap().model.len();
+
+        s.undo().unwrap();
+        if !save {
+            assert_eq!(s.doc().unwrap().model.len(), host, "the whole group in one step (reload: {reload})");
+            continue;
+        }
+        assert_eq!(s.doc().unwrap().model.len(), whole - 2, "both lines drawn after the save, in one step");
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        let d = s.doc().unwrap();
+        assert!(d.refedit.is_none() && d.model.len() == whole - 2);
+        assert_eq!(d.block("site").unwrap().entities.len(), read(&file).model.len(), "the drawing shows the xref as saved");
+        s.redo().unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), whole);
+    }
+}
+
 #[test]
 fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
     let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));

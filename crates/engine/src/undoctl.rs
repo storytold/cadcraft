@@ -77,6 +77,13 @@ impl UndoCtl {
     }
 }
 
+/// The last of `steps` from `start` on that is a REFCLOSE Save of an xref's file. `steps` hold the
+/// drawing before each step, and `cur` is the drawing now. Ending a group keeps that step.
+fn last_save(steps: &[&Drawing], cur: &Drawing, start: usize) -> Option<usize> {
+    let after = |i: usize| steps.get(i + 1).copied().unwrap_or(cur);
+    (start..steps.len()).rev().find(|&i| steps.get(i).is_some_and(|before| crate::cmd::blocks::refedit::saves_xref(before, after(i))))
+}
+
 impl DocState {
     /// Record an undo step (`snap` holds the drawing as it was before the change) and clear redo.
     /// UNDO Control None records nothing and One keeps just this step; the stack holds at most
@@ -150,11 +157,16 @@ impl DocState {
         let depth = self.undo.len();
         let mut steps: Vec<&Drawing> = self.undo.iter().map(|s| &*s.doc).chain(pending).collect();
         let mut marks: Vec<usize> = ctl.marks.iter().copied().filter(|m| *m <= depth).collect();
-        // As Back does, unless the mark is inside the open group: end it, so it is one step.
+        // As Back does, unless the mark is inside the open group: end it (see `end_undo_group`).
         if let Some(start) = ctl.group.map(|g| g.min(depth))
             && marks.len() <= ctl.group_marks
         {
-            steps.truncate(start + 1);
+            let mut first = start;
+            if let Some(saved) = last_save(&steps, &self.doc, start) {
+                steps.drain(start..saved);
+                first = start + 1;
+            }
+            steps.truncate(first + 1);
             marks.retain(|m| *m <= start);
         }
         let target = match marks.last() {
@@ -188,15 +200,25 @@ impl DocState {
         ended
     }
 
-    /// UNDO End (also on save): collapse the steps since BEgin into one undo step. Returns whether
-    /// a group was open; End with no open group does nothing.
+    /// UNDO End (also on save): collapse the steps since BEgin into one undo step. When one of them
+    /// is a REFCLOSE Save that wrote an xref's file, only the steps after it are collapsed and the
+    /// save's own step stays below them, so U stops there as it does without a group. Returns
+    /// whether a group was open; End with no open group does nothing.
     pub fn end_undo_group(&mut self) -> bool {
         let Some(start) = self.undo_ctl.group.take() else { return false };
-        // The first step of the group holds the drawing as it was at BEgin.
-        if self.undo.len() > start {
-            self.undo.truncate(start + 1);
-            if let Some(first) = self.undo.get_mut(start) {
-                first.label = "Group".into();
+        let steps: Vec<&Drawing> = self.undo.iter().map(|s| &*s.doc).collect();
+        let saved = last_save(&steps, &self.doc, start);
+        let mut first = start;
+        if let Some(saved) = saved {
+            // U can't reach the group's steps before the save.
+            self.undo.drain(start..saved);
+            first = start + 1;
+        }
+        // The first step left holds the drawing as it was at BEgin, or right after the save.
+        if self.undo.len() > first {
+            self.undo.truncate(first + 1);
+            if let Some(step) = self.undo.get_mut(first) {
+                step.label = "Group".into();
             }
         }
         // States inside the group no longer exist.
