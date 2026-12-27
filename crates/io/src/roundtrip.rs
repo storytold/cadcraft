@@ -61,14 +61,17 @@ pub enum Category {
     Class,
     /// Header variables.
     Header,
+    /// A different encoding of equivalent data (for example an edge-list hatch written as a polyline).
+    Representation,
 }
 
 impl Category {
-    pub const ALL: [Category; 15] = [
+    pub const ALL: [Category; 16] = [
         Category::Read,
         Category::Count,
         Category::Handle,
         Category::Geometry,
+        Category::Representation,
         Category::Properties,
         Category::Opaque,
         Category::Xdata,
@@ -89,6 +92,7 @@ impl Category {
             Category::Count => "entity count",
             Category::Handle => "handles",
             Category::Geometry => "geometry",
+            Category::Representation => "representation",
             Category::Properties => "properties",
             Category::Opaque => "unknown entities",
             Category::Xdata => "xdata",
@@ -782,6 +786,39 @@ fn compare_store(name: &str, sa: &EntityStore, sb: &EntityStore, ctx: &Ctx, move
     }
 }
 
+/// Group 92 bit 2 describes how the file encodes the boundary, not its geometry. The
+/// model represents both encodings as closed polylines with bulges. Reclassify the
+/// change only when toggling that bit accounts for the entire hatch difference. A loop
+/// sampled from an elliptic or spline edge is not reclassified: its exact curve was
+/// already approximated when it was read.
+fn hatch_representation_only(a: &cadcraft_doc::Hatch, b: &cadcraft_doc::Hatch, n: &Norm) -> bool {
+    const POLYLINE: i64 = 2;
+    if a.loops.len() != b.loops.len() {
+        return false;
+    }
+    let mut changed = false;
+    for (x, y) in a.loops.iter().zip(&b.loops) {
+        if x.boundary_flags.is_some_and(|f| f & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0)
+            || y.boundary_flags.is_some_and(|f| f & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0)
+        {
+            return false;
+        }
+        match (x.boundary_flags, y.boundary_flags) {
+            (Some(x), Some(y)) if (x ^ y) == POLYLINE => changed = true,
+            (x, y) if x == y => {}
+            _ => return false,
+        }
+    }
+    if !changed {
+        return false;
+    }
+    let mut normalized = a.clone();
+    for (x, y) in normalized.loops.iter_mut().zip(&b.loops) {
+        x.boundary_flags = y.boundary_flags;
+    }
+    diff_ser(&normalized, b, n).is_empty()
+}
+
 fn compare_entity(container: &str, x: &Entity, y: &Entity, ctx: &Ctx, out: &mut Out) {
     let handles = if x.handle == y.handle { x.handle.hex() } else { format!("{}→{}", x.handle.hex(), y.handle.hex()) };
     let place = format!("{container} {} {handles}", x.kind.dxf_name());
@@ -796,9 +833,14 @@ fn compare_entity(container: &str, x: &Entity, y: &Entity, ctx: &Ctx, out: &mut 
             }
         }
         _ => {
-            let p = diff_ser(&x.kind, &y.kind, &out.norm());
+            let norm = out.norm();
+            let p = diff_ser(&x.kind, &y.kind, &norm);
             if !p.is_empty() {
-                out.push(Category::Geometry, Change::Changed, place.clone(), p.text());
+                let category = match (&x.kind, &y.kind) {
+                    (EntityKind::Hatch(a), EntityKind::Hatch(b)) if hatch_representation_only(a, b, &norm) => Category::Representation,
+                    _ => Category::Geometry,
+                };
+                out.push(category, Change::Changed, place.clone(), p.text());
             }
         }
     }

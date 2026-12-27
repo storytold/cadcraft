@@ -101,3 +101,25 @@ fn a_tangent_with_no_tangent_point_from_the_second_point_asks_again() {
     assert_eq!(s.current_prompt().unwrap().message, "No tangent from that point. Specify another second point");
     assert!(s.running.is_some() && centers(&s) == [Vec2::new(20.0, 5.0)], "nothing moved and it asks again");
 }
+
+/// #3693: with no base yet there is no displacement to fall back on, so Enter ends the command,
+/// also after a second point that gave no base, and the prompt offers it.
+#[test]
+fn enter_at_the_second_point_ends_with_nothing_moved_or_copied() {
+    let tan = Deferred { mode: mode::TAN, curve: SnapCurve::Circle { center: Vec2::ZERO, radius: 5.0 }, at: Vec2::new(3.0, 4.0) };
+    for command in ["move", "copy"] {
+        for (base, points) in [(per_y_axis(), ""), (tan, "1,1")] {
+            for end in ["", "exit"] {
+                let mut s = at_base_point(command);
+                s.input(Input::Deferred(base)).unwrap();
+                if !points.is_empty() {
+                    s.cmdline(points).unwrap();
+                }
+                assert_eq!(s.current_prompt().unwrap().default.as_deref(), Some("Exit"), "{command}");
+                s.cmdline(end).unwrap();
+                assert!(s.running.is_none(), "{command}: {end:?} ends it");
+                assert_eq!(centers(&s), [Vec2::new(20.0, 5.0)], "{command}");
+            }
+        }
+    }
+}

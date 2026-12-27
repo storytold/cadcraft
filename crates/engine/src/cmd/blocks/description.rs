@@ -8,6 +8,7 @@ use cadcraft_doc::Block;
 use serde_json::{Value, json};
 
 use super::bedit::selected_reference;
+use super::block_entry;
 use crate::cmd::{CommandSpec, bad, has_doc, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -24,7 +25,7 @@ pub(super) fn description_spec() -> CommandSpec {
 
 /// The block the Block Editor is editing, when it is open on a block (not on the drawing itself).
 fn edited_block(s: &Session) -> Option<String> {
-    s.state().ok()?.block_editor().filter(|n| !n.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING)).map(str::to_string)
+    s.state().ok()?.edited_key().map(str::to_string)
 }
 
 /// The block that a call without a name is about: the edited block, else the selected reference's.
@@ -32,32 +33,29 @@ fn default_block(s: &Session) -> Option<String> {
     edited_block(s).or_else(|| selected_reference(s))
 }
 
-/// Block `name` as the drawing spells it, when its description can be changed: while the Block
+/// The table key of block `name`, when its description can be changed: while the Block
 /// Editor edits a block, only that block's. The block the editor has started and not saved yet has
 /// no definition, and is named as the editor names it.
 fn check_block(s: &Session, name: &str) -> Result<String> {
     let name = name.trim();
-    if let Some(edited) = edited_block(s)
-        && !edited.eq_ignore_ascii_case(name)
-    {
+    if let Some(edited) = edited_block(s) {
+        if s.state()?.edits_block(name) {
+            return Ok(edited);
+        }
         return Err(bad(
             "blocks.description",
             format!("The Block Editor is editing \"{edited}\"; close it (BCLOSE) to change another block's description."),
         ));
     }
-    let d = s.doc()?;
-    match d.block(name) {
-        Some(b) if b.xref_path.is_some() => {
+    match block_entry(s.doc()?, name) {
+        Some((_, b)) if b.xref_path.is_some() => {
             Err(bad("blocks.description", format!("\"{}\" is an external reference; its description comes from its drawing.", b.name)))
         }
-        Some(b) if b.anonymous || b.name.starts_with('*') => {
+        Some((_, b)) if b.anonymous || b.name.starts_with('*') => {
             Err(bad("blocks.description", format!("\"{}\" is an anonymous block made by another object; it has no description to change.", b.name)))
         }
-        Some(b) => Ok(b.name.clone()),
-        None => match edited_block(s) {
-            Some(e) if e.eq_ignore_ascii_case(name) => Ok(e),
-            _ => Err(bad("blocks.description", format!("Block \"{name}\" not found."))),
-        },
+        Some((key, _)) => Ok(key.clone()),
+        None => Err(bad("blocks.description", format!("Block \"{name}\" not found."))),
     }
 }
 
@@ -76,7 +74,7 @@ pub(super) fn check_text(cmd: &str, text: &str) -> Result<()> {
 /// outside the editor (a block saved under a new name with BSAVEAS is not in the editor's tables).
 fn definition(s: &Session, name: &str) -> Option<Arc<Block>> {
     let st = s.state().ok()?;
-    st.doc.block(name).or_else(|| st.block_edit.as_ref().and_then(|be| be.host.doc.block(name))).cloned()
+    st.doc.blocks.get(name).or_else(|| st.block_edit.as_ref().and_then(|be| be.host.doc.blocks.get(name))).cloned()
 }
 
 /// The description of block `name` (as [`check_block`] gave it), or "" for one not yet saved.
@@ -89,8 +87,8 @@ fn set(s: &mut Session, name: &str, text: &str) -> Result<Value> {
     check_text("blocks.description", text)?;
     let outside = definition(s, name);
     let doc = s.doc_mut()?;
-    match doc.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
-        Some((_, b)) => {
+    match doc.blocks.get_mut(name) {
+        Some(b) => {
             if b.description != text {
                 Arc::make_mut(b).description = text.to_string();
             }
@@ -130,6 +128,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 struct DescriptionM {
     /// The block whose description is asked for, once known.
     block: Option<String>,
+    /// The other spellings of its name when it was chosen: other blocks, never described instead.
+    others: Vec<String>,
+}
+
+impl DescriptionM {
+    fn choose(&mut self, s: &Session, name: &str) -> Result<()> {
+        let key = check_block(s, name)?;
+        self.others = s.doc()?.blocks.keys().filter(|k| **k != key && k.eq_ignore_ascii_case(&key)).cloned().collect();
+        self.block = Some(key);
+        Ok(())
+    }
 }
 
 impl Interactive for DescriptionM {
@@ -138,14 +147,17 @@ impl Interactive for DescriptionM {
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         if let Some(name) = default_block(s) {
-            self.block = Some(check_block(s, &name)?);
+            self.choose(s, &name)?;
         }
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match &self.block {
             Some(name) => {
-                let cur = current(s, name);
+                // A script can rename the block while the prompt waits: offer its description under
+                // the spelling it has now, never another block's.
+                let now = check_block(s, name).ok().filter(|k| !self.others.contains(k));
+                let cur = current(s, now.as_deref().unwrap_or(name));
                 let p = Prompt::new(format!("Enter description for block \"{name}\""), Accept::TEXT);
                 if cur.is_empty() { p } else { p.default(cur) }
             }
@@ -158,14 +170,21 @@ impl Interactive for DescriptionM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.block.clone() {
             return match i {
-                Input::Text(t) => set(s, &name, t.trim()).map(|_| Step::Done),
+                // A script can rename the block while the prompt waits.
+                Input::Text(t) => {
+                    let now = check_block(s, &name)?;
+                    if self.others.contains(&now) {
+                        return Err(bad("blocks.description", format!("Block \"{name}\" not found.")));
+                    }
+                    set(s, &now, t.trim()).map(|_| Step::Done)
+                }
                 Input::Enter => Ok(Step::Done),
                 _ => Ok(Step::Continue),
             };
         }
         match i {
             Input::Text(t) | Input::Keyword(t) => {
-                self.block = Some(check_block(s, &t)?);
+                self.choose(s, &t)?;
                 Ok(Step::Continue)
             }
             Input::Pick(hs) => {
@@ -175,7 +194,7 @@ impl Interactive for DescriptionM {
                 };
                 match picked {
                     Some(n) => {
-                        self.block = Some(check_block(s, &n)?);
+                        self.choose(s, &n)?;
                         Ok(Step::Continue)
                     }
                     None => Err(EngineError::Other("Select a block reference.".into())),
