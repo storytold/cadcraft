@@ -54,7 +54,6 @@ fn thicknesses() {
     check(cases::thicknesses());
 }
 #[test]
-#[ignore = "Confirmed DWG bridge loss: named plot style Review becomes ByLayer, including R2018"]
 fn named_plot_style_is_preserved() {
     check(cases::plot_styles());
 }
@@ -67,7 +66,6 @@ fn common_property_interactions() {
     check(cases::common_interactions("ByLayer"));
 }
 #[test]
-#[ignore = "Confirmed DWG bridge loss: named plot style is lost in combination with other properties"]
 fn common_property_interactions_with_named_plot_style() {
     check(cases::common_interactions("Review"));
 }
@@ -118,7 +116,6 @@ fn text_alignment_without_points() {
     check(cases::text_alignment(false));
 }
 #[test]
-#[ignore = "Confirmed loss on the shared DXF path: ByBlock plot style becomes ByLayer"]
 fn plot_style_byblock_is_preserved() {
     check(cases::byblock_plot_style());
 }
