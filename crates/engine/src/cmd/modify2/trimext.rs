@@ -81,21 +81,61 @@ fn touches(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], 
     out
 }
 
-/// Parameters where the spline `sp` meets the cutting segments: crossings from the exact solver,
-/// touches from [`touches`]. The solver also returns near misses within its wider tolerance, so
-/// only its hits where the spline changes side of the segment count.
+/// Parameters where the spline `sp` meets the cutting segments: crossings from [`side_changes`] and
+/// the exact solver, touches from [`touches`]. The solver finds two crossings between two samples,
+/// but stops after very many; the samples miss those, but none where the spline ends up on the other
+/// side. The solver also returns near misses within its wider tolerance, so only its hits where the
+/// spline changes side of the segment count.
 fn spline_hits(sp: &cadcraft_geom::Spline, cut: &[Segment]) -> Vec<f64> {
+    let Some(curve) = cadcraft_geom::PreparedSpline::new(sp) else { return Vec::new() };
     let (lo, hi) = sp.domain();
-    let eval = |t: f64| sp.eval(t);
+    let eval = |t: f64| curve.eval(t);
     let step = 1e-7 * (hi - lo);
     let n = 512;
-    let ts: Vec<f64> = (0..=n).map(|i| lo + (hi - lo) * i as f64 / n as f64).collect();
+    let mut ts: Vec<f64> = (0..=n).map(|i| lo + (hi - lo) * i as f64 / n as f64).collect();
+    ts.extend(sp.knots.iter().filter(|k| **k > lo && **k < hi));
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
     let pts: Vec<Vec2> = ts.iter().map(|t| eval(*t)).collect();
     let mut out = Vec::new();
     for c in cut {
         let crosses = |t: f64| side_of(c, eval((t - step).max(lo))) * side_of(c, eval((t + step).min(hi))) < 0.0;
-        out.extend(sp.intersect_segment(c).into_iter().map(|(t, _)| t).filter(|t| crosses(*t)));
-        out.extend(touches(&eval, &|t| sp.derivative(t), &ts, &pts, c));
+        let mut found = side_changes(&eval, &ts, &pts, c);
+        for (t, p) in curve.intersect_segment_in_box(c, None) {
+            if on_segment(c, p) && crosses(t) && !found.iter().any(|f| (f - t).abs() <= step) {
+                found.push(t);
+            }
+        }
+        out.extend(found);
+        out.extend(touches(&eval, &|t| curve.derivative(t), &ts, &pts, c));
+    }
+    out
+}
+
+/// Parameters where the sampled curve is on `c` as it changes side of it, between two samples or at
+/// one. Samples within rounding of `c` are on neither side, so a curve that runs along it is not cut.
+fn side_changes(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], pts: &[Vec2], c: &Segment) -> Vec<f64> {
+    let Some(first) = pts.first() else { return Vec::new() };
+    let size = pts.iter().fold(0.0_f64, |m, p| m.max(p.dist(*first)));
+    let mut out = Vec::new();
+    // The last two samples off `c`: from one side to the other with at most one between them.
+    let mut before: Option<(usize, f64)> = None;
+    for (i, (t, p)) in ts.iter().zip(pts).enumerate() {
+        let d = side_of(c, *p);
+        if !d.is_finite() || d.abs() <= touch_tol(size, *p) {
+            continue;
+        }
+        if let Some((j, was)) = before
+            && was * d < 0.0
+            && i - j <= 2
+            && let Some(from) = ts.get(j)
+        {
+            let at = refine_hit(eval, c, *from, *t, *from);
+            if on_segment(c, eval(at)) {
+                out.push(at);
+            }
+        }
+        before = Some((i, d));
     }
     out
 }

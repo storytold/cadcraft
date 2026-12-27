@@ -263,6 +263,65 @@ fn trim_cuts_a_spline_where_a_line_and_a_circle_only_touch_it() {
     }
 }
 
+/// TRIM cuts a spline that crosses itself on the cutting line on both of its visits there: the loop
+/// between them goes, and both tails stay.
+#[test]
+fn trim_cuts_a_spline_on_both_visits_to_a_point_where_it_crosses_itself() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": [[0, 0], [2, 2], [0, 2], [2, 0]] })).unwrap());
+    s.execute("line", &json!({ "points": [[-1, 1], [3, 1]] })).unwrap();
+    let r = s.execute("trim", &json!({ "handle": sp, "pick": [1, 2] })).unwrap();
+    let mut left: Vec<Vec2> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp),
+            _ => None,
+        })
+        .flat_map(|sp| [ends(sp).0, ends(sp).1])
+        .collect();
+    left.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    let want = [(0.0, 0.0), (2.0, 0.0), (1.0, 1.0), (1.0, 1.0)].map(|(x, y)| Vec2::new(x, y));
+    assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| a.near(b, 1e-6)), "{left:?} {r}");
+}
+
+/// Past any number of crossings before it, TRIM cuts at those on either side of the pick.
+#[test]
+fn trim_cuts_a_spline_at_the_crossings_next_to_the_pick_after_very_many_others() {
+    let mut s = Session::new();
+    let control: Vec<_> = (0..=700).map(|i| json!([i, if i % 2 == 0 { -1 } else { 1 }])).collect();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap());
+    s.execute("line", &json!({ "points": [[-1, 0], [701, 0]] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [601, 1] })).unwrap();
+    let mut left: Vec<f64> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp),
+            _ => None,
+        })
+        .flat_map(|sp| [ends(sp).0.x, ends(sp).1.x])
+        .collect();
+    left.sort_by(f64::total_cmp);
+    let want = [0.0, 600.5, 601.5, 700.0];
+    assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{left:?}");
+}
+
+/// The cutting edge ends just before the spline: however long the spline is, that is no cut.
+#[test]
+fn trim_does_not_cut_a_long_spline_just_past_the_end_of_an_edge() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": [[0.01, -1e6], [0.01, 1e6]] })).unwrap());
+    s.execute("line", &json!({ "points": [[-1, 0], [0, 0]] })).unwrap();
+    let before = spline(&s, &sp);
+    assert!(s.execute("trim", &json!({ "handle": sp, "pick": [0.01, 5] })).is_err());
+    assert_eq!(spline(&s, &sp), before);
+}
+
 #[test]
 fn trim_does_not_cut_a_spline_at_a_near_miss() {
     let mut s = Session::new();
