@@ -252,19 +252,18 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
             }
         }
     }
-    // Every copy of an array shows the attributes, as it shows the block. Near a point only those
-    // that reach it are drawn, known by the box of what the first copy drew.
-    let win = ctx.cull.and_then(|c| c.win);
-    let mut drawn = Bounds2::EMPTY;
+    // Every copy of an array shows the attributes, as it shows the block. In a window only those
+    // that reach it are drawn.
     let (rows, cols) = ins.array_size();
+    let near = ctx.cull.and_then(|c| c.win).filter(|_| rows > 1 || cols > 1).map(|win| (win, attributes_box(b, ctx, e, ins, &defs, (rgb, own))));
     for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
         if (row, col) != (0, 0) && (b.opts.cancelled() || !ins.attribs.iter().all(|_| b.expand())) {
             return;
         }
         let off = ins.copy_offset(row, col);
-        if let Some(win) = win.filter(|_| (row, col) != (0, 0)) {
+        if let Some((win, first)) = near {
             let by = ctx.xf.apply_vec(off);
-            if !win.intersects(&Bounds2 { min: drawn.min + by, max: drawn.max + by }) {
+            if !win.intersects(&Bounds2 { min: first.min + by, max: first.max + by }) {
                 continue;
             }
         }
@@ -273,11 +272,7 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
         let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
         let mut part = attr_clip.as_ref().map(|_| b.part());
         let target = part.as_mut().unwrap_or(&mut *b);
-        let (verts, tris) = (target.list.verts.len(), target.list.tris.len());
         attributes(target, ctx, e, ins, &defs, (rgb, own));
-        if win.is_some() && (row, col) == (0, 0) {
-            drawn = Bounds2::from_points(target.list.verts.iter().skip(verts).chain(target.list.tris.iter().skip(tris)).copied());
-        }
         if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
             b.list.truncated |= part.list.truncated;
             let limits = b.limits();
@@ -286,6 +281,16 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
             }
         }
     }
+}
+
+/// The box of all that the attributes of reference `e` draw at its first copy, wherever the area
+/// being looked at is: a build leaves out the filled glyphs outside that area ([`Builder::shaped`]),
+/// and what is left of the first copy does not tell where the labels of the others lie.
+fn attributes_box(b: &Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, defs: &AttribDefs, inks: (Ink, u8)) -> Bounds2 {
+    let opts = crate::Options { view: None, ..b.opts.clone() };
+    let mut whole = Builder { opts: &opts, ..b.part() };
+    attributes(&mut whole, ctx, e, ins, defs, inks);
+    Bounds2::from_points(whole.list.verts.iter().chain(&whole.list.tris).copied())
 }
 
 /// The stand-in for a missing external reference: its stored path as a line of text at the
