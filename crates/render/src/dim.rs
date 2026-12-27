@@ -290,6 +290,33 @@ impl DimGeometry {
     pub fn lines_of(&self, role: LineRole) -> impl Iterator<Item = &Vec<Vec2>> {
         self.lines.iter().zip(&self.line_roles).filter(move |(_, r)| **r == role).map(|(l, _)| l)
     }
+    /// The lineweight and linetype line `i` is drawn with, for a piece saved as an object of its
+    /// own: DIMLWD and DIMLTYPE for the dimension line, DIMLWE and DIMLTEX1 or DIMLTEX2 for an
+    /// extension line. `own` is what ByBlock in one of them stands for on the piece. A linetype
+    /// the drawing does not have draws solid, so the piece takes Continuous.
+    pub fn line_pen(
+        &self,
+        d: &cadcraft_doc::Drawing,
+        style: &DimStyle,
+        i: usize,
+        own: (cadcraft_doc::Lineweight, &str),
+    ) -> (cadcraft_doc::Lineweight, String) {
+        let (lw, lt) = match self.line_roles.get(i) {
+            Some(LineRole::Ext) if self.ext2_lines.contains(&i) => (style.ext_lineweight, &style.ext_linetype2),
+            Some(LineRole::Ext) => (style.ext_lineweight, &style.ext_linetype1),
+            _ => (style.dim_lineweight, &style.dim_linetype),
+        };
+        let lw = match cadcraft_doc::Lineweight::from_dxf(lw) {
+            cadcraft_doc::Lineweight::ByBlock => own.0,
+            lw => lw,
+        };
+        let lt = match lt.trim() {
+            n if n.is_empty() || n.eq_ignore_ascii_case("ByBlock") => own.1.to_string(),
+            n if n.eq_ignore_ascii_case("ByLayer") => "ByLayer".to_string(),
+            n => d.linetype(n).map_or_else(|| "Continuous".to_string(), |t| t.name.clone()),
+        };
+        (lw, lt)
+    }
     fn add_arrow(&mut self, kind: Arrowhead, a: ArrowGeom) {
         for l in a.lines {
             if kind.has_curved_outline() {

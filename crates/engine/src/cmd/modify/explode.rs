@@ -335,7 +335,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
         }
         .clone();
         // And with the lineweight and linetype it is drawn with, ByBlock being the dimension's own.
-        (common.lineweight, common.linetype) = cadcraft_render::dim_line_pen(d, &style, &g, i, (e.common.lineweight, &e.common.linetype));
+        (common.lineweight, common.linetype) = g.line_pen(d, &style, i, (e.common.lineweight, &e.common.linetype));
         if l.len() == 2 {
             Some(Entity { handle: Handle(0), common, kind: line(*l.first()?, *l.get(1)?) })
         } else {

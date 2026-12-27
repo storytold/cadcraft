@@ -1,30 +1,8 @@
 //! The contents of a dimension's anonymous `*D` block: the dimension's graphics as plain objects.
 
-use cadcraft_doc::{Common, DimStyle, Dimension, Line, Lineweight, MText, Solid};
+use cadcraft_doc::{Common, Dimension, Line, Lineweight, MText, Solid};
 
 use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dim_draw::styled_dimension};
-
-/// The lineweight and linetype line `i` of `g` is drawn with, for a piece saved as an object of
-/// its own: DIMLWD and DIMLTYPE for the dimension line, DIMLWE and DIMLTEX1 or DIMLTEX2 for an
-/// extension line. `own` is what ByBlock in one of them stands for on the piece. A linetype the
-/// drawing does not have draws solid, so the piece takes Continuous.
-pub fn dim_line_pen(d: &Drawing, style: &DimStyle, g: &DimGeometry, i: usize, own: (Lineweight, &str)) -> (Lineweight, String) {
-    let (lw, lt) = match g.line_roles.get(i) {
-        Some(LineRole::Ext) if g.ext2_lines.contains(&i) => (style.ext_lineweight, &style.ext_linetype2),
-        Some(LineRole::Ext) => (style.ext_lineweight, &style.ext_linetype1),
-        _ => (style.dim_lineweight, &style.dim_linetype),
-    };
-    let lw = match Lineweight::from_dxf(lw) {
-        Lineweight::ByBlock => own.0,
-        lw => lw,
-    };
-    let lt = match lt.trim() {
-        n if n.is_empty() || n.eq_ignore_ascii_case("ByBlock") => own.1.to_string(),
-        n if n.eq_ignore_ascii_case("ByLayer") => "ByLayer".to_string(),
-        n => d.linetype(n).map_or_else(|| "Continuous".to_string(), |t| t.name.clone()),
-    };
-    (lw, lt)
-}
 
 /// Anonymous dimension blocks (`*D1`…) with the rendered geometry, as consumers expect.
 ///
@@ -48,7 +26,7 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
             _ => dim_c.clone(),
         };
         // Lineweight and linetype ByBlock stay ByBlock, as the colours do.
-        (c.lineweight, c.linetype) = dim_line_pen(d, &style, &g, i, (Lineweight::ByBlock, "ByBlock"));
+        (c.lineweight, c.linetype) = g.line_pen(d, &style, i, (Lineweight::ByBlock, "ByBlock"));
         l.windows(2)
             .filter_map(|seg| match seg {
                 [a, b] => Some(Entity { handle: Handle(0), common: c.clone(), kind: EntityKind::Line(Line { a: a.to3(0.0), b: b.to3(0.0) }) }),

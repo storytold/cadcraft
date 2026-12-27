@@ -1051,7 +1051,7 @@ mod text_entity;
 mod update;
 mod viewports;
 
-pub use dim_block::{dim_block_entities, dim_line_pen};
+pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
