@@ -125,28 +125,43 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
 /// A selected text: its handle, what it is and its extents.
 type Item = (Handle, EntityKind, Bounds2);
 
-/// The texts by the points they start at: highest first; a line shared by several texts reads left
+/// The texts by where their first lines are drawn: highest first; texts beside each other read left
 /// to right.
 fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
-    let mut starts: Vec<(Vec2, f64, Item)> = items
+    let mut texts: Vec<(Vec2, f64, Item)> = items
         .into_iter()
         .map(|item| {
             let (start, height) = match &item.1 {
                 // A justified TEXT starts where its alignment point puts it, whatever start point
                 // is stored.
-                EntityKind::Text(t) => (super::text_justify::text_start(d, t), d.text_height(t)),
-                EntityKind::MText(m) => (m.insert.xy(), d.mtext_height(m)),
+                EntityKind::Text(t) => {
+                    let upright = d.entity(item.0).is_some_and(|e| e.common.matches_layout_orientation());
+                    let t = Text { rotation: if upright { 0.0 } else { t.rotation }, ..t.clone() };
+                    (super::text_justify::text_start(d, &t), d.text_height(&t))
+                }
+                EntityKind::MText(m) => (super::text_justify::mtext_start(d, m), d.mtext_height(m)),
                 _ => (Vec2::ZERO, 0.0),
             };
             (start, height, item)
         })
         .collect();
-    starts.sort_by(|a, b| b.0.y.total_cmp(&a.0.y));
-    // Starts worked out from different justifications can be a rounding apart on one line.
-    for line in starts.chunk_by_mut(|a, b| a.0.y - b.0.y <= 1e-6 * a.1.min(b.1)) {
+    let middle = |t: &(Vec2, f64, Item)| t.0.y + t.1 / 2.0;
+    texts.sort_by(|a, b| middle(b).total_cmp(&middle(a)));
+    // Texts are beside each other when they share half the height of the smaller one. Baselines
+    // alone do not say it: Middle text is centred on its own letters, so tails move its baseline,
+    // and a font CADCraft lacks puts it elsewhere than the program that wrote the file.
+    let beside = |a: &(Vec2, f64, Item), b: &(Vec2, f64, Item)| {
+        let shared = (a.0.y + a.1).min(b.0.y + b.1) - a.0.y.max(b.0.y);
+        shared >= a.1.min(b.1) / 2.0
+    };
+    let mut rest = &mut texts[..];
+    while let Some(first) = rest.first() {
+        let n = 1 + rest.iter().skip(1).take_while(|t| beside(first, t)).count();
+        let (line, after) = rest.split_at_mut(n);
         line.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        rest = after;
     }
-    starts.into_iter().map(|(.., item)| item).collect()
+    texts.into_iter().map(|(.., item)| item).collect()
 }
 
 /// The insertion point of a TEXT or MTEXT.

@@ -138,6 +138,12 @@ pub(super) fn text_start(d: &Drawing, t: &Text) -> Vec2 {
     frame(d, &Text { height: d.text_height(t), ..t.clone() }).start
 }
 
+/// Where the baseline of the first line of `m` starts, whatever corner it is attached by: a line's
+/// height below the top left of its text.
+pub(super) fn mtext_start(d: &Drawing, m: &MText) -> Vec2 {
+    mtext_anchor(d, m, 1) - Vec2::new(0.0, d.mtext_height(m)).rotate(m.rotation)
+}
+
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw
 /// where it is.
 fn text_anchor(t: &Text, f: &Frame, to: (HAlign, VAlign)) -> Vec2 {

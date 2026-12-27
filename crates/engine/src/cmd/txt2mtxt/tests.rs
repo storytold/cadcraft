@@ -134,6 +134,50 @@ fn texts_justified_differently_on_one_line_are_combined_left_to_right() {
     assert_eq!(mtexts(&s)[0].1.contents, "one\\Ptwo\\Pthree\\Pfour");
 }
 
+/// Texts beside each other read left to right, though their letters or their fonts put the
+/// baselines a little apart: Middle text is centred on its own letters, with or without tails.
+#[test]
+fn texts_beside_each_other_are_one_line_when_their_baselines_differ() {
+    use cadcraft_doc::{HAlign, VAlign};
+    let cases = [
+        ("middle", [("Room", HAlign::Middle, VAlign::Baseline, 0.0), ("gym", HAlign::Middle, VAlign::Baseline, 0.0)]),
+        ("another font", [("one", HAlign::Left, VAlign::Baseline, 0.0), ("two", HAlign::Left, VAlign::Bottom, -0.3)]),
+    ];
+    for (what, texts) in cases {
+        let mut s = Session::new();
+        let mut hs = Vec::new();
+        for (x, (text, halign, valign, dy)) in [0.0, 10.0].into_iter().zip(texts) {
+            let r = s.execute("text", &json!({"at": [x, dy], "text": text, "height": 1})).unwrap();
+            let h = r["handle"].as_str().unwrap().to_string();
+            let justify = |e: &mut cadcraft_doc::Entity| {
+                let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+                (t.halign, t.valign, t.align_pt) = (halign, valign, Some(t.insert));
+            };
+            s.doc_mut().unwrap().modify_entity(handles(std::slice::from_ref(&h))[0], justify).unwrap();
+            hs.push(h);
+        }
+        s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+        let want = texts.map(|(text, ..)| text).join("\\P");
+        assert_eq!(mtexts(&s)[0].1.contents, want, "{what}");
+    }
+}
+
+/// An MTEXT is ordered by its first line, whichever corner it is attached by.
+#[test]
+fn an_mtext_is_on_the_line_of_the_text_beside_its_first_line() {
+    for attach in ["TL", "BL"] {
+        let mut s = Session::new();
+        let h = |r: serde_json::Value| r["handle"].as_str().unwrap().to_string();
+        let one = h(s.execute("text", &json!({"at": [0, 9], "text": "one", "height": 1})).unwrap());
+        let two = h(s.execute("mtext", &json!({"at": [20, 10], "text": "two\\Pthree", "height": 1})).unwrap());
+        let low = h(s.execute("text", &json!({"at": [0, 5], "text": "low", "height": 1})).unwrap());
+        s.execute("justifytext", &json!({"handles": [one], "justify": "TL"})).unwrap();
+        s.execute("justifytext", &json!({"handles": [two], "justify": attach})).unwrap();
+        s.execute("txt2mtxt", &json!({"handles": [low, two, one]})).unwrap();
+        assert_eq!(mtexts(&s)[0].1.contents, "one\\Ptwo\\Pthree\\Plow", "{attach}");
+    }
+}
+
 /// A text stored without a height is drawn at the height of its style, which places its line.
 #[test]
 fn a_text_without_a_height_is_ordered_by_where_it_is_drawn() {
