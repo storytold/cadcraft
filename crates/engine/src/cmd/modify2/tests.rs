@@ -1414,6 +1414,35 @@ fn ncopy_pick_of_a_stretched_polyline_is_refused_only_for_its_own_pieces() {
     assert!(s.log.iter().any(|l| l.contains("Nested object: Line")), "{:?}", s.log);
 }
 
+/// Bulges that never become arcs (rounding noise, or on a segment of no length) leave a polyline
+/// without arcs too: a stretched reference copies it whole, however many vertices it has.
+#[test]
+fn ncopy_keeps_a_polyline_whose_bulges_are_not_arcs_whole() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    for noise in [true, false] {
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        let n = MAX_GEN + 2;
+        // Noise: a bulge of 1e-13 everywhere. Else: one bulge, on a segment between equal points.
+        let vertex = |i: usize| {
+            let (x, bulge) = if noise { (i as f64, 1e-13) } else { (i as f64, if i == 1 { 1.0 } else { 0.0 }) };
+            let x = if !noise && i == 2 { 1.0 } else { x };
+            PolyVertex { p: Vec2::new(x, 0.0), bulge, start_width: 0.0, end_width: 0.0 }
+        };
+        let poly = LwPolyline { vertices: (0..n).map(vertex).collect(), closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let mut b = Block::new("N");
+        b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+        d.blocks.insert("N".into(), std::sync::Arc::new(b));
+        let at = Insert { block: "N".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+        let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+        assert_eq!(r["handles"].as_array().unwrap().len(), 1, "noise {noise}");
+        assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::LwPolyline(_)), "noise {noise}");
+    }
+}
+
 /// An open polyline whose only bulge is on its last vertex has no arc: a stretched reference copies
 /// it whole, as one polyline, however many vertices it has.
 #[test]

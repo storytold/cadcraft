@@ -21,11 +21,18 @@ pub(crate) fn splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
     p.vertices.iter().any(|v| v.bulge != 0.0) && p.const_width == 0.0 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0)
 }
 
-/// Whether [`stretched_pieces`] splits polyline `p` and one of its arc segments is in use: an open
-/// polyline ignores the bulge of its last vertex, so with that alone it splits into lines only.
+/// Whether [`stretched_pieces`] splits polyline `p` and at least one of its segments is a real arc,
+/// as [`Polyline::segments`] makes them: an open polyline ignores the bulge of its last vertex, and
+/// a bulge that is tiny, not finite, or on a segment of no length or sweep is a straight segment.
+/// Without an arc the splitting only turns the polyline into lines.
 pub(crate) fn arc_splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
-    let used = if p.closed { p.vertices.len() } else { p.vertices.len().saturating_sub(1) };
-    splits_when_stretched(p) && p.vertices.iter().take(used).any(|v| v.bulge != 0.0)
+    let n = p.vertices.len();
+    let used = if p.closed { n } else { n.saturating_sub(1) };
+    splits_when_stretched(p)
+        && (0..used).any(|i| match (p.vertices.get(i), p.vertices.get((i + 1) % n)) {
+            (Some(v), Some(w)) => cadcraft_geom::bulge_to_arc(v.p, w.p, v.bulge).is_some(),
+            _ => false,
+        })
 }
 
 /// The pieces of block object `be` placed by `m`, a transform that stretches unevenly (a block
