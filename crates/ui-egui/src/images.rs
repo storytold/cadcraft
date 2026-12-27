@@ -1,11 +1,16 @@
-//! Dockable raster image manager. Geometry changes and file reads go through engine commands.
+//! Dockable raster image manager. Geometry changes go through engine commands; file probes run asynchronously.
 
+use std::sync::Arc;
+
+use cadcraft_engine::cmd::{ImageReference, image_references};
 use cadcraft_engine::doc::{EntityKind, Handle};
 use egui::RichText;
 use serde_json::{Value, json};
 
 use crate::docking::Panel;
 use crate::{CadApp, Pick};
+
+mod status;
 
 /// IMAGE (without JSON parameters) opens the palette. The automation command still lists files.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -15,49 +20,23 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     None
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Row {
-    name: String,
-    path: String,
-    status: String,
-    references: usize,
-    pixels: Option<[u32; 2]>,
-}
+type Rows = ((u64, u64), f64, Arc<Vec<ImageReference>>);
 
-type Rows = ((u64, u64), f64, std::sync::Arc<Vec<Row>>);
-
-/// List the file references of the whole drawing, as in the author's earlier CADCraft manager (Dievartis/cadcraft).
-fn rows(app: &mut CadApp, ui: &egui::Ui) -> std::sync::Arc<Vec<Row>> {
+/// Count references from the in-memory drawing, as in the author's earlier CADCraft manager (Dievartis/cadcraft).
+/// The independent file status probe never delays selection, editing or a repaint.
+fn rows(app: &CadApp, ui: &egui::Ui) -> Arc<Vec<ImageReference>> {
     let Ok(st) = app.session.state() else { return Default::default() };
     let key = (st.uid, st.revision);
     let id = egui::Id::unique("raster-image-rows");
     let now = ui.input(|i| i.time);
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     if let Some((cached, refreshed, rows)) = ui.data(|d| d.get_temp::<Rows>(id))
         && cached == key
         && now - refreshed < 1.0
     {
         return rows;
     }
-    let Ok(result) = app.session.execute("image", &json!({})) else { return Default::default() };
-    let Some(items) = result.get("images").and_then(Value::as_array) else { return Default::default() };
-    let rows = std::sync::Arc::new(
-        items
-            .iter()
-            .filter_map(|item| {
-                Some(Row {
-                    name: item.get("name")?.as_str()?.to_string(),
-                    path: item.get("path")?.as_str()?.to_string(),
-                    status: item.get("status")?.as_str()?.to_string(),
-                    references: item.get("references").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
-                    pixels: item
-                        .get("pixels")
-                        .and_then(Value::as_array)
-                        .and_then(|p| Some([u32::try_from(p.first()?.as_u64()?).ok()?, u32::try_from(p.get(1)?.as_u64()?).ok()?])),
-                })
-            })
-            .collect::<Vec<_>>(),
-    );
+    // Refresh loaded pixel dimensions too: the raster cache can change without an edit.
+    let rows = Arc::new(image_references(&st.doc));
     ui.data_mut(|d| d.insert_temp(id, (key, now, rows.clone())));
     rows
 }
@@ -67,6 +46,7 @@ fn status_label(status: &str) -> &str {
         "Loaded" => crate::tl!("Loaded"),
         "Not Found" => crate::tl!("Not Found"),
         "Not loaded" => crate::tl!("Not loaded"),
+        "Not checked" => crate::tl!("Not checked"),
         _ => status,
     }
 }
@@ -158,6 +138,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     ui.data_mut(|d| d.insert_temp(sizing_id, sizing.clone()));
     let rows = rows(app, ui);
+    let host = app.session.try_state().and_then(|st| st.path.clone());
+    let files = status::files(ui, uid, host, &rows);
+    let row_status = |row: &ImageReference| status::row_status(row, files.as_deref());
     let search_id = egui::Id::unique("raster-image-search");
     let mut search = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
     let selected_id = egui::Id::unique("raster-image-selection");
@@ -186,7 +169,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     let query = search.to_lowercase();
-    let visible = |r: &Row| query.is_empty() || r.name.to_lowercase().contains(&query) || r.path.to_lowercase().contains(&query);
+    let visible = |r: &ImageReference| query.is_empty() || r.name.to_lowercase().contains(&query) || r.path.to_lowercase().contains(&query);
     if !selected.as_ref().is_some_and(|(id, path)| *id == uid && rows.iter().any(|r| &r.path == path && visible(r))) {
         selected = rows.iter().find(|r| visible(r)).map(|r| (uid, r.path.clone()));
     }
@@ -238,7 +221,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.add(egui::TextEdit::singleline(&mut search).hint_text(crate::tl!("Search images..."))).labelled_by(label.id);
     ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
     let query = search.to_lowercase();
-    let visible = |r: &Row| query.is_empty() || r.name.to_lowercase().contains(&query) || r.path.to_lowercase().contains(&query);
+    let visible = |r: &ImageReference| query.is_empty() || r.name.to_lowercase().contains(&query) || r.path.to_lowercase().contains(&query);
     let previous = selected.clone();
     ui.separator();
     let tokens = crate::theme::Tokens::get();
@@ -252,8 +235,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             if ui.selectable_label(selected.as_ref().is_some_and(|(_, path)| path == &row.path), name).clicked() {
                 selected = Some((uid, row.path.clone()));
             }
-            let color = if row.status == "Loaded" { tokens.text } else { tokens.warn };
-            ui.label(RichText::new(status_label(&row.status)).color(color));
+            let status = row_status(row);
+            let color = if matches!(status, "Loaded" | "Not checked") { tokens.text } else { tokens.warn };
+            ui.label(RichText::new(status_label(status)).color(color));
             ui.label(row.references.to_string());
             ui.label(row.pixels.map_or("—".to_string(), |p| format!("{} × {}", p[0], p[1])));
             ui.end_row();
@@ -285,7 +269,8 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.label(RichText::new(crate::tl!("File reference")).strong());
     ui.label(crate::tl!("Path:"));
     ui.label(&row.path);
-    ui.label(crate::tf!("Status: {status}", status = status_label(&row.status)));
+    let status = ui.label(crate::tf!("Status: {status}", status = status_label(row_status(row))));
+    ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
     ui.label(crate::i18n::count(row.references as u64, "{n} reference", "{n} references"));
     if pick == ImageSelection::Multiple {
         editor_epoch(ui, None);
@@ -626,6 +611,31 @@ mod tests {
         assert!(brightness(harness.state()) > initial);
         harness.state_mut().run("undo", json!({})).unwrap();
         assert_eq!(brightness(harness.state()), initial);
+    }
+
+    #[test]
+    fn image_manager_lists_loaded_placements_before_any_file_probe() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let image = cadcraft_engine::doc::Image { name: "Map".into(), path: "map.png".into(), ..Default::default() };
+        app.session.add_entity(EntityKind::Image(image.clone())).unwrap();
+        app.session.add_entity(EntityKind::Image(image)).unwrap();
+        let raster = cadcraft_engine::doc::Raster::new(2, 1, vec![255; 8]).unwrap();
+        app.session.doc_mut().unwrap().rasters.insert("map.png", Arc::new(raster));
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let refs = rows(&app, ui);
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0].references, 2);
+            assert_eq!(refs[0].pixels, Some([2, 1]));
+            assert_eq!(status::row_status(&refs[0], None), "Loaded");
+        });
+        output.textures_delta.clear();
+
+        let report = app.run("image", json!({})).unwrap();
+        assert_eq!(report["images"][0]["references"], json!(2));
+        assert_eq!(report["images"][0]["status"], json!("Loaded"));
+        assert_eq!(report["images"][0]["pixels"], json!([2, 1]));
     }
 
     #[test]

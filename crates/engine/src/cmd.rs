@@ -21,6 +21,7 @@ mod griphot;
 pub(crate) mod groups;
 pub(crate) mod hatch;
 mod image;
+pub use image::{ImageReference, image_file_found_at, image_references};
 pub(crate) mod inquiry;
 pub use inquiry::hatch_area;
 pub mod interface;

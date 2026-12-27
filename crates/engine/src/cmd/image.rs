@@ -809,39 +809,56 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
 }
 
-fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
-    let host = s.state()?.path.clone();
-    let d = s.doc()?;
-    // Per file: its definition name and how many images show it.
+/// One referenced raster file, derived exclusively from the in-memory drawing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageReference {
+    pub name: String,
+    pub path: String,
+    pub references: usize,
+    pub pixels: Option<[u32; 2]>,
+}
+
+/// The file references and their loaded pixels, without touching the filesystem.
+pub fn image_references(d: &Drawing) -> Vec<ImageReference> {
     let mut uses: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
     for i in images(d) {
         uses.entry(i.path.as_str()).or_insert((i.name.as_str(), 0)).1 += 1;
     }
-    let rows: Vec<Value> = paths(d)
-        .iter()
+    paths(d)
+        .into_iter()
         .map(|path| {
             let (name, references) = uses.get(path.as_str()).copied().unwrap_or_default();
-            let mut row = describe(d, path, host.as_deref());
-            row["name"] = json!(name);
-            row["references"] = json!(references);
-            row
+            let pixels = d.rasters.get(&path).map(|r| [r.width(), r.height()]);
+            ImageReference { name: name.to_string(), path, references, pixels }
+        })
+        .collect()
+}
+
+/// Resolve an image through the same drawing-relative search and read roots as IMAGE.
+/// This can touch network drives; the UI calls it on a background thread.
+pub fn image_file_found_at(path: &str, host: Option<&str>) -> Option<String> {
+    super::blocks::xref::find_file(path, host).map(|f| f.to_string_lossy().into_owned())
+}
+
+fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
+    let host = s.state()?.path.clone();
+    let rows: Vec<Value> = image_references(s.doc()?)
+        .into_iter()
+        .map(|row| {
+            let found_at = image_file_found_at(&row.path, host.as_deref());
+            let status = match (row.pixels, &found_at) {
+                (Some(_), _) => "Loaded",
+                (None, None) => "Not Found",
+                // The file is there but could not be read as an image.
+                (None, Some(_)) => "Not loaded",
+            };
+            json!({
+                "name": row.name, "path": row.path, "references": row.references,
+                "foundAt": found_at, "status": status, "pixels": row.pixels
+            })
         })
         .collect();
     Ok(json!({ "images": rows }))
-}
-
-/// The state of image file `path` of drawing `d` (saved at `host`): where it is and whether its
-/// pixels are loaded.
-fn describe(d: &Drawing, path: &str, host: Option<&str>) -> Value {
-    let loaded = d.rasters.get(path);
-    let found_at = super::blocks::xref::find_file(path, host).map(|f| f.to_string_lossy().into_owned());
-    let status = match (loaded, &found_at) {
-        (Some(_), _) => "Loaded",
-        (None, None) => "Not Found",
-        // The file is there but could not be read as an image.
-        (None, Some(_)) => "Not loaded",
-    };
-    json!({ "path": path, "foundAt": found_at, "status": status, "pixels": loaded.map(|r| json!([r.width(), r.height()])) })
 }
 
 // ---------------- image position lock ----------------
