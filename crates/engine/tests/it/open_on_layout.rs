@@ -377,6 +377,37 @@ fn a_pending_fit_follows_a_renamed_sheet_through_undo_and_redo() {
 }
 
 #[test]
+fn undoing_a_swap_of_sheet_names_keeps_each_view_and_its_pending_fit() {
+    use serde_json::json;
+
+    let mut s = pending_sheet();
+    s.execute("undo", &json!({"mode": "begin"})).unwrap();
+    for (from, to) in [("A", "Temp"), ("B", "A"), ("Temp", "B")] {
+        s.execute("layout.rename", &json!({"from": from, "to": to})).unwrap();
+    }
+    s.execute("undo", &json!({"mode": "end"})).unwrap();
+    assert_eq!(s.layout_space(), Space::Paper("B".into()));
+
+    s.undo().unwrap();
+    assert_eq!(s.layout_space(), Space::Paper("A".into()));
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    s.execute("layout.set", &json!({"name": "B"})).unwrap();
+    assert_eq!(paper(&s), B);
+    assert!(!s.state().unwrap().first_frame_fit_pending());
+
+    // Redo with the other sheet current. Its stored viewport must stay with it.
+    s.redo().unwrap();
+    assert_eq!(s.layout_space(), Space::Paper("A".into()));
+    assert_eq!(paper(&s), B);
+    assert!(!s.state().unwrap().first_frame_fit_pending());
+    s.execute("layout.set", &json!({"name": "B"})).unwrap();
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    s.fit_on_first_frame().unwrap();
+    let sheet = cadcraft_render::paper::sheet(s.doc().unwrap(), "B").unwrap();
+    assert!(paper(&s).1 / 3.0 >= sheet.size.x);
+}
+
+#[test]
 fn the_block_editor_cannot_consume_the_host_drawings_pending_fit() {
     use cadcraft_engine::blockedit::CURRENT_DRAWING;
     use serde_json::json;

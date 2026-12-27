@@ -100,8 +100,12 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 
 To fit the entire model when opening drawings, call `engine.execute` with
 `{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.
-Use `0` (the default) to restore the saved model view when available. Layouts keep their
-sheet views. With the option on, the desktop fits Model at its actual canvas size the
+Use `0` (the default) to restore the saved model view when available. With either value,
+a layout keeps its saved sheet view. When the file has no view for that sheet, OPEN
+reports `saved_view: false`. The desktop fits the visible content again when it knows
+the canvas size, unless you already changed the view.
+
+With the option on, the desktop fits Model at its actual canvas size the
 first time it is shown. If no model geometry has bounds after loading references or
 repairing the drawing, a usable saved view is kept. Saving writes the current view, so
 saving immediately after a fit replaces the previous saved view with the fitted one.

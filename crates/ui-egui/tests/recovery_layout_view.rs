@@ -186,6 +186,28 @@ fn control_opens_fit_the_model_on_the_real_canvas() {
     }
 }
 
+#[test]
+fn control_opens_keep_saved_sheet_views_and_fit_provisional_ones_on_the_real_canvas() {
+    install_io();
+    let dir = TempDir::new("control-open-layout");
+    for (name, saved) in [("sheet", true), ("plain", false)] {
+        let path = dir.file(&format!("{name}.dxf"), name.as_bytes());
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.session.viewport_px = (2000.0, 200.0);
+        let ctx = context();
+        let (req, _reply) = ControlRequest::new("app.open", json!({"path": path}));
+        let Outcome::Done(r) = handle(&mut app, &ctx, &req) else { panic!("expected a reply") };
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["saved_view"], saved, "{r}");
+        first_frame(&mut app, &ctx);
+        if saved {
+            assert_sheet_view_on_first_frame(&app);
+        } else {
+            assert_line_fitted_on_first_frame(&app);
+        }
+    }
+}
+
 /// After the first frame: the canvas was drawn and took its first-frame fit, and the shown tab is
 /// layout B with the sheet view the file holds.
 fn assert_sheet_view_on_first_frame(app: &CadApp) {

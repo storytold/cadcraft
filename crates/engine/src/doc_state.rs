@@ -197,21 +197,39 @@ impl DocState {
         self.doc = doc;
         self.expire_names();
     }
-    /// A first-frame fit belongs to the same layout as the view it will replace.
+    /// A first-frame fit belongs to the same tab as the view it will replace.
+    fn view_spaces_mut(&mut self) -> impl Iterator<Item = &mut Space> {
+        std::iter::once(&mut self.space).chain(&mut self.first_frame_fits).chain(self.views.iter_mut().map(|(sp, _)| sp))
+    }
+
     pub(crate) fn rename_layout_view(&mut self, from: &Space, to: Space) {
-        for space in self.views.iter_mut().map(|(sp, _)| sp).chain(&mut self.first_frame_fits) {
+        for space in self.view_spaces_mut() {
             if *space == *from {
-                *space = to.clone();
+                space.clone_from(&to);
             }
-        }
-        if self.space == *from {
-            self.space = to;
         }
     }
 
     /// Undo/redo can rename a sheet even while another tab is shown. Follow
     /// the current tab and any sheet still waiting for its first paint.
     pub(crate) fn follow_layout(&mut self, before: &Drawing) {
+        if before.layouts.iter().map(|l| &l.name).eq(self.doc.layouts.iter().map(|l| &l.name)) {
+            return;
+        }
+        // A group of renames can swap two names. When the same tabs are still
+        // in place, translate every view once, using its position before Undo.
+        if before.layouts.iter().map(|l| l.tab_order).eq(self.doc.layouts.iter().map(|l| l.tab_order)) {
+            let after = Arc::clone(&self.doc);
+            for space in self.view_spaces_mut() {
+                if let Space::Paper(name) = space
+                    && let Some(i) = before.layouts.position_by_name(name)
+                    && *name != after.layouts[i].name
+                {
+                    name.clone_from(&after.layouts[i].name);
+                }
+            }
+            return;
+        }
         let current = (!self.first_frame_fit_pending()).then(|| self.space.clone());
         for from in self.first_frame_fits.clone().into_iter().chain(current) {
             let Space::Paper(name) = &from else { continue };
