@@ -8,6 +8,9 @@ use cadcraft_engine::grips::GripMode;
 use cadcraft_io::{SaveOptions, Version};
 use serde_json::json;
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
 fn reopened(d: &Drawing, version: Version) -> Drawing {
     let bytes = cadcraft_io::write_with(d, "text.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
     cadcraft_io::read(&bytes, "text.dwg").unwrap()
@@ -30,7 +33,6 @@ fn same_geometry(a: &Drawing, b: &Drawing) {
 fn rejected_dwg_save_keeps_existing_file_and_unsaved_drawing() {
     cadcraft_io::dwg_worker::allow_in_process();
     use cadcraft_engine::cmd::file::{IoHooks, set_io};
-    use std::io::Write;
 
     set_io(IoHooks {
         read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
@@ -40,10 +42,8 @@ fn rejected_dwg_save_keeps_existing_file_and_unsaved_drawing() {
     let mut s = Session::new();
     let saved = s.state().unwrap().saved.clone();
     let previous_bytes = cadcraft_io::write(s.doc().unwrap(), "previous.dwg").unwrap();
-    let path = std::env::temp_dir().join(format!("cadcraft-text-rejected-save-{}.dwg", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-    file.write_all(&previous_bytes).unwrap();
-    drop(file);
+    let dir = temp_dir::TempDir::new("text-rejected-save");
+    let path = dir.file("text.dwg", &previous_bytes);
     s.execute("text", &json!({"at": [12, 7], "text": "AB", "height": 3})).unwrap();
     let handle = s.doc().unwrap().model.iter().next().unwrap().handle;
     s.doc_mut()
@@ -55,9 +55,8 @@ fn rejected_dwg_save_keeps_existing_file_and_unsaved_drawing() {
         })
         .unwrap();
     let before = s.doc().unwrap().clone();
-    let result = s.execute("saveas", &json!({"path": path.to_str().unwrap()}));
+    let result = s.execute("saveas", &json!({"path": path}));
     let actual_bytes = std::fs::read(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
     let error = result.unwrap_err();
     assert!(error.to_string().contains("second alignment point"), "{error}");
     assert_eq!(actual_bytes, previous_bytes);
