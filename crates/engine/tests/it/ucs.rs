@@ -3,7 +3,7 @@
 //! UCSICON, paper space's own UCS, undo, and hostile input.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, HVal, Space};
+use cadcraft_engine::doc::{Common, EntityKind, HVal, Space, Viewport, ViewportUcs};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::ucs::UcsFrame;
 use serde_json::{Value, json};
@@ -739,6 +739,72 @@ fn deleting_a_named_ucs_clears_it_in_every_space() {
     // The axes stay.
     s.execute("layout.set", &json!({"name": "Model"})).unwrap();
     assert!(near3(s.ucs().x, Vec3::new(0.0, 1.0, 0.0)));
+}
+
+/// Renaming a named UCS keeps it current in model space and in every layout, and in the UCS
+/// Previous histories. With the old name left there, a save and reopen found no UCS of that name
+/// and the current one came back unnamed.
+#[test]
+fn renaming_a_named_ucs_keeps_it_current() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut s = session();
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    for space in ["Model", &layout] {
+        s.execute("layout.set", &json!({"name": space})).unwrap();
+        turned(&mut s);
+        if space == "Model" {
+            typed(&mut s, &["ucs na s SITE"]);
+        }
+        // SITE is in the history, then current.
+        typed(&mut s, &["ucs na r SITE", "ucs w", "ucs na r SITE"]);
+    }
+    s.execute("rename", &json!({"table": "ucs", "from": "site", "to": "PLOT"})).unwrap();
+    let current = |d: &cadcraft_engine::doc::Drawing| [Space::Model, Space::Paper(layout.clone())].map(|sp| cadcraft_engine::ucs::current(d, &sp).1);
+    assert_eq!(current(s.doc().unwrap()), ["PLOT", "PLOT"]);
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+        assert_eq!(current(&back), ["PLOT", "PLOT"], "{name}");
+    }
+    for space in ["Model", &layout] {
+        s.execute("layout.set", &json!({"name": space})).unwrap();
+        typed(&mut s, &["ucs p", "ucs p"]);
+        assert_eq!(s.ucs_named().1, "PLOT", "UCS Previous in {space}");
+    }
+}
+
+/// A layout viewport's own UCS, and the one it is based on, are still named after RENAME: the old
+/// names are not in the UCS table, so a save dropped them.
+#[test]
+fn renaming_a_ucs_keeps_it_in_viewports() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut s = session();
+    turned(&mut s);
+    typed(&mut s, &["ucs na s SITE", "ucs na s BASE"]);
+    let ucs = ViewportUcs {
+        origin: Vec3::ZERO,
+        x_axis: Vec3::new(0.0, 1.0, 0.0),
+        y_axis: Vec3::new(-1.0, 0.0, 0.0),
+        elevation: 0.0,
+        ortho: 1,
+        named: Some("Site".into()),
+        base: Some("BASE".into()),
+    };
+    let view = Viewport { width: 50.0, height: 50.0, id: 2, ucs_per_viewport: true, ucs: Some(ucs), ..Viewport::default() };
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    s.doc_mut().unwrap().add(&Space::Paper(layout), Common::default(), EntityKind::Viewport(view)).unwrap();
+    for (from, to) in [("SITE", "PLOT"), ("BASE", "ROAD")] {
+        s.execute("rename", &json!({"table": "ucs", "from": from, "to": to})).unwrap();
+    }
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+        let names: Vec<_> = back.layouts[0]
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { v.ucs.as_ref() } else { None })
+            .map(|u| (u.named.as_deref(), u.base.as_deref()))
+            .collect();
+        assert!(names.contains(&(Some("PLOT"), Some("ROAD"))), "{name}: {names:?}");
+    }
 }
 
 /// The origin prompt offers the origin in the UCS's own terms (0,0,0), so Enter, or the default

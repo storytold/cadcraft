@@ -162,6 +162,20 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     let current = match table {
         "mleaderstyle" => "CMLEADERSTYLE",
         "tablestyle" => "CTABLESTYLE",
+        "ucs" => {
+            crate::cmd::ucs::follow_rename(d, &old, &to);
+            // A layout viewport names its own UCS and the one an orthographic UCS is based on.
+            let is = |n: &Option<String>| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&old));
+            let uses = |k: &EntityKind| matches!(k, EntityKind::Viewport(v) if v.ucs.as_ref().is_some_and(|u| is(&u.named) || is(&u.base)));
+            let fix = |k: &mut EntityKind| {
+                if let EntityKind::Viewport(v) = k
+                    && let Some(u) = &mut v.ucs
+                {
+                    [&mut u.named, &mut u.base].into_iter().filter(|n| is(n)).for_each(|n| *n = Some(to.clone()));
+                }
+            };
+            return repoint(d, &uses, &fix);
+        }
         _ => return Ok(()),
     };
     if d.header.str(current, "Standard").eq_ignore_ascii_case(&old) {
