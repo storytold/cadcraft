@@ -196,6 +196,10 @@ pub struct CanvasState {
     /// the grip under the cursor with the time it got there.
     grip_tip: Option<(Handle, usize)>,
     grip_rest: Option<((Handle, usize), f64)>,
+    /// The grip whose menu was closed with the cursor on it: it stays closed until the cursor leaves.
+    grip_dismissed: Option<(Handle, usize)>,
+    /// This pass's Esc closed the hover grip menu: the command line leaves it alone.
+    pub(crate) esc_taken: bool,
     /// Dynamic block grips of the selection (cached), the one being dragged, and the list grip
     /// whose choices are open (and whether it opened this frame).
     pub(crate) dyn_grips: crate::dyngrips::Cache,

@@ -639,6 +639,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(_) => {}
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
+                // This Esc closed the hover grip menu; the selection stays.
+                Key::Escape if std::mem::take(&mut app.canvas.esc_taken) => {}
                 // A held Esc's repeats reach no one: the window's cancel comes once per press.
                 // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
                 Key::Escape => {

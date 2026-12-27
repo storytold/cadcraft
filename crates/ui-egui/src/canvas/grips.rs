@@ -154,7 +154,18 @@ pub(super) fn grip_hover_menu(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, idle: bo
     let ctx = ui.ctx().clone();
     let id = egui::Id::unique("cc_grip_hover_menu");
     let (now, down) = ctx.input(|i| (i.time, i.pointer.any_down()));
-    let quiet = !app.session.prompting() && app.canvas.grip_menu.is_none() && app.canvas.dyn_menu.is_none();
+    app.canvas.esc_taken = false;
+    if app.canvas.grip_dismissed.is_some() && grip_at(app, xf, hover) != app.canvas.grip_dismissed {
+        app.canvas.grip_dismissed = None;
+    }
+    // Hot grips are being collected, or another menu or popup is up: no menu then.
+    let selection = app.session.selection();
+    let quiet = !app.session.prompting()
+        && !app.canvas.hot_grips.iter().any(|(h, _)| selection.contains(h))
+        && app.canvas.grip_menu.is_none()
+        && app.canvas.dyn_menu.is_none()
+        && app.canvas.cycle.is_none()
+        && !crate::framework::overlay_open(app, &ctx);
     if let Some(g) = app.canvas.grip_tip {
         // `idle` is false over the menu: it covers the canvas there.
         let on_menu = hover.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.id == id);
@@ -162,8 +173,17 @@ pub(super) fn grip_hover_menu(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, idle: bo
             app.canvas.grip_tip = None;
         }
     }
+    if let Some(g) = app.canvas.grip_tip
+        && !crate::keys::recording(&ctx)
+        && crate::framework::escape_pressed(&ctx)
+    {
+        app.canvas.grip_tip = None;
+        app.canvas.grip_dismissed = Some(g);
+        (app.canvas.esc_used, app.canvas.esc_taken) = (true, true);
+    }
     let ready = idle && quiet && !down && app.session.pending_window.is_none();
-    let under = if ready { grip_at(app, xf, hover).filter(|g| !grip_options(app, *g).is_empty()) } else { None };
+    let under =
+        if ready { grip_at(app, xf, hover).filter(|g| app.canvas.grip_dismissed != Some(*g) && !grip_options(app, *g).is_empty()) } else { None };
     app.canvas.grip_rest = match (app.canvas.grip_rest, under) {
         (Some((g, t)), Some(u)) if g == u => Some((g, t)),
         (_, u) => u.map(|u| (u, now)),

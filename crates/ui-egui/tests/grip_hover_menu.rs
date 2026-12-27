@@ -153,3 +153,61 @@ fn no_details_card_on_a_grip_with_a_menu() {
     wait(&mut h, 1.0);
     assert!(h.state().canvas.hover_details().is_some(), "the card still shows away from grips");
 }
+
+#[test]
+fn no_menu_while_a_grip_is_hot() {
+    let mut h = harness();
+    let other = screen(&h, Vec2::new(80.0, 70.0));
+    h.event(Event::PointerMoved(other));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: other, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+    }
+    h.run_steps(2);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert_eq!(h.state().canvas.hot_grips.len(), 1, "Shift+click made a grip hot");
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(!menu_open(&h));
+}
+
+#[test]
+fn no_menu_while_the_shortcut_menu_is_open() {
+    let mut h = harness();
+    let empty = screen(&h, Vec2::new(70.0, 30.0));
+    h.event(Event::PointerMoved(empty));
+    h.event(Event::PointerButton { pos: empty, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+    wait(&mut h, 0.6);
+    h.event(Event::PointerButton { pos: empty, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(egui::Popup::is_any_open(&h.ctx), "the shortcut menu is open");
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(!menu_open(&h));
+}
+
+#[test]
+fn esc_closes_only_the_menu_until_the_cursor_leaves_the_grip() {
+    let mut h = harness();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(menu_open(&h));
+    let selected = h.state().session.selection();
+    for pressed in [true, false] {
+        h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(2);
+    assert!(!menu_open(&h));
+    assert_eq!(h.state().session.selection(), selected, "the selection stays");
+    wait(&mut h, 1.0);
+    assert!(!menu_open(&h), "still on the grip");
+    let away = screen(&h, Vec2::new(50.0, 20.0));
+    h.event(Event::PointerMoved(away));
+    h.run_steps(2);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(menu_open(&h), "opens again after leaving");
+}
