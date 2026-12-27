@@ -122,6 +122,7 @@
 	Command History	命令行历史
 	Command Line	命令行
 	Command Line History Lines	命令行历史行数
+	Command Line Width	命令行宽度
 	Command Reference	命令参考
 	Commits	提交
 	Company	公司
@@ -1431,6 +1432,8 @@
 	Justify Text	文字对正
 	Number Text	文字编号
 	Change Text Case	更改文字大小写
+	Rotate Text in Place	原位旋转文字
+	Fit Text	调整文字宽度
 	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点

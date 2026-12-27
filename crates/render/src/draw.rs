@@ -22,7 +22,7 @@ pub(crate) fn common_layer(ctx: &Ctx, c: &cadcraft_doc::Common) -> u32 {
 /// [`common_layer`] for an object on layer `layer`.
 pub(crate) fn named_layer(ctx: &Ctx, layer: &str) -> u32 {
     let name = layer_drawn_on(ctx, layer);
-    ctx.d.layers.iter().position(|l| l.name.eq_ignore_ascii_case(name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
+    ctx.d.layers.position_by_name(name).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
 }
 
 /// When plotting: put what has been drawn and not yet claimed by a layer on `layer` (an index in
@@ -130,7 +130,10 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     let lw = if b.opts.lineweights { lw } else { 0.0 };
     // Stroke a run with the entity's linetype in colour `col`, laid out as `how` says.
     // `dots`: whether the dots of the pattern (zero-length dashes) are drawn.
-    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout, dots: bool| match lt.as_ref().filter(|_| b.opts.linetypes) {
+    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout, dots: bool| match lt
+        .as_ref()
+        .filter(|lt| b.opts.linetypes && (b.opts.text || !cadcraft_doc::library::is_soft_insulation(lt)))
+    {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
             let dashes = linetype::apply_as(pts, lt, ltscale, min, how, b);
@@ -703,7 +706,7 @@ fn draw_dimension(
 
 /// Draw a polyline with a linetype (None: continuous).
 pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Option<&cadcraft_doc::Linetype>, ltscale: f64, pts: &[Vec2]) {
-    match lt.filter(|_| b.opts.linetypes) {
+    match lt.filter(|lt| b.opts.linetypes && !cadcraft_doc::library::is_soft_insulation(lt)) {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
             for dash in linetype::apply(pts, lt, ltscale, min, b) {

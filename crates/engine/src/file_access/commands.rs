@@ -312,6 +312,8 @@ pub const NO_FILES: &[&str] = &[
     "justifytext",
     "tcase",
     "tcount",
+    "torient",
+    "textfit",
     "draworder",
     "draworder.front",
     "draworder.back",

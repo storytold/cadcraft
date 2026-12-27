@@ -110,3 +110,30 @@ fn a_model_plot_on_an_inch_sheet_takes_its_scale_in_inches() {
     type_in(&mut h, "Scale: drawing units", "12");
     assert_eq!(listed(&h), "1/4\" = 1'-0\"");
 }
+
+/// An SVG of a layout's whole sheet is drawn at 1:1, and the dialogs with the fit and the scale say
+/// so; not on another device, at 1:1, or over a plot window, which SVG scales (#5063).
+#[test]
+fn a_layout_on_an_svg_device_says_that_its_scale_does_not_apply() {
+    let said = |dialog: &str, device: &str, fit: bool, scale: f64, window: Option<[f64; 4]>| {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        app.run("pagesetup", json!({ "layout": "Layout1", "device": device, "scaleToFit": fit, "scale": scale })).unwrap();
+        if let Some(window) = window {
+            let page = &mut app.session.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            (page.plot_area, page.plot_window) = ("window".into(), window);
+        }
+        app.start(dialog);
+        harness(app).query_by_label_contains("SVG draws the sheet at 1:1").is_some()
+    };
+    for dialog in ["pagesetup", "plot"] {
+        assert!(said(dialog, "CADCraft SVG", false, 0.5, None), "{dialog}: scale");
+        assert!(said(dialog, "CADCraft SVG", true, 1.0, None), "{dialog}: fit");
+        assert!(!said(dialog, "CADCraft SVG", false, 1.0, None), "{dialog}: 1:1");
+        assert!(!said(dialog, "CADCraft PDF", false, 0.5, None), "{dialog}: PDF");
+        assert!(!said(dialog, "CADCraft SVG", true, 1.0, Some([1.0, 1.0, 5.0, 5.0])), "{dialog}: fitted window");
+    }
+    // With the fit off, a page setup keeps its window and scale; the Plot dialog plots the sheet.
+    assert!(!said("pagesetup", "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])));
+    assert!(said("plot", "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])));
+}
