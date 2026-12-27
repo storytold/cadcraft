@@ -110,3 +110,32 @@ fn a_rename_tells_linetypes_apart_by_their_spaces() {
         assert_eq!(named(&d.model), ["Third", kept], "renaming {from:?}");
     }
 }
+
+/// During REFEDIT a rename must not touch an object outside the working set that names another
+/// linetype, even one whose name differs only in spaces: the guard takes any copy of such an
+/// object for an edit, and refuses the command.
+#[test]
+fn a_rename_during_refedit_leaves_objects_on_a_space_padded_name_alone() {
+    let mut s = Session::new();
+    run(&mut s, "linetype", json!({ "load": "DASHED" }));
+    let line = |s: &mut Session, y: i32| {
+        let r = run(s, "line", json!({ "points": [[0, y], [10, y]] }));
+        s.set_selection(Vec::new());
+        cadcraft_doc::Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap()
+    };
+    let (inside, host) = (line(&mut s, 0), line(&mut s, 40));
+    run(&mut s, "block", json!({ "name": "B", "base": [0, 0], "handles": [inside.hex()], "keep": "delete" }));
+    let ins = run(&mut s, "insert", json!({ "name": "B", "at": [20, 0] }))["handle"].clone();
+    s.set_selection(Vec::new());
+    let d = s.doc_mut().unwrap();
+    let dashed = d.linetype("DASHED").unwrap().clone();
+    for name in ["Gap", " Gap "] {
+        d.linetypes.push(cadcraft_doc::Linetype { name: name.into(), ..dashed.clone() });
+    }
+    d.modify_entity(host, |e| e.common.linetype = " Gap ".into()).unwrap();
+    run(&mut s, "refedit", json!({ "handle": ins }));
+    run(&mut s, "rename", json!({ "table": "linetype", "from": "Gap", "to": "Third" }));
+    let d = s.doc().unwrap();
+    assert_eq!(d.entity(host).unwrap().common.linetype, " Gap ");
+    assert!(d.linetype("Third").is_some());
+}

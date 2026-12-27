@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::super::bad;
 use crate::cmd::blocks::block_entry;
-use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, linetypes_inside, override_name};
+use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, override_name};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -80,12 +80,25 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
         [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2].into_iter().for_each(fix);
     }
     d.mline_styles.iter_mut().flat_map(|t| t.elements.iter_mut()).for_each(|e| fix(&mut e.linetype));
-    // `linetypes_inside` trims the names in overrides, so this can take in an object too many;
-    // `repoint` compares each name in full.
-    let uses = |e: &Entity| std::iter::once(&e.common.linetype).chain(&linetypes_inside(e)).any(|n| n.trim().eq_ignore_ascii_case(from.trim()));
+    // Which objects `repoint` changes is decided with the same full-name comparison: an object
+    // taken in without a name to change would still be copied (`modify_entity`), and REFEDIT
+    // takes that for an edit outside its working set.
+    let override_is =
+        |v: &serde_json::Value| v.as_str().map(str::to_string).or_else(|| override_name(v)).is_some_and(|n| n.eq_ignore_ascii_case(from));
+    let overrides_use = |o: &serde_json::Map<String, serde_json::Value>| o.iter().any(|(k, v)| is_linetype_override(k) && override_is(v));
+    let uses = |e: &Entity| {
+        e.common.linetype.eq_ignore_ascii_case(from)
+            || super::super::blocks::object_attribs(e).iter().any(|a| a.props.linetype.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(from)))
+            || match &e.kind {
+                EntityKind::Dimension(dm) => overrides_use(&dm.overrides),
+                EntityKind::Leader(l) => overrides_use(&l.overrides),
+                EntityKind::MLine(m) => m.def.elements.iter().any(|el| el.linetype.eq_ignore_ascii_case(from)),
+                _ => false,
+            }
+    };
     let in_overrides = |o: &mut serde_json::Map<String, serde_json::Value>| {
         for (_, v) in o.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
-            if v.as_str().map(str::to_string).or_else(|| override_name(v)).is_some_and(|n| n.eq_ignore_ascii_case(from)) {
+            if override_is(v) {
                 *v = json!(to);
             }
         }
