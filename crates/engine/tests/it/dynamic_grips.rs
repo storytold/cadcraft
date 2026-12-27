@@ -94,6 +94,17 @@ fn a_grip_drag_previews_the_reference_and_takes_a_point_or_a_distance() {
     s.start_dyn_grip(h, 2, GripPart::End).unwrap();
     s.input(Input::Text("29".into())).unwrap();
     assert_eq!(width(&mut s, h), "30.0000");
+    // A relative point starts at the grip, wherever the last point was, also after a refused one.
+    for (refused, by, to) in [(None, "@2,0", "32.0000"), (Some("10,0"), "@-2,0", "30.0000")] {
+        s.cmdline("ID 500,600").unwrap();
+        s.start_dyn_grip(h, 2, GripPart::End).unwrap();
+        if let Some(p) = refused {
+            s.cmdline(p).unwrap();
+            assert!(s.running.is_some(), "{p} is refused");
+        }
+        s.cmdline(by).unwrap();
+        assert_eq!(width(&mut s, h), to, "{refused:?} {by}");
+    }
     // A list grip offers its choices instead; a grip that isn't there is refused.
     assert!(s.start_dyn_grip(h, 1, GripPart::At).is_err());
     assert!(s.start_dyn_grip(h, 2, GripPart::Base).is_err());

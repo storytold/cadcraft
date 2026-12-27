@@ -403,3 +403,100 @@ fn a_scale_copy_whose_measurement_overflows_is_refused_before_it_is_added() {
     assert!(s.running.is_none());
     assert_eq!(s.doc().unwrap().model.iter().count(), count);
 }
+
+/// A line from 0,0 to 10,0 with its end grip hot, after a point given somewhere else.
+fn hot_end() -> (Session, Handle) {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.set_selection(vec![a]);
+    typed(&mut s, &["ID", "50,60"]);
+    s.start_grip_edit(&[(a, grip_index(&s, a, 10.0, 0.0))]).unwrap();
+    (s, a)
+}
+
+#[test]
+fn a_relative_point_is_measured_from_the_grip() {
+    for (input, x, y) in [("@4,0", 14.0, 0.0), ("@5<90", 10.0, 5.0), ("@", 10.0, 0.0), ("4,0", 4.0, 0.0)] {
+        let (mut s, a) = hot_end();
+        typed(&mut s, &[input]);
+        let (p, q) = ends(&s, a);
+        assert!(near(p, 0.0, 0.0) && near(q, x, y), "{input}: {p:?} {q:?}");
+    }
+    // The other modes too: MOVE takes the whole line along.
+    let (mut s, a) = hot_end();
+    typed(&mut s, &["", "@4,3"]);
+    let (p, q) = ends(&s, a);
+    assert!(near(p, 4.0, 3.0) && near(q, 14.0, 3.0), "{p:?} {q:?}");
+}
+
+#[test]
+fn relative_copies_and_a_new_base_point_are_measured_from_the_base() {
+    // Each copy from the base, not from the copy before.
+    let (mut s, _) = hot_end();
+    typed(&mut s, &["C", "@0,5", "@0,7", ""]);
+    let got: Vec<Vec2> = lines(&s).into_iter().map(|(_, b)| b).collect();
+    assert!(got.len() == 3 && near(got[1], 10.0, 5.0) && near(got[2], 10.0, 7.0), "{got:?}");
+    // The new base is typed relative to the grip (11,1), and what follows is relative to it.
+    for to in ["15,4", "@4,3"] {
+        let (mut s, a) = hot_end();
+        typed(&mut s, &["B", "@1,1", to]);
+        assert!(near(ends(&s, a).1, 14.0, 3.0), "{to}: {:?}", ends(&s, a));
+    }
+    // A Z typed with the base point stays, for the points after a copy too.
+    let (mut s, _) = hot_end();
+    typed(&mut s, &["B", "3,0,5", "C", "@1,0"]);
+    assert_eq!(s.last_point3(), Vec3::new(3.0, 0.0, 5.0));
+}
+
+#[test]
+fn a_relative_point_after_a_refused_one_or_a_reference_is_measured_from_the_base() {
+    // A point in line with the segment makes no arc.
+    let mut s = Session::new();
+    let h = pline(&mut s, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false);
+    s.set_selection(vec![h]);
+    let mid = grip_index(&s, h, 5.0, 0.0);
+    s.start_grip_edit(&[(h, mid)]).unwrap();
+    typed(&mut s, &["V", "8,0"]);
+    assert!(s.running.is_some() && vertices(&s, h)[0].1 == 0.0, "refused: {:?}", s.log);
+    typed(&mut s, &["@0,3"]);
+    assert!(near(s.grips_of(h).unwrap()[mid], 5.0, 3.0), "{:?}", s.grips_of(h));
+    // ROTATE, Reference: the angle between two points is 0, the new one points straight up from
+    // the base, so the line hangs down from it.
+    let (mut s, a) = hot_end();
+    typed(&mut s, &["", "", "R", "20,20", "@5,0", "@0,5"]);
+    assert!(near(ends(&s, a).0, 10.0, -10.0), "{:?}", ends(&s, a));
+}
+
+#[test]
+fn a_grip_picked_in_the_typed_command_is_what_relative_points_start_from() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.set_selection(vec![a]);
+    // The pick is a hair off the grip.
+    typed(&mut s, &["GRIP", "10.001,0", "", "@4,0"]);
+    assert!(near(ends(&s, a).1, 14.0, 0.0), "{:?}", ends(&s, a));
+}
+
+#[test]
+fn relative_points_on_viewport_and_dimension_grips_start_from_the_grip() {
+    // The dimension line of a linear dimension, 30 up, goes 15 further.
+    let mut s = Session::new();
+    let r = s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [100, 0], "at": [50, 30]})).unwrap();
+    let h = Handle::parse_hex(r.get("handle").unwrap_or(&r["handles"][0]).as_str().unwrap()).unwrap();
+    let grip = s.grips_of(h).unwrap().iter().position(|g| (g.y - 30.0).abs() < 1e-9).unwrap();
+    typed(&mut s, &["ID", "500,600"]);
+    s.start_grip_edit(&[(h, grip)]).unwrap();
+    typed(&mut s, &["@0,15"]);
+    assert!((s.grips_of(h).unwrap()[grip].y - 45.0).abs() < 1e-9, "{:?}", s.grips_of(h));
+
+    // A corner of a paper space viewport.
+    let mut s = Session::new();
+    typed(&mut s, &["LAYOUT", "S", "Layout1"]);
+    let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [120, 90] })).unwrap();
+    let h = Handle::parse_hex(r["viewports"][0].as_str().unwrap()).unwrap();
+    let corner = grip_index(&s, h, 120.0, 90.0);
+    typed(&mut s, &["ID", "500,600"]);
+    s.start_grip_edit(&[(h, corner)]).unwrap();
+    typed(&mut s, &["@10,5"]);
+    assert!(near(s.grips_of(h).unwrap()[corner], 130.0, 95.0), "{:?}", s.grips_of(h));
+}

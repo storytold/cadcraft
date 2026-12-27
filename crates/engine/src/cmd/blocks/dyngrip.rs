@@ -183,7 +183,8 @@ impl Interactive for DynGripEdit {
             Input::Enter | Input::Cancel => return Ok(Step::Done),
             _ => return Err(EngineError::Other("Requires a point.".into())),
         };
-        drag(s, self.handle, self.node, self.part, to).map_err(EngineError::Other)?;
+        // After a refused point the next one is measured from the grip again.
+        drag(s, self.handle, self.node, self.part, to).inspect_err(|_| s.set_last_point(self.from)).map_err(EngineError::Other)?;
         Ok(Step::Done)
     }
 
@@ -248,7 +249,8 @@ impl Session {
         }
         let label = if g.shape == GripShape::Rotation { "** ROTATE **" } else { "** STRETCH **" };
         let stops = dynblock::grip_stops(self.doc()?, handle, node, part);
-        let edit = DynGripEdit { handle, node, part, from: g.at, property: g.property, shape: g.shape, stops };
+        let from = g.at;
+        let edit = DynGripEdit { handle, node, part, from, property: g.property, shape: g.shape, stops };
         let machine = crate::guard::Guarded::wrap(Box::new(edit));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
@@ -256,6 +258,7 @@ impl Session {
         self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
+        self.set_last_point(from);
         self.echo(label);
         Ok(())
     }

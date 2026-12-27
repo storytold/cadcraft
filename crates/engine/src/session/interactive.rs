@@ -481,8 +481,13 @@ impl Session {
     /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
     /// a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
-        self.last_point = p;
-        self.last_point_z = (p, 0.0);
+        self.set_last_point3(p.to3(0.0));
+    }
+
+    /// Make `p` LASTPOINT with its Z: the grip a grip edit starts from.
+    pub(crate) fn set_last_point3(&mut self, p: Vec3) {
+        self.last_point = p.xy();
+        self.last_point_z = (p.xy(), p.z);
     }
 
     /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).

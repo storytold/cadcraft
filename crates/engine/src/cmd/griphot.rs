@@ -51,6 +51,8 @@ pub(crate) struct GripEdit {
     targets: Vec<Handle>,
     base: Vec2,
     base_z: Option<f64>,
+    /// `base` with its Z: what `@` is measured from.
+    origin: Vec3,
     mode: GripMode,
     copy: bool,
     ask: Ask,
@@ -95,6 +97,7 @@ impl GripEdit {
             targets: Vec::new(),
             base: Vec2::ZERO,
             base_z: None,
+            origin: Vec3::ZERO,
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
@@ -125,6 +128,7 @@ impl GripEdit {
         if self.hot.is_empty() {
             self.base = p;
             self.base_z = z;
+            self.origin = p.to3(z.filter(|z| z.is_finite()).unwrap_or(0.0));
             self.targets.push(h);
             self.targets.extend(s.selection().into_iter().filter(|x| *x != h && shown(s, *x)));
         } else if !self.targets.contains(&h) {
@@ -424,6 +428,50 @@ impl GripEdit {
         }
         Ok(Step::Continue)
     }
+
+    /// Take the answer to the prompt.
+    fn answer(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.picking {
+            return match i {
+                Input::Point(p) => {
+                    let found = Self::grips_at(s, p);
+                    if found.is_empty() {
+                        return Err(other("No grip of a selected object there."));
+                    }
+                    for g in found {
+                        self.add_hot(s, g)?;
+                    }
+                    Ok(Step::Continue)
+                }
+                Input::Enter if !self.hot.is_empty() => {
+                    self.picking = false;
+                    s.echo(self.label());
+                    Ok(Step::Continue)
+                }
+                Input::Enter => Ok(Step::Done),
+                _ => Err(other("Requires a point on a grip.")),
+            };
+        }
+        match self.ask {
+            Ask::Mode => self.mode_input(s, i),
+            Ask::Base => match i {
+                Input::Point(p) => {
+                    self.base = p;
+                    self.base_z = None;
+                    self.origin = p.to3(s.point_z);
+                    self.ask = Ask::Mode;
+                    Ok(Step::Continue)
+                }
+                Input::Enter => {
+                    self.ask = Ask::Mode;
+                    Ok(Step::Continue)
+                }
+                _ => Err(other("Requires a point.")),
+            },
+            Ask::Action(a) => self.action_input(s, a, i),
+            _ => self.reference_input(s, i),
+        }
+    }
 }
 
 impl Interactive for GripEdit {
@@ -491,45 +539,14 @@ impl Interactive for GripEdit {
     }
 
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        if self.picking {
-            return match i {
-                Input::Point(p) => {
-                    let found = Self::grips_at(s, p);
-                    if found.is_empty() {
-                        return Err(other("No grip of a selected object there."));
-                    }
-                    for g in found {
-                        self.add_hot(s, g)?;
-                    }
-                    Ok(Step::Continue)
-                }
-                Input::Enter if !self.hot.is_empty() => {
-                    self.picking = false;
-                    s.echo(self.label());
-                    Ok(Step::Continue)
-                }
-                Input::Enter => Ok(Step::Done),
-                _ => Err(other("Requires a point on a grip.")),
-            };
+        let step = self.answer(s, i);
+        // The next point is measured from the base again, not from the one just given (a copy, a
+        // reference point, the pick of a grip, a point that was refused). The second reference
+        // point is measured from the first.
+        if !matches!(step, Ok(Step::Done | Step::Cancel)) && !self.picking && !matches!(self.ask, Ask::RefSecond(_)) {
+            s.set_last_point3(self.origin);
         }
-        match self.ask {
-            Ask::Mode => self.mode_input(s, i),
-            Ask::Base => match i {
-                Input::Point(p) => {
-                    self.base = p;
-                    self.base_z = None;
-                    self.ask = Ask::Mode;
-                    Ok(Step::Continue)
-                }
-                Input::Enter => {
-                    self.ask = Ask::Mode;
-                    Ok(Step::Continue)
-                }
-                _ => Err(other("Requires a point.")),
-            },
-            Ask::Action(a) => self.action_input(s, a, i),
-            _ => self.reference_input(s, i),
-        }
+        step
     }
 
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
@@ -607,6 +624,7 @@ impl Session {
             return Err(other("no grip"));
         }
         let label = g.label();
+        let origin = g.origin;
         let machine = crate::guard::Guarded::wrap(Box::new(g));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
@@ -614,6 +632,7 @@ impl Session {
         self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
+        self.set_last_point3(origin);
         self.echo(label);
         Ok(())
     }
