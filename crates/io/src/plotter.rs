@@ -146,7 +146,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, o.scale)
     };
     // Chord tolerance: a fifth of a pixel.
-    let tolerance = (0.2 / (k * est)).max(1e-9);
+    let tolerance_at = |scale: f64| (0.2 / (k * scale)).max(1e-9);
+    let tolerance = tolerance_at(est);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let mut ropts = cadcraft_render::Options {
         tolerance,
@@ -155,16 +156,18 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1.
         plot_scale: if fit && window.is_none() { 1.0 } else { est },
         transparency,
+        thin_text: true,
         ..cadcraft_render::Options::default()
     };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
     }
-    let mut list = cadcraft_render::build_plot(d, space, &ropts);
+    let scale_of = |plotted: &Bounds2| if fit { fit_scale(&window_bounds.unwrap_or(*plotted), &sheet, &o) } else { est };
+    let mut list = pdf::build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window_bounds.unwrap_or(list.bounds);
-    let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
+    let s = scale_of(&list.bounds);
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
@@ -325,6 +328,56 @@ mod tests {
         let mut d = Drawing::new_metric();
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
         d
+    }
+
+    /// A frame with round letters of the stroke font in it, too small on the sheet for all their points.
+    fn lettered() -> Drawing {
+        let mut d = Drawing::new_metric();
+        let frame = [(0.0, 0.0), (100.0, 0.0), (100.0, 60.0), (0.0, 60.0), (0.0, 0.0)].map(|(x, y)| Vec3::new(x, y, 0.0));
+        for (a, b) in frame.iter().zip(frame.iter().skip(1)) {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: *a, b: *b })).unwrap();
+        }
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "STROKE".into(), font: "CADCraft Stroke".into(), ..Default::default() });
+        let text = cadcraft_doc::Text {
+            insert: Vec3::new(50.0, 30.0, 0.0),
+            align_pt: None,
+            height: 2.5,
+            value: "O8S".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "STROKE".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+        d
+    }
+
+    /// Review of #5170: the drawing's extents count a layer that is off, the sheet is fitted without
+    /// it. A line far away on such a layer made the tolerance so coarse that letters became one line.
+    #[test]
+    fn a_far_object_that_does_not_plot_leaves_the_text_as_it_was() {
+        let near = lettered();
+        let mut far = near.clone();
+        far.layers.push(cadcraft_doc::Layer { name: "FAR".into(), on: false, ..Default::default() });
+        let line = Line { a: Vec3::new(1.0e6, 0.0, 0.0), b: Vec3::new(1.0e6, 1.0, 0.0) };
+        far.add(&Space::Model, Common { layer: "FAR".into(), ..Default::default() }, EntityKind::Line(line)).unwrap();
+        for device in ["pdf", "png"] {
+            let bytes = |d: &Drawing| plot(d, &Space::Model, &json!({ "output": device, "resolution": 100 })).unwrap();
+            assert!(bytes(&far) == bytes(&near), "{device}: the far line changed the plot");
+        }
+    }
+
+    /// An SVG is drawn as large as its viewer shows it, whatever scale the plot asks for: at 1:100
+    /// its letters keep the points they have at 100:1.
+    #[test]
+    fn an_svg_plot_keeps_the_points_of_text_at_any_scale() {
+        let at =
+            |scale: f64| plot(&lettered(), &Space::Model, &json!({ "output": "svg", "lineweights": false, "fit": false, "scale": scale })).unwrap();
+        assert!(at(0.01) == at(100.0), "the scale changed the letters");
     }
 
     /// #3401: a window in a turned view (`twist`, degrees) plots the drawing turned with the view:

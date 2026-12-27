@@ -803,7 +803,7 @@ impl<'a> Builder<'a> {
     fn plotted_stroke(&mut self, ctx: &Ctx, color: Ink, lw: f32, stroke: &[Vec2]) {
         let placed: Vec<Vec2> = stroke.iter().map(|p| ctx.xf.apply(*p)).collect();
         let prims = self.list.prims.len();
-        match crate::text::plotted_stroke(stroke, &placed, self.opts.tolerance) {
+        match crate::text::plotted_stroke(stroke, &placed, self.opts.tolerance, self.opts.view_twist) {
             Some(kept) => self.polyline(ctx, color, lw, &kept),
             None => self.polyline(ctx, color, lw, stroke),
         }
@@ -817,7 +817,7 @@ impl<'a> Builder<'a> {
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
-            if self.plotting {
+            if self.plotting && self.opts.thin_text {
                 self.plotted_stroke(ctx, color, lw, s);
             } else {
                 self.polyline(ctx, color, lw, s);

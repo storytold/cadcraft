@@ -61,6 +61,9 @@ pub struct Options {
     pub view_twist: f64,
     /// Centre of the view-twist rotation, in the space being built.
     pub view_center: Vec2,
+    /// Plots only: draw stroke-font text (SHX too) with only the points `tolerance` needs. For a
+    /// picture shown at the scale `tolerance` was chosen for; off by default, every point is kept.
+    pub thin_text: bool,
 }
 
 impl Options {
@@ -91,6 +94,7 @@ impl Default for Options {
             clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
+            thin_text: false,
         }
     }
 }

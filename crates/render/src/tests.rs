@@ -1848,28 +1848,37 @@ fn small_filled_text_on_screen_is_simplified_but_plots_keep_full_detail() {
 }
 
 /// A plot draws small stroke-font text with fewer points, within its chord tolerance of the whole
-/// strokes, and is fitted to the same extents: small text has no use for the points the font's
-/// round letters have, and enough of it spent the point budget, so the rest was left out.
+/// strokes, and is fitted to the same extents, turned with the view or not: small text has no use
+/// for the points the font's round letters have, and enough of it spent the point budget, so the
+/// rest was left out. Wide slanted text brings the ends of an open stroke within the tolerance.
 #[test]
 fn small_stroke_text_plots_with_the_points_its_tolerance_needs() {
-    let d = text_doc("CADCraft Stroke", "BOa8.");
-    let whole = build(&d, &Space::Model, &Options::default());
+    let mut slanted = text_doc("CADCraft Stroke", "S");
+    let h = slanted.model.iter().next().unwrap().handle;
+    slanted.model.modify(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            (t.width_factor, t.oblique) = (2.0, -std::f64::consts::FRAC_PI_4);
+        }
+    });
     let strokes = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).to_vec()).collect::<Vec<_>>();
     let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
-    let height = whole.bounds.height();
-    for part in [1.0e-6, 0.02, 0.1, 10.0] {
-        let tolerance = height * part;
-        let plot = build_plot(&d, &Space::Model, &Options { tolerance, ..Options::default() });
-        assert_eq!((plot.bounds.min, plot.bounds.max), (whole.bounds.min, whole.bounds.max), "at {part}");
-        assert_eq!(plot.prims.len(), whole.prims.len(), "at {part}: every stroke is drawn");
-        for (kept, stroke) in strokes(&plot).iter().zip(strokes(&whole)) {
-            let off = |q: Vec2| kept.windows(2).map(|w| cadcraft_geom::Line::new(w[0], w[1]).dist(q)).fold(f64::INFINITY, f64::min);
-            assert!(stroke.iter().all(|q| off(*q) <= tolerance * (1.0 + 1e-9)), "at {part}: {stroke:?} drawn as {kept:?}");
-            let size = |v: &[Vec2]| v.iter().map(|q| q.dist(v[0])).fold(0.0, f64::max);
-            assert!(size(kept) > 0.0 || size(&stroke) == 0.0, "at {part}: a stroke became a dot");
-        }
-        if part >= 0.02 {
-            assert!(points(&plot) < points(&whole), "at {part}: {} points of {}", points(&plot), points(&whole));
+    for (d, view_twist) in [(text_doc("CADCraft Stroke", "BOa8."), 0.0), (text_doc("CADCraft Stroke", "O"), 0.8), (slanted, 0.0)] {
+        let plot = |tolerance, thin_text| build_plot(&d, &Space::Model, &Options { tolerance, thin_text, view_twist, ..Options::default() });
+        let whole = plot(1.0, false);
+        // The text is one unit high.
+        for tolerance in [1.0e-6, 0.02, 0.1, 0.9, 10.0] {
+            let plot = plot(tolerance, true);
+            assert_eq!((plot.bounds.min, plot.bounds.max), (whole.bounds.min, whole.bounds.max), "at {tolerance}");
+            assert_eq!(plot.prims.len(), whole.prims.len(), "at {tolerance}: every stroke is drawn");
+            for (kept, stroke) in strokes(&plot).iter().zip(strokes(&whole)) {
+                let off = |q: Vec2| kept.windows(2).map(|w| cadcraft_geom::Line::new(w[0], w[1]).dist(q)).fold(f64::INFINITY, f64::min);
+                assert!(stroke.iter().all(|q| off(*q) <= tolerance * (1.0 + 1e-9)), "at {tolerance}: {stroke:?} drawn as {kept:?}");
+                let size = |v: &[Vec2]| v.iter().map(|q| q.dist(v[0])).fold(0.0, f64::max);
+                assert!(size(kept) > 0.0 || size(&stroke) == 0.0, "at {tolerance}: a stroke became a dot");
+            }
+            if tolerance >= 0.02 {
+                assert!(points(&plot) < points(&whole), "at {tolerance}: {} points of {}", points(&plot), points(&whole));
+            }
         }
     }
 }

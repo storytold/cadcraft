@@ -199,23 +199,23 @@ fn simplify(contour: &[Vec2], tolerance: f64) -> Vec<Vec2> {
     {
         points.push(first);
     }
-    let Some(keep) = needed(&points, tolerance) else { return contour.to_vec() };
+    let Some(keep) = needed(&points, tolerance, &[]) else { return contour.to_vec() };
     let result: Vec<_> = points.into_iter().zip(keep).filter_map(|(p, keep)| keep.then_some(p)).collect();
     if result.len() >= 4 { result } else { contour.to_vec() }
 }
 
 /// Which points of a line the Douglas-Peucker method keeps: every point left out is within
-/// `tolerance` of the line through the kept ones. `None` when that takes too much work.
-fn needed(points: &[Vec2], tolerance: f64) -> Option<Vec<bool>> {
-    let last = points.len().saturating_sub(1);
+/// `tolerance` of the line through the kept ones. The ends and the points `fixed` always stay.
+/// `None` when that takes too much work.
+fn needed(points: &[Vec2], tolerance: f64, fixed: &[usize]) -> Option<Vec<bool>> {
     let mut keep = vec![false; points.len()];
-    if let Some(k) = keep.first_mut() {
-        *k = true;
+    for i in fixed.iter().copied().chain([0, points.len().saturating_sub(1)]) {
+        if let Some(k) = keep.get_mut(i) {
+            *k = true;
+        }
     }
-    if let Some(k) = keep.last_mut() {
-        *k = true;
-    }
-    let mut pending = vec![(0usize, last)];
+    let stops: Vec<usize> = keep.iter().enumerate().filter_map(|(i, k)| k.then_some(i)).collect();
+    let mut pending: Vec<(usize, usize)> = stops.iter().copied().zip(stops.iter().copied().skip(1)).collect();
     let mut steps = 0usize;
     while let Some((start, end)) = pending.pop() {
         let (Some(&a), Some(&b)) = (points.get(start), points.get(end)) else { continue };
@@ -247,18 +247,27 @@ fn needed(points: &[Vec2], tolerance: f64) -> Option<Vec<bool>> {
 
 /// The points of a stroke-font stroke that a plot needs to draw it within `tolerance`, given where
 /// they are `placed`. The fonts draw a round letter with the same points at any height, most of them
-/// closer together than a plotter's dot in small text. `None` keeps the stroke as it is.
-pub(super) fn plotted_stroke(stroke: &[Vec2], placed: &[Vec2], tolerance: f64) -> Option<Vec<Vec2>> {
+/// closer together than a plotter's dot in small text. A plot turned by `turn` afterwards measures
+/// its bounds again, so the points that reach furthest in the turned plot stay too. `None` keeps
+/// the stroke as it is.
+pub(super) fn plotted_stroke(stroke: &[Vec2], placed: &[Vec2], tolerance: f64, turn: f64) -> Option<Vec<Vec2>> {
     if stroke.len() < 3 || !(tolerance.is_finite() && tolerance > 0.0) || !placed.iter().all(|p| p.is_finite()) {
         return None;
     }
     let (first, last) = (*placed.first()?, *placed.last()?);
-    let mut keep = needed(placed, tolerance)?;
+    let furthest = |by: &dyn Fn(Vec2) -> f64| placed.iter().enumerate().max_by(|a, b| by(*a.1).total_cmp(&by(*b.1))).map(|(i, _)| i);
+    let mut fixed = Vec::new();
     // A closed stroke smaller than the tolerance keeps its size: its ends alone would be a dot.
-    if keep.iter().filter(|k| **k).count() == 2 && first.dist(last) <= tolerance {
-        let far = placed.iter().enumerate().max_by(|a, b| a.1.dist(first).total_cmp(&b.1.dist(first))).map(|(i, _)| i)?;
-        *keep.get_mut(far)? = true;
+    if first.dist(last) <= tolerance {
+        fixed.extend(furthest(&|p| p.dist(first)));
     }
+    if turn != 0.0 && turn.is_finite() {
+        let turned = |p: Vec2| (p - first).rotate(turn);
+        fixed.extend(
+            [furthest(&|p| turned(p).x), furthest(&|p| -turned(p).x), furthest(&|p| turned(p).y), furthest(&|p| -turned(p).y)].into_iter().flatten(),
+        );
+    }
+    let keep = needed(placed, tolerance, &fixed)?;
     Some(stroke.iter().zip(keep).filter_map(|(p, keep)| keep.then_some(*p)).collect())
 }
 
