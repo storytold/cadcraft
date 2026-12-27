@@ -4,7 +4,7 @@
 //! typed form takes the objects, then the destination layer (an object on it, or its name with the
 //! Name option, offering to create a name the drawing does not have), then an optional
 //! displacement as COPY takes one. The originals are left as they are; the copies get new handles.
-//! A new layer starts as a copy of the current layer's settings.
+//! A new layer starts as a copy of the current layer's settings (Defpoints never plots).
 
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
@@ -43,7 +43,10 @@ pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
         Some(l) => l.name.clone(),
         None if !create => return Err(bad("copytolayer", format!("no layer `{name}`"))),
         None if !valid_name(name) || xref_layer(name) => return Err(bad("copytolayer", "invalid layer name")),
-        None => name.to_string(),
+        None => match d.layers.colliding(name) {
+            Some(l) => return Err(bad("copytolayer", format!("layer `{}` already exists", l.name))),
+            None => name.to_string(),
+        },
     };
     // Nothing the copy can make: refuse before a layer is created.
     if !hs.iter().any(|h| d.entity(*h).is_some_and(|e| e.kind.transforms())) {
@@ -54,6 +57,7 @@ pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
         let cur = d.header.str("CLAYER", "0");
         let mut l = d.layer(&cur).cloned().unwrap_or_else(|| cadcraft_doc::Layer::new(&layer));
         l.name = layer.clone();
+        l.plot &= !cadcraft_doc::Layer::never_plots(&layer);
         l.description = String::new();
         s.doc_mut()?.layers.push(l);
     }
@@ -149,7 +153,13 @@ impl CopyToLayer {
                 s.echo(format!("Invalid layer name \"{}\".", name.chars().take(60).collect::<String>()));
                 self.stage = Stage::Target;
             }
-            None => self.stage = Stage::Create(name.to_string()),
+            None => match d.layers.colliding(name).map(|l| l.name.clone()) {
+                Some(l) => {
+                    s.echo(format!("Layer \"{l}\" already exists."));
+                    self.stage = Stage::Target;
+                }
+                None => self.stage = Stage::Create(name.to_string()),
+            },
         }
         Ok(())
     }
@@ -181,7 +191,7 @@ impl Interactive for CopyToLayer {
             Stage::Objects => self.sel.prompt(),
             Stage::Target => Prompt::new("Select object on destination layer", Accept::SELECT).kw(&["Name"]),
             Stage::TargetName => {
-                let mut p = Prompt::new("Enter destination layer name", Accept { point: true, ..NAME });
+                let mut p = Prompt::new("Enter destination layer name", Accept { point: true, ..NAME }).quoted_names();
                 p.picks_one = true;
                 p
             }

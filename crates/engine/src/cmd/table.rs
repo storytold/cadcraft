@@ -3,10 +3,13 @@
 
 mod breaks;
 mod cells;
+mod fit;
 pub(crate) mod formula;
 mod paste;
 
-pub(crate) use cells::{recalc, tablestyle_cell_style};
+pub(crate) use cells::{recalc, restyle_tables, tablestyle_cell_style};
+use fit::{edit_tables, rows_resized_by};
+pub(crate) use fit::{fit_all_rows, fit_rows, refit_text_style};
 pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
 
 use cadcraft_doc::{EntityKind, Handle, Table, TableCell};
@@ -27,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("table", "Table...", run_table)
             .menu(&["Draw", "Table..."])
             .alias(&["tb"])
-            .params("{at: [x,y], rows (data rows), cols, rowHeight?, colWidth?, cells?: [[text]], title?: text, header?: [text]}")
+            .params("{at: [x,y], rows (data rows), cols, rowHeight?, colWidth? (a number, or one width per column), cells?: [[text]], title?: text, header?: [text]}")
             .interactive(|s| Ok(Box::new(TableM::new(s)))),
         CommandSpec::new("table.set", "Set Table Cell", run_set)
             .params("{handle, row, col, text? (text starting with = is a formula), formula?: \"=Sum(A2:A5)\"}"),
@@ -64,7 +67,7 @@ pub fn make_table(
     rows: usize,
     cols: usize,
     row_h: Option<f64>,
-    col_w: Option<f64>,
+    col_widths: Option<&[f64]>,
     title: Option<&str>,
     header: Option<Vec<String>>,
     cells: &[Vec<String>],
@@ -75,7 +78,15 @@ pub fn make_table(
     let data_h = row_h.unwrap_or(th * 5.0 / 3.0 + 2.0 * st.margin);
     let mut t = Table {
         insert: v3(at),
-        col_widths: vec![col_w.unwrap_or(2.5); cols],
+        col_widths: col_widths.map_or_else(
+            || vec![2.5; cols],
+            |w| {
+                // One width per column; a shorter list repeats its last width.
+                let mut v: Vec<f64> = w.iter().copied().take(cols).collect();
+                v.resize(cols, v.last().copied().unwrap_or(2.5));
+                v
+            },
+        ),
         row_heights: Vec::new(),
         cells: Vec::new(),
         style: st.name.clone(),
@@ -115,33 +126,78 @@ pub fn make_table(
     t
 }
 
+enum ColWidth {
+    Uniform(f64),
+    PerCol(Vec<f64>),
+}
+
+/// `colWidth`: a uniform positive size for every column or one positive size per column.
+fn col_width_param(p: &Value) -> Result<Option<ColWidth>> {
+    let positive = |x: &Value, msg: &str| -> Result<f64> { x.as_f64().filter(|w| w.is_finite() && *w > 0.0).ok_or_else(|| bad("table", msg)) };
+    match p.get("colWidth") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) => {
+            if a.is_empty() || a.len() > MAX_COLS {
+                return Err(bad("table", format!("`colWidth` needs 1..={MAX_COLS} widths")));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for x in a {
+                out.push(positive(x, "`colWidth` widths must be positive numbers")?);
+            }
+            Ok(Some(ColWidth::PerCol(out)))
+        }
+        Some(v) => Ok(Some(ColWidth::Uniform(positive(v, "`colWidth` must be positive, or an array of positive widths")?))),
+    }
+}
+
 fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
+    const KEYS: [&str; 8] = ["at", "rows", "cols", "rowHeight", "colWidth", "cells", "title", "header"];
+    if let Some(obj) = p.as_object()
+        && let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str()))
+    {
+        return Err(bad("table", format!("unknown parameter `{k}` (at, rows, cols, rowHeight, colWidth, cells, title, header)")));
+    }
     let at = point_req("table", p, "at")?;
-    let cells: Vec<Vec<String>> = p
-        .get("cells")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .take(MAX_ROWS)
-                .map(|r| {
-                    r.as_array()
-                        .map(|a| a.iter().take(MAX_COLS).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect())
-                        .unwrap_or_default()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let rows = usize_param(p, "rows").unwrap_or(cells.len().max(1));
-    let cols = usize_param(p, "cols").unwrap_or_else(|| cells.iter().map(Vec::len).max().unwrap_or(1).max(1));
+    // Counted as given and copied only once they fit: cutting them to the limits would lose text without a word.
+    let given = p.get("cells").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let header: Option<Vec<String>> =
+        p.get("header").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect());
+    let rows = usize_param(p, "rows").unwrap_or(given.len().max(1));
+    let col_width = col_width_param(p)?;
+    let data_cols = given.iter().filter_map(Value::as_array).map(Vec::len).chain(header.as_ref().map(Vec::len)).max().unwrap_or(0);
+    let cols = match usize_param(p, "cols") {
+        Some(c) => c,
+        None if data_cols > 0 => data_cols,
+        None => match &col_width {
+            Some(ColWidth::PerCol(w)) => w.len(),
+            _ => 1,
+        },
+    };
     if rows > MAX_ROWS || cols > MAX_COLS || cols == 0 {
         return Err(bad("table", format!("rows must be ≤ {MAX_ROWS} and columns 1..={MAX_COLS}")));
     }
+    if given.len() > rows {
+        return Err(bad("table", format!("`cells` has {} rows, exceeding `rows` ({rows})", given.len())));
+    }
+    if data_cols > cols {
+        return Err(bad("table", format!("`cells` or `header` has {data_cols} columns, exceeding `cols` ({cols})")));
+    }
+    if let Some(ColWidth::PerCol(w)) = &col_width
+        && w.len() != cols
+    {
+        return Err(bad("table", format!("`colWidth` gives {} widths but the table has {cols} columns", w.len())));
+    }
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let cells: Vec<Vec<String>> = given.iter().map(|r| r.as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default()).collect();
     let row_height = size_param("table", p, "rowHeight", false)?;
-    let col_width = size_param("table", p, "colWidth", false)?;
-    let header: Option<Vec<String>> =
-        p.get("header").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect());
+    let col_widths_slice: Option<&[f64]> = match &col_width {
+        None => None,
+        Some(ColWidth::Uniform(w)) => Some(std::slice::from_ref(w)),
+        Some(ColWidth::PerCol(v)) => Some(v.as_slice()),
+    };
     let st = style_of(s);
-    let t = make_table(&st, at, rows, cols, row_height, col_width, str_param(p, "title"), header, &cells);
+    let mut t = make_table(&st, at, rows, cols, row_height, col_widths_slice, str_param(p, "title"), header, &cells);
+    fit_all_rows(s.doc()?, &mut t);
     let h = s.add_entity(EntityKind::Table(t))?;
     Ok(json!({ "handle": h.hex() }))
 }
@@ -165,17 +221,20 @@ fn table_handle(s: &Session, p: &Value, id: &str) -> Result<Handle> {
         .ok_or_else(|| bad(id, "`handle` of a table is required"))
 }
 
-/// Modify the table `handle` with `f`.
-fn edit(s: &mut Session, p: &Value, id: &str, f: impl FnOnce(&mut Table) -> std::result::Result<(), String>) -> Result<Value> {
+/// Modify the table `handle` with `f`, which returns the row indices whose layout may need
+/// refitting.
+fn edit(s: &mut Session, p: &Value, id: &str, f: impl FnOnce(&mut Table) -> std::result::Result<Vec<usize>, String>) -> Result<Value> {
     let h = table_handle(s, p, id)?;
     let mut t = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Table(t)) => t.clone(),
         _ => return Err(bad(id, "object is not a table")),
     };
     normalize(&mut t);
-    f(&mut t).map_err(|m| bad(id, m))?;
-    let st = cadcraft_render::table_style_of(s.doc()?, &t);
-    formula::recalc(&mut t, &st);
+    let mut rows = f(&mut t).map_err(|m| bad(id, m))?;
+    let d = s.doc()?;
+    let st = cadcraft_render::table_style_of(d, &t);
+    rows.extend(formula::recalc(&mut t, &st));
+    fit_rows(d, &mut t, rows);
     s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::Table(t))?;
     Ok(json!({ "handle": h.hex() }))
 }
@@ -259,7 +318,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(())
+        Ok(vec![r])
     })
 }
 
@@ -270,6 +329,17 @@ fn shift_formulas(t: &mut Table, shift: formula::Shift) {
             *f = formula::shift_refs(f, shift);
         }
     }
+}
+
+/// The style of each row, by name.
+fn row_style_names(t: &Table) -> Vec<String> {
+    (0..t.cells.len()).map(|r| t.row_style(r).to_string()).collect()
+}
+
+/// The rows whose style is another than `before`, both numbered as they are now: the title and
+/// header styles go by position, so a row put in or taken out can pass them on.
+fn restyled_rows(t: &Table, before: &[String]) -> Vec<usize> {
+    (0..t.cells.len()).filter(|&r| before.get(r).is_some_and(|b| b != t.row_style(r))).collect()
 }
 
 fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
@@ -292,6 +362,7 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })
             .collect();
+        let mut styles = row_style_names(t);
         t.row_heights.insert(r, h);
         t.cells.insert(r, vec![TableCell::default(); t.col_widths.len()]);
         if r < t.row_styles.len() {
@@ -299,7 +370,8 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::InsertRow(r));
-        Ok(())
+        styles.insert(r, t.row_style(r).to_string());
+        Ok(restyled_rows(t, &styles))
     })
 }
 
@@ -310,6 +382,7 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
             return Err("no such row (a table keeps at least one row)".into());
         }
         let mut a = Vec::new();
+        let mut fit = Vec::new();
         for (ar, ac, rs, cs) in anchors(t) {
             if ar == r {
                 // The anchor row goes: the merge (and its text) moves to the next row.
@@ -319,15 +392,19 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
                         cell.text = text;
                     }
                     a.push((ar, ac, rs - 1, cs));
+                    fit.push(ar);
                 }
             } else if ar > r {
                 a.push((ar - 1, ac, rs, cs));
             } else if r < ar + rs {
                 a.push((ar, ac, rs - 1, cs));
+                fit.push(ar);
             } else {
                 a.push((ar, ac, rs, cs));
             }
         }
+        let mut styles = row_style_names(t);
+        styles.remove(r);
         t.row_heights.remove(r);
         t.cells.remove(r);
         if r < t.row_styles.len() {
@@ -338,7 +415,8 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::DeleteRow(r));
-        Ok(())
+        fit.extend(restyled_rows(t, &styles));
+        Ok(fit)
     })
 }
 
@@ -367,7 +445,7 @@ fn run_insert_col(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::InsertCol(c));
-        Ok(())
+        Ok(Vec::new())
     })
 }
 
@@ -378,6 +456,7 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
             return Err("no such column (a table keeps at least one column)".into());
         }
         let mut a = Vec::new();
+        let mut fit = Vec::new();
         for (ar, ac, rs, cs) in anchors(t) {
             if ac == c {
                 if cs > 1 {
@@ -386,11 +465,13 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
                         cell.text = text;
                     }
                     a.push((ar, ac, rs, cs - 1));
+                    fit.push(ar);
                 }
             } else if ac > c {
                 a.push((ar, ac - 1, rs, cs));
             } else if c < ac + cs {
                 a.push((ar, ac, rs, cs - 1));
+                fit.push(ar);
             } else {
                 a.push((ar, ac, rs, cs));
             }
@@ -403,7 +484,7 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set_anchors(t, &a);
         shift_formulas(t, formula::Shift::DeleteCol(c));
-        Ok(())
+        Ok(fit)
     })
 }
 
@@ -417,7 +498,9 @@ fn run_merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Existing merges overlapping the range are absorbed; texts are joined into the anchor.
         let overlaps = |&(ar, ac, ars, acs): &(usize, usize, usize, usize)| ar < r + rs && r < ar + ars && ac < c + cs && c < ac + acs;
-        let mut a: Vec<_> = anchors(t).into_iter().filter(|x| !overlaps(x)).collect();
+        let (absorbed, mut a): (Vec<_>, Vec<_>) = anchors(t).into_iter().partition(overlaps);
+        // The cells of an absorbed merge outside the range are single cells again.
+        let fit = absorbed.into_iter().flat_map(|(ar, _, ars, _)| ar..(ar + ars).min(t.cells.len())).chain([r]).collect();
         let mut texts = Vec::new();
         for rr in r..r + rs {
             for cc in c..c + cs {
@@ -433,16 +516,26 @@ fn run_merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         a.push((r, c, rs, cs));
         set_anchors(t, &a);
-        Ok(())
+        Ok(fit)
     })
 }
 
 fn run_unmerge(s: &mut Session, p: &Value) -> Result<Value> {
     edit(s, p, "table.unmerge", |t| {
         let (r, c) = cell_at(p, t)?;
-        let a: Vec<_> = anchors(t).into_iter().filter(|&(ar, ac, rs, cs)| !(r >= ar && r < ar + rs && c >= ac && c < ac + cs)).collect();
+        let mut fit = Vec::new();
+        let a: Vec<_> = anchors(t)
+            .into_iter()
+            .filter(|&(ar, ac, rs, cs)| {
+                let hit = r >= ar && r < ar + rs && c >= ac && c < ac + cs;
+                if hit {
+                    fit.extend(ar..(ar + rs).min(t.cells.len()));
+                }
+                !hit
+            })
+            .collect();
         set_anchors(t, &a);
-        Ok(())
+        Ok(fit)
     })
 }
 
@@ -510,7 +603,10 @@ impl Interactive for TableM {
                 Ok(Step::Continue)
             }
             (Some(_), Some(_), Input::Point(p)) => {
-                let t = self.table(*p);
+                let mut t = self.table(*p);
+                if let Ok(d) = s.doc() {
+                    fit_all_rows(d, &mut t);
+                }
                 s.add_entity(EntityKind::Table(t))?;
                 Ok(Step::Done)
             }

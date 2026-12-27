@@ -1,7 +1,8 @@
 //! An object snap gives the point the Z of what it snapped to, as in AutoCAD (OSNAPZ 0): a line
 //! drawn between a survey point and a contour runs from the point's level to the contour's
 //! elevation instead of lying at z = 0. OSNAPZ 1 uses the current elevation; an unsnapped pick
-//! stays at z = 0. LINE and POINT keep the Z of typed points too.
+//! stays at z = 0. LINE and POINT keep the Z of typed points too, and the flat objects (CIRCLE, ARC,
+//! ELLIPSE, TEXT, PLINE, RECTANG) lie at the Z of their first point.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, LwPolyline, Point, Space};
@@ -265,4 +266,115 @@ fn undoing_a_line_segment_restores_the_previous_points_z() {
     s.cmdline("20,20,1889").unwrap();
     s.input(cadcraft_engine::Input::Enter).unwrap();
     assert_eq!(lines(&s), vec![(a, b), (b, Vec3::new(20.0, 20.0, 1889.0))]);
+}
+
+/// The height the last object drawn lies at.
+fn level(s: &Session) -> Option<f64> {
+    match &s.doc().unwrap().model.iter().last()?.kind {
+        EntityKind::Circle(c) => Some(c.center.z),
+        EntityKind::Arc(a) => Some(a.center.z),
+        EntityKind::Ellipse(e) => Some(e.center.z),
+        EntityKind::LwPolyline(p) => Some(p.elevation),
+        EntityKind::Text(t) if t.align_pt.is_none_or(|p| p.z == t.insert.z) => Some(t.insert.z),
+        _ => None,
+    }
+}
+
+fn type_all(s: &mut Session, typed: &[&str]) {
+    for t in typed {
+        s.cmdline(t).unwrap();
+    }
+}
+
+/// A flat object lies at the Z of the first point given to its command, whatever Z the later
+/// points have; with no Z typed it stays at z = 0 (#1409).
+#[test]
+fn a_flat_object_lies_at_the_z_of_its_first_point() {
+    let cases: &[&[&str]] = &[
+        &["circle", "0,0,5", "3"],
+        &["circle", "0,0,5", "3,0,9"],
+        &["circle", "3p", "0,0,5", "4,0", "2,2"],
+        &["arc", "0,0,5", "2,2", "4,0,9"],
+        &["ellipse", "0,0,5", "10,0", "2"],
+        &["ellipse", "a", "0,0,5", "10,0", "2", "0", "90"],
+        &["ellipse", "a", "0,0,5", "10,0", "2", "0", "i", "90"],
+        &["pline", "0,0,5", "10,0", "10,10,9", ""],
+        &["text", "0,0,5", "2", "0", "A", ""],
+        &["text", "j", "mc", "0,0,5", "2", "0", "A", ""],
+    ];
+    for typed in cases {
+        let mut s = Session::new();
+        type_all(&mut s, typed);
+        assert_eq!(level(&s), Some(5.0), "{typed:?}");
+        let mut s = Session::new();
+        type_all(&mut s, &typed.iter().map(|t| if *t == "0,0,5" { "0,0" } else { *t }).collect::<Vec<_>>());
+        assert_eq!(level(&s), Some(0.0), "{typed:?} without the Z");
+    }
+}
+
+/// PLINE and RECTANG have an elevation of their own (ELEVATION, the Elevation option). A Z in the
+/// first point goes before it for that object only.
+#[test]
+fn a_typed_z_goes_before_the_elevation_and_does_not_change_it() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set_f64("ELEVATION", 2.0);
+    type_all(&mut s, &["pline", "0,0,5", "10,0", ""]);
+    assert_eq!(level(&s), Some(5.0));
+    // Undone back to the start, a first point without a Z is at ELEVATION again.
+    type_all(&mut s, &["pline", "0,0,5", "10,0", "u", "u", "0,0", "10,0", ""]);
+    assert_eq!(level(&s), Some(2.0));
+    type_all(&mut s, &["rectang", "e", "3", "0,0,5", "10,10"]);
+    assert_eq!(level(&s), Some(5.0));
+    type_all(&mut s, &["rectang", "0,0", "10,10"]);
+    assert_eq!(level(&s), Some(3.0));
+}
+
+/// Enter at TEXT's start point continues below the last text, at that text's height.
+#[test]
+fn text_continued_below_stays_at_the_last_texts_level() {
+    let mut s = Session::new();
+    type_all(&mut s, &["text", "0,0,5", "2", "0", "A", ""]);
+    type_all(&mut s, &["text", "", "B", ""]);
+    assert!(s.doc().unwrap().model.iter().count() == 2 && level(&s) == Some(5.0), "{:?}", level(&s));
+}
+
+/// A tangent circle lies at the Z of its first accepted pick, whatever Z a refused pick had.
+#[test]
+fn a_tangent_circle_lies_at_the_z_of_its_first_pick() {
+    // Nothing to touch at 50,50.
+    for (typed, z) in [
+        (&["circle", "t", "50,50,7", "2,0,5", "0,2,9", "1"][..], 5.0),
+        (&["circle", "t", "50,50,7", "2,0", "0,2", "1"], 0.0),
+        (&["circle.ttt", "50,50,7", "2,0,5", "0,2", "5,5"], 5.0),
+    ] {
+        let mut s = Session::new();
+        type_all(&mut s, &["pline", "0,0", "10,0", "0,10", "c"]);
+        type_all(&mut s, typed);
+        assert_eq!(level(&s), Some(z), "{typed:?}");
+        assert!(matches!(s.doc().unwrap().model.iter().last().unwrap().kind, EntityKind::Circle(_)), "{typed:?}");
+    }
+}
+
+/// An arc that continues the last object lies at the height where that object ended.
+#[test]
+fn an_arc_continues_at_the_level_of_the_last_end() {
+    for last in [&["line", "0,0,2", "10,0,5", ""][..], &["arc", "0,0,5", "5,5", "10,0"], &["pline", "0,0,5", "10,0", ""]] {
+        for go_on in [&["arc", ""][..], &["arc.continue"]] {
+            let mut s = Session::new();
+            type_all(&mut s, last);
+            type_all(&mut s, go_on);
+            type_all(&mut s, &["20,10"]);
+            assert_eq!((s.doc().unwrap().model.iter().count(), level(&s)), (2, Some(5.0)), "{last:?} {go_on:?}");
+        }
+    }
+    // A polyline facing down keeps its elevation along its normal: the world height is negated.
+    for go_on in [&["arc", ""][..], &["arc.continue"]] {
+        let mut s = Session::new();
+        type_all(&mut s, &["pline", "0,0,5", "10,0", ""]);
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion.z = -1.0).unwrap();
+        type_all(&mut s, go_on);
+        type_all(&mut s, &["20,10"]);
+        assert_eq!((s.doc().unwrap().model.iter().count(), level(&s)), (2, Some(-5.0)), "{go_on:?}");
+    }
 }

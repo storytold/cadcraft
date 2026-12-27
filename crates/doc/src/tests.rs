@@ -5,6 +5,37 @@ fn line(a: (f64, f64), b: (f64, f64)) -> EntityKind {
     EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })
 }
 
+/// A ray or construction line that climbs keeps its slope through every plan edit, and a move
+/// keeps the direction as it was read (#4965).
+#[test]
+fn a_transform_keeps_the_slope_of_a_ray_and_a_construction_line() {
+    let about = Vec2::new(3.0, 4.0);
+    let edits = [
+        ("move", Mat3::translate(Vec2::new(10.0, 0.0))),
+        ("rotate", Mat3::rotate_about(about, 0.7)),
+        ("scale", Mat3::scale_about(about, 2.5)),
+        ("mirror", Mat3::mirror(about, Vec2::new(5.0, 9.0))),
+    ];
+    let slope = |d: Vec3| d.z.atan2(d.xy().len());
+    for (edit, m) in edits {
+        for dir in [Vec3::new(0.6, 0.0, 0.8), Vec3::new(3.0, 4.0, -5.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)] {
+            let line = RayLine { base: Vec3::new(1.0, 2.0, 3.0), dir };
+            for mut k in [EntityKind::Ray(line.clone()), EntityKind::XLine(line)] {
+                k.transform(&m);
+                let (EntityKind::Ray(r) | EntityKind::XLine(r)) = &k else { panic!("{k:?}") };
+                let case = format!("{edit}, {dir:?}: {:?}", r.dir);
+                assert!((slope(r.dir) - slope(dir)).abs() < 1e-9 && r.dir.len() > 0.5, "{case}");
+                // In plan it turns as the edit turns it.
+                let plan = m.apply_vec(dir.xy()).normalized();
+                assert!(r.dir.xy().normalized().near(plan, 1e-9), "{case}");
+                if edit == "move" {
+                    assert_eq!(r.dir, dir, "{case}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn new_drawing_has_standard_tables() {
     let d = Drawing::new_imperial();
@@ -618,6 +649,96 @@ fn block_entity_on_layer_zero_counts_even_if_layer_zero_is_off_or_missing() {
 }
 
 #[test]
+fn a_nested_reference_on_a_layer_that_is_off_leaves_out_what_it_has_on_layer_zero() {
+    // Each outer block holds a near line and a reference to INNER; INNER has a far line on layer 0 (which takes
+    // the reference's layer) and one on its own layer. The reference sits on a layer that is off or on.
+    let mut d = Drawing::new_imperial();
+    let mut off = Layer::new("Off");
+    off.on = false;
+    d.layers.push(off);
+    d.layers.push(Layer::new("On"));
+    d.layers.push(Layer::new("Own"));
+    let mut inner = Block::new("INNER");
+    inner.entities.push(far_line("0"));
+    inner.entities.push(on_layer("Own", line((-300.0, -300.0), (-200.0, -200.0)), 3));
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner));
+    for (name, layer) in [("OUT_OFF", "Off"), ("OUT_ON", "On")] {
+        let mut outer = Block::new(name);
+        outer.entities.push(Entity::new(Handle(1), line((0.0, 0.0), (1.0, 1.0))));
+        outer.entities.push(on_layer(layer, plain_insert("INNER"), 4));
+        d.blocks.insert(name.into(), std::sync::Arc::new(outer));
+    }
+    let reference = |name: &str| Entity::new(Handle(9), plain_insert(name));
+    // One cache for both, the one that is off asked first: its measure of INNER must not answer
+    // for the reference on a layer that is on.
+    let mut cache = BlockBoundsCache::default();
+    let (off, on) = (reference("OUT_OFF"), reference("OUT_ON"));
+    let hidden = entity_bounds_cached(&d, &off, 0, &mut cache);
+    let shown = entity_bounds_cached(&d, &on, 0, &mut cache);
+    // The part on its own layer counts either way, the one on layer 0 only where its layer is on.
+    assert_eq!((hidden.min, hidden.max), (Vec2::new(-300.0, -300.0), Vec2::new(1.0, 1.0)));
+    assert_eq!((shown.min, shown.max), (Vec2::new(-300.0, -300.0), Vec2::new(6000.0, 6000.0)));
+    // The drawing's extents count a layer that is off, layer 0 parts included.
+    assert_eq!(extent_bounds(&d, &off).max, Vec2::new(6000.0, 6000.0));
+}
+
+#[test]
+fn a_reference_dimension_or_proxy_in_a_reference_on_a_layer_that_is_off_takes_its_own_layer_for_layer_zero() {
+    // OFF_REF (on a layer that is off) holds, on layer 0, a reference to INNER, and on layer Own a
+    // dimension and a proxy, each with a far line on layer 0 in its block or graphics. INNER has a
+    // far line on layer 0 and one on Own. A reference on layer 0 takes the layer that is off, so
+    // its layer-0 line stays out but its Own line counts; a dimension or proxy on Own takes Own for
+    // its layer-0 line, which counts.
+    let mut d = Drawing::new_imperial();
+    let mut off = Layer::new("Off");
+    off.on = false;
+    d.layers.push(off);
+    d.layers.push(Layer::new("Own"));
+    let mut inner = Block::new("INNER");
+    inner.entities.push(far_line("0"));
+    inner.entities.push(on_layer("Own", line((-300.0, -300.0), (-200.0, -200.0)), 3));
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner));
+    let mut dim_block = Block::new("*D1");
+    dim_block.entities.push(on_layer("0", line((0.0, 7000.0), (1.0, 7001.0)), 5));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(dim_block));
+    let dim = EntityKind::Dimension(Dimension {
+        kind: DimKind::Linear { rotation: 0.0 },
+        defpt: Vec3::ZERO,
+        text_mid: Vec3::ZERO,
+        p13: Vec3::ZERO,
+        p14: Vec3::ZERO,
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 1.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("*D1".into()),
+        overrides: Default::default(),
+        assoc: vec![],
+        marks: Default::default(),
+        insertion_point: Vec3::ZERO,
+    });
+    let proxy = EntityKind::Unknown(Unknown {
+        dxf_type: "ACAD_PROXY_ENTITY".into(),
+        tags: Vec::new(),
+        graphics: vec![on_layer("0", line((0.0, -7000.0), (1.0, -6999.0)), 6)],
+    });
+    let mut outer = Block::new("OFF_REF");
+    outer.entities.push(on_layer("0", plain_insert("INNER"), 4));
+    outer.entities.push(on_layer("Own", dim, 7));
+    outer.entities.push(on_layer("Own", proxy, 8));
+    d.blocks.insert("OFF_REF".into(), std::sync::Arc::new(outer));
+    let mut e = Entity::new(Handle(9), plain_insert("OFF_REF"));
+    e.common.layer = "Off".into();
+    let b = entity_bounds(&d, &e, 0);
+    // INNER's Own line, the dimension's and the proxy's layer-0 lines count; INNER's layer-0 line not.
+    assert_eq!((b.min.x, b.min.y), (-300.0, -7000.0));
+    assert!(b.max.y > 7000.0 && b.max.x < 100.0, "{b:?}");
+}
+
+#[test]
 fn block_entity_on_undefined_layer_counts() {
     // An unknown layer name is not hidden (is_none_or).
     let d = drawing_with_block(far_line("Nowhere"));
@@ -874,13 +995,13 @@ fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
         gradient: None,
         origin: Vec2::new(2.0, 3.0),
         background: None,
-        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None }],
         pixel_size: None,
     };
 
     // Across any mirror line, through any point: the family drawn after the mirror is the mirror
     // image of the family drawn before it, so its lines fall on the reflected boundary.
-    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None };
     let (b, d, o) = drawn(&hatch(), &family());
     for m in [
         Mat3::mirror(Vec2::ZERO, Vec2::X),

@@ -47,6 +47,14 @@ pub struct AttribModes {
     /// group 60). Not a mode a definition has; Invisible is another thing (ATTDISP shows those).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Field length (DXF group 73 in the attribute's own subclass): not drawn, but kept for other
+    /// programs that read it. 0 when not given. A definition passes it to its references' attributes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub field_length: i16,
+}
+
+fn is_zero(n: &i16) -> bool {
+    *n == 0
 }
 
 impl AttribModes {
@@ -54,9 +62,9 @@ impl AttribModes {
         *self == Self::default()
     }
     /// The modes of a reference's attribute made from a definition with these: AutoCAD keeps
-    /// only Lock position there.
+    /// only Lock position there, and the field length is passed on as stored data.
     pub fn for_reference(self) -> Self {
-        AttribModes { lock_position: self.lock_position, ..Self::default() }
+        AttribModes { lock_position: self.lock_position, field_length: self.field_length, ..Self::default() }
     }
 }
 
@@ -82,6 +90,17 @@ impl MultilineAttrib {
 }
 
 impl Attrib {
+    /// The layer the attribute is on: its own, else its definition's `def`; a layer 0 taken from
+    /// the definition (or no definition) is the reference's layer `owner` (an attribute set on
+    /// layer 0 itself stays there). Reports what the DXF writer and BURST draw, without storing it.
+    pub fn effective_layer(&self, owner: &Common, def: Option<&Common>) -> String {
+        match (&self.props.layer, def) {
+            (Some(l), _) => l.clone(),
+            (None, Some(d)) if d.layer != "0" => d.layer.clone(),
+            _ => owner.layer.clone(),
+        }
+    }
+
     /// Whether a reference's attribute is shown: not Invisible, nor hidden with its definition
     /// by a visibility state.
     pub fn shown(&self) -> bool {
@@ -372,5 +391,31 @@ impl crate::Block {
             }
         }
         by_tag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn common(layer: &str) -> Common {
+        Common { layer: layer.into(), ..Common::default() }
+    }
+
+    fn attrib(layer: Option<&str>) -> Attrib {
+        let props = AttribProps { layer: layer.map(String::from), ..AttribProps::default() };
+        let at = serde_json::to_value(Vec3::new(0.0, 0.0, 0.0)).unwrap();
+        let base: Attrib = serde_json::from_value(serde_json::json!({"tag": "T", "text": {"insert": at, "height": 1.0, "value": "v"}})).unwrap();
+        Attrib { props, ..base }
+    }
+
+    #[test]
+    fn effective_layer_follows_own_then_definition_then_reference() {
+        let (owner, def, def0) = (common("Ref"), common("Def"), common("0"));
+        assert_eq!(attrib(Some("Own")).effective_layer(&owner, Some(&def)), "Own");
+        assert_eq!(attrib(Some("0")).effective_layer(&owner, Some(&def)), "0");
+        assert_eq!(attrib(None).effective_layer(&owner, Some(&def)), "Def");
+        assert_eq!(attrib(None).effective_layer(&owner, Some(&def0)), "Ref");
+        assert_eq!(attrib(None).effective_layer(&owner, None), "Ref");
     }
 }

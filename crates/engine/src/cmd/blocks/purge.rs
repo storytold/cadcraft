@@ -5,8 +5,9 @@
 //! the names and whether to verify each one, as AutoCAD's -PURGE does.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
+use cadcraft_doc::{Block, Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
 use serde_json::{Map, Value, json};
 
 use super::super::qselect::wildcard;
@@ -161,10 +162,17 @@ fn arrows_in(overrides: &serde_json::Map<String, Value>) -> impl Iterator<Item =
     overrides.iter().filter(|(k, _)| is_arrow_override(k)).filter_map(|(_, v)| override_name(v)).filter(|n| !n.is_empty())
 }
 
-/// Upper-case names of blocks reachable from model space, the layouts and dimensions, the
+/// Upper-case names of the blocks in use ([`used_definitions`]). Names that differ only by case
+/// count as one, so none of them is unused while another is used.
+pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
+    let used = used_definitions(d);
+    d.blocks.iter().filter(|(_, b)| used.contains(&std::ptr::from_ref(*b))).map(|(key, _)| key.to_ascii_uppercase()).collect()
+}
+
+/// The definitions of blocks reachable from model space, the layouts and dimensions, the
 /// arrowhead blocks dimension styles and dimension or leader overrides name, and the source and
 /// replacement blocks an associative array's parameters name.
-pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
+pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
     let mut frontier: Vec<String> = Vec::new();
     for st in &d.dim_styles {
@@ -191,10 +199,9 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
     }
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = frontier.pop() {
-        if !used.insert(n.to_ascii_uppercase()) {
-            continue;
-        }
-        if let Some(b) = d.block(&n) {
+        if let Some(b) = d.block(&n)
+            && used.insert(std::ptr::from_ref(b))
+        {
             for e in b.entities.iter() {
                 match &e.kind {
                     EntityKind::Insert(i) => frontier.push(i.block.clone()),
@@ -261,7 +268,7 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
     match kind {
         Kind::Blocks => {
             let used = used_blocks(d);
-            d.blocks.values().filter(|b| !used.contains(&b.name.to_ascii_uppercase())).map(|b| b.name.clone()).collect()
+            d.blocks.keys().filter(|k| !used.contains(&k.to_ascii_uppercase())).cloned().collect()
         }
         Kind::Layers => {
             let used = super::super::layer::used_layers(d);
@@ -355,10 +362,7 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
     let gone = match kind {
         Kind::Layers => return Ok(call(s, "layer.delete", &json!({ "name": n })).is_ok()),
         Kind::TextStyles => return Ok(call(s, "style.delete", &json!({ "name": n })).is_ok()),
-        Kind::Blocks => {
-            let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
-            key.is_some_and(|k| d.blocks.remove(&k).is_some())
-        }
+        Kind::Blocks => d.blocks.remove(name).is_some(),
         Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, name),
         Kind::Dimstyles => retain(&mut d.dim_styles, |t| &t.name, name),
         Kind::MleaderStyles => retain(&mut d.mleader_styles, |t| &t.name, name),
@@ -389,10 +393,7 @@ pub(in crate::cmd) fn purge_unused(d: &mut Drawing) {
         for kind in ALL {
             for name in candidates(d, *kind) {
                 removed |= match kind {
-                    Kind::Blocks => {
-                        let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&name)).cloned();
-                        key.is_some_and(|k| d.blocks.remove(&k).is_some())
-                    }
+                    Kind::Blocks => d.blocks.remove(&name).is_some(),
                     Kind::Layers => retain(&mut d.layers, |l| &l.name, &name),
                     Kind::TextStyles => retain(&mut d.text_styles, |t| &t.name, &name),
                     Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, &name),
@@ -579,7 +580,7 @@ impl Interactive for PurgeM {
                 let kws: Vec<&str> = KINDS.iter().map(|(k, _, _)| *k).collect();
                 Prompt::new("Enter type of unused objects to purge", KW).kw(&kws)
             }
-            Stage::Names(_) => Prompt::new("Enter name(s) to purge", NAME).default("*"),
+            Stage::Names(_) => Prompt::new("Enter name(s) to purge", NAME).quoted_names().default("*"),
             Stage::Verify(..) => Prompt::new("Verify each name to be purged?", KW).kw(&["Yes", "No"]).default("Y"),
             Stage::Confirm { kind, queue, .. } => {
                 let n = queue.front().map(String::as_str).unwrap_or("");

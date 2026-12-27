@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
                  → save (annotative: an annotative style): the current settings (style and its overrides) as style `name`, made current \
                  (`replace` redefines one); restore: style `name` (or dimension `handle`'s style) made current; status: {variables} of the \
                  current settings; variables: {variables} of style `name` or dimension `handle`; apply: the current settings given to \
-                 `handles` (default: the selection); list: {styles} matching `pattern` (*, ? and #)",
+                 `handles` (default: the selection; {changed, locked: dimensions left as they are, message?}); list: {styles} matching `pattern` (*, ? and #)",
             )
             .interactive(|_| Ok(Box::new(DashDimStyle::default()))),
         CommandSpec::new("dimstyle.overrides", "Dimension Style Overrides", run_overrides).params(
@@ -159,11 +159,13 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
 
 /// Give dimensions the current settings: the current style and its overrides.
 fn apply(s: &mut Session, hs: &[Handle]) -> Result<Value> {
-    // The dimensions among them, found before the drawing is touched: none leaves no undo step.
-    let d = s.doc()?;
-    let dims: Vec<Handle> = hs.iter().copied().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Dimension(_)))).collect();
+    // The dimensions among them that may be changed, found before the drawing is touched: none
+    // leaves no undo step.
+    let (dims, left_out) = super::props::LeftOut::split_dimensions(s, hs.to_vec())?;
     if dims.is_empty() {
-        return Ok(json!({ "changed": 0 }));
+        let mut r = json!({ "changed": 0 });
+        left_out.add_to(&mut r, 0);
+        return Ok(r);
     }
     let d = s.doc_mut()?;
     let style = d.header.str("DIMSTYLE", "Standard");
@@ -179,7 +181,9 @@ fn apply(s: &mut Session, hs: &[Handle]) -> Result<Value> {
             }
         })?;
     }
-    Ok(json!({ "changed": n }))
+    let mut r = json!({ "changed": n });
+    left_out.add_to(&mut r, n);
+    Ok(r)
 }
 
 /// The style and effective settings of dimension `h`.
@@ -458,6 +462,9 @@ impl DashDimStyle {
                 SelOutcome::Done(hs) => {
                     let r = apply(s, &hs)?;
                     s.echo(format!("{} dimension(s) take the current settings.", r["changed"]));
+                    if let Some(m) = r.get("message").and_then(Value::as_str) {
+                        s.echo(m.to_string());
+                    }
                     s.set_selection(Vec::new());
                     Ok(Step::Done)
                 }

@@ -290,8 +290,10 @@ pub(crate) fn entity_tags(i: &Image, def: &str, reactor: &str) -> Vec<Tag> {
     let full = [Vec2::new(-0.5, -0.5), Vec2::new(i.size.x - 0.5, i.size.y - 0.5)];
     let clip: &[Vec2] = if i.clip.len() >= 2 { &i.clip } else { &full };
     t.push(Tag::i(71, if clip.len() == 2 { 1 } else { 2 }));
-    t.push(Tag::i(91, clip.len() as i64));
-    for q in clip {
+    // A polygon counts its repeated first point. A rectangle only stores opposite corners.
+    let closing = clip.len() > 2 && clip.first() != clip.last();
+    t.push(Tag::i(91, clip.len() as i64 + i64::from(closing)));
+    for q in clip.iter().chain(clip.first().filter(|_| closing)) {
         t.extend([Tag::f(14, q.x), Tag::f(24, q.y)]);
     }
     t

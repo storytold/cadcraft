@@ -78,6 +78,27 @@ fn dash_attedit_global_replaces_a_string_in_matching_attributes() {
     assert_eq!(value(&s, a, "U"), "A-8");
 }
 
+/// #4577: without `replace`, -ATTEDIT lists the matches and changes nothing (as FIND does);
+/// deleting the matched text takes an explicit replace:"".
+#[test]
+fn dash_attedit_without_replace_lists_the_matches_and_changes_nothing() {
+    let mut s = with_block();
+    let a = handle(&insert(&mut s, 100.0, json!({"T": "AB-1 TEST", "U": "AB-9"})));
+    let b = handle(&insert(&mut s, 200.0, json!({"T": "AB-2"})));
+    let r = s.execute("-attedit", &json!({"find": "AB-"})).unwrap();
+    assert_eq!(r["total"], 3, "{r}");
+    let m = r["matches"].as_array().unwrap();
+    assert!(m.iter().any(|x| x["handle"] == json!(a.hex()) && x["block"] == "B" && x["tag"] == "T" && x["value"] == "AB-1 TEST"), "{r}");
+    assert!(m.iter().any(|x| x["handle"] == json!(b.hex()) && x["tag"] == "T"), "{r}");
+    assert!(r.get("changed").is_none(), "{r}");
+    assert_eq!(value(&s, a, "T"), "AB-1 TEST", "nothing changed");
+    assert_eq!(value(&s, a, "U"), "AB-9");
+    // An explicit empty replacement deletes the match.
+    let r = s.execute("-attedit", &json!({"find": "AB-", "replace": ""})).unwrap();
+    assert_eq!(r["changed"], 3);
+    assert_eq!(value(&s, a, "T"), "1 TEST");
+}
+
 #[test]
 fn dash_attedit_one_at_a_time_edits_the_selected_attributes() {
     let mut s = with_block();

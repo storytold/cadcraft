@@ -481,3 +481,39 @@ fn thin_walled_region_hatch_keeps_its_hole_on_move() {
     assert!(close(shoelace(&outline(island)).abs(), 999.9 * 999.9));
     assert!(close(area(&hh), expected), "area {}", area(&hh));
 }
+
+/// #4635: the hatch on a copied layout is filled from the boundary on the copy, not from the one
+/// it was copied with.
+#[test]
+fn a_hatch_on_a_copied_layout_follows_the_boundary_there() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let outer = handle(&s.execute("rectang", &json!({ "p1": [20, 20], "p2": [60, 40] })).unwrap());
+    s.execute("circle", &json!({ "center": [30, 30], "radius": 5 })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[50, 30]] })).unwrap());
+    let original = hatch(&s, &h);
+    assert_eq!(original.loops.len(), 2, "an outline and an island");
+    s.execute("layout.copy", &json!({ "from": "Layout1", "to": "Copy" })).unwrap();
+    let find = |s: &Session, want: fn(&EntityKind) -> bool| {
+        let d = s.doc().unwrap();
+        d.layout("Copy").unwrap().entities.iter().find(|e| want(&e.kind)).unwrap().handle.hex()
+    };
+    let copy = find(&s, |k| matches!(k, EntityKind::Hatch(_)));
+    let copied_outer = find(&s, |k| matches!(k, EntityKind::LwPolyline(_)));
+
+    // The source layout's boundary moves its own hatch and leaves the copy's alone.
+    s.execute("move", &json!({ "handles": [outer], "delta": [0, 5] })).unwrap();
+    assert!(close(bounds(&hatch(&s, &h)).min.y, 25.0));
+    let on_copy = hatch(&s, &copy);
+    assert!(on_copy.associative);
+    assert_eq!(bounds(&on_copy), bounds(&original), "the copy stays with its own boundary");
+
+    // The copy's hatch follows the copied boundary, also without the source layout.
+    s.execute("layout.delete", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Copy" })).unwrap();
+    s.execute("move", &json!({ "handles": [copied_outer], "delta": [0, -5] })).unwrap();
+    let on_copy = hatch(&s, &copy);
+    assert!(on_copy.associative);
+    assert!(close(bounds(&on_copy).min.y, 15.0), "{:?}", bounds(&on_copy));
+    assert_eq!(on_copy.loops.len(), 2, "the island is still there");
+}

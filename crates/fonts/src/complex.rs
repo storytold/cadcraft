@@ -417,8 +417,8 @@ fn glyph_chars(face: &Face, cs: &[char], glyphs: &[Glyph], end: usize) -> Vec<Ve
         let ids = if chars.len() <= MAX_MATCHED_CLUSTER { face.glyph_ids(chars) } else { Vec::new() };
         let gids: Vec<u32> = glyphs.get(i..j).unwrap_or_default().iter().map(|g| g.gid).collect();
         let any = cluster_chars(chars, &ids, &gids, false).unwrap_or_default();
-        // Output that keeps one character per glyph (render, PDF) writes each glyph's first: typed
-        // order must not leave fewer of them than the plain assignment.
+        // A glyph that shows no character is drawn as an outline only: typed order must not leave
+        // more of those than the plain assignment.
         let firsts = |s: &[Vec<char>]| s.iter().filter(|c| !c.is_empty()).count();
         let shows = cluster_chars(chars, &ids, &gids, true).filter(|t| firsts(t) >= firsts(&any)).unwrap_or(any);
         for (o, s) in out.iter_mut().skip(i).zip(shows) {
@@ -558,7 +558,7 @@ mod tests {
         let sh = shape(None, s, 1.0, 1.0, 0.0, None).unwrap_or_default();
         assert!(sh.width > 0.0);
         assert!((crate::line_width(s, 1.0, 1.0) - sh.width).abs() < 1e-9);
-        let digits: Vec<f64> = sh.strokes.iter().filter(|st| !(st.len() == 5 && st.first() == st.last())).flatten().map(|p| p.x).collect();
+        let digits: Vec<f64> = sh.strokes.iter().filter(|st| !crate::is_missing_glyph_box(st)).flatten().map(|p| p.x).collect();
         assert!(!digits.is_empty());
         let (lo, hi) = (digits.iter().copied().fold(f64::MAX, f64::min), digits.iter().copied().fold(f64::MIN, f64::max));
         assert!(lo > 0.2 * sh.width && hi < 0.8 * sh.width, "digits between the words: {lo}..{hi} of {}", sh.width);
@@ -582,7 +582,7 @@ mod tests {
         assert!((crate::line_width("A\u{200C}B", 1.0, 1.0) - a).abs() < 1e-9);
         assert!((crate::line_width("A\u{200F}B", 1.0, 1.0) - a).abs() < 1e-9);
         let sh = crate::shape_stroke("A\u{200F}B", 1.0, 1.0, 0.0);
-        assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no boxes for marks");
+        assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no boxes for marks");
     }
 
     #[test]
@@ -607,7 +607,7 @@ mod tests {
             // stays in the width, as `ttf::shape` keeps it.
             let sh = shape(Some(&junk), "\u{05D0}\u{2300}", 1.0, 1.0, 0.0, None).unwrap_or_default();
             assert!(sh.strokes.iter().any(|s| s.len() == 2), "the slash of the diameter sign");
-            assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph box");
+            assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no missing-glyph box");
             assert!(sh.width >= crate::char_advance(c) - 1e-9, "{}", sh.width);
         }
     }
@@ -641,7 +641,7 @@ mod tests {
         // In a stroke-font style the line draws glyph outlines from the fallback font, no boxes.
         let sh = crate::shape_stroke("قیمت 25 تومان", 1.0, 1.0, 0.0);
         assert!(sh.glyphs.len() >= 6, "{}", sh.glyphs.len());
-        assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph boxes");
+        assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no missing-glyph boxes");
         // The ASCII digits are stroke glyphs in the middle of the line.
         let stroke_x: Vec<f64> = sh.strokes.iter().flatten().map(|p| p.x).collect();
         let (lo, hi) = (stroke_x.iter().copied().fold(f64::MAX, f64::min), stroke_x.iter().copied().fold(f64::MIN, f64::max));
@@ -795,7 +795,7 @@ mod tests {
         // In a stroke-font style Thai comes from the fallback font as text, without
         // missing-glyph boxes, and the Latin stays in the stroke font.
         let sh = crate::shape_stroke("ระดับดินเดิม +0.00", 1.0, 1.0, 0.0);
-        assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph boxes");
+        assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no missing-glyph boxes");
         assert_eq!(sh.text.len(), "ระดับดินเดิม".chars().count());
         assert!(!sh.strokes.is_empty(), "\"+0.00\" in the stroke font");
     }

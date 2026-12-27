@@ -41,3 +41,53 @@ fn two_click_selection_works_with_drag_disabled() {
     s.execute("setvar", &json!({"name":"PICKDRAG","value":2})).unwrap();
     assert!(s.begin_window(Vec2::new(-5.0, -5.0)));
 }
+
+#[test]
+fn pickdeselect_clears_on_an_empty_click_without_shift() {
+    let (empty, on_line) = (Vec2::new(-5.0, -5.0), Vec2::new(5.0, 0.0));
+    let drawn = || {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+        s
+    };
+    let mut s = drawn();
+    s.idle_click(on_line, false).unwrap();
+    s.idle_click(empty, false).unwrap();
+    assert!(s.pending_window.is_some() && s.selection().len() == 1, "off by default");
+
+    s.cancel();
+    s.cmdline("PICKDESELECT 1").unwrap();
+    let saved = options::profile(&s);
+    let mut s = drawn();
+    options::restore(&mut s, &saved);
+    s.idle_click(on_line, false).unwrap();
+    s.idle_click(empty, true).unwrap();
+    assert!(s.pending_window.take().is_some() && s.selection().len() == 1, "Shift+click starts a window");
+    s.idle_click(empty, false).unwrap();
+    assert!(s.pending_window.is_none() && s.selection().is_empty());
+}
+
+#[test]
+fn pickdeselect_ignores_a_release_after_other_input_replaced_its_target() {
+    let empty = Vec2::new(-5.0, -5.0);
+    let held = || {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+        s.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+        s.cmdline("PICKDESELECT 1").unwrap();
+        s.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+        s.idle_press(empty, false).unwrap();
+        s
+    };
+    // Select All while the button is held.
+    let mut s = held();
+    s.execute("selectall", &json!({})).unwrap();
+    s.idle_release();
+    assert_eq!(s.selection().len(), 2);
+    // Another source closes the window and opens one with Shift.
+    let mut s = held();
+    s.idle_click(empty, false).unwrap();
+    s.idle_click(empty, true).unwrap();
+    s.idle_release();
+    assert!(s.pending_window.is_some() && s.selection().len() == 1);
+}
