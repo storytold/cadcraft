@@ -170,11 +170,16 @@ pub(super) fn grip_rect(kind: &cadcraft_doc::EntityKind, count: usize, index: us
     Rect::from_center_size(center, vec2(size * 2.0, if midpoint { size } else { size * 2.0 }))
 }
 
-/// The grip to show lengths for: the one under the cursor at `at` while no button is held and no
-/// selection window is open. None on one of several hot grips: stretching them together shows no
-/// lengths either.
+/// The grip to show lengths for: the one under the cursor at `at` while no button is held, no
+/// selection window, menu or popup is open and Layout Mode is off. None on one of several hot
+/// grips: stretching them together shows no lengths either.
 pub(super) fn grip_to_measure(app: &CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2) -> Option<(Handle, usize)> {
-    if ui.input(|i| i.pointer.any_down()) || app.session.pending_window.is_some() {
+    if ui.input(|i| i.pointer.any_down())
+        || app.session.pending_window.is_some()
+        || app.canvas.layout.active(&app.session)
+        || app.canvas.cycle.is_some()
+        || crate::framework::overlay_open(app, ui.ctx())
+    {
         return None;
     }
     let hot = &app.canvas.hot_grips;

@@ -290,9 +290,11 @@ fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> (Rec
         n = -n;
     }
     let at = |off: egui::Vec2, t: f32| Rect::from_center_size(a + along * t + off, size);
+    // Zoomed in, the middle of the line can be far out of view: then near the grip's end.
+    let near = (1.0 - 60.0 / along.length().max(1.0)).max(0.5);
     for distance in [18.0, 40.0, 70.0, 110.0, 160.0] {
         for off in [n * distance, -n * distance] {
-            for t in [0.5, 0.25] {
+            for t in [0.5, 0.25, near] {
                 let r = at(off, t);
                 if clip.contains_rect(r) && !avoid.iter().any(|x| x.intersects(r)) {
                     return (r, off);
@@ -300,7 +302,10 @@ fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> (Rec
             }
         }
     }
-    (at(n * 18.0, 0.5), n * 18.0)
+    // Nothing is clear: overlap rather than leave the view.
+    let r = at(n * 18.0, near);
+    let corner = r.min.min(clip.max - size).max(clip.min);
+    (Rect::from_min_size(corner, size), n * 18.0)
 }
 
 /// The size of the field holding text of size `text`.

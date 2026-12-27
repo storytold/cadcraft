@@ -174,6 +174,38 @@ fn hovering_changes_nothing() {
     assert!(h.state().session.running.is_none());
 }
 
+#[test]
+fn a_line_running_far_out_of_view_keeps_its_length_on_screen() {
+    let mut h = harness(&[("line", json!({ "points": [[-1000, 50], [50, 50]] }))]);
+    rest(&mut h, 50.0, 50.0, 1.0);
+    let view = h.state().canvas.xf.unwrap().rect;
+    let shown = h.state().canvas.grip_hover_lengths();
+    assert_eq!(shown.len(), 1);
+    assert!(view.contains_rect(shown[0].1), "{:?} is outside {view:?}", shown[0].1);
+}
+
+#[test]
+fn nothing_shows_in_layout_mode() {
+    let mut h = open_polyline();
+    h.state_mut().run("ui.toggle.layoutmode", json!({ "on": true })).unwrap();
+    h.run_steps(3);
+    rest(&mut h, 50.0, 50.0, 1.0);
+    assert!(shown(&h).is_empty(), "the mode leaves the drawing's grips alone");
+}
+
+#[test]
+fn nothing_shows_while_the_shortcut_menu_is_open() {
+    let mut h = open_polyline();
+    let empty = screen(&h, 90.0, 90.0);
+    h.event(Event::PointerMoved(empty));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: empty, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+    }
+    h.run_steps(3);
+    rest(&mut h, 50.0, 50.0, 1.0);
+    assert!(shown(&h).is_empty());
+}
+
 /// Down from a grip is where its menu opens, and the segment here runs that way.
 #[test]
 fn the_lengths_keep_off_the_grip_and_the_room_below_it() {
