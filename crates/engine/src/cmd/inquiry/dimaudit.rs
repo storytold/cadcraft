@@ -15,7 +15,8 @@ use crate::{Result, Session};
 pub(super) const PARAMS: &str = "{tolerance?: minimum difference in primary dimension units, angleTolerance?: degrees (both default 0), \
     layers?: [wildcard, ...], layout?: Model or layout name (default all), checkAssociativity?: bool, checkChains?: bool, \
     offset?, limit? (per list, default 200, max 500)} → {checked, flagged, review, nonAssociative, chains, \
-    flaggedCount, reviewCount, nonAssociativeCount, chainCount, truncated, incomplete, selfCheck}. \
+    flaggedCount, reviewCount, nonAssociativeCount, chainCount, inBlocks (dimensions inside block definitions, not checked), \
+    truncated, incomplete, selfCheck}. \
     Read-only. Each finding identifies its layout, layer and handle for layout.set, select and zoom.object.";
 
 const CMD: &str = "dimaudit";
@@ -40,13 +41,15 @@ struct Options {
 
 impl Options {
     fn read(p: &Value, d: &Drawing) -> Result<Self> {
-        if p.is_null() {
-            return Ok(Self::default());
-        }
-        if !p.is_object() {
-            return Err(bad(CMD, "expected an object"));
-        }
-        let opts = Self::deserialize(p).map_err(|e| bad(CMD, e.to_string()))?;
+        let given = match p {
+            Value::Null => return Ok(Self::default()),
+            Value::Object(given) => given,
+            _ => return Err(bad(CMD, "expected an object")),
+        };
+        // The MCP tools count null as not given, and JSON Schema counts 2.0 as an integer.
+        let whole = |v: &Value| v.as_f64().filter(|n| n.fract() == 0. && (0. ..1e15).contains(n)).map(|n| json!(n as u64));
+        let given = given.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), whole(v).unwrap_or_else(|| v.clone())));
+        let opts = Self::deserialize(Value::Object(given.collect())).map_err(|e| bad(CMD, e.to_string()))?;
         if [opts.tolerance, opts.angle_tolerance].iter().any(|v| !v.is_finite() || *v < 0.) {
             return Err(bad(CMD, "tolerance and angleTolerance must be non-negative numbers"));
         }
@@ -67,6 +70,10 @@ impl Options {
 
     fn limit(&self) -> usize {
         self.limit.unwrap_or(200)
+    }
+
+    fn wants(&self, layer: &str) -> bool {
+        self.layers.is_empty() || self.layers.iter().any(|p| wildcard(p, layer))
     }
 }
 
@@ -91,6 +98,7 @@ impl Page {
 struct Report {
     objects: usize,
     checked: usize,
+    in_blocks: usize,
     flagged: Page,
     review: Page,
     unattached: Page,
@@ -109,7 +117,9 @@ fn discrepancy(a: f64, b: f64, tolerance: f64) -> bool {
 fn measured_discrepancy(a: f64, b: f64, tolerance: f64, roundoff: f64) -> bool {
     // Bound coordinate noise relative to the measurement. At very large
     // origins a whole coordinate spacing could hide a real discrepancy.
-    let eps = 8. * f64::EPSILON * a.abs().max(b.abs()).max(1.) + roundoff.min(1e-9 * b.abs().max(1.));
+    // Spans under a unit need more than their share, but never their whole length.
+    let roundoff = roundoff.min(1e-9 * b.abs().max(1.)).min(b.abs());
+    let eps = 8. * f64::EPSILON * a.abs().max(b.abs()).max(1.) + roundoff;
     let delta = (a - b).abs();
     delta > eps && delta + eps >= tolerance
 }
@@ -150,7 +160,7 @@ impl Report {
             let EntityKind::Dimension(dm) = &e.kind else { continue };
             // The wildcard matcher clips very long names. Never match just a prefix.
             let long_name = e.common.layer.len() > MAX_NAME || name.len() > MAX_NAME;
-            if !long_name && !opts.layers.is_empty() && !opts.layers.iter().any(|p| wildcard(p, &e.common.layer)) {
+            if !long_name && !opts.wants(&e.common.layer) {
                 continue;
             }
             if self.check.found == MAX_DIMENSIONS as u64 {
@@ -173,7 +183,7 @@ impl Report {
             if !overridden && !chain && associative {
                 continue;
             }
-            let reading = labels::read(d, dm, paper);
+            let reading = labels::read(d, e, dm, paper);
             let row = || reading.row(e, name, associative);
             if opts.check_associativity && !associative {
                 self.unattached.push(opts, row);
@@ -229,6 +239,9 @@ impl Report {
         if opts.check_chains {
             message.push_str(&format!(" Chain differences: {} of {} checked.", self.chains.count, self.chain_checks));
         }
+        if self.in_blocks > 0 {
+            message.push_str(&format!(" Not checked inside blocks: {}.", self.in_blocks));
+        }
         if truncated {
             message.push_str(" More results available.");
         }
@@ -240,6 +253,7 @@ impl Report {
             "review": self.review.rows, "reviewCount": self.review.count,
             "nonAssociative": self.unattached.rows, "nonAssociativeCount": self.unattached.count,
             "chains": self.chains.rows, "chainCount": self.chains.count, "chainsChecked": self.chain_checks,
+            "inBlocks": self.in_blocks,
             "checkAssociativity": opts.check_associativity, "checkChains": opts.check_chains,
             "limit": opts.limit(), "offset": opts.offset, "truncated": truncated, "incomplete": incomplete,
             "selfCheck": self.check.to_json(), "message": message
@@ -260,5 +274,9 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     for layout in d.layouts.iter() {
         report.scan(d, &opts, &layout.name, &layout.entities, true);
     }
+    // A block can appear anywhere at any scale, so a label inside it has no one length to
+    // check or place to show. Say so rather than let the drawing look clean.
+    let inside = d.blocks.values().flat_map(|b| b.entities.iter());
+    report.in_blocks = inside.filter(|e| matches!(e.kind, EntityKind::Dimension(_)) && opts.wants(&e.common.layer)).count();
     Ok(report.json(&opts))
 }

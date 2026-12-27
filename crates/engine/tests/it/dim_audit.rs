@@ -2,7 +2,7 @@
 //! changing the drawing, its selection, or the next Undo/Redo.
 use std::sync::Arc;
 
-use cadcraft_engine::{EngineError, Session};
+use cadcraft_engine::{EngineError, Session, doc::Handle, geom::Vec3};
 use serde_json::{Value, json};
 
 fn linear(s: &mut Session, from: f64, to: f64, text: &str) -> Value {
@@ -97,10 +97,97 @@ fn finer_overrides_preserve_the_threshold_after_translation() {
     assert_eq!(audit(&mut s, json!({"tolerance":1.000001}))["flaggedCount"], 0);
 }
 
+/// The same label on the same span gets the same answer wherever it is drawn.
+#[test]
+fn roundoff_neither_condemns_a_short_label_nor_excuses_one_longer_than_the_span() {
+    let mut s = Session::new();
+    for origin in [0.1, 65000.1, 16_777_016.1] {
+        let h = linear(&mut s, origin, origin + 0.1234, "0.1234");
+        s.execute("dimoverride", &json!({"handles":[h], "DIMDEC":2})).unwrap();
+    }
+    assert_eq!(audit(&mut s, json!({}))["flaggedCount"], 0);
+    // Square to the measured axis, so nothing but noise is left to measure.
+    for o in [0.1, 65000.1] {
+        let square = json!({"p1":[o,o], "p2":[o + 555.0625,o + 555.0625], "at":[o,o + 10.], "rotation":135, "text":"1e-12"});
+        let h = s.execute("dimlinear", &square).unwrap()["handle"].clone();
+        s.execute("dimoverride", &json!({"handles":[h], "DIMDEC":8})).unwrap();
+    }
+    assert_eq!(audit(&mut s, json!({}))["flaggedCount"], 2);
+}
+
+fn units(s: &mut Session, insunits: i64) {
+    s.execute("setvar", &json!({"name":"INSUNITS", "value":insunits})).unwrap();
+}
+
+#[test]
+fn foot_and_inch_marks_are_lengths_in_the_units_of_the_drawing() {
+    for (insunits, span, right, wrong, delta) in
+        [(2, 25.5, "25.5'", "26.5'", 1.), (21, 25.5, "25'-6\"", "24'-6\"", 1.), (4, 25.4, "1\"", "2\"", 25.4), (6, 3.048, "10'", "11'", 0.3048)]
+    {
+        let mut s = Session::new();
+        units(&mut s, insunits);
+        linear(&mut s, 0., span, right);
+        let h = linear(&mut s, 0., span, wrong);
+        let r = audit(&mut s, json!({}));
+        assert_eq!(r["reviewCount"], 0, "{r}");
+        assert_eq!(r["flaggedCount"], 1, "{r}");
+        assert_eq!(r["flagged"][0]["handle"], h);
+        assert!((r["flagged"][0]["delta"].as_f64().unwrap() - delta).abs() < 1e-9, "{r}");
+    }
+    let mut s = Session::new();
+    units(&mut s, 2);
+    linear(&mut s, 0., 10., "10'");
+    linear(&mut s, 10., 25.5, "15.5'");
+    linear(&mut s, 0., 25.5, "");
+    // Here the style prints the mark too. 0.3 does not survive a trip through inches exactly.
+    let h = linear(&mut s, 30., 30.3, "0.3'");
+    s.execute("dimoverride", &json!({"handles":[h], "DIMPOST":"<>'"})).unwrap();
+    let r = audit(&mut s, json!({"checkChains":true}));
+    assert_eq!((&r["flaggedCount"], &r["reviewCount"]), (&json!(0), &json!(0)), "{r}");
+    assert_eq!((&r["chainsChecked"], &r["chainCount"]), (&json!(1), &json!(0)), "{r}");
+}
+
+/// Unitless, converted to feet, a detail at double size, and paper that may show the
+/// model at any scale. An architectural style reads one unit as an inch in all of them.
+#[test]
+fn marks_need_review_where_nothing_says_how_long_a_foot_is() {
+    for (insunits, factor, layout) in [(0, 1., "Model"), (1, 1. / 12., "Model"), (1, 2., "Model"), (2, 1., "Layout1")] {
+        let mut s = Session::new();
+        units(&mut s, insunits);
+        s.execute("layout.set", &json!({"name":layout})).unwrap();
+        let decimal = linear(&mut s, 0., 30., "99'");
+        let architectural = linear(&mut s, 0., 30., "99'");
+        s.execute("dimoverride", &json!({"handles":[decimal, architectural], "DIMLFAC":factor})).unwrap();
+        s.execute("dimoverride", &json!({"handles":[architectural], "DIMLUNIT":4})).unwrap();
+        let r = audit(&mut s, json!({}));
+        assert_eq!(r["reviewCount"], 1, "{r}");
+        assert_eq!(r["review"][0]["handle"], decimal);
+        assert_eq!(r["review"][0]["reason"], "units");
+        assert_eq!(r["flaggedCount"], 1, "{r}");
+        assert_eq!(r["flagged"][0]["handle"], architectural);
+    }
+}
+
+/// Dimensions are measured in plan, which can shorten a true 100 in any other plane.
+#[test]
+fn a_dimension_in_a_tilted_or_flipped_plane_needs_review() {
+    let mut s = Session::new();
+    let [tilted, flipped, plain] = [(); 3].map(|()| linear(&mut s, 0., 90., "100"));
+    for (h, normal) in [(&tilted, Vec3::new(1., 0., 0.)), (&flipped, Vec3::new(0., 0., -1.))] {
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = normal).unwrap();
+    }
+    let r = audit(&mut s, json!({}));
+    let review: Vec<_> = r["review"].as_array().unwrap().iter().map(|row| (&row["handle"], &row["reason"])).collect();
+    assert_eq!(review, [(&tilted, &json!("plane")), (&flipped, &json!("plane"))], "{r}");
+    assert_eq!(r["flaggedCount"], 1, "{r}");
+    assert_eq!(r["flagged"][0]["handle"], plain);
+}
+
 #[test]
 fn override_text_is_checked_as_a_whole_and_only_when_it_replaces_the_number() {
     let mut s = Session::new();
-    for t in ["", "<>", "6 1/2", "6\\S1#2;\"", "{\\H0.7x;6.5}"] {
+    for t in ["", "<>", "\\A1;<>", "6 1/2", "6\\S1#2;\"", "{\\H0.7x;6.5}"] {
         linear(&mut s, 0., 6.5, t);
     }
     for t in ["EQ", "VERIFY 8", "<> TYP", " ", "6 1/0", "12\\P20"] {
@@ -108,7 +195,7 @@ fn override_text_is_checked_as_a_whole_and_only_when_it_replaces_the_number() {
     }
     let h = linear(&mut s, 0., 6.5, "6\\S1/4;\"");
     let r = audit(&mut s, json!({}));
-    assert_eq!(r["checked"], 12);
+    assert_eq!(r["checked"], 13);
     assert_eq!(r["review"].as_array().unwrap().len(), 6, "{r}");
     assert_eq!(r["flagged"].as_array().unwrap().len(), 1);
     assert_eq!(r["flagged"][0]["handle"], h);
@@ -192,6 +279,23 @@ fn angles_have_their_own_threshold_and_radius_and_diameter_symbols_are_not_notes
     assert_eq!(r["flaggedCount"], 1, "{r}");
     assert_eq!(r["flagged"][0]["shown"], "R6");
     assert_eq!(r["flagged"][0]["delta"], 1.);
+}
+
+#[test]
+fn ordinates_and_arc_lengths_are_compared_with_their_own_measurements() {
+    let mut s = Session::new();
+    let x = s.execute("dimordinate", &json!({"feature":[5,3], "leader":[5,10], "xtype":true})).unwrap();
+    let y = s.execute("dimordinate", &json!({"feature":[5,3], "leader":[10,3], "xtype":false})).unwrap();
+    let arc = s.execute("arc", &json!({"center":[0,0], "radius":10, "start":0, "end":180})).unwrap();
+    let length = s.execute("dimarc", &json!({"handle":arc["handle"], "at":[0,12]})).unwrap();
+    for (d, right, wrong) in [(x, "5", "3"), (y, "3", "5"), (length, "⌒31.4159", "⌒30")] {
+        override_text(&mut s, &d["handle"], right);
+        let r = audit(&mut s, json!({}));
+        assert_eq!((&r["flaggedCount"], &r["reviewCount"]), (&json!(0), &json!(0)), "{right}: {r}");
+        override_text(&mut s, &d["handle"], wrong);
+        assert_eq!(audit(&mut s, json!({}))["flagged"][0]["handle"], d["handle"], "{wrong}");
+        override_text(&mut s, &d["handle"], right);
+    }
 }
 
 #[test]
@@ -334,6 +438,30 @@ fn projections_and_oblique_extension_lines_use_the_same_length_as_the_drawing() 
     assert_eq!(r["flagged"][0]["delta"], 2.);
 }
 
+/// A drawing whose dimensions all sit in blocks must not look clean.
+#[test]
+fn dimensions_inside_blocks_are_reported_as_unchecked() {
+    let mut s = Session::new();
+    let h = linear(&mut s, 0., 5., "6");
+    s.execute("block", &json!({"name":"DETAIL", "base":[0,0], "handles":[h]})).unwrap();
+    let r = audit(&mut s, json!({}));
+    assert_eq!((&r["checked"], &r["inBlocks"]), (&json!(0), &json!(1)), "{r}");
+    assert!(r["message"].as_str().unwrap().contains("inside blocks: 1"), "{r}");
+    assert_eq!(audit(&mut s, json!({"layers":["Other"]}))["inBlocks"], 0);
+}
+
+/// The MCP tools let a client send both.
+#[test]
+fn whole_floats_count_as_integers_and_null_as_not_given() {
+    let mut s = Session::new();
+    linear(&mut s, 0., 5., "6");
+    let second = linear(&mut s, 0., 5., "7");
+    linear(&mut s, 0., 5., "8");
+    let r = audit(&mut s, json!({"limit":1.0, "offset":1.0, "tolerance":null, "layers":null, "layout":null, "checkChains":null}));
+    assert_eq!(r["flagged"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["flagged"][0]["handle"], second);
+}
+
 #[test]
 fn bad_filters_are_refused_instead_of_running_an_unfiltered_scan() {
     let mut s = Session::new();
@@ -344,6 +472,7 @@ fn bad_filters_are_refused_instead_of_running_an_unfiltered_scan() {
         json!({"layers":[""]}),
         json!({"layout":"No such layout"}),
         json!({"limit":-1}),
+        json!({"limit":501.0}),
         json!({"offset":0.5}),
         json!({"checkChains":1}),
         json!({"tol":1}),

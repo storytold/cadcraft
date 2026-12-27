@@ -152,13 +152,14 @@ cadcraft-cli run plan.dwg --cmd 'dimaudit {"tolerance":1,"layers":["DIM*"],"chec
 
 By default `checked` counts top-level dimensions in Model and every paper layout,
 including hidden layers. Dimensions inside block definitions are outside this scan.
-Use `layout` for one tab and `layers` for any of up to 32 case-insensitive patterns
-(`*` matches any run, `?` one character, `#` one digit).
+`inBlocks` counts the ones on the chosen layers, so that a clean result is not taken for
+a complete one. Use `layout` for one tab and `layers` for any of up to 32 case-insensitive
+patterns (`*` matches any run, `?` one character, `#` one digit).
 
 | Result | How to read it |
 | --- | --- |
 | `flagged` | Numeric overrides that disagree with the geometry. `measured` is the unscaled length or angle in degrees. `expected` applies the dimension's linear factor in this space. `measuredText` uses its style and precision. `shown` is the visible override and `delta` is the absolute difference between `shownValue` and `expected`. |
-| `review` | Notes such as `EQ`, suppressed text, ambiguous values and decorated placeholders such as `<> TYP`. An empty override or a plain `<>` uses the measurement and needs no review. |
+| `review` | Notes such as `EQ`, suppressed text, ambiguous values and decorated placeholders such as `<> TYP`. An empty override or a plain `<>` uses the measurement and needs no review. `reason` is `units` for foot or inch marks whose unit is not known (see below) and `plane` for a dimension whose plane is tilted or faces down. |
 | `nonAssociative` | With `checkAssociativity: true`, dimensions with no attachment that CADCraft can resolve to geometry. A partially attached dimension counts as attached. |
 | `chains` | With `checkChains: true`, overall dimensions whose displayed value differs from the sum of their parts. `handle` identifies the overall dimension and `parts` lists up to 128 part handles. Check `partsTruncated` for longer chains. |
 
@@ -167,6 +168,15 @@ Use `layout` for one tab and `layers` for any of up to 32 case-insensitive patte
 the threshold. A label matching the style's rounded measurement passes. For example,
 a span of 555 inches formats as `46'-3"`. An override of `46'-4"` differs by one inch
 and appears at `tolerance: 1`. A discrepancy can be intentional. Inspect it before editing.
+
+Foot and inch marks are converted to the units of the drawing (`INSUNITS`), so `25.5'` matches
+a span of 25.5 in a drawing in feet and `1"` matches 25.4 in millimetres. Engineering and
+architectural styles read one unit as an inch in any drawing. With other styles, a marked label
+goes to `review` on a layout, when `DIMLFAC` is not 1, and when the drawing is not in inches,
+feet, millimetres, centimetres or metres.
+
+Dimensions are measured in plan view, as they are drawn. Ordinates are measured along the world
+X and Y axes, so a correct label placed in a turned UCS can appear in `flagged`.
 
 Continued and baseline dimensions have no stored chain ID. The check follows the shortest
 unambiguous joined spans from one end of an overall dimension to the other. It requires at

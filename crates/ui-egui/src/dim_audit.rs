@@ -231,6 +231,8 @@ fn row_ui(ui: &mut Ui, row: &Value, group: Group) -> bool {
                 "suppressed" => tl!("Text suppressed by the override.").to_owned(),
                 "longText" => tl!("Override too long to evaluate.").to_owned(),
                 "measurement" => tl!("Measurement unavailable.").to_owned(),
+                "units" => tl!("Foot or inch marks, but the unit of this dimension is not known.").to_owned(),
+                "plane" => tl!("Its plane is tilted or upside down, so it cannot be checked.").to_owned(),
                 _ => tl!("Note or ambiguous value.").to_owned(),
             });
         }
@@ -261,6 +263,9 @@ impl State {
                 review = Group::Review.count(r)
             ),
         );
+        if r["inBlocks"] != 0 {
+            live(ui, &tf!("Not checked inside blocks  {count}", count = r["inBlocks"]));
+        }
         ui.horizontal_wrapped(|ui| {
             for g in [Group::Differences, Group::Review, Group::Unattached, Group::Chains] {
                 if (g == Group::Unattached && !self.unattached) || (g == Group::Chains && !self.chains) {
