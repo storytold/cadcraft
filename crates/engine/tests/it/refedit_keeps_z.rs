@@ -253,6 +253,28 @@ fn a_ray_through_a_very_small_reference_keeps_a_direction() {
     assert!(near(l.dir.len(), 1.0) && near(l.dir.z / l.dir.x, 0.01), "{:?}", l.dir);
 }
 
+/// A dimension is linked to the copy of its line during the edit. One nobody edited goes back exactly
+/// all the same, with its links.
+#[test]
+fn a_linked_dimension_nobody_edited_goes_back_exactly() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0.1, 0.7], [20.3, 0.7]] })).unwrap();
+    s.execute("dimaligned", &json!({ "p1": [0.1, 0.7], "p2": [20.3, 0.7], "at": [10, 5.3] })).unwrap();
+    let handles: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": handles, "keep": "delete" })).unwrap();
+    let before = objects(&s, "B");
+    assert!(before.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(d) if d.assoc.len() == 2)), "{before:?}");
+    let a = place(&mut s, Common::default(), reference("B", Vec3::new(0.3, 7.1, 10.0), Vec3::new(3.0, 3.0, 3.0)));
+    for out in [false, true] {
+        let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+        if out {
+            s.execute("refset", &json!({ "remove": r["working"] })).unwrap();
+        }
+        s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        assert_eq!(objects(&s, "B"), before, "taken out: {out}");
+    }
+}
+
 /// Finite heights can overflow on their way into the block. Neither REFCLOSE Save nor REFSET
 /// Remove takes them, for an edited object or a new one, and the edit goes on as it was.
 #[test]

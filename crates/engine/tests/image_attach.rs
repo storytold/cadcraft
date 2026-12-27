@@ -426,3 +426,183 @@ fn many_files_are_loaded_together_and_reported_in_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Where the image shows the centre of pixel (`col`, `row`), counted from the top left.
+fn centre(i: &Image, col: f64, row: f64) -> [f64; 2] {
+    let (a, b) = (col + 0.5, i.size.y - row - 0.5);
+    [i.insert.x + i.u.x * a + i.v.x * b, i.insert.y + i.u.y * a + i.v.y * b]
+}
+
+fn near(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+}
+
+/// A world file gives the centres of the pixels, from the top row down, with any turn and pixel shape.
+#[test]
+fn a_world_file_places_every_pixel_by_its_coordinates() {
+    hooks();
+    let dir = folder("world");
+    let image = dir.join("site.png");
+    std::fs::write(&image, png()).unwrap();
+    let path = image.to_string_lossy().into_owned();
+    // North up in map coordinates, then turned with pixels that are not square, then skewed.
+    for (ext, [a, d, b, e, c, f]) in [
+        ("PGW", [0.25, 0.0, 0.0, -0.25, 390_000.5, 6_460_000.25]),
+        ("pgw", [0.3, 0.4, 0.8, -0.6, 1000.0, 2000.0]),
+        ("pgw", [1.0, 0.0, 0.5, -1.0, 1000.0, 2000.0]),
+    ] {
+        let world = dir.join("site").with_extension(ext);
+        std::fs::write(&world, format!("{a}\r\n{d}\r\n{b}\r\n{e}\r\n{c}\r\n{f}\r\n")).unwrap();
+        // Beside the image, and named.
+        for which in [json!(true), json!(world.to_string_lossy())] {
+            let mut s = Session::new();
+            let r = s.execute("imageattach", &json!({ "path": path, "worldFile": which })).unwrap();
+            assert!(r.get("warnings").is_none(), "{r}");
+            assert!(r["worldFile"].as_str().is_some_and(|f| f.to_lowercase().ends_with("site.pgw")), "{r}");
+            let i = images(&s).pop().unwrap();
+            assert_eq!(r["at"], json!([i.insert.x, i.insert.y]));
+            for (col, row) in [(0.0, 0.0), (3.0, 0.0), (0.0, 1.0), (3.0, 1.0)] {
+                let want = [a * col + b * row + c, d * col + e * row + f];
+                assert!(near(centre(&i, col, row), want), "pixel {col},{row} of {ext}: {:?}, not {want:?}", centre(&i, col, row));
+            }
+        }
+        std::fs::remove_file(&world).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A world file written with decimal commas places the image as the same one with points.
+#[test]
+fn a_world_file_with_decimal_commas_is_read() {
+    hooks();
+    let dir = folder("world-comma");
+    std::fs::write(dir.join("site.png"), png()).unwrap();
+    let points = "0.25\n0.0\n0.0\n-0.25\n390000.5\n6460000.25\n";
+    let placed = [points.to_string(), points.replace('.', ",")].map(|text| {
+        std::fs::write(dir.join("site.pgw"), text).unwrap();
+        let mut s = Session::new();
+        s.execute("imageattach", &json!({ "path": dir.join("site.png").to_string_lossy(), "worldFile": true })).unwrap();
+        let i = images(&s).pop().unwrap();
+        (i.insert, i.u, i.v)
+    });
+    assert_eq!(placed[0], placed[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fourth number with the wrong sign turns the picture over: it is placed as the file says, and the caller is told.
+#[test]
+fn a_world_file_that_mirrors_the_image_is_reported() {
+    hooks();
+    let dir = folder("world-mirror");
+    std::fs::write(dir.join("site.png"), png()).unwrap();
+    std::fs::write(dir.join("site.wld"), "0.5\n0\n0\n0.5\n10\n20\n").unwrap();
+    let mut s = Session::new();
+    let r = s.execute("imageattach", &json!({ "path": dir.join("site.png").to_string_lossy(), "worldFile": true })).unwrap();
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("mirrors")), "{r}");
+    assert!(s.log.iter().any(|l| l.contains("mirrors")), "{:?}", s.log);
+    let i = images(&s).pop().unwrap();
+    assert!(near(centre(&i, 0.0, 0.0), [10.0, 20.0]) && near(centre(&i, 0.0, 1.0), [10.0, 20.5]), "{i:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_world_file_that_cannot_place_the_image_is_refused() {
+    hooks();
+    let dir = folder("world-bad");
+    let image = dir.join("site.png");
+    std::fs::write(&image, png()).unwrap();
+    let path = image.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    let e = s.execute("imageattach", &json!({ "path": path, "worldFile": true })).unwrap_err().to_string();
+    assert!(e.contains(".pgw") && e.contains(".wld"), "the names looked for: {e}");
+    let world = dir.join("site.pgw");
+    for text in [
+        "",
+        "1 0 0 -1 5",
+        "1 0 0 -1 5 5 5",
+        "1 0 0 -1 east 5",
+        "NaN 0 0 -1 5 5",
+        "0 0 0 0 5 5",
+        "1 1 -1 -1 5 5",
+        "1e308 0 0 -1e308 1e308 5",
+        "0.25 0 0 -0.25 390,000.5 6,460,000.25",
+        "1,0,0,-1,5,5",
+    ]
+    .map(str::to_string)
+    .into_iter()
+    .chain(["1 0 0 -1 5 5".to_string() + &" ".repeat(1 << 20)])
+    {
+        std::fs::write(&world, &text).unwrap();
+        let e = s.execute("imageattach", &json!({ "path": path, "worldFile": true })).unwrap_err().to_string();
+        assert!(e.contains("world file"), "{:.40}: {e}", text);
+    }
+    std::fs::write(&world, "1 0 0 -1 5 5").unwrap();
+    for p in [
+        json!({ "path": path, "worldFile": 3 }),
+        json!({ "path": path, "worldFile": " " }),
+        json!({ "path": path, "worldFile": dir.join("none.pgw").to_string_lossy() }),
+        json!({ "path": path, "worldFile": true, "width": 5 }),
+        json!({ "path": path, "worldFile": true, "at": [0, 0] }),
+        // Handed-over pixels need not be those of the file the world file lies beside.
+        json!({ "path": path, "worldFile": true, "data": base64_encode(&png()) }),
+    ] {
+        assert!(s.execute("imageattach", &p).is_err(), "{p}");
+    }
+    assert!(images(&s).is_empty());
+    // A null is an omitted value.
+    s.execute("imageattach", &json!({ "path": path, "worldFile": true, "at": null, "scale": null, "width": null, "rotation": null })).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image file replaced by one of another size since the drawing loaded it: its new world file is not about the
+/// pixels the drawing shows.
+#[test]
+fn a_world_file_is_not_paired_with_the_pixels_of_an_earlier_file() {
+    hooks();
+    let dir = folder("world-replaced");
+    let image = dir.join("site.png");
+    std::fs::write(&image, png()).unwrap();
+    std::fs::write(dir.join("site.pgw"), "1 0 0 -1 5 5").unwrap();
+    let p = json!({ "path": image.to_string_lossy(), "worldFile": true });
+    let mut s = Session::new();
+    s.execute("imageattach", &p).unwrap();
+    s.execute("imageattach", &p).unwrap();
+    let larger = Raster::new(8, 4, vec![9; 8 * 4 * 4]).unwrap();
+    std::fs::write(&image, cadcraft_io::raster::encode_png(&larger).unwrap()).unwrap();
+    let e = s.execute("imageattach", &p).unwrap_err().to_string();
+    assert!(e.contains("changed"), "{e}");
+    assert_eq!(images(&s).len(), 2);
+    // A drawing that has not loaded the earlier file takes the new one.
+    let r = Session::new().execute("imageattach", &p).unwrap();
+    assert_eq!(r["pixels"], json!([8.0, 4.0]));
+    // A file that is there but can't be read is not taken for the earlier one: here, one too large to read.
+    std::fs::File::create(&image).unwrap().set_len((256 << 20) + 1).unwrap();
+    let e = s.execute("imageattach", &p).unwrap_err().to_string();
+    assert!(e.contains("larger than"), "{e}");
+    // With the file gone, the pixels the drawing has are the only ones a named world file can be about.
+    std::fs::remove_file(&image).unwrap();
+    s.execute("imageattach", &json!({ "path": image.to_string_lossy(), "worldFile": dir.join("site.pgw").to_string_lossy() })).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Automation reads no world file outside its folders.
+#[test]
+fn a_world_file_outside_the_automation_folders_is_not_read() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    hooks();
+    let dir = folder("world-roots");
+    let (inside, outside) = (dir.join("in"), dir.join("out"));
+    for d in [&inside, &outside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let image = inside.join("site.png");
+    std::fs::write(&image, png()).unwrap();
+    std::fs::write(outside.join("site.pgw"), "1 0 0 -1 5 5").unwrap();
+    let p = json!({ "path": image.to_string_lossy(), "worldFile": outside.join("site.pgw").to_string_lossy() });
+    let roots = AutomationRoots::new(Some(&inside), None).unwrap();
+    let mut s = Session::new();
+    assert!(confine(roots.as_ref(), || s.execute("imageattach", &p)).is_err());
+    assert!(images(&s).is_empty());
+    s.execute("imageattach", &p).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

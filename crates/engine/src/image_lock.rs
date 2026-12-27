@@ -103,7 +103,7 @@ pub fn stores(d: &Drawing) -> Vec<(ImageStore, &EntityStore)> {
     let mut out: Vec<(ImageStore, &EntityStore)> = Vec::with_capacity(2 + d.layouts.len() + d.blocks.len());
     out.push((ImageStore::Model, &d.model));
     out.extend(d.layouts.iter().map(|l| (ImageStore::Paper(l.name.clone()), &l.entities)));
-    out.extend(d.blocks.values().map(|b| (ImageStore::Block(b.name.clone()), &b.entities)));
+    out.extend(crate::blockedit::blocks(d).map(|b| (ImageStore::Block(b.name.clone()), &b.entities)));
     out
 }
 
