@@ -1069,7 +1069,7 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
             next.header = b;
         }
         let cell_style = super::table::tablestyle_cell_style(&mut next, p)?;
-        let current = bool_or(p, "current", true) && name != d.header.str("CTABLESTYLE", "Standard");
+        let current = bool_or(p, "current", true) && !d.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(name);
         super::table::restyle_tables(s, idx, before, next, cell_style, current.then_some(name))?;
     }
     let d = s.doc()?;

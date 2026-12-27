@@ -138,6 +138,7 @@ fn repeating_cell_style_edits_keeps_the_previous_undo_step() {
     let before = style(&s, "Standard");
     for (cmd, params) in [
         ("tablestyle", json!({ "name": "Standard", "cellStyle": { "name": "Data", "fill": "red" } })),
+        ("tablestyle", json!({ "name": "standard", "cellStyle": { "name": "Data", "fill": "red" } })),
         ("tablestyle.cellstyle", json!({ "name": "Data", "fill": "red" })),
         ("tablestyle.cellstyle", json!({ "name": "Header", "delete": true })),
         ("tablestyle.cellstyle", json!({ "name": long_name, "fill": "blue" })),
@@ -145,6 +146,7 @@ fn repeating_cell_style_edits_keeps_the_previous_undo_step() {
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         s.execute(cmd, &params).unwrap();
         assert_eq!(style(&s, "Standard"), before);
+        assert_eq!(s.doc().unwrap().header.str("CTABLESTYLE", "Standard"), "Standard");
         s.undo().unwrap();
         assert!(s.doc().unwrap().model.is_empty(), "a repeated {cmd} must not consume the line's undo step");
     }
