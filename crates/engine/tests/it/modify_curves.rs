@@ -311,6 +311,33 @@ fn trim_cuts_a_spline_at_the_crossings_next_to_the_pick_after_very_many_others()
     assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{left:?}");
 }
 
+/// Crossings far apart in the drawing are all cuts, however close they are in the spline's parameter.
+#[test]
+fn trim_cuts_a_spline_at_crossings_that_are_close_only_in_its_parameter() {
+    let mut s = Session::new();
+    let control = [(0.0, -8.0), (1.0, 14.0), (2.0, -14.0), (3.0, 8.0), (4.0, 8.0), (5.0, 8.0), (6.0, 8.0)];
+    let mut curve = Spline::from_control(control.map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
+    curve.knots = vec![0.0, 0.0, 0.0, 0.0, 1e-7, 1e-7, 1e-7, 1.0, 1.0, 1.0, 1.0];
+    let sp = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+    s.execute("line", &json!({ "points": [[-1, 0], [7, 0]] })).unwrap();
+    // It crosses at x = 0.6, 1.5 and 2.4.
+    s.execute("trim", &json!({ "handle": sp, "pick": [1, 1.04] })).unwrap();
+    let mut left: Vec<f64> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp),
+            _ => None,
+        })
+        .flat_map(|sp| [ends(sp).0.x, ends(sp).1.x])
+        .collect();
+    left.sort_by(f64::total_cmp);
+    let want = [0.0, 0.6, 1.5, 6.0];
+    assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{left:?}");
+}
+
 /// The cutting edge ends just before the spline: however long the spline is, that is no cut.
 #[test]
 fn trim_does_not_cut_a_long_spline_just_past_the_end_of_an_edge() {

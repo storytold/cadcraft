@@ -359,12 +359,19 @@ impl PreparedSpline {
                     if let Some(hit) = solve_spline_pair_leaf(&self.spline, &other.spline, (u_lo, u_hi), (v_lo, v_hi), scale, tol)
                         && clip.is_none_or(|b| b.contains(hit.2))
                     {
-                        // One touch can be found from either side of it: the curves stay together
-                        // between the two, as they don't between two crossings.
+                        // One touch can be found from either side of it: the curves run the same way
+                        // at both, and stay together in between.
+                        let along = |u: f64, v: f64| {
+                            let (a, b) = (self.derivative(u), other.derivative(v));
+                            a.cross(b).abs() <= 1e-2 * a.len() * b.len()
+                        };
                         let one_touch = |h: &(f64, f64, Vec2)| {
-                            let (u, v) = (0.5 * (h.0 + hit.0), 0.5 * (h.1 + hit.1));
-                            let near = (h.0 - hit.0).abs() <= 1e-3 * (self.hi - self.lo) && (h.1 - hit.1).abs() <= 1e-3 * (other.hi - other.lo);
-                            near && self.spline.eval_valid(u, self.lo, self.hi).dist(other.spline.eval_valid(v, other.lo, other.hi)) <= tol
+                            let (du, dv) = (hit.0 - h.0, hit.1 - h.1);
+                            du.abs() <= 1e-3 * (self.hi - self.lo)
+                                && dv.abs() <= 1e-3 * (other.hi - other.lo)
+                                && along(h.0, h.1)
+                                && along(hit.0, hit.1)
+                                && [0.2, 0.45, 0.7].iter().all(|k| self.eval(h.0 + du * k).dist(other.eval(h.1 + dv * k)) <= tol)
                         };
                         let duplicate = hits.iter().any(|h| h.2.dist(hit.2) <= tol * 10.0 || one_touch(h));
                         if !duplicate && !hit_lies_on_overlap(&self.spline, &other.spline, hit.0, hit.1, scale, overlap_tol) {
@@ -1450,6 +1457,13 @@ mod tests {
         let bow = Spline::from_control(vec![Vec2::ZERO, Vec2::new(2.0, 2.0), Vec2::new(0.0, 2.0), Vec2::new(2.0, 0.0)], 1);
         let ts: Vec<f64> = bow.intersect_line(&across(1.0, -1.0, 3.0), false).into_iter().map(|(t, _)| t).collect();
         assert!(ts.len() == 2 && (ts[0] - 1.0 / 6.0).abs() < 1e-9 && (ts[1] - 5.0 / 6.0).abs() < 1e-9, "{ts:?}");
+    }
+
+    #[test]
+    fn crossings_a_few_spans_apart_on_a_long_curve_are_all_kept() {
+        let long = |y: &dyn Fn(u32) -> f64| Spline::from_control((0..=4_000).map(|i| Vec2::new(f64::from(i), y(i))).collect(), 1);
+        let hits = long(&|i| if i == 0 || i == 2 { -1.0 } else { 1.0 }).intersect_spline(&long(&|_| 0.0));
+        assert_eq!(hits.len(), 3, "{hits:?}");
     }
 
     #[test]

@@ -97,12 +97,13 @@ fn spline_hits(sp: &cadcraft_geom::Spline, cut: &[Segment]) -> Vec<f64> {
     ts.sort_by(f64::total_cmp);
     ts.dedup();
     let pts: Vec<Vec2> = ts.iter().map(|t| eval(*t)).collect();
+    let size = pts.iter().fold(0.0_f64, |m, p| m.max(p.dist(eval(lo))));
     let mut out = Vec::new();
     for c in cut {
         let crosses = |t: f64| side_of(c, eval((t - step).max(lo))) * side_of(c, eval((t + step).min(hi))) < 0.0;
         let mut found = side_changes(&eval, &ts, &pts, c);
         for (t, p) in curve.intersect_segment_in_box(c, None) {
-            if on_segment(c, p) && crosses(t) && !found.iter().any(|f| (f - t).abs() <= step) {
+            if on_segment(c, p) && crosses(t) && !found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size) {
                 found.push(t);
             }
         }
