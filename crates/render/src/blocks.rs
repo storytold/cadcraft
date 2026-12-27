@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::{claim_layer, common_layer, entity, named_layer};
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
-use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
+use super::{Bounds2, Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     let layer = if e.common.layer == "0" { ctx.block_layer.clone() } else { Some(e.common.layer.clone()) };
@@ -252,17 +252,32 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
             }
         }
     }
-    // Every copy of an array shows the attributes, as it shows the block.
+    // Every copy of an array shows the attributes, as it shows the block. Near a point only those
+    // that reach it are drawn, known by the box of what the first copy drew.
+    let win = ctx.cull.and_then(|c| c.win);
+    let mut drawn = Bounds2::EMPTY;
     let (rows, cols) = ins.array_size();
     for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
         if (row, col) != (0, 0) && (b.opts.cancelled() || !ins.attribs.iter().all(|_| b.expand())) {
             return;
         }
-        let ctx = &Ctx { xf: ctx.xf.then_before(Mat3::translate(ins.copy_offset(row, col))), ..ctx.clone() };
+        let off = ins.copy_offset(row, col);
+        if let Some(win) = win.filter(|_| (row, col) != (0, 0)) {
+            let by = ctx.xf.apply_vec(off);
+            if !win.intersects(&Bounds2 { min: drawn.min + by, max: drawn.max + by }) {
+                continue;
+            }
+        }
+        let ctx = &Ctx { xf: ctx.xf.then_before(Mat3::translate(off)), ..ctx.clone() };
         // Attributes are cut by the reference's clip too.
         let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
         let mut part = attr_clip.as_ref().map(|_| b.part());
-        attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, &defs, (rgb, own));
+        let target = part.as_mut().unwrap_or(&mut *b);
+        let (verts, tris) = (target.list.verts.len(), target.list.tris.len());
+        attributes(target, ctx, e, ins, &defs, (rgb, own));
+        if win.is_some() && (row, col) == (0, 0) {
+            drawn = Bounds2::from_points(target.list.verts.iter().skip(verts).chain(target.list.tris.iter().skip(tris)).copied());
+        }
         if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
             b.list.truncated |= part.list.truncated;
             let limits = b.limits();

@@ -47,10 +47,14 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         }
         return;
     }
-    // The area being looked at, in the hatch's units.
+    // The area being looked at, in the hatch's units (all of it where that can't be told).
     let view = b.opts.view.and_then(|v| {
-        let inv = ctx.xf.inverse()?;
-        Some(Bounds2::from_points(v.corners().iter().map(|p| inv.apply(*p))))
+        crate::window_before(&ctx.xf, &v).or_else(|| {
+            // Of a very distorted block, without the allowance for rounding.
+            let inv = ctx.xf.inverse()?;
+            let corners = v.corners().map(|p| inv.apply(p));
+            corners.iter().all(|p| p.is_finite()).then(|| Bounds2::from_points(corners))
+        })
     });
     let cancel = b.opts.cancel.clone();
     let (lines, resampled) = drawn_lines(h, &loops, tol, coarser, |loops| pattern_lines_until(ctx.d, h, loops, px, view.as_ref(), cancel.as_deref()));
