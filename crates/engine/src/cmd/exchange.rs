@@ -110,7 +110,7 @@ pub(super) fn deliver_file(cmd: &str, path: &str, bytes: &[u8], hook: Option<sup
         _ => "application/octet-stream",
     };
     let deliver = hook.ok_or_else(|| bad(cmd, "files can't be written in this build; omit `path` to get the file as base64 `data`"))?;
-    deliver(&name, mime, bytes).map_err(|e| bad(cmd, format!("{name}: {e}")))
+    deliver(&name, mime, bytes, super::file::Delivery::Export).map_err(|e| bad(cmd, format!("{name}: {e}")))
 }
 
 // ---------- EXPORT ----------
@@ -153,15 +153,16 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`trueSize` applies to SVG files only"));
     }
     super::file::update_room_labels(s)?;
-    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(s.doc()?)) } else { None } };
+    let d = s.state()?.shown_drawing();
+    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None } };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
-        (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+        (w(&d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, &d, &file, image).map_err(|e| bad("export", e))?
     };
-    if true_size && s.doc()?.header.i64("INSUNITS", 0) == 0 {
+    if true_size && d.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
     }
     let folder = path.and_then(super::file::new_folder);
@@ -193,7 +194,7 @@ pub fn set_pdf_import(hook: PdfImportHook) {
     let _ = PDF_IMPORT.set(hook);
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub(super) fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
@@ -938,7 +939,7 @@ mod tests {
     use cadcraft_doc::{Block, Circle, Common, Handle, Insert, Layer, Line};
     use cadcraft_geom::Vec3;
 
-    use super::super::file::{IoHooks, set_io};
+    use super::super::file::{Delivery, IoHooks, set_io};
 
     use super::super::resolve_alias;
     use super::*;
@@ -946,7 +947,8 @@ mod tests {
 
     static DELIVERED: std::sync::Mutex<Vec<(String, String, usize)>> = std::sync::Mutex::new(Vec::new());
 
-    fn record(name: &str, mime: &str, bytes: &[u8]) -> std::result::Result<(), String> {
+    fn record(name: &str, mime: &str, bytes: &[u8], delivery: Delivery) -> std::result::Result<(), String> {
+        assert_eq!(delivery, Delivery::Export);
         DELIVERED.lock().map_err(|e| e.to_string())?.push((name.into(), mime.into(), bytes.len()));
         Ok(())
     }

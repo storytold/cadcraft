@@ -16,6 +16,10 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   APPLOAD loaded is found again by its name, also on the web where there is no file system.
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
+- **A shortcut for a command.** Tools ▸ Customize ▸ Keyboard Shortcuts... lists the commands the
+  drawing's LISP defines and gives them keys (JSON: `ui.shortcuts {"set": {"c:name": "F4"}}`). The
+  shortcut is kept with the preferences; in a drawing that does not define the command, the key only
+  says so. To have it in every drawing, load the file at startup.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
   variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
   closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
@@ -90,7 +94,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
 - **Strings, more:** `vl-string-position vl-string-elt vl-string-mismatch`
 - **Numbers, more:** `boole`
-- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
+- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates, except that a circle, arc, solid or trace in a tilted plane lists group 10 to 13 in that plane's own coordinates, with its normal in group 210 (an arc's groups 50 and 51 are angles in that plane too; one facing straight down also lists its centre, its normal and its angles that way, as a saved file has them))
 - **Curves:** `vlax-curve-getStartParam vlax-curve-getEndParam vlax-curve-getStartPoint
   vlax-curve-getEndPoint vlax-curve-getDistAtParam vlax-curve-getParamAtDist
   vlax-curve-getPointAtParam vlax-curve-getPointAtDist vlax-curve-getParamAtPoint
@@ -106,8 +110,10 @@ reached", malformed source is a reader error, and every built-in checks its argu
   read-char write-char findfile`
 - **Menus and status line:** `grtext` shows nothing (there is no status line or screen-menu box)
   and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
-  `"M=text"` returns the text, but a DIESEL expression (`$(...)`) is not evaluated yet: it returns
-  nil and says so on the command line.
+  `"M=text"` returns the text with its DIESEL expressions (`$(getvar,clayer)`) evaluated. A mistake
+  is marked in the text: `$?` (a missing parenthesis or quote), `$(name,??)` (wrong arguments),
+  `$(name)??` (no such function) or `$(++)` (the text or its value is over 16 KiB, or it calls too much). On the web the clock (`$(getvar,date)`,
+  `$(edtime,0,...)`) is not available and gives the mark for wrong arguments.
 - **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
   argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
   8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no

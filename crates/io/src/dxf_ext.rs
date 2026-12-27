@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb, nearest_aci};
 use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, LayerState, Parametric, PlotStyleTable};
 use cadcraft_render::Arrowhead;
 use craft_dxf::{Tag, Version};
@@ -686,6 +686,98 @@ fn read_dimvar_list(
     out
 }
 
+/// Xdata list of the true colours among dimension variables, whose groups only hold an index.
+const DIMRGB_LIST: &str = "DIMRGB";
+
+/// The RGB of a dimension variable's value (the JSON of a [`Color`]) that is a true colour.
+fn true_color(v: &Value) -> Option<Rgb> {
+    if let Ok(Color::True(rgb)) = serde_json::from_value(v.clone()) { Some(rgb) } else { None }
+}
+
+/// The true colours among a style's or an object's dimension variables, as CADCraft xdata:
+/// `1000 DIMRGB`, `1002 {`, then per colour `1070 code` and `1000 r,g,b`, `1002 }`. Nothing
+/// without one.
+pub(crate) fn true_colors_xdata(fields: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let mut list = Vec::new();
+    for (k, v) in fields {
+        let Some((field, (code, K::Color))) = DimStyle::field_name(k).and_then(|f| Some((f, dim_code(f)?))) else { continue };
+        if let Some(rgb) = canonical(field, v).as_ref().and_then(true_color) {
+            list.extend([Tag::i(1070, i64::from(code)), Tag::s(1000, Color::True(rgb).name())]);
+        }
+    }
+    if list.is_empty() {
+        return list;
+    }
+    [Tag::s(1000, DIMRGB_LIST), Tag::s(1002, "{")].into_iter().chain(list).chain([Tag::s(1002, "}")]).collect()
+}
+
+/// Give the colours in `fields` the true colours [`true_colors_xdata`] wrote. A colour whose group
+/// no longer holds the index nearest to the true colour was changed by another program and stays.
+pub(crate) fn restore_true_colors(tags: &[Tag], fields: &mut serde_json::Map<String, Value>) {
+    let list = xdata_list(xdata(tags, APP), DIMRGB_LIST);
+    let list = list.get(..list.len().min(MAX_XDATA_ITEMS)).unwrap_or(&[]);
+    for [code, color] in list.as_chunks::<2>().0 {
+        if code.code != 1070 || color.code != 1000 {
+            continue;
+        }
+        let Some((field, K::Color)) = i32::try_from(code.i64()).ok().and_then(dim_field) else { continue };
+        let Some(color @ Color::True(_)) = Color::parse(&color.str()) else { continue };
+        let index = serde_json::to_value(Color::from_aci(color.to_aci())).ok();
+        if let (true, Ok(v)) = (fields.get(field) == index.as_ref(), serde_json::to_value(color)) {
+            fields.insert(field.to_string(), v);
+        }
+    }
+}
+
+/// Xdata list on the current dimension style: the codes of the colours the drawing overrides it with
+/// that its header holds as the index of the style's own true colour.
+const DIMSET_LIST: &str = "DIMSET";
+
+/// `1000 DIMSET`, `1002 {`, `1070 code`…, `1002 }`: the colours among the drawing's overrides of its
+/// current style that [`drop_rounded_dim_colors`] would take for the style's. Nothing without one.
+pub(crate) fn set_dim_colors_xdata(d: &cadcraft_doc::Drawing, style: &DimStyle) -> Vec<Tag> {
+    let Ok(own) = serde_json::to_value(style) else { return Vec::new() };
+    let mut list = Vec::new();
+    for (field, value) in d.dim_overrides() {
+        let Some((code, K::Color)) = dim_code(&field) else { continue };
+        let Ok(color) = serde_json::from_value::<Color>(value) else { continue };
+        if own.get(&field).and_then(true_color).is_some_and(|rgb| i64::from(nearest_aci(rgb)) == i64::from(color.to_aci())) {
+            list.push(Tag::i(1070, i64::from(code)));
+        }
+    }
+    if list.is_empty() {
+        return list;
+    }
+    [Tag::s(1000, DIMSET_LIST), Tag::s(1002, "{")].into_iter().chain(list).chain([Tag::s(1002, "}")]).collect()
+}
+
+/// The fields in a style's [`set_dim_colors_xdata`].
+pub(crate) fn read_set_dim_colors(tags: &[Tag]) -> Vec<&'static str> {
+    let list = xdata_list(xdata(tags, APP), DIMSET_LIST).iter().take(DIM_CODES.len());
+    list.filter(|t| t.code == 1070).filter_map(|t| Some(dim_field(i32::try_from(t.i64()).ok()?)?.0)).collect()
+}
+
+/// Remove the header's dimension colours that are the index nearest to the current style's true
+/// colour: the header has no room for the true colour, and the index would read as an override of
+/// the style ([`Drawing::dim_overrides`]). Not those in `set`, by the style's name in upper case:
+/// they are overrides ([`set_dim_colors_xdata`]).
+///
+/// [`Drawing::dim_overrides`]: cadcraft_doc::Drawing::dim_overrides
+pub(crate) fn drop_rounded_dim_colors(d: &mut cadcraft_doc::Drawing, set: &HashMap<String, Vec<&'static str>>) {
+    let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")) else { return };
+    let set = set.get(&style.name.to_ascii_uppercase());
+    let Ok(style) = serde_json::to_value(style) else { return };
+    for (var, field) in cadcraft_doc::DIMVARS {
+        if set.is_some_and(|s| s.contains(field)) {
+            continue;
+        }
+        let Some(rgb) = style.get(*field).and_then(true_color) else { continue };
+        if d.header.get(var).and_then(cadcraft_doc::HVal::as_i64) == Some(i64::from(nearest_aci(rgb))) {
+            d.header.vars.remove(*var);
+        }
+    }
+}
+
 /// Xdata marker of the paper-space viewport (id 1) the writer adds to layouts that have none;
 /// CADCraft keeps that viewport implicit, so the reader drops it.
 pub(crate) const PAPER_VIEW: &str = "PAPERVIEW";
@@ -1038,8 +1130,10 @@ fn json_chunks(json: &str) -> Vec<String> {
 
 /// An associative array's parameters as CADCraft xdata on its block record: `1000 ARRAY`,
 /// `1002 {`, the JSON text in `1000` strings short enough for the 255-byte limit even when
-/// characters are written as `\U+XXXX` escapes, `1002 }`.
-pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
+/// characters are written as `\U+XXXX` escapes, the handles of the blocks it names (`1005`, in the
+/// order of [`array_blocks`], `0` for one that `handle` doesn't find), `1002 }`. A DWG keeps the
+/// handles but not the numbers of unnamed blocks (`*U4`), which it is given anew when opened.
+pub(crate) fn array_xdata(p: &ArrayParams, handle: impl Fn(&str) -> Option<String>) -> Vec<Tag> {
     let Ok(json) = serde_json::to_string(p) else { return Vec::new() };
     let safe = json_chunks(&json).concat();
     let mut v = vec![Tag::s(1000, "ARRAY"), Tag::s(1002, "{")];
@@ -1056,20 +1150,53 @@ pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
     if !cur.is_empty() {
         v.push(Tag::s(1000, cur));
     }
+    v.extend(array_blocks(p).into_iter().map(|n| Tag::s(1005, handle(n).unwrap_or_else(|| "0".into()))));
     v.push(Tag::s(1002, "}"));
     v
 }
 
-/// The array parameters written by [`array_xdata`]; `None` for other records and for
-/// parameters that are not usable.
-pub(crate) fn read_array(tags: &[Tag]) -> Option<ArrayParams> {
+/// The blocks array parameters name, each once: the source, then those of the replaced items.
+fn array_blocks(p: &ArrayParams) -> Vec<&str> {
+    let mut seen = std::collections::HashSet::new();
+    std::iter::once(&p.source)
+        .chain(p.replaced.iter().map(|r| &r.block))
+        .map(String::as_str)
+        .filter(|n| seen.insert(n.to_ascii_uppercase()))
+        .collect()
+}
+
+/// Give the unnamed blocks that array parameters `p` name the names they have in this file:
+/// `handles` are those [`array_xdata`] wrote, `name` finds a block by its handle. A block it doesn't
+/// find keeps its name, and so do all of them in a file saved without the handles.
+pub(crate) fn follow_array_blocks<'a>(p: &mut ArrayParams, handles: &[String], name: impl Fn(&str) -> Option<&'a String>) {
+    let blocks = array_blocks(p);
+    if blocks.len() != handles.len() {
+        return;
+    }
+    let now: HashMap<String, String> = blocks
+        .iter()
+        .zip(handles)
+        .filter(|(old, _)| old.starts_with('*'))
+        .filter_map(|(old, h)| Some((old.to_ascii_uppercase(), name(h).filter(|n| n.starts_with('*'))?.clone())))
+        .collect();
+    for n in std::iter::once(&mut p.source).chain(p.replaced.iter_mut().map(|r| &mut r.block)) {
+        if let Some(to) = now.get(&n.to_ascii_uppercase()) {
+            n.clone_from(to);
+        }
+    }
+}
+
+/// The array parameters written by [`array_xdata`] and the handles of the blocks they name; `None`
+/// for other records and for parameters that are not usable.
+pub(crate) fn read_array(tags: &[Tag]) -> Option<(ArrayParams, Vec<String>)> {
     let list = xdata_list(xdata(tags, APP), "ARRAY");
     let mut text = String::new();
     for t in list.iter().take(MAX_XDATA_ITEMS).filter(|t| t.code == 1000) {
         text.push_str(&t.str());
     }
     let p: ArrayParams = serde_json::from_str(&text).ok()?;
-    p.is_valid().then_some(p)
+    let handles = list.iter().filter(|t| t.code == 1005).map(|t| t.str().trim().to_ascii_uppercase()).collect();
+    p.is_valid().then_some((p, handles))
 }
 
 /// The saved layer states stored in the `CADCRAFT_LAYERSTATES` XRECORD.
