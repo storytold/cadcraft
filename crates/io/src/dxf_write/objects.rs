@@ -1,7 +1,7 @@
 use super::{Drawing, Group, MLeaderStyle, TableStyle, W, dxf_ext};
 
 /// A TABLESTYLE object (DXF Reference, OBJECTS: TABLESTYLE): margins, title/header
-/// suppression and per row type (data, column header, title) text and border settings.
+/// suppression and per row type (data, title, column header) text and border settings.
 pub(super) fn table_style_obj(w: &mut W, d: &Drawing, s: &TableStyle, h: &str, dict: &str) {
     w.s(0, "TABLESTYLE");
     w.s(5, h);
@@ -15,7 +15,6 @@ pub(super) fn table_style_obj(w: &mut W, d: &Drawing, s: &TableStyle, h: &str, d
     w.f(41, s.margin);
     w.i(280, i64::from(!s.title));
     w.i(281, i64::from(!s.header));
-    // Data, column header and title cell styles; CADCraft's complete cell styles in xdata.
     for kind in crate::dxf_table::CELL_TYPES {
         let cs = s.cell_style(kind);
         let style = if d.text_style(&cs.text_style).is_some() { cs.text_style.clone() } else { "Standard".to_string() };

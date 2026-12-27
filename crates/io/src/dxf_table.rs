@@ -1,6 +1,6 @@
 //! Table data in DXF beyond the plain table: cell styles and per-cell styles and formulas.
 //!
-//! TABLESTYLE: the Data, Header and Title cell types are written in the groups the public DXF
+//! TABLESTYLE: the Data, Title and Header cell types are written in the groups the public DXF
 //! Reference documents (text style 7, height 140, alignment 170, text colour 62, fill colour 63
 //! with flag 283, border lineweights 274–279, visibility 284–289 and colours 64–69). Everything
 //! else — custom cell styles, per-style margins, data format and precision, true colours — goes
@@ -20,8 +20,9 @@ pub(crate) const CELLSTYLES: &str = "CELLSTYLES";
 pub(crate) const TABLEX: &str = "TABLEX";
 /// Largest JSON payload read back.
 const MAX_PAYLOAD: usize = 8 << 20;
-/// The documented cell types of a TABLESTYLE, in file order.
-pub(crate) const CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE];
+/// TABLESTYLE group 7 blocks in file order, as in the paired DXF and DWG in
+/// storytold/acadrust tests/datatable at 468b9d8 (#5231).
+pub(crate) const CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::TITLE, CellStyle::HEADER];
 
 /// `text` cut into xdata strings of at most 250 bytes (at character boundaries).
 pub(crate) fn chunks(text: &str) -> Vec<String> {
@@ -85,7 +86,7 @@ fn aci(v: i64) -> Color {
 }
 
 /// A table style from a TABLESTYLE object's groups.
-pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
+pub(crate) fn read_table_style(name: &str, tags: &[Tag], ours: bool) -> TableStyle {
     let first = |code: i32, set: &[Tag]| set.iter().find(|t| t.code == code).map(|t| t.f64()).filter(|v| v.is_finite());
     let def = TableStyle::default();
     // Groups up to the first cell type (code 7) are the style's own.
@@ -158,6 +159,19 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
             if !cs.name.trim().is_empty() {
                 st.set_cell_style(cs);
             }
+        }
+    } else if ours
+        && xdata(tags, APP).is_empty()
+        && let [title, header] = st.cell_styles.as_slice()
+        && let Some(mut implied_title) = st.base_cell_style(CellStyle::TITLE)
+        && let Some(mut implied_header) = st.base_cell_style(CellStyle::HEADER)
+    {
+        // Older CADCraft files wrote Header before Title. Named styles already restore
+        // their own settings. A plain style had no xdata and only the two heights differ from
+        // the implied styles. Keep it implicit so later edits to the style height still apply.
+        std::mem::swap(&mut implied_title.text_height, &mut implied_header.text_height);
+        if *title == implied_title && *header == implied_header {
+            st.cell_styles.clear();
         }
     }
     st

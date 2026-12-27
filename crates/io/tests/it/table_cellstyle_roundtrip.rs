@@ -288,6 +288,61 @@ fn a_height_and_margin_changed_since_come_from_the_groups() {
     }
 }
 
+/// A TABLESTYLE from another writer has Data, Title and Header in that order (#5231).
+#[test]
+fn title_and_header_from_the_file_keep_their_own_settings() {
+    let dxf = "0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n3\nParts\n350\nA\n\
+               0\nTABLESTYLE\n5\nA\n100\nAcDbTableStyle\n7\nStandard\n140\n2.5\n\
+               7\nStandard\n140\n5\n170\n4\n7\nStandard\n140\n3\n170\n6\n0\nENDSEC\n0\nEOF\n";
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let st = d.table_styles.iter().find(|s| s.name == "Parts").unwrap();
+    let title = st.cell_style(CellStyle::TITLE);
+    let header = st.cell_style(CellStyle::HEADER);
+    assert_eq!((title.text_height, title.align), (5.0, 4));
+    assert_eq!((header.text_height, header.align), (3.0, 6));
+}
+
+/// Inspect what another reader sees. Our own named cell styles would hide a swap on reopening.
+#[test]
+fn title_precedes_header_in_the_saved_table_style() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (d, _) = sample();
+    let st = d.table_styles.iter().find(|s| s.name == "Costs").unwrap();
+    let mut files = vec![cadcraft_io::write(&d, "t.dxf").unwrap()];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        let dwg = cadcraft_io::write(&d, "t.dwg").unwrap();
+        files.push(craft_dwg::dwg_to_dxf(&dwg).unwrap());
+    }
+    for bytes in files {
+        let tags = craft_dxf::parse(&bytes).unwrap();
+        let style = tags.split(|t| t.code == 0).find(|r| r.iter().any(|t| t.code == 1000 && t.str() == "CELLSTYLES")).unwrap();
+        let heights: Vec<_> = style.iter().filter(|t| t.code == 140).map(|t| t.f64()).collect();
+        assert_eq!(heights, [CellStyle::DATA, CellStyle::TITLE, CellStyle::HEADER].map(|kind| st.cell_style(kind).text_height));
+    }
+}
+
+/// Older CADCraft files had no CELLSTYLES data for plain styles. Only our files used the
+/// reverse order, even when a foreign file happens to have exactly the same heights.
+#[test]
+fn plain_title_and_header_in_older_cadcraft_files_remain_implicit() {
+    let d = Drawing::new_metric();
+    let st = d.table_styles.iter().find(|s| s.name == "Standard").unwrap();
+    let mut tags = craft_dxf::parse(&cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    let style = tags.split_mut(|t| t.code == 0).find(|r| r.iter().any(|t| t.code == 100 && t.str() == "AcDbTableStyle")).unwrap();
+    let heights = style.iter_mut().filter(|t| t.code == 140);
+    for (tag, kind) in heights.zip([CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE]) {
+        *tag = craft_dxf::Tag::f(140, st.cell_style(kind).text_height);
+    }
+    let text = craft_dxf::write_ascii(&tags);
+    let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert_eq!(back.table_styles.iter().find(|s| s.name == st.name).unwrap(), st);
+
+    let foreign = text.replace("CADCRAFT_HANDSEED", "OTHER_HANDSEED");
+    let back = cadcraft_io::read_dxf(foreign.as_bytes()).unwrap();
+    let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+    assert_eq!(read.cell_style(CellStyle::HEADER).text_height, st.cell_style(CellStyle::TITLE).text_height);
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();

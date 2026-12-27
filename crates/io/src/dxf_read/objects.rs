@@ -257,13 +257,13 @@ impl<'a> Objects<'a> {
         }
     }
 
-    fn apply_table_styles(&self, d: &mut Drawing) {
+    fn apply_table_styles(&self, d: &mut Drawing, ours: bool) {
         // Table styles (named by their ACAD_TABLESTYLE dictionary entries); a later style of a
         // name replaces the first.
         let mut by_name = ByName::new(&d.table_styles, |s| &s.name);
         for (h, tags) in &self.table_styles {
             let Some(name) = self.names.get(h).filter(|n| !n.is_empty()) else { continue };
-            let st = crate::dxf_table::read_table_style(name, tags);
+            let st = crate::dxf_table::read_table_style(name, tags, ours);
             by_name.put(&mut d.table_styles, name, st);
         }
     }
@@ -456,7 +456,7 @@ impl<'a> Objects<'a> {
         }
     }
 
-    pub(super) fn apply(self, d: &mut Drawing, rx: &Rx) {
+    pub(super) fn apply(self, d: &mut Drawing, rx: &Rx, ours: bool) {
         self.apply_page_setups(d);
         if let Some(v) = self.wipeout_frame {
             d.header.set_i64("WIPEOUTFRAME", v);
@@ -465,7 +465,7 @@ impl<'a> Objects<'a> {
             d.header.set_str("CMLEADERSTYLE", &style);
         }
         self.apply_ucs_name(d);
-        self.apply_table_styles(d);
+        self.apply_table_styles(d, ours);
         let from_content = self.apply_table_style_fixes(d, rx);
         self.apply_kept_tables(d, rx, &from_content);
         // Parametric constraints and parameters.
