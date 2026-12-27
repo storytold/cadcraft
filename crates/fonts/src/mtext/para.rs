@@ -441,6 +441,8 @@ struct LineBuilder<'a> {
     line: PLine,
     paragraph: usize,
     pending_space: Option<usize>,
+    /// The spaces typed since the last word, for the line's text (as in `plain_lines`).
+    spaces: usize,
     last_format: usize,
     /// [`MTextParams::break_long_words`], with the extra pieces it may still make ([`break_wide`]).
     break_long: bool,
@@ -460,6 +462,7 @@ impl<'a> LineBuilder<'a> {
             line: PLine { width: (first.left + first.first).max(0.0), ..Default::default() },
             paragraph: 0,
             pending_space: None,
+            spaces: 0,
             last_format: 0,
             break_long,
             splits: MAX_ATOMS,
@@ -484,10 +487,12 @@ impl<'a> LineBuilder<'a> {
                 if !self.line.items.is_empty() || self.pending_space.is_some() {
                     self.pending_space = Some(*format);
                 }
+                self.spaces += 1;
                 self.last_format = *format;
             }
             Atom::Para(format) => {
                 self.pending_space = None;
+                self.spaces = 0;
                 let next_start = self.first_start(self.paragraph + 1);
                 self.last_format = *format;
                 self.finish(true, next_start);
@@ -524,6 +529,7 @@ impl<'a> LineBuilder<'a> {
 
     fn push_tab(&mut self, parts: &[Part], index: usize) {
         self.pending_space = None;
+        let spaces = std::mem::take(&mut self.spaces);
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
@@ -545,7 +551,10 @@ impl<'a> LineBuilder<'a> {
         } else {
             self.line.width = x;
             self.line.trail = 0.0;
-            self.line.text.push(' ');
+            // A tab before the first word is where the line starts, not a part of its text.
+            if !self.line.items.is_empty() {
+                self.line.text.extend(std::iter::repeat_n(' ', spaces + 1));
+            }
         }
     }
 
@@ -582,6 +591,7 @@ impl<'a> LineBuilder<'a> {
                 // the line it would start (see `break_wide`).
                 if cuts.binary_search(&k).is_ok() && (k == 0 || !self.line.items.is_empty()) {
                     self.finish(false, left);
+                    self.spaces = 0;
                 }
                 self.place(if k == 0 { index } else { index.max(1) }, piece);
             }
@@ -614,14 +624,15 @@ impl<'a> LineBuilder<'a> {
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + self.line.trail + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
+            self.spaces = 0;
         } else if index == 0 && (!self.line.items.is_empty() || self.pending_space.is_some()) {
             self.settle();
             self.line.width += space_width;
             if self.pending_space.is_some() {
-                self.line.text.push(' ');
                 self.line.gaps += 1;
             }
         }
+        self.line.text.extend(std::iter::repeat_n(' ', std::mem::take(&mut self.spaces)));
         self.pending_space = None;
         for (segment, format) in segments {
             // A segment that draws nothing leaves the tracking before it pending.

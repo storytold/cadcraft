@@ -20,10 +20,10 @@ fn ink(s: &Session) -> Bounds2 {
 /// alignment, and a style that narrows the letters.
 #[test]
 fn an_exploded_mtext_keeps_its_lines_in_place() {
-    for contents in ["HH\\PHHHH", "HHH HHH HHH HHH", "\\pxqc;HH\\PHHHH"] {
+    for contents in ["HH\\PHHHH", "HHH HHH HHH HHH", "\\pxqc;HH\\PHHHH", "\tH\\PHH"] {
         for attach in 1..=9 {
             let mut s = Session::new();
-            s.execute("style", &json!({ "name": "NARROW", "width": 0.7 })).unwrap();
+            s.execute("style", &json!({ "name": "NARROW", "widthFactor": 0.7 })).unwrap();
             let t = MText {
                 insert: Vec3::new(20.0, 30.0, 25.0),
                 height: 3.0,
@@ -44,5 +44,22 @@ fn an_exploded_mtext_keeps_its_lines_in_place() {
             assert!(before.min.dist(after.min) < 1e-6 && before.max.dist(after.max) < 1e-6, "{contents} {attach}: {before:?} {after:?}");
             assert!(s.doc().unwrap().model.len() > 1, "{contents}: one row for all lines");
         }
+    }
+}
+
+/// The TEXTs keep every space typed inside a line and at its start, in the plain layout and in the
+/// one for paragraph codes.
+#[test]
+fn an_exploded_mtext_keeps_its_typed_spaces() {
+    for codes in ["", "\\pxql;"] {
+        let mut s = Session::new();
+        let contents = format!("{codes}TEL:     123\\P   note");
+        let h = s.execute("mtext", &json!({ "at": [0, 0], "text": contents, "height": 1 })).unwrap()["handle"].clone();
+        s.execute("explode", &json!({ "handles": [h] })).unwrap();
+        let d = s.doc().unwrap();
+        let mut values: Vec<_> =
+            d.model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.as_str()) } else { None }).collect();
+        values.sort_unstable();
+        assert_eq!(values, ["   note", "TEL:     123"], "{codes}");
     }
 }

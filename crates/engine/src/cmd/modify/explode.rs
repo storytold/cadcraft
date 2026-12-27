@@ -263,7 +263,10 @@ fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: 
 /// wrapped to its width.
 fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
     let laid = cadcraft_render::layout_mtext_entity(d, m);
-    let (width_factor, oblique) = d.text_style(&m.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    let (width_factor, oblique) = d.text_style(&m.style).map_or((1.0, 0.0), |s| {
+        // As the layout reads it: a file can store one that is no width.
+        (if s.width_factor.is_finite() && s.width_factor > 0.0 { s.width_factor } else { 1.0 }, s.oblique)
+    });
     laid.lines
         .into_iter()
         .zip(laid.line_starts)

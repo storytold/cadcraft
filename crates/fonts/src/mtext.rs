@@ -83,7 +83,7 @@ pub struct MTextLayout {
     /// The box of each column, in the order the text flows through them, measured like `bounds`
     /// but without the gutters and to each column's own height. One column: `bounds`.
     pub column_bounds: Vec<Bounds2>,
-    /// Plain text of each laid-out line.
+    /// Plain text of each laid-out line, with every space typed before its words.
     pub lines: Vec<String>,
     /// Where each of `lines` starts, on its baseline, in world coordinates.
     pub line_starts: Vec<Vec2>,
@@ -1068,6 +1068,9 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut pending_space = None;
+    // The spaces typed since the last word: the line's text keeps them all, though a run is drawn
+    // as one and those that start a paragraph are not drawn.
+    let mut spaces = 0usize;
     let mut last_fmt = 0usize;
     let mut paragraph = 0usize;
     let finish = |lines: &mut Vec<Line>, line: &mut Line, format: &Fmt, paragraph: usize| {
@@ -1092,10 +1095,12 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                 if !line.items.is_empty() || pending_space.is_some() {
                     pending_space = Some(*format);
                 }
+                spaces += 1;
                 last_fmt = *format;
             }
             Atom::Para(format) => {
                 pending_space = None;
+                spaces = 0;
                 finish(&mut lines, &mut line, fmt(*format), paragraph);
                 paragraph += 1;
                 last_fmt = *format;
@@ -1124,16 +1129,18 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                     let cut = cuts.binary_search(&k).is_ok();
                     if width > 0.0 && !line.items.is_empty() && (cut || line.width + line.trail + space_width + word_width > width + 1e-9) {
                         finish(&mut lines, &mut line, fmt(last_fmt), paragraph);
+                        spaces = 0;
                     } else if !line.items.is_empty() || pending_space.is_some() {
                         settle(&mut line);
                         if let Some(format) = pending_space {
                             let at = line.chars;
                             line.items.push(Item { seg: None, fmt: format, x: line.width, w: space_width, at });
-                            line.text.push(' ');
-                            line.chars += 1;
                         }
                         line.width += space_width;
                     }
+                    line.text.extend(std::iter::repeat_n(' ', spaces));
+                    line.chars += spaces;
+                    spaces = 0;
                     pending_space = None;
                     for (segment, format) in segments {
                         // A segment that draws nothing leaves the tracking before it pending.
