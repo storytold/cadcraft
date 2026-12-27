@@ -139,9 +139,14 @@ fn matching(d: &Drawing, pattern: &str) -> Vec<String> {
     xrefs(d).filter(|b| pats.iter().any(|p| crate::cmd::qselect::wildcard(p, &b.name))).map(|b| b.name.clone()).collect()
 }
 
+/// Whether a reference to block `name` shows the block `key`, not one whose name differs only by case.
+fn refers_to(d: &Drawing, name: &str, key: &str) -> bool {
+    name.eq_ignore_ascii_case(key) && d.block(name).is_some_and(|b| b.name == key)
+}
+
 /// References to block `key` in model space, the layouts and the host's own blocks.
 fn reference_count(d: &Drawing, key: &str) -> usize {
-    let refs = |st: &EntityStore| st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(key))).count();
+    let refs = |st: &EntityStore| st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if refers_to(d, &i.block, key))).count();
     refs(&d.model)
         + d.layouts.iter().map(|l| refs(&l.entities)).sum::<usize>()
         + d.blocks.values().filter(|b| !b.name.contains('|')).map(|b| refs(&b.entities)).sum::<usize>()

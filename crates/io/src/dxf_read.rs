@@ -63,6 +63,8 @@ struct Rx {
     explicit_block_names: HashSet<String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
+    /// Upper-case dimension style name → the colours the drawing overrides it with.
+    set_dim_colors: HashMap<String, Vec<&'static str>>,
     /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
     /// scale uniformly (281) and annotative (`AcadAnnotative` xdata).
     block_props: HashMap<String, BlockProps>,
@@ -90,8 +92,6 @@ struct Rx {
     table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
-    /// Upper-case xref block name → the external drawing's path (BLOCK group 1).
-    xref_paths: HashMap<String, String>,
     /// Plot style name placeholder handle (upper case) → plot style name (`ACAD_PLOTSTYLENAME`).
     pstyles: HashMap<String, String>,
     /// Upper-case block name → associative array parameters from its BLOCK_RECORD.
@@ -254,8 +254,8 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
 }
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
-/// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
+/// flag, entity), an xref's path and whether it is an overlay, and the owner's handle.
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, Option<(String, bool)>, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
@@ -451,6 +451,7 @@ fn read_budgeted(
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
         d.header.set_i64("IMAGEFRAME", mode);

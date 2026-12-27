@@ -668,27 +668,10 @@ impl Foreign {
         }
         // Only a tree that holds a field needs the field list (a block record's dictionary usually
         // holds none). Asked first: finding the list walks every kept object of both drawings.
-        let has_field = kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"));
-        if has_field
-            && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
+        if kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"))
+            && let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1))
         {
-            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return cleared };
-            let mut c = list.clone();
-            c.handle = h;
-            for t in &mut c.tags {
-                match t.code {
-                    5 => t.value = h.hex(),
-                    330 => t.value = "0".to_string(),
-                    _ => {}
-                }
-            }
-            if let Some(t) = c.tags.iter_mut().find(|t| t.code == 330) {
-                t.value = nod.hex();
-            }
-            self.targets.insert(nod, ("NOD".to_string(), String::new()));
-            self.dictionary.push(("ACAD_FIELDLIST".to_string(), h));
-            kinds.push(c.kind.clone());
-            self.objects.push(c);
+            kinds.extend(self.adopt_field_list(src, h, nod));
         }
         for k in kinds {
             let named = |c: &Vec<RawTag>| c.iter().any(|t| t.code == 1 && t.value.eq_ignore_ascii_case(&k));
@@ -697,6 +680,28 @@ impl Foreign {
             }
         }
         cleared
+    }
+
+    /// Copy the field list of `src`, without its fields, when this one has none: under the handle
+    /// `h`, with `nod` for the named object dictionary. Returns its type when it was copied.
+    fn adopt_field_list(&mut self, src: &Foreign, h: Handle, nod: Handle) -> Option<String> {
+        let list = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))?;
+        let mut c = list.clone();
+        c.handle = h;
+        for t in &mut c.tags {
+            match t.code {
+                5 => t.value = h.hex(),
+                330 => t.value = "0".to_string(),
+                _ => {}
+            }
+        }
+        if let Some(t) = c.tags.iter_mut().find(|t| t.code == 330) {
+            t.value = nod.hex();
+        }
+        self.targets.insert(nod, ("NOD".to_string(), String::new()));
+        self.dictionary.push(("ACAD_FIELDLIST".to_string(), h));
+        self.objects.push(c);
+        Some(list.kind.clone())
     }
 }
 

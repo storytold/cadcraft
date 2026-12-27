@@ -384,27 +384,7 @@ impl EntityKind {
                 // MIRROR itself keeps the angle (`mirror_kind`).
                 t.rotation = reflected_rotation(t.rotation, rot, mirror);
             }
-            EntityKind::Insert(i) => {
-                t3(&mut i.insert);
-                i.scale.x *= s;
-                i.scale.y *= s;
-                i.scale.z *= s;
-                i.rotation = cadcraft_geom::norm_angle(i.rotation + rot);
-                // Mirrored as AutoCAD 2024 mirrors a block reference: the X scale factor
-                // negated, the rotation 180 degrees plus twice the mirror line's angle less the
-                // old one, and a MINSERT grid's columns running the other way.
-                if mirror {
-                    i.scale.x = -i.scale.x;
-                    i.rotation = cadcraft_geom::norm_angle(std::f64::consts::PI + rot - (i.rotation - rot));
-                    i.col_spacing = -i.col_spacing;
-                }
-                for a in &mut i.attribs {
-                    transform_text(&mut a.text, m, s, rot, false);
-                    a.transform_multiline(m);
-                }
-                i.col_spacing *= s;
-                i.row_spacing *= s;
-            }
+            EntityKind::Insert(i) => transform_insert(i, m, s, rot, mirror),
             EntityKind::Dimension(d) => {
                 for p in [&mut d.defpt, &mut d.text_mid, &mut d.p13, &mut d.p14, &mut d.p15, &mut d.p16] {
                     t3(p);
@@ -699,6 +679,37 @@ impl EntityKind {
             EntityKind::Unknown(_) => Vec::new(),
         }
     }
+}
+
+fn transform_insert(i: &mut Insert, m: &Mat3, s: f64, rot: f64, mirror: bool) {
+    let at = m.apply(i.insert.xy());
+    (i.insert.x, i.insert.y) = (at.x, at.y);
+    for a in &mut i.attribs {
+        transform_text(&mut a.text, m, s, rot, false);
+        a.transform_multiline(m);
+    }
+    i.scale.z *= s;
+    if let Some((stretch, turned)) = i.stretched(m) {
+        i.scale.x *= stretch.x;
+        i.scale.y *= stretch.y;
+        i.col_spacing *= stretch.x;
+        i.row_spacing *= stretch.y;
+        i.rotation = turned;
+        return;
+    }
+    i.scale.x *= s;
+    i.scale.y *= s;
+    i.rotation = cadcraft_geom::norm_angle(i.rotation + rot);
+    // Mirrored as AutoCAD 2024 mirrors a block reference: the X scale factor
+    // negated, the rotation 180 degrees plus twice the mirror line's angle less the
+    // old one, and a MINSERT grid's columns running the other way.
+    if mirror {
+        i.scale.x = -i.scale.x;
+        i.rotation = cadcraft_geom::norm_angle(std::f64::consts::PI + rot - (i.rotation - rot));
+        i.col_spacing = -i.col_spacing;
+    }
+    i.col_spacing *= s;
+    i.row_spacing *= s;
 }
 
 fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
