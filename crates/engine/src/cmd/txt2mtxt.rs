@@ -126,42 +126,66 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
 type Item = (Handle, EntityKind, Bounds2);
 
 /// The texts by where their first lines are drawn: highest first; texts beside each other read left
-/// to right.
+/// to right. Texts turned alike are ordered along and across their own direction.
 fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
-    let mut texts: Vec<(Vec2, f64, Item)> = items
-        .into_iter()
-        .map(|item| {
-            let (start, height) = match &item.1 {
-                // A justified TEXT starts where its alignment point puts it, whatever start point
-                // is stored.
-                EntityKind::Text(t) => {
-                    let upright = d.entity(item.0).is_some_and(|e| e.common.matches_layout_orientation());
-                    let t = Text { rotation: if upright { 0.0 } else { t.rotation }, ..t.clone() };
-                    (super::text_justify::text_start(d, &t), d.text_height(&t))
-                }
-                EntityKind::MText(m) => (super::text_justify::mtext_start(d, m), d.mtext_height(m)),
-                _ => (Vec2::ZERO, 0.0),
-            };
-            (start, height, item)
-        })
-        .collect();
-    let middle = |t: &(Vec2, f64, Item)| t.0.y + t.1 / 2.0;
-    texts.sort_by(|a, b| middle(b).total_cmp(&middle(a)));
-    // Texts are beside each other when they share half the height of the smaller one. Baselines
-    // alone do not say it: Middle text is centred on its own letters, so tails move its baseline,
-    // and a font CADCraft lacks puts it elsewhere than the program that wrote the file.
-    let beside = |a: &(Vec2, f64, Item), b: &(Vec2, f64, Item)| {
-        let shared = (a.0.y + a.1).min(b.0.y + b.1) - a.0.y.max(b.0.y);
-        shared >= a.1.min(b.1) / 2.0
-    };
-    let mut rest = &mut texts[..];
-    while let Some(first) = rest.first() {
-        let n = 1 + rest.iter().skip(1).take_while(|t| beside(first, t)).count();
-        let (line, after) = rest.split_at_mut(n);
-        line.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-        rest = after;
+    let mut texts: Vec<Placed> = items.into_iter().map(|item| placed(d, item)).collect();
+    if let Some(turn) = texts.first().map(|t| t.rotation)
+        && texts.iter().all(|t| Vec2::from_angle(t.rotation).dist(Vec2::from_angle(turn)) < 1e-6)
+    {
+        texts.iter_mut().for_each(|t| t.start = t.start.rotate(-turn));
     }
-    texts.into_iter().map(|(.., item)| item).collect()
+    texts.sort_by(|a, b| b.middle().total_cmp(&a.middle()));
+    // One text at a time: it is on the line of those before it when it is beside them all.
+    let mut lines: Vec<Vec<Placed>> = Vec::new();
+    for t in texts {
+        match lines.last_mut() {
+            Some(line) if line.iter().all(|u| u.beside(&t)) => line.push(t),
+            _ => lines.push(vec![t]),
+        }
+    }
+    lines.iter_mut().for_each(|line| line.sort_by(|a, b| a.start.x.total_cmp(&b.start.x)));
+    lines.into_iter().flatten().map(|t| t.item).collect()
+}
+
+/// A text with where the baseline of its first line starts, and the height and rotation it is
+/// drawn with.
+struct Placed {
+    start: Vec2,
+    height: f64,
+    rotation: f64,
+    item: Item,
+}
+
+impl Placed {
+    fn middle(&self) -> f64 {
+        self.start.y + self.height / 2.0
+    }
+
+    /// Whether the two share half the height of the smaller one. Baselines alone do not say it:
+    /// Middle text is centred on its own letters, so tails move its baseline, and a font CADCraft
+    /// lacks puts it elsewhere than the program that wrote the file.
+    fn beside(&self, other: &Placed) -> bool {
+        let shared = (self.start.y + self.height).min(other.start.y + other.height) - self.start.y.max(other.start.y);
+        shared >= self.height.min(other.height) / 2.0
+    }
+}
+
+fn placed(d: &Drawing, item: Item) -> Placed {
+    let upright = d.entity(item.0).is_some_and(|e| e.common.matches_layout_orientation());
+    let drawn = |rotation: f64| if upright { 0.0 } else { rotation };
+    let (start, height, rotation) = match &item.1 {
+        // A justified TEXT starts where its alignment point puts it, whatever start point is stored.
+        EntityKind::Text(t) => {
+            let t = Text { rotation: drawn(t.rotation), ..t.clone() };
+            (super::text_justify::text_start(d, &t), d.text_height(&t), t.rotation)
+        }
+        EntityKind::MText(m) => {
+            let m = MText { rotation: drawn(m.rotation), ..m.clone() };
+            (super::text_justify::mtext_start(d, &m), d.mtext_height(&m), m.rotation)
+        }
+        _ => (Vec2::ZERO, 0.0, 0.0),
+    };
+    Placed { start, height, rotation, item }
 }
 
 /// The insertion point of a TEXT or MTEXT.

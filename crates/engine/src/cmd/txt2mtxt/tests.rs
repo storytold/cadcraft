@@ -162,6 +162,33 @@ fn texts_beside_each_other_are_one_line_when_their_baselines_differ() {
     }
 }
 
+/// A tall text beside two lines reads with the first of them, and does not mix the two.
+#[test]
+fn a_tall_text_beside_two_lines_keeps_their_order() {
+    let mut s = Session::new();
+    let mut hs = Vec::new();
+    for (x, y, text, height) in [(0.0, 0.0, "A", 5), (10.0, 1.8, "one", 1), (9.0, 0.2, "two", 1)] {
+        hs.push(s.execute("text", &json!({"at": [x, y], "text": text, "height": height})).unwrap()["handle"].clone());
+    }
+    s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+    assert_eq!(mtexts(&s)[0].1.contents, "A\\P{\\H1;one}\\P{\\H1;two}");
+}
+
+/// Lines of turned text read in their own order, at any angle.
+#[test]
+fn turned_texts_are_combined_in_the_order_they_read() {
+    for degrees in [0.0_f64, 45.0, 90.0, 180.0, 270.0, 280.0] {
+        let mut s = Session::new();
+        let mut hs = Vec::new();
+        for (x, y, text) in [(4.0, -1.5, "three"), (4.0, 0.0, "two"), (0.0, 0.0, "one"), (0.0, -3.0, "four")] {
+            let at = cadcraft_geom::Vec2::new(x, y).rotate(degrees.to_radians());
+            hs.push(s.execute("text", &json!({"at": [at.x, at.y], "text": text, "height": 1, "rotation": degrees})).unwrap()["handle"].clone());
+        }
+        s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+        assert_eq!(mtexts(&s)[0].1.contents, "one\\Ptwo\\Pthree\\Pfour", "{degrees}");
+    }
+}
+
 /// An MTEXT is ordered by its first line, whichever corner it is attached by.
 #[test]
 fn an_mtext_is_on_the_line_of_the_text_beside_its_first_line() {
