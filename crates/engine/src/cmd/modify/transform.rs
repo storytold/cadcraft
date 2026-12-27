@@ -387,6 +387,7 @@ pub(super) fn edit_entities(
         }
     }
     let d = s.doc_mut()?;
+    let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for (h, sp, mut ne) in candidates {
@@ -424,6 +425,7 @@ pub(super) fn edit_entities(
         crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
+        crate::cmd::groups::tell_added(s, had);
     }
     Ok(out)
 }

@@ -880,8 +880,10 @@ fn run_parameters(s: &mut Session, p: &Value) -> Result<Value> {
         *s.doc_mut()? = d;
     } else if let (Some(old), Some(to)) = (str_param(p, "name"), str_param(p, "rename")) {
         let mut d = s.doc()?.clone();
-        cs::rename_parameter(&mut d, old.trim(), to.trim()).map_err(err)?;
-        *s.doc_mut()? = d;
+        let (old, to) = (old.trim(), to.trim());
+        cs::rename_parameter(&mut d, old, to).map_err(err)?;
+        let was = std::mem::replace(s.doc_mut()?, d);
+        super::groups::tell(s, |m| m.parameter_named(&was, old, to));
     } else if let Some(name) = str_param(p, "name") {
         let expr = match (str_param(p, "expr"), p.get("value").and_then(Value::as_f64)) {
             (Some(e), _) => e.to_string(),

@@ -124,7 +124,8 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     }
     super::blocks::roomtag::relink(&mut d, &copies);
     let notes = renames.case_notes(&d);
-    *s.doc_mut()? = d;
+    let had = std::mem::replace(s.doc_mut()?, d).groups.len();
+    super::groups::tell_added(s, had);
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
