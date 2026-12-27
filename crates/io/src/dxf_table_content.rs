@@ -635,7 +635,8 @@ fn merged_cells(t: &Table) -> Vec<RawTag> {
     for (r, row) in t.cells.iter().enumerate() {
         for (c, cell) in row.iter().enumerate() {
             let Some((rows, columns)) = cell.merged.filter(|m| *m != (1, 1)) else { continue };
-            let last = |first: usize, n: u32, all: usize| (first + (n as usize).max(1) - 1).min(all.saturating_sub(1));
+            // A file can give any size, and an index has 32 bits on the web.
+            let last = |first: usize, n: u32, all: usize| first.saturating_add((n as usize).max(1) - 1).min(all.saturating_sub(1));
             ranges.push([r, c, last(r, rows, t.cells.len()), last(c, columns, row.len())]);
         }
     }
