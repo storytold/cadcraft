@@ -34,6 +34,13 @@ Generated-in-code assets are listed here with their provenance and have no file 
   provenance discussion);
 - the standard linetype and hatch-pattern libraries (`crates/doc/src/library.rs`; industry-common
   names, our own dash/spacing values);
+- soft insulation drafting shape: `crates/fonts/src/shx/cadcraft-soft-insulation-loop.shp` (original
+  CADCraft contributor geometry, using alternating rounded caps and continuous sloping flanks)
+  and `crates/fonts/src/shx/cadcraft-soft-insulation-loop.shx` (the same program compiled with
+  the pinned craft-shx compiler, rev 85856141f16244b6487273426b6b72973bc1225c).
+  MIT OR Apache-2.0. No measured, traced or vendor data; no text font. The independently chosen
+  design construction is documented in `docs/soft-insulation.md`; the SHX is provided for
+  interchange.
 - the colour index palette, generated from its structure (`crates/color/src/lib.rs`);
 - the sample drawings (`crates/engine/src/sample.rs`);
 - the synthetic two-hexagon hatch logo (`crates/io/tests/it/hatch_loop_flags.rs`, `logo`):
@@ -113,7 +120,7 @@ Generated-in-code assets are listed here with their provenance and have no file 
 | `crates/ui-egui/src/i18n/ru.tsv` | @pechnikov2026-star | Original Russian translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied |
 | `crates/ui-egui/src/i18n/fr.tsv` | @pechnikov2026-star; terminology pass by @YannFR81 | Original French translations of CADCraft English strings; AI-assisted consistency pass (imperative prompts, cote/espace objet/réseau/présentation) | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied |
 | `crates/ui-egui/src/i18n/zh.tsv` | @mayloglog | Original Simplified Chinese translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied |
-| `crates/ui-egui/src/i18n/zh_tw.tsv` | @rg147258; additional entries by @icec8c8 and @shengwen0928 | Original Traditional Chinese translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied |
+| `crates/ui-egui/src/i18n/zh_tw.tsv` | @rg147258; additional entries by @icec8c8, @shengwen0928 and @wuwaefine-sketch | Original Traditional Chinese translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied |
 | `crates/ui-egui/src/i18n/sv.tsv` | Erik Holmbom (@holmbom) with Claude Code (AI-assisted) | Original Swedish translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied; terminology and the running app reviewed by a native speaker |
 | `crates/ui-egui/src/i18n/fi.tsv` | @Janiz-zzz with Claude Code (AI-assisted) | Original Finnish translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied |
 | `crates/ui-egui/src/i18n/it.tsv` | Emanuele Bottelli (AI-assisted); terminology corrections: Andrea Brandi (@starise) with OpenAI Codex (AI-assisted) | Original Italian translations of CADCraft English strings | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | No proprietary localization resources copied; targeted Chamfer terminology review by a native speaker |

@@ -38,6 +38,7 @@ mod renderer;
 mod sheet;
 mod single_instance;
 mod spacemouse;
+mod start_failure;
 mod system_animations;
 mod workspace;
 
@@ -665,6 +666,8 @@ fn main() -> eframe::Result {
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
+    // The window takes `instance`; this one closes it if the window fails.
+    let failed_instance = instance.clone();
     install_io();
     cadcraft_engine::settings_dir::set(vars.config_dir.clone());
     // Nightly session health: the owner's lease and unclean-exit record live in the profile, and the
@@ -916,6 +919,14 @@ fn main() -> eframe::Result {
     // a quit never reaches here, and the exit hook above has done it. No window ran, so no notice was
     // shown: pass false and an unclean record survives for the next launch to report.
     nightly_session::finish_once(&nightly_watch, false);
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &result {
+        // The dialog blocks: files opened meanwhile must get a window of their own.
+        if let Some(server) = &failed_instance {
+            server.close();
+        }
+        start_failure::report(e);
+    }
     result
 }
 

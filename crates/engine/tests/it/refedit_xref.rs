@@ -1265,3 +1265,84 @@ fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_b
     let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
     assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
 }
+
+/// A drawing file `name` with a square outline, its associative hatch and a line apart from them.
+fn hatched_file(dir: &Path, name: &str) -> PathBuf {
+    let mut src = Session::new();
+    // So the handles in the file are not those the host gives the same objects.
+    for _ in 0..7 {
+        let h = hx(src.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap());
+        src.execute("erase", &json!({ "handles": [h] })).unwrap();
+    }
+    let outline = hx(src.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap());
+    src.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
+    src.execute("line", &json!({ "points": [[20, 0], [30, 0]] })).unwrap();
+    let file = dir.join(name);
+    src.execute("saveas", &json!({ "path": file.to_string_lossy() })).unwrap();
+    file
+}
+
+/// Each hatch of `d`'s model: whether it is associative, its lowest Y, and that of its boundary objects.
+fn hatches(d: &Drawing) -> Vec<(bool, f64, Vec<f64>)> {
+    let low = |e: &Entity| cadcraft_engine::doc::extent_bounds(d, e).min.y;
+    let one = |e: &Arc<Entity>| match &e.kind {
+        EntityKind::Hatch(h) => {
+            let sources = h.loops.iter().flat_map(|l| &l.sources).map(|s| low(d.entity(*s).expect("a boundary object of the file"))).collect();
+            Some((h.associative, low(e), sources))
+        }
+        _ => None,
+    };
+    d.model.iter().filter_map(one).collect()
+}
+
+/// Review of #5117: a hatch of the xref keeps its link to its boundary in the file, whether the
+/// edit leaves both alone or moves the boundary.
+#[test]
+fn a_hatch_of_the_xref_stays_tied_to_its_boundary_in_the_file() {
+    hooks();
+    let dir = folder("hatch-kept");
+    let file = hatched_file(&dir, "fill.dxf");
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0])]);
+    let (mut s, insert) = host_with(&dir, "fill.dxf", "fill");
+    let blk = s.doc().unwrap().block("fill").unwrap();
+    let apart = blk.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle.hex();
+    let r = s.execute("refedit", &json!({ "handle": insert, "objects": [apart] })).unwrap();
+    s.execute("move", &json!({ "handles": working(&r), "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0])], "the edit left the hatch alone");
+
+    let r = s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let d = s.doc().unwrap();
+    let outline =
+        working(&r).into_iter().find(|h| matches!(d.entity(Handle::parse_hex(h).unwrap()).unwrap().kind, EntityKind::LwPolyline(_))).unwrap();
+    s.execute("move", &json!({ "handles": [outline], "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 5.0, vec![5.0])], "the hatch follows its boundary");
+}
+
+/// Review of #5117: a hatch drawn during the edit names its boundary by the handle it has in the
+/// file, not by the one it has in the host.
+#[test]
+fn a_hatch_drawn_in_an_xref_edit_is_tied_to_its_boundary_in_the_file() {
+    hooks();
+    let dir = folder("hatch-drawn");
+    let file = hatched_file(&dir, "fill.dxf");
+    let (mut s, insert) = host_with(&dir, "fill.dxf", "fill");
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let outline = hx(s.execute("rectang", &json!({ "p1": [100, 40], "p2": [110, 50] })).unwrap());
+    s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0]), (true, 40.0, vec![40.0])]);
+}
+
+/// Review of #5117: a dimension drawn during the edit on an object of the host alone is written
+/// without its associations, and the save says so.
+#[test]
+fn a_dimension_on_the_host_drawn_in_an_xref_edit_is_reported() {
+    let (mut s, _dir, _, insert) = attached("assoc-host");
+    s.execute("line", &json!({ "points": [[200, 0], [210, 0]] })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [210, 0], "at": [205, 5] })).unwrap();
+    let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(out["notSaved"]["dimension associations"], 1, "{out}");
+}
