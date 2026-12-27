@@ -169,3 +169,24 @@ fn a_picked_name_that_starts_with_a_space_is_not_taken_for_another_file() {
     assert_eq!(sizes, [(2.0, 6.0)], "{:?}", app.session.log);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A picked file whose name the drawing can't keep is refused, not taken for the file whose name is
+/// left without the space or the quotation mark.
+#[cfg(unix)]
+#[test]
+fn a_picked_name_that_a_drawing_cannot_keep_is_refused() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-odd-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    for name in ["photo.png", "photo.png ", "photo.png\"", "sub/photo.png", "sub\\photo.png"] {
+        std::fs::write(dir.join(name), png()).unwrap();
+    }
+    for name in ["photo.png ", "photo.png\"", "sub\\photo.png"] {
+        let (mut app, picks) = app(Some(dir.join(name).to_string_lossy().into_owned()));
+        app.session.state_mut().unwrap().path = Some(dir.join("plan.dxf").to_string_lossy().into_owned());
+        menus::activate(&mut app, "imageattach");
+        assert_eq!(picks.get(), 1);
+        assert!(app.status.as_ref().is_some_and(|(why, _)| why.contains("file name")), "{name:?}: {:?}", app.status);
+        assert!(app.session.running.is_none(), "{name:?}: nothing is left waiting");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

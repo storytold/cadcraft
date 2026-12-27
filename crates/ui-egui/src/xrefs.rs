@@ -23,6 +23,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             let was_prompting = app.session.prompting();
             app.pick_then(Pick::Open, move |app, picked| {
                 let path = relative_to_host(app, &picked);
+                kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
                 app.start_after_pick("xattach", was_prompting)?;
                 // Submit the picked filename as literal text, not through the command line: a
                 // path is attacker-controlled (the file picker returns whatever the user
@@ -55,6 +56,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             let was_prompting = app.session.prompting();
             app.pick_then(Pick::Image, move |app, picked| {
                 let path = relative_to_host(app, &picked);
+                kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
                 app.start_after_pick("imageattach", was_prompting)?;
                 // The picked name as literal text, as for XATTACH above (CWE-74).
                 app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
@@ -87,6 +89,18 @@ fn relative_to_host(app: &CadApp, picked: &str) -> String {
         Some(rel) if !rel.as_os_str().is_empty() && !rel.to_string_lossy().starts_with(char::is_whitespace) => rel.to_string_lossy().into_owned(),
         _ => picked.to_string(),
     }
+}
+
+/// Refuse a picked file whose name a file prompt and a drawing can't keep: spaces and quotation marks
+/// at the ends are dropped and a backslash separates folders, so another file could be attached.
+fn kept_by_a_prompt(path: &str) -> Result<(), String> {
+    let ends = |c: char| c.is_whitespace() || c == '"';
+    if path.starts_with(ends) || path.ends_with(ends) || (!cfg!(windows) && path.contains('\\')) {
+        return Err(format!(
+            "{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first."
+        ));
+    }
+    Ok(())
 }
 
 /// One xref as the palette lists it.
