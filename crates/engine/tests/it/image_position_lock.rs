@@ -859,6 +859,35 @@ fn imlock_refuses_a_block_that_is_not_a_string_and_changes_nothing() {
 }
 
 #[test]
+fn imlock_refuses_an_image_without_room_for_the_lock_and_one_it_locks_stays_locked() {
+    hooks();
+    let mut s = Session::new();
+    // An image with `n` groups of another application.
+    let mut add = |n: usize| {
+        let (mut common, kind) = image((0.0, 0.0), false);
+        common.xdata = vec![RawTag { code: 1070, value: "1".into() }; n];
+        common.xdata[0] = RawTag { code: 1001, value: "PUT_ACME".into() };
+        s.doc_mut().unwrap().add(&Space::Model, common, kind).unwrap()
+    };
+    let max = cadcraft_engine::doc::MAX_XDATA_GROUPS;
+    let (room, full, fuller) = (add(max - 2), add(max - 1), add(max));
+    let before = s.state().unwrap().doc.clone();
+    s.set_selection(vec![room, full, fuller]);
+    for (params, named) in [(json!({ "locked": true }), vec![full, fuller]), (json!({ "handle": full.hex(), "locked": true }), vec![full])] {
+        let e = s.execute("imagepositionlock", &params).expect_err("no room for the lock").to_string();
+        assert!(e.contains("xdata") && named.iter().all(|h| e.contains(&h.hex())), "{e}");
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "{params} changed the drawing");
+    }
+
+    set_lock(&mut s, room, true);
+    for name in ["x.dxf", "x.dwg"] {
+        let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
+        let back = cadcraft_io::read(&bytes, name).unwrap();
+        assert!(back.entity(room).unwrap().common.image_position_locked(), "{name}");
+    }
+}
+
+#[test]
 fn imlock_refuses_host_layout_image_during_bedit_and_keeps_block_and_current_drawing_edits() {
     hooks();
     let mut s = Session::new();

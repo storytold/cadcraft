@@ -725,8 +725,10 @@ fn chamfer_polyline(s: &mut Session, h: Handle, cut: ChamferCut) -> Result<usize
         out.push(PolyVertex { p: t2, bulge: 0.0, ..v });
         count += 1;
     }
+    let was = std::collections::HashMap::from([(h, pl.clone())]);
     let mut npl = pl.clone();
     npl.vertices = out;
     s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(npl))?;
+    crate::assoc::follow_step(s, &was, false)?;
     Ok(count)
 }
