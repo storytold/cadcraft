@@ -282,3 +282,66 @@ fn refset_remove_and_add_keep_world_space_xdata() {
     s.execute("refclose", &json!({})).unwrap();
     assert_position(&s, [-1.0, 0.0], "turned before and after");
 }
+
+/// An application's xdata put on an object while its block is edited leaves the numbers of
+/// another's as they were, in the Block Editor and in REFEDIT.
+#[test]
+fn xdata_added_while_a_block_is_edited_does_not_round_another_applications() {
+    for in_place in [false, true] {
+        let at = if in_place { json!({ "name": "B", "at": [512345.67, 7], "scale": 3, "rotation": 30 }) } else { json!({ "name": "B", "at": [0, 0] }) };
+        let (mut s, r) = world_block(0.1, 512345.67, at);
+        let before = block_xdata(&s);
+        let l = if in_place {
+            s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone()
+        } else {
+            s.execute("bedit", &json!({ "name": "B" })).unwrap();
+            json!(model_handles(&s)[0].hex())
+        };
+        s.execute("properties.set", &json!({ "handles": [l], "xdata": { "OTHER": [[1070, 1]] } })).unwrap();
+        s.execute(if in_place { "refclose" } else { "bclose" }, &json!({})).unwrap();
+        let after = block_xdata(&s);
+        assert!(after.contains(&(1001, "OTHER".to_string())), "{after:?}");
+        assert!(before.iter().all(|t| after.contains(t)), "{after:?}, not {before:?}");
+    }
+}
+
+/// An object CADCraft can't move stays where it is, and so does its xdata: pasted elsewhere, and in
+/// a block edited with BEDIT or REFEDIT.
+#[test]
+fn an_object_that_cannot_be_moved_keeps_its_xdata_in_place() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nACME_THING\n5\n31\n8\n0\n10\n1\n20\n2\n30\n0\n1001\nDEMOAPP\n1011\n1\n1021\n2\n1031\n0\n0\nENDSEC\n0\nEOF\n";
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "thing", None);
+    let h = model_handles(&s)[0];
+    assert!(!s.doc().unwrap().entity(h).unwrap().kind.transforms());
+    let before = xdata_of(s.doc().unwrap(), h);
+    assert_eq!(world(&s, h, 1011), [1.0, 2.0]);
+    s.execute("copybase", &json!({ "base": [0, 0], "handles": [h.hex()] })).unwrap();
+    s.execute("pasteclip", &json!({ "at": [4, 5] })).unwrap();
+    let pasted = new_handles(&s, &[h]);
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(xdata_of(s.doc().unwrap(), pasted[0]), before);
+
+    let thing = (**s.doc().unwrap().entity(h).unwrap()).clone();
+    let put_in = |s: &mut Session| {
+        let d = s.doc_mut().unwrap();
+        let mut thing = thing.clone();
+        thing.handle = d.new_handle();
+        std::sync::Arc::make_mut(d.blocks.get_mut("B").unwrap()).entities.push(thing);
+    };
+    let kept = |s: &Session| tags(&s.doc().unwrap().block("B").unwrap().entities.iter().last().unwrap().common.xdata);
+    for in_place in [false, true] {
+        let (mut s, r) = world_block(1.0, 10.0, json!({ "name": "B", "at": [100, 0] }));
+        put_in(&mut s);
+        if in_place {
+            s.execute("refedit", &json!({ "handle": r })).unwrap();
+        } else {
+            s.execute("bedit", &json!({ "name": "B" })).unwrap();
+        }
+        let shown = *model_handles(&s).last().unwrap();
+        assert_eq!(xdata_of(s.doc().unwrap(), shown), before, "in place: {in_place}");
+        s.execute("properties.set", &json!({ "handles": [shown.hex()], "color": "red" })).unwrap();
+        s.execute(if in_place { "refclose" } else { "bclose" }, &json!({})).unwrap();
+        assert_eq!(kept(&s), before, "in place: {in_place}");
+    }
+}

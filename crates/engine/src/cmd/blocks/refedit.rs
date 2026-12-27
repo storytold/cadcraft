@@ -85,8 +85,7 @@ fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
 fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
-    c.kind.transform(to_world);
-    cadcraft_doc::transform_xdata(&mut c.common.xdata, to_world);
+    crate::blockedit::carry(&mut c, to_world);
     c
 }
 
@@ -95,8 +94,7 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
 fn to_block(r: &RefEdit, inv: &Mat3, source: Option<&Entity>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
-    c.kind.transform(inv);
-    crate::blockedit::xdata_back(&mut c, source, &r.to_world, inv);
+    crate::blockedit::carry_back(&mut c, source, &r.to_world, inv);
     c
 }
 
@@ -652,13 +650,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut objects = 0;
     let mut written = None;
     if save {
-        if let Some(block) = crate::blockedit::edited_in(&nd, r.insert) {
-            return Err(bad(
-                "refclose",
-                format!(
-                    "The objects of this edit are in block \"{block}\": open it with BEDIT to save them; the edit stays open (REFCLOSE Discard ends it)"
-                ),
-            ));
+        if let Some(place) = crate::blockedit::edit_is_elsewhere(&nd, r.insert) {
+            return Err(bad("refclose", format!("The objects of this edit {place}; the edit stays open (REFCLOSE Discard ends it)")));
         }
         // Purged with the block that held them, the edit's objects would pass for erased ones and leave the block empty.
         if nd.entity(r.insert).is_none() {

@@ -54,7 +54,7 @@ impl Erased {
 
     /// Whether every one of the objects can come back.
     pub(crate) fn can_all_return(&self, s: &Session) -> Result<bool> {
-        let editing = s.state()?.block_edit.as_ref().map(|b| b.name.as_str());
+        let editing = s.state()?.edited_key();
         let d = s.doc()?;
         Ok(in_blocks(d, &self.0, editing).is_empty() && self.0.iter().all(|t| can_return(d, t)))
     }
@@ -105,7 +105,7 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
 
 pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
     let taken = s.state()?.erased.0.clone();
-    let editing = s.state()?.block_edit.as_ref().map(|b| b.name.clone());
+    let editing = s.state()?.edited_key().map(str::to_string);
     let mut skipped = Vec::new();
     let back: Vec<bool> = {
         let d = s.doc()?;

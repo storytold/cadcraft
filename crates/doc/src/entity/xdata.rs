@@ -263,6 +263,41 @@ pub fn transform_xdata(xdata: &mut [RawTag], m: &Mat3) {
     }
 }
 
+/// Take `xdata` back with `back`, after an edit where [`transform_xdata`] by `to_shown` showed it.
+/// `original` is the object's xdata before the edit: each value still as that shows it in the same
+/// application's data gets its old text, since the way there and back would round it.
+pub fn transform_xdata_back(xdata: &mut [RawTag], original: &[RawTag], to_shown: &Mat3, back: &Mat3) {
+    let mut shown = original.to_vec();
+    transform_xdata(&mut shown, to_shown);
+    let (was, shown) = (xdata_apps(original), xdata_apps(&shown));
+    let edited = xdata.to_vec();
+    transform_xdata(xdata, back);
+    // The original groups of the application at hand and how they were shown, and where its data starts.
+    let mut app: (&[RawTag], &[RawTag], usize) = (&[], &[], 0);
+    for (i, t) in edited.iter().enumerate() {
+        // How many of a value's groups change: a point's height doesn't.
+        let len = match t.code {
+            1001 => {
+                let same = was.iter().zip(&shown).find(|((name, _), _)| name.eq_ignore_ascii_case(t.value.trim()));
+                app = same.map_or((&[], &[], 0), |((_, was), (_, shown))| (*was, *shown, i + 1));
+                continue;
+            }
+            1011..=1013 if point_at(&edited, i, t.code).is_some() => 2,
+            1041 | 1042 => 1,
+            _ => continue,
+        };
+        let (was, shown, start) = app;
+        let now = edited.get(i..i + len);
+        let unchanged = |at: &usize| shown.get(*at..*at + len) == now && (len == 1 || point_at(was, *at, t.code).is_some());
+        // Mostly where it was, else wherever other groups put in or taken out left it.
+        if let Some(at) = std::iter::once(i.saturating_sub(start)).chain(0..was.len()).find(unchanged)
+            && let (Some(to), Some(from)) = (xdata.get_mut(i..i + len), was.get(at..at + len))
+        {
+            to.clone_from_slice(from);
+        }
+    }
+}
+
 /// The heights of xdata scaled by `f` about the height `base_z`, as SCALE does its object's: a
 /// position's Z (`1031`) about it, a displacement's (`1032`) by `f`. A direction keeps its own.
 pub fn scale_xdata_heights(xdata: &mut [RawTag], base_z: f64, f: f64) {
@@ -435,5 +470,31 @@ mod tests {
             assert!(check_xdata_app_name(bad).is_err(), "{bad:?}");
         }
         assert!(is_reserved_xdata_app("cadcraft") && !is_reserved_xdata_app("ACAD"));
+    }
+
+    /// Back from an edit, only the values the edit changed go through the inverse; the others get
+    /// their old text, also when other groups or applications came before them.
+    #[test]
+    fn xdata_nobody_changed_comes_back_with_its_own_text() {
+        let (there, back) = (Mat3::translate(Vec2::new(-512345.67, 0.0)), Mat3::translate(Vec2::new(512345.67, 0.0)));
+        let point = |x: &str| [t(1011, x), t(1021, "0.10"), t(1031, "0.3")];
+        let original = [vec![t(1001, "A")], point("0.1").to_vec(), point("0.7").to_vec()].concat();
+        let mut shown = original.clone();
+        transform_xdata(&mut shown, &there);
+        assert_ne!(shown, original);
+
+        let mut x = [vec![t(1001, "B"), t(1041, "2")], shown.clone(), vec![t(1001, "C")], point("5").to_vec()].concat();
+        x.insert(3, t(1070, "1"));
+        x[5].value = "9".into();
+        transform_xdata_back(&mut x, &original, &there, &back);
+        let mut want = original.clone();
+        want.insert(1, t(1070, "1"));
+        want[3].value = "9".into();
+        // The first point was changed, so it alone went through the inverse.
+        assert_ne!(x[4], want[2]);
+        x[4] = want[2].clone();
+        assert_eq!(x[2..2 + want.len()], want[..]);
+        assert_eq!(x.last(), Some(&t(1031, "0.3")));
+        assert_eq!(real(&x[x.len() - 3]).ok(), Some(5.0 + 512345.67));
     }
 }

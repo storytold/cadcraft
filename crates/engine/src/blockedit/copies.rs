@@ -60,6 +60,11 @@ fn renamed_store(store: &EntityStore, moved: &Moved) -> Option<EntityStore> {
     changed.then_some(out)
 }
 
+/// The objects of `store` under their handles in `moved`.
+pub(super) fn with_handles(store: &EntityStore, moved: &Moved) -> EntityStore {
+    renamed_store(store, moved).unwrap_or_else(|| store.clone())
+}
+
 /// An edit in place or of an array's source in `d` goes on with the objects under their handles in
 /// `moved`. Returns whether it named any.
 fn rename_edits(d: &mut Drawing, moved: &Moved) -> bool {
