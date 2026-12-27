@@ -12,6 +12,15 @@ const MAX_SUBDIV_NODES: usize = 8192;
 const MAX_PAIR_TESTS: usize = 1 << 18;
 /// Maximum distinct intersections returned by a single spline intersection query.
 const MAX_INTERSECTIONS: usize = 256;
+/// What the root searches of one leaf cost, in nodes.
+const LEAF_WORK: usize = 64;
+
+/// Takes `n` from the `work` left to a query, or all of it when that is less; whether it was there.
+fn spend(work: &mut usize, n: usize) -> bool {
+    let enough = n <= *work;
+    *work = work.saturating_sub(n);
+    enough
+}
 
 fn is_finite_spline(sp: &Spline) -> bool {
     if !sp.is_valid() {
@@ -180,6 +189,9 @@ fn extract_span_bezier(sp: &Spline, lo: f64, hi: f64, scale: f64, span_j: usize,
 }
 
 /// Reusable span-indexed NURBS spline prepared for bounded intersection queries inside snap/modify.
+///
+/// The `_in_box` queries take what they do, in subdivision nodes, from `work`: several queries can
+/// share it. One that comes to its end leaves 0 there and returns the hits found so far.
 #[derive(Clone)]
 pub struct PreparedSpline {
     spline: Spline,
@@ -218,7 +230,7 @@ impl PreparedSpline {
     }
 
     /// Exact intersections between this prepared spline and `line` (optionally clipped to `clip`).
-    pub fn intersect_line_in_box(&self, line: &Line, infinite: bool, clip: Option<Bounds2>) -> Vec<(f64, Vec2)> {
+    pub fn intersect_line_in_box(&self, line: &Line, infinite: bool, clip: Option<Bounds2>, work: &mut usize) -> Vec<(f64, Vec2)> {
         if !line.a.is_finite() || !line.b.is_finite() {
             return Vec::new();
         }
@@ -228,7 +240,7 @@ impl PreparedSpline {
         }
         let dir = (line.b - line.a) / len;
         let pad = end_slack(len, line.a, self.scale) / len;
-        self.intersect_line_impl(line.a, dir, clip, &|_t, pt| {
+        self.intersect_line_impl(line.a, dir, clip, work, &|_t, pt| {
             if !infinite {
                 let u = (pt - line.a).dot(dir) / len;
                 if !(-pad..=1.0 + pad).contains(&u) {
@@ -240,7 +252,7 @@ impl PreparedSpline {
     }
 
     /// Exact intersections with an infinite line or half-infinite ray from `base` along `dir`.
-    pub fn intersect_ray_line_in_box(&self, base: Vec2, dir: Vec2, infinite: bool, clip: Option<Bounds2>) -> Vec<(f64, Vec2)> {
+    pub fn intersect_ray_line_in_box(&self, base: Vec2, dir: Vec2, infinite: bool, clip: Option<Bounds2>, work: &mut usize) -> Vec<(f64, Vec2)> {
         if !base.is_finite() || !dir.is_finite() {
             return Vec::new();
         }
@@ -250,7 +262,7 @@ impl PreparedSpline {
         }
         let u = dir * (1.0 / dlen);
         let tol = end_slack(0.0, base, self.scale);
-        self.intersect_line_impl(base, u, clip, &|_t, pt| {
+        self.intersect_line_impl(base, u, clip, work, &|_t, pt| {
             if !infinite && (pt - base).dot(u) < -tol {
                 return false;
             }
@@ -259,45 +271,44 @@ impl PreparedSpline {
     }
 
     /// Exact intersections with a full `circle` (optionally clipped to `clip`).
-    pub fn intersect_circle_in_box(&self, circle: &Circle, clip: Option<Bounds2>) -> Vec<(f64, Vec2)> {
+    pub fn intersect_circle_in_box(&self, circle: &Circle, clip: Option<Bounds2>, work: &mut usize) -> Vec<(f64, Vec2)> {
         if !circle.center.is_finite() || !circle.radius.is_finite() || circle.radius <= 1e-15 {
             return Vec::new();
         }
-        self.intersect_circle_impl(circle, clip, &|_t, pt| clip.is_none_or(|b| b.contains(pt)))
+        self.intersect_circle_impl(circle, clip, work, &|_t, pt| clip.is_none_or(|b| b.contains(pt)))
     }
 
     /// Exact intersections with a bounded circular `arc` (including endpoint tolerance).
-    pub fn intersect_arc_in_box(&self, arc: &Arc, clip: Option<Bounds2>) -> Vec<(f64, Vec2)> {
+    pub fn intersect_arc_in_box(&self, arc: &Arc, clip: Option<Bounds2>, work: &mut usize) -> Vec<(f64, Vec2)> {
         if !arc.center.is_finite() || !arc.radius.is_finite() || arc.radius <= 1e-15 {
             return Vec::new();
         }
         let tol = end_slack(arc.radius, arc.center, self.scale);
         let p_start = arc.start_point();
         let p_end = arc.end_point();
-        self.intersect_circle_impl(&Circle::new(arc.center, arc.radius), clip, &|_t, pt| {
+        self.intersect_circle_impl(&Circle::new(arc.center, arc.radius), clip, work, &|_t, pt| {
             let on_arc = arc.contains_angle(arc.center.angle_to(pt)) || pt.near(p_start, tol) || pt.near(p_end, tol);
             on_arc && clip.is_none_or(|b| b.contains(pt))
         })
     }
 
     /// Exact intersections with a line or arc [`Segment`].
-    pub fn intersect_segment_in_box(&self, seg: &Segment, clip: Option<Bounds2>) -> Vec<(f64, Vec2)> {
+    pub fn intersect_segment_in_box(&self, seg: &Segment, clip: Option<Bounds2>, work: &mut usize) -> Vec<(f64, Vec2)> {
         match seg {
-            Segment::Line(l) => self.intersect_line_in_box(l, false, clip),
-            Segment::Arc { arc, .. } => self.intersect_arc_in_box(arc, clip),
+            Segment::Line(l) => self.intersect_line_in_box(l, false, clip, work),
+            Segment::Arc { arc, .. } => self.intersect_arc_in_box(arc, clip, work),
         }
     }
 
     /// Exact intersections `(t_self, t_other, point)` between two prepared splines (optionally clipped to `clip`).
-    pub fn intersect_spline_in_box(&self, other: &Self, clip: Option<Bounds2>) -> Vec<(f64, f64, Vec2)> {
+    pub fn intersect_spline_in_box(&self, other: &Self, clip: Option<Bounds2>, work: &mut usize) -> Vec<(f64, f64, Vec2)> {
         let scale = self.scale.max(other.scale);
         let tol = (scale * 1e-8).max(1e-12);
         let overlap_tol = (scale * 1e-7).max(1e-11);
 
-        let a_active: Vec<RatBezier> =
-            self.spans.iter().filter(|s| clip.is_none_or(|b| !s.positive_w || s.bb.expand(tol).intersects(&b))).cloned().collect();
-        let mut b_active: Vec<RatBezier> =
-            other.spans.iter().filter(|s| clip.is_none_or(|b| !s.positive_w || s.bb.expand(tol).intersects(&b))).cloned().collect();
+        let in_clip = |s: &RatBezier| clip.is_none_or(|b| !s.positive_w || s.bb.expand(tol).intersects(&b));
+        let a_active: Vec<RatBezier> = self.spans.iter().filter(|s| in_clip(s)).cloned().collect();
+        let mut b_active: Vec<RatBezier> = other.spans.iter().filter(|s| in_clip(s)).cloned().collect();
         if a_active.is_empty() || b_active.is_empty() {
             return Vec::new();
         }
@@ -341,7 +352,7 @@ impl PreparedSpline {
 
         while let Some((ba, bb_s, depth)) = stack.pop() {
             popped += 1;
-            if popped > MAX_SUBDIV_NODES || hits.len() >= MAX_INTERSECTIONS {
+            if !spend(work, 1) || popped > MAX_SUBDIV_NODES || hits.len() >= MAX_INTERSECTIONS {
                 break;
             }
             if sub_spans_coincident(&self.spline, (self.lo, self.hi), &ba, &other.spline, (other.lo, other.hi), &bb_s, overlap_tol) {
@@ -352,6 +363,9 @@ impl PreparedSpline {
             let flat_tol = tol * 100.0;
             let is_flat = bezier_flatness(&ba) <= flat_tol && bezier_flatness(&bb_s) <= flat_tol;
             if depth >= 14 || (d1.max(d2) <= scale * 0.01 && is_flat) {
+                if !spend(work, if is_flat { LEAF_WORK } else { 4 * LEAF_WORK }) {
+                    break;
+                }
                 let mut try_leaf = |u_lo: f64, u_hi: f64, v_lo: f64, v_hi: f64| {
                     if hits.len() >= MAX_INTERSECTIONS {
                         return;
@@ -395,14 +409,14 @@ impl PreparedSpline {
             if d1 >= d2 {
                 let (la, ra) = ba.split_mid();
                 for child in [ra, la] {
-                    if child.bb.expand(tol).intersects(&bb_s.bb) && stack.len() < MAX_SUBDIV_NODES {
+                    if in_clip(&child) && child.bb.expand(tol).intersects(&bb_s.bb) && stack.len() < MAX_SUBDIV_NODES {
                         stack.push((child, bb_s.clone(), depth + 1));
                     }
                 }
             } else {
                 let (lb, rb) = bb_s.split_mid();
                 for child in [rb, lb] {
-                    if ba.bb.expand(tol).intersects(&child.bb) && stack.len() < MAX_SUBDIV_NODES {
+                    if in_clip(&child) && ba.bb.expand(tol).intersects(&child.bb) && stack.len() < MAX_SUBDIV_NODES {
                         stack.push((ba.clone(), child, depth + 1));
                     }
                 }
@@ -413,7 +427,14 @@ impl PreparedSpline {
         hits
     }
 
-    fn intersect_line_impl(&self, base: Vec2, dir_u: Vec2, clip: Option<Bounds2>, accept: &impl Fn(f64, Vec2) -> bool) -> Vec<(f64, Vec2)> {
+    fn intersect_line_impl(
+        &self,
+        base: Vec2,
+        dir_u: Vec2,
+        clip: Option<Bounds2>,
+        work: &mut usize,
+        accept: &impl Fn(f64, Vec2) -> bool,
+    ) -> Vec<(f64, Vec2)> {
         let st = ScalarTol::new(self.scale);
         let f = |t: f64| (self.spline.eval_valid(t, self.lo, self.hi) - base).cross(dir_u);
         let df = |t: f64| self.spline.derivative_unchecked(t).cross(dir_u);
@@ -437,7 +458,7 @@ impl PreparedSpline {
 
         while let Some((bez, depth)) = stack.pop() {
             nodes += 1;
-            if nodes > MAX_SUBDIV_NODES * 2 || hits.len() >= MAX_INTERSECTIONS {
+            if !spend(work, 1) || nodes > MAX_SUBDIV_NODES * 2 || hits.len() >= MAX_INTERSECTIONS {
                 break;
             }
             if bez.positive_w {
@@ -490,6 +511,9 @@ impl PreparedSpline {
             {
                 continue;
             }
+            if !spend(work, LEAF_WORK) {
+                break;
+            }
             self.collect_scalar_roots((bez.u0, bez.u1), st, &f, &df, accept, &mut hits);
         }
 
@@ -497,7 +521,13 @@ impl PreparedSpline {
         hits
     }
 
-    fn intersect_circle_impl(&self, circle: &Circle, clip: Option<Bounds2>, accept: &impl Fn(f64, Vec2) -> bool) -> Vec<(f64, Vec2)> {
+    fn intersect_circle_impl(
+        &self,
+        circle: &Circle,
+        clip: Option<Bounds2>,
+        work: &mut usize,
+        accept: &impl Fn(f64, Vec2) -> bool,
+    ) -> Vec<(f64, Vec2)> {
         let st = ScalarTol::new(self.scale.max(circle.radius));
         let r = circle.radius;
         let r2 = r * r;
@@ -523,7 +553,7 @@ impl PreparedSpline {
 
         while let Some((bez, depth)) = stack.pop() {
             nodes += 1;
-            if nodes > MAX_SUBDIV_NODES * 2 || hits.len() >= MAX_INTERSECTIONS {
+            if !spend(work, 1) || nodes > MAX_SUBDIV_NODES * 2 || hits.len() >= MAX_INTERSECTIONS {
                 break;
             }
             if bez.positive_w && !box_may_cross_circle(&bez.bb, circle.center, r, st.tol) {
@@ -538,6 +568,9 @@ impl PreparedSpline {
                 stack.push((r_child, depth + 1));
                 stack.push((l, depth + 1));
                 continue;
+            }
+            if !spend(work, LEAF_WORK) {
+                break;
             }
             self.collect_scalar_roots((bez.u0, bez.u1), st, &f, &df, accept, &mut hits);
         }
@@ -1136,7 +1169,7 @@ impl Spline {
         let Some(prep) = PreparedSpline::new(self) else {
             return Vec::new();
         };
-        prep.intersect_line_in_box(line, infinite, None)
+        prep.intersect_line_in_box(line, infinite, None, &mut { usize::MAX })
     }
 
     /// Exact intersections between the spline and a ray/line specified by `base` and direction `dir`.
@@ -1144,7 +1177,7 @@ impl Spline {
         let Some(prep) = PreparedSpline::new(self) else {
             return Vec::new();
         };
-        prep.intersect_ray_line_in_box(base, dir, infinite, None)
+        prep.intersect_ray_line_in_box(base, dir, infinite, None, &mut { usize::MAX })
     }
 
     /// Exact intersections between the spline and a full `circle`.
@@ -1152,7 +1185,7 @@ impl Spline {
         let Some(prep) = PreparedSpline::new(self) else {
             return Vec::new();
         };
-        prep.intersect_circle_in_box(circle, None)
+        prep.intersect_circle_in_box(circle, None, &mut { usize::MAX })
     }
 
     /// Exact intersections between the spline and a circular `arc`.
@@ -1160,7 +1193,7 @@ impl Spline {
         let Some(prep) = PreparedSpline::new(self) else {
             return Vec::new();
         };
-        prep.intersect_arc_in_box(arc, None)
+        prep.intersect_arc_in_box(arc, None, &mut { usize::MAX })
     }
 
     /// Exact intersections between the spline and a line/arc [`Segment`].
@@ -1177,7 +1210,7 @@ impl Spline {
         let (Some(a), Some(b)) = (PreparedSpline::new(self), PreparedSpline::new(other)) else {
             return Vec::new();
         };
-        a.intersect_spline_in_box(&b, None)
+        a.intersect_spline_in_box(&b, None, &mut { usize::MAX })
     }
 }
 
@@ -1313,6 +1346,31 @@ mod tests {
         let bad = Spline::from_control(vec![Vec2::new(f64::NAN, 0.0), Vec2::X, Vec2::Y, Vec2::ZERO], 3);
         assert!(bad.closest(Vec2::ZERO).is_none());
         assert!(s1.intersect_spline(&bad).is_empty());
+    }
+
+    /// Two splines side by side that cross once: a box that leaves the crossing out saves the search
+    /// for it, and work that several queries share ends them all.
+    #[test]
+    fn a_box_and_shared_work_bound_a_spline_intersection() {
+        let wave = |gap: f64| {
+            let control = [(0.0, gap), (30.0, 40.0 + gap), (60.0, -40.0 - gap), (100.0, -gap)];
+            PreparedSpline::new(&Spline::from_control(control.map(|(x, y)| Vec2::new(x, y)).to_vec(), 3)).unwrap()
+        };
+        let (a, b) = (wave(0.0), wave(1e-3));
+        let run = |clip: Option<Bounds2>, mut work: usize| {
+            let before = work;
+            let hits = a.intersect_spline_in_box(&b, clip, &mut work);
+            (hits.len(), before - work, work)
+        };
+        let plenty = 1 << 30;
+        let cross = a.eval(0.5);
+        let around = |p: Vec2| Some(Bounds2::new(p, p).expand(1.0));
+        let (found, near, _) = run(around(cross), plenty);
+        let (none, aside, _) = run(around(a.eval(0.6)), plenty);
+        let (_, whole, _) = run(None, plenty);
+        assert!(found == 1 && none == 0 && aside < whole && near < whole, "{found} {none} {aside} {near} {whole}");
+        assert_eq!(run(around(cross), near / 2).2, 0);
+        assert_eq!(run(around(cross), 0).0, 0);
     }
 
     #[test]

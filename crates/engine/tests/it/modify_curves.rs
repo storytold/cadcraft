@@ -349,6 +349,79 @@ fn trim_does_not_cut_a_long_spline_just_past_the_end_of_an_edge() {
     assert_eq!(spline(&s, &sp), before);
 }
 
+/// The ends of every spline in the drawing, turned back by `turn` about the origin, by x.
+fn spline_ends_turned(s: &Session, turn: f64) -> Vec<Vec2> {
+    let mut left: Vec<Vec2> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(ends(sp)),
+            _ => None,
+        })
+        .flat_map(|(a, b)| [a.rotate(-turn), b.rotate(-turn)])
+        .collect();
+    left.sort_by(|a, b| a.x.total_cmp(&b.x));
+    left
+}
+
+/// TRIMs the spline of `degree` through `control` at `pick`, with a line from x = -20 to 20 at the
+/// height `y` as the edge, all turned by `turn`: the ends of what stays, turned back.
+fn trim_at_level(degree: usize, control: &[(f64, f64)], y: f64, pick: (f64, f64), turn: f64) -> Result<Vec<Vec2>, String> {
+    let at = |(x, y): (f64, f64)| Vec2::new(x, y).rotate(turn);
+    let xy = |p: (f64, f64)| json!([at(p).x, at(p).y]);
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "degree": degree, "control": control.iter().map(|p| xy(*p)).collect::<Vec<_>>() })).unwrap());
+    s.execute("line", &json!({ "points": [xy((-20.0, y)), xy((20.0, y))] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": xy(pick) })).map_err(|e| e.to_string())?;
+    Ok(spline_ends_turned(&s, turn))
+}
+
+fn assert_ends(left: &[Vec2], want: &[(f64, f64)]) {
+    let near = left.iter().zip(want).all(|(a, b)| a.near(Vec2::new(b.0, b.1), 1e-6));
+    assert!(left.len() == want.len() && near, "{left:?}, not {want:?}");
+}
+
+/// The touch is where TRIM samples the spline: halfway along it, or at a corner between two of its
+/// straight pieces.
+#[test]
+fn trim_cuts_a_spline_that_touches_an_edge_at_one_of_the_samples() {
+    for turn in [0.0, 0.3] {
+        let arch = trim_at_level(2, &[(0.0, 0.0), (5.0, 10.0), (10.0, 0.0)], 5.0, (1.0, 1.8), turn);
+        assert_ends(&arch.unwrap(), &[(5.0, 5.0), (10.0, 0.0)]);
+        let corner = trim_at_level(1, &[(0.0, 0.0), (5.0, 5.0), (10.0, 0.0), (12.0, -4.0)], 5.0, (1.0, 1.0), turn);
+        assert_ends(&corner.unwrap(), &[(5.0, 5.0), (12.0, -4.0)]);
+    }
+}
+
+/// A spline that runs along the edge for a while is cut where it comes to the edge and where it
+/// leaves it, on whichever side, and nowhere in between.
+#[test]
+fn trim_cuts_a_spline_at_the_ends_of_a_stretch_along_an_edge() {
+    for turn in [0.0, 0.3] {
+        for end in [(9.0, 0.0), (9.0, 4.0)] {
+            let control = [(0.0, 0.0), (2.0, 2.0), (6.0, 2.0), end];
+            let along = |pick| trim_at_level(1, &control, 2.0, pick, turn).unwrap();
+            assert_ends(&along((1.0, 1.0)), &[(2.0, 2.0), end]);
+            assert_ends(&along((4.0, 2.0)), &[(0.0, 0.0), (2.0, 2.0), (6.0, 2.0), end]);
+        }
+        assert!(trim_at_level(1, &[(0.0, 2.0), (3.0, 2.0), (9.0, 2.0)], 2.0, (4.0, 2.0), turn).is_err());
+    }
+}
+
+/// Quick mode erases what no edge cuts: not a spline that rests on one.
+#[test]
+fn quick_trim_keeps_the_rest_of_a_spline_that_rests_on_an_edge() {
+    for control in [json!([[0, 0], [5, 5], [10, 0]]), json!([[0, 0], [5, 5], [7, 5], [10, 0]])] {
+        let mut s = Session::new();
+        s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap();
+        s.execute("line", &json!({ "points": [[-20, 5], [20, 5]] })).unwrap();
+        s.script("TRIM 1,1\n\n").unwrap();
+        assert_ends(&spline_ends_turned(&s, 0.0), &[(5.0, 5.0), (10.0, 0.0)]);
+    }
+}
+
 #[test]
 fn trim_does_not_cut_a_spline_at_a_near_miss() {
     let mut s = Session::new();

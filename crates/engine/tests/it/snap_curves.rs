@@ -203,3 +203,21 @@ fn spline_exact_nearest_and_intersection_snaps() {
     assert_eq!(app_hit.mode, mode::APP);
     assert!(app_hit.point.near(Vec2::ZERO, 1e-9), "{app_hit:?}");
 }
+
+/// Splines that run side by side past the cursor take all the work one snap may do; the crossing of
+/// two others there is still found.
+#[test]
+fn intersection_snap_past_many_splines_side_by_side_still_finds_a_crossing() {
+    let mut s = Session::new();
+    let mut spline = |control: serde_json::Value| s.execute("spline", &serde_json::json!({ "control": control, "degree": 3 })).unwrap();
+    for i in 0..100 {
+        let y = 1e-3 * f64::from(i);
+        spline(serde_json::json!([[-50, y], [-20, 30.0 + y], [20, -30.0 + y], [50, y]]));
+    }
+    let at = Vec2::new(0.6, 0.6);
+    for side in [-0.1, 0.1] {
+        spline(serde_json::json!([[at.x - 0.1, at.y - side], [at.x - 0.05, at.y], [at.x + 0.05, at.y], [at.x + 0.1, at.y + side]]));
+    }
+    let hit = snap::osnap(s.doc().unwrap(), &Space::Model, Vec2::new(0.5, 0.5), 1.0, mode::INT, None, false).expect("INT snap");
+    assert!(hit.point.near(at, 1e-3), "{hit:?}");
+}
