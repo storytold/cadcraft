@@ -156,6 +156,7 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
         "mleaderstyle" => "NOD/ACAD_MLEADERSTYLE",
         "tablestyle" => "NOD/ACAD_TABLESTYLE",
         "view" => "VIEW",
+        "vport" => "VPORT",
         _ => "UCS",
     };
     Foreign::rename_shared(&mut d.foreign, &[kind], &old, &to);

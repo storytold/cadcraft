@@ -35,7 +35,11 @@ fn session() -> Session {
 }
 
 fn layer_xdata(d: &Drawing, name: &str) -> Vec<(i32, String)> {
-    let key = ("LAYER".to_string(), name.to_string());
+    xdata(d, "LAYER", name)
+}
+
+fn xdata(d: &Drawing, kind: &str, name: &str) -> Vec<(i32, String)> {
+    let key = (kind.to_string(), name.to_string());
     d.foreign.records.get(&key).map(|x| x.xdata.iter().map(|t| (t.code, t.value.trim().to_string())).collect()).unwrap_or_default()
 }
 
@@ -58,6 +62,28 @@ fn a_renamed_layer_keeps_its_xdata_through_a_save() {
     assert_eq!(layer_xdata(&d, "PARTITIONS"), acme());
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(layer_xdata(s.doc().unwrap(), "WALLS"), acme(), "undo puts it back under the old name");
+}
+
+/// A viewport configuration and a UCS may share a name: renaming the first takes its own data
+/// along and leaves the UCS's.
+#[test]
+fn a_renamed_viewport_configuration_keeps_its_own_xdata_only() {
+    let src = "0 SECTION\n2 TABLES\n\
+        0 TABLE\n2 VPORT\n5 8\n330 0\n100 AcDbSymbolTable\n70 1\n\
+        0 VPORT\n5 21\n330 8\n100 AcDbSymbolTableRecord\n100 AcDbViewportTableRecord\n2 Site\n70 0\n\
+        10 0.0\n20 0.0\n11 1.0\n21 1.0\n12 5.0\n22 5.0\n40 10.0\n41 1.0\n\
+        1001 ACME_TAGS\n1000 V-02\n0 ENDTAB\n\
+        0 TABLE\n2 UCS\n5 7\n330 0\n100 AcDbSymbolTable\n70 1\n\
+        0 UCS\n5 20\n330 7\n100 AcDbSymbolTableRecord\n100 AcDbUCSTableRecord\n2 Site\n70 0\n\
+        10 1.0\n20 2.0\n30 0.0\n11 0.0\n21 1.0\n31 0.0\n12 -1.0\n22 0.0\n32 0.0\n\
+        1001 ACME_TAGS\n1000 W-01\n1070 7\n0 ENDTAB\n0 ENDSEC\n0 EOF\n";
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(dxf(src).as_bytes()).unwrap(), "rename", None);
+    s.execute("rename", &json!({ "table": "vport", "from": "Site", "to": "Plan" })).unwrap();
+    let d = saved_and_read(&s);
+    assert!(d.vports.iter().any(|v| v.name == "Plan"));
+    let own = vec![(1001, "ACME_TAGS".to_string()), (1000, "V-02".to_string())];
+    assert_eq!((xdata(&d, "UCS", "SITE"), xdata(&d, "VPORT", "PLAN")), (acme(), own));
 }
 
 #[test]
