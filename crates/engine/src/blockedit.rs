@@ -74,6 +74,8 @@ pub struct BlockEdit {
     /// Each BSAVEAS that made a new block, in order: it gave the objects other handles, and an undo
     /// step from before it still has the old ones.
     copies: Vec<copies::NewBlock>,
+    /// BSAVE or BSAVEAS recorded a step on the host's undo history since the editor opened.
+    host_saved: bool,
 }
 
 /// Why a block can't be opened in the Block Editor, if it can't.
@@ -305,6 +307,7 @@ impl DocState {
                 base: Vec2::ZERO,
                 current: true,
                 copies: Vec::new(),
+                host_saved: false,
             });
             return Ok(());
         }
@@ -335,6 +338,7 @@ impl DocState {
             base,
             current: false,
             copies: Vec::new(),
+            host_saved: false,
         });
         Ok(())
     }
@@ -416,6 +420,7 @@ impl DocState {
         be.host.push_undo(Snapshot { label: UNDO_LABEL.into(), doc: before, selection });
         be.host.doc = Arc::new(d);
         be.host.revision += 1;
+        be.host_saved = true;
         be.original = original;
         be.saved = editor;
         be.name = name;
@@ -441,6 +446,19 @@ impl DocState {
     pub(crate) fn follow_block_copies(&mut self) {
         if let Some(be) = &mut self.block_edit {
             be.copies.iter_mut().for_each(|c| c.follow(&mut self.doc));
+        }
+    }
+
+    /// A command that began in the drawing `drawing`, behind the Block Editor now, ended in the
+    /// editor: record what it did there as that drawing's undo step. After a BSAVE the history has
+    /// a later step on top, so nothing is recorded.
+    pub(crate) fn push_host_undo(&mut self, drawing: u64, snap: Snapshot) {
+        if let Some(be) = &mut self.block_edit
+            && be.host.shown_drawing == drawing
+            && !be.host_saved
+            && !Arc::ptr_eq(&be.host.doc, &snap.doc)
+        {
+            be.host.push_undo(snap);
         }
     }
 

@@ -887,6 +887,14 @@ impl Session {
         // command changed, and has its own Undo and Redo.
         if cancelled && left {
             self.pending_window = None;
+            if self.suspended.is_none()
+                && (host || !self.lisp_groups_undo())
+                && find_command(&run.id).is_some_and(|c| c.undoable)
+                && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+            {
+                let label = find_command(&run.id).map_or("Command", |c| c.label).to_string();
+                st.push_host_undo(run.drawing, Snapshot { label, doc: run.before, selection: run.selection_before });
+            }
             if host {
                 self.lisp_rebase();
             }

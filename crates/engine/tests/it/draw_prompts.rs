@@ -414,6 +414,27 @@ fn a_command_goes_on_after_the_block_editor_closes_on_its_drawing() {
     }
 }
 
+/// LINE ended while the Block Editor is open keeps its undo step on the drawing it drew in.
+#[test]
+fn a_command_ended_in_the_block_editor_keeps_its_undo_step_in_the_drawing() {
+    for inside in ["10,0\n", "20,0\n", "\n", ""] {
+        let mut s = Session::new();
+        s.script("LINE 0,5 10,5\n\n").unwrap();
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        s.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" })).unwrap();
+        s.script("LINE 0,0 10,0\n").unwrap();
+        s.execute("bedit", &serde_json::json!({ "name": "B" })).unwrap();
+        s.script(inside).unwrap();
+        s.cancel();
+        assert!(s.state().unwrap().undo.is_empty(), "{inside:?}: no step in the editor");
+        s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+        assert_eq!(drawn_lines(&s).len(), 2);
+        s.execute("undo", &serde_json::json!({})).unwrap();
+        assert_eq!(drawn_lines(&s).len(), 1, "{inside:?}: Undo takes back what LINE drew");
+        assert!(s.doc().unwrap().block("B").is_some(), "{inside:?}: and nothing older");
+    }
+}
+
 /// A selection made in the Block Editor is not put back in the drawing behind it, which has the
 /// same handles.
 #[test]
