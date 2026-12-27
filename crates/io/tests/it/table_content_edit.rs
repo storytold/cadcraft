@@ -281,6 +281,20 @@ fn the_formats_of_the_cells_stay() {
     let back = saved(&d);
     assert_eq!(contents(&back), [["alpha"], ["NEW"], ["gamma"], ["delta"]]);
     assert_eq!(colors(&back), ["1", "3"]);
+    // Also while the cell has no text, in the file too.
+    let mut back = back;
+    edit(&mut back, |t| t.cells[0][1].text.clear());
+    let mut back = saved(&back);
+    assert_eq!(
+        (contents(&back).concat(), texts(&back)),
+        (["alpha", "", "gamma", "delta"].map(String::from).to_vec(), vec!["alpha", "", "gamma", "delta"])
+    );
+    assert_eq!(colors(&back), ["1", "3"]);
+    assert_eq!(texts(&again(&back, "table.dwg")), ["alpha", "", "gamma", "delta"]);
+    edit(&mut back, |t| t.cells[0][1].text = "again".into());
+    let back = saved(&back);
+    assert_eq!(contents(&back), [["alpha"], ["again"], ["gamma"], ["delta"]]);
+    assert_eq!(colors(&back), ["1", "3"]);
 }
 
 #[test]
@@ -418,6 +432,7 @@ fn the_versions_before_2010_are_brought_up_to_date_too() {
 
 #[test]
 fn a_value_has_the_groups_of_the_others() {
+    use cadcraft_io::{SaveOptions, Version};
     // A file before 2007 has no flags (93), unit (94), format (300) and formatted text (302).
     let mut d = reopened();
     let f = std::sync::Arc::make_mut(&mut d.foreign);
@@ -428,6 +443,7 @@ fn a_value_has_the_groups_of_the_others() {
         value = (value || (t.code == 300 && t.value == "VALUE")) && t.code != 304;
         !(inside && matches!(t.code, 93 | 94 | 300 | 302))
     });
+    let mut d = saved(&d);
     let codes = |d: &Drawing| content(d).iter().map(|t| t.code).collect::<Vec<_>>();
     let was = codes(&d);
     edit(&mut d, |t| t.cells[0][1].text = "NEW".into());
@@ -442,11 +458,12 @@ fn a_value_has_the_groups_of_the_others() {
     // With no value to go by, that of the file's version.
     let mut d = reopened();
     edit(&mut d, |t| t.cells.iter_mut().flatten().for_each(|c| c.text.clear()));
-    let empty = saved(&d);
-    assert_eq!(contents(&empty).concat(), [""; 0]);
-    for (version, flags) in [(Some("AC1018"), 0), (Some("AC1021"), 1), (None, 1)] {
-        let mut d = empty.clone();
-        std::sync::Arc::make_mut(&mut d.foreign).version = version.map(String::from);
+    for (version, flags) in [(Some(Version::R2004), 0), (Some(Version::R2007), 1), (None, 1)] {
+        let opts = SaveOptions { version, ..SaveOptions::default() };
+        let mut d = cadcraft_io::read(&cadcraft_io::write_with(&d, "empty.dxf", &opts).unwrap(), "empty.dxf").unwrap();
+        assert_eq!(contents(&d).concat(), [""; 0]);
+        // The file the table was read from counts, not the drawing it is in now.
+        std::sync::Arc::make_mut(&mut d.foreign).version = None;
         edit(&mut d, |t| t.cells[0][0].text = "NEW".into());
         let back = saved(&d);
         assert_eq!(contents(&back).concat(), ["NEW"]);

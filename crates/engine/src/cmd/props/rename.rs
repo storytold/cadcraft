@@ -181,10 +181,10 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
         _ => {}
     };
     // The tables as they were read have the style under its new name too: they are no edited ones.
-    let named = |t: &cadcraft_doc::Table| table == "tablestyle" && t.style.eq_ignore_ascii_case(&old);
+    let named = |t: &cadcraft_doc::foreign::KeptTable| table == "tablestyle" && t.table.style.eq_ignore_ascii_case(&old);
     if d.foreign.tables.values().any(|t| named(t)) {
         for t in Arc::make_mut(&mut d.foreign).tables.values_mut().filter(|t| named(t)) {
-            Arc::make_mut(t).style.clone_from(&to);
+            Arc::make_mut(t).table.style.clone_from(&to);
         }
     }
     repoint(d, &uses, &fix)

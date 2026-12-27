@@ -158,10 +158,19 @@ pub struct Foreign {
     /// Tables with a kept content object (TABLECONTENT, a second copy of their cells), as they
     /// were read: a table that differs from it now is saved with its content brought up to date.
     /// By handle.
-    pub tables: BTreeMap<Handle, std::sync::Arc<crate::Table>>,
+    pub tables: BTreeMap<Handle, std::sync::Arc<KeptTable>>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+}
+
+/// A table with a kept content object as read, and the form of the values in that object, which
+/// what is written into it later keeps, in whichever drawing the table is by then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptTable {
+    pub table: crate::Table,
+    /// The values are in the form of DXF 2007 and later (with flags, a unit and a format).
+    pub modern_values: bool,
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its

@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, owner_of};
+use cadcraft_doc::foreign::{Foreign, KeptTable, owner_of};
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Table, TableCell};
 
 use crate::dxf_clip::{Index, entry, index, object, raw, remove_entry};
@@ -58,15 +58,27 @@ fn place(f: &Foreign, idx: &Index, table: Handle) -> Option<Place> {
     Some(Place { dictionary, record, content, part: start..end })
 }
 
+/// Whether the values of a content object are in the form of DXF 2007 and later. One without a
+/// value is taken to have the form of its file's `version` (`$ACADVER`).
+fn modern_values(tags: &[RawTag], version: Option<&str>) -> bool {
+    let first = tags.windows(2).find_map(|w| match w {
+        [a, b] if is(a, 300, "VALUE") => Some(b.code == 93),
+        _ => None,
+    });
+    first.unwrap_or_else(|| version.is_none_or(|v| v.trim() >= "AC1021"))
+}
+
 /// Remember the tables that have a content object as they are now, just read.
 pub(crate) fn read(d: &mut Drawing) {
     if !d.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("TABLECONTENT")) {
         return;
     }
     let idx = index(&d.foreign);
-    let tables = entities(d).filter_map(|e| match &e.kind {
-        EntityKind::Table(t) if place(&d.foreign, &idx, e.handle).is_some() => Some((e.handle, Arc::new(Table { kept: None, ..t.clone() }))),
-        _ => None,
+    let tables = entities(d).filter_map(|e| {
+        let EntityKind::Table(t) = &e.kind else { return None };
+        let content = object(&d.foreign, &idx, place(&d.foreign, &idx, e.handle)?.content)?;
+        let modern_values = modern_values(&content.tags, d.foreign.version.as_deref());
+        Some((e.handle, Arc::new(KeptTable { table: Table { kept: None, ..t.clone() }, modern_values })))
     });
     let tables = tables.collect();
     Arc::make_mut(&mut d.foreign).tables = tables;
@@ -96,9 +108,9 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     if d.foreign.tables.is_empty() {
         return None;
     }
-    let edited: Vec<(Handle, &Table, &Table)> = entities(d)
+    let edited: Vec<(Handle, &KeptTable, &Table)> = entities(d)
         .filter_map(|e| match (&e.kind, d.foreign.tables.get(&e.handle)) {
-            (EntityKind::Table(now), Some(was)) if !same_content(was, now) => Some((e.handle, was.as_ref(), now)),
+            (EntityKind::Table(now), Some(was)) if !same_content(&was.table, now) => Some((e.handle, was.as_ref(), now)),
             _ => None,
         })
         .collect();
@@ -108,14 +120,12 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let mut out = d.clone();
     let f = Arc::make_mut(&mut out.foreign);
     let idx = index(f);
-    let version = f.version.clone();
     // The objects that go (saving leaves out what they own), and the tables without a record.
     let mut gone: HashSet<Handle> = HashSet::new();
     let mut left_out: HashSet<Handle> = HashSet::new();
     for (table, was, now) in edited {
         let Some(at) = place(f, &idx, table) else { continue };
-        let updated =
-            if same_grid(was, now) { object(f, &idx, at.content).and_then(|o| updated(&o.tags, was, now, version.as_deref())) } else { None };
+        let updated = if same_grid(&was.table, now) { object(f, &idx, at.content).and_then(|o| updated(&o.tags, was, now)) } else { None };
         match updated {
             Some((tags, fields)) => {
                 if let Some(o) = idx.get(&at.content).and_then(|i| f.objects.get_mut(*i)) {
@@ -183,8 +193,9 @@ fn unlist(f: &mut Foreign, idx: &Index, tables: &HashSet<Handle>, gone: &mut Has
 
 /// The groups of a content object with what changed from `was` to `now`, tables of the same rows
 /// and columns, and the fields only the cells with another text now showed. `None` when the object
-/// has another number of cells, rows or columns. `version`: the `$ACADVER` of its file.
-fn updated(tags: &[RawTag], was: &Table, now: &Table, version: Option<&str>) -> Option<(Vec<RawTag>, Vec<Handle>)> {
+/// has another number of cells, rows or columns.
+fn updated(tags: &[RawTag], was: &KeptTable, now: &Table) -> Option<(Vec<RawTag>, Vec<Handle>)> {
+    let KeptTable { table: was, modern_values } = was;
     let cells = cells(tags);
     let texts: Vec<(&TableCell, &TableCell)> = was.cells.iter().flatten().zip(now.cells.iter().flatten()).collect();
     let sizes = |end: &str| -> Vec<usize> {
@@ -199,16 +210,13 @@ fn updated(tags: &[RawTag], was: &Table, now: &Table, version: Option<&str>) -> 
     // What takes the place of which groups, by where those start.
     let mut changes: HashMap<usize, (usize, Vec<RawTag>)> = HashMap::new();
     let (mut fields, mut shown) = (BTreeSet::new(), BTreeSet::new());
-    // In the form of the values there are, or of the version when no cell has one.
-    let first = tags.windows(2).find_map(|w| matches!(w, [a, _] if is(a, 300, "VALUE")).then(|| w.get(1).is_some_and(|t| t.code == 93)));
-    let modern = first.unwrap_or_else(|| version.is_none_or(|v| v.trim() >= "AC1021"));
     for (at, (old, new)) in cells.iter().zip(&texts) {
         let contents = tags.get(at.clone())?;
         if old.text == new.text {
             shown.extend(content_fields(contents));
         } else {
             fields.extend(content_fields(contents));
-            changes.insert(at.start, (at.end, content(&new.text, format(contents), modern)));
+            changes.insert(at.start, (at.end, content(&new.text, format(contents), *modern_values)));
         }
     }
     fields.retain(|h| !shown.contains(h));
@@ -282,9 +290,12 @@ fn format(contents: &[RawTag]) -> Option<&[RawTag]> {
 }
 
 /// The contents of a cell that shows `text`; `format`: how, when the cell had a format. `modern`:
-/// in the form of DXF 2007 and later.
+/// in the form of DXF 2007 and later. A cell without text has no contents, unless its content had
+/// a format of its own: that is for the next text, and goes with an empty one.
 fn content(text: &str, format: Option<&[RawTag]>, modern: bool) -> Vec<RawTag> {
-    if text.is_empty() {
+    // Its first group is the mark, the second its flags (170).
+    let own_format = format.and_then(|f| f.get(1)).is_some_and(|t| t.code == 170 && t.value.trim() != "0");
+    if text.is_empty() && !own_format {
         return vec![raw(95, 0)];
     }
     let mut out = vec![raw(95, 1), raw(302, "CONTENT"), raw(1, "CELLCONTENT_BEGIN"), raw(90, 1), raw(300, "VALUE")];
@@ -294,9 +305,10 @@ fn content(text: &str, format: Option<&[RawTag]>, modern: bool) -> Vec<RawTag> {
     out.push(raw(90, 4));
     // In pieces as in the table's own groups: the last one is group 1.
     let chars: Vec<char> = text.chars().collect();
-    let pieces = chars.chunks(250);
-    let last = pieces.len().saturating_sub(1);
-    out.extend(pieces.enumerate().map(|(i, piece)| raw(if i == last { 1 } else { 2 }, piece.iter().collect::<String>())));
+    let mut pieces: Vec<String> = chars.chunks(250).map(|piece| piece.iter().collect()).collect();
+    let last = pieces.pop().unwrap_or_default();
+    out.extend(pieces.into_iter().map(|piece| raw(2, piece)));
+    out.push(raw(1, last));
     if modern {
         out.extend([raw(94, 0), raw(300, ""), raw(302, "")]);
     }

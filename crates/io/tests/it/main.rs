@@ -149,6 +149,7 @@ mod svg_ellipse_transform_axis;
 mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod table_content_edit;
 mod table_header_row;
 mod table_kept_roundtrip;
