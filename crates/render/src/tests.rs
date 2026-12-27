@@ -1407,6 +1407,7 @@ fn insert_built_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &std::sync::atomic::AtomicUsize::new(0),
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims,
@@ -1881,6 +1882,28 @@ fn small_stroke_text_plots_with_the_points_its_tolerance_needs() {
             }
         }
     }
+}
+
+/// The points a plot reads to thin its text have a limit too: text that keeps few of its points
+/// would otherwise be worked through long after the point budget meant the build to end. Past it
+/// the build stops and says so; up to it all the text is drawn.
+#[test]
+fn text_read_for_a_plot_stops_at_a_limit_of_its_own_and_says_so() {
+    // The stroke of the font with the most points for the two it keeps.
+    let d = text_doc("CADCraft Stroke", &"&".repeat(200));
+    let plot = |max_points, thin_text| {
+        let opts = Options { tolerance: 10.0, thin_text, ..Options::default() };
+        crate::pipeline::build_space_within(&d, &Space::Model, &opts, true, max_points, crate::MAX_DISPLAY_PRIMS, crate::MAX_DASH_ELEMENTS)
+    };
+    let whole = plot(crate::MAX_DISPLAY_POINTS, true);
+    let read = points(&plot(crate::MAX_DISPLAY_POINTS, false));
+    let enough = read.div_ceil(crate::THINNED_PER_POINT);
+    let few = points(&whole) + 1;
+    assert!(few < enough, "{few} points hold the thinned text, {enough} allow reading it");
+    let fits = plot(enough, true);
+    assert!(!fits.truncated && fits.prims.len() == whole.prims.len());
+    let cut = plot(few, true);
+    assert!(cut.truncated && !cut.prims.is_empty() && cut.prims.len() < whole.prims.len(), "{} strokes", cut.prims.len());
 }
 
 #[test]
