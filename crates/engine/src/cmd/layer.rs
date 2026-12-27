@@ -250,6 +250,11 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
+    set(s, p, &mut false)
+}
+
+/// `layer.set` as one step of a command: see [`prev_push_once`] for `kept`.
+pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.set", "`name` is required"))?.to_string();
     let new_name = str_param(p, "newName").map(str::to_string);
     // Validate on a copy before borrowing the drawing mutably, so a rejected call
@@ -267,6 +272,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("frozen").and_then(Value::as_bool) == Some(true) && old.eq_ignore_ascii_case(&cur) {
         return Err(bad("layer.set", "cannot freeze the current layer"));
     }
+    // A new name alone is no change for LAYERP, which leaves names as they are; nor is the plotting
+    // that a layer renamed to Defpoints loses, as LAYERP can't give it back.
+    let changes_settings = *layer != updated;
     if let Some(nn) = &new_name {
         if old == "0" || old.eq_ignore_ascii_case("Defpoints") {
             return Err(bad("layer.set", "cannot rename layer 0 or Defpoints"));
@@ -285,12 +293,15 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             updated.plot = false;
         }
     }
-    if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && *layer == updated {
+    if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && !changes_settings {
         return ok();
     }
     let stops_plotting = new_name.as_deref().is_some_and(Layer::never_plots) && d.layer(&old).is_some_and(|l| l.plot);
     let mut notes = Vec::new();
     let d = s.doc_mut()?;
+    if changes_settings {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     *l = updated;
     if let Some(nn) = new_name {
@@ -330,6 +341,11 @@ fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
+    make_current(s, p, &mut false)
+}
+
+/// `layer.current` as one step of a command: see [`prev_push_once`] for `kept`.
+fn make_current(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.current", "`name` is required"))?.to_string();
     let d = s.doc()?;
     let l = d.layer(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
@@ -338,10 +354,10 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     let d = s.doc_mut()?;
+    prev_push_once(d, kept);
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
     let n = l.name.clone();
-    prev_push(d);
     d.header.set_str("CLAYER", &n);
     ok()
 }
@@ -354,6 +370,14 @@ const LAYISO: &str = "CADCRAFT_LAYISO";
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
     d.header.set_str(LAYERP, &snap);
+}
+
+/// Keep the layers for LAYERP before the first change a command makes. LAYERP undoes the whole
+/// command, so one that changes layers in several steps passes the same `kept` to each of them.
+fn prev_push_once(d: &mut cadcraft_doc::Drawing, kept: &mut bool) {
+    if !std::mem::replace(kept, true) {
+        prev_push(d);
+    }
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -528,10 +552,21 @@ pub(super) fn state_index(d: &cadcraft_doc::Drawing, name: &str) -> Option<usize
 }
 
 fn run_state_restore(s: &mut Session, p: &Value) -> Result<Value> {
+    state_restore(s, p, &mut false)
+}
+
+/// `layerstate.restore` as one step of a command: see [`prev_push_once`] for `kept`.
+fn state_restore(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.restore", "`name` is required"))?;
     let d = s.doc_mut()?;
     let st = state_index(d, name).and_then(|i| d.layer_states.get(i)).cloned().ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
+    let before = d.layers.clone();
     restore_state(d, &st);
+    if d.layers != before {
+        let restored = std::mem::replace(&mut d.layers, before);
+        prev_push_once(d, kept);
+        d.layers = restored;
+    }
     s.state_mut()?.restored_layer_state = Some(st.name);
     ok()
 }
