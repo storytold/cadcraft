@@ -366,12 +366,10 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     }
     v.extend(marks(true).filter_map(&line_entity));
     // The text, and the part after `\X` below the dimension line as an MTEXT of its own, as the
-    // dimension's `*D` block has them (#4861). The text above is the geometry's MTEXT contents,
-    // so it follows what that method gives; the part below is plain text, whose braces and
-    // backslashes are text in its MTEXT too.
+    // dimension's `*D` block has them (#4861). Both are the geometry's MTEXT contents, so they
+    // follow what those methods give.
     let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
-    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (cadcraft_render::DimGeometry::mtext_plain(t), *at));
-    for (contents, at) in above.into_iter().chain(below) {
+    for (contents, at) in above.into_iter().chain(g.below_contents()) {
         v.push(Entity {
             handle: Handle(0),
             common: text_c.clone(),

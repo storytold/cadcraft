@@ -71,6 +71,9 @@ pub struct DimGeometry {
     /// The part of the text after `\X`, drawn below the dimension line (DXF Reference: `\X`
     /// starts the text below it), as plain text, and where its centre is (#1055).
     pub below: Option<(String, Vec2)>,
+    /// The part below the line as MTEXT contents, with its formatting codes, as it is drawn (empty
+    /// without one).
+    pub below_mtext: String,
     /// Indices into `lines` of the second extension line (DIMLTEX2); the other extension
     /// lines take DIMLTEX1.
     pub ext2_lines: Vec<usize>,
@@ -132,6 +135,13 @@ impl DimGeometry {
     pub fn mtext_contents(&self) -> String {
         Self::mtext_code(&self.mtext)
     }
+    /// The contents and centre of the MTEXT that stands for the part below the line in the `*D`
+    /// block and the EXPLODE pieces, written from the formatted text it is drawn from, as
+    /// [`Self::mtext_contents`] is for the text above. `None` when no text shows below the line.
+    pub fn below_contents(&self) -> Option<(String, Vec2)> {
+        let (_, at) = self.below.as_ref().filter(|(shown, _)| !shown.is_empty())?;
+        Some((Self::mtext_code(&self.below_mtext), *at))
+    }
     /// The contents of an MTEXT for formatted text (`mtext`, as [`Self::mtext_contents`] writes it):
     /// the diameter sign as `%%c`, and a `%` escaped wherever the text after it, with its braces
     /// and format codes dropped, would start a code.
@@ -153,11 +163,10 @@ impl DimGeometry {
         out.push_str(&trailing);
         out
     }
-    /// The `%` and diameter signs of plain text that is already decoded, as the part of a
-    /// dimension's text below the line is (`below`), for the contents of an MTEXT. Its `%%`
-    /// sequences are literal text, not codes: `%%c6` is written `%%%%c6`, which reads back as
-    /// `%%c6`. The diameter sign is written `%%c` (#1645). Braces, backslashes and line breaks
-    /// are left as they are: [`Self::mtext_plain`] writes those.
+    /// The `%` and diameter signs of plain text that is already decoded, as `value` and `below`
+    /// are, for the contents of an MTEXT. Its `%%` sequences are literal text, not codes: `%%c6`
+    /// is written `%%%%c6`, which reads back as `%%c6`. The diameter sign is written `%%c`
+    /// (#1645). Braces, backslashes and line breaks are left as they are.
     pub fn plain_mtext_code(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         let mut chars = text.chars().peekable();
@@ -169,21 +178,6 @@ impl DimGeometry {
             }
         }
         out
-    }
-    /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
-    /// its codes. None of it is read back as a code or as formatting: [`Self::plain_mtext_code`]
-    /// for its `%` and diameter signs, with a backslash and braces written as the characters they
-    /// are and a line break as `\P`.
-    pub fn mtext_plain(text: &str) -> String {
-        let mut out = String::with_capacity(text.len() + 2);
-        for c in text.chars() {
-            match c {
-                '\\' | '{' | '}' => out.extend(['\\', c]),
-                '\n' => out.push_str("\\P"),
-                c => out.push(c),
-            }
-        }
-        Self::plain_mtext_code(&out)
     }
     /// A dimension line that is a curve sampled into points: drawn as the run, but not a
     /// straight piece of the dimension.
@@ -633,6 +627,7 @@ pub(super) fn geometry_with_style(
             let l = cadcraft_fonts::layout_mtext_with(&below, &params(below_mid, text_angle));
             g.add_text(l.pieces);
             g.below = Some((decode_value(&cadcraft_fonts::plain_mtext(&below)), below_mid));
+            g.below_mtext = below;
         }
         g.mtext = above;
     }
