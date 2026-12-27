@@ -587,7 +587,7 @@ fn remember_text_fits(d: &mut Drawing) {
 pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
-    place_list_common_groups(&mut tags);
+    place_list_common_groups(kind, &mut tags)?;
     drop_hatch_list_z(kind, &mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
@@ -610,19 +610,31 @@ fn drop_hatch_list_z(kind: &str, tags: &mut Vec<Tag>) {
     });
 }
 
-/// LISP can append or replace common properties in an entget list (#3964). Place the colour,
-/// linetype, lineweight and transparency groups back in AcDbEntity before using the file reader,
-/// replacing any earlier value of the same property. Keep their order, and leave codes reused by
-/// entity data (such as MTEXT's 48) where they are.
-fn place_list_common_groups(tags: &mut Vec<Tag>) {
+/// LISP can append common properties to an entget list (#3964, #4541). Put them back in
+/// AcDbEntity, replacing any earlier value of the same property before the file reader sees it.
+fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) -> Option<()> {
     let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
     if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
-        return;
+        return Some(());
     }
-    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
-    let late: Vec<_> = groups.filter(|(_, t)| matches!(t.code, 6 | 62 | 370 | 420 | 440)).map(|(i, _)| i).collect();
+    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return Some(()) };
+    let mut late = Vec::new();
+    let mut column_width = false;
+    for (i, t) in groups {
+        match t.code {
+            // The first 48 after an MTEXT column type is the column width. A further
+            // 48 appended to that list is the entity's linetype scale.
+            75 if kind.eq_ignore_ascii_case("MTEXT") => column_width = matches!(t.i64(), 1 | 2),
+            48 if column_width => column_width = false,
+            6 | 8 | 48 | 60 | 62 | 370 | 420 | 440 => late.push(i),
+            // Entity lists cannot set a shadow mode, plot style handle or colour book
+            // name. Refuse the edit instead of returning success and dropping the group.
+            284 | 390 | 430 => return None,
+            _ => {}
+        }
+    }
     if late.is_empty() {
-        return;
+        return Some(());
     }
     let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
     // Colour has an indexed (62) and a true (420) form; either replaces the other.
@@ -642,6 +654,7 @@ fn place_list_common_groups(tags: &mut Vec<Tag>) {
     for i in replaced.into_iter().rev() {
         tags.remove(i);
     }
+    Some(())
 }
 
 #[cfg(test)]

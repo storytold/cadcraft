@@ -1309,7 +1309,11 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let Some(Value::Ename(h)) = name else {
         return Err(LispError::bad_arg("lentityp", &Value::Nil));
     };
-    let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+    if crate::cmd::blocks::refedit::locked(d, h) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    let Some(old) = d.entity(h).cloned() else { return Ok(Flow::Value(Value::Nil)) };
     let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),

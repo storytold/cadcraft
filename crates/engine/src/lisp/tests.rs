@@ -1011,6 +1011,40 @@ fn application_groups_in_an_entity_list_are_not_common_groups() {
     assert!(c.visible, "an entmod's 60 inside an application group does not hide the entity");
 }
 
+#[test]
+fn entmod_replaces_common_groups_appended_to_an_entget_list() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0) (60 . 1) (48 . 1.5)))"#);
+    ok(&mut s, r#"(entmod (append (entget (entlast)) '((8 . "Walls") (60 . 0) (48 . 2.5))))"#);
+    assert_eq!(ok(&mut s, "(setq d (entget (entlast))) (list (cdr (assoc 8 d)) (assoc 60 d) (cdr (assoc 48 d)))"), r#"("Walls" nil 2.5)"#);
+}
+
+#[test]
+fn entmod_refuses_common_groups_it_cannot_apply() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0))) (setq d (entget (entlast)))"#);
+    for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, "(284 . 1)"] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append d '((62 . 3) {group})))")), "nil", "{group}");
+        assert_eq!(ok(&mut s, "(assoc 62 (entget (entlast)))"), "nil");
+    }
+}
+
+#[test]
+fn entmod_keeps_mtext_column_width_separate_from_appended_scale() {
+    let mut s = session();
+    ok(
+        &mut s,
+        r#"(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 0.0 0.0) (40 . 1.0)
+                            (1 . "Note") (75 . 1) (76 . 2) (48 . 12.0) (49 . 1.0)))"#,
+    );
+    ok(&mut s, "(entmod (append (entget (entlast)) '((48 . 2.5) (60 . 1))))");
+    let e = s.doc().unwrap().model.iter().last().unwrap();
+    let cadcraft_doc::EntityKind::MText(t) = &e.kind else { panic!("expected MTEXT") };
+    assert_eq!(t.width, 12.0);
+    assert_eq!(e.common.ltscale, 2.5);
+    assert!(!e.common.visible);
+}
+
 /// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
 #[test]
 fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
@@ -3235,6 +3269,20 @@ fn explode_and_burst_retire_the_removed_inserts_record_names() {
         s.doc_mut().unwrap().model.push(original);
         assert_eq!(ok(&mut s, "(list (entget a) (entget end) (cdr (assoc 1 (entget b))))"), "(nil nil \"B1\")", "{command}");
     }
+}
+
+#[test]
+fn entmod_appends_a_layer_only_in_the_refedit_working_set() {
+    let mut s = with_attributes(&[]);
+    let editing = inserted(&mut s, json!({}));
+    let outside = inserted(&mut s, json!({}));
+    s.execute("refedit", &json!({ "handle": editing.hex() })).unwrap();
+    let edit = r#"(entmod (append (entget i) '((8 . "Walls"))))"#;
+    assert_eq!(ok(&mut s, edit), "nil");
+    assert!(s.doc().unwrap().layer("Walls").is_none());
+    s.execute("refset", &json!({ "add": [outside.hex()] })).unwrap();
+    assert_ne!(ok(&mut s, edit), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget i)))"), r#""Walls""#);
 }
 
 #[test]
