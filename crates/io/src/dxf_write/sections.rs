@@ -2363,12 +2363,13 @@ fn add_class_instance_counts(tags: &mut Vec<Tag>, target: Version) {
 fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, String>) {
     // Overlays add bit 8. Keys are the names blocks are written under (after
     // any layout-collision rename), so the path lands on the renamed record,
-    // not on a layout holding the original name.
+    // not on a layout holding the original name, and as spelled there, so it does
+    // not land on a block whose name differs only in case (#5134).
     let xrefs: HashMap<String, (&str, i64)> = d
         .blocks
         .values()
         .filter_map(|b| {
-            let out = block_renames.get(&b.name.to_ascii_uppercase()).map(|n| n.to_ascii_uppercase()).unwrap_or_else(|| b.name.to_ascii_uppercase());
+            let out = block_renames.get(&b.name.to_ascii_uppercase()).cloned().unwrap_or_else(|| b.name.clone());
             Some((out, (b.xref_path.as_deref()?, if b.xref_overlay { 12 } else { 4 })))
         })
         .collect();
@@ -2380,7 +2381,7 @@ fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, Str
     for t in tags.iter_mut() {
         match (t.code, block) {
             (0, _) => block = (t.str() == "BLOCK").then_some(None),
-            (2, Some(None)) => block = Some(xrefs.get(&t.str().to_ascii_uppercase()).copied()),
+            (2, Some(None)) => block = Some(xrefs.get(&t.str()).copied()),
             (70, Some(Some((_, flags)))) => *t = Tag::i(70, t.i64() | flags),
             (1, Some(Some((p, _)))) => *t = Tag::s(1, p),
             _ => {}

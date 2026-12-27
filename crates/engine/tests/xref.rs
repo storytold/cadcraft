@@ -253,6 +253,85 @@ fn reload_unload_path_and_detach() {
     assert!(s.execute("-xref", &json!({ "option": "reload", "names": "site" })).is_err(), "nothing left to reload");
 }
 
+/// A block of the drawing named like an xref in another case is not the xref: detaching the xref
+/// leaves the block's references, in the drawing and in its other blocks.
+#[test]
+fn detaching_an_xref_keeps_the_references_of_a_block_named_alike() {
+    hooks();
+    let dir = folder("detach-alike");
+    save(&site(), &dir.join("site.dxf"));
+    let mut s = Session::new();
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    open(&mut s, &host);
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("SITE".into(), Arc::new(Block::new("SITE")));
+    let insert = |name: &str| EntityKind::Insert(Insert { block: name.into(), ..Insert::default() });
+    d.add(&Space::Model, Common::default(), insert("SITE")).unwrap();
+    let mut plan = Block::new("Plan");
+    for name in ["SITE", "site"] {
+        plan.entities.push(Entity::new(d.new_handle(), insert(name)));
+    }
+    d.blocks.insert("Plan".into(), Arc::new(plan));
+
+    let list = s.execute("-xref", &json!({ "option": "?" })).unwrap();
+    assert_eq!(list["xrefs"][0]["references"], 2, "{list}");
+    s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let names = |st: &cadcraft_engine::doc::EntityStore| -> Vec<String> {
+        st.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).collect()
+    };
+    assert_eq!((names(&d.model), names(&d.blocks["Plan"].entities)), (vec!["SITE".to_string()], vec!["SITE".to_string()]));
+    assert!(!d.blocks.contains_key("site") && d.blocks.contains_key("SITE"));
+}
+
+/// Of two xrefs whose names differ only by case one shows at a time: reloading or unloading the other
+/// by its own name leaves the blocks of the one that shows, until that one is unloaded.
+#[test]
+fn an_xref_named_alike_does_not_take_the_blocks_of_the_loaded_one() {
+    hooks();
+    let dir = folder("alike-reload");
+    save(&site(), &dir.join("site.dxf"));
+    let mut other = site();
+    Arc::make_mut(other.blocks.get_mut("Tree").unwrap()).base = Vec3::new(7.0, 0.0, 0.0);
+    save(&other, &dir.join("other.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&[("SITE", "site.dxf"), ("site", "other.dxf")]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let tree = |s: &Session| s.doc().unwrap().block("SITE|Tree").map(|b| b.base.x);
+    assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (2, 0, Some(0.0)), "{:?}", s.log);
+    for option in ["reload", "unload"] {
+        s.execute("-xref", &json!({ "option": option, "names": "site", "exact": true })).unwrap();
+        assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (2, 0, Some(0.0)), "{option}");
+    }
+    assert!(s.log.iter().any(|m| m.contains("\"site\" not loaded: it differs only by case from \"SITE\"")), "{:?}", s.log);
+    s.execute("-xref", &json!({ "option": "unload", "names": "SITE", "exact": true })).unwrap();
+    s.execute("-xref", &json!({ "option": "reload", "names": "site", "exact": true })).unwrap();
+    assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (0, 2, Some(7.0)), "{:?}", s.log);
+}
+
+/// An xref can have two xrefs whose names differ only by case. Only the first loads, as in the host,
+/// and it keeps the blocks it brought.
+#[test]
+fn an_xref_with_two_xrefs_named_alike_loads_the_first() {
+    hooks();
+    let dir = folder("nested-case");
+    save(&site(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&[("part", "part.dxf")]), &host);
+    for second in ["gone.dxf", "site.dxf"] {
+        save(&host_with_paths(&[("SITE", "site.dxf"), ("site", second)]), &dir.join("part.dxf"));
+        let mut s = Session::new();
+        open(&mut s, &host);
+        assert!(s.doc().unwrap().blocks.contains_key("part|SITE|Tree"), "{second}: {:?}", s.log);
+        assert_eq!((status(&s, "part|SITE"), objects(&s, "part|SITE")), (Some(XrefStatus::Loaded), 2), "{second}");
+        assert_eq!((status(&s, "part|site"), objects(&s, "part|site")), (Some(XrefStatus::Unresolved), 0), "{second}");
+        let told = |m: &String| m.contains("nested xref \"site\" not loaded: it differs only by case from \"SITE\"");
+        assert!(s.log.iter().any(told), "{second}: {:?}", s.log);
+    }
+}
+
 #[test]
 fn missing_files_leave_the_host_intact() {
     hooks();
