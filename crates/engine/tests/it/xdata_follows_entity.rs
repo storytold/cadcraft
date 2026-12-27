@@ -288,7 +288,8 @@ fn refset_remove_and_add_keep_world_space_xdata() {
 #[test]
 fn xdata_added_while_a_block_is_edited_does_not_round_another_applications() {
     for in_place in [false, true] {
-        let at = if in_place { json!({ "name": "B", "at": [512345.67, 7], "scale": 3, "rotation": 30 }) } else { json!({ "name": "B", "at": [0, 0] }) };
+        let at =
+            if in_place { json!({ "name": "B", "at": [512345.67, 7], "scale": 3, "rotation": 30 }) } else { json!({ "name": "B", "at": [0, 0] }) };
         let (mut s, r) = world_block(0.1, 512345.67, at);
         let before = block_xdata(&s);
         let l = if in_place {
@@ -309,7 +310,8 @@ fn xdata_added_while_a_block_is_edited_does_not_round_another_applications() {
 /// a block edited with BEDIT or REFEDIT.
 #[test]
 fn an_object_that_cannot_be_moved_keeps_its_xdata_in_place() {
-    let text = "0\nSECTION\n2\nENTITIES\n0\nACME_THING\n5\n31\n8\n0\n10\n1\n20\n2\n30\n0\n1001\nDEMOAPP\n1011\n1\n1021\n2\n1031\n0\n0\nENDSEC\n0\nEOF\n";
+    let text =
+        "0\nSECTION\n2\nENTITIES\n0\nACME_THING\n5\n31\n8\n0\n10\n1\n20\n2\n30\n0\n1001\nDEMOAPP\n1011\n1\n1021\n2\n1031\n0\n0\nENDSEC\n0\nEOF\n";
     let mut s = Session::empty();
     s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "thing", None);
     let h = model_handles(&s)[0];
