@@ -344,15 +344,27 @@ const MAX_GROUP_TEXT: usize = 32 << 20;
 
 /// An association list back to DXF groups (points split into x, y, z groups). The type
 /// (`0`), the entity name (`-1`), the owner of a record (`-2`) and of the entity (`330`), the
-/// handle (`5`) and the layout (`410`) are left out: they aren't the entity's to set.
+/// handle (`5`) and the layout (`410`) are left out: they aren't the entity's to set. So are the
+/// groups of an application-defined group (`102 "{..."` to `102 "}"`): their codes are the
+/// application's, and without the delimiters the reader would take them for the entity's own
+/// layer, colour, visibility and so on. A group never closed runs to the end of the list, as in
+/// a file. Each item must still be a group pair.
 fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
     let mut kind = None;
     let mut tags = Vec::new();
     let mut text_left = MAX_GROUP_TEXT;
+    let mut in_app = false;
     for item in list.iter() {
         let Value::Cons(c) = &item else { return Err(LispError::bad_arg("listp", &item)) };
         let Value::Int(code) = c.car else { return Err(LispError::bad_arg("fixnump", &c.car)) };
         let v = c.cdr.clone();
+        if code == 102 {
+            in_app = matches!(&v, Value::Str(s) if s.starts_with('{'));
+            continue;
+        }
+        if in_app {
+            continue;
+        }
         match code {
             0 => {
                 kind = Some(match &v {
@@ -360,7 +372,7 @@ fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
                     other => return Err(LispError::bad_arg("stringp", other)),
                 })
             }
-            -1 | -2 | -3 | 5 | 330 | 360 | 410 | 102 => {}
+            -1 | -2 | -3 | 5 | 330 | 360 | 410 => {}
             _ if point_group(code) && matches!(v, Value::Cons(_)) => {
                 let p = v.as_point().ok_or_else(|| LispError::bad_arg("2D/3D point", &v))?;
                 tags.push(Tag::f(code, p[0]));
