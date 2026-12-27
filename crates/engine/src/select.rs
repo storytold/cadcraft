@@ -35,11 +35,6 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
     if matches!(e.kind, EntityKind::Insert(_)) {
         return drawn_insert_polylines(d, e, tol, view.frozen());
     }
-    if matches!(e.kind, EntityKind::MText(_))
-        && let Some(outline) = drawn_text_box(d, e, view.frozen())
-    {
-        return vec![outline];
-    }
     match &e.kind {
         EntityKind::Text(_)
         | EntityKind::MText(_)
@@ -1379,6 +1374,11 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
         // Including the boundary of an XCLIP whose frame is hidden: it selects the reference.
         let hit = insert_lines(d, e, tol, view.frozen());
         if finite { hit.polys.finite_vecs() } else { hit.polys.to_vecs() }
+    } else if matches!(e.kind, EntityKind::MText(_))
+        && let Some(outline) = drawn_text_box(d, e, view.frozen())
+    {
+        // Only a selection: a hatch filled again around an MTEXT traces its document box.
+        vec![outline]
     } else {
         hit_polylines_in(d, e, view, tol)
     };
