@@ -9,9 +9,10 @@
 mod bind;
 pub(crate) mod load;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, XrefStatus};
+use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, Space, XrefStatus};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -161,6 +162,38 @@ fn describe(d: &Drawing, b: &Block, host: Option<&str>) -> Value {
         "references": refs,
         "objects": b.entities.len(),
     })
+}
+
+/// Whether xref `b` should show objects but has none: not found, not readable or never loaded. One
+/// unloaded on purpose is not missing. A nested xref is a plain `xref|name` block here: only the
+/// status of its failed load tells it from the other blocks (an overlay is not meant to load).
+fn is_missing(b: &Block) -> bool {
+    match b.xref_status {
+        XrefStatus::NotFound | XrefStatus::Unresolved => b.xref_path.is_some() || b.name.contains('|'),
+        XrefStatus::NotLoaded => b.xref_path.is_some() && !b.name.contains('|'),
+        XrefStatus::Loaded | XrefStatus::Unloaded => false,
+    }
+}
+
+/// The missing xrefs ([`is_missing`]) that `sheets` ("Model" or layout names) draw, directly or
+/// through other blocks and xrefs ([`cadcraft_render::plotted_blocks`]), each with the sheets it is
+/// missing from. A circular reference is not missing. Once its parent is bound, a nested xref is an
+/// ordinary block and is not listed.
+pub(crate) fn missing_on(d: &Drawing, sheets: &[String]) -> Vec<Value> {
+    if !d.blocks.values().any(|b| is_missing(b)) {
+        return Vec::new();
+    }
+    let mut found: BTreeMap<&str, (&Block, Vec<&str>)> = BTreeMap::new();
+    for sheet in sheets {
+        let space = if sheet == "Model" { Space::Model } else { Space::Paper(sheet.clone()) };
+        for b in cadcraft_render::plotted_blocks(d, &space).into_iter().filter(|b| is_missing(b)) {
+            let on = &mut found.entry(&b.name).or_insert_with(|| (b, Vec::new())).1;
+            if !on.contains(&sheet.as_str()) {
+                on.push(sheet);
+            }
+        }
+    }
+    found.into_iter().map(|(name, (b, on))| json!({ "name": name, "path": b.xref_path, "status": b.xref_status.label(), "sheets": on })).collect()
 }
 
 fn echo_all(s: &mut Session, out: &[Outcome]) {

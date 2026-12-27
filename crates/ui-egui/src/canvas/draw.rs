@@ -1,5 +1,5 @@
 use super::list::preview_options;
-use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, ListKey, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Weights, Xf, vec2};
+use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Weights, Xf, vec2};
 
 /// A primitive's colour on `bg`, with its transparency.
 fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
@@ -315,11 +315,11 @@ pub(super) fn draw_drag_gpu(
     ));
 }
 
-/// Identifies the GPU vertex data of list `key` / `list_gen` converted at `origin` against `bg`.
-pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb, weights: Weights) -> u64 {
+/// Identifies the GPU vertex data of list `list_gen` converted at `origin` against `bg`.
+pub(super) fn list_mesh_key(list_gen: u64, origin: Vec2, bg: Rgb, weights: Weights) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (key, list_gen, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
+    (list_gen, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
     h.finish()
 }
 
@@ -328,10 +328,10 @@ pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb,
 pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, weights: Weights) {
     let Some(list) = &c.list else { return };
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
-    let reuse = c.mesh_key == Some(list_mesh_key(&c.key, c.list_gen, c.mesh_origin, bg, weights))
+    let reuse = c.mesh_key == Some(list_mesh_key(c.list_gen, c.mesh_origin, bg, weights))
         && crate::gpu::origin_usable(c.mesh_origin, &list.bounds, xf.center, view_height);
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&list.bounds, xf.center, view_height) };
-    let key = list_mesh_key(&c.key, c.list_gen, origin, bg, weights);
+    let key = list_mesh_key(c.list_gen, origin, bg, weights);
     if c.mesh_key != Some(key) {
         let t0 = crate::now_ms();
         let mesh = crate::gpu::build_mesh(list, origin, bg, weights);

@@ -42,7 +42,7 @@ struct BlockDefaults {
     unit: Option<Unit>,
 }
 
-const APP: &str = "CADCRAFT_ROOMTAG";
+pub(crate) const APP: &str = "CADCRAFT_ROOMTAG";
 const UNKNOWN: &str = "####";
 
 /// What a label, or why it has none.
@@ -335,11 +335,27 @@ pub(crate) fn is_label(e: &Entity) -> bool {
     Link::of(e).is_some()
 }
 
+/// Whether the room label link of `e` is live: made for `e` itself, not for an object it copies.
+pub(crate) fn is_linked(e: &Entity) -> bool {
+    Link::of(e).is_some_and(|l| l.belongs_to(e.handle))
+}
+
 /// The link of `e`, a copy or an object taken out of another drawing, is dead until [`relink`]
 /// revives it.
 pub(crate) fn cut(e: &mut Entity) {
     if let Some(mut link) = Link::of(e) {
         link.cuts = (link.cuts + 1).min(2);
+        link.write(e);
+    }
+}
+
+/// The label `e` and the objects `moved` names get new handles where they are (old handle to new):
+/// its link, live or dead, stays as it was.
+pub(crate) fn follow(e: &mut Entity, moved: &BTreeMap<Handle, Handle>) {
+    if let Some(mut link) = Link::of(e).filter(|l| moved.contains_key(&l.own) || moved.contains_key(&l.outline)) {
+        for h in [&mut link.own, &mut link.outline] {
+            *h = moved.get(h).copied().unwrap_or(*h);
+        }
         link.write(e);
     }
 }

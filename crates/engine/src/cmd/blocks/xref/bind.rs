@@ -224,6 +224,15 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
                 store.push(e);
             }
             b.entities = store;
+            // An array can name a block none of its objects refers to: the source once every item is
+            // replaced, or the block of an item outside a smaller array. ARRAYEDIT brings them back.
+            if let Some(a) = &mut b.array {
+                for n in std::iter::once(&mut a.source).chain(a.replaced.iter_mut().map(|r| &mut r.block)) {
+                    if let Some(to) = get(Sym::Block, n) {
+                        *n = to;
+                    }
+                }
+            }
         }
     }
     if let Some(b) = d.blocks.get_mut(&key) {

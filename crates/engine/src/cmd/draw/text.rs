@@ -44,18 +44,26 @@ pub(crate) fn spans_baseline(h: HAlign) -> bool {
     matches!(h, HAlign::Aligned | HAlign::Fit)
 }
 
-/// The width of `s` in text style `style`'s font as the text is drawn: with the style's big font
-/// and vertical flag ([`cadcraft_render::style_font`]); the stroke font without a style.
-pub(crate) fn styled_width(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64) -> f64 {
+/// How far apart the two points of aligned or fit text `s` are that keep it at its own size
+/// ([`cadcraft_fonts::fit_width`]), in text style `style`'s font as the text is drawn: with the
+/// style's big font and vertical flag ([`cadcraft_render::style_font`]); the stroke font without a style.
+pub(crate) fn styled_width(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64, oblique: f64) -> f64 {
     let font = style.map_or_else(|| cadcraft_fonts::TextFont::resolve(""), cadcraft_render::style_font);
-    cadcraft_fonts::text_width(&font, s, height, width_factor)
+    cadcraft_fonts::fit_width(&font, s, height, width_factor, oblique)
 }
 
 /// The second baseline point that keeps aligned or fit text `s`, started at `at` along
 /// `rotation`, at its own size: its width away. Never `at` itself, which would lose the text's
 /// direction (an empty text gets one height).
-pub(crate) fn baseline_end(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64, at: Vec2, rotation: f64) -> Vec2 {
-    let w = styled_width(style, s, height, width_factor);
+pub(crate) fn baseline_end(
+    style: Option<&cadcraft_doc::TextStyle>,
+    s: &str,
+    height: f64,
+    (width_factor, oblique): (f64, f64),
+    at: Vec2,
+    rotation: f64,
+) -> Vec2 {
+    let w = styled_width(style, s, height, width_factor, oblique);
     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-6) };
     at + Vec2::from_angle(rotation) * w
 }

@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Handle, RawTag};
 
+mod copies;
+pub use copies::follow_handles;
+
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
 /// new handle on save): a kind and an upper-case name, e.g. `("LAYER", "WALLS")`,
 /// `("TABLE", "LAYER")`, `("BLOCK", "DOOR")`, `("NOD", "")` for the named object dictionary and
@@ -26,6 +29,15 @@ pub struct ForeignObject {
     pub kind: String,
     /// Its groups after the type, as read.
     pub tags: Vec<RawTag>,
+}
+
+/// Where a visual style that came in with a block is from ([`Foreign::style_sources`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyleSource {
+    /// The `$ACADVER` of its file ([`Foreign::version`]), if known.
+    pub version: Option<String>,
+    /// It came from a file before 2013, whatever `version` says ([`Foreign::older_styles`]).
+    pub older: bool,
 }
 
 /// What an entity, table record or block carries beyond what CADCraft models.
@@ -137,6 +149,9 @@ pub struct Foreign {
     /// though `version` is a later one: the drawing was opened from an autosave, which says so
     /// (#4870).
     pub older_styles: bool,
+    /// The visual styles in the older layout whose source is not this drawing's file (`version`,
+    /// `older_styles`), by handle: those that came in with a block (#4966).
+    pub style_sources: BTreeMap<Handle, StyleSource>,
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
@@ -550,6 +565,12 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
+    /// Where the kept visual style `style` is from: its own source, else this drawing's file.
+    pub fn style_source(&self, style: Handle) -> StyleSource {
+        let drawing = || StyleSource { version: self.version.clone(), older: self.older_styles };
+        self.style_sources.get(&style).cloned().unwrap_or_else(drawing)
+    }
+
     /// The kept objects by handle (the first of any that share one). A caller that copies several
     /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
     /// [`Foreign::adopt_linked_tree`].
@@ -640,6 +661,9 @@ impl Foreign {
                 }
             }
             kinds.push(c.kind.clone());
+            if old_visual_style(o) {
+                self.style_sources.insert(new, src.style_source(*h));
+            }
             self.objects.push(c);
         }
         // Only a tree that holds a field needs the field list (a block record's dictionary usually
@@ -722,6 +746,34 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    /// A style keeps the version of the file it was read from through every copy, in a drawing of
+    /// another version or of none, and each copy has its own.
+    #[test]
+    fn a_copied_visual_style_keeps_the_version_of_its_file() {
+        let tag = |code, value: &str| RawTag { code, value: value.into() };
+        let file = |version: Option<&str>| Foreign {
+            objects: vec![ForeignObject {
+                handle: Handle(0x40),
+                kind: "VISUALSTYLE".into(),
+                tags: vec![tag(5, "40"), tag(330, "20"), tag(100, "AcDbVisualStyle"), tag(71, "1")],
+            }],
+            version: version.map(str::to_string),
+            ..Default::default()
+        };
+        let copy = |to: &mut Foreign, src: &Foreign, from: u64, at: u64| {
+            to.adopt_tree(src, &[Handle(from)], &[Handle(at), Handle(at + 1), Handle(at + 2)], Handle(0x20));
+        };
+        let mut between = Foreign::default();
+        for (n, version) in [Some("AC1024"), Some("AC1032"), None].into_iter().enumerate() {
+            let at = 0x100 * (n as u64 + 1);
+            copy(&mut between, &file(version), 0x40, at);
+            let mut last = file(Some("AC1027"));
+            copy(&mut last, &between, at, 0x90);
+            assert_eq!(last.style_source(Handle(0x90)).version.as_deref(), version);
+            assert_eq!(last.style_source(Handle(0x40)).version.as_deref(), Some("AC1027"), "the drawing's own style");
+        }
     }
 
     #[test]

@@ -42,8 +42,10 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
 /// Named-object-dictionary key of the XRECORD an autosave has when its visual styles in the older
-/// layout came from a file before 2013 ([`cadcraft_doc::foreign::Foreign::older_styles`]).
+/// layout came from a file before 2013 ([`cadcraft_doc::foreign::Foreign::older_styles`]), or, with
+/// the text [`OLDER_STYLES_LISTED`], when only those its 340 groups name did.
 pub(crate) const OLDER_STYLES_KEY: &str = "CADCRAFT_OLDERSTYLES";
+pub(crate) const OLDER_STYLES_LISTED: &str = "LISTED";
 /// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
 /// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
 /// meaning of its own, and a drawing that stores none is written without it.
@@ -705,11 +707,18 @@ fn snap_code(s: &AssocSnap) -> i64 {
         AssocSnap::OnCircle { .. } => 4,
         AssocSnap::Intersection { .. } => 5,
         AssocSnap::Vertex { .. } => 6,
+        AssocSnap::SegmentCenter { .. } => 7,
+        AssocSnap::OnSegment { .. } => 8,
     }
 }
 
+/// A vertex or segment number as a 32-bit xdata integer.
+fn index_group(i: usize) -> i64 {
+    i64::try_from(i).unwrap_or(i64::from(i32::MAX)).min(i64::from(i32::MAX))
+}
+
 /// Exact associativity as CADCraft xdata groups: per link `1000 point`, `1005 object`,
-/// `1070 snap` and the snap's argument (`1040 angle`, `1005 other object`, `1071 vertex`).
+/// `1070 snap` and the snap's arguments (`1040 angle`, `1005 other object`, `1071 vertex or segment`).
 pub(crate) fn assoc_xdata(assoc: &[DimAssoc]) -> Vec<Tag> {
     let mut v = vec![Tag::s(1000, "ASSOC"), Tag::s(1002, "{")];
     for a in assoc {
@@ -720,7 +729,9 @@ pub(crate) fn assoc_xdata(assoc: &[DimAssoc]) -> Vec<Tag> {
         match &a.snap {
             AssocSnap::OnCircle { angle } => v.push(Tag::f(1040, *angle)),
             AssocSnap::Intersection { other } => v.push(Tag::s(1005, other.hex())),
-            AssocSnap::Vertex { index } => v.push(Tag::i(1071, i64::try_from(*index).unwrap_or(i64::from(i32::MAX)).min(i64::from(i32::MAX)))),
+            AssocSnap::Vertex { index } => v.push(Tag::i(1071, index_group(*index))),
+            AssocSnap::SegmentCenter { segment } => v.push(Tag::i(1071, index_group(*segment))),
+            AssocSnap::OnSegment { segment, angle } => v.extend([Tag::i(1071, index_group(*segment)), Tag::f(1040, *angle)]),
             _ => {}
         }
         v.push(Tag::s(1002, "}"));
@@ -948,12 +959,14 @@ pub(crate) fn read_assoc(tags: &[Tag]) -> Vec<DimAssoc> {
         let handles: Vec<Handle> = body.iter().filter(|x| x.code == 1005).filter_map(|x| Handle::parse_hex(&x.str())).collect();
         let Some(&handle) = handles.first() else { continue };
         let Some(code) = body.iter().find(|x| x.code == 1070).map(Tag::i64) else { continue };
+        let angle = || body.iter().find(|x| x.code == 1040).map(Tag::f64).filter(|a| a.is_finite());
+        let index = || body.iter().find(|x| x.code == 1071).and_then(|x| usize::try_from(x.i64()).ok());
         let snap = match code {
             0 => AssocSnap::Start,
             1 => AssocSnap::End,
             2 => AssocSnap::Mid,
             3 => AssocSnap::Center,
-            4 => match body.iter().find(|x| x.code == 1040).map(Tag::f64).filter(|a| a.is_finite()) {
+            4 => match angle() {
                 Some(angle) => AssocSnap::OnCircle { angle },
                 None => continue,
             },
@@ -961,8 +974,16 @@ pub(crate) fn read_assoc(tags: &[Tag]) -> Vec<DimAssoc> {
                 Some(&other) => AssocSnap::Intersection { other },
                 None => continue,
             },
-            6 => match body.iter().find(|x| x.code == 1071).and_then(|x| usize::try_from(x.i64()).ok()) {
+            6 => match index() {
                 Some(index) => AssocSnap::Vertex { index },
+                None => continue,
+            },
+            7 => match index() {
+                Some(segment) => AssocSnap::SegmentCenter { segment },
+                None => continue,
+            },
+            8 => match index().zip(angle()) {
+                Some((segment, angle)) => AssocSnap::OnSegment { segment, angle },
                 None => continue,
             },
             _ => continue,
@@ -1365,6 +1386,19 @@ pub(crate) fn dcs_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: ca
 pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
     let c = m.rotate(twist);
     if c.is_finite() { c } else { m }
+}
+
+/// [`dcs_center_to_model`] for a view from below, direction (0,0,-1): its display x axis runs
+/// along -X of the drawing. Turning by the twist and then mirroring is mirroring and then
+/// turning the other way.
+pub(crate) fn below_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: cadcraft_geom::Vec2) -> cadcraft_geom::Vec2 {
+    dcs_center_to_model(cadcraft_geom::Vec2::new(-c.x, c.y), -twist, target)
+}
+
+/// [`model_center_to_dcs`] for a view from below (the inverse of [`below_center_to_model`]).
+pub(crate) fn model_center_to_below(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
+    let c = model_center_to_dcs(m, -twist);
+    cadcraft_geom::Vec2::new(-c.x, c.y)
 }
 
 #[cfg(test)]

@@ -90,6 +90,17 @@ impl MultilineAttrib {
 }
 
 impl Attrib {
+    /// The layer the attribute is on: its own, else its definition's `def`; a layer 0 taken from
+    /// the definition (or no definition) is the reference's layer `owner` (an attribute set on
+    /// layer 0 itself stays there). Reports what the DXF writer and BURST draw, without storing it.
+    pub fn effective_layer(&self, owner: &Common, def: Option<&Common>) -> String {
+        match (&self.props.layer, def) {
+            (Some(l), _) => l.clone(),
+            (None, Some(d)) if d.layer != "0" => d.layer.clone(),
+            _ => owner.layer.clone(),
+        }
+    }
+
     /// Whether a reference's attribute is shown: not Invisible, nor hidden with its definition
     /// by a visibility state.
     pub fn shown(&self) -> bool {
@@ -380,5 +391,31 @@ impl crate::Block {
             }
         }
         by_tag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn common(layer: &str) -> Common {
+        Common { layer: layer.into(), ..Common::default() }
+    }
+
+    fn attrib(layer: Option<&str>) -> Attrib {
+        let props = AttribProps { layer: layer.map(String::from), ..AttribProps::default() };
+        let at = serde_json::to_value(Vec3::new(0.0, 0.0, 0.0)).unwrap();
+        let base: Attrib = serde_json::from_value(serde_json::json!({"tag": "T", "text": {"insert": at, "height": 1.0, "value": "v"}})).unwrap();
+        Attrib { props, ..base }
+    }
+
+    #[test]
+    fn effective_layer_follows_own_then_definition_then_reference() {
+        let (owner, def, def0) = (common("Ref"), common("Def"), common("0"));
+        assert_eq!(attrib(Some("Own")).effective_layer(&owner, Some(&def)), "Own");
+        assert_eq!(attrib(Some("0")).effective_layer(&owner, Some(&def)), "0");
+        assert_eq!(attrib(None).effective_layer(&owner, Some(&def)), "Def");
+        assert_eq!(attrib(None).effective_layer(&owner, Some(&def0)), "Ref");
+        assert_eq!(attrib(None).effective_layer(&owner, None), "Ref");
     }
 }
