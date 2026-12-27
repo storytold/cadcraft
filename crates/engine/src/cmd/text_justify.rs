@@ -132,9 +132,10 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
     }
 }
 
-/// Where the baseline of `t` starts as it is drawn.
+/// Where the baseline of `t` starts as it is drawn, at the height it is drawn at when it has none
+/// of its own ([`Drawing::text_height`]).
 pub(super) fn text_start(d: &Drawing, t: &Text) -> Vec2 {
-    frame(d, t).start
+    frame(d, &Text { height: d.text_height(t), ..t.clone() }).start
 }
 
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw

@@ -134,6 +134,24 @@ fn texts_justified_differently_on_one_line_are_combined_left_to_right() {
     assert_eq!(mtexts(&s)[0].1.contents, "one\\Ptwo\\Pthree\\Pfour");
 }
 
+/// A text stored without a height is drawn at the height of its style, which places its line.
+#[test]
+fn a_text_without_a_height_is_ordered_by_where_it_is_drawn() {
+    let mut s = Session::new();
+    let mut add = |params: serde_json::Value| s.execute("text", &params).unwrap()["handle"].as_str().unwrap().to_string();
+    let hung = add(json!({"at": [0, 10], "text": "hung", "height": 1}));
+    let above = add(json!({"at": [0, 9.5], "text": "above", "height": 1}));
+    let hang = |e: &mut cadcraft_doc::Entity| {
+        let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+        (t.valign, t.align_pt, t.height) = (cadcraft_doc::VAlign::Top, Some(t.insert), 1e-9);
+    };
+    let h = handles(std::slice::from_ref(&hung))[0];
+    s.execute("style", &json!({"name": "Standard", "height": 2.5})).unwrap();
+    s.doc_mut().unwrap().modify_entity(h, hang).unwrap();
+    s.execute("txt2mtxt", &json!({"handles": [hung, above]})).unwrap();
+    assert!(mtexts(&s)[0].1.contents.starts_with("above"), "{}", mtexts(&s)[0].1.contents);
+}
+
 #[test]
 fn selection_order_wrap_and_one_mtext_per_text() {
     let mut s = Session::new();

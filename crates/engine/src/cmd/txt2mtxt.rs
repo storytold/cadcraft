@@ -126,8 +126,8 @@ fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
             let (start, height) = match &item.1 {
                 // A justified TEXT starts where its alignment point puts it, whatever start point
                 // is stored.
-                EntityKind::Text(t) => (super::text_justify::text_start(d, t), t.height),
-                EntityKind::MText(m) => (m.insert.xy(), m.height),
+                EntityKind::Text(t) => (super::text_justify::text_start(d, t), d.text_height(t)),
+                EntityKind::MText(m) => (m.insert.xy(), d.mtext_height(m)),
                 _ => (Vec2::ZERO, 0.0),
             };
             (start, height, item)
