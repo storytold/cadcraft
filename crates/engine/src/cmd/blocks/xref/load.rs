@@ -777,6 +777,7 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     let prefix = format!("{key}|");
     let mine = |n: &str| has_prefix(n, &prefix);
     d.layers.retain(|t| !mine(&t.name));
+    crate::cmd::layer::forget_in_copies(d, mine);
     d.linetypes.retain(|t| !mine(&t.name));
     d.text_styles.retain(|t| !mine(&t.name));
     d.dim_styles.retain(|t| !mine(&t.name));
