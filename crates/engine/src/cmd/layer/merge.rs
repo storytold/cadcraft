@@ -344,9 +344,9 @@ impl Interactive for LayerRemove {
                 let kw: &[&str] = if self.sources.is_empty() { &["Name"] } else { &["Name", "Undo"] };
                 Prompt::new(msg, Accept::SELECT).kw(kw)
             }
-            Stage::SourceName => Prompt::new("Enter layer name", NAME),
+            Stage::SourceName => Prompt::new("Enter layer name", NAME).quoted_names(),
             Stage::Target => Prompt::new("Select object on target layer", Accept::SELECT).kw(&["Name"]),
-            Stage::TargetName => Prompt::new("Enter target layer name", NAME),
+            Stage::TargetName => Prompt::new("Enter target layer name", NAME).quoted_names(),
             // The question itself is echoed with the warning: "[Yes/No] <No>:" follows it.
             Stage::Confirm => Prompt::new("", KW).kw(&["Yes", "No"]).default("No"),
         }

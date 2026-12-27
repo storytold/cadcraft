@@ -84,7 +84,12 @@ fn cached_drawing(path: &str) -> Result<Arc<Drawing>> {
         return Ok(hit.drawing.clone());
     }
     // The palette reads previews outside a command, so a parser panic stops here too.
-    let read = std::panic::catch_unwind(|| read_drawing(path));
+    let read = std::panic::catch_unwind(|| {
+        read_drawing(path).map(|mut d| {
+            super::roomtag::receive(&mut d);
+            d
+        })
+    });
     let drawing = Arc::new(read.unwrap_or_else(|p| Err(bad("blocklibrary", format!("{path}: {}", crate::guard::message(p.as_ref())))))?);
     if let Some(now) = now
         && let Ok(mut cache) = CACHE.lock()

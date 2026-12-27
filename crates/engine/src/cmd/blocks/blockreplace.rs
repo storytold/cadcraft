@@ -33,10 +33,12 @@ fn not_replaceable(d: &Drawing, old: &str) -> Option<String> {
     cadcraft_doc::dynblock::dynamic_block(d, old).map(|_| format!("Block \"{old}\" is a dynamic block; its references cannot be replaced."))
 }
 
-/// Why block `new` cannot replace block `old`: references of `old` inside `new` would make `new`
-/// reference itself.
+/// Refuse a replacement that would hide a measured field behind constant text or reference itself.
 fn cannot_replace_with(d: &Drawing, old: &str, new: &str) -> Option<String> {
     let blk = d.block(new)?;
+    if let Some(why) = super::roomtag::invalid_redefinition(d, old, blk.entities.iter().map(AsRef::as_ref)) {
+        return Some(why);
+    }
     references_block(d, &blk.entities.iter().map(|e| (**e).clone()).collect::<Vec<_>>(), old)
         .then(|| format!("Block \"{new}\" references \"{old}\", so it cannot replace it."))
 }
@@ -68,10 +70,12 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &old, |e| {
+        super::roomtag::prepare_field_sync(e);
         if let EntityKind::Insert(ins) = &mut e.kind {
             ins.block.clone_from(&new);
             ins.attribs = synced(&blk, &defs, ins);
         }
+        super::roomtag::complete_field_sync(e);
         // A reference of an annotative block is annotative, as INSERT makes it.
         if !blk.annotative {
             e.common.anno_scales.clear();

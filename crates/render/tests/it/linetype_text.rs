@@ -75,14 +75,14 @@ fn text_follows_the_line_or_keeps_an_absolute_rotation() {
         let all = Bounds2::from_points(marks.iter().flat_map(|m| [m.min, m.max]));
         // The pattern centred on the line (p0 = (0.95 + 0.5 − 1) / 2 = 0.225): anchor 0.7 − 0.225
         // up the line, shifted 0.1 back along it and 0.05 to its right: the text starts at
-        // (0.05, 0.375). In the Hershey table the first glyph 'G' inks one grid unit right
-        // of its origin (1/60 at this text height), which moves the relative text's first
+        // (0.05, 0.375). In the Hershey table the first glyph 'G' inks 0.6 stroke units right
+        // of its origin (1/100 at this text height), which moves the relative text's first
         // ink up the line and the absolute text's first ink right by that much.
-        let expect_y = if absolute { 0.375 } else { 0.375 + 1.0 / 60.0 };
+        let expect_y = if absolute { 0.375 } else { 0.375 + 0.01 };
         assert!((all.min.y - expect_y).abs() < 0.01, "absolute {absolute}: {all:?}");
         if absolute {
             assert!(all.width() > all.height(), "{all:?}");
-            assert!((all.min.x - (0.05 + 1.0 / 60.0)).abs() < 0.01, "{all:?}");
+            assert!((all.min.x - (0.05 + 0.01)).abs() < 0.01, "{all:?}");
         } else {
             assert!(all.height() > all.width(), "{all:?}");
             assert!((all.max.x - 0.05).abs() < 0.01, "{all:?}");

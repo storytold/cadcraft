@@ -9,4 +9,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-dxf = { workspace = true }
 serde = { workspace = true }

@@ -332,6 +332,16 @@ fn the_drawing_takes_no_click_while_the_dialog_is_up() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dropped_pdf_waits_for_the_settings_dialog() {
+    // The Import PDF window would open beside Leader Settings and share its Enter and Escape.
+    let mut app = opened();
+    app.ui.start_tab = false;
+    app.open_dropped(std::path::Path::new("plan.pdf"));
+    assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("not imported")), "{:?}", app.status);
+}
+
 /// The whole app in a test window, with `app` in it.
 fn app_harness(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
     egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(

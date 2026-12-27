@@ -8,7 +8,7 @@
 	  OK  	確定
 	 or [	或 [
 	% of all commits	占所有提交的百分比
-	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128, or 256)
+	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128, 或 256)
 	* Wildcard Match	* 萬用字元比對
 	*VARIES*	*多種值*
 	+  |  Top  |  2D Wireframe	+  |  俯視  |  2D 線架
@@ -1131,10 +1131,10 @@
 	Loft	斷面混成
 	Longer click duration:	較長的按住時間：
 	Lower tolerance	下公差
-	Ltscale	Ltscale
-	LwPolyline	LwPolyline
+	Ltscale	線型比例
+	LwPolyline	輕量聚合線
 	MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.	MIT OR Apache-2.0。與 Autodesk, Inc. 無關。
-	MODEL	MODEL
+	MODEL	模型
 	MText	多行文字
 	Magenta	洋紅色
 	Major line every	主格線間隔
@@ -1353,7 +1353,7 @@
 	Override Current Style: {style}	取代目前樣式：{style}
 	Override...	取代...
 	Overrides the dimension style. Right-click to use the style's value.	取代標註樣式。以右鍵使用樣式的數值。
-	PAPER	PAPER
+	PAPER	圖紙
 	PDF Underlay...	PDF 底圖...
 	PRs	PR
 	Package Drawing...	封裝圖面...
@@ -2069,7 +2069,7 @@
 	Spline	雲形線
 	Spline Edit	編輯雲形線
 	Stack (type 1/2 then select)	堆疊（輸入 1/2 後選取）
-	Standard	Standard
+	Standard	標準
 	Start	開始
 	Start Width	起點寬度
 	Start X	起點 X
@@ -2103,7 +2103,7 @@
 	Symmetric	對稱
 	Synchronize Attributes	同步屬性
 	Synchronize Multiple-scale Positions	同步多比例位置
-	TOP	TOP
+	TOP	俯視
 	Table	表格
 	Table Breaks	表格分割
 	Table Cell Style	表格儲存格型式
