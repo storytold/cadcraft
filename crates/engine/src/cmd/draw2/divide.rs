@@ -83,9 +83,13 @@ fn place_markers(s: &mut Session, at: &[Marker], block: Option<&str>, align: boo
         let h = match block {
             Some(b) => {
                 let h = crate::cmd::blocks::insert(s, b, p.xy(), 1.0, if align { t.angle() } else { 0.0 }, &serde_json::Map::new())?;
-                if p.z != 0.0 {
-                    s.doc_mut()?.modify_entity(h, |e| e.kind.place_heights(0.0, 1.0, p.z))?;
-                }
+                // As in AutoCAD, a marker leaves out the block's variable attributes.
+                s.doc_mut()?.modify_entity(h, |e| {
+                    if let EntityKind::Insert(i) = &mut e.kind {
+                        i.attribs.clear();
+                        i.insert.z = p.z;
+                    }
+                })?;
                 h
             }
             None => s.add_entity(EntityKind::Point(Point { p: *p, angle: 0.0 }))?,

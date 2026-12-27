@@ -725,7 +725,7 @@ fn at_points(got: &[Vec3], want: &[[f64; 3]]) -> bool {
 }
 
 /// On a sloping line, 12 long seen from above and 15 along it, lengths are those along it, and the
-/// markers are on the line. The attributes of a block marker are at its height too.
+/// markers are on the line. A block marker leaves out the block's variable attributes.
 #[test]
 fn divide_and_measure_along_a_slope() {
     let slope = [[4.0, 0.0, 5.0], [8.0, 0.0, 8.0]];
@@ -747,7 +747,7 @@ fn divide_and_measure_along_a_slope() {
         assert!(at_points(&markers(&s), &want), "{cmd} {params}: {:?}", markers(&s));
         for e in s.doc().unwrap().model.iter() {
             if let EntityKind::Insert(i) = &e.kind {
-                assert!(i.attribs.len() == 1 && i.attribs.iter().all(|a| (a.text.insert.z - i.insert.z).abs() < 1e-9), "{i:?}");
+                assert!(i.attribs.is_empty(), "{i:?}");
             }
         }
     }
