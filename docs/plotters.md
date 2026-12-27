@@ -164,7 +164,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     from the sheet corner, ignoring margins, centring and the call's offset. The move stays in
     millimetres at any scale. Quarter turns exchange the axes. The paper edge clips the result.
     Explicit `fit: true` still centres the fitted drawing. SVG places a saved window as above
-    and shows the unshifted sheet for Layout and saved extents.
+    and shows the unshifted sheet for Layout and saved extents. `previewOf: "svg"` with `output: "png"`
+    draws a layout as its SVG plot has it; the Plot dialog's Preview asks for it on an SVG device.
   - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
     `twist` (degrees) is the twist of the view the window was picked in: the window is square to
     that view, where it must have a width and a height, and the plot is turned with it alone,

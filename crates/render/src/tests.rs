@@ -2286,6 +2286,43 @@ fn hatch_pattern_only_inside_the_view() {
     let inner = Bounds2::new(Vec2::new(0.2, 0.2), Vec2::new(1.8, 1.8));
     let (a, b) = (length_inside(&full, &inner), length_inside(&part, &inner));
     assert!(a > 1.0 && (a - b).abs() < 1e-9, "{a} vs {b}");
+    // A view too large to be mapped back into a block at half size still shows the pattern.
+    let d = {
+        let mut d = cadcraft_doc::Drawing::new_imperial();
+        let mut b = cadcraft_doc::Block::new("B");
+        b.entities.push(cadcraft_doc::Entity::new(
+            cadcraft_doc::Handle(1_000_000),
+            EntityKind::Hatch(pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 40.0, 40.0))),
+        ));
+        d.blocks.insert("B".into(), std::sync::Arc::new(b));
+        let half = cadcraft_doc::Insert { block: "B".into(), scale: cadcraft_geom::Vec3::new(0.5, 0.5, 0.5), ..Default::default() };
+        d.add(&Space::Model, Default::default(), EntityKind::Insert(half)).unwrap();
+        d
+    };
+    let huge = Bounds2::new(Vec2::new(-1e308, 0.0), Vec2::new(10.0, 10.0));
+    let shown = build(&d, &Space::Model, &Options { view: Some(huge), ..Default::default() });
+    assert!(length_inside(&shown, &inner) > 1.0, "the pattern in a huge view");
+}
+
+/// A fine pattern, with too many lines to draw all of, shows where it is looked at in a block
+/// however distorted.
+#[test]
+fn a_fine_hatch_pattern_shows_in_a_very_distorted_block() {
+    let mut d = Drawing::new_imperial();
+    let mut block = |name: &str, handle: u64, kind: EntityKind| {
+        let mut b = cadcraft_doc::Block::new(name);
+        b.entities.push(cadcraft_doc::Entity::new(Handle(handle), kind));
+        d.blocks.insert(name.into(), std::sync::Arc::new(b));
+    };
+    let turned =
+        |block: &str, scale: Vec3| cadcraft_doc::Insert { block: block.into(), scale, rotation: std::f64::consts::FRAC_PI_4, ..Default::default() };
+    block("FINE", 1_000_000, EntityKind::Hatch(pattern_hatch("ANSI31", 0.008, (-50.0, -50.0, 50.0, 50.0))));
+    block("TURNED", 1_000_001, EntityKind::Insert(turned("FINE", Vec3::new(1.0, 1.0, 1.0))));
+    let mut stretched = turned("TURNED", Vec3::new(1e4, 1e-4, 1.0));
+    stretched.rotation = 0.3;
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(stretched)).unwrap();
+    let view = Some(Bounds2::new(Vec2::new(-1e-5, -1e-5), Vec2::new(1e-5, 1e-5)));
+    assert!(!build(&d, &Space::Model, &Options { view, ..Default::default() }).prims.is_empty());
 }
 
 /// Total length of a display list's polylines inside an axis-aligned box (Liang–Barsky).

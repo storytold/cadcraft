@@ -3,7 +3,7 @@
 //! `ACAD_MLINESTYLE` dictionary, as the DXF Reference describes. Foreign files read the same way,
 //! and hostile ones don't panic.
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Common, Drawing, EntityKind, MLine, MLineCaps, MLineCut, MLineElement, MLineJust, MLineStyle, Space};
 use cadcraft_geom::Vec2;
 use craft_dxf::{Tag, records, sections};
@@ -31,6 +31,24 @@ fn wall() -> MLineStyle {
         end_caps: MLineCaps { line: false, outer_arc: true, inner_arcs: false, angle: std::f64::consts::FRAC_PI_2 },
         joints: true,
         fill: Some(Color::Index(3)),
+    }
+}
+
+/// The true colours of a style's fill and elements come back as they were, not as the nearest index.
+#[test]
+fn true_colours_of_a_style_survive_save_and_reopen() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut style = wall();
+    style.fill = Some(Color::True(Rgb(200, 210, 190)));
+    style.elements[0].color = Color::True(Rgb(12, 34, 56));
+    d.mline_styles.push(style.clone());
+    d.add(&Space::Model, Common::default(), EntityKind::MLine(MLine::new(&style, &[Vec2::ZERO, Vec2::X], false, MLineJust::Zero, 1.0))).unwrap();
+    for file in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, file).unwrap(), file).unwrap();
+        let colours = |s: &MLineStyle| (s.fill, s.elements.iter().map(|e| e.color).collect::<Vec<_>>());
+        assert_eq!(colours(back.mline_style("Wall").unwrap()), colours(&style), "{file}");
+        assert_eq!(colours(&mlines(&back)[0].def), colours(&style), "{file}: the multiline");
     }
 }
 

@@ -36,6 +36,49 @@ fn attribute_of_copy(key: &ForeignKey, copies: &BTreeMap<Handle, Handle>) -> Opt
     Some((key.0.clone(), format!("{}/{rest}", to.hex())))
 }
 
+/// Take the entry `key` out of a dictionary's groups.
+fn without_entry(tags: &mut Vec<RawTag>, key: &str) {
+    if let Some(at) = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key)) {
+        let end = tags.get(at + 1).map_or(at + 1, |t| if matches!(t.code, 350 | 360) { at + 2 } else { at + 1 });
+        tags.drain(at..end);
+    }
+}
+
+/// The objects `tags` owns.
+fn owned_by(tags: &[RawTag]) -> impl Iterator<Item = Handle> {
+    tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim()))
+}
+
+/// The objects `roots` and all they own, each once, however many they are: what is left out here is
+/// lost with the original.
+fn whole_trees<'a>(index: &BTreeMap<Handle, &'a ForeignObject>, roots: impl IntoIterator<Item = Handle>) -> Vec<&'a ForeignObject> {
+    let mut objects = Vec::new();
+    let mut owned: VecDeque<Handle> = roots.into_iter().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(h) = owned.pop_front() {
+        if let Some(o) = index.get(&h)
+            && seen.insert(h)
+        {
+            objects.push(*o);
+            owned.extend(owned_by(&o.tags));
+        }
+    }
+    objects
+}
+
+/// A data store with the records of `solids` alone; empty when it has none of them.
+fn geometry_of(store: &[RawTag], solids: &BTreeSet<Handle>) -> Vec<RawTag> {
+    let records = data_store_records(store);
+    let is_record = |r: &[RawTag]| r.first().is_some_and(|t| t.value.trim().eq_ignore_ascii_case("ACDSRECORD"));
+    let kept = |r: &[RawTag]| data_store_owner(r).and_then(|t| Handle::parse_hex(t.value.trim())).is_some_and(|h| solids.contains(&h));
+    if !records.iter().any(|r| is_record(r) && kept(r)) {
+        return Vec::new();
+    }
+    let head = store.len() - records.iter().map(|r| r.len()).sum::<usize>().min(store.len());
+    let rest = records.into_iter().filter(|r| !is_record(r) || kept(r)).flatten();
+    store.iter().take(head).chain(rest).cloned().collect()
+}
+
 impl Foreign {
     /// Keep for the copies of objects (`copies`: an object of this drawing to its copy in it) what
     /// is kept for the objects themselves: colour book colours and other properties, texts and
@@ -72,21 +115,64 @@ impl Foreign {
         self.copy_geometry(copies);
     }
 
+    /// What is kept for objects of this drawing that are written to a drawing of their own, for
+    /// their `copies` there (this drawing's object to its copy, as [`Foreign::keep_for_copies`]
+    /// takes them). No handle of the copies or from `fresh` may be one of this drawing's. A record
+    /// that names something else of this drawing keeps its handle, which saving clears when the
+    /// other drawing has no such object. A reference to a dynamic block leaves what says so
+    /// behind: the other drawing has only the block it shows.
+    pub fn for_copies_elsewhere(&self, copies: &mut BTreeMap<Handle, Handle>, mut fresh: impl FnMut() -> Handle) -> Foreign {
+        fn of<T: Clone>(all: &BTreeMap<Handle, T>, copies: &BTreeMap<Handle, Handle>) -> BTreeMap<Handle, T> {
+            copies.keys().filter_map(|h| Some((*h, all.get(h)?.clone()))).collect()
+        }
+        let mut out = Foreign {
+            entities: of(&self.entities, copies),
+            records: self.records.iter().filter(|(k, _)| attribute_of_copy(k, copies).is_some()).map(|(k, x)| (k.clone(), x.clone())).collect(),
+            text_fits: of(&self.text_fits, copies),
+            text_fit_tags: of(&self.text_fit_tags, copies),
+            placements: of(&self.placements, copies),
+            targets: self.targets.clone(),
+            data_store: self.data_store.clone(),
+            classes: self.classes.clone(),
+            complete_class_table: self.complete_class_table,
+            class_order: self.class_order.clone(),
+            version: self.version.clone(),
+            older_styles: self.older_styles,
+            ..Foreign::default()
+        };
+        // The originals of what is copied, which only this drawing has.
+        let index = self.object_index();
+        let roots: BTreeSet<Handle> = out.entities.values().chain(out.records.values()).filter_map(|x| x.xdict).collect();
+        for dictionary in roots.iter().filter_map(|h| index.get(h)) {
+            let mut dictionary = ForeignObject::clone(dictionary);
+            without_entry(&mut dictionary.tags, "AcDbBlockRepresentation");
+            out.objects.push(dictionary);
+        }
+        let owned: Vec<Handle> = out.objects.iter().flat_map(|o| owned_by(&o.tags)).collect();
+        out.objects.extend(whole_trees(&index, owned).into_iter().filter(|o| !roots.contains(&o.handle)).cloned());
+        let originals = out.objects.len();
+        out.keep_for_copies(copies, &mut fresh);
+        out.objects.drain(..originals);
+        let new: BTreeSet<Handle> = copies.values().copied().collect();
+        out.entities.retain(|h, _| new.contains(h));
+        out.text_fits.retain(|h, _| new.contains(h));
+        out.text_fit_tags.retain(|h, _| new.contains(h));
+        out.placements.retain(|h, _| new.contains(h));
+        out.records.retain(|k, _| !self.records.contains_key(k));
+        out.data_store = geometry_of(&out.data_store, &new);
+        if out.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("FIELD")) {
+            out.adopt_field_list(self, fresh(), fresh());
+        }
+        out
+    }
+
     /// Copy the dictionaries `roots` with what they own; `links` gains each object's copy.
     fn copy_dictionaries(&mut self, roots: &[Handle], links: &mut BTreeMap<Handle, Handle>, mut fresh: impl FnMut() -> Handle) {
         let index = self.object_index();
-        let mut objects: Vec<&ForeignObject> = Vec::new();
-        let mut owned: VecDeque<Handle> = roots.iter().copied().collect();
-        let mut seen = BTreeSet::new();
-        while let Some(h) = owned.pop_front() {
-            // An object two dictionaries own is copied once.
-            if let Some(o) = index.get(&h)
-                && seen.insert(h)
-            {
-                links.entry(h).or_insert_with(&mut fresh);
-                objects.push(o);
-                owned.extend(o.tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim())));
-            }
+        // An object two dictionaries own is copied once.
+        let objects = whole_trees(&index, roots.iter().copied());
+        for o in &objects {
+            links.entry(o.handle).or_insert_with(&mut fresh);
         }
         let copies: Vec<ForeignObject> = objects
             .into_iter()
@@ -170,6 +256,22 @@ mod tests {
         assert_eq!(value(&record.tags, 340), ["50", "20"]);
         assert_eq!(value(&object(Handle(0x41)).tags, 340), ["50", "10"], "the original's stay");
 
+        // In a drawing of its own a copy has the same, and nothing of the originals.
+        let mut elsewhere = BTreeMap::from([(insert, Handle(0x30))]);
+        let part = f.for_copies_elsewhere(&mut elsewhere, || {
+            next += 1;
+            Handle(next)
+        });
+        assert_eq!(part.records.keys().collect::<Vec<_>>(), [&key("30")]);
+        let dictionary = part.records[&key("30")].xdict.unwrap();
+        assert_eq!(part.objects.len(), 2);
+        assert!(part.objects.iter().any(|o| o.handle == dictionary));
+        assert!(part.objects.iter().all(|o| f.objects.iter().all(|was| was.handle != o.handle)));
+        assert!(part.data_store.is_empty());
+        let part = f.for_copies_elsewhere(&mut BTreeMap::from([(solid, Handle(0x31))]), || Handle(0));
+        let owners: Vec<_> = data_store_records(&part.data_store).iter().filter_map(|r| data_store_owner(r)).map(|t| t.value.clone()).collect();
+        assert_eq!(owners, ["31"]);
+
         let records = data_store_records(&f.data_store);
         assert_eq!(f.data_store[..stored.len()], stored);
         let owners: Vec<_> = records.iter().filter_map(|r| data_store_owner(r)).map(|t| t.value.as_str()).collect();
@@ -188,7 +290,18 @@ mod tests {
         f.objects.push(ForeignObject { handle: root, kind: "DICTIONARY".into(), tags: entries });
         f.objects.extend(records.iter().map(|h| ForeignObject { handle: *h, kind: "XRECORD".into(), tags: tags(&[(330, "10")]) }));
 
+        // In a drawing of its own too, in a dictionary inside another.
+        let mut nested = f.clone();
+        let outer = Handle(0x11);
+        nested.objects.push(ForeignObject { handle: outer, kind: "DICTIONARY".into(), tags: tags(&[(360, "10")]) });
+        nested.entities.insert(entity, ForeignExtra { xdict: Some(outer), ..Default::default() });
         let mut next = 0x10000;
+        let part = nested.for_copies_elsewhere(&mut BTreeMap::from([(entity, Handle(2))]), || {
+            next += 1;
+            Handle(next)
+        });
+        assert_eq!(part.objects.len(), nested.objects.len());
+
         f.keep_for_copies(&mut BTreeMap::from([(entity, Handle(2))]), || {
             next += 1;
             Handle(next)
