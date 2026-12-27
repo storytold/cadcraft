@@ -54,14 +54,14 @@ fn handle_of(p: &Value, key: &str) -> Option<Handle> {
 }
 
 fn get_mleader(s: &Session, h: Handle) -> Option<MLeader> {
-    match s.doc().ok()?.entity(h).map(|e| &e.kind) {
+    match s.try_doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::MLeader(m)) => Some(m.clone()),
         _ => None,
     }
 }
 
 fn locked(s: &Session, h: Handle) -> bool {
-    s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked))
+    s.try_doc().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked))
 }
 
 /// Keyword abbreviation test: "p" / "par" / "parallel" all match "parallel".
@@ -625,7 +625,7 @@ fn collect(s: &mut Session, hs: &[Handle], at: Vec2, layout: Layout, spacing: Op
         return Err(bad("mleadercollect", "need two or more multileaders with block content"));
     }
     let gap = spacing.unwrap_or_else(|| {
-        let d = s.doc().ok();
+        let d = s.try_doc();
         d.and_then(|d| d.mleader_styles.iter().find(|m| m.name.eq_ignore_ascii_case(&items[0].1.style)).map(|m| m.landing_gap)).unwrap_or(0.09)
     });
     // Lay the blocks out from the top left corner at `at`.

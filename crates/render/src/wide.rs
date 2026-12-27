@@ -1,9 +1,9 @@
 //! Wide polylines with a linetype: each dash is a filled piece of the band, gaps are empty.
 
 use cadcraft_doc::{Linetype, LwPolyline};
-use cadcraft_geom::{Polyline, Vec2};
+use cadcraft_geom::{MAX_TESSELLATED_POINTS, Polyline, Vec2};
 
-use crate::linetype;
+use crate::linetype::{self, Layout};
 
 /// A point on the centre line: position, unit direction, half width and distance along the run.
 #[derive(Clone, Copy, Debug)]
@@ -15,16 +15,14 @@ struct Sample {
 }
 
 /// Centre-line samples of each segment, widths interpolated as [`crate::fill::wide_polyline`]
-/// does; distances start at 0 for each segment.
-fn segments(p: &LwPolyline, tol: f64) -> Vec<Vec<Sample>> {
+/// does; distances start at 0 for each segment. At most about `budget` points are sampled (see
+/// [`crate::fill::sample_within`]); past it segments are chords.
+fn segments(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec<Sample>> {
     let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-    let n = p.vertices.len();
     let mut out = Vec::new();
-    for (i, seg) in pl.segments().iter().enumerate() {
-        let v = p.vertices.get(i % n.max(1)).copied().unwrap_or_default();
-        let (w0, w1) = if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) };
+    for (seg, (w0, w1)) in pl.segments().iter().zip(crate::fill::segment_widths(p)) {
         let mut pts = Vec::new();
-        seg.tessellate(tol, &mut pts);
+        crate::fill::sample_within(seg, tol, budget, &mut pts);
         let m = pts.len();
         if m < 2 {
             continue;
@@ -66,13 +64,51 @@ fn edges(x: &Sample) -> (Vec2, Vec2) {
     (x.p + nrm, x.p - nrm)
 }
 
-/// Triangles for the dashes of a wide polyline drawn with `lt` at `scale`, a line across the band
-/// for each dot, and the centre line of each dash. With PLINEGEN the pattern runs along the whole
-/// polyline; otherwise it restarts at every vertex. A pattern shorter than `min_pattern` fills
-/// the whole band.
-pub fn dashed(p: &LwPolyline, tol: f64, lt: &Linetype, scale: f64, min_pattern: f64) -> (Vec<Vec2>, Vec<Vec<Vec2>>, Vec<Vec<Vec2>>) {
-    let mut runs = segments(p, tol);
+/// How far along a closed PLINEGEN polyline, drawn from its first vertex, its second vertex lies
+/// (an arc by its chords at `tol`): where the pattern stretched around it is anchored, as AutoCAD
+/// lays it. 0 when the first two vertices coincide (`Polyline::segments` leaves that segment out).
+pub(crate) fn second_vertex_at(p: &LwPolyline, tol: f64) -> f64 {
+    let first = Polyline { vertices: p.vertices.iter().take(2).copied().collect(), closed: false };
+    first.tessellate(tol).windows(2).map(|w| if let [a, b] = w { a.dist(*b) } else { 0.0 }).sum()
+}
+
+/// What [`dashed`] lays out.
+#[derive(Default)]
+pub(crate) struct Dashed {
+    /// Triangles of the dashes (none where the polyline has no width: they would have no area).
+    pub tris: Vec<Vec2>,
+    /// A line across the band for each dot (a point where the band has no width).
+    pub ticks: Vec<Vec<Vec2>>,
+    /// The centre line of each dash.
+    pub centres: Vec<Vec<Vec2>>,
+    /// With PLINEGEN, the parts of the dashes where the polyline has no width, as lines.
+    pub thin: Vec<Vec<Vec2>>,
+    /// With PLINEGEN, where the pattern was laid, when the polyline has segments without width
+    /// (none when it is drawn continuous).
+    pub along: Option<Along>,
+}
+
+/// The centre line of a whole polyline that a pattern is laid along.
+pub(crate) struct Along {
+    pub pts: Vec<Vec2>,
+    pub how: Layout,
+    /// The stretches of it without width, as (start, end) distances, in order.
+    pub thin: Vec<(f64, f64)>,
+}
+
+/// The dashes of a wide polyline drawn with `lt` at `scale` (see [`Dashed`]). With PLINEGEN the
+/// pattern runs along the whole polyline (stretched around a closed one from its second vertex, as
+/// a thin one is); otherwise it restarts at every vertex. A pattern shorter than `min_pattern` fills the whole band, as does
+/// a run past a dash limit (`dash_budget`, see [`linetype::Budget`]); a pattern of gaps only draws
+/// nothing.
+pub(crate) fn dashed(p: &LwPolyline, tol: f64, lt: &Linetype, scale: f64, min_pattern: f64, dash_budget: &mut impl linetype::Budget) -> Dashed {
+    let mut budget = MAX_TESSELLATED_POINTS;
+    let mut runs = segments(p, tol, &mut budget);
+    let mut how = Layout::Open;
     if p.plinegen && runs.len() > 1 {
+        if p.closed {
+            how = Layout::Closed { anchor: second_vertex_at(p, tol) };
+        }
         let mut whole: Vec<Sample> = Vec::new();
         for run in runs {
             let base = whole.last().map(|x| x.s).unwrap_or(0.0);
@@ -80,35 +116,94 @@ pub fn dashed(p: &LwPolyline, tol: f64, lt: &Linetype, scale: f64, min_pattern: 
         }
         runs = vec![whole];
     }
-    let mut tris = Vec::new();
-    let mut ticks = Vec::new();
-    let mut centres = Vec::new();
+    let mut out = Dashed::default();
     for run in &runs {
         let len = run.last().map(|x| x.s).unwrap_or(0.0);
-        let dashes = linetype::ranges(len, lt, scale, min_pattern).unwrap_or_else(|| vec![(0.0, len)]);
+        let laid = linetype::ranges(len, lt, scale, min_pattern, how, dash_budget);
+        if p.plinegen && laid.is_some() {
+            let thin: Vec<(f64, f64)> = thin_parts(run).iter().filter_map(|t| Some((t.first()?.s, t.last()?.s))).collect();
+            if !thin.is_empty() {
+                out.along = Some(Along { pts: run.iter().map(|x| x.p).collect(), how, thin });
+            }
+        }
+        let dashes = laid.unwrap_or_else(|| vec![(0.0, len)]);
         for (a, b) in dashes {
             if b - a <= 1e-12 {
                 if let Some(x) = at(run, a) {
                     let (l, r) = edges(&x);
-                    ticks.push(if x.hw > 0.0 { vec![l, r] } else { vec![x.p] });
+                    out.ticks.push(if x.hw > 0.0 { vec![l, r] } else { vec![x.p] });
                 }
                 continue;
             }
             let (Some(first), Some(last)) = (at(run, a), at(run, b)) else { continue };
-            let inner = run.iter().filter(|x| x.s > a && x.s < b).copied();
-            let pts: Vec<Sample> = std::iter::once(first).chain(inner).chain(std::iter::once(last)).collect();
+            // The samples strictly between a and b: `run` is ordered by `s`, so a slice, not a scan.
+            let (lo, hi) = (run.partition_point(|x| x.s <= a), run.partition_point(|x| x.s < b));
+            let inner = run.get(lo..hi.max(lo)).unwrap_or_default().iter().copied();
+            let mut pts: Vec<Sample> = std::iter::once(first).chain(inner).chain(std::iter::once(last)).collect();
             for w in pts.windows(2) {
-                if let [x, y] = w {
+                if let [x, y] = w
+                    && (x.hw > 0.0 || y.hw > 0.0)
+                {
                     let (a0, a1) = edges(x);
                     let (b0, b1) = edges(y);
-                    tris.extend_from_slice(&[a0, a1, b1, a0, b1, b0]);
+                    out.tris.extend_from_slice(&[a0, a1, b1, a0, b1, b0]);
                 }
             }
-            centres.push(pts.iter().map(|x| x.p).collect());
-            if tris.len() > 6_000_000 {
-                return (tris, ticks, centres);
+            out.centres.push(pts.iter().map(|x| x.p).collect());
+            if p.plinegen {
+                // Where two segments meet, `last` is the outgoing one's sample: a dash ending there takes the incoming one's here.
+                if let Some((x, end)) = run.get(hi).filter(|x| x.s <= b).zip(pts.last_mut()) {
+                    *end = *x;
+                }
+                out.thin.extend(thin_parts(&pts).iter().map(|t| t.iter().map(|x| x.p).collect::<Vec<_>>()));
+            }
+            if out.tris.len() > 6_000_000 {
+                // No dashes past here, so no linetype text either.
+                if let Some(along) = &mut out.along {
+                    along.thin.retain_mut(|r| {
+                        r.1 = r.1.min(b);
+                        r.0 <= r.1
+                    });
+                }
+                return out;
             }
         }
     }
-    (tris, ticks, centres)
+    out
+}
+
+/// The stretches of `pts` between samples without width. Two samples at the same place (where
+/// segments meet) are no stretch: a band that narrows to nothing and widens again has none there.
+fn thin_parts(pts: &[Sample]) -> Vec<Vec<Sample>> {
+    let mut out: Vec<Vec<Sample>> = Vec::new();
+    let mut open = false;
+    for w in pts.windows(2) {
+        let [x, y] = w else { continue };
+        if x.hw > 0.0 || y.hw > 0.0 {
+            open = false;
+        } else if y.s > x.s {
+            match out.last_mut() {
+                Some(part) if open => part.push(*y),
+                _ => out.push(vec![*x, *y]),
+            }
+            open = true;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The centre-line samples of a dashed wide polyline stop at the budget as the filled band's
+    /// do (#1922): every segment keeps a run, past the budget its two ends.
+    #[test]
+    fn dashed_wide_arcs_stop_sampling_at_the_budget() {
+        let mut budget = 1000;
+        let runs = segments(&crate::fill::tests::arcs(), 1e-9, &mut budget);
+        let samples: usize = runs.iter().map(Vec::len).sum();
+        assert_eq!(runs.len(), 99);
+        assert!(samples <= 1000 + 4096 + 2 * 99, "{samples}");
+    }
 }

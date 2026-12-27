@@ -2,7 +2,7 @@
 //! Volume, typed as at the command line.
 
 use cadcraft_engine::Session;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn run(lines: &[&str]) -> (Session, Vec<String>) {
     let mut s = Session::new();
@@ -432,4 +432,94 @@ fn tools_inquiry_volume_adds_and_subtracts_a_running_total() {
     let (_, log) = run(&["setvar lunits 4", "measuregeom", "v", "0,0", "10,0", "10,10", "0,10", "", "12"]);
     assert!(has(&log, "Volume = 1200"), "{log:?}");
     assert!(!has(&log, "'-"), "{log:?}");
+}
+
+#[test]
+fn check_parallel_picks_lines_and_polyline_segments_and_refuses_arcs() {
+    // A line, one turned by 0.001 over 10000, and a polyline whose second segment is an arc.
+    let setup = ["line 0,0 10000,0 ", "line 0,500 10000,500.001 ", "pline 0,2000 5000,2000 a 7000,4000 "];
+    let typed = |picks: &[&str]| {
+        let mut s = Session::new();
+        for l in setup.iter().chain(&["parallel.check"]).chain(picks) {
+            s.cmdline(l).unwrap();
+        }
+        s
+    };
+
+    let s = typed(&["5000,0", "2500,2000"]);
+    assert!(has(&s.log, "PARALLEL: exactly"), "{:?}", s.log);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+
+    let s = typed(&["5000,0", "5000,500"]);
+    assert!(has(&s.log, "NOT PARALLEL: off by 0.001 over 10000"), "{:?}", s.log);
+
+    // The arc segment is refused and the prompt stays for a line.
+    let s = typed(&["5000,0", "6414.2136,2585.7864"]);
+    assert!(has(&s.log, "Select a line or a straight polyline segment."), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Select second line"), "{}", s.prompt_text());
+}
+
+#[test]
+fn check_parallel_json_takes_handles_or_points() {
+    let mut s = Session::new();
+    let h1 = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap()["handles"][0].clone();
+    let h2 = s.execute("line", &json!({"points": [[10, 3], [0, 3]]})).unwrap()["handles"][0].clone();
+    let r = s.execute("parallel.check", &json!({"h1": h1, "h2": h2})).unwrap();
+    assert_eq!(r["parallel"], true, "{r}");
+    let r = s.execute("parallel.check", &json!({"a": [[0, 0], [10, 0]], "b": [[0, 3], [10, 4]]})).unwrap();
+    assert_eq!(r["parallel"], false, "{r}");
+    let start = r["distanceStart"].as_f64().expect("distanceStart is a number");
+    let end = r["distanceEnd"].as_f64().expect("distanceEnd is a number");
+    assert!(end > start, "{r}");
+    assert!(s.execute("parallel.check", &json!({"a": [[0, 0], [0, 0]], "b": [[0, 3], [10, 4]]})).is_err());
+    // A tolerance that is not a number is refused, not replaced by the default; null is the default.
+    let lean = json!({"a": [[0, 0], [1, 0]], "b": [[0, 0], [1, 5e-13]]});
+    let with = |t: Value| {
+        let mut p = lean.clone();
+        p["tolerance"] = t;
+        p
+    };
+    assert!(s.execute("parallel.check", &with(json!("0"))).is_err());
+    assert_eq!(s.execute("parallel.check", &with(json!(0))).unwrap()["parallel"], false);
+    assert_eq!(s.execute("parallel.check", &with(Value::Null)).unwrap()["parallel"], true);
+}
+
+/// Issue #1956: with architectural units the area is square inches and square feet, never a
+/// feet-and-inches length; the perimeter stays a length.
+#[test]
+fn area_in_architectural_units_is_square_inches_and_feet() {
+    let (_, log) = run(&["setvar lunits 4", "area", "0,0", "240,0", "240,120", "0,120", ""]);
+    assert!(has(&log, "Area = 28800.0000 sq in (200.0000 sq ft), Perimeter = 60'"), "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("Area = 2400'")), "{log:?}");
+}
+
+/// #1956: the running total of Add and Subtract area is an area too.
+#[test]
+fn area_running_totals_in_architectural_units_are_areas() {
+    let (_, log) = run(&["setvar lunits 4", "rectang 0,0 24,12", "rectang 0,0 12,12", "area", "a", "o", "24,6", "", "s", "o", "12,6", "", ""]);
+    assert!(has(&log, "Total area = 288.0000 sq in (2.0000 sq ft)"), "{log:?}");
+    assert!(has(&log, "Total area = 144.0000 sq in (1.0000 sq ft)"), "{log:?}");
+    // Rounded as the app's other numbers are: 0.03125 goes up, away from zero.
+    let (_, log) = run(&["setvar lunits 4", "area", "0,0", "4.5,0", "4.5,1", "0,1", ""]);
+    assert!(has(&log, "Area = 4.5000 sq in (0.0313 sq ft)"), "{log:?}");
+}
+
+/// #1956: LIST shows the area of a circle and of a closed polyline as an area; their lengths stay
+/// feet and inches.
+#[test]
+fn list_areas_in_architectural_and_engineering_units_are_areas() {
+    for units in ["setvar lunits 4", "setvar lunits 3"] {
+        let mut s = Session::new();
+        s.cmdline(units).unwrap();
+        for (command, params, area) in [
+            ("circle", json!({"center": [0, 0], "radius": 12}), "452.3893 sq in (3.1416 sq ft)"),
+            ("pline", json!({"vertices": [[0, 0], [24, 0], [24, 12], [0, 12]], "closed": true}), "288.0000 sq in (2.0000 sq ft)"),
+        ] {
+            let r = s.execute(command, &params).unwrap();
+            let list = s.execute("list", &json!({"handles": [r["handle"]]})).unwrap();
+            let text = list["message"].as_str().unwrap();
+            // A circle and a polyline pad the label differently.
+            assert!(text.lines().any(|l| l.trim().strip_prefix("area").is_some_and(|v| v.trim() == area)), "{units} {command}: {text}");
+        }
+    }
 }

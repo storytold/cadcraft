@@ -119,7 +119,7 @@ impl Interactive for XlineM2 {
                 Some(b) => Prompt::new("Specify through point", Accept::POINT).base(b),
             },
             XMode::Fixed(_) => Prompt::new("Specify through point", Accept::POINT),
-            XMode::AngAsk => Prompt::new("Enter angle of xline (0) or", Accept::NUMBER).kw(&["Reference"]),
+            XMode::AngAsk => Prompt::new("Enter angle of xline (0)", Accept::NUMBER).kw(&["Reference"]),
             XMode::RefSelect => Prompt::new("Select a line object", Accept::POINT),
             XMode::RefAngle(_) => Prompt::new("Enter angle of xline", Accept::NUMBER).default("0"),
             XMode::Bisect => match self.bis.len() {
@@ -128,8 +128,8 @@ impl Interactive for XlineM2 {
                 _ => Prompt::new("Specify angle end point", Accept::POINT).base_opt(self.bis.first().copied()),
             },
             XMode::OffDist => {
-                let d = s.doc().map(|d| d.header.f64("OFFSETDIST", 1.0)).unwrap_or(1.0);
-                Prompt::new("Specify offset distance or", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 {
+                let d = s.try_doc().map(|d| d.header.f64("OFFSETDIST", 1.0)).unwrap_or(1.0);
+                Prompt::new("Specify offset distance", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 {
                     "Through".into()
                 } else {
                     format!("{d:.4}")
@@ -150,8 +150,8 @@ impl Interactive for XlineM2 {
             (_, Input::Enter) => Ok(Step::Done),
             (XMode::Two, Input::Keyword(k)) => {
                 self.mode = match k.as_str() {
-                    "Hor" => XMode::Fixed(0.0),
-                    "Ver" => XMode::Fixed(std::f64::consts::FRAC_PI_2),
+                    "Hor" => XMode::Fixed(s.input_ucs().rotation()),
+                    "Ver" => XMode::Fixed(s.input_ucs().rotation() + std::f64::consts::FRAC_PI_2),
                     "Ang" => XMode::AngAsk,
                     "Bisect" => XMode::Bisect,
                     _ => XMode::OffDist,
