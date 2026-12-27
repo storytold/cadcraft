@@ -12,7 +12,7 @@
 mod place;
 mod region;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -27,7 +27,10 @@ use serde_json::{Value, json};
 use super::super::blocks::{roomtag, wblock, xref};
 use super::super::curves::KW;
 use super::super::file::compare::rebase_drawing;
-use super::super::file::{drops_unknown, dwg_notes, io, lost_writing, new_folder, own_version, report_dwg_notes, report_lost, report_new_folder};
+use super::super::file::{
+    ImageOptions, drops_unknown, dwg_notes, io, lost_writing, new_folder, own_version, report_dwg_notes, report_lost, report_new_folder,
+    report_notes, write_noted,
+};
 use super::super::{CommandSpec, bad, str_param};
 use super::layout_name;
 use super::prompts::current_layout;
@@ -53,7 +56,7 @@ const MAX_LOOKED: usize = 50_000_000;
 pub(super) fn spec() -> CommandSpec {
     CommandSpec::new(CMD, "Export Layout to Model...", run)
         .menu(&["File", "Export Layout to Model..."])
-        .params("{path: .dwg or .dxf file to create, overwrite?: bool (default false: a file already there is left as it is and the call fails), name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], attached?: [xref names it still needs], leftOut?: {objects, viewports}}")
+        .params("{path: .dwg or .dxf file to create, overwrite?: bool (default false: a file already there is left as it is and the call fails), name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], attached?: [xref names it still needs], leftOut?: {objects, viewports}, warnings?}")
         .interactive(|_| Ok(Box::new(ExportM::default())))
         // It can open the new drawing, which is no edit of the one before.
         .noundo()
@@ -645,6 +648,11 @@ fn exported(src: &Drawing, name: &str) -> Result<(Drawing, Report)> {
     // goes on following that.
     let on_sheet: BTreeMap<Handle, Handle> = layout.entities.iter().map(|e| (e.handle, e.handle)).filter(|(h, _)| !through.contains(h)).collect();
     let mut out = out;
+    // What another program keeps with an object goes along with one that is the same as before. At
+    // another size, or as another kind of object (a viewport is its border), it isn't what that says.
+    let same = |e: &&Entity| on_sheet.contains_key(&e.handle) && layout.entities.get(e.handle).is_some_and(|was| was.kind == e.kind);
+    let same: BTreeSet<Handle> = out.iter().filter(same).map(|e| e.handle).collect();
+    Arc::make_mut(&mut w.foreign).keep_only(&same);
     wblock::relink(&mut out, &on_sheet);
     let mut new = wblock::with_objects(&w, out.into_iter());
     // The outlines, or the drawing's unit, are others now: the labels say what the sheet shows.
@@ -885,7 +893,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         rebase_drawing(&mut new, home.as_deref());
     }
     let hooks = io().ok_or_else(|| bad(CMD, "file formats are not available in this build"))?;
-    let bytes = (hooks.write)(&new, &path).map_err(|e| bad(CMD, e))?;
+    let (bytes, notes) = write_noted(hooks, &new, &path, ImageOptions::default()).map_err(|e| bad(CMD, e))?;
     let made_folder = new_folder(&path);
     store(CMD, &path, &bytes, overwrite)?;
 
@@ -911,6 +919,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             o.insert("leftOut".into(), json!({ "objects": report.lost_objects, "viewports": report.lost_viewports }));
         }
     }
+    report_notes(s, &mut r, notes);
     report_new_folder(s, &mut r, made_folder);
     let version = own_version(&new, &path);
     let lost = lost_writing(&new, &path, version);

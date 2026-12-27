@@ -825,3 +825,58 @@ fn a_reference_that_stays_attached_is_named() {
     assert_eq!((r.get("bound"), &r["attached"]), (None, &json!(["site"])), "{r}");
     assert!(s.log.iter().any(|l| l.contains("site") && l.contains("needs")), "{:?}", s.log);
 }
+
+/// What another program keeps with an object goes along with one that is the same in the new
+/// drawing. What a viewport shows is another size, or even another kind of object (the viewport
+/// itself is its border), so it doesn't take along what describes the original.
+#[test]
+fn only_the_sheets_own_objects_take_along_what_other_programs_keep() {
+    use cadcraft_engine::doc::RawTag;
+    use cadcraft_engine::doc::foreign::{Foreign, ForeignExtra, ForeignObject};
+    let mut s = session();
+    let model = run(&mut s, "circle", json!({ "center": [0, 0], "radius": 4 }));
+    let shown = viewport(&mut s, [1.0, 1.0], [6.0, 6.0], [0.0, 0.0], 0.5);
+    run(&mut s, "layout.set", json!({ "name": LAYOUT }));
+    let sheet = run(&mut s, "circle", json!({ "center": [9, 4], "radius": 1 }));
+    let handle = |v: &Value| Handle::parse_hex(v["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc_mut().unwrap();
+    let mut foreign = Foreign::clone(&d.foreign);
+    let tag = |code: i32, value: String| RawTag { code, value };
+    for h in [handle(&model), shown, handle(&sheet)] {
+        let (dictionary, record) = (d.new_handle(), d.new_handle());
+        foreign.entities.insert(h, ForeignExtra { xdict: Some(dictionary), ..Default::default() });
+        let entry =
+            vec![tag(5, dictionary.hex()), tag(330, h.hex()), tag(100, "AcDbDictionary".into()), tag(3, "SOME_DATA".into()), tag(360, record.hex())];
+        foreign.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".into(), tags: entry });
+        let data = vec![tag(5, record.hex()), tag(330, dictionary.hex()), tag(100, "AcDbXrecord".into()), tag(1, h.hex())];
+        foreign.objects.push(ForeignObject { handle: record, kind: "XRECORD".into(), tags: data });
+    }
+    d.foreign = foreign.into();
+    let dir = TempDir::new("export-layout-extras");
+    let (_, new) = export(&mut s, &dir, "a.dxf");
+    let with: Vec<&EntityKind> =
+        new.model.iter().filter(|e| new.foreign.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some())).map(|e| &e.kind).collect();
+    assert!(matches!(with.as_slice(), [EntityKind::Circle(c)] if (c.center.x - 9.0).abs() < 1e-9), "{with:?}");
+}
+
+/// An export says what a save says: other programs need the shape file of the soft insulation
+/// linetype, once an object of the sheet has it.
+#[test]
+fn the_export_warns_of_a_shape_file_other_programs_need() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    run(&mut s, "layout.set", json!({ "name": LAYOUT }));
+    let circle = run(&mut s, "circle", json!({ "center": [9, 4], "radius": 1 }));
+    let warns = |r: &Value| {
+        r["warnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains(cadcraft_engine::doc::library::SOFT_INSULATION_SHAPE_FILE))))
+    };
+    let before = run(&mut s, "exportlayout", json!({ "name": LAYOUT, "path": dir.path_str("before.dxf") }));
+    assert!(!warns(&before), "{before}");
+    run(&mut s, "linetype", json!({ "load": "*" }));
+    let circle = Handle::parse_hex(circle["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().modify_entity(circle, |e| e.common.linetype = "SOFT_INSULATION_100".into()).unwrap();
+    let r = run(&mut s, "exportlayout", json!({ "name": LAYOUT, "path": dir.path_str("after.dxf") }));
+    assert!(warns(&r), "{r}");
+}

@@ -1432,6 +1432,8 @@
 	Justify Text	文字对正
 	Number Text	文字编号
 	Change Text Case	更改文字大小写
+	Rotate Text in Place	原位旋转文字
+	Fit Text	调整文字宽度
 	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点
@@ -1565,3 +1567,5 @@ menu	View	视图
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
 	Layout from Template...	来自样板的布局...
+	Image	图像
+	Adjust...	调整...

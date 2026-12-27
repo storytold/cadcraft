@@ -22,6 +22,7 @@ mod dim_block_text;
 mod dim_marks_roundtrip;
 mod dim_text_below;
 mod dim_text_frame;
+mod dim_true_colours;
 mod dimassoc_angular_radial;
 mod dimassoc_header;
 mod dimstyle_vars_roundtrip;
