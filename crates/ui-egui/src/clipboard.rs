@@ -574,15 +574,12 @@ pub fn defer(app: &mut CadApp, id: &str, line: Option<&str>) -> bool {
 /// Run a held command, or `id` from a `Paste` event, without holding it again.
 fn run_now(app: &mut CadApp, p: Pending) {
     app.paste.running = true;
-    match p.line {
-        Some(line) => {
-            app.cmdline(&line);
-        }
-        None => {
-            app.cmd.buffer.clear();
-            app.start(p.id);
-        }
+    // A typed command keeps what has been typed since. Either way the command accepted is what
+    // runs, by its id: a routine of the typed alias's name may be visible by now.
+    if p.line.is_none() {
+        app.cmd.buffer.clear();
     }
+    app.start(p.id);
     app.paste.running = false;
 }
 

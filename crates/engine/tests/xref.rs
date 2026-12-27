@@ -11,7 +11,8 @@ use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{
-    Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, RawTag, TextStyle, XrefStatus,
+    Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Leader, Line, Linetype, MAX_BLOCK_DEPTH, MLeader,
+    MLeaderStyle, RawTag, Space, Table, TableCell, TableStyle, TextStyle, Viewport, XrefStatus,
 };
 use serde_json::json;
 
@@ -33,7 +34,7 @@ fn hooks() {
             cadcraft_io::read(b, name).map_err(|e| e.to_string())
         },
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
+        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
 }
 
@@ -252,6 +253,85 @@ fn reload_unload_path_and_detach() {
     assert!(s.execute("-xref", &json!({ "option": "reload", "names": "site" })).is_err(), "nothing left to reload");
 }
 
+/// A block of the drawing named like an xref in another case is not the xref: detaching the xref
+/// leaves the block's references, in the drawing and in its other blocks.
+#[test]
+fn detaching_an_xref_keeps_the_references_of_a_block_named_alike() {
+    hooks();
+    let dir = folder("detach-alike");
+    save(&site(), &dir.join("site.dxf"));
+    let mut s = Session::new();
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    open(&mut s, &host);
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("SITE".into(), Arc::new(Block::new("SITE")));
+    let insert = |name: &str| EntityKind::Insert(Insert { block: name.into(), ..Insert::default() });
+    d.add(&Space::Model, Common::default(), insert("SITE")).unwrap();
+    let mut plan = Block::new("Plan");
+    for name in ["SITE", "site"] {
+        plan.entities.push(Entity::new(d.new_handle(), insert(name)));
+    }
+    d.blocks.insert("Plan".into(), Arc::new(plan));
+
+    let list = s.execute("-xref", &json!({ "option": "?" })).unwrap();
+    assert_eq!(list["xrefs"][0]["references"], 2, "{list}");
+    s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let names = |st: &cadcraft_engine::doc::EntityStore| -> Vec<String> {
+        st.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).collect()
+    };
+    assert_eq!((names(&d.model), names(&d.blocks["Plan"].entities)), (vec!["SITE".to_string()], vec!["SITE".to_string()]));
+    assert!(!d.blocks.contains_key("site") && d.blocks.contains_key("SITE"));
+}
+
+/// Of two xrefs whose names differ only by case one shows at a time: reloading or unloading the other
+/// by its own name leaves the blocks of the one that shows, until that one is unloaded.
+#[test]
+fn an_xref_named_alike_does_not_take_the_blocks_of_the_loaded_one() {
+    hooks();
+    let dir = folder("alike-reload");
+    save(&site(), &dir.join("site.dxf"));
+    let mut other = site();
+    Arc::make_mut(other.blocks.get_mut("Tree").unwrap()).base = Vec3::new(7.0, 0.0, 0.0);
+    save(&other, &dir.join("other.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&[("SITE", "site.dxf"), ("site", "other.dxf")]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let tree = |s: &Session| s.doc().unwrap().block("SITE|Tree").map(|b| b.base.x);
+    assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (2, 0, Some(0.0)), "{:?}", s.log);
+    for option in ["reload", "unload"] {
+        s.execute("-xref", &json!({ "option": option, "names": "site", "exact": true })).unwrap();
+        assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (2, 0, Some(0.0)), "{option}");
+    }
+    assert!(s.log.iter().any(|m| m.contains("\"site\" not loaded: it differs only by case from \"SITE\"")), "{:?}", s.log);
+    s.execute("-xref", &json!({ "option": "unload", "names": "SITE", "exact": true })).unwrap();
+    s.execute("-xref", &json!({ "option": "reload", "names": "site", "exact": true })).unwrap();
+    assert_eq!((objects(&s, "SITE"), objects(&s, "site"), tree(&s)), (0, 2, Some(7.0)), "{:?}", s.log);
+}
+
+/// An xref can have two xrefs whose names differ only by case. Only the first loads, as in the host,
+/// and it keeps the blocks it brought.
+#[test]
+fn an_xref_with_two_xrefs_named_alike_loads_the_first() {
+    hooks();
+    let dir = folder("nested-case");
+    save(&site(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&[("part", "part.dxf")]), &host);
+    for second in ["gone.dxf", "site.dxf"] {
+        save(&host_with_paths(&[("SITE", "site.dxf"), ("site", second)]), &dir.join("part.dxf"));
+        let mut s = Session::new();
+        open(&mut s, &host);
+        assert!(s.doc().unwrap().blocks.contains_key("part|SITE|Tree"), "{second}: {:?}", s.log);
+        assert_eq!((status(&s, "part|SITE"), objects(&s, "part|SITE")), (Some(XrefStatus::Loaded), 2), "{second}");
+        assert_eq!((status(&s, "part|site"), objects(&s, "part|site")), (Some(XrefStatus::Unresolved), 0), "{second}");
+        let told = |m: &String| m.contains("nested xref \"site\" not loaded: it differs only by case from \"SITE\"");
+        assert!(s.log.iter().any(told), "{second}: {:?}", s.log);
+    }
+}
+
 #[test]
 fn missing_files_leave_the_host_intact() {
     hooks();
@@ -358,6 +438,9 @@ fn circular_and_deeply_nested_references_are_bounded() {
     open(&mut s, &dir.join("a.dxf"));
     assert_eq!(status(&s, "b"), Some(XrefStatus::Loaded));
     assert_eq!(objects(&s, "b|a"), 0, "the circular reference back to a isn't loaded");
+    // The cycle leaves no file missing, so a strict PUBLISH goes through (#4486).
+    let r = s.execute("publish", &json!({ "layouts": ["Model"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
     // A drawing can't reference itself.
     assert!(s.execute("xattach", &json!({ "path": "a.dxf", "name": "self" })).is_err());
 
@@ -784,6 +867,93 @@ fn xbind_block_reuses_an_equal_copy_across_commands_and_reopening() {
     assert!(s.doc().unwrap().block("site$2$Tree").is_some());
 }
 
+/// A block holding a table and a multileader binds with their styles, which nothing else brings: a
+/// copy naming the xref's own would lose them with the xref.
+#[test]
+fn xbind_block_brings_its_table_and_multileader_styles() {
+    hooks();
+    let dir = folder("xbind-block-styles");
+    let mut source = site();
+    source.text_styles.push(TextStyle { name: "Slant".into(), oblique: 12f64.to_radians(), ..TextStyle::default() });
+    source.mleader_styles.push(MLeaderStyle { name: "Arrow".into(), text_style: "Slant".into(), dogleg: 7.0, ..MLeaderStyle::metric() });
+    source.table_styles.push(TableStyle { name: "Grid".into(), margin: 3.0, ..TableStyle::metric() });
+    let mut notes = Block::new("Notes");
+    let table = |style: &str| {
+        EntityKind::Table(Table {
+            style: style.into(),
+            col_widths: vec![10.0],
+            row_heights: vec![5.0],
+            cells: vec![vec![TableCell::default()]],
+            ..Table::default()
+        })
+    };
+    let leader = EntityKind::MLeader(MLeader {
+        leaders: vec![vec![Vec3::ZERO]],
+        landing: Vec3::new(5.0, 5.0, 0.0),
+        dogleg: 7.0,
+        text: None,
+        style: "Arrow".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: Some(Insert { block: "Tree".into(), ..Insert::default() }),
+    });
+    // The file has no table style "Gone".
+    for kind in [table("Grid"), table("Gone"), leader] {
+        notes.entities.push(Entity::new(source.new_handle(), kind));
+    }
+    source.blocks.insert("Notes".into(), Arc::new(notes));
+    save(&source, &dir.join("site.dxf"));
+
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        let mut host = host_with(&[("site.dxf", false)]);
+        // The host's own styles, one pair with the names the copies would take first.
+        for name in ["Grid", "SITE$0$GRID"] {
+            host.table_styles.push(TableStyle { name: name.into(), margin: 9.0, ..TableStyle::metric() });
+        }
+        for name in ["Arrow", "SITE$0$ARROW"] {
+            host.mleader_styles.push(MLeaderStyle { name: name.into(), dogleg: 9.0, ..MLeaderStyle::metric() });
+        }
+        save(&host, &path);
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let bind = |s: &mut Session| {
+            let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Notes" })).unwrap();
+            let d = s.doc().unwrap();
+            (r["bound"].clone(), d.mleader_styles.len(), d.table_styles.len(), d.text_styles.len())
+        };
+        let first = bind(&mut s);
+        assert_eq!(first.0, json!(["site$0$Notes"]), "{ext}");
+        assert_eq!(bind(&mut s), first, "{ext}: nothing added");
+        s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        s.execute("insert", &json!({ "name": "site$0$Notes", "at": [50, 0] })).unwrap();
+        s.execute("qsave", &json!({})).unwrap();
+
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let d = s.doc().unwrap();
+        let names: Vec<String> = d
+            .block("site$0$Notes")
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Table(t) => Some(t.style.clone()),
+                EntityKind::MLeader(m) => Some(m.style.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&"site$1$Grid".into()) && names.contains(&"site$1$Arrow".into()), "{ext}: {names:?}");
+        let margin = |name: &str| d.table_styles.by_name(name).unwrap().margin;
+        assert_eq!([margin("site$1$Grid"), margin("Grid"), margin("site$0$Grid")], [3.0, 9.0, 9.0], "{ext}");
+        let arrow = |name: &str| d.mleader_styles.iter().find(|t| t.name.eq_ignore_ascii_case(name)).unwrap();
+        assert_eq!([arrow("Arrow").dogleg, arrow("site$0$Arrow").dogleg], [9.0; 2], "{ext}");
+        let arrow = arrow("site$1$Arrow");
+        assert_eq!((arrow.dogleg, arrow.text_style.as_str()), (7.0, "site$0$Slant"), "{ext}");
+        assert!(d.text_style("site$0$Slant").is_some(), "{ext}");
+    }
+}
+
 #[test]
 fn bind_makes_the_xref_part_of_the_drawing() {
     hooks();
@@ -1167,4 +1337,201 @@ fn a_large_xref_that_fits_frames_the_drawing_and_says_nothing() {
     assert!(v.height >= 500_000.0 && v.height * 1.5 >= 999_500.0, "{v:?}");
     assert!((v.center.x - 499_750.0).abs() < 1.0 && (v.center.y - 250_000.0).abs() < 1.0, "{v:?}");
     assert!(!s.log.iter().any(|m| m == TOO_LARGE), "{:?}", s.log);
+}
+
+/// PUBLISH names the xrefs its sheets lack (#4486): in the reply and `warnings`, per sheet, a nested
+/// one too; not one that loaded, was unloaded on purpose, is not on the sheets or is frozen there.
+#[test]
+fn publish_reports_the_xrefs_missing_from_its_sheets() {
+    hooks();
+    let dir = folder("publish-missing");
+    save(&site(), &dir.join("site.dxf"));
+    save(&site(), &dir.join("off.dxf"));
+    save(&host_with(&[("part.dxf", false)]), &dir.join("plan.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("gone.dxf", false), ("plan.dxf", false), ("site.dxf", false), ("off.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("-xref", &json!({ "option": "unload", "names": "off" })).unwrap();
+    // Layout1 shows the model through a viewport; Layout2 shows nothing of it.
+    let view = Viewport { width: 100.0, height: 100.0, view_height: 100.0, id: 2, ..Viewport::default() };
+    let vp = s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Default::default(), EntityKind::Viewport(view)).unwrap();
+
+    for single in [false, true] {
+        let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1", "Layout2"], "singlePdf": single })).unwrap();
+        let on = json!(["Model", "Layout1"]);
+        let expected = json!([
+            { "name": "gone", "path": "gone.dxf", "status": "Not Found", "sheets": on },
+            { "name": "plan|part", "path": null, "status": "Not Found", "sheets": on },
+        ]);
+        assert_eq!(r["missingXrefs"], expected, "singlePdf {single}");
+        let warnings = r["warnings"].to_string();
+        assert!(warnings.contains("gone") && warnings.contains("plan|part"), "{warnings}");
+    }
+    let r = s.execute("publish", &json!({ "layouts": ["Layout2"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]), "a sheet without the xrefs is complete");
+    assert!(r.get("warnings").is_none(), "{r}");
+
+    // Frozen in the viewport, the references are not on its sheet.
+    let sheet = s.doc_mut().unwrap().space_mut(&Space::Paper("Layout1".into())).unwrap();
+    sheet.modify(vp, |e| {
+        if let EntityKind::Viewport(v) = &mut e.kind {
+            v.frozen_layers.push("0".into());
+        }
+    });
+    let r = s.execute("publish", &json!({ "layouts": ["Layout1"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+}
+
+/// A nested xref whose reference is on a frozen layer of its parent is not on the sheet (#4486).
+#[test]
+fn publish_leaves_out_a_missing_nested_xref_on_a_frozen_layer() {
+    hooks();
+    let dir = folder("publish-frozen-nested");
+    let mut plan = host_with(&[("part.dxf", false)]);
+    plan.layers.push(Layer { name: "Refs".into(), ..Layer::default() });
+    let part = plan.model.iter().next().unwrap().handle;
+    plan.model.modify(part, |e| e.common.layer = "Refs".into());
+    save(&plan, &dir.join("plan.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("plan.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let frozen_layers = vec!["plan|Refs".into()];
+    let view = Viewport { width: 100.0, height: 100.0, view_height: 100.0, id: 2, frozen_layers, ..Viewport::default() };
+    s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Default::default(), EntityKind::Viewport(view)).unwrap();
+
+    // Frozen in the viewport only: missing from the model sheet, not from the layout.
+    let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1"] })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([{ "name": "plan|part", "path": null, "status": "Not Found", "sheets": ["Model"] }]));
+
+    s.doc_mut().unwrap().layers.iter_mut().find(|l| l.name == "plan|Refs").unwrap().frozen = true;
+    let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+}
+
+/// `strict` refuses before the first file is written, though the first sheet alone is complete.
+#[test]
+fn strict_publish_writes_nothing_when_an_xref_is_missing() {
+    hooks();
+    let dir = folder("publish-strict");
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("gone.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    for single in [false, true] {
+        let p = json!({ "path": dir.path_str("out/set.pdf"), "layouts": ["Layout1", "Model"], "singlePdf": single, "strict": true });
+        let e = s.execute("publish", &p).unwrap_err().to_string();
+        assert!(e.contains("gone (Not Found)"), "{e}");
+        assert!(!dir.join("out").exists(), "singlePdf {single}: nothing is written");
+    }
+    assert!(s.execute("publish", &json!({ "strict": "yes" })).unwrap_err().to_string().contains("strict"));
+
+    // Once the file is there and the xref reloaded, the same call publishes.
+    save(&site(), &dir.join("gone.dxf"));
+    s.execute("-xref", &json!({ "option": "reload", "names": "gone" })).unwrap();
+    let r = s.execute("publish", &json!({ "path": dir.path_str("set.pdf"), "layouts": ["Model"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+    assert!(dir.join("set-Model.pdf").is_file());
+}
+
+/// The names PUBLISH lists as missing from `sheet` of a new drawing that `draw` fills, where the
+/// xref `gone` has no file.
+fn missing_from(sheet: &str, draw: impl FnOnce(&mut Drawing)) -> Vec<String> {
+    hooks();
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut gone = Block::new("gone");
+    gone.xref_path = Some("gone.dxf".into());
+    gone.xref_status = XrefStatus::NotFound;
+    d.blocks.insert("gone".into(), Arc::new(gone));
+    draw(d);
+    let r = s.execute("publish", &json!({ "layouts": [sheet] })).unwrap();
+    r["missingXrefs"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Define block `name` with the single object `kind`.
+fn define(d: &mut Drawing, name: &str, kind: EntityKind) {
+    let mut b = Block::new(name);
+    b.entities.push(Entity::new(d.new_handle(), kind));
+    d.blocks.insert(name.into(), Arc::new(b));
+}
+
+/// A leader draws a built-in arrowhead whatever block its style override names, so an xref named
+/// only there is not on the sheet (#4486).
+#[test]
+fn publish_leaves_out_a_missing_xref_only_an_arrowhead_override_names() {
+    let missing = missing_from("Model", |d| {
+        let leader = Leader {
+            vertices: vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)],
+            arrow: true,
+            spline: false,
+            style: "Standard".into(),
+            overrides: json!({ "leaderArrowBlock": "gone" }).as_object().cloned().unwrap(),
+        };
+        define(d, "Note", EntityKind::Leader(leader));
+        d.add(&Space::Model, Common::default(), insert("Note", 0.0)).unwrap();
+    });
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// A viewport too degenerate to draw model space shows no xref of it (#4486).
+#[test]
+fn publish_leaves_out_what_only_an_unusable_viewport_would_show() {
+    for (width, view_height, expected) in [(100.0, 100.0, 1), (0.0, 100.0, 0), (100.0, 0.0, 0)] {
+        let missing = missing_from("Layout1", |d| {
+            d.add(&Space::Model, Common::default(), insert("gone", 0.0)).unwrap();
+            let view = Viewport { width, height: 100.0, view_height, id: 2, ..Viewport::default() };
+            d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(view)).unwrap();
+        });
+        assert_eq!(missing.len(), expected, "width {width}, view height {view_height}");
+    }
+}
+
+/// An xref nested deeper than blocks are drawn is not on the sheet, unless a shorter path leads to
+/// it as well (#4486).
+#[test]
+fn publish_leaves_out_a_missing_xref_past_the_nesting_limit() {
+    // `gone` inside `levels` nested blocks; `shortcut` inserts the innermost one directly too.
+    let nested = |levels: usize, shortcut: bool| {
+        missing_from("Model", |d| {
+            define(d, "N0", insert("gone", 0.0));
+            for i in 1..levels {
+                define(d, &format!("N{i}"), insert(&format!("N{}", i - 1), 0.0));
+            }
+            d.add(&Space::Model, Common::default(), insert(&format!("N{}", levels - 1), 0.0)).unwrap();
+            if shortcut {
+                d.add(&Space::Model, Common::default(), insert("N0", 0.0)).unwrap();
+            }
+        })
+    };
+    assert_eq!(nested(MAX_BLOCK_DEPTH - 1, false), ["gone"]);
+    assert!(nested(MAX_BLOCK_DEPTH, false).is_empty());
+    assert_eq!(nested(MAX_BLOCK_DEPTH, true), ["gone"]);
+}
+
+/// On a layer that is not plotted, a multileader is left out whole, block content included. A block
+/// reference there still plots what its block has on other layers, so its xref is missing (#4486).
+#[test]
+fn publish_follows_the_plot_flag_of_layers_as_the_plot_does() {
+    let content = Insert { block: "gone".into(), scale: Vec3::new(1.0, 1.0, 1.0), ..Insert::default() };
+    let note = MLeader {
+        leaders: Vec::new(),
+        landing: Vec3::ZERO,
+        dogleg: 0.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: Some(content.clone()),
+    };
+    let on_notes = |plot: bool, kind: EntityKind| {
+        missing_from("Model", |d| {
+            d.layers.push(Layer { name: "Notes".into(), plot, ..Layer::default() });
+            d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, kind).unwrap();
+        })
+    };
+    assert_eq!(on_notes(true, EntityKind::MLeader(note.clone())), ["gone"]);
+    assert!(on_notes(false, EntityKind::MLeader(note)).is_empty());
+    assert_eq!(on_notes(false, EntityKind::Insert(content)), ["gone"]);
 }

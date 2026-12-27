@@ -138,3 +138,40 @@ fn the_issue_repro_saves_every_associated_dimension_with_dimassoc() {
     assert_eq!(refs.len(), 2, "linear: both origins");
     assert!(refs.iter().all(|r| named(r, l3)), "linear: its line");
 }
+
+/// A hand-written standard association, with the end's stored pick beyond the start.
+#[test]
+fn an_imported_dimension_follows_line_edits_before_and_after_reopening() {
+    use cadcraft_engine::geom::Vec2;
+    let source = b"0\nSECTION\n2\nENTITIES\n\
+        0\nLINE\n5\nB1\n8\n0\n10\n8\n20\n6\n11\n48\n21\n6\n\
+        0\nDIMENSION\n5\nB2\n8\n0\n100\nAcDbDimension\n10\n48\n20\n16\n70\n33\n42\n40\n\
+        100\nAcDbAlignedDimension\n13\n8\n23\n6\n14\n48\n24\n6\n0\nENDSEC\n\
+        0\nSECTION\n2\nOBJECTS\n0\nDIMASSOC\n5\nB3\n100\nAcDbDimAssoc\n330\nB2\n90\n3\n\
+        1\nAcDbOsnapPointRef\n72\n13\n331\nB1\n10\n8\n20\n6\n\
+        1\nAcDbOsnapPointRef\n72\n1\n331\nB1\n10\n-15\n20\n6\n0\nENDSEC\n0\nEOF\n";
+    let check = |s: &Session, left, right, length: f64| {
+        let d = s.doc().unwrap();
+        let EntityKind::Dimension(dm) = &d.entity(Handle(0xB2)).unwrap().kind else { panic!("expected dimension") };
+        assert!(dm.p13.xy().dist(Vec2::new(left, 18.)) < 1e-8, "{:?}", dm.p13);
+        assert!(dm.p14.xy().dist(Vec2::new(right, 18.)) < 1e-8, "{:?}", dm.p14);
+        assert!((dm.measurement - length).abs() < 1e-8, "{}", dm.measurement);
+        assert!((cadcraft_engine::render::dimension_in(d, dm).measurement - length).abs() < 1e-8);
+    };
+    let mut s = Session::new();
+    s.open_drawing(cadcraft_io::read_dxf(source).unwrap(), "line.dxf", None);
+    s.execute("move", &json!({"handles":["B1"], "delta":[0,12]})).unwrap();
+    check(&s, 8., 48., 40.);
+    s.execute("scale", &json!({"handles":["B1"], "base":[8,18], "factor":1.5})).unwrap();
+    check(&s, 8., 68., 60.);
+
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["line.dxf", "line.dwg"] {
+        let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
+        let mut back = Session::new();
+        back.open_drawing(cadcraft_io::read(&bytes, name).unwrap(), name, None);
+        check(&back, 8., 68., 60.);
+        back.execute("scale", &json!({"handles":["B1"], "base":[68,18], "factor":2})).unwrap();
+        check(&back, -52., 68., 120.);
+    }
+}

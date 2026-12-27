@@ -276,6 +276,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         w.i(71, 0);
         h
     };
+    let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
     for s in &d.dim_styles {
         record_head(w, "DIMSTYLE", &th, "AcDbDimStyleTableRecord");
         w.s(2, &s.name);
@@ -334,13 +335,20 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         if s.annotative {
             annotative_xdata(w);
         }
-        if !newer.t.is_empty() {
+        let mut colors = v.as_object().map(dxf_ext::true_colors_xdata).unwrap_or_default();
+        if current.is_some_and(|c| std::ptr::eq(c, s)) {
+            colors.extend(dxf_ext::set_dim_colors_xdata(d, s));
+        }
+        if !newer.t.is_empty() || !colors.is_empty() {
             w.s(1001, dxf_ext::APP);
+        }
+        if !newer.t.is_empty() {
             w.s(1000, dxf_ext::DIMVARS_LIST);
             w.s(1002, "{");
             w.xdata(newer.t);
             w.s(1002, "}");
         }
+        w.xdata(colors);
     }
     w.s(0, "ENDTAB");
 }
@@ -366,6 +374,26 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
     w.s(0, "ENDSEC");
 
     seed_pos
+}
+
+/// The application a CLASS record (group 3) names when no application of its own registers the type.
+pub(crate) const GENERIC_APPLICATION: &str = "ObjectDBX Classes";
+
+/// The application that registers the class `name`, as the pinned DWG class table lists it. `None`
+/// for a class that names [`GENERIC_APPLICATION`], and in the DWG bridge's text, where every new
+/// record does.
+pub(crate) fn class_application(name: &str, bridge: bool) -> Option<&'static str> {
+    if bridge {
+        return None;
+    }
+    match name {
+        // The Imaging Support Module.
+        "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES" => Some("ISM"),
+        "MULTILEADER" => Some("ACDB_MLEADER_CLASS"),
+        "MLEADERSTYLE" => Some("ACDB_MLEADERSTYLE_CLASS"),
+        "WIPEOUT" | "WIPEOUTVARIABLES" => Some("WipeOut|ACAD Express Tool|www.autodesk.com"),
+        _ => None,
+    }
 }
 
 fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
@@ -416,10 +444,7 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         w.s(0, "CLASS");
         w.s(1, dxf_name);
         w.s(2, cpp);
-        // CLASS group 3 names the application that registers the type. Raster classes
-        // belong to the Imaging Support Module (ISM), as in the pinned DWG class table.
-        let raster = matches!(dxf_name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES");
-        w.s(3, if raster && !cx.bridge { "ISM" } else { "ObjectDBX Classes" });
+        w.s(3, class_application(dxf_name, cx.bridge).unwrap_or(GENERIC_APPLICATION));
         w.i(90, proxy);
         w.i(280, 0);
         w.i(281, i64::from(is_entity));
@@ -536,7 +561,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     w.s(2, if device.is_empty() || device.eq_ignore_ascii_case("None") { "none_device" } else { device });
     w.s(4, page.paper.replace(' ', "_"));
     w.s(6, "");
-    let (paper_w, paper_h, rotation) = plot_paper(page);
+    let (paper_w, paper_h, rotation) = cadcraft_render::paper::plot_paper(page);
     for (c, v) in [
         (40, page.margins_mm[0]),
         (41, page.margins_mm[1]),
@@ -1015,7 +1040,7 @@ fn page_setup_unchanged(s: &NamedPageSetup) -> bool {
 fn named_page(s: &NamedPageSetup) -> std::borrow::Cow<'_, PageSetup> {
     let Some(x) = &s.file else { return std::borrow::Cow::Borrowed(&s.page) };
     let (page, own) = (&s.page, &x.page);
-    let file_paper = own.file_paper.and_then(|kept| file_paper_for_page(page, kept)).or(page.file_paper);
+    let file_paper = own.file_paper.and_then(|kept| cadcraft_render::paper::file_paper_for_page(page, kept)).or(page.file_paper);
     let file_standard_scale = own.file_standard_scale.filter(|&kept| file_standard_fits(page, kept)).or(page.file_standard_scale);
     if page.file_plot_settings == own.file_plot_settings
         && page.file_plot_flags == own.file_plot_flags
@@ -1788,7 +1813,7 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
-/// `old_visual_styles`: whether visual styles in the layout from before 2013 are written.
+/// `old_visual_styles`: whether visual styles in the older layout from files before 2013 are written.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
@@ -2015,6 +2040,12 @@ pub(super) fn tags_kept_for(
 
     // BLOCK_RECORD
     let th = table_head(&mut w, "BLOCK_RECORD", 1 + ps_brs.len() + user_blocks.len() + dim_defs.len() + arrow_defs.len() + table_defs.len());
+    let array_records: HashMap<String, &str> = user_blocks
+        .iter()
+        .map(|(n, h, _)| (n, h))
+        .chain(dim_defs.iter().map(|(n, h, _)| (n, h)))
+        .map(|(n, h)| (n.to_ascii_uppercase(), h.as_str()))
+        .collect();
     let br_rec = |w: &mut W, h: &str, name: &str, layout: Option<&str>, blk: Option<&Block>| {
         w.s(0, "BLOCK_RECORD");
         w.s(5, h);
@@ -2049,7 +2080,7 @@ pub(super) fn tags_kept_for(
                 for item in &mut a2.replaced {
                     item.block = remap(&item.block);
                 }
-                w.xdata(dxf_ext::array_xdata(&a2));
+                w.xdata(dxf_ext::array_xdata(&a2, |n| array_records.get(&n.to_ascii_uppercase()).map(|h| h.to_string())));
             }
         }
     };
@@ -2250,64 +2281,11 @@ fn plot_settings_compatibility(tags: &mut Vec<Tag>, target: Version) {
     });
 }
 
-/// Paper size (groups 44, 45) and plot rotation (group 73) for a LAYOUT object. Page setups
-/// keep a portrait size and a landscape flag. The values read from the file are written back
-/// as they were while they still describe that size and orientation, whatever convention the
-/// program that wrote them follows. Otherwise a media whose name makes it wider than tall,
-/// such as `ISO_full_bleed_A3_(420.00_x_297.00_MM)`, gets its size in that order and the
-/// rotation relative to it, so readers that take the media's size from its name agree with
-/// groups 44 and 45 (#1463). Other media are written as before.
-fn plot_paper(page: &PageSetup) -> (f64, f64, i64) {
-    if let Some(kept) = page.file_paper.and_then(|kept| file_paper_for_page(page, kept)) {
-        return kept;
-    }
-    if media_is_landscape(&page.paper) {
-        let (short, long) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
-        (long, short, i64::from(!page.landscape))
-    } else {
-        (page.width_mm, page.height_mm, i64::from(page.landscape))
-    }
-}
-
-/// Keep a paper size and rotation as the file stored them (groups 44, 45, 73) when they still
-/// describe the page. For a saved half-turn, also accept the plotter's paper tolerance, but
-/// write the current size in the file's dimension order rather than restoring the old size.
-fn file_paper_for_page(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> Option<(f64, f64, i64)> {
-    let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
-    let landscape = matches!(rotation, 1 | 3) != (w > h);
-    if same(w.min(h), page.width_mm) && same(w.max(h), page.height_mm) && landscape == page.landscape {
-        Some((w, h, rotation))
-    } else if crate::pdf::saved_half_turn_fits(page, (w, h, rotation)) {
-        let (short, long) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
-        if short == long {
-            // Equal sides cannot carry the old dimension order: encode the orientation in
-            // the rotation itself, keeping the half-turn.
-            return Some((short, long, if page.landscape { 3 } else { 2 }));
-        }
-        Some(if w > h { (long, short, rotation) } else { (short, long, rotation) })
-    } else {
-        None
-    }
-}
-
 /// Whether a standard scale as a file chose it (`file_standard_scale`: code, scale read with it)
 /// still stands for `page`'s scale.
 fn file_standard_fits(page: &PageSetup, (_, kept): (i64, f64)) -> bool {
     let scale = if page.scale.is_finite() && page.scale > 0.0 { page.scale } else { 1.0 };
     !page.scale_to_fit && kept == scale
-}
-
-/// Whether a media name ends in a size wider than tall, like `… (420.00 x 297.00 MM)`.
-fn media_is_landscape(paper: &str) -> bool {
-    let name = paper.replace('_', " ");
-    let Some(open) = name.rfind('(') else { return false };
-    let mut sides = name[open + 1..].splitn(2, ['x', 'X', '×']);
-    let num = |s: Option<&str>| {
-        let s = s?.trim_start();
-        let end = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
-        s[..end].parse::<f64>().ok()
-    };
-    matches!((num(sides.next()), num(sides.next())), (Some(w), Some(h)) if w > h)
 }
 
 /// DXF Reference group 91 of CLASS records, the instance count, which came with the 2004 format.
@@ -2385,12 +2363,13 @@ fn add_class_instance_counts(tags: &mut Vec<Tag>, target: Version) {
 fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, String>) {
     // Overlays add bit 8. Keys are the names blocks are written under (after
     // any layout-collision rename), so the path lands on the renamed record,
-    // not on a layout holding the original name.
+    // not on a layout holding the original name, and as spelled there, so it does
+    // not land on a block whose name differs only in case (#5134).
     let xrefs: HashMap<String, (&str, i64)> = d
         .blocks
         .values()
         .filter_map(|b| {
-            let out = block_renames.get(&b.name.to_ascii_uppercase()).map(|n| n.to_ascii_uppercase()).unwrap_or_else(|| b.name.to_ascii_uppercase());
+            let out = block_renames.get(&b.name.to_ascii_uppercase()).cloned().unwrap_or_else(|| b.name.clone());
             Some((out, (b.xref_path.as_deref()?, if b.xref_overlay { 12 } else { 4 })))
         })
         .collect();
@@ -2402,7 +2381,7 @@ fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, Str
     for t in tags.iter_mut() {
         match (t.code, block) {
             (0, _) => block = (t.str() == "BLOCK").then_some(None),
-            (2, Some(None)) => block = Some(xrefs.get(&t.str().to_ascii_uppercase()).copied()),
+            (2, Some(None)) => block = Some(xrefs.get(&t.str()).copied()),
             (70, Some(Some((_, flags)))) => *t = Tag::i(70, t.i64() | flags),
             (1, Some(Some((p, _)))) => *t = Tag::s(1, p),
             _ => {}

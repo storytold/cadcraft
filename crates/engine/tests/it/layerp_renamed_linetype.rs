@@ -1,5 +1,5 @@
-//! LAYERP and LAYUNISO put a layer back on its linetype under the name the linetype has now, not
-//! the one it had when the layers were copied (#4776).
+//! LAYERP puts a layer back on its linetype under the name the linetype has now, not the one it had
+//! when the layers were copied (#4776). LAYUNISO leaves the linetype as it is.
 
 use cadcraft_engine::Session;
 use serde_json::json;

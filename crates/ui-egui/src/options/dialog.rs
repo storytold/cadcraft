@@ -51,13 +51,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         .default_pos(center)
         .show(ctx, |ui| {
             ui.set_width(WIDTH);
-            ui.horizontal_wrapped(|ui| {
+            let bar = ui.horizontal_wrapped(|ui| {
                 for (id, label) in TABS {
                     if ui.selectable_label(tab == id, crate::i18n::t(label)).clicked() {
                         next_tab = Some(id);
                     }
                 }
             });
+            let current = TABS.iter().position(|(id, _)| *id == tab).unwrap_or(0);
+            if let Some(to) = crate::tab_wheel::turned_to(ui, bar.response.rect, current, TABS.len()) {
+                next_tab = TABS.get(to).map(|(id, _)| *id);
+            }
             ui.separator();
             ui.add_space(4.0);
             let top = ui.cursor().top();

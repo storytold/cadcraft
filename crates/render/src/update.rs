@@ -8,14 +8,26 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::pipeline::build_model_objects;
+use super::relayered::Relayered;
 use super::{
     Bounds2, DPrim, DisplayList, Drawing, Entity, Kind, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, Options, Vec2,
     point,
 };
-use cadcraft_doc::Space;
+use cadcraft_doc::{Header, Space};
 
 /// Block contents counted in a list cut at [`MAX_BLOCK_EXPANSION`] at which it is built whole again.
 const MAX_CUT_EXPANSION: usize = 4 * MAX_BLOCK_EXPANSION;
+
+/// What [`rebuild_changed`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Updated {
+    /// The list is that of the edited drawing now.
+    Yes,
+    /// It was already: nothing the list shows has changed.
+    Same,
+    /// The list is as it was, and not that of the edited drawing: everything has to be built.
+    No,
+}
 
 /// Bring `list`, built of `before` with `opts`, up to date with `after`: it becomes what
 /// [`crate::build`] makes of `after`. `view_height` is the height a build would be given now
@@ -26,33 +38,44 @@ const MAX_CUT_EXPANSION: usize = 4 * MAX_BLOCK_EXPANSION;
 /// ([`DisplayList::truncated`]) the changed objects are drawn up to the limit, and what an unchanged
 /// object lacked it still lacks until the next build, even when objects that went make room for it.
 ///
-/// False, and the list as it was, when the edit reaches past the objects it changed (a layer, a
-/// style, a block or a drawing variable changed, or the drawing order), so that everything has to
-/// be built.
-pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing, space: &Space, opts: &Options, view_height: f64) -> bool {
+/// Layers that changed are taken in too: the objects drawn with them are built. When that is most
+/// of the drawing, or the edit reaches past the objects it changed (a style, a block or a drawing
+/// variable changed, or the drawing order), everything has to be built.
+pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing, space: &Space, opts: &Options, view_height: f64) -> Updated {
     if *space != Space::Model || opts.plot_style_table.is_some() || opts.view_twist != 0.0 {
-        return false;
+        return Updated::No;
     }
     let plot = !(list.prim_layers.is_empty() && list.texts.is_empty() && list.pens.is_empty());
     if plot || list.sheet.is_some() || !same_surroundings(before, after) {
-        return false;
+        return Updated::No;
     }
     // Points sized by the view height were drawn for another one.
     let sized_by_view = after.header.f64("PDSIZE", 0.0) <= 0.0 && point::sized(after.header.i64("PDMODE", 0));
     if sized_by_view && !(opts.view_height > 0.0 && opts.view_height == view_height) {
-        return false;
+        return Updated::No;
     }
     // A run drawn continuous past a dash limit is not marked, so what goes can't be taken off their
     // count, and a build may have dashes for it now.
     if list.undashed > 0 {
-        return false;
+        return Updated::No;
     }
     // Block contents are counted afresh by a full build now and then: a list cut at the limit can
     // hold more of them after an edit, whose objects have the whole limit to themselves.
     if list.truncated && list.expanded >= MAX_CUT_EXPANSION {
-        return false;
+        return Updated::No;
     }
-    let Some(changes) = Changes::between(list, before, after) else { return false };
+    let relayered = Relayered::between(before, after);
+    // Hiding layers makes room in a list cut at a limit for what was left out of it.
+    if list.truncated && !relayered.is_empty() {
+        return Updated::No;
+    }
+    let Some(changes) = Changes::between(list, before, after, &relayered) else { return Updated::No };
+    if changes.at.is_empty() {
+        return Updated::Same;
+    }
+    if !relayered.is_empty() && changes.build.len() > after.model.len() / 4 * 3 {
+        return Updated::No;
+    }
     let fresh = build_model_objects(after, &changes.build, opts);
     // The most the list can hold now, so that it stays within the limits of a build.
     let points = [&list.verts, &list.tris, &fresh.verts, &fresh.tris].iter().map(|v| v.len()).sum::<usize>();
@@ -63,15 +86,15 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     // Dashes are counted as block contents are: those of the objects that went still count.
     let dash_elements = list.dash_elements.saturating_add(fresh.dash_elements);
     if opts.cancelled() || !fits || fresh.undashed > 0 || dash_elements > MAX_DASH_ELEMENTS {
-        return false;
+        return Updated::No;
     }
-    let Some(splices) = changes.splices(&fresh) else { return false };
+    let Some(splices) = changes.splices(&fresh) else { return Updated::No };
     if !apply(list, &fresh, splices) {
-        return false;
+        return Updated::No;
     }
     list.expanded = expanded;
     list.dash_elements = dash_elements;
-    true
+    Updated::Yes
 }
 
 /// Whether everything an unchanged object of model space is drawn from, other than itself, is the
@@ -81,7 +104,8 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
     let Drawing {
         header,
         foreign: _,
-        layers,
+        // Compared by [`Relayered`].
+        layers: _,
         linetypes,
         text_styles,
         dim_styles,
@@ -125,8 +149,7 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
         && rasters.same_as(&b.rasters)
         && blocks.len() == b.blocks.len()
         && blocks.iter().zip(b.blocks.iter()).all(|((n, x), (m, y))| Arc::ptr_eq(x, y) && n == m)
-        && *header == b.header
-        && *layers == b.layers
+        && draws_alike(header, &b.header)
         && *linetypes == b.linetypes
         && *text_styles == b.text_styles
         && *dim_styles == b.dim_styles
@@ -137,6 +160,18 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
         && *hidden_objects == b.hidden_objects
         && *proxy_layers == b.proxy_layers
         && *proxy_linetypes == b.proxy_linetypes
+}
+
+/// The drawing variables the canvas shows nothing of: the properties of objects drawn from now on,
+/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back. Making another
+/// layer current sets two of them.
+const NOT_DRAWN: [&str; 9] =
+    ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO", "CECOLOR", "CELTSCALE", "CELTYPE", "CELWEIGHT", "CETRANSPARENCY", "CLAYER", "HANDSEED"];
+
+/// Whether the variables an object may be drawn with are the same in both headers.
+fn draws_alike(a: &Header, b: &Header) -> bool {
+    let drawn = |(name, _): &(&String, _)| !NOT_DRAWN.contains(&name.as_str());
+    a.vars.iter().filter(drawn).eq(b.vars.iter().filter(drawn))
 }
 
 /// What an edit changed, in drawing order.
@@ -150,7 +185,7 @@ struct Changes<'a> {
 impl<'a> Changes<'a> {
     /// `None` when objects the two drawings share are in another order, or when `list` does not
     /// hold the objects of `before` one after the other.
-    fn between(list: &DisplayList, before: &Drawing, after: &'a Drawing) -> Option<Self> {
+    fn between(list: &DisplayList, before: &Drawing, after: &'a Drawing, relayered: &Relayered) -> Option<Self> {
         let mut out = Changes { build: Vec::new(), at: Vec::new() };
         let (mut old, mut new) = (before.model.iter().peekable(), after.model.iter().peekable());
         let mut prims = list.prims.iter().enumerate().peekable();
@@ -167,7 +202,7 @@ impl<'a> Changes<'a> {
         loop {
             match (old.peek(), new.peek()) {
                 (None, None) => break,
-                (Some(o), Some(n)) if Arc::ptr_eq(o, n) => {
+                (Some(o), Some(n)) if Arc::ptr_eq(o, n) && !relayered.redraws(n) => {
                     next = drawn(o.handle).end;
                     old.next();
                     new.next();

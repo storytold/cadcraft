@@ -22,6 +22,7 @@ mod dim_block_text;
 mod dim_marks_roundtrip;
 mod dim_text_below;
 mod dim_text_frame;
+mod dim_true_colours;
 mod dimassoc_angular_radial;
 mod dimassoc_header;
 mod dimstyle_vars_roundtrip;
@@ -79,6 +80,7 @@ mod layout_plot_settings;
 mod layout_plot_window;
 mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
+mod line_end_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
@@ -144,6 +146,7 @@ mod split_entities_section;
 mod style_typeface;
 mod svg_arc_budget;
 mod svg_ellipse_transform_axis;
+mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
 mod table_header_row;

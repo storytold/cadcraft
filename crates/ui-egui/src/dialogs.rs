@@ -61,6 +61,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "units" => units(app, ctx, &mut open),
         "saveas" => crate::saveas::dialog(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
+        "imageadjust" => crate::imagedlg::dialog(app, ctx, &mut open),
         "rename" => crate::renamedlg::dialog(app, ctx, &mut open),
         "array" => {
             crate::arraydlg::dialog(app, ctx, &mut open);
@@ -74,6 +75,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "publish" => crate::exchange::publish_dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
+        "exportsvg" => crate::exchange::svg_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
         "attedit" => crate::attedit::dialog(app, ctx, &mut open),
         "bedit" => crate::bedit::dialog(app, ctx, &mut open),
