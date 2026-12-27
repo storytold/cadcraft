@@ -9,7 +9,7 @@ use super::{
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
 use crate::cmd::modify::Erased;
-use crate::cmd::own_undo::Watch;
+use crate::cmd::own_undo::{REFUSED, Watch};
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
@@ -878,6 +878,10 @@ pub(super) struct PeditM {
     /// The straight polyline a single spline was turned into, so Undo does not write the spline
     /// back over a later edit of that polyline.
     converted: Option<LwPolyline>,
+    /// The polyline as the last input left it: a different one now was edited outside the command.
+    left: Option<std::sync::Arc<Entity>>,
+    /// Steps were given up because of an outside edit.
+    outdated: bool,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
@@ -935,6 +939,28 @@ impl PeditM {
             EntityKind::LwPolyline(p) => Some(p.clone()),
             _ => None,
         }
+    }
+    /// Keep what this input leaves. A polyline that is gone keeps its last state: brought back as
+    /// it was, its steps still fit.
+    fn leave(&mut self, s: &Session) {
+        if let Some(e) = self.h.and_then(|h| s.try_doc()?.entity(h)) {
+            self.left = Some(e.clone());
+        }
+    }
+    /// After an edit of the polyline from outside, the steps and the vertices saved before it no
+    /// longer fit: Undo and Decurve would write them over that edit.
+    fn drop_outdated(&mut self, s: &Session) {
+        let (Some(left), Some(now)) = (&self.left, self.h.and_then(|h| s.try_doc()?.entity(h))) else { return };
+        if left.handle != now.handle || left.kind == now.kind {
+            return;
+        }
+        self.outdated |= !self.history.is_empty();
+        // Undo compares the polyline itself before it puts back a converted spline.
+        self.history.retain(|(k, _)| matches!(k, EntityKind::Spline(_)));
+        self.split_off.clear();
+        self.joined.clear();
+        // Decurve goes back to the polyline as that edit left it.
+        self.original = self.poly(s).map(|p| p.vertices);
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
         if let Some(h) = self.h
@@ -995,6 +1021,7 @@ impl Interactive for PeditM {
                 }
                 _ => {}
             }
+            self.leave(s);
         }
         Ok(Step::Continue)
     }
@@ -1039,6 +1066,7 @@ impl Interactive for PeditM {
         }
     }
     fn before_input(&mut self, s: &Session) {
+        self.drop_outdated(s);
         // Decurve must not write old vertices over a polyline that was edited outside.
         if let (Some(left), Ok(st)) = (self.mwatch.left(), s.state()) {
             self.morig.retain(|h, _| left.entity(*h).map(|e| &e.kind) == st.doc.entity(*h).map(|e| &e.kind));
@@ -1048,6 +1076,7 @@ impl Interactive for PeditM {
         }
     }
     fn after_input(&mut self, s: &Session) {
+        self.leave(s);
         // Holding the drawing makes the next edit copy it: only when there is something to guard.
         if !self.mundo.is_empty() || !self.morig.is_empty() {
             self.mwatch.leave(s);
@@ -1186,6 +1215,9 @@ impl Interactive for PeditM {
                             && !joined.can_all_return(s)?
                         {
                             return Err(other("An object that was joined cannot come back, so the Join is kept."));
+                        }
+                        if at == 0 && self.outdated {
+                            s.echo(REFUSED);
                         }
                         self.undo_split(s)?;
                         if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {

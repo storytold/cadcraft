@@ -247,3 +247,105 @@ fn pedit_multiple_decurve_still_restores_after_an_edit_elsewhere() {
     s.cmdline("D").unwrap();
     assert!(vertices(&s, h).len() < fitted, "the vertices Fit added are gone");
 }
+
+/// One polyline in PEDIT, after a step.
+fn one_polyline(s: &mut Session, step: &str) -> Handle {
+    typed(s, &["PLINE 0,0 10,0 10,10 20,10", "", "PEDIT 5,0", step]);
+    s.doc().unwrap().model.iter().next().unwrap().handle
+}
+
+fn move_up(s: &mut Session, h: Handle) {
+    s.execute("move", &json!({ "handles": [h.hex()], "delta": [0, 100] })).unwrap();
+}
+
+#[test]
+fn pedit_undo_does_not_take_back_an_outside_edit_of_the_polyline() {
+    for step in ["F", "S", "C"] {
+        let mut s = session(&[]);
+        let h = one_polyline(&mut s, step);
+        move_up(&mut s, h);
+        assert_refused(&mut s, h);
+        undoes_a_later_step(&mut s, &["R"]);
+        assert_refused(&mut s, h);
+    }
+}
+
+/// An expression typed at PEDIT's prompt runs before its value answers the prompt.
+#[test]
+fn pedit_undo_does_not_take_back_an_edit_by_an_expression_at_its_prompt() {
+    cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
+        groups: cadcraft_io::entity_groups,
+        entity: cadcraft_io::entity_from_groups,
+    });
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "F");
+    let edit = format!(r#"(progn (setq d (entget (handent "{}"))) (entmod (subst '(10 -7.0 3.0) (assoc 10 d) d)) "U")"#, h.hex());
+    s.cmdline(&edit).unwrap();
+    let v = vertices(&s, h);
+    assert_eq!((v[0].p.x, v[0].p.y), (-7.0, 3.0), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.starts_with("Cannot undo")), "{:?}", s.log);
+}
+
+#[test]
+fn pedit_undo_goes_on_after_a_transparent_command() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "S");
+    s.cmdline("'SETVAR LTSCALE 2").unwrap();
+    s.cmdline("U").unwrap();
+    assert_eq!(vertices(&s, h).len(), 4, "{:?}", s.log);
+    assert_eq!(s.doc().unwrap().header.f64("LTSCALE", 0.0), 2.0, "the setting stays");
+}
+
+#[test]
+fn pedit_undo_and_decurve_still_work_after_an_edit_elsewhere() {
+    for back in ["U", "D"] {
+        let mut s = session(&[]);
+        let h = one_polyline(&mut s, "S");
+        let line = outside(&mut s);
+        s.cmdline(back).unwrap();
+        assert_eq!(vertices(&s, h).len(), 4, "{back} gives back the vertices");
+        assert!(s.doc().unwrap().entity(line).is_some(), "the outside edit stays");
+    }
+}
+
+#[test]
+fn pedit_decurve_keeps_an_outside_move() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "F");
+    move_up(&mut s, h);
+    s.cmdline("D").unwrap();
+    let moved = vertices(&s, h);
+    assert!(moved.iter().all(|v| v.p.y > 50.0 && v.bulge == 0.0), "straight, where it was moved: {moved:?}");
+    // From here on Decurve goes back to the polyline as it was moved.
+    typed(&mut s, &["S", "D"]);
+    assert_eq!(vertices(&s, h), moved);
+}
+
+#[test]
+fn pedit_decurve_keeps_a_move_made_before_the_first_option() {
+    let mut s = session(&[]);
+    typed(&mut s, &["PLINE 0,0 10,0 10,10 20,10", ""]);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    move_up(&mut s, h);
+    s.cmdline("D").unwrap();
+    assert!(vertices(&s, h).iter().all(|v| v.p.y > 50.0), "{:?}", vertices(&s, h));
+}
+
+#[test]
+fn pedit_undo_does_not_bring_back_a_polyline_erased_from_outside() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "S");
+    let splined = (**s.doc().unwrap().entity(h).unwrap()).clone();
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    for option in ["U", "D"] {
+        let _ = s.cmdline(option);
+        assert!(s.doc().unwrap().entity(h).is_none(), "{option} leaves it erased");
+        assert!(s.running.is_some(), "the command keeps running");
+    }
+    // Brought back as it was, its steps still fit.
+    s.doc_mut().unwrap().model.push(splined);
+    s.cmdline("U").unwrap();
+    assert_eq!(vertices(&s, h).len(), 4);
+}
