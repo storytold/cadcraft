@@ -232,14 +232,18 @@ const PLOT_STYLE_ROLE: &[&str] = &["NOD/ACAD_PLOTSTYLENAME"];
 /// keeps what is outside its working set as it is (its guard looks at objects, not at the material
 /// dictionary, the layers, the saved layer states or the current UCS names and UCS Previous
 /// histories) and REFCLOSE Discard is no rollback. A rename there would commit in part, so it is
-/// refused until the editor is closed.
+/// refused until the editor is closed. (A UCS rename is allowed in the Block Editor on the current
+/// drawing, which saves the whole editor drawing.)
 fn drawing_wide_refusal(s: &Session, table: &str) -> Option<String> {
     let what = match table {
         "material" => "Materials",
         "ucs" => "UCSs",
         _ => "Plot styles",
     };
-    if let Some(block) = s.state().ok().and_then(|st| st.block_editor()) {
+    // A UCS rename is split only by a block definition's editor (it puts the host's layouts back over
+    // its copy); BEDIT on the current drawing saves the whole editor drawing, so it is no boundary.
+    let partial = |st: &crate::DocState| table != "ucs" || st.edited_key().is_some();
+    if let Some(block) = s.state().ok().filter(|st| partial(st)).and_then(|st| st.block_editor()) {
         return Some(format!(
             "{what} cannot be renamed while the Block Editor is open (editing \"{block}\"): the rename is drawing-wide; close it first (BCLOSE)."
         ));

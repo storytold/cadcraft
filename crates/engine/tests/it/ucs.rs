@@ -841,6 +841,27 @@ fn a_ucs_rename_is_refused_in_the_block_editor_and_during_refedit() {
     assert_eq!(s.doc().unwrap().header.str("UCSNAME", ""), "PLOT");
 }
 
+/// BEDIT on the current drawing saves the whole editor drawing back, so a UCS rename there is not
+/// split: it is allowed, and saving and closing keep the new name everywhere.
+#[test]
+fn a_ucs_rename_is_allowed_in_the_block_editor_on_the_current_drawing() {
+    let mut s = session();
+    turned(&mut s);
+    typed(&mut s, &["ucs na s SITE"]);
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    s.execute("layout.set", &json!({"name": &layout})).unwrap();
+    turned(&mut s);
+    typed(&mut s, &["ucs na r SITE"]);
+    s.execute("bedit", &json!({"name": "<Current Drawing>"})).unwrap();
+    s.execute("rename", &json!({"table": "ucs", "from": "SITE", "to": "PLOT"})).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({"save": true})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.ucss.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["PLOT"]);
+    assert_eq!(d.header.str("UCSNAME", ""), "PLOT");
+    assert_eq!(cadcraft_engine::ucs::current(d, &Space::Paper(layout)).1, "PLOT");
+}
+
 /// The origin prompt offers the origin in the UCS's own terms (0,0,0), so Enter, or the default
 /// typed back, keeps the origin.
 #[test]
