@@ -14,7 +14,7 @@ use cadcraft_geom::Vec2;
 
 use crate::prompt::{Accept, Input, Prompt};
 use crate::snap::{SnapHit, mode};
-use crate::{Result, Session};
+use crate::{EnteredZ, Result, Session};
 
 /// The most modifiers pending at once (bounds hostile scripts such as `FROM FROM FROM …`).
 const MAX_FRAMES: usize = 32;
@@ -76,7 +76,7 @@ pub enum Frame {
     /// `FROM`: the base point once given, then the offset point.
     From { base: Option<Vec2> },
     /// `M2P`/`MTP`: the first point once given (with its Z), then the second.
-    Mid { first: Option<Vec2>, z: Option<f64> },
+    Mid { first: Option<Vec2>, z: EnteredZ },
     /// A point filter: the point to take `keep` from once given, then the rest.
     Filter { keep: Axes, first: Option<Vec2> },
     /// `<a`: the next point lies on the line through `base` in direction `dir` (a unit vector).
@@ -243,7 +243,7 @@ impl Session {
         let b = b.to_ascii_lowercase();
         match b.as_str() {
             "from" | "fro" => Some(Frame::From { base: None }),
-            "m2p" | "mtp" => Some(Frame::Mid { first: None, z: None }),
+            "m2p" | "mtp" => Some(Frame::Mid { first: None, z: EnteredZ::default() }),
             "tt" => Some(Frame::TempTrack),
             // TK, or TRACKING from three letters (TRA, TRACK).
             "tk" => Some(Frame::Track { last: None }),
@@ -409,7 +409,7 @@ impl Session {
                 Frame::Mid { first: Some(f), z } => {
                     p = (f + p) * 0.5;
                     // Midway in Z too: between two snapped levels, or typed `x,y,z` points.
-                    self.point_z = z.or(self.point_z).map(|_| (z.unwrap_or(0.0) + self.point_z()) * 0.5);
+                    self.point_z = EnteredZ { z: (z.z + self.point_z.z) * 0.5, given: z.given && self.point_z.given };
                 }
                 Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
@@ -430,7 +430,7 @@ impl Session {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h).map(|()| Took::Nothing),
                         Some(h) => {
                             // The Z of what it snapped to, as for a snapped pick (OSNAPZ-aware).
-                            self.point_z = h.viewport.is_none().then(|| self.snap_z(&h));
+                            self.point_z = if h.viewport.is_none() { self.snap_z(&h) } else { EnteredZ::default() };
                             p = h.point;
                         }
                         None => {

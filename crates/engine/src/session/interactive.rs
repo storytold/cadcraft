@@ -1,4 +1,4 @@
-use crate::DisplayOnly;
+use crate::{DisplayOnly, EnteredZ};
 
 use super::{
     Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Space,
@@ -449,17 +449,17 @@ impl Session {
         // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
         // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
         // picked through a layout viewport stays at z = 0.
-        self.point_z = (hit.viewport.is_none() && hit.mode != 0).then(|| self.snap_z(&hit));
+        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { EnteredZ::default() };
         let result = self.input(hit.input());
-        self.point_z = None;
+        self.point_z = EnteredZ::default();
         self.picked_viewport = previous;
         result
     }
 
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
     /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
-    /// with OSNAPZ on.
-    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> f64 {
+    /// with OSNAPZ on. It is not `given` when the object holds no Z that can be read.
+    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> EnteredZ {
         let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
         let on_source = || {
             let d = self.doc().ok()?;
@@ -474,8 +474,9 @@ impl Session {
             };
             z.filter(|z| z.is_finite())
         };
-        let z = if self.settings.osnapz { elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
-        if z.is_finite() { z } else { 0.0 }
+        let own = if self.settings.osnapz { Some(elevation) } else { on_source().or_else(|| cmd::inquiry::found_z(self, hit.point)) };
+        let z = own.unwrap_or(elevation);
+        EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given: own.is_some() }
     }
 
     /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
@@ -495,13 +496,14 @@ impl Session {
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
     pub fn point_z(&self) -> f64 {
-        self.point_height().unwrap_or(0.0)
+        self.point_z.z
     }
 
     /// [`Session::point_z`], or `None` for a point given without a height: picked in empty space,
-    /// or typed as `x,y`. A typed or snapped height of 0 is `Some(0.0)`.
+    /// typed as `x,y`, or snapped to an object that holds none. A typed or snapped height of 0 is
+    /// `Some(0.0)`.
     pub(crate) fn point_height(&self) -> Option<f64> {
-        self.point_z
+        self.point_z.given.then_some(self.point_z.z)
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last

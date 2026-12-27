@@ -1,8 +1,9 @@
 //! ALIGN takes the heights of its points.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Line, LwPolyline};
+use cadcraft_engine::doc::{EntityKind, Line, LwPolyline, Space};
 use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_engine::snap;
 use serde_json::{Value, json};
 
 /// A line from 0,0,2 to 12,0,11.
@@ -94,7 +95,10 @@ fn a_point_without_a_height_leaves_the_objects_at_theirs() {
         ("0,0,5 20,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
         ("0,0,5 20,0,5 10,0,5 20,10\n\nN\n", [[20.0, 0.0, 5.0], [20.0, 10.0, 5.0]]),
         ("0,0 20,0 10,0 20,20\n\nY\n", [[20.0, 0.0, 5.0], [20.0, 20.0, 5.0]]),
+        ("0,0,5 M2P 0,0 40,0,5\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
+        ("0,0,5 FROM 10,0,5 @10,0,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
         // Given, a height of 0 counts.
+        ("0,0,5 @20,0,-5\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
         ("0,0,5 20,0,0\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
     ];
     for (typed, want) in cases {
@@ -147,4 +151,21 @@ fn align_names_the_objects_that_keep_their_height() {
     let sp = s.execute("spline", &json!({ "fit": [[0, 0], [5, 5], [10, 0]] })).unwrap()["handle"].as_str().unwrap().to_string();
     let r = s.execute("align", &json!({ "handles": [h, sp], "s1": [0, 0, 0], "d1": [0, 0, 8] })).unwrap();
     assert_eq!(r["height_kept"], json!([sp]));
+}
+
+/// A snap to an object whose height is not known, a multiline, gives the pair none.
+#[test]
+fn a_snap_to_an_object_without_a_known_height_leaves_the_objects_at_theirs() {
+    let mut s = Session::new();
+    let l = Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(10.0, 0.0, 5.0) };
+    let h = s.add_entity(EntityKind::Line(l)).unwrap();
+    s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap();
+    s.set_selection(vec![h]);
+    s.script("ALIGN 0,0,5\n").unwrap();
+    let d = s.doc().unwrap();
+    let hit = snap::osnap(d, &Space::Model, Vec2::new(50.0, 50.2), 2.0, snap::mode::END, None, false).expect("the end of the multiline");
+    let to = hit.point;
+    s.input_snapped(hit).unwrap();
+    s.cmdline("").unwrap();
+    assert_ends(&s, [[to.x, to.y, 5.0], [to.x + 10.0, to.y, 5.0]], "snapped to a multiline");
 }

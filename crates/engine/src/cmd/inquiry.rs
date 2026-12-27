@@ -289,15 +289,16 @@ fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
 /// elevation (ELEVATION) when there is none. Points come from the canvas in 2D; the object
 /// under a snapped point gives its Z back, as AutoCAD's ID and DIST report a snapped point's.
 pub(crate) fn z_at(s: &Session, p: Vec2) -> f64 {
-    let Ok(d) = s.pick_doc() else { return 0.0 };
-    let elevation = d.header.f64("ELEVATION", 0.0);
+    let elevation = s.pick_doc().map_or(0.0, |d| d.header.f64("ELEVATION", 0.0));
+    found_z(s, p).unwrap_or(if elevation.is_finite() { elevation } else { 0.0 })
+}
+
+/// [`z_at`] without the current elevation: `None` when no object there has a Z to read.
+pub(crate) fn found_z(s: &Session, p: Vec2) -> Option<f64> {
+    let d = s.pick_doc().ok()?;
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
     let space = s.space();
-    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap)
-        .and_then(|h| d.entity(h))
-        .and_then(|e| entity_z(e, p))
-        .filter(|z| z.is_finite())
-        .unwrap_or(if elevation.is_finite() { elevation } else { 0.0 })
+    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).and_then(|h| d.entity(h)).and_then(|e| entity_z(e, p)).filter(|z| z.is_finite())
 }
 
 /// The Z of `e` at the point of it nearest `p` (seen from above), when it has one there.
