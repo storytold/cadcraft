@@ -25,14 +25,21 @@ fn offsettable(k: &EntityKind) -> bool {
     )
 }
 
+/// `ln` moved by `dist` towards `side`. `None` for a line without a direction seen from above, an
+/// upright one: its copy would land on it.
+fn offset_line(ln: &Line, dist: f64, side: Vec2) -> Option<Line> {
+    if (ln.b - ln.a).normalized() == Vec2::ZERO {
+        return None;
+    }
+    Some(ln.offset(if ln.side(side) >= 0.0 { dist } else { -dist }))
+}
+
 /// Offset an entity by `dist` towards `side`. Returns the new geometry.
 /// `gap` is OFFSETGAPTYPE, used by polylines only.
 pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Option<EntityKind> {
     match k {
         EntityKind::Line(l) => {
-            let ln = Line::new(l.a.xy(), l.b.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(l.a.xy(), l.b.xy()), dist, side)?;
             Some(line(o.a, o.b))
         }
         EntityKind::Circle(c) => {
@@ -98,9 +105,7 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
             ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
-            let ln = Line::new(r.base.xy(), r.base.xy() + r.dir.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(r.base.xy(), r.base.xy() + r.dir.xy()), dist, side)?;
             let rl = cadcraft_doc::RayLine { base: v3(o.a), dir: r.dir };
             Some(if matches!(k, EntityKind::XLine(_)) { EntityKind::XLine(rl) } else { EntityKind::Ray(rl) })
         }
