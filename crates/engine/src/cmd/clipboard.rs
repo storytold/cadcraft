@@ -111,12 +111,10 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
             st.push(e);
         }
     }
-    if let Some(c) = defs
-        && !c.groups.is_empty()
-    {
+    // The groups as they were copied: here their handles may name other objects, or none, as
+    // after a cut.
+    if let Some(c) = defs {
         super::groups::replicate_groups_from(&mut d, &c.groups, &copies);
-    } else {
-        super::groups::replicate_groups_for_copies(&mut d, &copies);
     }
     // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
     if let Some(c) = &defs {
@@ -190,6 +188,9 @@ pub fn system_text(s: &Session) -> Option<String> {
         d.ensure_layer(&e.common.layer);
         copies.push((old, e.handle));
         d.model.push(e);
+    }
+    if let Some(c) = &s.clipboard_source {
+        super::groups::replicate_groups_from(&mut d, &c.defs.groups, &copies);
     }
     super::blocks::roomtag::relink(&mut d, &copies);
     // Labels as a paste here shows them: one copied without its outline shows no area for another program.
