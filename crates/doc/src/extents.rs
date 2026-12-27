@@ -943,8 +943,16 @@ fn bounds_of<'a>(
     in_drawing: &mut Blocks<'a>,
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
-    // The layer of `e` itself is the caller's to check, so layer "0" counts as far as it goes.
-    let count = Counting { off_counts, zero_hidden: false };
+    // The layer of `e` itself is the caller's to check. What is on layer "0" where a block
+    // reference is, an attribute set on it or the contents of a reference that is on it, is hidden
+    // when that layer is. A reference made up only to be measured (a multileader's block, which
+    // draws on the leader's layer) is not an object of the drawing and is on no layer.
+    let zero_hidden = !off_counts
+        && depth == 0
+        && matches!(e.kind, EntityKind::Insert(_))
+        && (d.layer("0").is_some_and(|l| !l.visible()) || frozen_in(frozen, "0"))
+        && d.entity(e.handle).is_some();
+    let count = Counting { off_counts, zero_hidden };
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}

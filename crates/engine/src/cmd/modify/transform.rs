@@ -373,19 +373,21 @@ pub(super) fn edit_entities(
     let mut candidates: Vec<(Handle, cadcraft_doc::Space, Entity)> = Vec::new();
     if copy {
         let d = s.doc()?;
+        let mut cache = cadcraft_doc::BlockBoundsCache::default();
         for h in hs {
             let Some(sp) = d.space_of(*h) else { continue };
             let Some(e) = d.entity(*h).filter(|e| e.kind.transforms()).map(|e| (**e).clone()) else { continue };
             let mut ne = e;
             crate::cmd::blocks::roomtag::cut(&mut ne);
             edit(&mut ne);
-            if !crate::finite::entity_is_finite(d, &ne) {
+            if !crate::finite::entity_is_finite(d, &ne, &mut cache) {
                 return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
             }
             candidates.push((*h, sp, ne));
         }
     }
     let d = s.doc_mut()?;
+    let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for (h, sp, mut ne) in candidates {
@@ -423,6 +425,7 @@ pub(super) fn edit_entities(
         crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
+        crate::cmd::groups::tell_added(s, had);
     }
     Ok(out)
 }

@@ -117,7 +117,7 @@ macro_rules! named_by_field {
         }
     )*};
 }
-named_by_field!(crate::Layer, crate::Linetype, crate::TextStyle, crate::DimStyle, crate::TableStyle, crate::Layout);
+named_by_field!(crate::Layer, crate::Linetype, crate::TextStyle, crate::DimStyle, crate::MLeaderStyle, crate::TableStyle, crate::Layout);
 
 /// A list of named entries in their own order (the drawing's layers, linetypes, text styles,
 /// dimension styles, table styles and layouts). It reads and changes as a `Vec`;
