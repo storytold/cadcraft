@@ -73,7 +73,7 @@ mod web {
             storage.set_string(cadcraft_ui_egui::options::PROFILE_KEY, self.0.profile_json());
             storage.set_string(cadcraft_ui_egui::PREFS_KEY, self.0.prefs_json());
             match crate::panel_layout::save(&self.0.ui) {
-                Ok(layout) => storage.set_string(crate::panel_layout::KEY, layout),
+                Ok(layout) => storage.set_string(&crate::panel_layout::storage_key(cadcraft_ui_egui::docking::LAYOUT_VERSION), layout),
                 Err(error) => log::warn!("panel layout was not saved: {error}"),
             }
         }
@@ -143,12 +143,13 @@ mod web {
         // The same writers, with what an image draws short of the drawing (dashed lines past the
         // dash limit), so EXPORT, SAVEAS and PLOT can say so.
         cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-            write: |d, name, background| {
-                let background = match background {
+            write: |d, name, options| {
+                let background = match options.background {
                     cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
                     cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
                 };
-                cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+                cadcraft_io::write_framed_noted_with_svg(d, name, None, cadcraft_io::svg::SvgOptions { background, true_size: options.true_size })
+                    .map_err(|e| e.to_string())
             },
             plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
         });
@@ -169,6 +170,7 @@ mod web {
         // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
         cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
         cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
+        cadcraft_engine::cmd::file::set_dxf_compat_lost(cadcraft_io::dxf_compat_lost);
         cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
         let Some(canvas) = app_canvas() else {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");
@@ -223,8 +225,9 @@ mod web {
                         if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                             app.load_prefs(&prefs);
                         }
-                        if let Some(layout) = cc.storage.and_then(|s| s.get_string(crate::panel_layout::KEY))
-                            && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
+                        if let Some(layout) = cc.storage.and_then(|s| {
+                            crate::panel_layout::storage_keys(cadcraft_ui_egui::docking::LAYOUT_VERSION).find_map(|key| s.get_string(&key))
+                        }) && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
                         {
                             log::warn!("panel layout was not restored: {error}");
                         }

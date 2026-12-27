@@ -14,10 +14,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
 
+/// Why a file already being loaded further up is not loaded again.
+const CIRCULAR: &str = "circular reference";
 /// Most objects the xrefs of one drawing load in one go (nested xrefs included).
 pub(crate) const MAX_XREF_OBJECTS: usize = 4_000_000;
 /// Most referenced files read in one go (nested xrefs included).
@@ -115,9 +118,15 @@ pub(crate) struct Outcome {
 impl Outcome {
     pub fn message(&self) -> String {
         match self.status {
+            XrefStatus::Loaded if self.name.is_empty() => self.detail.clone(),
             XrefStatus::Loaded => format!("\"{}\" loaded from {}.", self.name, self.detail),
             _ => format!("Xref \"{}\" not loaded: {}.", self.name, self.detail),
         }
+    }
+
+    /// A message about an image of the xrefs.
+    fn image(note: String) -> Self {
+        Self { name: String::new(), status: XrefStatus::Loaded, detail: note }
     }
 }
 
@@ -134,6 +143,8 @@ struct Ctx {
     bytes: u64,
     /// Messages about nested xrefs.
     notes: Vec<String>,
+    /// The image files the referenced drawings name.
+    images: crate::cmd::image::XrefImages,
 }
 
 /// Decoded sources for one traversal. Only keep the drawing *before* loading children:
@@ -227,7 +238,7 @@ fn canonical(p: &Path) -> PathBuf {
 /// relative one against the host's folder), then its file name in the host's folder. Both
 /// separators work everywhere. A path stored in a drawing goes through [`doc_path::resolve`]
 /// (the refusal is returned); a path the user just `chosen` is used as given.
-fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
+pub(super) fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
     let path = path.trim();
     let mut out = Vec::new();
     let mut refused = None;
@@ -436,7 +447,8 @@ pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>) -> Vec<Outcome> {
         .filter(|b| b.xref_path.is_some() && b.xref_status != XrefStatus::Unloaded && !b.name.contains('|'))
         .map(|b| b.name.clone())
         .collect();
-    load_each(d, &names, host, false)
+    // Opening goes on to load the images of the whole drawing.
+    import_each(d, &names, host, false, &mut Ctx::new(host))
 }
 
 /// Load (or reload) xref `name` of `d` from its file; `host` is the drawing's own path, and
@@ -446,17 +458,25 @@ pub(crate) fn load(d: &mut Drawing, name: &str, host: Option<&str>, chosen: bool
     load_each(d, std::slice::from_ref(&name.to_string()), host, chosen)
 }
 
-/// [`load`] the xrefs `names` within one set of limits.
+/// [`load`] the xrefs `names`, with their pictures, within one set of limits.
 pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool) -> Vec<Outcome> {
     let mut cx = Ctx::new(host);
+    let mut out = import_each(d, names, host, chosen, &mut cx);
+    let notes = crate::cmd::image::load_xref_pictures(d, &out, host, cx.images);
+    out.extend(notes.into_iter().map(Outcome::image));
+    out
+}
+
+fn import_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, cx: &mut Ctx) -> Vec<Outcome> {
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
-    names
+    let pictures = crate::cmd::image::loaded_in(d, names);
+    let out = names
         .iter()
         .flat_map(|n| match seen.entry(n.to_ascii_lowercase()) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(n.as_str());
-                load_with(d, n, host, chosen, &mut cx)
+                load_with(d, n, host, chosen, cx)
             }
             // Reported, not silent: the skipped xref keeps its status and is not loaded here.
             std::collections::hash_map::Entry::Occupied(o) => vec![Outcome {
@@ -465,7 +485,9 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
                 detail: format!("xref \"{n}\" not loaded: it differs only by case from \"{}\"", o.get()),
             }],
         })
-        .collect()
+        .collect();
+    crate::cmd::image::let_go(d, pictures);
+    out
 }
 
 impl Ctx {
@@ -526,7 +548,7 @@ fn fetch(
     let file = find(path, host, chosen).map_err(|m| m.outcome(path))?;
     let canon = canonical(&file);
     if cx.chain.contains(&canon) {
-        return Err(unresolved("circular reference"));
+        return Err(unresolved(CIRCULAR));
     }
     if cx.files >= MAX_XREF_FILES {
         return Err(unresolved("too many referenced files"));
@@ -534,13 +556,23 @@ fn fetch(
     cx.files += 1;
     let (mut x, read_as, _) =
         read(&file, Some((&canon, depth)), cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
+    // Its labels keep what they show here, written back by REFEDIT and once bound.
+    crate::cmd::blocks::roomtag::receive(&mut x);
     cx.chain.push(canon);
+    // Before the nested xrefs come in: theirs are named from their own folders.
+    if let Some(file) = file.to_str() {
+        crate::cmd::image::name_in_full(&mut x, file, &mut cx.images);
+    }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
     for n in nested {
         let (status, detail) = load_in(&mut x, &n, Some(&file), false, cx, depth + 1);
         if status != XrefStatus::Loaded {
             cx.notes.push(format!("nested xref \"{n}\" not loaded: {detail}"));
+        }
+        // A cycle stops here by design: no file is missing, so PUBLISH must not report one.
+        if detail == CIRCULAR {
+            set_status(&mut x, &n, XrefStatus::NotLoaded);
         }
     }
     cx.chain.pop();
@@ -640,6 +672,8 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         nb.anonymous = b.anonymous;
         nb.explodable = b.explodable;
         nb.units = b.units;
+        // A nested xref keeps why it has no objects, so PUBLISH can report it.
+        nb.xref_status = b.xref_status;
         // Array parameters keep their kind and spacing; block names follow the block renaming, and
         // a source edit in progress in the referenced file is not carried over.
         nb.array = b.array.as_ref().map(|a| {
@@ -693,15 +727,20 @@ pub(crate) fn clear(d: &mut Drawing, key: &str) {
 
 /// Unload xref `key`: it stays attached but shows nothing until it is reloaded.
 pub(crate) fn unload(d: &mut Drawing, key: &str) {
+    let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
     set_status(d, key, XrefStatus::Unloaded);
+    crate::cmd::image::let_go(d, pictures);
 }
 
-/// Detach xref `key`: its definition, every reference to it and every symbol it brought go.
+/// Detach xref `key`: its definition, every reference to it and every symbol it brought go, with
+/// what the host's file keeps for those symbols: a file attached later under this name must not get it.
 /// Returns how many references were erased.
 pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
+    let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
     d.blocks.remove(key);
+    crate::cmd::image::let_go(d, pictures);
     let prefix = format!("{key}|");
     let mine = |n: &str| has_prefix(n, &prefix);
     d.layers.retain(|t| !mine(&t.name));
@@ -710,6 +749,7 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     d.dim_styles.retain(|t| !mine(&t.name));
     d.mleader_styles.retain(|t| !mine(&t.name));
     d.table_styles.retain(|t| !mine(&t.name));
+    Foreign::forget_shared(&mut d.foreign, &["LAYER", "LTYPE", "STYLE", "DIMSTYLE"], mine);
     let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
         st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(key))).map(|e| e.handle).collect()
     };
@@ -865,5 +905,22 @@ mod tests {
         assert!(got.editing.is_none());
         let ArrayKind::Rect(r) = got.kind else { panic!("not a rectangular array") };
         assert_eq!((r.cols, r.rows), (3, 2));
+    }
+
+    /// A name found as it is spelled costs no search of its folder, and one that is not there costs one while any are left.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_folder_is_searched_only_while_searches_last() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-find-within-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Seal.png"), "").unwrap();
+        let host = dir.join("job.dxf").to_string_lossy().into_owned();
+        let mut searches = 1;
+        let mut found = |name: &str| (super::super::find_file_within(name, Some(&host), &mut searches).is_some(), searches);
+        assert_eq!(found("Seal.png"), (true, 1));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("Seal.png"), (true, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

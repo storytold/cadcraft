@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use cadcraft_doc::TagKey;
 
-use super::draw::entity;
+use super::draw::{claim_layer, common_layer, entity, named_layer};
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
 use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
@@ -81,14 +81,19 @@ fn exact_quarter_turn(angle: f64) -> Option<Mat3> {
     }
 }
 
+/// Whether any object of the drawing may draw past its box ([`draws_past_box`]). Not (the common
+/// case, and the one the cull is for) when no linetype of the drawing is decorated, or none is laid
+/// out (a pick), and no plot style can widen a line or bring its own decorated linetype.
+fn may_draw_past_box(b: &Builder, ctx: &Ctx) -> bool {
+    (ctx.cull.is_some_and(|c| c.decorated_linetypes) && b.opts.linetypes && b.opts.text) || b.styles.is_some_and(|s| s.may_draw_past_box())
+}
+
 /// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
 /// by its box would lose what shows: text or shapes of its effective linetype (its own, its
 /// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
 /// and joins on a line wider than [`pen::WIDE_MM`] (#3898).
 fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
-    // Nothing to resolve (the common case, and the one the cull is for) when no linetype of the
-    // drawing is decorated and no plot style can widen a line or bring its own decorated linetype.
-    if !ctx.cull.is_some_and(|c| c.decorated_linetypes) && !b.styles.is_some_and(|s| s.may_draw_past_box()) {
+    if !may_draw_past_box(b, ctx) {
         return false;
     }
     let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting);
@@ -107,9 +112,11 @@ fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
     })
 }
 
-/// `own` is the reference's resolved transparency without its locked-layer fade: what ByBlock
-/// children inherit (a child fades only for its own layer).
-pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
+/// Draw block reference `e`. `own` is the reference's resolved transparency without its
+/// locked-layer fade: what ByBlock children inherit (a child fades only for its own layer).
+/// `shown`: the reference itself is visible; when not (its layer is off), only the block's objects
+/// and attributes on layers of their own are drawn, and no clip frame.
+pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8, shown: bool) {
     if ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
@@ -153,7 +160,18 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             let mut part = clip.as_ref().map(|_| b.part());
             let target = part.as_mut().unwrap_or(&mut *b);
             let mut stop = false;
-            for be in blk.entities.iter() {
+            // Near a point ([`crate::build_entities_near`]) only the objects whose box may reach
+            // it are visited, from the kept R-tree of the block, not all of a huge block's: unless
+            // one may draw past its box, when each is asked below.
+            let near = match sub.cull {
+                Some(c) if !may_draw_past_box(target, &sub) => c.near_objects(blk, &sub.xf, sub.depth, || target.opts.cancelled()),
+                _ => None,
+            };
+            let objects: Box<dyn Iterator<Item = (usize, &std::sync::Arc<Entity>)>> = match near {
+                Some(near) => Box::new(near.into_iter()),
+                None => Box::new(blk.entities.iter().enumerate()),
+            };
+            for (at, be) in objects {
                 // A cancelled build ends the reference here, before the cull reads geometry
                 // (a spline's control points) and without the clip, the frame and the
                 // attributes below, unlike an expansion-budget stop, which finishes them.
@@ -186,7 +204,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         continue;
                     }
                 }
-                if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
+                if sub.cull.is_some_and(|c| !c.reaches_in(blk, at, be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
                     continue;
                 }
                 entity(target, &sub, be);
@@ -204,13 +222,18 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
                     b.spend();
                 }
-                xclip_frame(b, ctx, region, rgb);
+                if shown {
+                    xclip_frame(b, ctx, region, rgb);
+                }
             }
             if stop {
                 break 'copies;
             }
         }
     }
+    // What the reference drew so far (its clip frame) is on its layer, before clipped attributes
+    // are appended after it with layers of their own.
+    claim_layer(b, ctx, || common_layer(ctx, &e.common));
     // Attributes are cut by the reference's clip too.
     let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
     let mut part = attr_clip.as_ref().map(|_| b.part());
@@ -296,13 +319,13 @@ fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip
 }
 
 /// The clipping boundary's frame as XCLIPFRAME says: 0 hidden, 1 shown and plotted, 2 shown but
-/// not plotted (the default).
+/// not plotted (the default). [`crate::Options::clip_frames`] draws it as 1 does.
 fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
     if b.straight {
         // A selection along a fence looks for the block's own edges, not its clip frame.
         return;
     }
-    let mode = ctx.d.header.i64("XCLIPFRAME", 2);
+    let mode = if b.opts.clip_frames { 1 } else { ctx.d.header.i64("XCLIPFRAME", 2) };
     if mode == 0 || (b.plotting && mode != 1) {
         return;
     }
@@ -340,6 +363,9 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                 }
             }
         }
+        // In plots each attribute is on its own layer (that of the reference when it follows the
+        // reference): what the reference drew before them is the reference's.
+        claim_layer(b, ctx, || common_layer(ctx, &e.common));
         for a in &ins.attribs {
             // Hidden by a visibility state: hidden whatever ATTDISP says, as its definition is.
             if !attribute_shown(a.invisible, attmode) || a.modes.hidden {
@@ -353,7 +379,12 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             // layer 0 from the definition = the reference's layer.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
             let (ink, lw, shown, t, attr_ctx, attr_layer) = match (def, a.props.is_empty()) {
-                (None, true) => (rgb, resolve(ctx, e, b.plotting).1, true, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone()),
+                // Without a definition or properties of its own it follows the reference, hidden
+                // with it (on a layer that is off).
+                (None, true) => {
+                    let (_, lw, _, _, shown, _, _) = resolve(ctx, e, b.plotting);
+                    (rgb, lw, shown, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone())
+                }
                 (def, _) => {
                     let c = a.props.over(&def.map(|d| d.common.clone()).unwrap_or_else(by_block));
                     let mut sub = sub_ctx(ctx, e, Mat3::IDENTITY);
@@ -377,6 +408,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                     (None, Some(sh)) => b.shaped(ctx, ink, lw, sh),
                     (None, None) => {}
                 }
+                claim_layer(b, ctx, || named_layer(&attr_ctx, &attr_layer));
             }
         }
         (b.transparency, b.own_transparency) = reference;

@@ -196,8 +196,8 @@ fn attin_reports_rows_it_leaves_alone() {
     assert_eq!(r["notBlockReferences"], json!([circle]), "{r}");
     assert_eq!(r["locked"], json!([locked.hex()]), "{r}");
     assert_eq!(value(&s, locked, "PART"), "V-3", "a reference on a locked layer is left alone");
-    assert_eq!(r["unknownTags"], json!([{"handle": pump.hex(), "tags": ["QTY"]}]), "{r}");
-    assert_eq!(r["constantTags"], json!([{"handle": pump.hex(), "tags": ["PART"]}]), "{r}");
+    assert_eq!(r["unknownTags"], json!([{"reference": pump.hex(), "tags": ["QTY"]}]), "{r}");
+    assert_eq!(r["constantTags"], json!([{"reference": pump.hex(), "tags": ["PART"]}]), "{r}");
 
     // At the command line the report names the tags too, not only the references.
     let dir = temp_dir("report");
