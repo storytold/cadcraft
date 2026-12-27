@@ -240,6 +240,19 @@ fn a_ray_is_edited_at_the_slope_the_reference_shows() {
     assert!(near(saved[1].z / saved[1].x, 2.0 / 3.0), "{saved:?}");
 }
 
+/// A steep ray through a very small reference still has a direction, the one the reference shows.
+#[test]
+fn a_ray_through_a_very_small_reference_keeps_a_direction() {
+    let dir = Vec3::new(1e-4, 0.0, 1.0).normalized();
+    let mut s = Session::new();
+    block(&mut s, "B", 0.0, vec![EntityKind::Ray(RayLine { base: Vec3::ZERO, dir })]);
+    let a = place(&mut s, Common::default(), reference("B", Vec3::ZERO, Vec3::new(2e-6, 2e-6, 2e-12)));
+    let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let shown = working(&s, &r);
+    let EntityKind::Ray(l) = &shown[0].kind else { panic!("not a ray") };
+    assert!(near(l.dir.len(), 1.0) && near(l.dir.z / l.dir.x, 0.01), "{:?}", l.dir);
+}
+
 /// Finite heights can overflow on their way into the block. Neither REFCLOSE Save nor REFSET
 /// Remove takes them, for an edited object or a new one, and the edit goes on as it was.
 #[test]

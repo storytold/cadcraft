@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
-use cadcraft_geom::{Mat3, Vec3};
+use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
 
 use super::super::curves::handle_value;
@@ -111,14 +111,16 @@ fn to_block(inv: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> E
 }
 
 /// Give a ray or construction line, placed in plan by `m`, the slope it has when heights are
-/// times `f`: the plan transform scales the Z of its direction by its own scale.
+/// times `f`: the plan transform scales the Z of its direction by its own scale, and leaves no
+/// direction at all of one that gets very short.
 fn tilt(m: &Mat3, f: f64, from: &EntityKind, piece: &mut EntityKind) {
     if let (EntityKind::Ray(l) | EntityKind::XLine(l), EntityKind::Ray(p) | EntityKind::XLine(p)) = (from, piece)
         && f != m.scale_factor()
     {
-        let dir = m.apply_vec(l.dir.xy()).to3(l.dir.z * f).normalized();
-        if dir != Vec3::ZERO {
-            p.dir = dir;
+        let dir = m.apply_vec(l.dir.xy()).to3(l.dir.z * f);
+        let len = dir.len();
+        if len > 0.0 && len.is_finite() {
+            p.dir = dir * (1.0 / len);
         }
     }
 }
