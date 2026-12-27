@@ -375,6 +375,7 @@ fn a_command_that_keeps_no_pick_goes_on_when_the_space_changes() {
         "RADIUS.MEASURE 900,900\n",
         "PARALLEL.CHECK 900,900\n",
         "GCPARALLEL 900,900\n",
+        "GEOMCONSTRAINT Parallel 900,900\n",
         "DCALIGNED 900,900\n",
     ] {
         show(&mut s, "Layout1");
@@ -432,6 +433,28 @@ fn a_command_ended_in_the_block_editor_keeps_its_undo_step_in_the_drawing() {
         s.execute("undo", &serde_json::json!({})).unwrap();
         assert_eq!(drawn_lines(&s).len(), 1, "{inside:?}: Undo takes back what LINE drew");
         assert!(s.doc().unwrap().block("B").is_some(), "{inside:?}: and nothing older");
+    }
+}
+
+/// What is drawn in the editor of `<Current Drawing>`, which opens on the drawing itself, stays out
+/// of that drawing's undo list when a command that has changed nothing waits behind it.
+#[test]
+fn an_edit_discarded_in_the_block_editor_does_not_come_back_with_undo() {
+    for redone in [false, true] {
+        let mut s = Session::new();
+        let edit = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+        s.script("LINE 0,5 10,5\n\n").unwrap();
+        s.script("STRETCH\n").unwrap();
+        edit(&mut s, "bedit", serde_json::json!({ "name": "<Current Drawing>" }));
+        edit(&mut s, "circle", serde_json::json!({ "center": [5, 5], "radius": 1 }));
+        if redone {
+            s.undo().unwrap();
+            s.redo().unwrap();
+        }
+        s.cancel();
+        edit(&mut s, "bclose", serde_json::json!({ "save": false }));
+        edit(&mut s, "undo", serde_json::json!({}));
+        assert_eq!(s.doc().unwrap().model.len(), 0, "redone: {redone}: Undo takes back LINE, and the circle stays away");
     }
 }
 

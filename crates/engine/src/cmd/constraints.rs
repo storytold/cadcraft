@@ -504,6 +504,9 @@ const GEOM_KW: &[&str] = &[
 ];
 
 impl Interactive for GeomM {
+    fn holds_point(&self) -> bool {
+        self.inner.as_ref().is_some_and(|m| m.holds_point())
+    }
     fn name(&self) -> &'static str {
         "GEOMCONSTRAINT"
     }

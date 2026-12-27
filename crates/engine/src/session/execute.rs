@@ -132,6 +132,9 @@ impl Session {
             && run.doc_uid == uid
             && (parked_baseline || Arc::ptr_eq(&run.before, &doc))
             && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
+            // The Block Editor can open on the very drawing a command waits in; an edit there is
+            // not one of that drawing.
+            && run.drawing == st.shown_drawing
         {
             // The undo baseline follows this edit. The drawing the command opened on stays put,
             // so the passes after it still see what it did before this edit.
@@ -236,8 +239,8 @@ impl Session {
     /// A command whose baseline still is the drawing on screen did not make the step just taken
     /// back or restored. Follow the drawing, or cancelling it would record that step again.
     fn follow_live_baseline(&mut self, pre: &Arc<Drawing>) {
-        let Some(uid) = self.state().ok().map(|st| st.uid) else { return };
-        if !self.running.as_ref().is_some_and(|run| run.doc_uid == uid && Arc::ptr_eq(&run.before, pre)) {
+        let Some((uid, shown)) = self.state().ok().map(|st| (st.uid, st.shown_drawing)) else { return };
+        if !self.running.as_ref().is_some_and(|run| run.doc_uid == uid && run.drawing == shown && Arc::ptr_eq(&run.before, pre)) {
             return;
         }
         let Some(doc) = self.state().ok().map(|st| Arc::clone(&st.doc)) else { return };
