@@ -306,3 +306,55 @@ fn untrimmed_corner_of_a_raised_polyline_is_at_its_elevation() {
         }
     }
 }
+
+/// A polyline at height 7 and a line rising from its end: the chamfer line, drawn on its own,
+/// meets each at its height.
+#[test]
+fn untrimmed_chamfer_of_a_polyline_and_a_sloping_line_meets_both() {
+    for polyline_first in [true, false] {
+        let (mut s, params) = raised_polyline_and_line([7.0, 17.0], polyline_first);
+        s.execute("chamfer", &with(params, &json!({ "d1": 2, "d2": 2, "trim": false }))).unwrap();
+        let made = s.doc().unwrap().model.iter().last().unwrap().kind.clone();
+        let EntityKind::Line(l) = made else { panic!("{made:?}") };
+        let near = |p: Vec3, x: f64, y: f64, z: f64| (p - Vec3::new(x, y, z)).len() < 1e-9;
+        assert!(near(l.a, 8.0, 0.0, 7.0) && near(l.b, 10.0, 2.0, 9.0), "{polyline_first}: {l:?}");
+    }
+}
+
+/// A line that is not at the polyline's height cannot join it without losing its own: both stay.
+/// One at its height joins it.
+#[test]
+fn a_line_at_another_height_does_not_join_a_polyline() {
+    for heights in [[7.0, 17.0], [0.0, 0.0], [7.0, 7.0]] {
+        for polyline_first in [true, false] {
+            for (command, size) in [("fillet", json!({ "radius": 2 })), ("fillet", json!({ "radius": 0 })), ("chamfer", json!({ "d1": 2, "d2": 2 }))]
+            {
+                let (mut s, params) = raised_polyline_and_line(heights, polyline_first);
+                let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+                let joined = s.execute(command, &with(params, &size)).is_ok();
+                let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+                assert_eq!((joined, after == before), (heights == [7.0; 2], heights != [7.0; 2]), "{command} {heights:?}: {after:?}");
+            }
+        }
+    }
+}
+
+/// A polyline 0,0 to 10,0 at height 7 and a line 10,0 to 10,10 between two heights, with the
+/// parameters to pick them in either order.
+fn raised_polyline_and_line([z0, z1]: [f64; 2], polyline_first: bool) -> (Session, serde_json::Value) {
+    let mut s = Session::new();
+    let vertices = [(0.0, 0.0), (10.0, 0.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+    let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 7.0, plinegen: false };
+    let pl = s.add_entity(EntityKind::LwPolyline(pl)).unwrap().hex();
+    let l = s.execute("line", &json!({ "points": [[10, 0, z0], [10, 10, z1]] })).unwrap()["handles"][0].clone();
+    let (a, b) = if polyline_first { ("1", "2") } else { ("2", "1") };
+    let params = json!({ (format!("h{a}")): pl, (format!("p{a}")): [5, 0], (format!("h{b}")): l, (format!("p{b}")): [10, 5] });
+    (s, params)
+}
+
+fn with(mut params: serde_json::Value, more: &serde_json::Value) -> serde_json::Value {
+    for (k, v) in more.as_object().unwrap() {
+        params[k] = v.clone();
+    }
+    params
+}
