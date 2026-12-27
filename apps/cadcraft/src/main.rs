@@ -793,6 +793,9 @@ fn main() -> eframe::Result {
                 app.ui = ui;
             }
             app.set_system_cursor_default(vars.system_cursor == Switch::On);
+            if vars.disable_updates == Switch::On {
+                app.disable_updates();
+            }
             // Native Wayland answers a clipboard request asynchronously; every other backend in the
             // next frame (egui-winit).
             #[cfg(all(unix, not(target_os = "macos")))]

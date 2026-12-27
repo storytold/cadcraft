@@ -26,13 +26,7 @@ pub struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self {
-            updater: Updater::new(&crate::UPDATE_APP, VERSION),
-            enabled: false,
-            disabled: updates_disabled(std::env::var("CADCRAFT_DISABLE_UPDATES").ok().as_deref()),
-            check_requested: false,
-            result_echoed: false,
-        }
+        Self { updater: Updater::new(&crate::UPDATE_APP, VERSION), enabled: false, disabled: false, check_requested: false, result_echoed: false }
     }
 }
 
@@ -40,6 +34,13 @@ impl CadApp {
     /// Turn on the startup update check (the desktop host does; tests and the web build do not).
     pub fn enable_update_check(&mut self) {
         self.updates_rt.enabled = !self.updates_rt.disabled;
+    }
+
+    /// Turn off every update check, the startup one and Help ▸ Check for Updates… (the desktop host
+    /// does with `CADCRAFT_DISABLE_UPDATES` on).
+    pub fn disable_updates(&mut self) {
+        self.updates_rt.disabled = true;
+        self.updates_rt.enabled = false;
     }
 }
 
@@ -98,6 +99,10 @@ fn result_window_shows(status: &Status, prompt_open: bool) -> bool {
 /// current while the updater has something to report.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     if app.updates_rt.disabled {
+        // Save Changes is drawn below the notice, so the notice closes for it.
+        if app.closing.is_some() {
+            app.framework_dialogs.cancel::<HostedAlert>(ctx);
+        }
         // The notice has one answer, and nothing follows it.
         app.framework_dialogs.take::<HostedAlert>();
         return;
@@ -161,11 +166,6 @@ fn disabled_notice() -> &'static str {
     crate::tl!("Release updates are disabled for this development build.")
 }
 
-/// Opt-in only: normal release packages retain their existing update behavior.
-fn updates_disabled(value: Option<&str>) -> bool {
-    matches!(value, Some("1" | "true"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn development_opt_out_blocks_startup_and_manual_release_checks() {
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        app.updates_rt.disabled = true;
+        app.disable_updates();
         app.enable_update_check();
         assert!(!app.updates_rt.enabled);
         check_now(&mut app);
@@ -193,7 +193,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        app.updates_rt.disabled = true;
+        app.disable_updates();
         check_now(&mut app);
         for _ in 0..3 {
             frame(&mut app, &ctx);
@@ -207,12 +207,21 @@ mod tests {
         assert!(!app.framework_dialogs.is_open::<HostedAlert>());
     }
 
+    /// Closing the app with unsaved work closes the notice, which would cover Save Changes.
     #[test]
-    fn development_update_opt_out_preserves_default_release_policy() {
-        assert!(updates_disabled(Some("1")));
-        assert!(updates_disabled(Some("true")));
-        assert!(!updates_disabled(None));
-        assert!(!updates_disabled(Some("0")));
+    fn the_notice_of_a_build_without_updates_gives_way_to_save_changes() {
+        let ctx = egui::Context::default();
+        let mut app = unsaved_with_update_ready(&ctx);
+        app.disable_updates();
+        check_now(&mut app);
+        frame(&mut app, &ctx);
+        assert!(app.framework_dialogs.shows_modal());
+        assert!(app.request_quit(), "the close waits for an answer");
+        for _ in 0..2 {
+            frame(&mut app, &ctx);
+        }
+        assert!(!app.framework_dialogs.shows_modal(), "no notice over Save Changes");
+        assert!(app.close_prompt().is_some());
     }
 
     #[test]
@@ -249,17 +258,10 @@ mod tests {
         out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close))
     }
 
-    /// An app whose updates are on, also where the tests run with `CADCRAFT_DISABLE_UPDATES` set.
-    fn app_with_updates() -> CadApp {
-        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        app.updates_rt.disabled = false;
-        app
-    }
-
     /// An app with one unsaved drawing and an update that installs at the exit.
     fn unsaved_with_update_ready(ctx: &egui::Context) -> CadApp {
         crate::framework::install_headless(ctx);
-        let mut app = app_with_updates();
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         app.session.execute("circle", &serde_json::json!({ "center": [0, 0], "radius": 1 })).unwrap();
         assert!(app.session.docs.iter().any(|d| d.is_dirty()));
         let release = craft_update::Release {
@@ -333,7 +335,7 @@ mod tests {
     /// the choice is kept in the profile and set through the OPTIONS JSON form.
     #[test]
     fn the_startup_check_can_be_turned_off() {
-        let mut app = app_with_updates();
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         assert!(!checks_at_start(&app), "tests and the web never check");
         app.enable_update_check();
         assert!(checks_at_start(&app), "on by default");
@@ -343,7 +345,7 @@ mod tests {
         assert!(app.run("options", serde_json::json!({ "checkUpdatesAtStart": "no" })).is_err());
         // Kept across restarts.
         let profile = app.profile_json();
-        let mut next = app_with_updates();
+        let mut next = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         next.enable_update_check();
         next.load_profile(&profile);
         assert!(!checks_at_start(&next));
