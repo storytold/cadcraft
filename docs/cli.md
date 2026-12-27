@@ -45,9 +45,9 @@ not that of an image). `--export` writes a copy and the drawing keeps its name: 
 image, the `export` command for a drawing file. To save the open drawing to its own file, use `--save`.
 Without a file or `--metric` the steps act on the drawing the app has open. Before the first
 request, paths are made absolute, script files are read, a `--commands` file and its parameters are
-checked, drawing files are checked to be readable
-regular files, and every value is checked. The first refused or unanswered request stops the run
-(exit 1, naming the step). A script's command-line output goes to stderr, as headless. So does
+checked, drawing files are checked to be readable regular files, `--save` and `--export` must name a
+file type that can be written, and every value is checked. The first refused or unanswered request
+stops the run (exit 1, naming the step). A script's command-line output goes to stderr, as headless. So does
 what the app's replies say a file left out: the notes from reading a drawing, and after a save
 the objects the format doesn't keep, a folder that had to be made, and fonts AutoCAD on Windows
 doesn't have.

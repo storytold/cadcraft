@@ -401,6 +401,21 @@ fn what_the_app_left_out_of_a_file_is_reported() {
     }
 }
 
+#[test]
+fn an_output_of_an_unsupported_type_fails_before_connecting() {
+    // Nothing listens here: reaching the app at all would fail with "cannot reach" instead.
+    let free = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").to_string();
+    for flag in ["--save", "--export"] {
+        // SVGZ is read, never written.
+        for ext in ["xyz", "svgz"] {
+            let out = run(&["--connect", &free, "--cmd", LINE, flag, &format!("out.{ext}")]);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{flag} {ext}: {stderr}");
+            assert!(stderr.contains(&format!("unsupported file type `{ext}`")), "{flag} {ext}: {stderr}");
+        }
+    }
+}
+
 /// `--export` writes a copy: Save As would give the open drawing the copy's name.
 #[test]
 fn an_exported_drawing_file_is_not_a_save_as() {

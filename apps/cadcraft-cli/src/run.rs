@@ -750,6 +750,11 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
     steps.extend(
         file_steps.into_iter().map(|c| (format!("--commands {}: entry [{}] ({})", commands_path.display(), c.index, c.id), Ready::FileCmd(c))),
     );
+    // Refused as headless, but before a step has changed the open drawing.
+    if let Some(p) = [&a.save, &a.export].into_iter().flatten().find(|p| !Format::from_path(p).is_some_and(|f| Format::WRITE.contains(&f))) {
+        let ext = p.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        return Err(cadcraft_io::IoError::Unsupported(ext).into());
+    }
     let mut outputs = Vec::new();
     if let Some(p) = &a.save {
         let path = app_path(p)?;
