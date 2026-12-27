@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::loops::{address, drawn_blocks};
 use super::{Drawing, Entity, EntityKind};
-use cadcraft_doc::{Insert, Layer};
+use cadcraft_doc::{Block, Insert, Layer};
 
 /// The layers two drawings with the same blocks have otherwise, and what is drawn with them.
-pub(crate) struct Relayered<'d> {
+pub struct Relayered<'d> {
     d: &'d Drawing,
     /// Their names in lower case.
     layers: HashSet<String>,
@@ -40,6 +40,47 @@ impl<'d> Relayered<'d> {
         out
     }
 
+    /// `d` with the visibility of `layers` changed.
+    pub fn of(d: &'d Drawing, layers: impl IntoIterator<Item = String>) -> Self {
+        let layers = layers.into_iter().map(|l| l.to_ascii_lowercase()).collect();
+        let mut out = Relayered { d, layers, blocks: HashSet::new() };
+        out.find_blocks();
+        out
+    }
+
+    /// Whether `e`, an object of a space, may take another room when the layers are shown or
+    /// hidden: hidden block contents and attributes take none. That it is hidden itself doesn't
+    /// count: that is for who asks for its box to check.
+    pub fn resizes(&self, e: &Entity) -> bool {
+        match &e.kind {
+            // What is on layer 0 there is hidden with that layer.
+            EntityKind::Insert(i) if self.holds("0") || self.uses_attributes(i) => true,
+            EntityKind::MLeader(m) if m.block.as_ref().is_some_and(|i| self.uses_attributes(i)) => true,
+            EntityKind::Table(_) | EntityKind::Unknown(_) | EntityKind::Viewport(_) => true,
+            _ => self.draws_with_them(e) || (self.holds(&e.common.layer) && self.lends_its_layer(e)),
+        }
+    }
+
+    /// The blocks `e` draws itself.
+    fn drawn(&self, e: &Entity) -> Vec<&'d Block> {
+        let mut drawn = Vec::new();
+        drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone());
+        drawn
+    }
+
+    /// Whether something in what `e` draws may be on the layer of `e`: an attribute, or what is on
+    /// layer 0 in its block.
+    fn lends_its_layer(&self, e: &Entity) -> bool {
+        matches!(&e.kind, EntityKind::Insert(i) if !i.attribs.is_empty())
+            || matches!(&e.kind, EntityKind::MLeader(m) if m.block.as_ref().is_some_and(|i| !i.attribs.is_empty()))
+            || self.drawn(e).iter().any(|b| b.entities.iter().any(|e| e.common.layer == "0"))
+    }
+
+    /// Whether a block `e` draws, at any depth, has something on the layers.
+    fn draws_with_them(&self, e: &Entity) -> bool {
+        self.drawn(e).iter().any(|b| self.blocks.contains(&address(b)))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
     }
@@ -49,8 +90,7 @@ impl<'d> Relayered<'d> {
         if self.is_empty() {
             return false;
         }
-        let mut drawn = Vec::new();
-        self.uses(e) || (drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone()) && drawn.iter().any(|b| self.blocks.contains(&address(b))))
+        self.uses(e) || self.draws_with_them(e)
     }
 
     fn holds(&self, layer: &str) -> bool {
