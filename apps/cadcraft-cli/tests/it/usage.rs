@@ -889,6 +889,52 @@ fn non_unicode_output_names() {
     assert!(err.contains("not valid Unicode"), "{err}");
 }
 
+fn drawing_with_block(s: &Scratch) -> String {
+    let path = s.expand("{dir}/host.dxf");
+    let r = invoke(&[
+        "run",
+        "--cmd",
+        r#"line {"points":[[2,12],[8,12]]}"#,
+        "--cmd",
+        r#"block {"name":"Rail","base":[2,12],"handles":["{last}"]}"#,
+        "--cmd",
+        r#"circle {"center":[20,15],"radius":3}"#,
+        "--save",
+        &path,
+    ]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    path
+}
+
+#[test]
+fn drawing_output_in_block_editor_keeps_the_host() {
+    let s = Scratch::new("bedit");
+    let host = drawing_with_block(&s);
+    let copy = s.expand("{dir}/copy.dxf");
+    let model = |path: &str| {
+        let d = cadcraft_io::read(&std::fs::read(path).expect("read drawing"), path).expect("open drawing");
+        d.model.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>()
+    };
+    let before = model(&host);
+    let r = invoke(&["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--save", &host, "--in-place", "--export", &copy]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(model(&host), before, "--save --in-place");
+    assert_eq!(model(&copy), before, "--export");
+}
+
+#[test]
+fn drawing_output_during_refedit_leaves_input_untouched() {
+    let s = Scratch::new("refedit");
+    let host = drawing_with_block(&s);
+    let before = std::fs::read(&host).expect("read input");
+    for flag in ["--save", "--export"] {
+        let r = invoke(&["run", &host, "--cmd", r#"refedit {"name":"Rail"}"#, "--in-place", flag, &host]);
+        assert_eq!(r.code, 1, "{flag}: {}", r.stderr);
+        assert!(r.stderr.contains("REFCLOSE"), "{}", r.stderr);
+        assert_eq!(std::fs::read(&host).expect("read input"), before);
+    }
+}
+
 /// An output that is an input file is refused before any work (exit 2, the input untouched) unless
 /// `--in-place` allows it; the same file under another spelling counts, another existing file doesn't.
 #[test]

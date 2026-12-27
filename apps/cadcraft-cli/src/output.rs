@@ -3,6 +3,7 @@ use super::error::Result;
 use cadcraft_engine::doc::Space;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::{Session, View};
+use cadcraft_io::Format;
 use cadcraft_io::svg::SvgBackground;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,8 @@ impl<'a> Streams<'a> {
 pub(crate) enum OutputError {
     #[error("--view current: the drawing has no model-space view")]
     NoModelView,
+    #[error("A block reference is being edited in place. Finish with REFCLOSE (Save or Discard) before saving.")]
+    ReferenceEditOpen,
     #[error("{}: {source}", path.display())]
     Write { path: PathBuf, source: std::io::Error },
 }
@@ -145,7 +148,17 @@ pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mu
 }
 
 pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
-    let d = &*s.state()?.shown_drawing();
+    let state = s.state()?;
+    // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
+    let drawing = if Format::from_path(out).is_some_and(Format::is_drawing) {
+        if state.doc.refedit.is_some() {
+            return Err(OutputError::ReferenceEditOpen.into());
+        }
+        state.drawing().clone()
+    } else {
+        state.shown_drawing()
+    };
+    let d = drawing.as_ref();
     let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
