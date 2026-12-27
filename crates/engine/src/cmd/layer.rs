@@ -391,16 +391,23 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    delete(s, &name)?;
+    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    ok()
+}
+
+/// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
+pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
     let d = s.doc_mut()?;
-    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
+    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
-    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
+    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
-    ok()
+    Ok(())
 }
 
 fn obj_layers(s: &Session, p: &Value) -> Result<Vec<String>> {
@@ -693,6 +700,21 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
             st.current.clone_from(new);
         } else if new_names.contains(&current) {
             st.current.clear();
+        }
+    }
+}
+
+/// Drop deleted layers from the copies LAYERP and LAYUNISO keep: a layer made later with the name of
+/// one of them is another layer, and must not get its settings.
+pub(crate) fn forget_in_copies(d: &mut cadcraft_doc::Drawing, deleted: impl Fn(&str) -> bool) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let before = layers.len();
+        layers.retain(|l| !deleted(&l.name));
+        if layers.len() != before
+            && let Ok(text) = serde_json::to_string(&layers)
+        {
+            d.header.set_str(key, &text);
         }
     }
 }
