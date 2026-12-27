@@ -9,9 +9,11 @@ use cadcraft_doc::{
 use cadcraft_geom::{Line, Vec2, line_line_infinite};
 use serde_json::{Value, json};
 
+use super::super::machines::number;
+use super::super::{distinct_points, ok};
 use super::curves::{self, MAX_GEN};
-use super::machines::number;
-use super::*;
+use super::{CommandSpec, bad, bool_or, f64_or, point_req, points_param, str_param};
+
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -56,7 +58,7 @@ fn just_of(s: &str) -> Option<MLineJust> {
 
 /// CMLJUST and CMLSCALE (20 in metric drawings when unset).
 fn mline_defaults(s: &Session) -> (MLineJust, f64) {
-    let d = s.doc().ok();
+    let d = s.try_doc();
     let metric = d.is_some_and(|d| d.header.i64("MEASUREMENT", 0) == 1);
     let scale = d.map(|d| d.header.f64("CMLSCALE", if metric { 20.0 } else { 1.0 })).filter(|v| v.is_finite()).unwrap_or(1.0);
     (MLineJust::from_dxf(d.map(|d| d.header.i64("CMLJUST", 0)).unwrap_or(0)), scale)
@@ -104,7 +106,7 @@ struct MlineM {
 impl MlineM {
     fn new(s: &Session) -> Self {
         let (just, scale) = mline_defaults(s);
-        let style = s.doc().map(|d| d.current_mline_style()).unwrap_or_default();
+        let style = s.try_doc().map(|d| d.current_mline_style()).unwrap_or_default();
         MlineM { pts: Vec::new(), just, scale, style, asking: 0 }
     }
     fn finish(&self, s: &mut Session, closed: bool) -> Result<Step> {
@@ -225,7 +227,14 @@ impl Interactive for MlineM {
 // MLSTYLE
 // =====================================================================================
 
-fn mline_in_use(d: &cadcraft_doc::Drawing, name: &str) -> bool {
+/// Whether `name` (trimmed) is one a multiline style can have, for dialogs to check before OK.
+pub fn usable_mline_style_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty() || name.chars().count() > 31 || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']))
+}
+
+/// Whether a multiline in the drawing (its layouts and blocks included) uses style `name`.
+pub fn mline_style_in_use(d: &cadcraft_doc::Drawing, name: &str) -> bool {
     let uses = |e: &std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::MLine(m) if m.style.eq_ignore_ascii_case(name));
     d.model.iter().any(uses) || d.layouts.iter().any(|l| l.entities.iter().any(uses)) || d.blocks.values().any(|b| b.entities.iter().any(uses))
 }
@@ -289,7 +298,7 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         if st.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) || st.eq_ignore_ascii_case(&d.header.str("CMLSTYLE", STANDARD_MLINE_STYLE)) {
             return Err(other(format!("The STANDARD and the current multiline style can't be deleted ({st}).")));
         }
-        if mline_in_use(d, &st) {
+        if mline_style_in_use(d, &st) {
             return Err(other(format!("Multiline style {st} is in use and can't be deleted.")));
         }
         let d = s.doc_mut()?;
@@ -297,24 +306,25 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(styles_value(d));
     }
     let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return Ok(styles_value(s.doc()?)) };
-    if name.chars().count() > 31 || name.chars().any(|c| "<>/\\\":;?*|,=`".contains(c)) {
-        return Err(bad("mlstyle", "style names have up to 31 characters and none of <>/\\\":;?*|,=`"));
-    }
     if let Some(to) = str_param(p, "rename").map(str::trim) {
-        if to.is_empty() || to.chars().count() > 31 {
-            return Err(bad("mlstyle", "`rename` needs a name of up to 31 characters"));
+        if !usable_mline_style_name(to) {
+            return Err(bad("mlstyle", "`rename` needs a name of up to 31 characters and none of <>/\\\":;?*|,=`"));
         }
-        let d = s.doc_mut()?;
+        // Refused before the drawing is taken for writing: a failed call leaves no (empty) undo step.
+        let d = s.doc()?;
         let from = d.mline_style(name).ok_or_else(|| other(format!("Cannot find multiline style \"{name}\".")))?.name.clone();
         if from.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) {
             return Err(other("The STANDARD multiline style can't be renamed."));
         }
-        if d.mline_style(to).is_some_and(|x| !x.name.eq_ignore_ascii_case(&from)) {
+        // STANDARD is there even when the file came without it.
+        let taken = to.eq_ignore_ascii_case(STANDARD_MLINE_STYLE) || d.mline_style(to).is_some();
+        if taken && !to.eq_ignore_ascii_case(&from) {
             return Err(other(format!("A multiline style named {to} already exists.")));
         }
-        if mline_in_use(d, &from) {
+        if mline_style_in_use(d, &from) {
             return Err(other(format!("Multiline style {from} is in use and can't be renamed.")));
         }
+        let d = s.doc_mut()?;
         if let Some(st) = d.mline_styles.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&from)) {
             st.name = to.to_string();
         }
@@ -326,6 +336,10 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
     let elements = elements_param(p)?;
     let d = s.doc()?;
     let existing = d.mline_style(name).cloned();
+    // Only a new name: a style read from a file may have one that could not be typed here.
+    if existing.is_none() && !usable_mline_style_name(name) {
+        return Err(bad("mlstyle", "style names have up to 31 characters and none of <>/\\\":;?*|,=`"));
+    }
     let base = match (&existing, str_param(p, "copyFrom")) {
         (Some(st), _) => st.clone(),
         (None, Some(from)) => style_named(s, from)?,
@@ -350,7 +364,7 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
     let st = st.sanitized();
     if let Some(old) = &existing {
         let look = |x: &MLineStyle| MLineStyle { description: String::new(), ..x.clone() };
-        if look(old) != look(&st) && mline_in_use(d, &old.name) {
+        if look(old) != look(&st) && mline_style_in_use(d, &old.name) {
             return Err(other(format!("Multiline style {} is in use: its elements and properties can't be changed.", old.name)));
         }
     }
@@ -576,8 +590,7 @@ fn mledit_pair(s: &mut Session, tool: Tool, ha: Handle, pa: Vec2, hb: Handle, pb
             let aa = a.clone();
             cut_across(&mut b, u, &outer_of(&bo), &aa, k);
         }
-        Tool::MergedTee => return Err(other("Merged tee is not available yet.")),
-        Tool::ClosedTee | Tool::OpenTee => {
+        Tool::ClosedTee | Tool::OpenTee | Tool::MergedTee => {
             let path = path_seg(&a, k).ok_or_else(|| other("*Invalid selection*"))?;
             let bm = b.miters();
             let (top, bottom) = outer(&bo).ok_or_else(|| other("*Invalid selection*"))?;
@@ -593,15 +606,35 @@ fn mledit_pair(s: &mut Session, tool: Tool, ha: Handle, pa: Vec2, hb: Handle, pb
                 _ => (sb, bottom),
             };
             let near = if near_e == top { lt } else { lb };
-            a = trim_at(&a, k, at, keep_before).ok_or_else(|| other("Nothing would be left of the first multiline."))?;
-            if tool == Tool::OpenTee {
+            // Merged tee: the first one's inner elements run on to the second one's nearest inner element.
+            let inner = if tool == Tool::MergedTee && ao.len() > 2 {
+                (0..bo.len())
+                    .filter(|e| *e != top && *e != bottom)
+                    .filter_map(|e| meet(&path, &line(e)?))
+                    .min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs()))
+            } else {
+                None
+            };
+            a = trim_at(&a, k, inner.unwrap_or(at), keep_before).ok_or_else(|| other("Nothing would be left of the first multiline."))?;
+            if tool != Tool::ClosedTee {
                 // Open the near outer element of the second multiline where the first meets it.
                 let ak = if keep_before { a.vertices.len().saturating_sub(2) } else { 0 };
                 let (am, aoff) = (a.miters(), a.offsets());
                 if let Some((t2, b2)) = outer(&aoff) {
                     let al = |e: usize| aoff.get(e).and_then(|d| element_line(&a, &am, ak, *d));
-                    if let (Some(x), Some(y)) = (al(t2).and_then(|l| meet(&near, &l)), al(b2).and_then(|l| meet(&near, &l))) {
+                    let (lt2, lb2) = (al(t2), al(b2));
+                    if let (Some(x), Some(y)) = (lt2.and_then(|l| meet(&near, &l)), lb2.and_then(|l| meet(&near, &l))) {
                         add_cut(&mut b, u, near_e, x, y);
+                    }
+                    // ...and the first one's outer elements stop at it.
+                    if inner.is_some() {
+                        for (e, l) in [(t2, lt2), (b2, lb2)] {
+                            if let Some(l) = l
+                                && let Some(x) = meet(&l, &near)
+                            {
+                                add_cut(&mut a, ak, e, x, if keep_before { l.len() } else { 0.0 });
+                            }
+                        }
                     }
                 }
             }

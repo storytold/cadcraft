@@ -7,7 +7,7 @@ use cadcraft_color::Color;
 use cadcraft_geom::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{EntityStore, Lineweight};
+use crate::{Drawing, EntityStore, Lineweight};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -50,7 +50,13 @@ impl Default for Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Self {
-        Layer { name: name.into(), ..Default::default() }
+        Layer { name: name.into(), plot: !Self::never_plots(name), ..Default::default() }
+    }
+    /// Whether the layer called `name` can never be plotted: Defpoints, without regard to case.
+    /// AutoCAD 2025 refuses to open a DXF whose Defpoints record lacks 290 = 0 (issue #4384), so
+    /// no command or file may leave that layer plottable.
+    pub fn never_plots(name: &str) -> bool {
+        name.eq_ignore_ascii_case("Defpoints")
     }
     pub fn visible(&self) -> bool {
         self.on && !self.frozen
@@ -116,6 +122,9 @@ pub struct TextStyle {
     pub big_font: String,
     /// 0 = not fixed.
     pub height: f64,
+    /// The height last used with the style (group 42), which AutoCAD offers for the next text; kept for
+    /// saving, CADCraft does not use it.
+    pub last_height: f64,
     pub width_factor: f64,
     pub oblique: f64,
     pub backwards: bool,
@@ -131,6 +140,7 @@ impl Default for TextStyle {
             font: "CADCraft Stroke".into(),
             big_font: String::new(),
             height: 0.0,
+            last_height: 0.2,
             width_factor: 1.0,
             oblique: 0.0,
             backwards: false,
@@ -177,6 +187,11 @@ pub struct DimStyle {
     pub dim_line_color: Color,
     pub ext_line_color: Color,
     pub text_color: Color,
+    /// DIMTFILL, the background of the text: 0 none, 1 the drawing's background color,
+    /// 2 `text_fill_color`.
+    pub text_fill: u8,
+    /// DIMTFILLCLR: the text background color when `text_fill` is 2.
+    pub text_fill_color: Color,
     pub text_style: String,
     /// DIMPOST prefix/suffix "<>" template.
     pub post: String,
@@ -225,6 +240,9 @@ pub struct DimStyle {
     pub alt_unit: u8,
     /// DIMALTZ zero suppression of alternate units (DIMZIN bits).
     pub alt_zero_suppression: u8,
+    /// DIMALTTZ zero suppression of alternate tolerance values (DIMZIN bits; see
+    /// Autodesk's DIMALTTZ reference).
+    pub alt_tol_zero_tight: u8,
     /// DIMAUNIT: 0 decimal degrees, 1 deg/min/sec, 2 grads, 3 radians.
     pub angular_unit: u8,
     /// DIMSE1 / DIMSE2 suppress extension lines.
@@ -252,6 +270,9 @@ pub struct DimStyle {
     /// DIMTOLJ, vertical place of tolerance values next to the measurement: 0 bottom,
     /// 1 middle, 2 top.
     pub tol_just: u8,
+    /// DIMUPT: the dimension text sits at a user-positioned place, not the style's
+    /// default (see Autodesk's DIMUPT reference).
+    pub user_positioned_text: bool,
     /// DIMAZIN zero suppression of angular dimensions: 1 leading, 2 trailing.
     pub angular_zero_suppression: u8,
     /// DIMARCSYM, arc length symbol: 0 before the text, 1 above it, 2 none.
@@ -296,6 +317,8 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMCLRD", "dimLineColor"),
     ("DIMCLRE", "extLineColor"),
     ("DIMCLRT", "textColor"),
+    ("DIMTFILL", "textFill"),
+    ("DIMTFILLCLR", "textFillColor"),
     ("DIMTXSTY", "textStyle"),
     ("DIMPOST", "post"),
     ("DIMCEN", "centerMark"),
@@ -321,6 +344,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMALTRND", "altRound"),
     ("DIMALTU", "altUnit"),
     ("DIMALTZ", "altZeroSuppression"),
+    ("DIMALTTZ", "altTolZeroTight"),
     ("DIMAUNIT", "angularUnit"),
     ("DIMSE1", "suppressExt1"),
     ("DIMSE2", "suppressExt2"),
@@ -333,6 +357,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMTMOVE", "textMove"),
     ("DIMTVP", "textVerticalPos"),
     ("DIMTOLJ", "tolJust"),
+    ("DIMUPT", "userPositionedText"),
     ("DIMAZIN", "angularZeroSuppression"),
     ("DIMARCSYM", "arcSymbol"),
     ("DIMLDRBLK", "leaderArrowBlock"),
@@ -367,6 +392,8 @@ impl Default for DimStyle {
             dim_line_color: Color::ByBlock,
             ext_line_color: Color::ByBlock,
             text_color: Color::ByBlock,
+            text_fill: 0,
+            text_fill_color: Color::ByBlock,
             text_style: "Standard".into(),
             post: String::new(),
             center_mark: 0.09,
@@ -395,6 +422,7 @@ impl Default for DimStyle {
             alt_round: 0.0,
             alt_unit: 2,
             alt_zero_suppression: 0,
+            alt_tol_zero_tight: 0,
             angular_unit: 0,
             suppress_ext1: false,
             suppress_ext2: false,
@@ -407,6 +435,7 @@ impl Default for DimStyle {
             text_move: 0,
             text_vertical_pos: 0.0,
             tol_just: 1,
+            user_positioned_text: false,
             angular_zero_suppression: 0,
             arc_symbol: 0,
             leader_arrow_block: String::new(),
@@ -432,68 +461,98 @@ impl DimStyle {
             .or_else(|| ["name", "annotative"].into_iter().find(|f| f.eq_ignore_ascii_case(name)))
     }
 
+    /// The value `v` takes for a field whose current value is `old`: coerced to the field's type where
+    /// the text or number can be read as it.
+    fn coerce_value(old: &serde_json::Value, v: &serde_json::Value, field: &str) -> serde_json::Value {
+        use serde_json::Value;
+        match (old, v) {
+            (Value::Bool(_), Value::Number(n)) => Value::Bool(n.as_f64().is_some_and(|x| x != 0.0)),
+            (Value::Bool(_), Value::String(t)) => Value::Bool(matches!(t.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")),
+            (Value::Number(_), Value::String(t)) => match t.trim().parse::<f64>() {
+                Ok(x) => serde_json::json!(x),
+                // Lineweight names.
+                Err(_) if matches!(field, "dimLineweight" | "extLineweight") => match t.trim().to_ascii_lowercase().as_str() {
+                    "bylayer" => serde_json::json!(-1),
+                    "byblock" => serde_json::json!(-2),
+                    "default" => serde_json::json!(-3),
+                    _ => v.clone(),
+                },
+                Err(_) => v.clone(),
+            },
+            (Value::Number(_), Value::Bool(b)) => serde_json::json!(u8::from(*b)),
+            (Value::String(_), Value::Number(n)) => Value::String(n.to_string()),
+            (Value::Object(_), Value::Number(n)) => {
+                let c = n.as_i64().and_then(|i| i16::try_from(i).ok()).map(Color::from_aci);
+                c.and_then(|c| serde_json::to_value(c).ok()).unwrap_or_else(|| v.clone())
+            }
+            (Value::Object(_), Value::String(t)) => Color::parse(t).and_then(|c| serde_json::to_value(c).ok()).unwrap_or_else(|| v.clone()),
+            _ => v.clone(),
+        }
+    }
+
+    /// Whether `coerced` is outside the range its `field` can take.
+    pub fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
+        let x = coerced.as_f64();
+        match field {
+            "textHeight" | "tolScale" => x.is_some_and(|x| x <= 0.0),
+            "scale" | "arrowSize" | "tickSize" | "fixedExtLength" => x.is_some_and(|x| x < 0.0),
+            "decimals" | "altDecimals" | "tolDecimals" => x.is_some_and(|x| !(0.0..=8.0).contains(&x)),
+            "fit" | "angularZeroSuppression" => x.is_some_and(|x| x > 3.0),
+            "textMove" | "tolJust" | "arcSymbol" | "textFill" => x.is_some_and(|x| x > 2.0),
+            "dimLineweight" | "extLineweight" => x.is_some_and(|x| !(-3.0..=211.0).contains(&x)),
+            "jogAngle" => x.is_some_and(|x| !(5.0..=90.0).contains(&x)),
+            _ => false,
+        }
+    }
+
     /// Set fields from a JSON object of field or DIM* variable names (numbers, booleans as
     /// 0/1, colours as ACI numbers or names). Returns the names that were not recognised or
-    /// had unusable values.
+    /// had unusable values. When several spellings name one field, the last one wins and the
+    /// superseded ones are not validated.
     pub fn apply_fields(&mut self, src: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
         use serde_json::Value;
         let mut rejected = Vec::new();
         let Ok(mut cur) = serde_json::to_value(&*self) else { return src.keys().cloned().collect() };
+        // Spellings of one field (`DIMPOST`, `dimpost`, `textPrefix`…): only the last is applied, so
+        // the style is checked once per field, not once per spelling (each check copies its strings).
+        let last_spelling: std::collections::HashMap<&str, &String> =
+            src.keys().filter_map(|k| DimStyle::field_name(k).filter(|f| *f != "name").map(|f| (f, k))).collect();
         for (k, v) in src {
             let Some(field) = DimStyle::field_name(k).filter(|f| *f != "name") else {
                 rejected.push(k.clone());
                 continue;
             };
+            if last_spelling.get(field) != Some(&k) {
+                continue;
+            }
             let Some(obj) = cur.as_object_mut() else { break };
             let Some(old) = obj.get(field).cloned() else {
                 rejected.push(k.clone());
                 continue;
             };
-            let coerced = match (&old, v) {
-                (Value::Bool(_), Value::Number(n)) => Value::Bool(n.as_f64().is_some_and(|x| x != 0.0)),
-                (Value::Bool(_), Value::String(t)) => Value::Bool(matches!(t.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")),
-                (Value::Number(_), Value::String(t)) => match t.trim().parse::<f64>() {
-                    Ok(x) => serde_json::json!(x),
-                    // Lineweight names.
-                    Err(_) if matches!(field, "dimLineweight" | "extLineweight") => match t.trim().to_ascii_lowercase().as_str() {
-                        "bylayer" => serde_json::json!(-1),
-                        "byblock" => serde_json::json!(-2),
-                        "default" => serde_json::json!(-3),
-                        _ => v.clone(),
-                    },
-                    Err(_) => v.clone(),
-                },
-                (Value::Number(_), Value::Bool(b)) => serde_json::json!(u8::from(*b)),
-                (Value::String(_), Value::Number(n)) => Value::String(n.to_string()),
-                (Value::Object(_), Value::Number(n)) => {
-                    let c = n.as_i64().and_then(|i| i16::try_from(i).ok()).map(Color::from_aci);
-                    c.and_then(|c| serde_json::to_value(c).ok()).unwrap_or_else(|| v.clone())
-                }
-                (Value::Object(_), Value::String(t)) => Color::parse(t).and_then(|c| serde_json::to_value(c).ok()).unwrap_or_else(|| v.clone()),
-                _ => v.clone(),
-            };
+            let coerced = Self::coerce_value(&old, v, field);
             // Integers stored in u8 fields: round floats.
             let coerced = match (&old, &coerced) {
                 // Lineweights (i16): whole hundredths of a mm or -1/-2/-3.
                 (Value::Number(_), Value::Number(n)) if matches!(field, "dimLineweight" | "extLineweight") && !n.is_i64() => {
-                    serde_json::json!(n.as_f64().filter(|x| x.is_finite()).unwrap_or(0.0).round().clamp(-3.0, 211.0) as i64)
+                    serde_json::json!(n.as_f64().filter(|x| x.is_finite()).unwrap_or(0.0).round() as i64)
                 }
+                (Value::Number(_), Value::Number(_)) if matches!(field, "dimLineweight" | "extLineweight") => coerced,
+                // A value below 0 or one that rounds above 255 is refused; DIMADEC -1 reads as 0.
                 (Value::Number(o), Value::Number(n)) if o.is_u64() && !n.is_u64() => {
-                    serde_json::json!(n.as_f64().filter(|x| x.is_finite()).unwrap_or(0.0).round().clamp(0.0, 255.0) as u64)
+                    let min = if field == "angularDecimals" { -1.0 } else { 0.0 };
+                    match n.as_f64().filter(|x| x.is_finite() && *x >= min).map(f64::round).filter(|x| *x <= 255.0) {
+                        Some(x) => serde_json::json!(x.max(0.0) as u64),
+                        None => {
+                            rejected.push(k.clone());
+                            continue;
+                        }
+                    }
                 }
                 _ => coerced,
             };
             // Sizes that can't be negative (text height and tolerance scale: not zero either).
-            let x = coerced.as_f64();
-            let out_of_range = match field {
-                "textHeight" | "tolScale" => x.is_some_and(|x| x <= 0.0),
-                "scale" | "arrowSize" | "tickSize" | "fixedExtLength" => x.is_some_and(|x| x < 0.0),
-                "fit" | "angularZeroSuppression" => x.is_some_and(|x| x > 3.0),
-                "textMove" | "tolJust" | "arcSymbol" => x.is_some_and(|x| x > 2.0),
-                "dimLineweight" | "extLineweight" => x.is_some_and(|x| !(-3.0..=211.0).contains(&x)),
-                "jogAngle" => x.is_some_and(|x| !(5.0..=90.0).contains(&x)),
-                _ => false,
-            };
+            let out_of_range = Self::out_of_range(field, &coerced);
             if out_of_range {
                 rejected.push(k.clone());
                 continue;
@@ -516,6 +575,20 @@ impl DimStyle {
     /// "scale to the layout viewport" in AutoCAD, which isn't computed here.
     pub fn effective_scale(&self, dimscale: f64) -> f64 {
         [self.scale, dimscale].into_iter().find(|k| *k > 0.0 && k.is_finite()).unwrap_or(1.0)
+    }
+
+    /// The DIMLFAC that scales a linear measurement of a dimension in paper space (`paper`) or
+    /// model space. A negative DIMLFAC applies only in paper space: "negative values are applied to
+    /// paper space only" (Autodesk's public help, DIMLFAC system variable:
+    /// <https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-B6063785-B199-4A9A-8BD7-2108EB0AB7ED.htm>).
+    /// The page doesn't say what is applied there; taking the absolute value is the reading #3540
+    /// already used for group 42.
+    pub fn linear_factor_in(&self, paper: bool) -> f64 {
+        match self.linear_factor {
+            f if f < 0.0 && paper => f.abs(),
+            f if f < 0.0 => 1.0,
+            f => f,
+        }
     }
 
     /// This style with a dimension's overrides applied.
@@ -616,6 +689,13 @@ impl Default for MLeaderStyle {
     }
 }
 
+impl MLeaderStyle {
+    /// The Standard style for metric drawings: text and arrows as high as ISO-25's.
+    pub fn metric() -> Self {
+        MLeaderStyle { arrow_size: 2.5, text_height: 2.5, landing_gap: 0.625, dogleg: 5.0, ..Default::default() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TableStyle {
@@ -633,6 +713,13 @@ pub struct TableStyle {
 impl Default for TableStyle {
     fn default() -> Self {
         TableStyle { name: "Standard".into(), text_height: 0.18, margin: 0.06, title: true, header: true, cell_styles: Vec::new() }
+    }
+}
+
+impl TableStyle {
+    /// The Standard style for metric drawings: text as high as ISO-25's.
+    pub fn metric() -> Self {
+        TableStyle { text_height: 2.5, margin: 1.0, ..Default::default() }
     }
 }
 
@@ -672,9 +759,17 @@ pub struct Block {
     pub explodable: bool,
     #[serde(default)]
     pub units: u8,
+    /// References to this block scale uniformly (the BLOCK_RECORD's group 281).
+    #[serde(default)]
+    pub scale_uniformly: bool,
     /// The parameters of an associative array when this is an array block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array: Option<crate::ArrayParams>,
+    /// An xref's file as its loaded objects were read from it: size and modification time (as the
+    /// system gives it, so a time before 1970 is kept too). Kept per drawing, so an edit in place (REFEDIT) can tell whether
+    /// the file changed since this drawing loaded it (session state; not saved).
+    #[serde(skip)]
+    pub xref_stamp: Option<(u64, std::time::SystemTime)>,
 }
 
 /// The load state of an external reference.
@@ -720,7 +815,9 @@ impl Block {
             xref_path: None,
             explodable: true,
             units: 0,
+            scale_uniformly: false,
             array: None,
+            xref_stamp: None,
         }
     }
 }
@@ -729,6 +826,10 @@ impl Block {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageSetup {
+    /// Original plot subclass and the modeled values it was read with.
+    /// Only edits that clone the page retain these original fields; the JSON form does not carry them.
+    #[serde(skip)]
+    pub file_plot_settings: Option<Box<FilePlotSettings>>,
     pub device: String,
     pub paper: String,
     /// Paper size in millimetres (portrait width/height before rotation).
@@ -736,13 +837,19 @@ pub struct PageSetup {
     pub height_mm: f64,
     pub margins_mm: [f64; 4],
     pub landscape: bool,
-    /// "layout" | "extents" | "display" | "window" | "limits".
+    /// "layout" | "extents" | "display" | "window" | "limits" | "view".
     pub plot_area: String,
+    /// Plot window corners `[x1, y1, x2, y2]` (DXF plot layout groups 48, 49, 140, 141); used when `plot_area` is "window".
+    pub plot_window: [f64; 4],
     pub scale_to_fit: bool,
     /// Paper units per drawing unit.
     pub scale: f64,
     pub plot_style_table: String,
     pub center: bool,
+    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres. Layout measures from
+    /// the sheet corner regardless of `center`. Window and Extents measure from the printable
+    /// corner when `center` is off. Separate from `image_origin` (groups 148, 149).
+    pub plot_offset: [f64; 2],
     pub lineweights: bool,
     /// Draw the layout on screen (and in its PNG/SVG exports) with its plot style table
     /// applied ("Display plot styles"; DXF plot layout flag 2).
@@ -750,11 +857,40 @@ pub struct PageSetup {
     /// Plot objects with their transparency ("Plot transparency"; PLOTTRANSPARENCYOVERRIDE can
     /// override it). The DXF plot layout flags have no bit for it, so it is not saved in DXF.
     pub plot_transparency: bool,
+    /// Explicit paper-space unit for the layout: `Some(true)` for millimetres (plot paper units 1
+    /// in DXF), `Some(false)` for inches, or `None` to follow the drawing's `MEASUREMENT` (#1058,
+    /// #3249).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paper_mm: Option<bool>,
+    /// Paper size (DXF groups 44, 45) and plot rotation (group 73) as the file stored them.
+    /// Saving writes them back while they still describe `width_mm`, `height_mm` and
+    /// `landscape`, so each program's convention for media defined wider than tall survives a
+    /// round trip: AutoCAD stores a portrait size and a quarter turn, ZWCAD the media's own size
+    /// and no turn (#1463). `None` for page setups made in CADCraft.
+    #[serde(skip)]
+    pub file_paper: Option<(f64, f64, i64)>,
+    /// The paper image origin (DXF groups 148/149, in plot paper units) as the file had it, so a
+    /// save keeps where the sheet sits; `None` for a page CADCraft made, written as 0,0 (#2109).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_origin: Option<Vec2>,
+    /// The plot layout flags (DXF group 70 of AcDbPlotSettings) as the file had them. Saving keeps
+    /// the bits CADCraft doesn't model (plot paper space last, plot with plot styles, standard
+    /// scale and the rest) as read instead of forcing its defaults (#3227); `None` for page setups
+    /// made in CADCraft.
+    #[serde(skip)]
+    pub file_plot_flags: Option<i64>,
+    /// The standard scale the file chose (DXF group 75, such as 25 for 1:50) and the plot scale it
+    /// was read with. While the scale is unchanged, saving keeps that choice and the standard scale
+    /// flag instead of writing the scale as a custom one; `None` for a custom scale, scaled to
+    /// fit, or a page setup made in CADCraft.
+    #[serde(skip)]
+    pub file_standard_scale: Option<(i64, f64)>,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
         PageSetup {
+            file_plot_settings: None,
             device: "None".into(),
             paper: "ANSI A (8.50 x 11.00 Inches)".into(),
             width_mm: 215.9,
@@ -762,15 +898,87 @@ impl Default for PageSetup {
             margins_mm: [6.35, 6.35, 6.35, 6.35],
             landscape: true,
             plot_area: "layout".into(),
+            plot_window: [0.0; 4],
             scale_to_fit: false,
             scale: 1.0,
             plot_style_table: String::new(),
             center: false,
+            plot_offset: [0.0; 2],
             lineweights: true,
             show_plot_styles: false,
             plot_transparency: false,
+            paper_mm: None,
+            file_paper: None,
+            image_origin: None,
+            file_plot_flags: None,
+            file_standard_scale: None,
         }
     }
+}
+
+/// A named page setup: plot settings saved under a name (a PLOTSETTINGS object, Autodesk DXF
+/// Reference, PLOTSETTINGS: group 1 is its "Page Setup name"). A layout or a plot can take it by
+/// name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedPageSetup {
+    pub name: String,
+    /// A page setup for the Model tab (PLOTSETTINGS group 70 bit 1024, "ModelType"); otherwise
+    /// one for layouts.
+    #[serde(default)]
+    pub model: bool,
+    pub page: PageSetup,
+    /// The PLOTSETTINGS object it was read from, with the name and kind it had there; `None` for
+    /// a setup made in CADCraft. Saving writes that object back as read while the setup is
+    /// unchanged, and keeps its xdata, extension dictionary and reactors when it changes. It
+    /// names an object of this drawing's file: clear it on a setup copied from another drawing.
+    #[serde(skip)]
+    pub file: Option<FileNamedPageSetup>,
+}
+
+/// Where a [`NamedPageSetup`] came from in its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileNamedPageSetup {
+    /// The PLOTSETTINGS object's handle in the file (a kept object of [`crate::Foreign`]).
+    pub handle: crate::Handle,
+    /// The name (dictionary key) it was read with; for an object listed under several keys, the
+    /// first of them.
+    pub name: String,
+    /// The Model kind it was read with.
+    pub model: bool,
+    /// The page it was read with. A save compares the setup's page with this one, and writes a
+    /// changed page over this one's baselines (its kept groups, plot flags, paper convention and
+    /// standard scale, the last two while they still describe the page), so what CADCraft doesn't
+    /// model stays its own, whatever page the setup was given since.
+    pub page: PageSetup,
+}
+
+/// The named page setups a drawing read from its file ([`crate::Drawing::file_page_setups`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePageSetups {
+    /// The `ACAD_PLOTSETTINGS` dictionary's handle in the file.
+    pub dictionary: crate::Handle,
+    /// The PLOTSETTINGS objects read as named page setups, in the dictionary's order.
+    pub objects: Vec<crate::Handle>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePlotSettings {
+    /// Groups after AcDbPlotSettings and before AcDbLayout, including unmodeled fields.
+    /// See the Autodesk DXF Reference, LAYOUT and PLOTSETTINGS.
+    pub tags: Vec<craft_dxf::Tag>,
+    /// The interpreted page with no nested file settings, for detecting edits on save.
+    pub page: PageSetup,
+}
+
+/// The plot origin offset (groups 46 and 47, millimetres) among a file's plot settings `tags`:
+/// `Some` when both groups, if present, are finite numbers within `limit` (a missing group counts
+/// as 0), else `None`: the pair is taken or refused as a whole. The DXF reader and a page setup
+/// that sets an offset both ask this, so they always agree on which pair is bad.
+pub fn plot_offset_from_tags(tags: &[craft_dxf::Tag], limit: f64) -> Option<[f64; 2]> {
+    let group = |code: i32| tags.iter().find(|tag| tag.code == code).map_or(Some(0.0), |tag| tag.checked_f64());
+    let (x, y) = (group(46)?, group(47)?);
+    (x.abs() <= limit && y.abs() <= limit).then_some([x, y])
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -784,11 +992,98 @@ pub struct Layout {
     /// Saved paper-space view (centre, height).
     #[serde(default)]
     pub view: Option<(Vec2, f64)>,
+    /// The layout's current paper-space UCS (the LAYOUT object's groups 13, 16, 17 and 345);
+    /// `None`: the World UCS. Its name is empty when it isn't a named UCS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ucs: Option<Ucs>,
+    /// The layout's earlier UCSs for UCS Previous, oldest first: they go with the layout when it
+    /// is renamed and with it when it is deleted. Never written to a file.
+    #[serde(skip)]
+    pub ucs_previous: Vec<Ucs>,
+    /// The layout's limits (LAYOUT groups 10/11, lower left and upper right) as the file had
+    /// them; `None` for a layout CADCraft made, written as 0,0 to 12,9 (#2109).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<(Vec2, Vec2)>,
+    /// The layout's own flags (LAYOUT group 70 after the AcDbLayout marker; DXF Reference: 1 is
+    /// its PSLTSCALE and 2 its LIMCHECK, each the value while the layout is current) as the file
+    /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
+    /// The layout's block record name as the file had it (`*Paper_Space` for the active
+    /// layout, numbered `*PAPER_SPACE229` style for the others); `None` for a layout
+    /// CADCraft made, written under its layout-order name instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name: Option<String>,
 }
 
 impl Layout {
     pub fn new(name: &str, tab_order: u32) -> Self {
-        Layout { name: name.into(), tab_order, page: PageSetup::default(), entities: EntityStore::new(), view: None }
+        Layout {
+            name: name.into(),
+            tab_order,
+            page: PageSetup::default(),
+            entities: EntityStore::new(),
+            view: None,
+            ucs: None,
+            ucs_previous: Vec::new(),
+            limits: None,
+            flags: None,
+            block_name: None,
+        }
+    }
+
+    /// The name this layout's block record is written under: the file's own name when read
+    /// (numbered paper-space names survive a save), else the layout-order name for its
+    /// index in [`crate::Drawing::paper_space_layouts`]. The active layout (index 0) always
+    /// owns `*Paper_Space` — a reader takes it as the active layout — so a stored name is
+    /// only kept for a layout that is not active, and a stored `*Paper_Space` on one that
+    /// is not takes the numbered fallback instead. `*Model_Space` is reserved for the
+    /// model layout (fixed by the writer, whatever a caller stored here), so a stored
+    /// `*Model_Space` on a paper layout takes the numbered fallback too.
+    pub fn block_record_name(&self, index: usize) -> String {
+        if index == 0 {
+            return "*Paper_Space".to_string();
+        }
+        match &self.block_name {
+            Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("*Paper_Space") && !name.eq_ignore_ascii_case("*Model_Space") => {
+                name.clone()
+            }
+            _ => format!("*Paper_Space{}", index - 1),
+        }
+    }
+
+    /// The block record names for `layouts` (in [`crate::Drawing::paper_space_layouts`]
+    /// order), unique case-insensitively: each layout's [`Layout::block_record_name`], with
+    /// a collision (a stored name another layout already took, once the active layout owns
+    /// `*Paper_Space`) renumbered to the smallest free numbered name. A layout that falls
+    /// back to a numbered name never takes one a later layout has stored: the stored names
+    /// are reserved first. The one allocation both the writer's block plan and raw-entity
+    /// export must agree on.
+    pub fn block_record_names(layouts: &[&Layout]) -> Vec<String> {
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // The stored names, first come first kept (the active layout owns `*Paper_Space`).
+        let mut names: Vec<Option<String>> = layouts
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let stored = i == 0 || l.block_name.as_deref().is_some_and(|n| l.block_record_name(i).eq_ignore_ascii_case(n));
+                stored.then(|| l.block_record_name(i)).filter(|n| taken.insert(n.to_ascii_uppercase()))
+            })
+            .collect();
+        for (i, name) in names.iter_mut().enumerate() {
+            if name.is_none() {
+                // The layout-order name when it is free, else the smallest free numbered name.
+                let order = i.saturating_sub(1);
+                let mut n = if taken.contains(&format!("*PAPER_SPACE{order}")) { 0 } else { order };
+                while taken.contains(&format!("*PAPER_SPACE{n}")) {
+                    n += 1;
+                }
+                let fresh = format!("*Paper_Space{n}");
+                taken.insert(fresh.to_ascii_uppercase());
+                *name = Some(fresh);
+            }
+        }
+        names.into_iter().flatten().collect()
     }
 }
 
@@ -803,13 +1098,33 @@ pub struct NamedView {
     /// The layer state restored with the view (its layer snapshot).
     #[serde(default)]
     pub layer_state: Option<String>,
-    /// View twist (radians, counterclockwise); kept for files, not applied to the 2D display.
+    /// View twist (radians, counterclockwise); VIEW Restore applies it to the model space view.
     #[serde(default)]
     pub twist: f64,
     /// The layout a paper space view belongs to (`None`: a model space view; an empty name: a
     /// paper space view whose layout is not known).
     #[serde(default)]
     pub layout: Option<String>,
+    /// The 3D view the file gave (`None`: a plan view). It is only saved back: Restore shows the
+    /// plan view above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view3d: Option<View3d>,
+}
+
+/// A 3D view as its VIEW record gives it, for [`NamedView::view3d`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View3d {
+    /// From the target towards the viewer.
+    pub direction: Vec3,
+    pub target: Vec3,
+    /// The view centre in display coordinates, whose origin is the target.
+    pub center: Vec2,
+    pub lens_length: f64,
+    pub front_clip: f64,
+    pub back_clip: f64,
+    /// Perspective (1), front clipping (2), back clipping (4), front clip not at the eye (16).
+    pub mode: i64,
 }
 
 /// One tiled model space viewport of a [`VportConfig`] (a VPORT table record): its corners as
@@ -824,6 +1139,9 @@ pub struct VportTile {
     /// Width / height of the tile on screen when it was saved (0: unknown).
     #[serde(default)]
     pub aspect: f64,
+    /// The tile's view twist (radians, counterclockwise; DXF VPORT group 51 in degrees).
+    #[serde(default)]
+    pub twist: f64,
 }
 
 /// A model space viewport configuration (VPORTS): `*Active` is the one shown, other names are
@@ -834,9 +1152,32 @@ pub struct VportConfig {
     pub tiles: Vec<VportTile>,
 }
 
+impl Drawing {
+    /// The saved model view's twist and centre (DXF VPORT groups 51 and 12/22 of
+    /// the `*Active` configuration's first tile), for plotting model space in its
+    /// saved view as AutoCAD does. `None` when there is no `*Active` tile or its twist does
+    /// not turn the view (see [`Drawing::model_plot_twist`]); an untiled Model tab keeps its
+    /// twist in that lone tile.
+    pub fn active_model_view_twist(&self) -> Option<(f64, Vec2)> {
+        let tile = self.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first())?;
+        Self::model_plot_twist(tile.twist, tile.center)
+    }
+
+    /// A model-space plot's twist and centre, when the twist turns the view: finite values, the
+    /// twist reduced modulo a full turn with 0 (or 2π) meaning no twist.
+    pub fn model_plot_twist(twist: f64, center: Vec2) -> Option<(f64, Vec2)> {
+        if !twist.is_finite() || !center.is_finite() {
+            return None;
+        }
+        // Reduced modulo a full turn: 2*pi (or 1e-15) is no twist, not a twist path.
+        let t = twist.rem_euclid(std::f64::consts::TAU);
+        (t > 1e-9 && (std::f64::consts::TAU - t) > 1e-9).then_some((t, center))
+    }
+}
+
 impl VportConfig {
     /// The name of the configuration shown.
-    pub const ACTIVE: &'static str = "*Active";
+    pub const ACTIVE: &str = "*Active";
     pub fn is_active(&self) -> bool {
         self.name.eq_ignore_ascii_case(Self::ACTIVE)
     }
@@ -851,11 +1192,49 @@ pub struct Ucs {
     pub y_axis: Vec3,
 }
 
-/// A saved layer state (LAYERSTATE).
+/// A saved layer state (LAYERSTATE), as AutoCAD keeps one in the LAYER table's
+/// `ACAD_LAYERSTATES` dictionary.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LayerState {
     pub name: String,
     pub layers: Vec<Layer>,
+    /// The properties restoring sets ([`LayerState::ON`] …): AutoCAD's mask (group 91 of the
+    /// state's XRECORD). Bits CADCraft doesn't use are kept as read.
+    pub mask: u32,
+    /// The layer restoring makes current; empty, or a layer the drawing doesn't have, leaves the
+    /// current layer as it is (AutoCAD 2024, measured).
+    pub current: String,
+    /// Group 301 of the state's XRECORD: empty as AutoCAD 2024's -LAYER saves a state; a text a
+    /// file holds there is kept.
+    pub description: String,
+}
+
+impl Default for LayerState {
+    fn default() -> Self {
+        LayerState { name: String::new(), layers: Vec::new(), mask: LayerState::ALL, current: String::new(), description: String::new() }
+    }
+}
+
+impl LayerState {
+    pub const ON: u32 = 1;
+    pub const FROZEN: u32 = 2;
+    pub const LOCKED: u32 = 4;
+    pub const PLOT: u32 = 8;
+    pub const VP_FREEZE_NEW: u32 = 16;
+    pub const COLOR: u32 = 32;
+    pub const LINETYPE: u32 = 64;
+    pub const LINEWEIGHT: u32 = 128;
+    pub const PLOT_STYLE: u32 = 256;
+    pub const TRANSPARENCY: u32 = 1024;
+    /// Every property: the mask of AutoCAD 2024's -LAYER stAte Save with its defaults (2047; bit
+    /// 512, which no property toggles, is always set).
+    pub const ALL: u32 = 2047;
+
+    /// A state of every property of `layers`, with `current` the layer restoring makes current.
+    pub fn new(name: impl Into<String>, layers: impl Into<Vec<Layer>>, current: impl Into<String>) -> Self {
+        LayerState { name: name.into(), layers: layers.into(), current: current.into(), ..LayerState::default() }
+    }
 }
 
 /// A named group of entities (GROUP).

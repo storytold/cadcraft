@@ -6,7 +6,7 @@ use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use super::formula::{self, cell_name, parse_cell_name};
-use super::{MAX_COLS, MAX_ROWS, edit, usize_param};
+use super::{MAX_COLS, MAX_ROWS, edit, table_handle, usize_param};
 use crate::cmd::{CommandSpec, bad, bool_or, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -185,26 +185,26 @@ fn style_index(d: &Drawing, name: Option<&str>) -> Option<usize> {
     d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name))
 }
 
-/// Recalculate the formulas of every table using table style `style`.
-fn recalc_tables_of(d: &mut Drawing, style: &str) {
-    let hs: Vec<Handle> = std::iter::once(&d.model)
-        .chain(d.layouts.iter().map(|l| &l.entities))
-        .flat_map(|st| st.iter())
-        .filter(|e| matches!(&e.kind, EntityKind::Table(t) if t.style.eq_ignore_ascii_case(style)))
-        .map(|e| e.handle)
-        .collect();
-    let st = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(style)).cloned().unwrap_or_default();
-    for h in hs {
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Table(t) = &mut e.kind {
-                formula::recalc(t, &st);
-            }
-        });
-    }
+/// After an edit of the table style `before`, recalculate the formulas of its tables when
+/// `formulas`, and grow the rows whose text the edit gave another height.
+pub(crate) fn restyle_tables(d: &mut Drawing, before: &TableStyle, formulas: bool) {
+    let after = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&before.name)).cloned().unwrap_or_default();
+    super::edit_tables(d, |d, t| {
+        if !t.style.eq_ignore_ascii_case(&before.name) {
+            return None;
+        }
+        let mut next = t.clone();
+        let mut rows = if formulas { formula::recalc(&mut next, &after) } else { Vec::new() };
+        let changed_formula = !rows.is_empty();
+        rows.extend(super::rows_resized_by(&next, before, &after));
+        super::fit_rows(d, &mut next, rows);
+        (changed_formula || next.row_heights != t.row_heights).then_some(next)
+    });
 }
 
-/// Define, change or delete cell style `p.name` of a table style.
-pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
+/// Define, change or delete cell style `p.name` of a table style. Its tables are left to
+/// [`restyle_tables`].
+fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
     let id = "tablestyle.cellstyle";
     let i = style_index(d, str_param(p, "style")).ok_or_else(|| bad(id, "no such table style"))?;
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` of the cell style is required"))?;
@@ -231,24 +231,30 @@ pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
         apply_fields(&mut cs, p).map_err(|m| bad(id, m))?;
         st.set_cell_style(cs);
     }
-    let st = st.clone();
-    recalc_tables_of(d, &st.name);
     let styles: Vec<Value> = st.cell_style_names().iter().map(|n| serde_json::to_value(st.cell_style(n)).unwrap_or(Value::Null)).collect();
     Ok(json!({ "style": st.name, "cellStyles": styles }))
 }
 
 fn run_cellstyle_def(s: &mut Session, p: &Value) -> Result<Value> {
-    define_cell_style(s.doc_mut()?, p)
+    let d = s.doc_mut()?;
+    let before = style_index(d, str_param(p, "style")).and_then(|i| d.table_styles.get(i)).cloned();
+    let r = define_cell_style(d, p)?;
+    if let Some(before) = before {
+        restyle_tables(d, &before, true);
+    }
+    Ok(r)
 }
 
 /// TABLESTYLE's `cellStyle` parameter: `{name, …}` cell style fields for the style just edited.
-pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> Result<()> {
+/// Whether it was given.
+pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> Result<bool> {
     if let Some(cs) = p.get("cellStyle").filter(|v| v.is_object()) {
         let mut q = cs.clone();
         q["style"] = json!(style);
         define_cell_style(d, &q)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
@@ -258,7 +264,7 @@ fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_str().map(|x| x.trim().to_string()).ok_or_else(|| bad(id, "`style` must be a cell style name"))?,
         None => return Err(bad(id, "`style` (cell style name) is required")),
     };
-    let styles: Vec<TableStyle> = s.doc()?.table_styles.clone();
+    let styles: Vec<TableStyle> = s.doc()?.table_styles.to_vec();
     edit(s, p, id, |t| {
         let st = styles.iter().find(|x| x.name.eq_ignore_ascii_case(&t.style)).cloned().unwrap_or_default();
         if !name.is_empty() && !st.has_cell_style(&name) {
@@ -301,7 +307,7 @@ fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(())
+        Ok((r..r + nr).collect())
     })
 }
 
@@ -377,7 +383,9 @@ pub(crate) fn recalc(s: &mut Session, hs: Option<Vec<Handle>>) -> Result<usize> 
         let Some(EntityKind::Table(t)) = d.entity(h).map(|e| &e.kind) else { continue };
         let mut t = t.clone();
         let st = cadcraft_render::table_style_of(d, &t);
-        if formula::recalc(&mut t, &st) {
+        let rows = formula::recalc(&mut t, &st);
+        if !rows.is_empty() {
+            super::fit_rows(d, &mut t, rows);
             changed.push((h, t));
         }
     }
@@ -514,23 +522,15 @@ pub(crate) fn table_csv(t: &Table, sep: char) -> String {
 fn write_text(path: &str, text: &str) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(|e| bad("tableexport", e))?;
         std::fs::write(path, text).map_err(|e| bad("tableexport", format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let deliver = crate::cmd::file::deliver().ok_or_else(|| bad("tableexport", "files can't be written in this build; use the returned csv"))?;
-        deliver(&name, "text/csv", text.as_bytes()).map_err(|e| bad("tableexport", format!("{name}: {e}")))
+        deliver(&name, "text/csv", text.as_bytes(), crate::cmd::file::Delivery::Export).map_err(|e| bad("tableexport", format!("{name}: {e}")))
     }
-}
-
-fn table_handle(s: &Session, p: &Value, id: &str) -> Result<Handle> {
-    p.get("handle")
-        .and_then(|v| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle)))
-        .or_else(|| {
-            s.selection().into_iter().find(|h| s.doc().ok().and_then(|d| d.entity(*h)).is_some_and(|e| matches!(e.kind, EntityKind::Table(_))))
-        })
-        .ok_or_else(|| bad(id, "`handle` of a table is required"))
 }
 
 fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
@@ -641,7 +641,7 @@ impl CellStyleM {
         let mut q = field;
         q["style"] = json!(self.style);
         q["name"] = json!(self.cell.clone().unwrap_or_else(|| CellStyle::DATA.into()));
-        define_cell_style(s.doc_mut()?, &q).map(|_| ())
+        run_cellstyle_def(s, &q).map(|_| ())
     }
 }
 

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::find_command;
 use super::super::qselect::wildcard;
+use super::state_prompts;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 const OPTIONS: &[&str] = &[
@@ -34,9 +35,9 @@ const OPTIONS: &[&str] = &[
 ];
 
 /// Keyword-only: spaces separate inputs.
-const KW: Accept = Accept { point: false, number: false, text: false, select: false, enter: true };
+pub(super) const KW: Accept = Accept { point: false, number: false, text: false, select: false, enter: true };
 /// A name or value: Space ends the input, as it does in AutoCAD scripts.
-const NAME: Accept = Accept { number: true, ..Accept::TEXT };
+pub(super) const NAME: Accept = Accept { number: true, ..Accept::TEXT };
 
 /// A per-layer change applied to a list of layer names.
 #[derive(Clone, Debug)]
@@ -111,31 +112,35 @@ enum Stage {
     Layers(Change),
     /// Turning the current layer off asks first.
     ConfirmOff(Vec<String>),
+    /// stAte and its options.
+    State(state_prompts::Stage),
 }
 
 #[derive(Default)]
 pub struct LayerM {
     stage: Stage,
+    /// Whether LAYERP's copy of the layers was taken: the whole session is one change for it.
+    kept: bool,
 }
 
 fn current_layer(s: &Session) -> String {
-    s.doc().map(|d| d.header.str("CLAYER", "0")).unwrap_or_else(|_| "0".into())
+    s.try_doc().map(|d| d.header.str("CLAYER", "0")).unwrap_or_else(|| "0".into())
 }
 
 /// Run a layer command's body directly: the running command records the single undo step.
-fn call(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+pub(super) fn call(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
     (spec.run)(s, p)
 }
 
-fn message(e: &EngineError) -> String {
+pub(super) fn message(e: &EngineError) -> String {
     match e {
         EngineError::BadParams { msg, .. } => msg.clone(),
         other => other.to_string(),
     }
 }
 
-fn retry(msg: impl Into<String>) -> EngineError {
+pub(super) fn retry(msg: impl Into<String>) -> EngineError {
     EngineError::Other(msg.into())
 }
 
@@ -188,8 +193,9 @@ impl LayerM {
             "LOck" => Stage::Layers(Change::Lock),
             "Unlock" => Stage::Layers(Change::Unlock),
             "Description" => Stage::Description,
+            "stAte" => Stage::State(state_prompts::Stage::Option),
             other => {
-                // MATerial, stAte, rEconcile: report and stay at the option prompt.
+                // MATerial, rEconcile: report and stay at the option prompt.
                 s.echo(format!("-LAYER {other} is not available yet."));
                 Stage::Option
             }
@@ -199,7 +205,7 @@ impl LayerM {
 
     fn list(&mut self, s: &mut Session, pat: &str) {
         let names = matching(s, if pat.trim().is_empty() { "*" } else { pat });
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let cur = d.header.str("CLAYER", "0");
         let mut lines = vec![format!("{:<24} {:<26} {:<10} {:<14} {}", "Layer name", "State", "Color", "Linetype", "Lineweight")];
         for l in names.iter().filter_map(|n| d.layer(n)) {
@@ -218,14 +224,14 @@ impl LayerM {
         }
     }
 
-    /// Apply `change` to the named layers through `layer.set`; refusals are reported per layer.
+    /// Apply `change` to the named layers as `layer.set` does; refusals are reported per layer.
     fn apply(&mut self, s: &mut Session, change: &Change, names: &[String]) {
         for n in names {
             let mut p = change.params();
             if let Some(o) = p.as_object_mut() {
                 o.insert("name".into(), json!(n));
             }
-            if let Err(e) = call(s, "layer.set", &p) {
+            if let Err(e) = super::set(s, &p, &mut self.kept) {
                 s.echo(format!("Layer \"{n}\": {}", message(&e)));
             }
         }
@@ -262,7 +268,7 @@ impl LayerM {
             Ok(Step::Continue)
         };
         match stage {
-            Stage::Option => Ok(Step::Continue),
+            Stage::Option | Stage::State(_) => Ok(Step::Continue),
             Stage::List => {
                 self.list(s, text.as_deref().unwrap_or("*"));
                 Ok(Step::Continue)
@@ -271,7 +277,7 @@ impl LayerM {
                 let Some(n) = text else { return Ok(Step::Continue) };
                 let exists = s.doc()?.layer(&n).is_some();
                 let r = if exists {
-                    call(s, "layer.current", &json!({ "name": n }))
+                    super::make_current(s, &json!({ "name": n }), &mut self.kept)
                 } else {
                     call(s, "layer.new", &json!({ "name": n, "current": true }))
                 };
@@ -284,7 +290,7 @@ impl LayerM {
                 let Some(n) = text else { return Ok(Step::Continue) };
                 if s.doc()?.layer(&n).is_none() {
                     s.echo(format!("Cannot find layer \"{n}\"."));
-                } else if let Err(e) = call(s, "layer.current", &json!({ "name": n })) {
+                } else if let Err(e) = super::make_current(s, &json!({ "name": n }), &mut self.kept) {
                     s.echo(message(&e));
                 }
                 Ok(Step::Continue)
@@ -309,7 +315,7 @@ impl LayerM {
             },
             Stage::RenameTo(old) => {
                 if let Some(n) = text
-                    && let Err(e) = call(s, "layer.set", &json!({ "name": old, "newName": n }))
+                    && let Err(e) = super::set(s, &json!({ "name": old, "newName": n }), &mut self.kept)
                 {
                     s.echo(message(&e));
                 }
@@ -415,28 +421,37 @@ impl Interactive for LayerM {
         let cur = current_layer(s);
         match &self.stage {
             Stage::Option => Prompt::new("Enter an option", KW).kw(OPTIONS),
-            Stage::List => Prompt::new("Enter layer name(s) to list", NAME).default("*"),
-            Stage::Make => Prompt::new("Enter name for new layer (becomes the current layer)", NAME).default(cur),
-            Stage::Set => Prompt::new("Enter layer name to make current", NAME),
-            Stage::New => Prompt::new("Enter name list for new layer(s)", NAME),
-            Stage::RenameFrom => Prompt::new("Enter old layer name", NAME),
-            Stage::RenameTo(_) => Prompt::new("Enter new layer name", NAME),
+            Stage::List => Prompt::new("Enter layer name(s) to list", NAME).quoted_names().default("*"),
+            Stage::Make => Prompt::new("Enter name for new layer (becomes the current layer)", NAME).quoted_names().default(cur),
+            Stage::Set => Prompt::new("Enter layer name to make current", NAME).quoted_names(),
+            Stage::New => Prompt::new("Enter name list for new layer(s)", NAME).quoted_names(),
+            Stage::RenameFrom => Prompt::new("Enter old layer name", NAME).quoted_names(),
+            Stage::RenameTo(_) => Prompt::new("Enter new layer name", NAME).quoted_names(),
             Stage::Color => Prompt::new("Enter color name or number (1-255)", NAME).kw(&["Truecolor", "COlorbook"]),
             Stage::TrueColor => Prompt::new("Red, Green, Blue", NAME),
-            Stage::Ltype => Prompt::new("Enter a loaded linetype name", NAME).kw(&["?"]).default("Continuous"),
+            Stage::Ltype => Prompt::new("Enter a loaded linetype name", NAME).quoted_names().kw(&["?"]).default("Continuous"),
             Stage::Lweight => Prompt::new("Enter lineweight (0.0mm - 2.11mm)", NAME),
             Stage::Transparency => Prompt::new("Enter transparency value (0-90)", NAME).default("0"),
             Stage::Plot => Prompt::new("Enter a plotting preference", KW).kw(&["Plot", "No"]).default("Plot"),
             Stage::Description => Prompt::new("Enter layer description", Accept::TEXT),
             Stage::Layers(c) => {
                 let (msg, enter_is_current) = c.prompt();
-                let p = Prompt::new(msg, NAME);
+                let p = Prompt::new(msg, NAME).quoted_names();
                 if enter_is_current { p.default(cur) } else { p }
             }
             Stage::ConfirmOff(_) => Prompt::new(format!("Really want layer \"{cur}\" (the CURRENT layer) off?"), KW).kw(&["Yes", "No"]).default("N"),
+            Stage::State(st) => st.prompt(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Stage::State(st) = &mut self.stage
+            && !matches!(i, Input::Cancel)
+        {
+            if !st.input(s, &i, &mut self.kept)? {
+                self.stage = Stage::Option;
+            }
+            return Ok(Step::Continue);
+        }
         match (&self.stage, &i) {
             (_, Input::Cancel) => Ok(Step::Cancel),
             (Stage::Option, Input::Enter) => Ok(Step::Done),

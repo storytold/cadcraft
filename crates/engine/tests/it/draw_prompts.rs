@@ -1,0 +1,241 @@
+//! Command-line behaviour of the SPLINE, POLYGON and CIRCLE prompt machines.
+
+use cadcraft_doc::{EntityKind, Handle};
+use cadcraft_engine::Session;
+use cadcraft_geom::{Vec2, Vec3};
+
+fn last(s: &Session) -> EntityKind {
+    s.doc().unwrap().model.iter().last().map(|e| e.kind.clone()).unwrap()
+}
+
+fn logged(s: &Session, text: &str) -> bool {
+    s.log.iter().any(|l| l.contains(text))
+}
+
+#[test]
+fn spline_close_makes_a_smooth_periodic_curve() {
+    let mut s = Session::new();
+    s.cmdline("spline 0,0 4,0 4,3 0,3 c").unwrap();
+    assert!(s.running.is_none());
+    let EntityKind::Spline(sp) = last(&s) else { panic!("no spline") };
+    assert!(sp.closed && sp.is_periodic());
+    assert_eq!(sp.fit.len(), 4, "the first point is not repeated");
+    let (lo, hi) = sp.domain();
+    assert!(sp.eval(lo).near(Vec2::ZERO, 1e-9) && sp.eval(hi).near(Vec2::ZERO, 1e-9));
+    let h = 1e-6;
+    let out = (sp.eval(lo + h) - sp.eval(lo)).normalized();
+    let back = (sp.eval(hi) - sp.eval(hi - h)).normalized();
+    assert!(out.near(back, 1e-4), "no corner at the seam");
+}
+
+#[test]
+fn spline_rejects_text_and_switches_method() {
+    let mut s = Session::new();
+    s.cmdline("spline 0,0 5,5 10,0 xyz").unwrap();
+    assert!(logged(&s, "Point or option keyword required."));
+    s.cmdline("").unwrap();
+    let EntityKind::Spline(sp) = last(&s) else { panic!("no spline") };
+    assert_eq!(sp.fit, [Vec2::ZERO, Vec2::new(5.0, 5.0), Vec2::new(10.0, 0.0)], "no point was swallowed");
+
+    // Method > CV switches to drawing by control vertices.
+    s.cmdline("spline m cv 0,0 1,1 2,0 3,1").unwrap();
+    s.cmdline("").unwrap();
+    let EntityKind::Spline(sp) = last(&s) else { panic!("no spline") };
+    assert!(sp.fit.is_empty() && sp.control.len() == 4);
+}
+
+#[test]
+fn circle_radius_point_on_the_centre_is_refused() {
+    for input in ["circle 2,3 2,3", "circle 2,3 d 2,3"] {
+        let mut s = Session::new();
+        s.cmdline(input).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 0, "{input}: no circle");
+        assert!(logged(&s, "Value must be positive and nonzero."), "{input}: {:?}", s.log);
+        assert!(s.running.is_some(), "{input}: still at the radius prompt");
+        s.cmdline("4").unwrap();
+        assert!(s.running.is_none(), "{input}: a positive value finishes");
+        assert_eq!(s.doc().unwrap().model.len(), 1, "{input}: one circle");
+        let want = if input.contains(" d ") { 2.0 } else { 4.0 };
+        assert!(
+            matches!(last(&s), EntityKind::Circle(c) if c.center.xy().near(Vec2::new(2.0, 3.0), 1e-9) && (c.radius - want).abs() < 1e-9),
+            "{input}: the centre is kept"
+        );
+    }
+}
+
+/// The two lowest vertices of a closed polyline share their y (the bottom edge is horizontal).
+fn bottom_y(k: &EntityKind) -> Option<f64> {
+    let EntityKind::LwPolyline(p) = k else { return None };
+    let mut ys: Vec<f64> = p.vertices.iter().map(|v| v.p.y).collect();
+    ys.sort_by(f64::total_cmp);
+    ((ys[0] - ys[1]).abs() < 1e-9).then_some(ys[0])
+}
+
+#[test]
+fn polygon_typed_radius_has_a_horizontal_bottom_edge() {
+    let mut s = Session::new();
+    let pentagon = -2.0 * (std::f64::consts::PI / 5.0).cos();
+    for (input, low) in
+        [("polygon 6 0,0 i 2", -(3f64.sqrt())), ("polygon 6 0,0 c 2", -2.0), ("polygon 4 0,0 i 2", -(2f64.sqrt())), ("polygon 5 0,0 i 2", pentagon)]
+    {
+        s.cmdline(input).unwrap();
+        let y = bottom_y(&last(&s));
+        assert!(y.is_some_and(|y| (y - low).abs() < 1e-9), "{input}: bottom edge at {y:?}, want {low}");
+    }
+}
+
+#[test]
+fn polygon_edge_endpoints_must_differ() {
+    let mut s = Session::new();
+    s.cmdline("polygon 4 e 1,1 1,1").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 0, "no polygon");
+    assert!(logged(&s, "Edge endpoints must differ."), "{:?}", s.log);
+    assert!(s.running.is_some(), "still at the second endpoint prompt");
+    s.cmdline("3,1").unwrap();
+    assert!(s.running.is_none(), "a distinct endpoint finishes");
+    let EntityKind::LwPolyline(p) = last(&s) else { panic!("no polygon") };
+    assert!(p.closed && p.vertices.len() == 4);
+    assert!(p.vertices.iter().any(|v| v.p.near(Vec2::new(3.0, 1.0), 1e-9)), "the edge runs from 1,1 to 3,1");
+}
+
+#[test]
+fn circle_center_prompt_rejects_garbage() {
+    let mut s = Session::new();
+    s.cmdline("circle d").unwrap();
+    assert!(logged(&s, "Point or option keyword required."));
+    assert!(s.running.is_some(), "still at the centre prompt");
+    s.cmdline("0,0 5").unwrap();
+    assert!(matches!(last(&s), EntityKind::Circle(c) if (c.radius - 5.0).abs() < 1e-9));
+}
+
+#[test]
+fn polygon_radius_must_be_positive() {
+    for input in ["polygon 4 0,0 i 0", "polygon 4 0,0 c 0", "polygon 5 0,0 i -5", "polygon 5 0,0 c -5", "polygon 4 0,0 i 0,0", "polygon 4 0,0 c 0,0"]
+    {
+        let mut s = Session::new();
+        s.cmdline(input).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 0, "{input}: no polygon");
+        assert!(logged(&s, "Value must be positive and nonzero."), "{input}: {:?}", s.log);
+        assert!(s.running.is_some(), "{input}: still at the radius prompt");
+        s.cmdline("2").unwrap();
+        assert!(s.running.is_none(), "{input}: a positive radius finishes");
+        assert_eq!(s.doc().unwrap().model.len(), 1, "{input}: one polygon");
+        assert!(matches!(last(&s), EntityKind::LwPolyline(p) if p.closed), "{input}");
+    }
+}
+
+/// The ends of the lines drawn, in order.
+fn drawn_lines(s: &Session) -> Vec<(Vec2, Vec2)> {
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a.xy(), l.b.xy())) } else { None }).collect()
+}
+
+/// Enter at LINE's first point starts where the last line or arc ended. After an arc the line is
+/// tangent to it and only its length is asked.
+#[test]
+fn line_enter_continues_the_last_line_or_arc() {
+    let at = |x: f64, y: f64| Vec2::new(x, y);
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.script("LINE\n\n@0,5\n\n").unwrap();
+    assert_eq!(drawn_lines(&s), [(at(0.0, 0.0), at(10.0, 0.0)), (at(10.0, 0.0), at(10.0, 5.0))]);
+
+    // At its height too, which `@` keeps.
+    let mut s = Session::new();
+    s.script("LINE 0,0,5 10,0,5\n\nLINE\n\n@0,5\n\n").unwrap();
+    let level = |e: &EntityKind| matches!(e, EntityKind::Line(l) if l.a.z == 5.0 && l.b.z == 5.0);
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| level(&e.kind)).count(), 2);
+
+    // A vertical line's top end.
+    let mut s = Session::new();
+    s.script("LINE 0,0,0 10,0,0\n\nLINE 3,3,0 3,3,5\n\nLINE\n\n@0,5\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("no line") };
+    assert!((l.a.z, l.b.z) == (5.0, 5.0) && l.b.xy().near(at(3.0, 8.0), 1e-9), "{l:?}");
+
+    // A half circle drawn clockwise from 0,0 over 5,5 to 10,0 leaves downwards.
+    let mut s = Session::new();
+    s.script("ARC 0,0 5,5 10,0\n").unwrap();
+    s.script("LINE\n\n").unwrap();
+    let shown = s.preview(at(13.0, 4.0));
+    let Some(EntityKind::Line(l)) = shown.first().map(|e| &e.kind) else { panic!("no rubber band") };
+    assert!(l.b.xy().near(at(10.0, -5.0), 1e-9), "{l:?}");
+    s.script("3\n").unwrap();
+    // Relative polar tracking measures from the segment drawn.
+    assert!(s.last_segment.is_some_and(|(a, b)| a.near(at(10.0, 0.0), 1e-9) && b.near(at(10.0, -3.0), 1e-9)), "{:?}", s.last_segment);
+    // Undo asks for the length again, and once more for the first point, where Enter finds the
+    // same end; then points as usual.
+    s.script("U\nU\n\n4\n@1,0\n\n").unwrap();
+    let lines = drawn_lines(&s);
+    let near = |a: Vec2, b: Vec2| a.near(b, 1e-9);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(near(lines[0].0, at(10.0, 0.0)) && near(lines[0].1, at(10.0, -4.0)) && near(lines[1].1, at(11.0, -4.0)), "{lines:?}");
+
+    // A first point given after Undo is an ordinary one: the next point is asked, not a length.
+    let mut s = Session::new();
+    s.script("ARC 0,0 5,5 10,0\nLINE\n\nU\n20,0\n@1,0\n\n").unwrap();
+    assert_eq!(drawn_lines(&s), [(at(20.0, 0.0), at(21.0, 0.0))]);
+
+    let mut s = Session::new();
+    s.script("LINE\n\n").unwrap();
+    assert!(s.running.is_none() && logged(&s, "No line or arc to continue."));
+}
+
+/// A polyline's elevation runs along its normal: one facing down at elevation 5 lies at Z -5, and
+/// the line continued from it starts there.
+#[test]
+fn line_enter_continues_a_polyline_at_its_world_height() {
+    for (normal_z, height) in [(-1.0, -5.0), (1.0, 5.0)] {
+        let mut s = Session::new();
+        let made = s.execute("pline", &serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(handle, |e| {
+                e.common.extrusion = Vec3::new(0.0, 0.0, normal_z);
+                if let EntityKind::LwPolyline(p) = &mut e.kind {
+                    p.elevation = 5.0;
+                }
+            })
+            .unwrap();
+        s.script("LINE\n\n@0,5\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("no line") };
+        assert_eq!((l.a.z, l.b.z), (height, height), "normal Z {normal_z}");
+    }
+}
+
+/// The end Enter continued from belongs to the space it was found in: a program switching to
+/// paper space while LINE waits ends LINE instead of drawing from a model-space point.
+#[test]
+fn line_continuation_ends_when_the_space_changes() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &serde_json::json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    s.execute("mspace", &serde_json::json!({ "handle": vp["viewports"][0] })).unwrap();
+    s.script("LINE\n\n").unwrap();
+    assert!(s.running.is_some(), "continues from the model-space line");
+    s.execute("pspace", &serde_json::json!({})).unwrap();
+    let paper = cadcraft_doc::Space::Paper("Layout1".into());
+    let before = s.doc().unwrap().space(&paper).unwrap().iter().count();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), before, "nothing drawn in paper space");
+    assert_eq!(drawn_lines(&s).len(), 1);
+}
+
+/// The Block Editor shows another drawing as model space: a LINE continued before it opens or
+/// closes ends instead of drawing there.
+#[test]
+fn line_continuation_ends_when_the_block_editor_swaps_the_drawing() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\nLINE\n\n").unwrap();
+    s.execute("bedit", &serde_json::json!({ "name": "K", "create": true })).unwrap();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(drawn_lines(&s), [], "nothing drawn in the block");
+
+    s.script("LINE 0,0 0,10\n\nLINE\n\n").unwrap();
+    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(drawn_lines(&s).len(), 1, "only the line the drawing had");
+}

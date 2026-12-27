@@ -137,9 +137,9 @@ pub(super) fn lengthen_spline(sp: &Spline, pick: Option<Vec2>, mode: LenMode) ->
     } else if target >= len - 1e-12 {
         sp.clone()
     } else if at_end {
-        sp.sub_between(lo, sp.param_at_length(lo, target)).ok_or_else(fail)?
+        sp.sub_between(lo, sp.param_at_length(lo, target).ok_or_else(fail)?).ok_or_else(fail)?
     } else {
-        sp.sub_between(sp.param_at_length(hi, -target), hi).ok_or_else(fail)?
+        sp.sub_between(sp.param_at_length(hi, -target).ok_or_else(fail)?, hi).ok_or_else(fail)?
     };
     Ok(EntityKind::Spline(out))
 }
@@ -316,6 +316,32 @@ pub(crate) fn join_curves(s: &mut Session, hs: &[Handle]) -> Result<Option<Handl
     Ok(Some(keep))
 }
 
+/// What JOIN's Close option makes of a single arc (its circle) or elliptical arc (its full
+/// ellipse); `None` for anything else.
+pub(crate) fn closed_kind(k: &EntityKind) -> Option<EntityKind> {
+    match k {
+        EntityKind::Arc(a) => Some(EntityKind::Circle(cadcraft_doc::Circle { center: a.center, radius: a.radius })),
+        EntityKind::Ellipse(e) if !ellipse_of(e).is_full() => Some(ellipse_kind(&Ellipse { start: 0.0, end: TAU, ..ellipse_of(e) })),
+        _ => None,
+    }
+}
+
+/// JOIN Close: the single arc or elliptical arc in `hs` becomes its circle or full ellipse,
+/// keeping its handle.
+pub(crate) fn join_close(s: &mut Session, hs: &[Handle]) -> Result<Handle> {
+    let mut seen = std::collections::HashSet::new();
+    let hs: Vec<Handle> = hs.iter().copied().filter(|h| seen.insert(*h)).collect();
+    let refuse = || other("Close works on a single arc or elliptical arc.");
+    let [h] = hs[..] else { return Err(refuse()) };
+    let k = s.doc()?.entity(h).and_then(|e| closed_kind(&e.kind)).ok_or_else(refuse)?;
+    if curves::is_locked(s, h) {
+        return Err(other("An object is on a locked layer."));
+    }
+    set_kind(s, h, k)?;
+    s.set_selection(Vec::new());
+    Ok(h)
+}
+
 // ---------------- FILLET with elliptical arcs and splines ----------------
 
 /// An entity as a tangency target for FILLET (lines infinite, arcs as their circle, elliptical
@@ -337,7 +363,8 @@ fn tan_curve(k: &EntityKind) -> Option<TanCurve> {
 /// How a fillet operand is trimmed to the touch point (parameter `t`, point `at`): the new kind
 /// (`None` = left as it is) and the direction it arrives at the touch point. Elliptical arcs
 /// keep the side holding the pick, or extend round the ellipse from the nearer end; splines
-/// keep the side holding the pick; whole ellipses, circles and closed splines stay whole.
+/// keep the side holding the pick, or all of the spline when it is touched at an end; whole
+/// ellipses, circles and closed splines stay whole.
 fn fillet_trim(k: &EntityKind, pick: Vec2, t: f64, at: Vec2) -> Option<(Option<EntityKind>, Option<Vec2>)> {
     match k {
         EntityKind::Ellipse(e) => {
@@ -364,7 +391,11 @@ fn fillet_trim(k: &EntityKind, pick: Vec2, t: f64, at: Vec2) -> Option<(Option<E
             }
             let (lo, hi) = sp.domain();
             let tan = sp.unit_tangent(t);
-            Some(if curves::spline_param_of(sp, pick) <= t {
+            // A touch at an end of the range leaves one side only (`sub_between` can't make the
+            // other). The pick's parameter can't decide it: for a pick on that end, or past it,
+            // it is the end itself.
+            let keep_start = t > lo + 1e-12 && (t >= hi - 1e-12 || curves::spline_param_of(sp, pick) <= t);
+            Some(if keep_start {
                 (Some(EntityKind::Spline(sp.sub_between(lo, t)?)), Some(tan))
             } else {
                 (Some(EntityKind::Spline(sp.sub_between(t, hi)?)), Some(-tan))
@@ -406,15 +437,16 @@ pub(super) fn fillet_curvy(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2
         if ccw { Arc::new(c, r, a1, a2) } else { Arc::new(c, r, a2, a1) }
     });
     if let Some(k) = n1 {
-        set_kind(s, h1, k)?;
+        set_kind(s, h1, crate::cmd::modify::inherit(&e1.kind, k))?;
     }
     if let Some(k) = n2 {
-        set_kind(s, h2, k)?;
+        set_kind(s, h2, crate::cmd::modify::inherit(&e2.kind, k))?;
     }
     match new_arc {
         Some(a) => {
+            let z = super::touch_z(s, (h1, best.p1), (h2, best.p2))?;
             let space = s.doc()?.space_of(h1).unwrap_or_else(|| s.space());
-            Ok(Some(super::push_entity(s, &space, e1.common.clone(), crate::cmd::helpers::arc(&a))?))
+            Ok(Some(super::push_entity(s, &space, e1.common.clone(), crate::cmd::helpers::arc_at(&a, z))?))
         }
         None => Ok(None),
     }

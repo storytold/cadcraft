@@ -6,7 +6,8 @@
 use cadcraft_doc::{Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
-use super::super::*;
+use super::super::{bad, targets};
+
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Which properties MATCHPROP copies (its Settings).
@@ -167,9 +168,15 @@ fn copy_props(src: &Entity, dst: &mut Entity, m: &MatchProps) {
         (EntityKind::Dimension(a), EntityKind::Dimension(b)) if m.dimension => {
             b.style.clone_from(&a.style);
             b.overrides.clone_from(&a.overrides);
+            // The saved DIMTIX belongs to the source's DIMTEDIT Left/Center/Right, not to the
+            // target: Home on the target must leave the copied override alone.
+            crate::cmd::annotate::forget_text_inside(b);
             b.block = None;
         }
-        (EntityKind::Leader(a), EntityKind::Leader(b)) if m.dimension => b.style.clone_from(&a.style),
+        (EntityKind::Leader(a), EntityKind::Leader(b)) if m.dimension => {
+            b.style.clone_from(&a.style);
+            b.overrides.clone_from(&a.overrides);
+        }
         (EntityKind::Text(a), EntityKind::Text(b)) if m.text => {
             b.style.clone_from(&a.style);
             b.height = a.height;
@@ -241,7 +248,22 @@ fn match_onto(s: &mut Session, src: Handle, targets: &[Handle], m: &MatchProps) 
         if locked || d.entity(*h).is_none() {
             continue;
         }
-        d.modify_entity(*h, |e| copy_props(&source, e, m))?;
+        let mut fit_heights = None;
+        if m.table
+            && let (EntityKind::Table(a), Some(EntityKind::Table(b))) = (&source.kind, d.entity(*h).map(|e| &e.kind))
+            && !b.style.eq_ignore_ascii_case(&a.style)
+        {
+            let mut next = b.clone();
+            next.style.clone_from(&a.style);
+            crate::cmd::table::fit_all_rows(d, &mut next);
+            fit_heights = Some(next.row_heights);
+        }
+        d.modify_entity(*h, |e| {
+            copy_props(&source, e, m);
+            if let (Some(heights), EntityKind::Table(b)) = (fit_heights, &mut e.kind) {
+                b.row_heights = heights;
+            }
+        })?;
         n += 1;
     }
     Ok(n)

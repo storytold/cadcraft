@@ -7,13 +7,13 @@
 
 use std::collections::HashMap;
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{
     Drawing, Entity, EntityKind, EntityStore, MAX_MLINE_CUTS, MAX_MLINE_ELEMENTS, MAX_MLINE_VERTICES, MLine, MLineCaps, MLineCut, MLineElement,
     MLineJust, MLineStyle, MLineVertex, STANDARD_MLINE_STYLE,
 };
-use cadcraft_dxf::{Section, Tag};
 use cadcraft_geom::{Vec2, Vec3};
+use craft_dxf::{SectionRef, Tag};
 
 /// Most groups 41 kept per element and vertex (start, then break pairs).
 const MAX_PARAMS: usize = 2 * MAX_MLINE_CUTS + 2;
@@ -286,14 +286,20 @@ fn read_style(tags: &[Tag]) -> Option<MLineStyle> {
     let mut fill = Color::ByLayer;
     for t in body {
         match t.code {
-            2 => st.name = t.str(),
+            // Trimmed, as the writer writes it and as multilines look it up: a padded name kept
+            // as read was missed by its multilines' lookup, so a save wrote a second style of it.
+            2 => st.name = t.str().trim().to_string(),
             3 => st.description = t.str(),
             70 => flags = t.i64(),
             51 => st.start_caps.angle = t.f64().to_radians(),
             52 => st.end_caps.angle = t.f64().to_radians(),
             49 if st.elements.len() < MAX_MLINE_ELEMENTS => st.elements.push(MLineElement { offset: finite(t.f64()), ..MLineElement::default() }),
-            62 => {
-                let c = Color::from_aci(i16::try_from(t.i64()).unwrap_or(256));
+            // A true colour (420) follows the index nearest to it (62) and replaces it.
+            62 | 420 => {
+                let c = match t.code {
+                    62 => Color::from_aci(i16::try_from(t.i64()).unwrap_or(256)),
+                    _ => Color::True(Rgb::from_u32((t.i64() & 0xff_ffff) as u32)),
+                };
                 match st.elements.last_mut() {
                     Some(e) => e.color = c,
                     None => fill = c,
@@ -333,10 +339,10 @@ fn has_mlines(store: &EntityStore) -> bool {
 }
 
 /// Read the multiline styles, then give every multiline its style's elements, caps and fill.
-pub(crate) fn resolve(secs: &[Section], d: &mut Drawing) {
+pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
     let mut styles: Vec<MLineStyle> = Vec::new();
     for s in secs.iter().filter(|s| s.name == "OBJECTS") {
-        each_record(&s.tags, |kind, tags| {
+        each_record(s.tags, |kind, tags| {
             if kind == "MLINESTYLE"
                 && styles.len() < MAX_STYLES
                 && let Some(st) = read_style(tags)
@@ -345,11 +351,11 @@ pub(crate) fn resolve(secs: &[Section], d: &mut Drawing) {
             }
         });
     }
+    // A later style of a name replaces the first.
+    let mut names = crate::dxf_ext::ByName::new(&d.mline_styles, |s| &s.name);
     for st in styles {
-        match d.mline_styles.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&st.name)) {
-            Some(x) => *x = st,
-            None => d.mline_styles.push(st),
-        }
+        let name = st.name.clone();
+        names.put(&mut d.mline_styles, &name, st);
     }
     let by_name: HashMap<String, MLineStyle> = d.mline_styles.iter().map(|s| (key(&s.name), s.clone())).collect();
     fill(&mut d.model, &by_name);
@@ -384,12 +390,14 @@ pub(crate) struct Plan {
     pub dict: String,
     /// Each style and its MLINESTYLE handle.
     styles: Vec<(MLineStyle, String)>,
+    /// The positions of the styles by name.
+    names: crate::dxf_ext::ByName,
 }
 
 impl Plan {
     /// The MLINESTYLE handle of style `name` (STANDARD's when it is missing).
     pub fn handle(&self, name: &str) -> String {
-        let find = |n: &str| self.styles.iter().find(|(s, _)| s.name.eq_ignore_ascii_case(n.trim())).map(|(_, h)| h.clone());
+        let find = |n: &str| self.names.position(n.trim()).and_then(|i| self.styles.get(i)).map(|(_, h)| h.clone());
         find(name).or_else(|| find(STANDARD_MLINE_STYLE)).unwrap_or_else(|| "0".into())
     }
 }
@@ -400,15 +408,24 @@ pub(crate) fn plan<'a>(d: &Drawing, every: impl Iterator<Item = &'a Entity>, mut
     if !list.iter().any(|s| s.name.eq_ignore_ascii_case(STANDARD_MLINE_STYLE)) {
         list.insert(0, MLineStyle::default());
     }
+    let mut names = crate::dxf_ext::ByName::new(&list, |s| &s.name);
     for e in every {
         if let EntityKind::MLine(m) = &e.kind
-            && !list.iter().any(|s| s.name.eq_ignore_ascii_case(m.style.trim()))
+            && names.position(m.style.trim()).is_none()
         {
-            list.push(MLineStyle { name: m.style.trim().to_string(), ..m.def.clone() });
+            names.put(&mut list, m.style.trim(), MLineStyle { name: m.style.trim().to_string(), ..m.def.clone() });
         }
     }
     let dict = new_handle();
-    Plan { dict, styles: list.into_iter().filter(|s| !s.name.trim().is_empty()).map(|s| (s, new_handle())).collect() }
+    let styles: Vec<(MLineStyle, String)> = list.into_iter().filter(|s| !s.name.trim().is_empty()).map(|s| (s, new_handle())).collect();
+    let names = crate::dxf_ext::ByName::new(&styles, |(s, _)| &s.name);
+    Plan { dict, styles, names }
+}
+
+/// A colour of a style: its index (62) and, for a true colour, its RGB (420) as well.
+fn color_tags(c: Color) -> impl Iterator<Item = Tag> {
+    let rgb = if let Color::True(rgb) = c { Some(Tag::i(420, i64::from(rgb.to_u32()))) } else { None };
+    std::iter::once(Tag::i(62, i64::from(c.to_aci()))).chain(rgb)
 }
 
 /// The `ACAD_MLINESTYLE` dictionary (owned by the root dictionary `root`) and its styles.
@@ -430,13 +447,13 @@ pub(crate) fn objects(plan: &Plan, root: &str) -> Vec<Tag> {
             | caps(&s.end_caps, END_LINE, END_INNER, END_OUTER);
         t.push(Tag::i(70, flags));
         t.push(Tag::s(3, s.description.clone()));
-        t.push(Tag::i(62, i64::from(s.fill.unwrap_or(Color::ByLayer).to_aci())));
+        t.extend(color_tags(s.fill.unwrap_or(Color::ByLayer)));
         t.push(Tag::f(51, finite(s.start_caps.angle.to_degrees())));
         t.push(Tag::f(52, finite(s.end_caps.angle.to_degrees())));
         t.push(Tag::i(71, s.elements.len() as i64));
         for e in &s.elements {
             t.push(Tag::f(49, finite(e.offset)));
-            t.push(Tag::i(62, i64::from(e.color.to_aci())));
+            t.extend(color_tags(e.color));
             let lt = if e.linetype.trim().is_empty() { "BYLAYER".to_string() } else { e.linetype.to_ascii_uppercase() };
             t.push(Tag::s(6, if lt == "BYLAYER" || lt == "BYBLOCK" { lt } else { e.linetype.clone() }));
         }
