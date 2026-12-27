@@ -66,8 +66,8 @@ impl Stage {
     pub(super) fn prompt(&self) -> Prompt {
         match self {
             Stage::Option => Prompt::new("Enter an option", KW).kw(OPTIONS),
-            Stage::SaveName | Stage::RenameTo(_) => Prompt::new("Enter new layer state name", NAME),
-            Stage::Pick(p) => Prompt::new(format!("Enter name of layer state to {}", p.verb()), NAME).kw(&["?"]),
+            Stage::SaveName | Stage::RenameTo(_) => Prompt::new("Enter new layer state name", NAME).quoted_names(),
+            Stage::Pick(p) => Prompt::new(format!("Enter name of layer state to {}", p.verb()), NAME).quoted_names().kw(&["?"]),
             Stage::Toggles { .. } => Prompt::new("Enter states to change", KW).kw(&TOGGLES.map(|t| t.0)),
         }
     }

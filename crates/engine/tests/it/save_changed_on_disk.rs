@@ -4,15 +4,10 @@
 //! modules of this harness install.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::json;
 
 fn hooks() {
-    set_io(IoHooks {
-        read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
-        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
 }
 
 fn folder(name: &str) -> std::path::PathBuf {

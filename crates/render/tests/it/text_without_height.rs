@@ -94,8 +94,10 @@ fn a_masked_mtext_stored_without_a_height_gets_the_border_of_its_drawn_height() 
         let (drawn, _) = drawn_and_extents(masked(stored));
         let (drawn_sized, _) = drawn_and_extents(masked(3.0));
         assert!(same(drawn, drawn_sized), "{stored}: drawn {drawn:?}, at 3: {drawn_sized:?}");
-        // The border reaches past the text by (1.5 - 1) * 3 on each side.
-        assert!((unmasked.min.x - drawn.min.x - 1.5).abs() < 1e-6, "{stored}: border {:?} vs text {unmasked:?}", drawn);
+        // The border reaches past the text by (1.5 - 1) * 3 on each side: past its ink above and
+        // below, and past its insertion point on the left, where its first letter starts.
+        let past = [unmasked.min.y - drawn.min.y, drawn.max.y - unmasked.max.y, 10.0 - drawn.min.x];
+        assert!(past.iter().all(|by| (by - 1.5).abs() < 1e-6), "{stored}: border {drawn:?} vs text {unmasked:?}");
     }
 }
 

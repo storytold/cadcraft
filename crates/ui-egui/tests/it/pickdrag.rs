@@ -1,5 +1,6 @@
 //! OPTIONS checkbox and real pointer gestures share the saved PICKDRAG preference.
 use cadcraft_engine::Session;
+use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
@@ -23,8 +24,12 @@ fn harness() -> Harness<'static, CadApp> {
 }
 
 fn button(h: &mut Harness<'_, CadApp>, p: Pos2, pressed: bool) {
+    button_with(h, p, pressed, Modifiers::NONE);
+}
+
+fn button_with(h: &mut Harness<'_, CadApp>, p: Pos2, pressed: bool, modifiers: Modifiers) {
     h.event(Event::PointerMoved(p));
-    h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers });
     h.run_steps(1);
 }
 
@@ -94,10 +99,117 @@ fn drag_is_disabled_but_two_clicks_still_complete_the_window() {
 }
 
 #[test]
+fn with_pickdeselect_a_click_on_empty_space_clears_the_selection_and_a_drag_still_adds() {
+    let mut h = harness();
+    h.state_mut().session.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+    h.state_mut().run("options", json!({"PICKDESELECT":1})).unwrap();
+    h.state_mut().session.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    assert_eq!(h.state().session.selection().len(), 1);
+    h.run_steps(2);
+    let xf = h.state().canvas.xf.unwrap();
+    let at = |x, y| xf.to_screen(Vec2::new(x, y));
+
+    drag(&mut h, at(-2.0, 4.0), at(12.0, 6.0));
+    assert_eq!(h.state().session.selection().len(), 2, "the window adds to the selection");
+    h.run_steps(30);
+    for window in [false, true] {
+        button(&mut h, at(-2.0, -4.0), true);
+        button(&mut h, at(-2.0, -4.0), false);
+        assert!(h.state().session.selection().is_empty());
+        assert_eq!(h.state().session.pending_window.is_some(), window, "only the second click starts a window");
+        h.run_steps(30);
+    }
+}
+
+#[test]
+fn with_pickdeselect_only_a_plain_idle_click_on_the_spot_clears_the_selection() {
+    // Shift let go before the button; a window drawn too fast to count as a drag; a command's own
+    // selection. The window waits for its other corner and nothing is lost.
+    for case in ["shift", "quick", "command"] {
+        let mut h = harness();
+        h.state_mut().ui.dialog = Some("options:selection".into());
+        h.run_steps(3);
+        h.get_by_label("Click empty space to clear the selection").click();
+        h.run_steps(2);
+        h.state_mut().ui.dialog = None;
+        let xf = h.state().canvas.xf.unwrap();
+        let (line, empty) = (xf.to_screen(Vec2::new(5.0, 0.0)), xf.to_screen(Vec2::new(-2.0, -4.0)));
+        if case == "command" {
+            h.state_mut().session.start("select").unwrap();
+        }
+        h.run_steps(2);
+        button(&mut h, line, true);
+        button(&mut h, line, false);
+        h.run_steps(30);
+        button_with(&mut h, empty, true, if case == "shift" { Modifiers::SHIFT } else { Modifiers::NONE });
+        let end = if case == "quick" { empty + vec2(100.0, 0.0) } else { empty };
+        // Both in one frame: the harness gives each queued event a frame of its own.
+        let up = Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([Event::PointerMoved(end), up]);
+        h.run_steps(1);
+        let s = &mut h.state_mut().session;
+        assert!(s.pending_window.is_some(), "{case}");
+        if case == "command" {
+            s.pending_window = None;
+            s.cmdline("").unwrap();
+        }
+        assert_eq!(s.selection().len(), 1, "{case}");
+    }
+}
+
+#[test]
 fn default_mode_keeps_drag_selection_available() {
     let mut h = harness();
     let xf = h.state().canvas.xf.unwrap();
     drag(&mut h, xf.to_screen(Vec2::new(-2.0, -2.0)), xf.to_screen(Vec2::new(12.0, 2.0)));
     assert!(h.state().session.pending_window.is_none());
     assert_eq!(h.state().session.selection().len(), 1);
+}
+
+/// A line that left the selection keeps no hot grip: stretching another line's grip leaves it
+/// alone, also when it was deselected by two clicks that reached the app in one frame.
+#[test]
+fn a_deselected_line_is_not_stretched_with_the_others() {
+    for one_frame in [false, true] {
+        let mut h = harness();
+        h.state_mut().session.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+        h.state_mut().run("options", json!({"PICKDESELECT":1})).unwrap();
+        for y in [0.0, 5.0] {
+            h.state_mut().session.idle_click(Vec2::new(5.0, y), false).unwrap();
+        }
+        let xf = h.state().canvas.xf.unwrap();
+        let at = |x, y| xf.to_screen(Vec2::new(x, y));
+        h.hover_at(at(5.0, -3.0));
+        h.run_steps(2);
+        let click = |h: &mut Harness<'_, CadApp>, p, modifiers| {
+            button_with(h, p, true, modifiers);
+            button_with(h, p, false, modifiers);
+            h.run_steps(5);
+        };
+        for y in [0.0, 5.0] {
+            click(&mut h, at(10.0, y), Modifiers::SHIFT);
+        }
+        assert_eq!(h.state().canvas.hot_grips.len(), 2);
+
+        if one_frame {
+            // Empty space, then the second line.
+            for pos in [at(-3.0, -4.0), at(2.5, 5.0)] {
+                h.input_mut().events.push(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                }
+            }
+            h.run_steps(5);
+        } else {
+            click(&mut h, at(7.5, 0.0), Modifiers::SHIFT);
+        }
+        assert_eq!(h.state().session.selection().len(), 1, "one frame: {one_frame}");
+
+        click(&mut h, at(10.0, 5.0), Modifiers::NONE);
+        click(&mut h, at(9.0, 5.0), Modifiers::NONE);
+        let model = &h.state().session.doc().unwrap().model;
+        let ends: Vec<f64> = model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect();
+        assert_eq!(ends[0], 10.0, "the deselected line stays; one frame: {one_frame}");
+        assert!(ends[1] < 9.5, "the selected line is stretched: {ends:?}");
+    }
 }

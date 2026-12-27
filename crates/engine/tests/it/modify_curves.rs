@@ -608,6 +608,25 @@ fn fillet_spline_and_line() {
     assert!(line_ends(&s, &l).0.near(Vec2::new(4.5, 0.0), 1e-9));
 }
 
+/// A line crossing an open spline at one of its ends meets it there and leaves it whole, also for a
+/// pick on that end or past it, where the nearest parameter of the pick is the end itself.
+#[test]
+fn fillet_at_an_end_of_a_spline_keeps_the_whole_spline() {
+    // Each end of the S curve, and a point past it.
+    for (end, past) in [([0.0, 0.0], [-1.0, -1.0]), ([9.0, 0.0], [10.0, 1.0])] {
+        for pick in [end, past] {
+            let mut s = Session::new();
+            let sp = s_curve(&mut s);
+            let [x, y] = end;
+            let l = h(&s.execute("line", &json!({ "points": [[x, -5], [x, 5]] })).unwrap());
+            let before = spline(&s, &sp);
+            s.execute("fillet", &json!({ "h1": sp, "p1": pick, "h2": l, "p2": [x, 4], "radius": 0 })).unwrap();
+            assert_eq!(spline(&s, &sp), before, "picked at {pick:?}");
+            assert!(line_ends(&s, &l).0.near(Vec2::new(x, y), 1e-9), "picked at {pick:?}");
+        }
+    }
+}
+
 #[test]
 fn fillet_at_the_command_line_with_no_trim() {
     let mut s = Session::new();

@@ -793,6 +793,7 @@ fn bad_values() {
                 Line("error: --cmd erase: `{last}` needs an earlier --cmd in this run to have returned a handle"),
             ),
             case("--script-file missing", &["run", "--sample", "--script-file", "missing.scr"], 1, Empty, Starts("error: missing.scr:")),
+            case("--commands missing", &["run", "--sample", "--commands", "missing.json"], 1, Empty, Starts("error: --commands missing.json:")),
         ],
     );
 }

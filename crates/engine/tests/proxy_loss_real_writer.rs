@@ -23,6 +23,7 @@ fn install() {
     });
     set_proxies_lost(cadcraft_io::proxies_lost);
     cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
+    cadcraft_engine::cmd::file::set_dxf_compat_lost(cadcraft_io::dxf_compat_lost);
     cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
@@ -90,11 +91,11 @@ fn not_saved(r: &Value) -> Value {
 }
 
 /// A legacy-layout VISUALSTYLE is left out of an R2007 DWG (the encoder omits the
-/// fixed-layout records and counts them) and reported there; from R2013 and in DXF
-/// it is kept and no save warns about it.
+/// fixed-layout records and counts them) and of a DXF of 2013 or later (#4785), and
+/// reported there; other files keep it and no save warns about it.
 #[test]
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-fn visualstyles_are_reported_at_2007_and_kept_from_2013() {
+fn legacy_visualstyles_are_reported_where_the_file_leaves_them_out() {
     install();
     cadcraft_io::dwg_worker::allow_in_process();
     let source = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
@@ -109,10 +110,12 @@ fn visualstyles_are_reported_at_2007_and_kept_from_2013() {
     session.open_drawing(drawing, "styles.dxf", None);
     // The drawing is read as R2007, so a DWG save of it counts the omitted style.
     assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").get("VISUALSTYLE"), Some(&1));
-    for (format, version) in [("dwg", 2007), ("dwg", 2013), ("dxf", 2007)] {
+    assert!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dxf").is_empty());
+    let saves = [("dwg", 2007, true), ("dwg", 2013, false), ("dxf", 2007, false), ("dxf", 2010, false), ("dxf", 2013, true), ("dxf", 2018, true)];
+    for (format, version, lost) in saves {
         let start = session.log.len();
         let result = session.execute("document.bytes", &json!({"format": format, "version": version})).unwrap();
-        if format == "dwg" && version == 2007 {
+        if lost {
             assert_eq!(not_saved(&result), json!({ "VISUALSTYLE": 1 }), "{format} {version}");
             assert!(session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")), "{format} {version}");
         } else {

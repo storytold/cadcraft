@@ -285,9 +285,10 @@ fn uncommitted_refedit_objects_do_not_block_export() {
         insert_was_visible: true,
         space: Space::Model,
         to_world: Mat3::IDENTITY,
-        items: vec![cadcraft_doc::WorkItem { copy, source: Some(original) }],
+        items: vec![cadcraft_doc::WorkItem { copy, source: Some(original), imported: false, attached: false }],
         ghosts: vec![],
         released: vec![],
+        unlocked_images: vec![],
         path: vec![],
         xref: None,
     });

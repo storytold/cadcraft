@@ -62,6 +62,16 @@ fn insert(s: &Session, h: Handle) -> (Insert, String) {
 }
 
 #[test]
+fn select_shortcut_still_works_with_a_block_named_s() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 1})).unwrap();
+    make_block(&mut s, "S");
+    s.execute("insert", &json!({"name": "S", "at": [0, 0]})).unwrap();
+    s.script("BLOCKREPLACE\nS\n").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Select a block reference");
+}
+
+#[test]
 fn blockreplace_replaces_every_reference_and_keeps_its_placement() {
     let (mut s, h) = drawing();
     let before = insert(&s, h).0;

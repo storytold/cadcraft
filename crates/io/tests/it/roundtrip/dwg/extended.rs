@@ -244,7 +244,6 @@ fn mtext_long() {
     check(geometry::mtext_long());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: MTEXT columns disappear"]
 fn mtext_columns() {
     since_2007(geometry::mtext_columns());
 }
@@ -452,4 +451,20 @@ fn with_dimension_styles(cases: Vec<Case>) {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
     }
+}
+
+/// A DWG before 2007 has no field for DIMFXL, so the DXF it is read through has 0 in group 49:
+/// the length is in CADCraft's xdata, which wins over that group.
+#[test]
+fn dwg_2004_keeps_the_fixed_extension_length_from_xdata() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let style = cadcraft_doc::DimStyle { name: "Detail".into(), fixed_ext: true, fixed_ext_length: 0.75, jog_angle: 30.0, ..Default::default() };
+    let mut drawing = cadcraft_doc::Drawing::new_imperial();
+    drawing.dim_styles.push(style.clone());
+    let options = cadcraft_io::SaveOptions { version: Some(Version::R2004), binary: false };
+    let dwg = cadcraft_io::write_with(&drawing, "memory.dwg", &options).unwrap();
+    let back = cadcraft_io::read(&dwg, "memory.dwg").unwrap();
+    let got = back.dim_style("Detail").unwrap();
+    assert!((got.fixed_ext_length - style.fixed_ext_length).abs() < 1e-9, "{}", got.fixed_ext_length);
+    assert!((got.jog_angle - style.jog_angle).abs() < 1e-6, "{}", got.jog_angle);
 }
