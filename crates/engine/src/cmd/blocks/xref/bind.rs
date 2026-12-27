@@ -234,7 +234,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
     let own: Vec<String> = crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged).into_iter().map(|l| format!("\"{l}\"")).collect();
     let kept_own = (!own.is_empty()).then(|| {
-        format!("Layers bound into an existing layer: {}. Viewports keep each such layer's own freeze and color, not the xref's.", own.join(", "))
+        format!("Layers bound into an existing layer: {}. Viewports keep the freeze and color each such layer had, not those of the xref layer bound into it.", own.join(", "))
     });
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
     let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
