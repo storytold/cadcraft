@@ -132,26 +132,96 @@ pub(super) fn grip_options(app: &CadApp, (h, i): (Handle, usize)) -> Vec<cadcraf
 pub(super) fn grip_menu(app: &mut CadApp, resp: &egui::Response) {
     let Some(g) = app.canvas.grip_menu else { return };
     let options = grip_options(app, g);
-    let mut chosen: Option<Option<cadcraft_engine::grips::GripAction>> = None;
-    let open = crate::context_menu::popup(resp)
-        .show(|ui| {
-            let vertex = options.contains(&cadcraft_engine::grips::GripAction::RemoveVertex);
-            if ui.button(crate::i18n::t(if vertex { "Stretch Vertex" } else { "Stretch" })).clicked() {
-                chosen = Some(None);
-                ui.close();
-            }
-            for a in &options {
-                if ui.button(crate::i18n::t(a.label())).clicked() {
-                    chosen = Some(Some(*a));
-                    ui.close();
-                }
-            }
-        })
-        .is_some();
+    let mut chosen = None;
+    let open = crate::context_menu::popup(resp).show(|ui| chosen = grip_menu_items(ui, &options)).is_some();
     if !open || chosen.is_some() {
         app.canvas.grip_menu = None;
     }
-    let Some(choice) = chosen else { return };
+    if let Some(choice) = chosen {
+        choose_grip_option(app, g, choice);
+    }
+}
+
+/// How long the cursor rests on a multifunctional grip before its menu opens. AutoCAD documents
+/// no value for it (GRIPMULTIFUNCTIONAL only turns the menu on); this is egui's tooltip delay.
+const GRIP_MENU_DELAY: f64 = 0.5;
+
+/// AutoCAD's hover grip menu: the idle cursor resting on a multifunctional grip opens the same
+/// menu as a right-click on it; leaving both the grip and the menu closes it. Not while a button
+/// is held (the grip is being dragged), a command or a selection window wants points, or another
+/// grip menu is open.
+pub(super) fn grip_hover_menu(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, idle: bool, hover: Option<Pos2>) {
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::unique("cc_grip_hover_menu");
+    let (now, down) = ctx.input(|i| (i.time, i.pointer.any_down()));
+    let quiet = !app.session.prompting() && app.canvas.grip_menu.is_none() && app.canvas.dyn_menu.is_none();
+    if let Some(g) = app.canvas.grip_tip {
+        // `idle` is false over the menu: it covers the canvas there.
+        let on_menu = hover.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.id == id);
+        if !quiet || grip_options(app, g).is_empty() || !(on_menu || grip_at(app, xf, hover) == Some(g)) {
+            app.canvas.grip_tip = None;
+        }
+    }
+    let ready = idle && quiet && !down && app.session.pending_window.is_none();
+    let under = if ready { grip_at(app, xf, hover).filter(|g| !grip_options(app, *g).is_empty()) } else { None };
+    app.canvas.grip_rest = match (app.canvas.grip_rest, under) {
+        (Some((g, t)), Some(u)) if g == u => Some((g, t)),
+        (_, u) => u.map(|u| (u, now)),
+    };
+    if app.canvas.grip_tip.is_none()
+        && let Some((g, t)) = app.canvas.grip_rest
+    {
+        let wait = t + GRIP_MENU_DELAY - now;
+        if wait <= 0.0 {
+            app.canvas.grip_tip = Some(g);
+        } else {
+            ctx.request_repaint_after_secs(wait as f32);
+        }
+    }
+    let Some(g) = app.canvas.grip_tip else { return };
+    let Some(at) = app.session.state().ok().and_then(|st| {
+        let e = st.doc.entity(g.0)?;
+        cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view()).get(g.1).copied()
+    }) else {
+        app.canvas.grip_tip = None;
+        return;
+    };
+    let gs = app.session.settings.gripsize as f32 + 3.0;
+    let grip_box = Rect::from_center_size(xf.to_screen(at), egui::Vec2::splat(2.0 * gs));
+    let options = grip_options(app, g);
+    let mut chosen = None;
+    egui::Popup::new(id, ctx, grip_box, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .gap(0.0)
+        .open(true)
+        .show(|ui| chosen = grip_menu_items(ui, &options));
+    if let Some(choice) = chosen {
+        app.canvas.grip_tip = None;
+        choose_grip_option(app, g, choice);
+    }
+}
+
+/// The items of a grip menu; the choice: Stretch (`None`) or an option.
+fn grip_menu_items(ui: &mut egui::Ui, options: &[cadcraft_engine::grips::GripAction]) -> Option<Option<cadcraft_engine::grips::GripAction>> {
+    let mut chosen = None;
+    let vertex = options.contains(&cadcraft_engine::grips::GripAction::RemoveVertex);
+    if ui.button(crate::i18n::t(if vertex { "Stretch Vertex" } else { "Stretch" })).clicked() {
+        chosen = Some(None);
+        ui.close();
+    }
+    for a in options {
+        if ui.button(crate::i18n::t(a.label())).clicked() {
+            chosen = Some(Some(*a));
+            ui.close();
+        }
+    }
+    chosen
+}
+
+/// Make grip `g` hot and run `choice` at the grip prompt (`None`: plain Stretch).
+fn choose_grip_option(app: &mut CadApp, g: (Handle, usize), choice: Option<cadcraft_engine::grips::GripAction>) {
     app.canvas.hot_grips = vec![g];
     let r = app.session.start_grip_edit(&[g]).and_then(|()| match choice {
         Some(a) => app.session.input(Input::Keyword(a.keyword().to_string())),

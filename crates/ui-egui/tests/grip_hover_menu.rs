@@ -18,13 +18,17 @@ fn harness() -> Harness<'static, CadApp> {
     let all = app.session.doc().unwrap().model.handles();
     app.session.set_selection(all);
     app.canvas.zoom_pending = false;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(5);
     h
 }
@@ -116,6 +120,7 @@ fn right_click_on_a_grip_still_opens_its_menu() {
     for pressed in [true, false] {
         h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
     }
-    h.run_steps(1);
+    // Still well short of the hover delay.
+    h.run_steps(3);
     assert!(menu_open(&h), "right-click opens the menu without waiting");
 }
