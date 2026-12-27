@@ -229,6 +229,20 @@ fn local_offset_secs(_ms: i64) -> Option<i32> {
     Some(0)
 }
 
+/// The computer's date and time now, in its time zone (UTC if the zone lookup fails).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn local_now() -> Option<chrono::NaiveDateTime> {
+    let now = chrono::Utc::now();
+    let offset = local_offset_secs(now.timestamp_millis()).unwrap_or(0);
+    now.naive_utc().checked_add_signed(chrono::TimeDelta::try_seconds(i64::from(offset))?)
+}
+
+/// The web build has no clock here.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn local_now() -> Option<chrono::NaiveDateTime> {
+    None
+}
+
 /// Milliseconds since 1970 as (year month weekday day hours minutes seconds ms) at `offset_secs`
 /// east of UTC; `None` outside the calendar's range or for an offset of a day or more.
 fn systime(ms: i64, offset_secs: i32) -> Option<[i64; 8]> {

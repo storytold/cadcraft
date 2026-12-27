@@ -347,8 +347,8 @@ fn on_piece(d: &Drawing, old: &EntityKind, pieces: &[Handle], a: &DimAssoc, arro
 }
 
 /// Correct the attachments of the dimensions among `ents`, the placed copies of a block's objects,
-/// to other objects of `ents`: rotated, a point of a circle is at another angle, and a mirrored arc
-/// starts at its other end. A point that isn't on its object is no longer attached.
+/// to other objects of `ents`: rotated, a point of a circle or an arc is at another angle, and a
+/// mirrored arc starts at its other end. A point that isn't on its object is no longer attached.
 pub(crate) fn resnap(d: &Drawing, ents: &mut [Entity]) {
     let dims: Vec<usize> =
         ents.iter().enumerate().filter(|(_, e)| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|(i, _)| i).collect();
@@ -365,6 +365,10 @@ pub(crate) fn resnap(d: &Drawing, ents: &mut [Entity]) {
                 // Two lines still cross where they did; `d` doesn't have the other one yet.
                 AssocSnap::Intersection { .. } => return Some(a.clone()),
                 AssocSnap::OnCircle { .. } => AssocSnap::OnCircle { angle: snap_on(d, kind, &AssocSnap::Center)?.angle_to(p) },
+                AssocSnap::OnSegment { segment, .. } => {
+                    let center = snap_on(d, kind, &AssocSnap::SegmentCenter { segment: *segment })?;
+                    AssocSnap::OnSegment { segment: *segment, angle: center.angle_to(p) }
+                }
                 // The nearer end: far from the origin `close` takes both ends of a small arc.
                 AssocSnap::Start | AssocSnap::End if matches!(kind, EntityKind::Arc(_) | EntityKind::Ellipse(_)) => {
                     let dist = |s: &AssocSnap| snap_on(d, kind, s).map_or(f64::MAX, |q| p.dist(q));
@@ -665,7 +669,8 @@ fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing
         && deltas.iter().all(|d| d.dist(first) <= 1e-9 * (1.0 + first.len()))
         && first.len() > 0.0
     {
-        // An ordinate's `defpt` is its fixed datum (the drawing origin); it must not follow the feature.
+        // An ordinate's `defpt` is its fixed datum, whatever was stored when it was placed (a
+        // picked point, the UCS origin or the world origin); it must not follow the feature.
         let ordinate = matches!(nd.kind, DimKind::Ordinate { .. });
         for name in POINTS {
             if !(moved.iter().any(|m| m == name) || ordinate && name == "defpt")

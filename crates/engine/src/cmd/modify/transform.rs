@@ -373,19 +373,21 @@ pub(super) fn edit_entities(
     let mut candidates: Vec<(Handle, cadcraft_doc::Space, Entity)> = Vec::new();
     if copy {
         let d = s.doc()?;
+        let mut cache = cadcraft_doc::BlockBoundsCache::default();
         for h in hs {
             let Some(sp) = d.space_of(*h) else { continue };
             let Some(e) = d.entity(*h).filter(|e| e.kind.transforms()).map(|e| (**e).clone()) else { continue };
             let mut ne = e;
             crate::cmd::blocks::roomtag::cut(&mut ne);
             edit(&mut ne);
-            if !crate::finite::entity_is_finite(d, &ne) {
+            if !crate::finite::entity_is_finite(d, &ne, &mut cache) {
                 return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
             }
             candidates.push((*h, sp, ne));
         }
     }
     let d = s.doc_mut()?;
+    let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for (h, sp, mut ne) in candidates {
@@ -410,6 +412,13 @@ pub(super) fn edit_entities(
     }
     if copy && !copies.is_empty() {
         let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        // A hatch copied together with its boundary follows the copied boundary.
+        for (_, h) in &copies {
+            let Some(EntityKind::Hatch(mut x)) = d.entity(*h).map(|e| e.kind.clone()) else { continue };
+            if crate::cmd::hatch::remap_copied_sources(&mut x, &map) {
+                d.modify_entity(*h, |e| e.kind = EntityKind::Hatch(x))?;
+            }
+        }
         for (vp, clip) in pairs {
             if let (Some(&new_vp), Some(&new_clip)) = (map.get(vp), map.get(clip)) {
                 d.modify_entity(new_vp, |e| {
@@ -423,6 +432,7 @@ pub(super) fn edit_entities(
         crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
+        crate::cmd::groups::tell_added(s, had);
     }
     Ok(out)
 }

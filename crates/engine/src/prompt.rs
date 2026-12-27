@@ -1,6 +1,6 @@
 //! Interactive commands: prompts, inputs and the command-line coordinate grammar.
 
-use cadcraft_doc::{EntityKind, Handle};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde::Serialize;
 
@@ -392,9 +392,20 @@ pub trait Interactive: Send {
         false
     }
 
+    /// While this command waited, the group `old` got the name `new`, or none: it was ungrouped, or
+    /// the name now belongs to another group.
+    fn group_named(&mut self, _old: &str, _new: Option<&str>) {}
+
+    /// While this command waited, the parameter `old` of the drawing `was` got the name `new`.
+    fn parameter_named(&mut self, _was: &Drawing, _old: &str, _new: &str) {}
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
+    /// Called just before and just after each [`Interactive::input`] of a running command: what
+    /// a command with its own Undo needs to notice that the drawing changed in between.
+    fn before_input(&mut self, _s: &Session) {}
+    fn after_input(&mut self, _s: &Session) {}
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)

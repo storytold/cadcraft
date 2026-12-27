@@ -24,14 +24,14 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 mod arcs;
 mod assoc;
 pub(crate) use assoc::{
-    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_erased_boundaries, refill_scaled, rename_traced_layers, retrace_copy,
-    traced_without,
+    MAX_NEW_CHECKED, changes_record, detach, fits_objects, recheck_traced, refill_erased_boundaries, refill_scaled, rename_traced_layers,
+    retrace_copy, traced_without,
 };
 mod edit;
 mod pick;
 mod window;
 use super::has_doc;
-pub(crate) use assoc::update as refill_associative;
+pub(crate) use assoc::{remap_sources as remap_copied_sources, update as refill_associative};
 pub use pick::{HatchPicks, PickMode};
 
 /// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).
@@ -916,7 +916,10 @@ impl HatchSettings {
                 .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
-    fn hatch(&self, mut loops: Vec<HatchLoop>) -> EntityKind {
+    /// The hatch of `loops`, at the height of the objects they come from.
+    fn hatch(&self, s: &Session, mut loops: Vec<HatchLoop>) -> EntityKind {
+        let sources = loops.iter().flat_map(|l| l.sources.iter().copied());
+        let elevation = s.try_doc().and_then(|d| super::props::common_elevation(d, sources)).unwrap_or(0.0);
         if !self.associative {
             loops.iter_mut().for_each(|l| l.sources.clear());
         }
@@ -931,7 +934,7 @@ impl HatchSettings {
             angle: self.angle,
             associative: self.associative,
             style: self.style,
-            elevation: 0.0,
+            elevation,
             gradient: self.gradient.clone(),
             background: None,
             // A user-defined hatch's families come from its angle, spacing and double flag, not
@@ -1102,7 +1105,8 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
     };
     let mut out = Vec::new();
     for loops in groups.into_iter().filter(|g| !g.is_empty()) {
-        let h = s.add_entity(st.hatch(loops))?;
+        let hatch = st.hatch(s, loops);
+        let h = s.add_entity(hatch)?;
         // Hatches go under other objects (HPDRAWORDER = behind boundary).
         let space = s.space();
         if let Some(store) = s.doc_mut()?.space_mut(&space) {
@@ -1570,11 +1574,14 @@ impl Interactive for HatchM {
             _ => Ok(Step::Continue),
         }
     }
-    fn preview(&self, _s: &Session, _c: Vec2) -> Vec<EntityKind> {
+    fn preview(&self, s: &Session, _c: Vec2) -> Vec<EntityKind> {
         if self.loops.is_empty() {
             return Vec::new();
         }
-        vec![self.settings.hatch(self.loops.iter().flatten().cloned().collect())]
+        if self.settings.separate {
+            return self.loops.iter().filter(|g| !g.is_empty()).map(|g| self.settings.hatch(s, g.clone())).collect();
+        }
+        vec![self.settings.hatch(s, self.loops.iter().flatten().cloned().collect())]
     }
 }
 
