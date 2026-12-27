@@ -213,6 +213,31 @@ fn attin_reports_rows_it_leaves_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A drawing file has no line break in a single-line attribute, so a value with one would be
+/// another after saving. A multiline attribute takes it.
+#[test]
+fn attin_leaves_a_single_line_attribute_that_would_get_a_line_break() {
+    let Drawing { mut s, valves, .. } = drawing();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(valves[1], |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("not a reference") };
+            let text = json!({"insert": [10, 5, 0], "height": 0.5, "contents": "V-2"});
+            i.attribs[0].text.value = "V-2".into();
+            i.attribs[0].multiline = Some(serde_json::from_value(json!({"mtext": text, "readAs": "V-2"})).unwrap());
+        })
+        .unwrap();
+    for line_break in ["\n", "\r\n", "\r"] {
+        let (h, multi) = (valves[0].hex(), valves[1].hex());
+        let text = format!("Handle\tPART\tQTY\r\n{h}\t\"Steel{line_break}T=8\"\t5\r\n{multi}\t\"Steel{line_break}T=8\"\t1\r\n");
+        let r = s.execute("attin", &json!({ "text": text })).unwrap();
+        assert_eq!(value(&s, valves[0], "PART"), "V-1", "{line_break:?}: {r}");
+        assert_eq!(value(&s, valves[0], "QTY"), "5", "the rest of the row applies");
+        assert_eq!(value(&s, valves[1], "PART"), format!("Steel{line_break}T=8"), "a multiline attribute");
+        assert_eq!(r["lineBreakTags"], json!([{"reference": h, "tags": ["PART"]}]), "{r}");
+    }
+}
+
 #[test]
 fn malformed_or_oversized_files_change_nothing() {
     let Drawing { mut s, valves, .. } = drawing();
