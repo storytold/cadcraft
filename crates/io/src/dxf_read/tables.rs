@@ -333,6 +333,7 @@ fn view3d(t: &T) -> Option<View3d> {
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
     // Per-handle counters for generated blank-record names (see below).
     let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut array_handles: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for (kind, tags) in recs {
         let table = T(tags);
         // Proxy graphics count every LAYER and LTYPE record, so one without a handle or a name
@@ -379,8 +380,9 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                     name
                 };
                 rx.block_props.insert(name.to_ascii_uppercase(), props);
-                if let Some(array) = crate::dxf_ext::read_array(tags) {
+                if let Some((array, handles)) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);
+                    array_handles.insert(name.to_ascii_uppercase(), handles);
                 }
                 rx.brs.insert(handle.trim().to_ascii_uppercase(), name);
             }
@@ -399,6 +401,12 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.ucss.insert(handle.trim().to_ascii_uppercase(), name);
             }
             _ => {}
+        }
+    }
+    // Once every block record is known.
+    for (block, handles) in array_handles {
+        if let Some(array) = rx.block_arrays.get_mut(&block) {
+            crate::dxf_ext::follow_array_blocks(array, &handles, |h| rx.brs.get(h));
         }
     }
 }

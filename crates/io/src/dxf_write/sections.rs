@@ -2032,6 +2032,12 @@ pub(super) fn tags_kept_for(
 
     // BLOCK_RECORD
     let th = table_head(&mut w, "BLOCK_RECORD", 1 + ps_brs.len() + user_blocks.len() + dim_defs.len() + arrow_defs.len() + table_defs.len());
+    let array_records: HashMap<String, &str> = user_blocks
+        .iter()
+        .map(|(n, h, _)| (n, h))
+        .chain(dim_defs.iter().map(|(n, h, _)| (n, h)))
+        .map(|(n, h)| (n.to_ascii_uppercase(), h.as_str()))
+        .collect();
     let br_rec = |w: &mut W, h: &str, name: &str, layout: Option<&str>, blk: Option<&Block>| {
         w.s(0, "BLOCK_RECORD");
         w.s(5, h);
@@ -2066,7 +2072,7 @@ pub(super) fn tags_kept_for(
                 for item in &mut a2.replaced {
                     item.block = remap(&item.block);
                 }
-                w.xdata(dxf_ext::array_xdata(&a2));
+                w.xdata(dxf_ext::array_xdata(&a2, |n| array_records.get(&n.to_ascii_uppercase()).map(|h| h.to_string())));
             }
         }
     };
