@@ -5,7 +5,9 @@
 //! point, the Z scale and the objects themselves decide. So the objects inside it that the loop
 //! runs along are found again, and theirs are the heights that count.
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, HatchLoop, ViewportBounds};
+use std::collections::BTreeMap;
+
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, HatchLoop, ViewportBounds};
 use cadcraft_geom::{Bounds2, Line, Mat3, Polyline, Vec2};
 
 use super::{object_polys, outline_tol, trace_tol};
@@ -13,55 +15,106 @@ use crate::Session;
 use crate::cmd::props::{common_elevation, elevation_of, shared_z};
 use crate::snap::{Budget, Inside, block_leaves, plan_z};
 
-/// Objects inside block references gone through for one loop. A loop is traced along what a
-/// reference draws, however much that is, so this is far above a snap's limit.
+/// Objects gone through in one block reference. A loop is traced along what a reference draws,
+/// however much that is, so this is far above a snap's limit.
 const MAX_LEAVES: usize = 1_000_000;
 
-/// The height of a hatch of `loops`: the one the objects they were traced along share, in the
-/// drawing's coordinates, else the one the drawing's own objects behind them share, else 0.
-pub(super) fn height(s: &Session, loops: &[HatchLoop]) -> f64 {
-    let Some(d) = s.try_doc() else { return 0.0 };
-    let traced = loops.iter().map(|l| loop_height(s, d, l)).collect::<Option<Vec<_>>>().and_then(shared_z);
-    traced.or_else(|| common_elevation(d, loops.iter().flat_map(|l| l.sources.iter().copied()))).unwrap_or(0.0)
-}
-
-/// The height of the objects `l` was traced along; `None` when they share none or it isn't known.
-fn loop_height(s: &Session, d: &Drawing, l: &HatchLoop) -> Option<f64> {
-    let sources: Vec<&Entity> = l.sources.iter().filter_map(|h| d.entity(*h).map(|e| &**e)).collect();
-    if !sources.iter().any(|e| matches!(e.kind, EntityKind::Insert(_))) {
-        return common_elevation(d, l.sources.iter().copied());
-    }
+/// The heights of the hatches of `groups` of loops: for each, the one the objects its loops were
+/// traced along share, in the drawing's coordinates, else the one the drawing's own objects behind
+/// them share, else 0. Each block reference is gone through once, for all the loops.
+pub(super) fn heights(s: &Session, groups: &[Vec<HatchLoop>]) -> Vec<f64> {
+    let Some(d) = s.try_doc() else { return vec![0.0; groups.len()] };
+    let own = |ls: &[HatchLoop]| common_elevation(d, ls.iter().flat_map(|l| l.sources.iter().copied()));
+    let is_insert = |h: &Handle| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Insert(_)));
     let ext = d.extents(&s.space());
-    let mut edges = Edges::new(l, outline_tol(ext), trace_tol(ext));
-    let frozen = s.viewport_frozen();
-    let mut view = ViewportBounds::new(frozen);
-    let mut budget = Budget::new(MAX_LEAVES);
-    for e in sources {
-        if let EntityKind::Insert(ins) = &e.kind {
-            let z = plan_z(&e.common, ins, (0.0, 1.0));
-            block_leaves(d, ins, &e.common.layer, &Mat3::IDENTITY, z, 0, &mut budget, Inside::drawn(frozen), &mut |be, m, z| {
-                // What [`super::outlines`] doesn't take as a boundary.
-                if matches!(be.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
-                    return;
-                }
-                let b = view.entity_bounds(d, be);
-                if b.is_empty() || !edges.near(&Bounds2::from_points(b.corners().map(|c| m.apply(c)))) {
-                    return;
-                }
-                let size = m.apply_vec(Vec2::X).len().max(m.apply_vec(Vec2::Y).len()).max(1e-12);
-                let z = elevation_of(be).flatten().zip(z).map(|(h, (z0, zs))| z0 + zs * h);
-                for poly in object_polys(d, be, &mut view, edges.tol / size, ext) {
-                    edges.along(poly.into_iter().map(|p| m.apply(p)), z);
-                }
-            });
-        } else {
-            let z = elevation_of(e).flatten();
-            for poly in object_polys(d, e, &mut view, edges.tol, ext) {
-                edges.along(poly, z);
-            }
+    let mut edges: Vec<Edges> = Vec::new();
+    // The loops in `edges` that came from each object.
+    let mut of: BTreeMap<Handle, Vec<usize>> = BTreeMap::new();
+    for l in groups.iter().flatten().filter(|l| l.sources.iter().any(is_insert)) {
+        l.sources.iter().for_each(|h| of.entry(*h).or_default().push(edges.len()));
+        edges.push(Edges::new(l, outline_tol(ext), trace_tol(ext)));
+    }
+    for (h, loops) in &of {
+        if let Some(e) = d.entity(*h) {
+            trace(s, d, e, loops, &mut edges, ext);
         }
     }
-    edges.height()
+    let mut traced = edges.into_iter();
+    groups
+        .iter()
+        .map(|g| {
+            // Every loop takes its own from `traced`, also after one without a height.
+            let zs: Vec<Option<f64>> = g
+                .iter()
+                .map(|l| if l.sources.iter().any(is_insert) { traced.next().and_then(Edges::height) } else { own(std::slice::from_ref(l)) })
+                .collect();
+            zs.into_iter().collect::<Option<Vec<_>>>().and_then(shared_z).or_else(|| own(g)).unwrap_or(0.0)
+        })
+        .collect()
+}
+
+/// Notes what the drawing's object `e` has along those of `edges` that `loops` names.
+fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edges], ext: Bounds2) {
+    let tol = outline_tol(ext);
+    let frozen = s.viewport_frozen();
+    let mut view = ViewportBounds::new(frozen);
+    let EntityKind::Insert(ins) = &e.kind else {
+        let z = elevation_of(e).flatten();
+        let polys = object_polys(d, e, &mut view, tol, ext);
+        for i in loops {
+            if let Some(x) = edges.get_mut(*i) {
+                polys.iter().for_each(|p| x.along(p, z));
+            }
+        }
+        return;
+    };
+    let mut budget = Budget::new(MAX_LEAVES);
+    block_leaves(
+        d,
+        ins,
+        &e.common.layer,
+        &Mat3::IDENTITY,
+        plan_z(&e.common, ins, (0.0, 1.0)),
+        0,
+        &mut budget,
+        Inside::drawn(frozen),
+        &mut |be, m, z| {
+            // Not taken as boundaries outside a block either ([`super::outlines`]).
+            if matches!(be.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
+                return;
+            }
+            let b = view.entity_bounds(d, be);
+            if b.is_empty() {
+                return;
+            }
+            let b = Bounds2::from_points(b.corners().map(|c| m.apply(c)));
+            let mut polys: Option<Vec<Vec<Vec2>>> = None;
+            let z = elevation_of(be).flatten().zip(z).map(|(h, (z0, zs))| z0 + zs * h);
+            for i in loops {
+                let Some(x) = edges.get_mut(*i).filter(|x| x.bounds.intersects(&b)) else { continue };
+                let polys = polys.get_or_insert_with(|| {
+                    let tol = tol / m.apply_vec(Vec2::X).len().max(m.apply_vec(Vec2::Y).len()).max(1e-12);
+                    let mut ps = if is_wide(be) {
+                        // A reference is traced along what it draws: the sides of a wide polyline.
+                        let mut drawn = be.clone();
+                        if drawn.common.layer == "0" {
+                            drawn.common.layer.clone_from(&e.common.layer);
+                        }
+                        crate::select::drawn_polylines(d, &drawn, tol, frozen)
+                    } else {
+                        object_polys(d, be, &mut view, tol, ext)
+                    };
+                    ps.iter_mut().flatten().for_each(|p| *p = m.apply(*p));
+                    ps
+                });
+                polys.iter().for_each(|p| x.along(p, z));
+            }
+        },
+    );
+}
+
+fn is_wide(e: &Entity) -> bool {
+    matches!(&e.kind, EntityKind::LwPolyline(p) if p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0))
 }
 
 /// An object an edge may lie on: how far it passes from the edge, and its height where known.
@@ -95,13 +148,8 @@ impl Edges {
         Edges { points, bounds, tol, same }
     }
 
-    fn near(&self, b: &Bounds2) -> bool {
-        self.bounds.intersects(b)
-    }
-
-    /// Notes an object at height `z`, one of whose outlines is `poly`, at the edges it runs along.
-    fn along(&mut self, poly: impl IntoIterator<Item = Vec2>, z: Option<f64>) {
-        let pts: Vec<Vec2> = poly.into_iter().collect();
+    /// Notes an object at height `z`, one of whose outlines is `pts`, at the edges it runs along.
+    fn along(&mut self, pts: &[Vec2], z: Option<f64>) {
         for w in pts.windows(2) {
             let &[a, b] = w else { continue };
             if !a.is_finite() || !b.is_finite() || a == b {

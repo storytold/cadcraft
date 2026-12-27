@@ -447,6 +447,13 @@ fn can_draw_a_clip_frame(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
     walk(d, ins, 0, &mut std::collections::HashSet::new())
 }
 
+/// The polylines `e` is drawn along, as a block reference holding it is hit along them: a wide
+/// polyline's sides, not its centreline.
+pub(crate) fn drawn_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> Vec<Vec<Vec2>> {
+    let options = cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() };
+    insert_polylines(&cadcraft_render::build_entities_in_viewport(d, std::iter::once(e), &options, frozen)).to_vecs()
+}
+
 /// The polylines a block reference is hit along, from what it draws (`list`).
 fn insert_polylines(list: &cadcraft_render::DisplayList) -> hit_geom_cache::Polylines {
     insert_polylines_near(list, None)

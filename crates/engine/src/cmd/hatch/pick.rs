@@ -108,7 +108,7 @@ pub(super) struct HatchPickM {
     mode: Option<PickMode>,
     picks: Vec<Pick>,
     /// The height of the hatch the preview shows, worked out once after each answer.
-    height: OnceCell<f64>,
+    heights: OnceCell<Vec<f64>>,
 }
 
 impl HatchPickM {
@@ -151,7 +151,7 @@ impl Interactive for HatchPickM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        self.height.take();
+        self.heights.take();
         let Some(mode) = self.mode else {
             match &i {
                 Input::Keyword(t) | Input::Text(t) => self.mode = mode_named(t),
@@ -243,7 +243,9 @@ impl Interactive for HatchPickM {
         if loops.is_empty() {
             return Vec::new();
         }
-        let height = *self.height.get_or_init(|| plane::height(s, &loops));
-        vec![HatchSettings::from(s, &Value::Null, false).hatch(loops, height)]
+        let groups = [loops];
+        let heights = self.heights.get_or_init(|| plane::heights(s, &groups));
+        let settings = HatchSettings::from(s, &Value::Null, false);
+        groups.into_iter().zip(heights).map(|(g, z)| settings.hatch(g, *z)).collect()
     }
 }

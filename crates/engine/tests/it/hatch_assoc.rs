@@ -725,6 +725,17 @@ fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
     let round = EntityKind::Circle(Circle { center: Vec3::new(0.0, 0.0, 0.0), radius: 10.0 });
     let beside = EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 2.0), b: Vec3::new(20.0, 0.0, 2.0) });
     assert!(close(hatched(vec![("Room", 6.0, vec![round, beside])], 6.0, 1.0), 0.0), "a round room");
+    // A wide polyline bounds the room with its sides, alone and next to a thin line.
+    let wide = |closed: bool| {
+        let mut e = room(0.0);
+        if let EntityKind::LwPolyline(p) = &mut e {
+            (p.const_width, p.closed) = (0.5, closed);
+        }
+        e
+    };
+    assert!(close(hatched(vec![("Room", 6.0, vec![wide(true)])], 6.0, 1.0), 0.0), "wide walls");
+    let thin = EntityKind::Line(Line { a: Vec3::new(0.0, 10.0, 2.0), b: Vec3::new(0.0, 0.0, 2.0) });
+    assert!(close(hatched(vec![("Room", 0.0, vec![wide(false), thin])], 6.0, 1.0), 6.0), "wide walls and a line at another height");
     // Walls at two heights share no plane: the hatch stays at the reference's height.
     let wall = |a: (f64, f64), b: (f64, f64), z: f64| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, z), b: Vec3::new(b.0, b.1, z) });
     let walls = |z: f64| {

@@ -918,7 +918,7 @@ impl HatchSettings {
                 .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
-    /// The hatch of `loops` at the height `elevation` ([`plane::height`]).
+    /// The hatch of `loops` at the height `elevation` ([`plane::heights`]).
     fn hatch(&self, mut loops: Vec<HatchLoop>, elevation: f64) -> EntityKind {
         if !self.associative {
             loops.iter_mut().for_each(|l| l.sources.clear());
@@ -1104,8 +1104,8 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
         vec![all]
     };
     let mut out = Vec::new();
-    for loops in groups.into_iter().filter(|g| !g.is_empty()) {
-        let elevation = plane::height(s, &loops);
+    let heights = plane::heights(s, &groups);
+    for (loops, elevation) in groups.into_iter().zip(heights).filter(|(g, _)| !g.is_empty()) {
         let hatch = st.hatch(loops, elevation);
         let h = s.add_entity(hatch)?;
         // Hatches go under other objects (HPDRAWORDER = behind boundary).
@@ -1588,7 +1588,7 @@ impl Interactive for HatchM {
         } else {
             vec![self.loops.iter().flatten().cloned().collect()]
         };
-        let heights = self.heights.get_or_init(|| groups.iter().map(|g| plane::height(s, g)).collect());
+        let heights = self.heights.get_or_init(|| plane::heights(s, &groups));
         groups.into_iter().zip(heights).map(|(g, z)| self.settings.hatch(g, *z)).collect()
     }
 }
