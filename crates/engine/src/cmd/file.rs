@@ -89,6 +89,14 @@ impl ImageBackground {
     }
 }
 
+/// How an SVG export is written (`EXPORT`'s `background` and `trueSize` options).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImageOptions {
+    pub background: ImageBackground,
+    /// Millimetres per drawing unit for a picture at its true size; `None` for one to look at.
+    pub true_size: Option<f64>,
+}
+
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
@@ -97,7 +105,7 @@ impl ImageBackground {
 /// report them; without the hooks they write through [`IoHooks`] with no such notes. The app
 /// installs the same writers as its [`IoHooks`].
 pub struct NotedIo {
-    pub write: fn(&Drawing, &str, ImageBackground) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+    pub write: fn(&Drawing, &str, ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
     pub plot: fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
 }
 
@@ -107,19 +115,33 @@ pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
 }
 
-/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and page `background` for an
+/// Drawing files refer to shape files even when no entity uses a loaded linetype. CADCraft
+/// embeds this shape in its executable, not in the drawing; other CAD programs need the file.
+/// Do not create or overwrite a separate file implicitly during save.
+fn drawing_support_note(d: &Drawing, name: &str) -> Option<String> {
+    let file = cadcraft_doc::library::SOFT_INSULATION_SHAPE_FILE;
+    let referenced = is_drawing_file(name)
+        && d.linetypes.iter().any(|lt| {
+            lt.pattern.iter().any(|el| {
+                el.shape.is_some()
+                    && el.style.as_deref().is_some_and(|style| {
+                        style.eq_ignore_ascii_case(file) || d.text_style(style).is_some_and(|ts| ts.font.eq_ignore_ascii_case(file))
+                    })
+            })
+        });
+    referenced.then(|| format!("This drawing references {file}. Drawing files do not embed it. When sharing with another CAD program, provide the exact SHX file from CADCraft's source tree (crates/fonts/src/shx/)."))
+}
+
+/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and the `options` of an
 /// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
-pub(crate) fn write_noted(
-    hooks: &IoHooks,
-    d: &Drawing,
-    name: &str,
-    background: ImageBackground,
-) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
-    match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name, background),
-        None if background == ImageBackground::White => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
-        None => Err("the SVG background option is not available in this build".into()),
-    }
+pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str, options: ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+    let (bytes, mut notes) = match NOTED_IO.get() {
+        Some(n) => (n.write)(d, name, options),
+        None if options == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        None => Err("the SVG options are not available in this build".into()),
+    }?;
+    notes.extend(drawing_support_note(d, name));
+    Ok((bytes, notes))
 }
 
 /// `d` plotted with the plot's notes ([`NotedIo::plot`]), or through `hook` with none when the
@@ -328,9 +350,35 @@ pub fn image_decoder() -> Option<ImageHook> {
     IMAGE.get().copied()
 }
 
+/// What a delivered file is to the open drawing, for a host that stores the files itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The drawing's own file, written again.
+    Save,
+    /// A file the drawing keeps from now on: SAVEAS, or the first save of a drawing without one.
+    SaveAs,
+    /// A file beside the drawing, which keeps its own: exports, plots, WBLOCK, a saved image.
+    Export,
+}
+
+impl Delivery {
+    /// What saving a drawing whose own file is `own` to `path` with the command `cmd` delivers.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn of_save(cmd: &str, own: Option<&str>, path: &str) -> Self {
+        if !is_drawing_file(path) {
+            Self::Export
+        } else if cmd == "saveas" || own != Some(path) {
+            Self::SaveAs
+        } else {
+            Self::Save
+        }
+    }
+}
+
 /// Hand finished file bytes to the user where there is no file system (the browser: a download).
-/// Arguments: file name, MIME type, bytes. `Ok` only once the delivery was actually started.
-pub type DeliverHook = fn(&str, &str, &[u8]) -> std::result::Result<(), String>;
+/// Arguments: file name, MIME type, bytes, what the file is to the drawing. `Ok` only once the
+/// delivery was actually started.
+pub type DeliverHook = fn(&str, &str, &[u8], Delivery) -> std::result::Result<(), String>;
 
 static DELIVER: OnceLock<DeliverHook> = OnceLock::new();
 
@@ -415,10 +463,10 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
     let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
-        write_noted(hooks, d, path, ImageBackground::White)
+        write_noted(hooks, d, path, ImageOptions::default())
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
-        w(d, path, opts).map(|bytes| (bytes, Vec::new()))
+        w(d, path, opts).map(|bytes| (bytes, drawing_support_note(d, path).into_iter().collect()))
     };
     r.map_err(|e| bad(cmd, e))
 }
@@ -625,6 +673,13 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     Ok(opened(s, i, true))
 }
 
+/// Whether a drawing read from `bytes` has the file `path` as its own, which QSAVE writes again. A
+/// file that isn't a drawing (an SVG, or a PDF whatever its name) was imported: the drawing has no
+/// file yet, and QSAVE asks where to save instead of writing over the original.
+pub fn keeps_file(path: &str, bytes: &[u8]) -> bool {
+    is_drawing_file(path) && !super::exchange::is_pdf(bytes)
+}
+
 /// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
     read_bytes_with(bytes, name, path, None)
@@ -651,9 +706,7 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
         return Err(bad("open", OPEN_CANCELLED));
     }
     control.stage(ReadStage::Finishing);
-    // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
-    // asks where to save instead of exporting over the original.
-    let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));
+    let path = path.filter(|p| keeps_file(p, bytes));
     // The SHX fonts its text styles name are looked for beside the drawing too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
@@ -945,9 +998,15 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
     } else {
-        write_bytes(s.doc()?, cmd, path, opts)?
+        write_bytes(&s.state()?.shown_drawing(), cmd, path, opts)?
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let n = commit_save(s, path, &bytes, store)?;
+    #[cfg(target_arch = "wasm32")]
+    let n = {
+        let delivery = Delivery::of_save(cmd, s.state()?.path.as_deref(), path);
+        commit_save(s, path, &bytes, |path, bytes| store(path, bytes, delivery))?
+    };
     if is_drawing_file(path) {
         let st = s.state_mut()?;
         st.binary_dxf = opts.binary;
@@ -1004,32 +1063,29 @@ pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
     Ok(d)
 }
 
-/// Put saved bytes where the user gets them: natively the file at `path`; on the web, which has
-/// no file system, a browser download named after `path` via [`deliver`].
-///
-/// Natively the file is replaced atomically ([`crate::atomic_write`]: a fresh temporary file
-/// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
+/// Put saved bytes in the file at `path`. The file is replaced atomically
+/// ([`crate::atomic_write`]: a fresh temporary file beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
+#[cfg(not(target_arch = "wasm32"))]
 fn store(path: &str, bytes: &[u8]) -> Result<()> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
-        // A file in a folder still to be made has nothing to back up.
-        if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
-            backup(std::path::Path::new(path))
-                .map_err(|e| bad("save", format!("{path}: the backup copy could not be written ({e}); nothing was saved")))?;
-        }
-        // Exclusively create a fresh temporary file and rename it over `path`, so a planted
-        // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
+    crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
+    // A file in a folder still to be made has nothing to back up.
+    if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
+        backup(std::path::Path::new(path))
+            .map_err(|e| bad("save", format!("{path}: the backup copy could not be written ({e}); nothing was saved")))?;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let name = file_name(path);
-        let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
-        deliver(&name, "application/octet-stream", bytes).map_err(|e| bad("save", format!("{name}: {e}")))
-    }
+    // Exclusively create a fresh temporary file and rename it over `path`, so a planted
+    // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
+    crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
+}
+
+/// No file system on the web: hand saved bytes to the host named after `path` ([`deliver`]).
+#[cfg(target_arch = "wasm32")]
+fn store(path: &str, bytes: &[u8], delivery: Delivery) -> Result<()> {
+    let name = file_name(path);
+    let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
+    deliver(&name, "application/octet-stream", bytes, delivery).map_err(|e| bad("save", format!("{name}: {e}")))
 }
 
 /// The backup of the drawing file `path`, beside it. A DWG's is `<name>.bak`, as AutoCAD names it,
@@ -1371,8 +1427,9 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     refresh_output(s, &name)?;
-    let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
-    let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
+    let state = s.state()?;
+    let d = if is_drawing_file(&name) { state.drawing().clone() } else { state.shown_drawing() };
+    let (bytes, notes) = write_bytes(&d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
@@ -1386,15 +1443,6 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Entities a DXF or DWG file doesn't keep: those of object types CADCraft doesn't model
-/// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
-/// not written), counted by DXF type across model space, layouts and block definitions. Saved
-/// at the drawing's own version; see [`not_saved_as`].
-pub fn not_saved(d: &Drawing) -> std::collections::BTreeMap<String, usize> {
-    let v = d.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver).unwrap_or_default();
-    not_saved_as(d, v)
-}
-
 /// Solid modeler entities whose ACIS geometry a file of AutoCAD 2013 and later keeps in its data
 /// store section, which is written back with the drawing (`Foreign::data_store`).
 const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
@@ -1406,7 +1454,9 @@ const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
 /// the bridge gets the type as stored, and acadrust knows only this spelling of it.
 const DWG_WRITES: [&str; 2] = ["OLE2FRAME", "ARCALIGNEDTEXT"];
 
-/// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
+/// Entities a DWG file saved as `version` doesn't keep: those of object types CADCraft doesn't model
+/// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
+/// not written), counted by DXF type across model space, layouts and block definitions. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
 /// another program's proxy entity whose class the file names, from 2013 on: the DWG writes it
 /// with that class. Before 2013 the pinned bridge leaves it out, so it is counted then; when
@@ -1454,7 +1504,7 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
     out
 }
 
-/// The command-line warning for [`not_saved`] entities, or `None` when the file keeps everything.
+/// The command-line warning for [`not_saved_as`] entities, or `None` when the file keeps everything.
 pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
     if lost.is_empty() {
         return None;
@@ -1538,7 +1588,9 @@ fn lock_position_attribs(d: &Drawing) -> usize {
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
+/// While REFEDIT is open the file is written without its working copies, so they don't count.
 pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
+    let d = &*d.committed();
     if !is_dxf_file(path) {
         return if drops_unknown(path) { not_saved_as(d, version) } else { Default::default() };
     }
@@ -1548,7 +1600,8 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
 pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Some(d) = s.try_doc() else { return };
+    let Ok(d) = s.state().map(crate::DocState::shown_drawing) else { return };
+    let d = &*d;
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
@@ -1566,6 +1619,13 @@ pub(crate) fn report_lost(s: &mut Session, r: &mut Value, path: &str, version: V
     if let Some(o) = r.as_object_mut() {
         o.insert("notSaved".into(), json!(lost));
     }
+}
+
+/// The warning for what a DXF or DWG file at `path` leaves out of `d`, written at the drawing's own
+/// version, or `None` when it keeps everything. For callers that write the file themselves (the CLI).
+pub fn left_out_message(d: &Drawing, path: &str) -> Option<String> {
+    let version = own_version(d, path);
+    lost_message(path, version, &lost_writing(d, path, version))
 }
 
 /// The command-line warning for what a file at `path` written at `version` left out, or `None`
@@ -1611,7 +1671,7 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     Some(parts.join(" "))
 }
 
-/// Whether saving to `path` leaves out the entities [`not_saved`] counts: DWG does (the DWG
+/// Whether saving to `path` leaves out the entities [`not_saved_as`] counts: DWG does (the DWG
 /// bridge drops types it doesn't know); DXF writes them back as read.
 pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path).is_some_and(Format::drops_unknown)
@@ -2043,6 +2103,17 @@ mod pr193_tests {
         assert!(!st.is_dirty());
         assert_eq!((st.path.as_deref(), st.title.as_str()), (Some("a/Owned.dxf"), "Owned.dxf"));
         assert_eq!(saved("a/Owned.dxf", n)["bytes"], 6);
+    }
+
+    /// A host that stores the files keeps the drawing's own file on Save only (#4283).
+    #[test]
+    fn only_a_save_to_the_drawings_own_file_is_delivered_as_a_save() {
+        let own = Some("Plan.dxf");
+        assert_eq!(Delivery::of_save("save", own, "Plan.dxf"), Delivery::Save);
+        assert_eq!(Delivery::of_save("saveas", own, "Plan.dxf"), Delivery::SaveAs, "Save As under the suggested name");
+        assert_eq!(Delivery::of_save("save", own, "Other.dxf"), Delivery::SaveAs);
+        assert_eq!(Delivery::of_save("save", None, "Drawing1.dxf"), Delivery::SaveAs, "the first save");
+        assert_eq!(Delivery::of_save("saveas", own, "Plan.png"), Delivery::Export, "an image is not the drawing");
     }
 }
 

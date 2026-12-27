@@ -101,6 +101,33 @@ fn block_and_tag_take_comma_separated_lists() {
 }
 
 #[test]
+fn layer_combines_with_tag_block_and_layout_by_the_attributes_own_layer() {
+    // Both references stay on layer 0; only their ITEM_NUMBER attributes are on layer ITEMS.
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.ensure_layer("ITEMS");
+    for h in d.model.handles() {
+        d.modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.iter_mut().filter(|a| a.tag == "ITEM_NUMBER").for_each(|a| a.props.layer = Some("ITEMS".into()));
+            }
+        })
+        .unwrap();
+    }
+    let on_layer = texts(&mut s, json!({"layer": "items"}));
+    let all_filters = texts(&mut s, json!({"layer": "items", "tag": "ITEM*", "block": "TB1", "layout": "A"}));
+    assert!(!all_filters.is_empty() && all_filters.len() < on_layer.len());
+    assert!(all_filters.iter().all(|r| r["layer"] == "ITEMS" && r["text"] == "I1"));
+    for p in [
+        json!({"layer": "items", "tag": "PART_NUMBER"}),
+        json!({"layer": "0", "tag": "ITEM_NUMBER"}),
+        json!({"layer": "items", "block": "TB1", "layout": "B"}),
+    ] {
+        assert!(texts(&mut s, p.clone()).is_empty(), "{p}");
+    }
+}
+
+#[test]
 fn tag_and_block_match_as_given() {
     // Lower-cased whole, `ΟΣ` ends in a final sigma; lower-cased letter by letter, it does not.
     let mut s = Session::new();

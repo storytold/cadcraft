@@ -200,7 +200,8 @@ pub(in crate::cmd) fn array_blocks(b: &Block) -> impl Iterator<Item = String> + 
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
-    let mut frontier: Vec<String> = d.dim_styles.iter().flat_map(style_arrows).collect();
+    let mut frontier: Vec<String> = crate::blockedit::needed(d);
+    frontier.extend(d.dim_styles.iter().flat_map(style_arrows));
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
         frontier.extend(object_blocks(e));
     }
@@ -222,7 +223,7 @@ fn is(name: &str, list: &[&str]) -> bool {
 
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
 /// overrides, and the copy of its style a multiline keeps.
-fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
     match &e.kind {
         EntityKind::Dimension(dm) => out.extend(

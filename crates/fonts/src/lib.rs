@@ -28,7 +28,7 @@ pub mod windows;
 use cadcraft_geom::{Bounds2, Vec2};
 
 pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents};
-pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext};
+pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext, swap_red_blue};
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
@@ -78,7 +78,7 @@ pub fn decode_controls(text: &str) -> Vec<(char, bool, bool)> {
             index += 7;
             continue;
         }
-        if character == '%' && chars.get(index + 1) == Some(&'%') {
+        if let Some(len) = percent_code_len(&chars, index) {
             let code = chars.get(index + 2).copied().unwrap_or(' ');
             match code.to_ascii_lowercase() {
                 'd' => out.push(('°', under, over)),
@@ -88,25 +88,33 @@ pub fn decode_controls(text: &str) -> Vec<(char, bool, bool)> {
                 'u' => under = !under,
                 'o' => over = !over,
                 digit if digit.is_ascii_digit() => {
-                    let digits: String = chars.iter().skip(index + 2).take(3).take_while(|character| character.is_ascii_digit()).collect();
+                    let digits: String = chars.iter().skip(index + 2).take(len - 2).collect();
                     let codepoint: u32 = digits.parse().unwrap_or(32);
                     out.push((char::from_u32(codepoint).unwrap_or('?'), under, over));
-                    index += 2 + digits.len();
-                    continue;
                 }
-                _ => {
-                    out.push(('%', under, over));
-                    index += 1;
-                    continue;
-                }
+                _ => out.push(('%', under, over)),
             }
-            index += 3;
+            index += len;
             continue;
         }
         out.push((character, under, over));
         index += 1;
     }
     out
+}
+
+/// Characters of the `%%` code at `chars[i]` that [`decode_controls`] reads as one token: three
+/// for `%%d`, `%%p`, `%%c`, `%%%`, `%%u`, `%%o`, two plus the digits for `%%nnn`, and one (the
+/// first `%` alone) for `%%` before anything else. `None`: no `%%` there.
+pub(crate) fn percent_code_len(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'%') || chars.get(i + 1) != Some(&'%') {
+        return None;
+    }
+    Some(match chars.get(i + 2).map(char::to_ascii_lowercase) {
+        Some('d' | 'p' | 'c' | '%' | 'u' | 'o') => 3,
+        Some(digit) if digit.is_ascii_digit() => 2 + chars.iter().skip(i + 2).take(3).take_while(|c| c.is_ascii_digit()).count(),
+        _ => 1,
+    })
 }
 
 /// Characters a font may show in place of `c` when it lacks it, best first: the diameter sign
@@ -661,12 +669,46 @@ fn ink_middle(sh: &Shaped) -> Option<f64> {
     (lo <= hi).then_some(f64::midpoint(lo, hi))
 }
 
+/// Where a justified line starts and ends, from its baseline start: for horizontal SHX text the
+/// left and right edges of its ink, for other fonts (and a line that draws nothing) 0 and its shaped
+/// width. The left edge is not 0 in a font whose glyphs keep a left bearing, and is negative where a
+/// glyph leans back over its start.
+///
+/// `AutoCAD` justifies SHX text by its ink: the space after the last character, a part of its
+/// advance, is not counted. No documentation says so; the points stored for the centred, middle and
+/// right-justified texts of Autodesk's sample drawings (`plot_screening_and_fill_patterns.dwg` is
+/// one) lie where this rule puts them.
+fn justify_ends(font: &TextFont, sh: &Shaped) -> (f64, f64) {
+    if matches!(font, TextFont::Shx(t) if !t.vertical) {
+        let xs = sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).map(|q| q.x).filter(|x| x.is_finite());
+        let (left, right) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(x), r.max(x)));
+        if left <= right {
+            return (left, right);
+        }
+    }
+    (0.0, sh.width)
+}
+
+/// How long a line is between the two points of Aligned or Fit text, at `height` and
+/// `width_factor`: from its baseline start to where a right-justified line ends ([`justify_ends`]).
+/// It is measured upright: the lean of obliqued text goes past the second point. ezdxf's
+/// `examples_dxf/text_fonts.dxf` and `text_stacked_shx_font.dxf` store Fit and Aligned txt.shx text
+/// so. Vertical SHX text is measured with its lean (`oblique`, radians): its width is how far its
+/// strokes reach.
+pub fn fit_width(font: &TextFont, s: &str, height: f64, width_factor: f64, oblique: f64) -> f64 {
+    let oblique = if matches!(font, TextFont::Shx(t) if t.vertical) { oblique } else { 0.0 };
+    let sh = shape_line_dir(font, s, height, width_factor, oblique, TEXT_BASE_RTL);
+    let (_, right) = justify_ends(font, &sh);
+    if right > 0.0 { right } else { sh.width }
+}
+
 /// The offset of a line's baseline start from its alignment point, for justification `h`/`v`.
 fn justify_offset(font: &TextFont, sh: &Shaped, height: f64, h: Align, v: VAlign) -> Vec2 {
+    let (left, right) = justify_ends(font, sh);
     let dx = match h {
         Align::Left | Align::Aligned | Align::Fit => 0.0,
-        Align::Center | Align::Middle => -sh.width / 2.0,
-        Align::Right => -sh.width,
+        Align::Center | Align::Middle => -f64::midpoint(left, right),
+        Align::Right => -right,
     };
     let dy = match (h, v) {
         (Align::Middle, _) => -ink_middle(sh).unwrap_or(height / 2.0),
@@ -711,7 +753,7 @@ pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
     }
     fitted.rotation = p.insert.angle_to(second);
     let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
-    let width = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL).width;
+    let width = fit_width(font, s, height, p.width_factor, p.oblique);
     if width.is_finite() && width > 1e-12 {
         let scale = distance / width;
         if p.h == Align::Aligned {

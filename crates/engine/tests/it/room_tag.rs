@@ -1158,7 +1158,18 @@ fn mixed_case_distinct_definitions_cannot_drop_entered_text_on_import() {
     let (mut s, _, _) = distinct_label_definitions();
     let temp = TempDir::new("case-only-definitions");
     let path = file_of(&mut s, &temp, "labels.dxf");
+    // Both definitions come along: the label keeps its own, and with it the text.
     s.open_drawing(Drawing::new_metric(), "host", None);
+    run(&mut s, "import", json!({"path":path}));
+    let d = s.doc().unwrap();
+    let label = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+    let block = d.block(&reference(&s, label).block).unwrap();
+    assert!(block.entities.iter().any(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "NOTE")));
+    assert_eq!(field(&s, label, "NOTE"), "VIP");
+    // A drawing with a block of that name keeps its own definition, which has no such field.
+    let mut host = Drawing::new_metric();
+    add_block(&mut host, "TAG", &[("AREA", "0.00")], vec![]);
+    s.open_drawing(host, "host", None);
     let before = s.state().unwrap().doc.clone();
     let err = s.execute("import", &json!({"path":path})).unwrap_err();
     assert!(err.to_string().contains("NOTE"), "{err}");
@@ -1493,6 +1504,22 @@ fn a_new_look_or_sample_is_taken_and_the_link_stays() {
     assert_eq!(field(&s, t, "AREA"), "215,3 SQ.FT", "before any other command");
     double(&mut s, o);
     assert_eq!(area(&mut s, t), "861,1 SQ.FT");
+}
+
+/// A label's block can get a new name in the Block Editor: the label follows, and its link stays.
+#[test]
+fn a_block_renamed_in_the_editor_keeps_its_labels() {
+    let (mut s, o, t) = tagged();
+    run(&mut s, "bedit", json!({ "name": "TAG" }));
+    run(&mut s, "rename", json!({ "table": "block", "from": "TAG", "to": "MARK" }));
+    let newtag = json!({ "name": "MARK", "action": "edit", "tag": "AREA", "newTag": "SIZE" });
+    assert!(s.execute("battman", &newtag).is_err(), "a label outside the editor shows this field");
+    let kept = s.state().unwrap().recovery_drawing().unwrap();
+    run(&mut s, "bclose", json!({ "save": true }));
+    assert_eq!(reference(&s, t).block, "MARK");
+    assert_eq!(kept.entity(t), s.doc().unwrap().entity(t));
+    double(&mut s, o);
+    assert_eq!(area(&mut s, t), "80.00 m²");
 }
 
 #[test]

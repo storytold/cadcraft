@@ -1163,6 +1163,7 @@ fn pdf_layout_one_to_one_with_viewport() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -1541,6 +1542,7 @@ fn viewport_frozen_layers_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -1732,6 +1734,7 @@ fn frozen_vp_dxf() -> (Drawing, Vec<(String, String)>) {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     });
@@ -1879,6 +1882,7 @@ fn viewport_layer_colors_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -5629,19 +5633,46 @@ fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
 }
 
+/// New CLASS records name the application of their type in DXF (raster images; multileaders and
+/// wipeouts, #4450), and the generic one in the text for the DWG writer.
 #[test]
-fn raster_class_applications_in_dxf_and_dwg_bridge() {
+fn class_applications_in_dxf_and_dwg_bridge() {
     let mut d = Drawing::new_imperial();
     let image = Image { path: "logo.png".into(), ..Image::default() };
-    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0)];
+    let mleader = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        landing: Vec3::new(10.0, 5.0, 0.0),
+        dogleg: 2.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: None,
+    };
+    for kind in [EntityKind::Image(image), EntityKind::Wipeout(Wipeout { boundary }), EntityKind::MLeader(mleader)] {
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    d.header.set_i64("WIPEOUTFRAME", 0);
 
+    let wipeout = "WipeOut|ACAD Express Tool|www.autodesk.com";
+    let applications = [
+        ("IMAGE", "ISM"),
+        ("IMAGEDEF", "ISM"),
+        ("IMAGEDEF_REACTOR", "ISM"),
+        ("RASTERVARIABLES", "ISM"),
+        ("MULTILEADER", "ACDB_MLEADER_CLASS"),
+        ("MLEADERSTYLE", "ACDB_MLEADERSTYLE_CLASS"),
+        ("WIPEOUT", wipeout),
+        ("WIPEOUTVARIABLES", wipeout),
+    ];
     let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
-    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+    for (text, to_dwg) in [(dxf_2018(&d), false), (bridge, true)] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
-        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
-            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        for (name, application) in applications {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap_or_else(|| panic!("no CLASS {name}"));
+            assert_eq!(group(class, "3"), Some(if to_dwg { "ObjectDBX Classes" } else { application }), "CLASS {name}");
         }
     }
 }
@@ -5725,6 +5756,71 @@ fn proxy_file() -> Vec<u8> {
         ],
     );
     pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes()
+}
+
+/// #4449: a raster class read with the generic application is saved to DXF with `ISM` instead. The
+/// places of the classes, which number the proxies' classes, and every other record stay as read.
+#[test]
+fn source_raster_classes_name_the_imaging_module() {
+    const RASTER: [&str; 4] = ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"];
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    // Each record as (type, application), then the class each proxy numbers.
+    let table = |pairs: &[(String, String)]| -> (Vec<(String, String)>, Vec<String>) {
+        let classes: Vec<(String, String)> =
+            dxf_records(pairs, "CLASS").iter().map(|r| (group(r, "1").unwrap().to_string(), group(r, "3").unwrap().to_string())).collect();
+        let number =
+            |r: &[(String, String)]| r.iter().skip_while(|q| !q.1.starts_with("AcDbProxy")).find(|q| q.0 == "91").unwrap().1.parse::<usize>();
+        let proxies = ["ACAD_PROXY_OBJECT", "ACAD_PROXY_ENTITY"].iter().flat_map(|k| dxf_records(pairs, k));
+        let of = proxies.map(|r| classes[number(r).unwrap() - 500].0.clone()).collect();
+        (classes, of)
+    };
+    for (source, saved) in [("ObjectDBX Classes", "ISM"), ("ACME Imaging", "ACME Imaging")] {
+        // The raster classes go between VISUALSTYLE and WIDGETX, whose proxies then number 505.
+        let mut pairs = dxf_pairs(&String::from_utf8(proxy_file()).unwrap());
+        let widget = pairs.iter().position(|q| q.0 == "1" && q.1 == "WIDGETX").unwrap() - 1;
+        let raster = RASTER
+            .iter()
+            .flat_map(|n| [p("0", "CLASS"), p("1", n), p("2", "AcDbRaster"), p("3", source), p("90", "0"), p("280", "0"), p("281", "0")]);
+        pairs.splice(widget..widget, raster);
+        pairs.iter_mut().filter(|q| q.0 == "91" && q.1 == "501").for_each(|q| q.1 = "505".to_string());
+        let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+        let d = read(&bytes, "p.dxf").unwrap();
+        let (classes, proxies) = table(&dxf_pairs(&write_dxf(&d)));
+        let app = |n: &str| if RASTER.contains(&n) { saved } else { "ObjectDBX Classes" };
+        let want: Vec<(String, String)> =
+            ["VISUALSTYLE"].iter().chain(&RASTER).chain(&["WIDGETX"]).map(|n| (n.to_string(), app(n).to_string())).collect();
+        assert_eq!(classes[..want.len()], want, "source application {source}");
+        assert_eq!(proxies, ["VISUALSTYLE", "WIDGETX", "WIDGETX"], "source application {source}");
+        // What goes to the DWG writer keeps the names as read.
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+        let kept = table(&dxf_pairs(&bridge)).0;
+        let applications: Vec<&str> = kept.iter().filter(|c| RASTER.contains(&c.0.as_str())).map(|c| c.1.as_str()).collect();
+        assert_eq!(applications, [source; 4], "for the DWG writer");
+    }
+}
+
+/// #4449: the same without proxies, when the class comes with a kept object: an IMAGEDEF that no
+/// image uses, in a dictionary entry CADCraft doesn't model.
+#[test]
+fn a_kept_image_definition_names_the_imaging_module() {
+    let mut pairs = dxf_pairs(&write_dxf(&Drawing::new_metric()));
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    let classes = pairs.iter().position(|q| q.1 == "CLASSES").unwrap() + 1;
+    pairs.splice(classes..classes, [p("0", "CLASS"), p("1", "IMAGEDEF"), p("2", "AcDbRasterImageDef"), p("3", "ObjectDBX Classes")]);
+    let nod = pairs.iter().position(|q| q.1 == "OBJECTS").unwrap() + 1;
+    let nod_handle = pairs[nod + 1].1.clone();
+    let entries = nod + pairs[nod..].iter().position(|q| q.0 == "281").unwrap() + 1;
+    pairs.splice(entries..entries, [p("3", "SCANS"), p("350", "AAA1")]);
+    let end = nod + pairs[nod..].iter().position(|q| q.1 == "ENDSEC").unwrap();
+    pairs.splice(end..end, [p("0", "IMAGEDEF"), p("5", "AAA1"), p("330", &nod_handle), p("100", "AcDbRasterImageDef"), p("1", "scan.png")]);
+    let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+    let saved = dxf_pairs(&write_dxf(&read(&bytes, "scan.dxf").unwrap()));
+    assert_eq!(dxf_records(&saved, "IMAGEDEF").len(), 1, "the definition is kept");
+    let applications: Vec<_> =
+        dxf_records(&saved, "CLASS").iter().filter(|r| group(r, "1") == Some("IMAGEDEF")).map(|r| group(r, "3").unwrap().to_string()).collect();
+    assert_eq!(applications, ["ISM"]);
 }
 
 /// #3229: a file with a proxy object in the 2010 layout (as the DWG bridge brings it from a 2010

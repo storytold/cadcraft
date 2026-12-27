@@ -4,6 +4,7 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::{Entity, EntityKind, Handle, Hatch};
+use cadcraft_geom::Vec3;
 use serde_json::json;
 
 /// An associative ANSI31 hatch inside a rectangle (`round`: inside a circle, whose boundary has
@@ -263,4 +264,68 @@ fn entmod_of_a_pattern_name_takes_the_lines_the_drawing_has_for_it() {
     assert_eq!(hatch_of(&entity(&s, &hatch)).pattern, "BAR");
     assert_ne!(drawn_lines(&s, &hatch), first);
     assert_eq!(drawn_lines(&s, &hatch), drawn_lines(&s, &named), "the lines the other BAR hatch has");
+}
+
+/// An associative hatch facing down Z (normal 0 0 -1, as one of a mirrored drawing) inside a
+/// rectangle at world height 2. Its stored elevation runs along its normal, so it is -2.
+fn face_down_hatch() -> (Session, String) {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+    let rectangle = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(rectangle, |e| {
+            if let EntityKind::LwPolyline(p) = &mut e.kind {
+                p.elevation = 2.0;
+            }
+        })
+        .unwrap();
+    let r = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31", "associative": true })).unwrap();
+    let hatch = r["handle"].as_str().unwrap().to_string();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(Handle::parse_hex(&hatch).unwrap(), |e| {
+            e.common.extrusion = Vec3::new(0.0, 0.0, -1.0);
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.elevation = -2.0;
+            }
+        })
+        .unwrap();
+    (s, hatch)
+}
+
+/// The height in the world of a hatch whose normal is along Z.
+fn world_height(e: &Entity) -> f64 {
+    hatch_of(e).elevation * e.common.extrusion.z
+}
+
+#[test]
+fn entmod_of_the_unchanged_list_keeps_a_face_down_hatch_linked() {
+    let (mut s, hatch) = face_down_hatch();
+    let before = entity(&s, &hatch);
+    let sources = |e: &Entity| hatch_of(e).loops.iter().map(|l| l.sources.clone()).collect::<Vec<_>>();
+    assert!(sources(&before).iter().any(|l| !l.is_empty()));
+    s.cmdline(&format!(r#"(setq e (entget (handent "{hatch}")))"#)).unwrap();
+    s.cmdline("(setq r (entmod e))").unwrap();
+    assert!(answers(&mut s, "r"), "entmod takes the unchanged list");
+    let after = entity(&s, &hatch);
+    assert!((world_height(&after) - 2.0).abs() < 1e-9, "{after:?}");
+    assert!(hatch_of(&after).associative, "{after:?}");
+    assert_eq!(sources(&after), sources(&before));
+}
+
+/// A list that moves a face-down hatch to another height, the one mirrored through Z = 0 included,
+/// or moves a corner of it, still unlinks it.
+#[test]
+fn entmod_unlinks_a_face_down_hatch_the_list_moves() {
+    let cases = [("mirrored height", "(subst '(10 0.0 0.0 -2.0) '(10 0.0 0.0 2.0) e)"), ("outline", "(subst '(10 14.0 0.0) '(10 10.0 0.0) e)")];
+    for (what, edited) in cases {
+        let (mut s, hatch) = face_down_hatch();
+        s.cmdline(&format!(r#"(setq e (entget (handent "{hatch}")))"#)).unwrap();
+        s.cmdline(&format!("(entmod {edited})")).unwrap();
+        let after = entity(&s, &hatch);
+        let h = hatch_of(&after);
+        assert!(!h.associative && h.loops.iter().all(|l| l.sources.is_empty()), "{what}: {after:?}");
+    }
 }

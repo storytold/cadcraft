@@ -110,6 +110,35 @@ fn with_every_object_locked_nothing_changes() {
     assert_eq!(r["message"], "1 object was on a locked layer. Nothing was changed.");
 }
 
+/// A key no object takes leaves Undo and Redo as they were; an edit of any object, or the new layer it
+/// goes to, is a step and empties Redo as before.
+#[test]
+fn only_a_call_that_changes_something_is_a_step() {
+    let mut s = Session::new();
+    let l = line(&mut s, 0.0);
+    let circle = handle(&s.execute("circle", &json!({ "center": [0, 0], "radius": 2 })).unwrap());
+    s.execute("line", &json!({ "points": [[0, 9], [50, 9]] })).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    let steps = |s: &Session| (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+    let before = steps(&s);
+    let r = s.execute("properties.set", &json!({ "handles": [l.hex()], "radius": 3 })).unwrap();
+    assert_eq!((counts(&r), &r["ignored"]), ((Some(0), Some(0)), &json!(["radius"])));
+    assert_eq!(steps(&s), before);
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().count(), 3, "Redo brings the second line back");
+
+    for (p, key) in [(json!({ "radius": 3 }), "radius"), (json!({ "layer": "NEW" }), "layer")] {
+        s.execute("undo", &json!({})).unwrap();
+        let (undo, redo) = steps(&s);
+        assert!(redo > 0, "{key}");
+        let mut p = p;
+        p["handles"] = json!([l.hex(), circle.hex()]);
+        s.execute("properties.set", &p).unwrap();
+        assert_eq!(steps(&s), (undo + 1, 0), "{key}");
+    }
+    assert!(s.doc().unwrap().layer("NEW").is_some());
+}
+
 /// While a reference is edited in place, only its working set changes; before, an edit that
 /// reached outside it was refused whole.
 #[test]
