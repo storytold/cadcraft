@@ -862,7 +862,7 @@ fn double_middle_click_zooms_to_the_extents_only_with_mbuttonpan() {
     let none = egui::Modifiers::NONE;
     let at = egui::pos2(800.0, 500.0);
     let middle = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Middle, pressed, modifiers: none };
-    // Returns the view's centre before and after the double click.
+    // Returns the view's centre and height before and after the double click.
     let double_click = |mbuttonpan: &str| {
         let mut app = CadApp::new(Session::new(), Services::default());
         let ctx = egui::Context::default();
@@ -873,7 +873,11 @@ fn double_middle_click_zooms_to_the_extents_only_with_mbuttonpan() {
         // An object far from the view, so Zoom Extents has to move it.
         app.session.execute("line", &json!({ "points": [[1000, 1000], [1100, 1000]] })).unwrap();
         painted(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], none);
-        let before = app.session.state().unwrap().view().center;
+        let view = |app: &CadApp| {
+            let view = app.session.state().unwrap().view();
+            (view.center, view.height)
+        };
+        let before = view(&app);
         painted(&mut app, &ctx, vec![middle(at, true)], none);
         painted(&mut app, &ctx, vec![middle(at, false)], none);
         // The second click drifts left, within egui's click distance: with MBUTTONPAN 0 the first
@@ -885,11 +889,11 @@ fn double_middle_click_zooms_to_the_extents_only_with_mbuttonpan() {
         for _ in 0..3 {
             painted(&mut app, &ctx, Vec::new(), none);
         }
-        (before, app.session.state().unwrap().view().center)
+        (before, view(&app))
     };
-    let (_, after) = double_click("1");
+    let (_, (after, _)) = double_click("1");
     let line = cadcraft_geom::Vec2::new(1050.0, 1000.0);
     assert!(after.dist(line) < 100.0, "MBUTTONPAN 1: a double middle click zooms to the extents, not to {after:?}");
     let (before, after) = double_click("0");
-    assert!(after.dist(before) < 1e-9, "MBUTTONPAN 0: the view stays, not {after:?}");
+    assert!(after.0.dist(before.0) < 1e-9 && (after.1 - before.1).abs() < 1e-9, "MBUTTONPAN 0: the view stays {before:?}, not {after:?}");
 }
