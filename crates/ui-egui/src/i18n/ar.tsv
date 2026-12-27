@@ -2184,6 +2184,7 @@ menu	View	عرض
 	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	محفوظ في هذا الرسم ويُستخدم لطباعته. يوجد في مجلد أنماط الطباعة ملف بالاسم نفسه يظهر منفصلاً في القائمة.
 	Keyboard Shortcuts	اختصارات لوحة المفاتيح
 	Keyboard Shortcuts...	اختصارات لوحة المفاتيح...
+	LISP command	أمر LISP
 	Layout Areas	مناطق التخطيطات
 	Layout Mode	وضع التخطيط
 	Layout from Template	تخطيط من قالب
@@ -2271,6 +2272,7 @@ menu	View	عرض
 	Not an angle: {text}	ليست زاوية: {text}
 	Not available yet: CADCraft doesn't keep this setting.	هذا الإعداد غير متاح بعد. لا يحفظه CADCraft.
 	Not changed (edit them one reference at a time, in Edit Attributes): {tags}	لم تتغير (حرر كل مرجع على حدة في تحرير السمات): {tags}
+	Not in this drawing	غير معرّف في هذا الرسم
 	Not stacked	غير مكدس
 	Number Text	ترقيم النصوص
 	Number of copies	عدد النسخ
