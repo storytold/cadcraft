@@ -478,7 +478,19 @@ impl Session {
         // The object found at the point can be another one, or the reference that holds the source.
         let found = own.or_else(|| cmd::inquiry::found_z(self, hit.point));
         let z = found.unwrap_or(elevation);
-        EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given: own.is_some() || (hit.source.is_none() && found.is_some()) }
+        // A mirrored or tilted reference does not say where its objects are: its own Z is that of
+        // its insertion point only.
+        let of_reference = |src: snap::SnapSource| {
+            src.leaf.is_none()
+                && hit.mode & snap::mode::INS == 0
+                && self.doc().ok().and_then(|d| d.entity(src.handle)).is_some_and(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)))
+        };
+        let given = match hit.source {
+            _ if self.settings.osnapz => true,
+            Some(src) => own.is_some() && !of_reference(src),
+            None => found.is_some(),
+        };
+        EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given }
     }
 
     /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts

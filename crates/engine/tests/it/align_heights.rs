@@ -103,6 +103,8 @@ fn a_point_without_a_height_leaves_the_objects_at_theirs() {
         ("0,0,5 FROM 10,0,8 @10,0,3\n\n", [[20.0, 0.0, 11.0], [30.0, 0.0, 11.0]]),
         ("0,0,5 M2P 10,0,8 @20,0\n\n", [[20.0, 0.0, 8.0], [30.0, 0.0, 8.0]]),
         ("0,0,0 @20,0,0 10,0,5 40,0,10\n\nY\n", [[20.0, 0.0, 10.0], [40.0, 0.0, 10.0]]),
+        ("0,0,5 FROM 10,0 *@10,0,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
+        ("0,0,0 *@20,0 10,0,5 40,0,10\n\nY\n", [[20.0, 0.0, 10.0], [40.0, 0.0, 10.0]]),
         // Given, a height of 0 counts.
         ("0,0,5 @20,0,-5\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
         ("0,0,5 20,0,0\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
@@ -160,15 +162,22 @@ fn align_names_the_objects_that_keep_their_height() {
 }
 
 /// A snap to an object whose height is not known, a multiline, gives the pair none, also when it is
-/// in a block, whose reference does have a height.
+/// in a block, whose reference, facing up or down, does have a height.
 #[test]
 fn a_snap_to_an_object_without_a_known_height_leaves_the_objects_at_theirs() {
-    for in_block in [false, true] {
+    for facing in [0.0, 1.0, -1.0] {
         let mut s = Session::new();
         let m = s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap()["handle"].clone();
-        if in_block {
+        if facing != 0.0 {
             s.execute("block", &json!({ "name": "Wall", "base": [0, 0], "handles": [m], "keep": "convert" })).unwrap();
-            assert!(matches!(s.doc().unwrap().model.iter().next().unwrap().kind, EntityKind::Insert(_)));
+            let d = s.doc_mut().unwrap();
+            let h = d.model.iter().next().unwrap().handle;
+            d.modify_entity(h, |e| {
+                e.common.extrusion.z = facing;
+                let EntityKind::Insert(i) = &mut e.kind else { panic!() };
+                i.insert.z = 8.0;
+            })
+            .unwrap();
         }
         let l = Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(10.0, 0.0, 5.0) };
         let h = s.add_entity(EntityKind::Line(l)).unwrap();
@@ -179,6 +188,6 @@ fn a_snap_to_an_object_without_a_known_height_leaves_the_objects_at_theirs() {
         s.input_snapped(hit).unwrap();
         s.cmdline("").unwrap();
         let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
-        assert!(l.a.x > 40.0 && l.a.z == 5.0 && l.b.z == 5.0, "in a block: {in_block}: {l:?}");
+        assert!(l.a.x > 40.0 && l.a.z == 5.0 && l.b.z == 5.0, "block facing {facing}: {l:?}");
     }
 }

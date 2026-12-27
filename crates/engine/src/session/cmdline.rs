@@ -488,7 +488,8 @@ fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
 /// with a third number. A relative one has a height when LASTPOINT has one, or when it steps up
 /// or down itself.
 fn typed_z(text: &str, z: f64, last: EnteredZ) -> EnteredZ {
-    let given = if text.trim_start().starts_with('@') { last.given || z != last.z } else { z != 0.0 || text.splitn(3, ',').nth(2).is_some() };
+    let relative = text.trim_start().trim_start_matches('*').trim_start().starts_with('@');
+    let given = if relative { last.given || z != last.z } else { z != 0.0 || text.splitn(3, ',').nth(2).is_some() };
     EnteredZ { z, given }
 }
 
