@@ -615,7 +615,15 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             }
             // Layout plotting always prints the whole sheet, so only that area is offered.
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
-            let rows = PageRows { device: true, areas: &["layout"], scale: Some(unit_mm), center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
+            let rows = PageRows {
+                device: true,
+                areas: &["layout"],
+                scale: Some(unit_mm),
+                center: true,
+                paper_mm: Some(unit_mm == 1.0),
+                unit_mm,
+                svg_at_one: svg_plots_at_one(d, name, page, &choices.devices),
+            };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                 if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", uid, name, opened)), page, &rows, &choices, None, chosen.len() > 1)
                 {
@@ -754,6 +762,8 @@ struct PageRows {
     /// Millimetres per unit of a custom sheet's width and height fields: the layout's paper units,
     /// millimetres on Model (a custom Model sheet is a millimetre sheet).
     unit_mm: f64,
+    /// Say that the fit and the scale do nothing ([`svg_plots_at_one`]).
+    svg_at_one: bool,
 }
 
 /// The temp ids of a custom sheet's width and height fields: the text being typed, or typed and
@@ -1061,6 +1071,13 @@ fn page_rows(
     {
         change = Some(("scale", json!(v)));
     }
+    if rows.svg_at_one {
+        ui.label("");
+        let note = ui.label(RichText::new(svg_at_one_note()).color(Tokens::get().text_dim));
+        // It comes and goes with a change made elsewhere, so it is announced.
+        ui.ctx().accesskit_node_builder(note.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        ui.end_row();
+    }
     if rows.center {
         ui.label("");
         let mut center = page.center;
@@ -1345,6 +1362,23 @@ fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     format!("{}: {} · {orientation} · {style}", shown(name), page.paper)
 }
 
+/// Whether `layout`, plotted with the settings of `page`, goes to an SVG device that leaves out
+/// their fit or scale: SVG draws the whole sheet in place, except over a saved plot window.
+fn svg_plots_at_one(d: &cadcraft_doc::Drawing, layout: &str, page: &cadcraft_doc::PageSetup, devices: &[cadcraft_doc::PlotterConfig]) -> bool {
+    use cadcraft_render::paper::saved_plot;
+    let svg = devices.iter().any(|d| d.name.eq_ignore_ascii_case(page.device.trim()) && d.output.as_str() == "svg");
+    let window = |page: &cadcraft_doc::PageSetup| saved_plot(page).window.is_some();
+    // The Plot dialog's `page` has the plot area of the whole sheet: it plots over the layout's own
+    // window only with the fit on.
+    let windowed = window(page) || (page.scale_to_fit && d.layout(layout).is_some_and(|l| window(&l.page)));
+    svg && !windowed && (page.scale_to_fit || saved_plot(page).scale.is_some())
+}
+
+/// What a dialog says when [`svg_plots_at_one`].
+fn svg_at_one_note() -> &'static str {
+    crate::tl!("SVG draws the sheet at 1:1: Fit to paper and the scale do not apply")
+}
+
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
@@ -1365,6 +1399,10 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("device".into(), json!("None"));
                 o.insert("output".into(), json!("png"));
                 o.insert("resolution".into(), json!(dpi));
+                // A layout's SVG has no fit, centring or offset, except over a saved window.
+                if output == "svg" && st.target != "Model" {
+                    o.insert("previewOf".into(), json!("svg"));
+                }
                 o.insert("width".into(), json!(page.width_mm));
                 o.insert("height".into(), json!(page.height_mm));
                 o.insert("margins".into(), json!(page.margins_mm));
@@ -1556,6 +1594,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     let unit_mm = if model { 1.0 } else { cadcraft_render::paper::page_unit_mm(d, &st.page) };
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
+    let svg_at_one = !export && svg_plots_at_one(d, &st.target, &st.page, &choices.devices);
     // A system printer prints the plot; other devices write a file.
     let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
     // While the system printers are still being listed, a device the page names may turn out a
@@ -1657,9 +1696,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                     let rows = if model {
                         // Model has no page setup: its paper says whether the scale is in inches.
                         let scale = Some(cadcraft_render::paper::model_unit_mm(&st.page));
-                        PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0 }
+                        PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0, svg_at_one: false }
                     } else {
-                        PageRows { device: !export, areas: &["layout"], scale: None, center: false, paper_mm: None, unit_mm }
+                        PageRows { device: !export, areas: &["layout"], scale: None, center: false, paper_mm: None, unit_mm, svg_at_one }
                     };
                     let placement = model.then_some((&mut st.center, &mut st.offset_mm, offset_supported));
                     if let Some((k, v)) = page_rows(ui, salt, &st.page, &rows, &choices, placement, false) {
@@ -1793,6 +1832,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             Ok(d) if export && st.sheets.len() < 2 => export_params(d, &st, Some(dpi)),
             _ => preview_params(&st, dpi),
         };
+        // The preview shows it, but not why the fit or the scale does nothing.
+        if params.get("previewOf").is_some() && app.session.doc().is_ok_and(|d| svg_plots_at_one(d, &st.target, &st.page, &choices.devices)) {
+            info = format!("{info} · {}", svg_at_one_note());
+        }
         crate::exchange::preview_plot(app, ctx, params, info, plot_dialog(export));
         return action;
     }
@@ -2083,6 +2126,13 @@ mod plot_dialog_tests {
             preview.get("center").is_none() && preview.get("offset").is_none(),
             "disabled SVG placement controls cannot affect preview output either"
         );
+        assert!(preview.get("previewOf").is_none(), "only a layout's sheet has a place in the SVG");
+        // A layout's preview is asked for as its SVG has the sheet (#5063), on an SVG device only.
+        st.target = "Layout1".into();
+        assert_eq!(plot_params(&st, Some(150.0))["previewOf"], json!("svg"));
+        assert!(plot_params(&st, None).get("previewOf").is_none());
+        apply_page_change(&mut st.page, "device", &json!("None"));
+        assert!(plot_params(&st, Some(150.0)).get("previewOf").is_none());
 
         st.target = "Layout1".into();
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
