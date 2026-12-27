@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
+use cadcraft_render::Relayered;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
@@ -24,6 +25,9 @@ use rstar::{AABB, Envelope, RTree, RTreeObject};
 pub const MIN_INDEXED: usize = 256;
 /// Indexes kept alive (open drawings × spaces, plus a few undo states).
 const CACHE_SIZE: usize = 4;
+
+/// How many items a tree is bulk-loaded with in the time one takes to be removed or inserted.
+const PATCH_COST: usize = 32;
 
 /// Tree items carry (chunk serial, index within the chunk); draw indices are derived at query
 /// time so inserting or removing entities never invalidates other chunks' items.
@@ -76,10 +80,34 @@ impl ChunkIx {
         let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite, envelope }
     }
-    fn items(&self) -> impl Iterator<Item = Item> + '_ {
-        self.bounds.iter().enumerate().filter(|(_, b)| !b.is_empty()).map(|(i, b)| {
+    /// This chunk in `d`, which differs from the drawing it was measured in only by the layers of
+    /// `relayered`: only the objects these may resize are measured again. The tree items of those
+    /// that took another box go to `removed`, and those they have now to `inserted`.
+    fn remeasured(self: &Arc<Self>, d: &Drawing, relayered: &Relayered<'_>, removed: &mut Vec<Item>, inserted: &mut Vec<Item>) -> Arc<ChunkIx> {
+        let mut cache = BlockBoundsCache::default();
+        let mut bounds: Option<Vec<Bounds2>> = None;
+        for (i, e) in self.ents.iter().enumerate().filter(|(_, e)| relayered.resizes(e)) {
+            let b = crate::select::pick_bounds(d, e, entity_bounds_cached(d, e, 0, &mut cache));
+            let Some(was) = self.bounds.get(i).filter(|was| **was != b) else { continue };
+            removed.extend(self.item(i, was));
+            inserted.extend(self.item(i, &b));
+            if let Some(at) = bounds.get_or_insert_with(|| self.bounds.clone()).get_mut(i) {
+                *at = b;
+            }
+        }
+        let Some(bounds) = bounds else { return self.clone() };
+        let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
+        // The same serial: the items of the other objects stay in the tree as they are.
+        Arc::new(ChunkIx { serial: self.serial, key: self.key, ents: self.ents.clone(), bounds, infinite: self.infinite.clone(), envelope })
+    }
+    /// The tree item of the object at `i` with bounds `b`; none when they are empty.
+    fn item(&self, i: usize, b: &Bounds2) -> Option<Item> {
+        (!b.is_empty()).then(|| {
             GeomWithData::new(Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), (self.serial, u32::try_from(i).unwrap_or(u32::MAX)))
         })
+    }
+    fn items(&self) -> impl Iterator<Item = Item> + '_ {
+        self.bounds.iter().enumerate().filter_map(|(i, b)| self.item(i, b))
     }
 }
 
@@ -94,8 +122,9 @@ struct Context {
     attmode: i64,
     /// Annotation scale factor and ANNOALLVISIBLE: annotative objects measure at that scale.
     anno: (u64, bool),
-    /// Layers turned off or frozen: block contents on them take no room in their inserts.
-    hidden_layers: Vec<String>,
+    /// Layers turned off or frozen, and whether each is on: block contents on them take no room in
+    /// their inserts, nor what is on layer 0 in an insert on one that is off.
+    hidden_layers: Vec<(String, bool)>,
     /// TEXTSIZE: with the text styles' fixed heights, what a text stored without a height measures
     /// at ([`Drawing::text_height`]).
     textsize: u64,
@@ -117,7 +146,7 @@ impl Context {
             dimscale: d.header.f64("DIMSCALE", 1.0),
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
-            hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
+            hidden_layers: hidden_layers(d).map(|(name, on)| (name.to_owned(), on)).collect(),
             textsize: textsize(d),
             text_styles: d.text_styles.to_vec(),
             fonts: cadcraft_fonts::ttf::revision(),
@@ -127,13 +156,24 @@ impl Context {
 
     /// Whether `d` has this context.
     fn is_of(&self, d: &Drawing) -> bool {
+        self.hidden_layers.iter().map(|(name, on)| (name.as_str(), *on)).eq(hidden_layers(d)) && self.is_of_but_layers(d)
+    }
+
+    /// The layers hidden in only one of this context and `d`, or otherwise in each.
+    fn relayered<'d>(&self, d: &'d Drawing) -> Relayered<'d> {
+        let was: std::collections::BTreeSet<(&str, bool)> = self.hidden_layers.iter().map(|(name, on)| (name.as_str(), *on)).collect();
+        let is: std::collections::BTreeSet<(&str, bool)> = hidden_layers(d).collect();
+        Relayered::of(d, was.symmetric_difference(&is).map(|(name, _)| (*name).to_owned()))
+    }
+
+    /// Whether `d` has this context, whatever layers are hidden in it.
+    fn is_of_but_layers(&self, d: &Drawing) -> bool {
         self.blocks.len() == d.blocks.len()
             && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
             && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
             && self.attmode == d.header.i64("ATTMODE", 1)
             && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
-            && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
             && self.textsize == textsize(d)
             && self.text_styles == *d.text_styles
             && self.fonts == cadcraft_fonts::ttf::revision()
@@ -165,8 +205,8 @@ fn anno_key(d: &Drawing) -> (u64, bool) {
     (d.current_anno_scale().factor().to_bits(), d.anno_all_visible())
 }
 
-fn hidden_layers(d: &Drawing) -> impl Iterator<Item = &str> {
-    d.layers.iter().filter(|l| !l.visible()).map(|l| l.name.as_str())
+fn hidden_layers(d: &Drawing) -> impl Iterator<Item = (&str, bool)> {
+    d.layers.iter().filter(|l| !l.visible()).map(|l| (l.name.as_str(), l.on))
 }
 
 /// A copy of `tree` with `removed` taken out and `inserted` added, or `None` when the caller must
@@ -198,26 +238,28 @@ impl SpatialIndex {
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text styles, fonts — is the same).
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, text styles, fonts — is the same). With other
+    /// layers hidden, only the objects these may resize are measured again.
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
         // Taken before measuring: a font found meanwhile makes the index stale.
         let context = Context::of(d);
-        let prev = prev.filter(|p| p.context.is_of(d));
+        let prev = prev.filter(|p| p.context.is_of_but_layers(d));
+        let relayered = prev.map(|p| p.context.relayered(d)).filter(|r| !r.is_empty());
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
         let mut chunks = Vec::new();
-        let mut fresh = Vec::new();
+        let (mut removed, mut inserted) = (Vec::new(), Vec::new());
         let mut kept = std::collections::HashSet::new();
         let mut offset = 0u32;
         for (key, items) in store.chunk_slices() {
             let c = match old.get(&key) {
                 Some(c) if c.ents.len() == items.len() => {
                     kept.insert(c.serial);
-                    c.clone()
+                    relayered.as_ref().map_or_else(|| c.clone(), |r| c.remeasured(d, r, &mut removed, &mut inserted))
                 }
                 _ => {
                     let c = Arc::new(ChunkIx::build(d, key, items));
-                    fresh.push(c.clone());
+                    inserted.extend(c.items());
                     c
                 }
             };
@@ -225,10 +267,11 @@ impl SpatialIndex {
             chunks.push((offset, c));
             offset = offset.saturating_add(n);
         }
-        // Patch the previous tree when most of it survives; otherwise bulk-load.
-        let patched = prev.filter(|_| kept.len() * 2 >= chunks.len().max(1)).and_then(|p| {
-            let removed = p.chunks.iter().filter(|(_, c)| !kept.contains(&c.serial)).flat_map(|(_, c)| c.items());
-            patch_tree(&p.tree, removed, fresh.iter().flat_map(|c| c.items()))
+        // Patch the previous tree when nearly all of it survives; otherwise bulk-load.
+        let patched = prev.and_then(|p| {
+            removed.extend(p.chunks.iter().filter(|(_, c)| !kept.contains(&c.serial)).flat_map(|(_, c)| c.items()));
+            let few = (removed.len() + inserted.len()) * PATCH_COST <= p.tree.size();
+            few.then(|| patch_tree(&p.tree, removed.into_iter(), inserted.into_iter())).flatten()
         });
         let tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()));
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
@@ -427,11 +470,16 @@ fn cached(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
 }
 
 /// An index of `store` built afresh. The most recent index that measures as `d` does is the
-/// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. The very last
+/// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. With none, one
+/// that does but for the layers hidden serves (a layer was just turned off). The very last
 /// one may measure at another annotation scale ([`crate::DocState::pick_doc`]). Built outside the lock so other
 /// threads aren't blocked.
 fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d)).cloned();
+    let prev = {
+        let cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let latest = |like: fn(&Context, &Drawing) -> bool| cache.iter().rev().find(|ix| like(&ix.context, d)).cloned();
+        latest(Context::is_of).or_else(|| latest(Context::is_of_but_layers))
+    };
     SpatialIndex::build_from(d, store, prev.as_deref())
 }
 
@@ -950,6 +998,125 @@ mod tests {
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
         assert_eq!(select::select_window(&d, &Space::Model, small, false), vec![h]);
+    }
+
+    /// Layers shown and hidden in turn, with things on them in blocks at every depth, on layer 0 in
+    /// blocks, on attributes and in the blocks of dimensions: the index made from the last one,
+    /// which measures only some objects again, is the one made afresh.
+    #[test]
+    fn an_index_reused_over_layer_changes_matches_a_fresh_one() {
+        let mut d = drawing(5, 1500);
+        let on = |layer: &str| Common { layer: layer.into(), ..Common::default() };
+        let layers = ["0", "in", "mid", "tag", "ref", "dim", "plain"];
+        layers.iter().for_each(|l| _ = d.ensure_layer(l));
+        let circle = |x: f64, radius: f64| EntityKind::Circle(cadcraft_doc::Circle { center: v3(x, 0.0), radius });
+        let insert = |block: &str, x: f64, tag: Option<&str>| {
+            let mut i = Insert { block: block.into(), insert: v3(x, x * 0.3), ..Insert::default() };
+            i.attribs.extend(tag.map(|layer| cadcraft_doc::Attrib {
+                tag: "T".into(),
+                text: Text {
+                    insert: v3(x + 9.0, x),
+                    align_pt: None,
+                    height: 2.0,
+                    value: "a long value".into(),
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".into(),
+                    halign: Default::default(),
+                    valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
+                },
+                props: cadcraft_doc::AttribProps { layer: Some(layer.into()), ..Default::default() },
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                multiline: None,
+                modes: Default::default(),
+            }));
+            EntityKind::Insert(i)
+        };
+        let mut handle = 5_000_000;
+        let blocks = [
+            ("IN", vec![("in", circle(1.0, 6.0)), ("0", circle(-2.0, 4.0)), ("plain", circle(0.0, 1.0))]),
+            ("MID", vec![("mid", insert("IN", 3.0, None)), ("0", insert("IN", -9.0, None)), ("plain", circle(0.0, 2.0))]),
+        ];
+        for (name, parts) in blocks {
+            let mut b = Block::new(name);
+            for (layer, kind) in parts {
+                handle += 1;
+                b.entities.push(Entity { handle: cadcraft_doc::Handle(handle), common: on(layer), kind });
+            }
+            d.blocks.insert(name.into(), Arc::new(b));
+        }
+        for i in 0..200 {
+            let x = f64::from(i) * 0.7;
+            let (layer, kind) = match i % 5 {
+                0 => ("0", insert("IN", x, None)),
+                1 => ("ref", insert("MID", x, None)),
+                2 => ("plain", insert("B", x, Some("tag"))),
+                3 => {
+                    let dim = cadcraft_doc::Dimension {
+                        kind: cadcraft_doc::DimKind::Aligned,
+                        defpt: v3(x, 1.0),
+                        text_mid: Vec3::ZERO,
+                        p13: v3(x, 0.0),
+                        p14: v3(x + 1.0, 0.0),
+                        p15: Vec3::ZERO,
+                        p16: Vec3::ZERO,
+                        text: String::new(),
+                        style: "Standard".into(),
+                        measurement: 1.0,
+                        text_rotation: 0.0,
+                        user_text_pos: false,
+                        block: Some("MID".into()),
+                        insertion_point: v3(x, 0.0),
+                        overrides: Default::default(),
+                        assoc: Vec::new(),
+                        marks: Default::default(),
+                    };
+                    ("dim", EntityKind::Dimension(dim))
+                }
+                _ => ("in", circle(x, 1.0)),
+            };
+            d.add(&Space::Model, on(layer), kind).unwrap();
+        }
+        let mut r = Rng(17);
+        let mut prev = SpatialIndex::build(&d, &d.model);
+        let mut resized = 0;
+        for step in 0..80 {
+            for _ in 0..=step % 3 {
+                let l = d.layer_mut(layers[(r.f() * layers.len() as f64) as usize % layers.len()]).unwrap();
+                if r.f() < 0.7 { l.on = !l.on } else { l.frozen = !l.frozen }
+            }
+            let (reused, fresh) = (SpatialIndex::build_from(&d, &d.model, Some(&prev)), SpatialIndex::build(&d, &d.model));
+            let len = u32::try_from(fresh.len()).unwrap();
+            for i in 0..len {
+                assert_eq!(reused.bounds(i), fresh.bounds(i), "step {step}, object {i}");
+                resized += usize::from(prev.bounds(i) != fresh.bounds(i));
+            }
+            for _ in 0..20 {
+                let c = Vec2::new(r.r(-50.0, 150.0), r.r(-50.0, 150.0));
+                let b = Bounds2::new(c, c + Vec2::new(r.r(0.1, 30.0), r.r(0.1, 30.0)));
+                assert_eq!(reused.query(&b, true), fresh.query(&b, true), "step {step}");
+            }
+            prev = reused;
+        }
+        assert!(resized > 1000, "{resized}");
+    }
+
+    /// A layer with nothing on it in a block takes no measuring: every chunk is the old index's.
+    #[test]
+    fn a_layer_no_block_draws_on_measures_nothing_again() {
+        let mut d = drawing(5, 1500);
+        d.ensure_layer("plain");
+        let was = SpatialIndex::build(&d, &d.model);
+        d.layer_mut("plain").unwrap().on = false;
+        assert!(!was.matches(&d, &d.model));
+        let is = SpatialIndex::build_from(&d, &d.model, Some(&was));
+        assert!(is.matches(&d, &d.model));
+        assert!(was.chunks.iter().zip(&is.chunks).all(|((_, a), (_, b))| Arc::ptr_eq(a, b)));
     }
 
     /// A text stored without a height measures at TEXTSIZE (or its style's fixed height), so a
