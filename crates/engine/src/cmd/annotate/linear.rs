@@ -316,7 +316,9 @@ pub(super) struct OrdinateM {
 impl OrdinateM {
     fn kind(&self, s: &Session, f: Vec2, l: Vec2) -> EntityKind {
         let x = self.xtype.unwrap_or((l - f).y.abs() > (l - f).x.abs());
-        self.text.apply(dim(s, DimKind::Ordinate { x_type: x }, Vec2::ZERO, f, l, Vec2::ZERO, ""))
+        // The datum follows the current UCS origin, as the typed points are in that UCS.
+        let origin = s.ordinate_datum();
+        self.text.apply(dim(s, DimKind::Ordinate { x_type: x }, origin, f, l, Vec2::ZERO, ""))
     }
 }
 

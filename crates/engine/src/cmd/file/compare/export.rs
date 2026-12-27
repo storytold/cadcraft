@@ -27,7 +27,7 @@ use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, Enti
 use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
-use super::{Comparison, MAX_OBJECTS, Signer};
+use super::{Comparison, MAX_OBJECTS, Signer, Truncation};
 use crate::{Result, Session};
 
 /// Only in this drawing, or changed in it (the overlay's color).
@@ -54,21 +54,21 @@ pub(super) fn spec() -> CommandSpec {
 }
 
 /// What [`snapshot`] made: the drawing, the two group names, how many objects each holds,
-/// whether a drawing had more objects than were compared, whether the other drawing had more
+/// whether a comparison budget left objects unexamined, whether the other drawing had more
 /// blocks to copy than [`MAX_BLOCKS`], and whether a block was left in its own colors.
 struct Snapshot {
     drawing: Drawing,
     current: String,
     compared: String,
     counts: (usize, usize),
-    truncated: bool,
+    truncated: Truncation,
     blocks_left_out: bool,
     uncolored: bool,
 }
 
 fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.state()?;
-    let (uid, cur, title, cur_folder) = (st.uid, st.doc.clone(), st.title.clone(), folder_of(st.path.as_deref()));
+    let (uid, cur, title, cur_folder) = (st.uid, st.shown_drawing(), st.title.clone(), folder_of(st.path.as_deref()));
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
     let open = c.other_uid.and_then(|id| s.docs.iter().find(|d| d.uid == id));
     let closed = c.other_uid.is_some() && open.is_none();
@@ -91,9 +91,7 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     if layout_gone {
         notes.push("the other drawing no longer has the compared layout, so it is shown as it was when COMPARE ran".to_string());
     }
-    if truncated {
-        notes.push(format!("only the first {MAX_OBJECTS} objects of each drawing were compared"));
-    }
+    notes.extend(truncated.notes());
     if blocks_left_out {
         notes.push("some blocks of the other drawing were too many or too large to copy".to_string());
     }
@@ -107,7 +105,7 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
         "current": current,
         "compared": compared,
         "counts": { "current": counts.0, "compared": counts.1 },
-        "truncated": truncated || blocks_left_out || uncolored,
+        "truncated": truncated.any() || blocks_left_out || uncolored,
         "message": format!("The comparison was exported to the new drawing {name}{notes}."),
     }))
 }

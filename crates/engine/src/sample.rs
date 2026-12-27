@@ -57,7 +57,7 @@ fn text(at: Vec2, h: f64, s: &str) -> EntityKind {
 /// centre lines, hidden lines, a section hatch and a title block. Units: inches.
 pub fn bracket() -> Drawing {
     let mut d = Drawing::new_imperial();
-    d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|lt| !cadcraft_doc::library::is_soft_insulation(lt)));
     d.layers.extend([
         layer("Outline", 7, "Continuous", 50),
         layer("Center", 1, "CENTER", 18),
@@ -237,7 +237,7 @@ pub fn bracket() -> Drawing {
 /// A small architectural floor plan (feet-inches, drawn in inches).
 pub fn floor_plan() -> Drawing {
     let mut d = Drawing::new_imperial();
-    d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|lt| !cadcraft_doc::library::is_soft_insulation(lt)));
     d.layers.extend([
         layer("A-WALL", 7, "Continuous", 50),
         layer("A-DOOR", 3, "Continuous", 25),
@@ -284,4 +284,14 @@ pub fn default_sample() -> Drawing {
 
 pub fn _unused() -> EntityKind {
     line(Vec2::ZERO, Vec2::X)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn samples_do_not_reference_the_external_insulation_shape() {
+        for d in [super::bracket(), super::floor_plan()] {
+            assert!(!d.linetypes.iter().any(cadcraft_doc::library::is_soft_insulation));
+        }
+    }
 }
