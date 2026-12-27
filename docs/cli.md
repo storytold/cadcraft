@@ -40,8 +40,9 @@ cadcraft-cli run --connect 127.0.0.1:7979 --export view.png
 Each step is one [control protocol](control-protocol.md) request, sent with the session token
 as `mcp --connect` sends it: a file is `app.open`, `--metric` is `new {"metric":true}`, a
 `--script` or `--script-file` is `cmdline.script`, a `--cmd` or an entry of a `--commands` file is
-`engine.execute`, and `--save` or
-`--export` is `app.save` (the app's Save As; an image exports and the drawing keeps its name).
+`engine.execute`, and `--save` is `app.save` (the app's Save As: the drawing takes the new name, but
+not that of an image). `--export` writes a copy and the drawing keeps its name: `app.save` for an
+image, the `export` command for a drawing file. To save the open drawing to its own file, use `--save`.
 Without a file or `--metric` the steps act on the drawing the app has open. Before the first
 request, paths are made absolute, script files are read, a `--commands` file and its parameters are
 checked, drawing files are checked to be readable

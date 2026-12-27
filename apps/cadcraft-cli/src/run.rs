@@ -8,6 +8,7 @@ use super::template::{
 };
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
+use cadcraft_io::Format;
 use cadcraft_mcp::Backend;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -578,9 +579,9 @@ fn report_opened(r: &Value, io: &mut Streams) {
     }
 }
 
-/// What the app's reply to `app.save` says about the file at `path`: a folder it had to make, the
-/// objects the format left out (`notSaved`) and the fonts AutoCAD on Windows doesn't have. The app
-/// shows these on its own command line; the run must not print only "saved".
+/// What the app's reply to `app.save` or `export` says about the file at `path`: a folder it had to
+/// make, the objects the format left out (`notSaved`) and the fonts AutoCAD on Windows doesn't have.
+/// The app shows these on its own command line; the run must not print only "saved".
 fn report_saved(path: &str, r: &Value, io: &mut Streams) {
     if let Some(folder) = r.get("createdFolder").and_then(Value::as_str) {
         io.errln(format_args!("created the folder {folder}, which did not exist"));
@@ -749,7 +750,23 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
     steps.extend(
         file_steps.into_iter().map(|c| (format!("--commands {}: entry [{}] ({})", commands_path.display(), c.index, c.id), Ready::FileCmd(c))),
     );
-    let outputs: Vec<String> = [&a.save, &a.export].into_iter().flatten().map(|p| app_path(p)).collect::<Result<_>>()?;
+    let mut outputs = Vec::new();
+    if let Some(p) = &a.save {
+        let path = app_path(p)?;
+        outputs.push(("app.save", json!({"path": path}), path));
+    }
+    if let Some(p) = &a.export {
+        let path = app_path(p)?;
+        outputs.push(match Format::from_path(p).filter(|f| f.is_drawing()) {
+            // Not Save As: the open drawing would take the copy's name, and its next save the copy.
+            // EXPORT doesn't know the template extension; a template is a DWG file.
+            Some(f) => {
+                let format = if f == Format::Dxf { "dxf" } else { "dwg" };
+                ("engine.execute", json!({"command": "export", "params": {"path": path, "format": format}}), path)
+            }
+            None => ("app.save", json!({"path": path}), path),
+        });
+    }
 
     let remote = cadcraft_mcp::Remote::connect(addr).map_err(|source| RunError::NotReachable { addr: addr.to_string(), source })?;
     let mut app = App { remote, addr, connection: None };
@@ -824,8 +841,8 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
             kept.last = Some((*h, of));
         }
     }
-    for path in outputs {
-        let r = app.call(&format!("save {path}"), "app.save", json!({"path": path}))?;
+    for (method, params, path) in outputs {
+        let r = app.call(&format!("save {path}"), method, params)?;
         io.errln(format_args!("saved {path} (in the app at {addr})"));
         report_saved(&path, &r, io);
     }

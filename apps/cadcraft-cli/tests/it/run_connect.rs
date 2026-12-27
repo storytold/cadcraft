@@ -401,6 +401,27 @@ fn what_the_app_left_out_of_a_file_is_reported() {
     }
 }
 
+/// `--export` writes a copy: Save As would give the open drawing the copy's name.
+#[test]
+fn an_exported_drawing_file_is_not_a_save_as() {
+    let cwd = std::env::current_dir().expect("cwd");
+    let path = |name: &str| cwd.join(name).to_str().expect("utf-8 cwd").to_string();
+    for (name, format) in [("copy.dxf", Some("dxf")), ("copy.DWG", Some("dwg")), ("copy.dwt", Some("dwg")), ("copy", Some("dxf")), ("copy.png", None)]
+    {
+        let (addr, rx) = fake_app(|_| json!({"result": {"bytes": 10, "notSaved": {"WIPEOUT": 3}}}));
+        let out = run(&["--connect", &addr, "--save", "plan.dxf", "--export", name]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{name}: {stderr}");
+        assert!(stderr.contains(&format!("not saved in {}", path(name))), "{name}: {stderr}");
+        let sent: Vec<Value> = requests(&rx).iter().map(|r| json!([r["method"], r["params"]])).collect();
+        let export = match format {
+            Some(f) => json!(["engine.execute", {"command": "export", "params": {"path": path(name), "format": f}}]),
+            None => json!(["app.save", {"path": path(name)}]),
+        };
+        assert_eq!(sent, [json!(["app.save", {"path": path("plan.dxf")}]), export], "{name}");
+    }
+}
+
 #[test]
 fn last_survives_a_step_that_keeps_the_same_drawing_open() {
     let (addr, rx) = fake_app(|req| match (req["method"].as_str(), req["params"]["command"].as_str()) {

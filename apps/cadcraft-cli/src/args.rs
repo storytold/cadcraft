@@ -241,10 +241,11 @@ impl Background {
   of a headless session, so you see each edit land and the drawing stays open afterwards:
     cadcraft-cli run --connect 127.0.0.1:7979 --script "circle 0,0 25"
   FILE opens in the app and --metric starts a new metric drawing there; without either, the
-  steps act on the drawing the app has open. --save or --export is the app's Save As (an image
-  path exports and the drawing keeps its name). Before anything is sent, paths are made
-  absolute, script files are read and drawing files are checked to be readable. A --script's
-  output goes to stderr, as headless, and so does what the app says a file left out.
+  steps act on the drawing the app has open. --save is the app's Save As: the drawing takes
+  the new name (not that of an image). --export writes a copy and the drawing keeps its name.
+  Before anything is sent, paths are made absolute, script files are read and drawing files
+  are checked to be readable. A --script's output goes to stderr, as headless, and so does
+  what the app says a file left out.
   A run keeps to one connection: if the app restarts part-way, the run stops there (exit 1)
   instead of sending the remaining steps to the new session.
   {last} is checked against the id of the drawing the app has open (ui.inspect's uid): if a
