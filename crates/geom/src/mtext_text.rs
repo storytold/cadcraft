@@ -301,8 +301,12 @@ fn paragraph_shapes(s: &str) -> std::vec::IntoIter<Shape> {
         match token {
             Token::Control('P' | 'N') | Token::Char('\n') | Token::Unknown('\n') => shapes.push(open.clone()),
             Token::Argument('p', argument) => {
+                // Past the renderer's limit the shape stays, and a copy of its stops would only take memory.
+                let kept = paragraph.codes + 1 < MAX_STATES;
                 paragraph.read(argument);
-                open = (paragraph.open, paragraph.stops.as_slice().into());
+                if kept {
+                    open = (paragraph.open, paragraph.stops.as_slice().into());
+                }
             }
             _ => {}
         }
@@ -889,4 +893,20 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         placed: lines.placed,
     };
     Walked { text: out, size, lines_drawn: lines.lines_drawn }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Codes past the renderer's limit change no paragraph, so they take no copy of the tab stops: a
+    /// long text of nothing but `\p` codes would otherwise hold one for each.
+    #[test]
+    fn paragraph_codes_past_the_limit_share_the_last_shape_kept() {
+        let shapes: Vec<Shape> = paragraph_shapes(&r"\pi1,t2,4,6;A\P".repeat(MAX_STATES + 5)).collect();
+        let [.., kept, past, last, _] = &shapes[..MAX_STATES + 2] else { panic!("{} shapes", shapes.len()) };
+        assert!(Rc::ptr_eq(&past.1, &last.1), "two codes past the limit");
+        assert!(!Rc::ptr_eq(&shapes[0].1, &kept.1), "two codes before it");
+        assert_eq!((last.0.first, &last.1), (kept.0.first, &kept.1));
+    }
 }
