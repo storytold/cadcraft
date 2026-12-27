@@ -3882,3 +3882,55 @@ fn startup_suite_resolves_relative_paths_against_current_dir() {
     assert!(s.remove_lisp_startup_file("relative_tool.lsp").unwrap());
     assert!(s.lisp_startup_suite().is_empty());
 }
+
+#[test]
+fn startup_suite_runtime_error_names_file_and_corrupt_file_reports_once_and_recovers() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-runtime-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad_rt = dir.join("boom.lsp");
+    let ok_rt = dir.join("ok.lsp");
+    let suite_file = dir.join(crate::lisp::STARTUP_SUITE_FILE);
+    std::fs::write(&bad_rt, "(no-such-fn-xyz)").unwrap();
+    std::fs::write(&ok_rt, "(setq ok-loaded 1)").unwrap();
+
+    // Runtime error includes the routine's file name and does not stop subsequent routines.
+    let mut s = session();
+    s.set_lisp_startup_file(Some(suite_file.clone()));
+    s.add_lisp_startup_file(&bad_rt.to_string_lossy()).unwrap();
+    s.add_lisp_startup_file(&ok_rt.to_string_lossy()).unwrap();
+    s.lisp_tick();
+    assert_eq!(to_text(&s.lisp_var("OK-LOADED"), true), "1");
+    assert!(s.log.iter().any(|l| l.starts_with("boom.lsp:")), "runtime error names file: {:?}", s.log);
+
+    // Lexical `..` normalization deduplicates `/dir/sub/../ok.lsp` with `/dir/ok.lsp`.
+    let with_parent = dir.join("sub").join("..").join("ok.lsp");
+    let (_, added_dup) = s.add_lisp_startup_file(&with_parent.to_string_lossy()).unwrap();
+    assert!(!added_dup, "lexical .. path must deduplicate");
+
+    // Deleting startup-suite.json clears the cached list before the next add so deleted entries do
+    // not come back.
+    std::fs::remove_file(&suite_file).unwrap();
+    s.add_lisp_startup_file(&ok_rt.to_string_lossy()).unwrap();
+    assert_eq!(s.lisp_startup_suite().len(), 1, "deleted entries must not resurrect");
+
+    // A corrupt startup-suite.json is reported once during autoload, and repairing it allows
+    // mutations to succeed again without restarting.
+    std::fs::write(&suite_file, b"{broken").unwrap();
+    let mut s2 = session();
+    s2.set_lisp_startup_file(Some(suite_file.clone()));
+    s2.lisp_tick();
+    let warns = s2.log.iter().filter(|l| l.contains("Startup Suite: cannot read list")).count();
+    assert_eq!(warns, 1, "corrupt list reported once on startup: {:?}", s2.log);
+    s2.new_drawing(true);
+    s2.lisp_tick();
+    assert_eq!(s2.log.iter().filter(|l| l.contains("Startup Suite: cannot read list")).count(), 1);
+    std::fs::write(&suite_file, b"[]").unwrap();
+    let (_, added_after_repair) = s2.add_lisp_startup_file(&ok_rt.to_string_lossy()).unwrap();
+    assert!(added_after_repair, "repaired startup-suite.json recovers on next mutation");
+
+    // Session::script("NEW") also autoloads the newly created final drawing before returning.
+    s2.script("NEW").unwrap();
+    assert_eq!(to_text(&s2.lisp_var("OK-LOADED"), true), "1", "final drawing of script autoloaded");
+    let _ = std::fs::remove_dir_all(&dir);
+}

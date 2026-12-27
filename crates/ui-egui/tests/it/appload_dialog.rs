@@ -247,3 +247,29 @@ fn dash_appload_and_filedia_zero_prompt_on_the_command_line() {
     assert!(app2.session.prompt_text().contains("Enter name of LISP file to load"), "{}", app2.session.prompt_text());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn loading_from_dialog_cancels_a_command_started_before_the_dialog_opened() {
+    let dir = temp_dir("cancel-prior");
+    let path = write(&dir, "draw_circle.lsp", "(command \"_.CIRCLE\" \"0,0\" 5)");
+    let (mut app, _asked) = app_with_picker(Some(path));
+
+    // Start LINE first, then open APPLOAD from the menu/toolbar and load the file.
+    app.start("line");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
+    app.start("appload");
+    assert_eq!(app.ui.dialog.as_deref(), Some("appload"));
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Browse...").click();
+    h.run_steps(2);
+    h.get_by_label("Load").click();
+    h.run_steps(2);
+
+    let app = h.state();
+    assert!(app.ui.dialog.is_none(), "loading closed the dialog");
+    assert!(!app.session.prompting(), "LINE was cancelled");
+    let circles = app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Circle(_))).count();
+    assert_eq!(circles, 1, "the circle from the loaded routine was drawn: {:?}", app.session.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}

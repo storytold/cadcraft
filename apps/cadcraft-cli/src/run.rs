@@ -285,7 +285,6 @@ fn params_load_error(path: &Path, e: LoadError) -> CliError {
 
 fn init_lisp_startup(s: &mut Session) {
     let Some(dir) = cadcraft_engine::settings_dir::current() else { return };
-    s.set_lisp_support_dir(Some(dir.join("support")));
     s.set_lisp_startup_file(Some(dir.join(cadcraft_engine::lisp::STARTUP_SUITE_FILE)));
     s.lisp_tick();
 }

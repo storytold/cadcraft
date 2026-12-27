@@ -28,7 +28,9 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
 - **Programmatically** (scripts, the control channel, MCP, the CLI): `lisp {code, inputs?}` and
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
   `appload {startup: "list" | "add" | "remove" | "clear", path?}` manages the Startup Suite
-  headlessly.
+  headlessly (persisted to `<settings>/startup-suite.json` in the desktop app and `cadcraft-cli
+  run` when a settings folder is active; in-memory only when no settings folder is attached, such
+  as `--config-dir=` or an isolated headless `cadcraft-cli mcp` session).
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
   opens a file dialog. `inputs` answer `get…` calls in order (numbers, strings, `[x, y]` points);
   a call with none left gets nil. `getangle` and `getorient` read an input as the same answer at
@@ -48,7 +50,9 @@ Linux `~/.config/cadcraft/support`; created at first start):
 - `acaddoc.lsp` into every drawing opened or created;
 - every `.lsp` file listed in the **Startup Suite** (`<settings>/startup-suite.json`), in list
   order, into every drawing opened or created (in the desktop app and in headless `cadcraft-cli
-  run` when a settings folder is active);
+  run` when a settings folder is active; pass `--config-dir=` to `cadcraft-cli run` to disable it,
+  and note that `cadcraft-cli run` loads only the Startup Suite, not `acad.lsp`/`acaddoc.lsp`, so
+  relative `(load ...)` calls in user scripts continue to resolve from the working folder);
 - then `S::STARTUP`, when any of them define it.
 
 `(autoload "file" '("CMD1" "CMD2"))` in a startup file makes `CMD1` and `CMD2` commands that load

@@ -167,6 +167,8 @@ pub struct LispState {
     startup_suite_file: Option<std::path::PathBuf>,
     /// Why `startup_suite_file` could not be read when it existed: never overwritten while set.
     startup_suite_unreadable: Option<String>,
+    /// Whether `startup_suite_unreadable` has already been echoed during autoload this session.
+    startup_suite_error_reported: bool,
     /// Drawings that had their startup files.
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.

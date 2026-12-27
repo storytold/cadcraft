@@ -61,12 +61,32 @@ fn acceptable(path: &str) -> bool {
     is_safe_path_text(path) && is_lisp_path(path)
 }
 
-/// Resolve a relative Startup Suite path against the current working directory at registration
-/// time without requiring the file to exist on disk.
+/// Collapse `.` and `..` components lexically without requiring the path to exist on disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolve a Startup Suite path to a lexically normalized absolute path without requiring the file
+/// to exist on disk.
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_startup_path(path: &str) -> Result<String, String> {
     let abs = std::path::absolute(Path::new(path)).map_err(|e| format!("can't resolve relative path: {e}"))?;
-    let text = abs.to_str().ok_or_else(|| "invalid Startup Suite path".to_string())?.to_string();
+    let norm = normalize_lexical(&abs);
+    let text = norm.to_str().ok_or_else(|| "invalid Startup Suite path".to_string())?.to_string();
     if !is_safe_path_text(&text) {
         return Err("invalid Startup Suite path".to_string());
     }
@@ -164,6 +184,7 @@ impl Session {
     pub fn set_lisp_startup_file(&mut self, path: Option<PathBuf>) {
         self.lisp.startup_suite_file = path.clone();
         self.lisp.startup_suite_unreadable = None;
+        self.lisp.startup_suite_error_reported = false;
         let Some(path) = path else { return };
         match read_suite_file(&path) {
             Ok(Some(list)) => self.lisp.startup_suite = list,
@@ -175,22 +196,26 @@ impl Session {
         }
     }
 
-    /// Re-read and validate the backing file before any mutation so post-load corruption is never
-    /// overwritten and concurrent updates from another session are picked up.
+    /// Re-read and validate the backing file before any mutation: recovers automatically if a
+    /// previously corrupt file was repaired, clears cached entries if the file was deleted on
+    /// disk, picks up concurrent updates, and refuses to overwrite a currently corrupt file.
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_startup_from_disk(&mut self) -> Result<(), String> {
-        if let Some(file) = self.lisp.startup_suite_file.as_deref() {
-            crate::file_access::check_write(file)?;
-        }
-        if let Some(why) = &self.lisp.startup_suite_unreadable {
-            return Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"));
-        }
         let Some(file) = self.lisp.startup_suite_file.clone() else { return Ok(()) };
+        crate::file_access::check_write(&file)?;
         match read_suite_file(&file) {
             Ok(Some(latest)) => {
                 self.lisp.startup_suite = latest;
+                self.lisp.startup_suite_unreadable = None;
+                self.lisp.startup_suite_error_reported = false;
                 Ok(())
             }
-            Ok(None) => Ok(()),
+            Ok(None) => {
+                self.lisp.startup_suite.clear();
+                self.lisp.startup_suite_unreadable = None;
+                self.lisp.startup_suite_error_reported = false;
+                Ok(())
+            }
             Err(why) => {
                 self.lisp.startup_suite_unreadable = Some(why.clone());
                 Err(format!("the Startup Suite list cannot be read, so it is left as it is ({why})"))
@@ -198,14 +223,18 @@ impl Session {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn refresh_startup_from_disk(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Ordered `.lsp` paths currently registered in the APPLOAD Startup Suite.
     pub fn lisp_startup_suite(&self) -> &[String] {
         &self.lisp.startup_suite
     }
 
-    /// Startup Suite paths visible under the current file-access policy. Reports backing-file load
-    /// errors, refuses if the backing `startup-suite.json` lies outside active automation roots,
-    /// and filters entries outside them.
+    /// Startup Suite paths visible under the current file-access policy. Enforces automation roots
+    /// first, reports backing-file load errors, and filters entries outside allowed roots.
     pub fn lisp_startup_suite_visible(&self) -> Result<Vec<String>, String> {
         if let Some(file) = self.lisp.startup_suite_file.as_deref() {
             crate::file_access::check_read(file)?;
@@ -222,7 +251,7 @@ impl Session {
     }
 
     /// Add `path` to the APPLOAD Startup Suite, persisting to the configured file when set.
-    /// Relative paths are resolved against the current working directory before storage.
+    /// Relative paths and `..` segments are normalized before deduplication and storage.
     /// Returns `(stored_path, added)` where `added` is `false` when the path was already listed.
     pub fn add_lisp_startup_file(&mut self, path: &str) -> Result<(String, bool), String> {
         self.refresh_startup_from_disk()?;
@@ -289,8 +318,14 @@ impl Session {
     }
 
     /// Load the startup files (support folder + Startup Suite) into the active drawing, once
-    /// (called from [`Session::lisp_tick`] and before script tokens on a new drawing).
+    /// (called from [`Session::lisp_tick`] and around script drawing changes).
     pub(crate) fn lisp_autoload(&mut self) {
+        if let Some(why) = self.lisp.startup_suite_unreadable.clone()
+            && !self.lisp.startup_suite_error_reported
+        {
+            self.lisp.startup_suite_error_reported = true;
+            self.echo(format!("Startup Suite: cannot read list ({why})"));
+        }
         if self.lisp.support_dir.is_none() && self.lisp.startup_suite.is_empty() {
             return;
         }
@@ -315,8 +350,10 @@ impl Session {
                 }
                 self.lisp.files.insert(name.trim_end_matches(".lsp").to_string(), text.clone());
                 // Startup files don't ask for input: they run to the end. Errors are shown.
-                if let Err(e) = self.lisp_eval(&text, false, true, Vec::new()) {
-                    self.echo(format!("{name}: {e}"));
+                match self.lisp_eval(&text, false, true, Vec::new()) {
+                    Ok(Some(Err(e))) => self.echo(format!("{name}: {e}")),
+                    Err(e) => self.echo(format!("{name}: {e}")),
+                    Ok(_) => {}
                 }
             }
         }
@@ -332,16 +369,20 @@ impl Session {
             let key = super::file_key(&path);
             let before = self.lisp.files.insert(key.clone(), text.clone());
             let label = Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&path);
-            if let Err(e) = self.lisp_eval(&text, false, true, Vec::new()) {
-                match before {
-                    Some(old) => {
-                        self.lisp.files.insert(key, old);
+            match self.lisp_eval(&text, false, true, Vec::new()) {
+                Ok(Some(Err(e))) => self.echo(format!("{label}: {e}")),
+                Err(e) => {
+                    match before {
+                        Some(old) => {
+                            self.lisp.files.insert(key, old);
+                        }
+                        None => {
+                            self.lisp.files.remove(&key);
+                        }
                     }
-                    None => {
-                        self.lisp.files.remove(&key);
-                    }
+                    self.echo(format!("{label}: {e}"));
                 }
-                self.echo(format!("{label}: {e}"));
+                Ok(_) => {}
             }
         }
         if matches!(self.lisp_var("S::STARTUP"), Value::Func(_) | Value::Subr(_)) {

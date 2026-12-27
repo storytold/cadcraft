@@ -69,7 +69,7 @@ fn remember_dir(app: &mut CadApp, path: &str) {
 
 /// Load `path` interactively (preserving `getpoint`/`pause` waits) while reporting invalid,
 /// missing, or unparseable files as inline errors before closing the dialog.
-fn load_interactive(app: &mut CadApp, path: &str, was_prompting: bool) -> Result<(), String> {
+fn load_interactive(app: &mut CadApp, path: &str, was_prompting: &mut bool) -> Result<(), String> {
     let trimmed = path.trim().trim_matches('"');
     if trimmed.is_empty() {
         return Err("Enter or browse for a .lsp file first.".to_string());
@@ -87,11 +87,16 @@ fn load_interactive(app: &mut CadApp, path: &str, was_prompting: bool) -> Result
         return Err("Open a drawing before loading a LISP file.".to_string());
     }
     let text = cadcraft_engine::lisp::builtins::read_text_file(trimmed).ok_or_else(|| format!("{trimmed}: can't read the file"))?;
-    // Refuse to cancel a command that started while this dialog was open.
-    if !was_prompting && app.session.prompting() {
-        let msg = "APPLOAD: another command started while the dialog was open; finish it and run APPLOAD again.".to_string();
-        app.set_status(msg.clone());
-        return Err(msg);
+    // Cancel a command that was already running before the dialog opened (matching main's
+    // APPLOAD), but refuse to cancel a command started while the dialog was open.
+    if app.session.prompting() {
+        if !*was_prompting {
+            let msg = "APPLOAD: another command started while the dialog was open; finish it and run APPLOAD again.".to_string();
+            app.set_status(msg.clone());
+            return Err(msg);
+        }
+        app.session.cancel();
+        *was_prompting = false;
     }
     remember_dir(app, trimmed);
     match app.session.lisp_load(trimmed, &text, false) {
@@ -117,6 +122,9 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     };
+    if !app.session.prompting() {
+        st.was_prompting = false;
+    }
     let mut action: Option<Action> = None;
     let tokens = Tokens::get();
     let has_picker = app.services.pick_lisp.is_some();
@@ -167,7 +175,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.label(RichText::new(crate::tl!("Loaded automatically into every drawing on startup.")).small().color(tokens.text_dim));
         });
         if let Some(why) = &suite_err {
-            ui.colored_label(tokens.warn, format!("Startup Suite file unreadable: {why}"));
+            ui.colored_label(tokens.warn, why);
         }
 
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -180,7 +188,8 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         let name = Path::new(entry).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(entry);
                         let is_selected = st.selected.as_deref() == Some(entry.as_str());
                         let missing = st.missing.contains(entry);
-                        let resp = ui.selectable_label(is_selected, if missing { format!("{name} (missing)") } else { name.to_string() });
+                        let resp =
+                            ui.selectable_label(is_selected, if missing { crate::tf!("{name} (missing)", name = name) } else { name.to_string() });
                         if resp.clicked() {
                             st.selected = Some(entry.clone());
                             st.error = None;
@@ -245,7 +254,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         return;
     }
 
-    let was_prompting = st.was_prompting;
+    let mut was_prompting = st.was_prompting;
     // Put state back before running any picker callback (sync pickers run inside `pick_then_open`).
     app.appload_dlg = Some(st);
 
@@ -277,8 +286,11 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             st.refresh_missing(&suite);
                             st.selected = Some(stored.clone());
                             st.error = None;
-                            st.notice =
-                                Some(if added { format!("Added to Startup Suite: {stored}") } else { format!("Already in Startup Suite: {stored}") });
+                            st.notice = Some(if added {
+                                crate::tf!("Added to Startup Suite: {path}", path = stored)
+                            } else {
+                                crate::tf!("Already in Startup Suite: {path}", path = stored)
+                            });
                         }
                         Ok(Value::Null)
                     }
@@ -308,8 +320,11 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         st.refresh_missing(&suite);
                         st.selected = Some(stored.clone());
                         st.error = None;
-                        st.notice =
-                            Some(if added { format!("Added to Startup Suite: {stored}") } else { format!("Already in Startup Suite: {stored}") });
+                        st.notice = Some(if added {
+                            crate::tf!("Added to Startup Suite: {path}", path = stored)
+                        } else {
+                            crate::tf!("Already in Startup Suite: {path}", path = stored)
+                        });
                     }
                 }
                 Err(e) => {
@@ -322,26 +337,28 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         Some(Action::LoadPath) => {
             let path = app.appload_dlg.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-            match load_interactive(app, &path, was_prompting) {
+            match load_interactive(app, &path, &mut was_prompting) {
                 Ok(()) => {
                     *open = false;
                     app.appload_dlg = None;
                 }
                 Err(e) => {
                     if let Some(st) = app.appload_dlg.as_mut() {
+                        st.was_prompting = was_prompting;
                         st.error = Some(e);
                         st.notice = None;
                     }
                 }
             }
         }
-        Some(Action::LoadSelected(path)) => match load_interactive(app, &path, was_prompting) {
+        Some(Action::LoadSelected(path)) => match load_interactive(app, &path, &mut was_prompting) {
             Ok(()) => {
                 *open = false;
                 app.appload_dlg = None;
             }
             Err(e) => {
                 if let Some(st) = app.appload_dlg.as_mut() {
+                    st.was_prompting = was_prompting;
                     st.error = Some(e);
                     st.notice = None;
                 }
@@ -355,7 +372,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     st.selected = None;
                     st.error = None;
                     if removed {
-                        st.notice = Some(format!("Removed from Startup Suite: {path}"));
+                        st.notice = Some(crate::tf!("Removed from Startup Suite: {path}", path = path));
                     }
                 }
             }

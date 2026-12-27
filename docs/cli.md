@@ -109,7 +109,7 @@ unset and the flag wins over the variable, except for `CADCRAFT_CONFIG_DIR` (see
 
 | Variable | Flag | Subcommands |
 |---|---|---|
-| `CADCRAFT_CONFIG_DIR` | `--config-dir` (the settings folder; plotter configurations are in its `plotters` folder; empty means no settings folder) | `convert`, `run`, `mcp`, `sample` |
+| `CADCRAFT_CONFIG_DIR` | `--config-dir` (the settings folder; plotter configurations live in `plotters/` and the APPLOAD Startup Suite in `startup-suite.json`, which `run` loads into each drawing; empty disables both) | `convert`, `run`, `mcp`, `sample` |
 | `CADCRAFT_FONTALT` | `--fontalt` (FONTALT) | `convert`, `run`, `mcp`, `sample` |
 | `CADCRAFT_FONTFALLBACK` | `--fontfallback` (FONTFALLBACK) | `convert`, `run`, `mcp`, `sample` |
 
