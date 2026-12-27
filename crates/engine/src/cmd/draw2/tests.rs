@@ -243,19 +243,60 @@ fn arc_continuation_after_exploding_a_polyline_follows_the_segment() {
     }
 }
 
+fn insert_arc_block(s: &mut Session, sx: i32) -> String {
+    s.cmdline("ARC C 0,0 5,0 A -90").unwrap();
+    let arc = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("block", &json!({"name":"B", "base":[0,0], "handles":[arc], "keep":"delete"})).unwrap();
+    h(&s.execute("insert", &json!({"name":"B", "at":[0,0], "scale":[sx,1]})).unwrap())
+}
+
 #[test]
 fn arc_continuation_after_exploding_a_block_follows_the_placed_arc() {
     for sx in [1, -1] {
         let mut s = Session::new();
-        s.cmdline("ARC C 0,0 5,0 A -90").unwrap();
-        let h = s.doc().unwrap().model.last().unwrap().handle.hex();
-        s.execute("block", &json!({"name":"B", "base":[0,0], "handles":[h], "keep":"delete"})).unwrap();
-        s.execute("insert", &json!({"name":"B", "at":[0,0], "scale":[sx,1]})).unwrap();
+        insert_arc_block(&mut s, sx);
         explode_last(&mut s);
         s.script("LINE\n\n3\n\n").unwrap();
         let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
         assert!(near(l.a.xy(), 0.0, -5.0) && near(l.b.xy(), -3.0 * f64::from(sx), -5.0), "{sx}: {l:?}");
     }
+}
+
+#[test]
+fn arc_continuation_from_a_mirrored_associative_array() {
+    let mut s = Session::new();
+    s.cmdline("ARC 0,0 1,1 2,0").unwrap();
+    let arc = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let array = h(&s.execute("arrayrect", &json!({"handles":[arc], "rows":1, "cols":2, "colSpacing":10, "associative":true})).unwrap());
+    s.execute("mirror", &json!({"handles":[array], "p1":[0,0], "p2":[1,0], "erase":true})).unwrap();
+    explode_last(&mut s);
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 12.0, 0.0) && near(l.b.xy(), 12.0, 3.0), "{l:?}");
+}
+
+#[test]
+fn arc_continuation_after_ncopy_follows_the_mirrored_leaf() {
+    let mut s = Session::new();
+    let reference = insert_arc_block(&mut s, -1);
+    s.execute("ncopy", &json!({"handle":reference, "delta":[20,0]})).unwrap();
+    s.script("LINE\n\n3\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("expected a line") };
+    assert!(near(l.a.xy(), 20.0, -5.0) && near(l.b.xy(), 23.0, -5.0), "{l:?}");
+}
+
+#[test]
+fn arc_continuation_through_a_mirrored_refedit() {
+    let mut s = Session::new();
+    let reference = insert_arc_block(&mut s, -1);
+    let edit = s.execute("refedit", &json!({"handle":reference})).unwrap();
+    let end = super::curves::last_curve_end(&s).unwrap();
+    assert!(near(end.at.xy(), 0.0, -5.0), "{:?}", end.at);
+    s.execute("move", &json!({"handles":edit["working"], "delta":[2,0]})).unwrap();
+    s.execute("refclose", &json!({"save":true})).unwrap();
+    explode_last(&mut s);
+    let end = super::curves::last_curve_end(&s).unwrap();
+    assert!(near(end.at.xy(), 2.0, -5.0), "{:?}", end.at);
 }
 
 #[test]
@@ -280,6 +321,31 @@ fn arc_continuation_from_a_fillet_does_not_inherit_the_first_arcs_direction() {
     let fillet = as_arc(&last(&s));
     let end = super::curves::last_curve_end(&s).unwrap();
     assert!(end.at.xy().near(fillet.end_point(), 1e-6), "{:?}, {fillet:?}", end.at);
+}
+
+#[test]
+fn arc_continuation_from_a_spline_fillet_uses_the_new_arc() {
+    let mut s = Session::new();
+    s.cmdline("ARC C 0,4 3,4 A -180").unwrap();
+    let a = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let sp = h(&s.execute("spline", &json!({"control":[[-10,0],[-3,0],[3,0],[10,0]]})).unwrap());
+    s.execute("fillet", &json!({"h1":a, "p1":[3,4], "h2":sp, "p2":[8,0], "radius":1})).unwrap();
+    let fillet = as_arc(&last(&s));
+    let end = super::curves::last_curve_end(&s).unwrap();
+    assert!(end.at.xy().near(fillet.end_point(), 1e-6), "{:?}, {fillet:?}", end.at);
+}
+
+#[test]
+fn arc_continuation_after_moving_center_and_end_is_order_independent() {
+    for (i, j, dy) in [(2, 3, 1.0), (3, 2, 1.0), (2, 3, 2.0), (3, 2, 2.0)] {
+        let mut s = Session::new();
+        s.cmdline("ARC C 0,0 1,0 A 180").unwrap();
+        let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("grip.stretch", &json!({"grips":[[h,i],[h,j]], "delta":[0,dy]})).unwrap();
+        let g = as_arc(&last(&s));
+        let end = super::curves::last_curve_end(&s).unwrap();
+        assert!(near(g.center, 0.0, dy) && near(end.at.xy(), -1.0, dy) && near(g.start_point(), 1.0, dy), "{i}: {:?}, {g:?}", end.at);
+    }
 }
 
 #[test]

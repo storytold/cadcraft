@@ -56,6 +56,15 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
     Some(kinds.into_iter().map(|kind| Entity { handle, common: common.clone(), kind }).collect())
 }
 
+/// Place a block object in plan, following its drawn end when the reference mirrors it.
+/// The caller handles heights separately with [`place_in_z`] or [`place_at`].
+pub(crate) fn place_in_plan(child: &Entity, m: &Mat3) -> Entity {
+    let mut placed = child.clone();
+    placed.kind.transform(m);
+    super::transform::reflect_arc_direction(&mut placed, m);
+    placed
+}
+
 /// Put `piece`, made from the object `from` of block `blk` and already placed in plan, at the
 /// heights the reference `ins` (with properties `common`) draws it at: Z from the block's base
 /// point, times the reference's Z scale, from its insertion point. A reference in a tilted or
@@ -110,12 +119,7 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         blk.entities
             .iter()
             .flat_map(|be| {
-                let mut pieces = stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
-                    let mut ne = (**be).clone();
-                    ne.kind.transform(&m);
-                    super::transform::reflect_arc_direction(&mut ne, &m);
-                    vec![ne]
-                });
+                let mut pieces = stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| vec![place_in_plan(be, &m)]);
                 for ne in &mut pieces {
                     place_in_z(&e.common, ins, blk, &be.kind, ne);
                 }

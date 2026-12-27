@@ -47,6 +47,11 @@ pub(super) fn trim_for_fillet(k: &EntityKind, pick: Vec2, t: Vec2) -> Option<(Op
     }
 }
 
+/// A fillet inherits the first object's properties but has its own endpoints.
+pub(super) fn fillet_properties(first: &cadcraft_doc::Common) -> cadcraft_doc::Common {
+    cadcraft_doc::Common { arc_continuation: Default::default(), ..first.clone() }
+}
+
 /// The Z of a fillet arc between two trimmed objects: the first one's where the arc touches it,
 /// or the second one's when the first has none (a spline).
 pub(super) fn touch_z(s: &Session, (h1, t1): (Handle, Vec2), (h2, t2): (Handle, Vec2)) -> Result<f64> {
@@ -113,10 +118,7 @@ pub(crate) fn fillet_curves(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p
         Some(a) => {
             let z = touch_z(s, (h1, t1), (h2, t2))?;
             let space = s.doc()?.space_of(h1).unwrap_or_else(|| s.space());
-            // The new fillet takes the first object's properties, but has its own endpoints.
-            let mut common = e1.common.clone();
-            common.arc_continuation = Default::default();
-            Ok(Some(push_entity(s, &space, common, arc_at(&a, z))?))
+            Ok(Some(push_entity(s, &space, fillet_properties(&e1.common), arc_at(&a, z))?))
         }
         None => Ok(None),
     }

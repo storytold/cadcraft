@@ -1327,6 +1327,11 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             return Ok(Flow::Value(Value::Nil));
         }
     }
+    // The DXF list has the arc's geometry but not the order it was drawn in. Keep that
+    // order unless the normal flips, in which case the reader has swapped the stored ends.
+    if matches!(kind, cadcraft_doc::EntityKind::Arc(_)) && (common.extrusion.z < 0.0) == (old.common.extrusion.z < 0.0) {
+        common.arc_continuation = old.common.arc_continuation;
+    }
     // A block reference's attributes are entities of their own in AutoCAD, which entmod of the
     // INSERT leaves alone; its list doesn't hold them, so they are kept from the reference.
     if let (cadcraft_doc::EntityKind::Insert(new), cadcraft_doc::EntityKind::Insert(was)) = (&mut kind, &old.kind)

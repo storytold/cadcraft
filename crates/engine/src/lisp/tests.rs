@@ -995,6 +995,27 @@ fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
     assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
 }
 
+#[test]
+fn arc_continuation_survives_an_entmod_layer_change() {
+    let mut s = session();
+    s.cmdline("ARC 0,0 1,1 2,0").unwrap();
+    ok(&mut s, r#"(setq d (entget (entlast))) (entmod (subst (cons 8 "MOVED") (assoc 8 d) d))"#);
+    assert_eq!(s.doc().unwrap().model.last().unwrap().common.layer, "MOVED");
+    s.script("LINE\n\n3\n\n").unwrap();
+    let cadcraft_doc::EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("expected a line") };
+    assert!(l.a.xy().near(cadcraft_geom::Vec2::new(2.0, 0.0), 1e-6) && l.b.xy().near(cadcraft_geom::Vec2::new(2.0, -3.0), 1e-6), "{l:?}");
+}
+
+#[test]
+fn arc_continuation_uses_the_new_normal_when_entmod_flips_it() {
+    let mut s = session();
+    s.cmdline("ARC C 0,0 5,0 A 90").unwrap();
+    assert_ne!(ok(&mut s, "(entmod (append (entget (entlast)) '((210 0 0 -1))))"), "nil");
+    s.script("LINE\n\n3\n\n").unwrap();
+    let cadcraft_doc::EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("expected a line") };
+    assert!(l.a.xy().near(cadcraft_geom::Vec2::new(0.0, 5.0), 1e-6) && l.b.xy().near(cadcraft_geom::Vec2::new(3.0, 5.0), 1e-6), "{l:?}");
+}
+
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list
 /// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
 #[test]

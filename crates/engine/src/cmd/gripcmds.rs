@@ -315,9 +315,14 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
         if let EntityKind::Arc(arc) = &e.kind
             && mv.len() > 1
-            && mv.iter().all(|(i, _)| *i < 3)
         {
-            if let Some(kind) = crate::grips::stretch_arc(arc, &mv, &mut ne.common.arc_continuation.clockwise) {
+            // Every hot grip moves by the same delta. Moving the centre already moves all
+            // three points, so fitting an endpoint first would apply the delta twice.
+            if let Some(&(_, to)) = mv.iter().find(|(i, _)| *i == 3) {
+                if let Some(moved) = stretch_shown(d, e, 3, to, view) {
+                    out.push((h, moved));
+                }
+            } else if let Some(kind) = crate::grips::stretch_arc(arc, &mv, &mut ne.common.arc_continuation.clockwise) {
                 ne.kind = kind;
                 out.push((h, ne));
             }

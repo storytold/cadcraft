@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::helpers::{line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::modify::{place_in_z, transform_entities_paired};
+use super::modify::{place_in_plan, place_in_z, transform_entities_paired};
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, point_param, point_req, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -235,8 +235,7 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
 /// draws it at (`heights`; else its own are kept), with layer 0 and ByBlock properties taken from
 /// the reference (as EXPLODE does).
 fn placed(parent: &Entity, blk: &Block, child: &Entity, m: &Mat3, heights: bool) -> Entity {
-    let mut ne = child.clone();
-    ne.kind.transform(m);
+    let mut ne = place_in_plan(child, m);
     if heights && let EntityKind::Insert(ins) = &parent.kind {
         place_in_z(&parent.common, ins, blk, &child.kind, &mut ne);
     }
