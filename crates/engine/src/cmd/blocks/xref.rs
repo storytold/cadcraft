@@ -61,8 +61,6 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     let path = st.path.clone();
-    // Fit in the frame of the saved twist, which open_drawing has restored.
-    let (refit, twist) = (!st.opened_on_saved_model_view, st.model_view().twist);
     // open_drawing has already said so when the shown view was the refused Model fit.
     let host_too_large = st.view_refused();
     // Room labels corrected on opening are a change to save.
@@ -71,17 +69,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     if unchanged {
         st.saved = st.doc.clone();
     }
-    let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-    if refit && !ext.is_empty() {
-        // Extents too large for a view keep the view open_drawing chose.
-        match crate::view::open_fit(ext, twist, px) {
-            Some(v) => {
-                st.set_model_view_quiet(v);
-                st.open_fit_refused = false;
-            }
-            None => st.open_fit_refused = true,
-        }
-    }
+    st.fit_open_model(px);
     // Said only when the view shown is the one refused: not for a layout's own fit.
     let too_large = st.view_refused() && !host_too_large;
     // A layout shown with no sheet view of its own was fitted before the xrefs came in: fit it

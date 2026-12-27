@@ -14,6 +14,16 @@ pub struct Snapshot {
 /// one handle for every 47 and for every 18 objects.
 const LOOKUP_COST: usize = 32;
 
+/// The Model view during OPEN. Both Saved and Fallback show the file's view, but a
+/// reference that loads later can turn a Fallback into a fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenModelView {
+    Saved,
+    Fallback,
+    Fit,
+    Refused,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -70,11 +80,10 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
-    /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
-    /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
-    pub(crate) open_fit_refused: bool,
-    /// Remember the choice at open time for late-loading references and the first canvas fit.
-    pub(crate) opened_on_saved_model_view: bool,
+    pub(crate) open_model_view: OpenModelView,
+    /// Spaces still using the provisional canvas size. A change of file tab must
+    /// neither consume this drawing's fit nor apply it to a different drawing.
+    pub(crate) first_frame_fits: Vec<Space>,
     /// The name of the saved layer state last restored in this drawing (`layerstate.restore`, by
     /// any route), followed through a rename and dropped with a delete. When several saved states
     /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
@@ -143,8 +152,8 @@ impl DocState {
             erased: Default::default(),
             fonts_noted: String::new(),
             chosen_links: Default::default(),
-            open_fit_refused: false,
-            opened_on_saved_model_view: false,
+            open_model_view: OpenModelView::Fit,
+            first_frame_fits: Vec::new(),
             restored_layer_state: None,
             viewport_doc: ViewportDoc::default(),
         }
@@ -389,6 +398,8 @@ impl DocState {
         Ok(())
     }
     fn put_paper_view(&mut self, v: View) {
+        // A pan or zoom before the first paint supersedes the provisional fit.
+        self.first_frame_fits.retain(|space| *space != self.space);
         match self.views.iter_mut().find(|(s, _)| *s == self.space) {
             Some((_, slot)) => *slot = v,
             None => self.views.push((self.space.clone(), v)),
@@ -486,12 +497,23 @@ impl DocState {
         };
         self.try_set_view(v)
     }
-    /// Whether OPEN and RECOVER say the drawing is too large for a view, and their replies report
-    /// it: `open_fit_refused`, except on a layout with no sheet view of its own, which shows a fit
-    /// of its own (its first frame makes it at the canvas's size) and is not refused.
+    /// Does this drawing's current tab need its fit at the actual canvas size?
+    pub fn first_frame_fit_pending(&self) -> bool {
+        self.first_frame_fits.contains(&self.space)
+    }
+
+    /// Ask for one fit of this tab at the real canvas size.
+    pub fn request_first_frame_fit(&mut self) {
+        if !self.first_frame_fit_pending() {
+            self.first_frame_fits.push(self.space.clone());
+        }
+    }
+
+    /// Whether OPEN and RECOVER report a refused Model fit. A layout with no sheet
+    /// view has a fit of its own at the canvas's size and is not refused.
     pub(crate) fn view_refused(&self) -> bool {
         let sheetless = matches!(&self.space, Space::Paper(n) if self.doc.layout(n).is_some_and(|l| crate::view::sheet_view(l).is_none()));
-        self.open_fit_refused && !sheetless
+        self.open_model_view == OpenModelView::Refused && !sheetless
     }
     /// The Model tab's own view, whichever tab is shown (the default view before one is set).
     pub(crate) fn model_view(&self) -> View {

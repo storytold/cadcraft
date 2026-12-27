@@ -217,13 +217,84 @@ fn zoom_on_open_includes_model_references_without_moving_the_saved_sheet() {
         s.execute("open", &json!({ "path": saved })).unwrap();
         assert_eq!(paper(&s), A);
         s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
-        let height = s.state().unwrap().view().height;
+        let View { center, height, .. } = s.state().unwrap().view();
         if enabled == 1 {
-            assert!(height >= 80_000.0, "the only geometry is in the reference: {height}");
+            assert!(center.x.abs() < 1e-6 && center.y.abs() < 1e-6, "centre of the reference: {center:?}");
+            assert!((height - 88_000.0).abs() < 1e-6, "80,000 units with the opening margin: {height}");
         } else {
             assert!((height - 10.0).abs() < 1e-6, "preserve the stored model view: {height}");
         }
     }
+}
+
+#[test]
+fn zoom_on_open_keeps_a_saved_view_when_the_only_reference_is_missing() {
+    use serde_json::json;
+
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("fit-missing-xref");
+    let mut d = Drawing::new_metric();
+    let mut block = cadcraft_doc::Block::new("XR");
+    block.xref_path = Some("missing.dxf".into());
+    d.blocks.insert("XR".into(), std::sync::Arc::new(block));
+    let insert = cadcraft_doc::Insert { block: "XR".into(), ..Default::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    d.header.set_saved_view(A.0, A.1);
+    let path = dir.file("host.dxf", cadcraft_io::write(&d, "host.dxf").unwrap());
+    let mut s = Session::new();
+    s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+    let r = s.execute("open", &json!({"path": path})).unwrap();
+    assert!(!s.doc().unwrap().model.is_empty() && s.doc().unwrap().extents(&Space::Model).is_empty());
+    if r["saved_view"] == false && r["view_refused"] == false {
+        s.fit_on_first_frame().unwrap();
+    }
+    assert_eq!(paper(&s), A);
+    assert_eq!(r["saved_view"], true, "{r}");
+    assert_eq!(r["view_refused"], false, "{r}");
+}
+
+#[test]
+fn zoom_on_open_keeps_the_saved_view_when_repair_removes_everything() {
+    use serde_json::json;
+
+    crate::refedit_xref::hooks();
+    for reach in [1000.0, 1e308] {
+        let mut d = Drawing::new_metric();
+        for x in [-reach, reach] {
+            let point = Vec3::new(x, 0.0, 0.0);
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: point, b: point })).unwrap();
+        }
+        d.header.set_saved_view(A.0, A.1);
+        let data = cadcraft_engine::cmd::file::base64_encode(&cadcraft_io::write(&d, "t.dxf").unwrap());
+        let mut s = Session::new();
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let r = s.execute("recover", &json!({"data": data, "name": "t.dxf", "copy": true})).unwrap();
+        assert_eq!(r["fixed"], 2, "{r}");
+        assert!(s.doc().unwrap().model.is_empty());
+        if r["saved_view"] == false && r["view_refused"] == false {
+            s.fit_on_first_frame().unwrap();
+        }
+        assert_eq!(paper(&s), A);
+        assert_eq!(r["view_refused"], false, "{r}");
+        assert_eq!(r["saved_view"], true, "{r}");
+    }
+}
+
+#[test]
+fn zoom_on_open_does_not_override_a_templates_starting_view() {
+    use serde_json::json;
+
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("fit-template");
+    let mut d = Drawing::new_metric();
+    let line = Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(900.0, 0.0, 0.0) };
+    d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+    d.header.set_saved_view(A.0, A.1);
+    let path = dir.file("template.dxf", cadcraft_io::write(&d, "template.dxf").unwrap());
+    let mut s = Session::new();
+    s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+    s.execute("new", &json!({"template": path})).unwrap();
+    assert_eq!(paper(&s), A);
 }
 
 #[test]

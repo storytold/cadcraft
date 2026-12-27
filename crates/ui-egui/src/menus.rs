@@ -586,7 +586,9 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         "ui.sample" => {
             let d = cadcraft_engine::sample::default_sample();
             app.session.open_drawing(d, "Bracket", None);
-            app.canvas.zoom_pending = true;
+            if let Ok(st) = app.session.state_mut() {
+                st.request_first_frame_fit();
+            }
             app.ui.start_tab = false;
             Ok(Value::Null)
         }

@@ -37,7 +37,7 @@ pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let d = read_template(&path)?;
     s.untitled_counter = s.untitled_counter.saturating_add(1);
     let title = format!("Drawing{}", s.untitled_counter);
-    let i = s.open_drawing(d, &title, None);
+    let i = s.open_with_view_policy(d, &title, None, false);
     // An empty template shows its drawing limits.
     if let Some(st) = s.docs.get_mut(i)
         && st.doc.extents(&cadcraft_doc::Space::Model).is_empty()

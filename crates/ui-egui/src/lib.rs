@@ -800,6 +800,10 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
+            // Control opens do not go through the file picker or its completion handler.
+            self.ui.start_tab = false;
+        }
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
         {
@@ -1390,10 +1394,6 @@ impl CadApp {
                 // The latest open succeeded: an earlier failure nobody read yet is not its result.
                 self.open_error = None;
                 self.ui.start_tab = false;
-                // A drawing that opened on the view it was saved at keeps it (#1626); one too large
-                // for a view keeps the view OPEN left, which already said so (#3812).
-                let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-                self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
                 let doc = v.get("index").and_then(Value::as_u64).and_then(|i| self.session.docs.get(usize::try_from(i).ok()?));
                 if let Some(path) = doc.and_then(|d| d.path.clone()) {
                     self.remember_recent(path);

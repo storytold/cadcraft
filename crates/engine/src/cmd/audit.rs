@@ -118,23 +118,14 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let copy = bool_or(p, "copy", false);
     // Keep the source path until the references have been resolved, even for a copy.
-    let i = s.open_drawing_unsaid(d, &title, path);
+    let i = s.open_drawing_unsaid(d, &title, path, s.settings.zoom_on_open);
     let px = s.viewport_px;
     let st = s.state_mut()?;
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
     // OPEN fitted the drawing as read, junk included (a zero-length line far away keeps its
-    // point in the extents). Too large then, but not after the repair: fit it again (#3812).
-    if st.open_fit_refused && !report.issues.is_empty() {
-        let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-        let twist = st.model_view().twist;
-        match crate::view::open_fit(ext, twist, px) {
-            Some(v) => {
-                st.set_model_view_quiet(v);
-                st.open_fit_refused = false;
-            }
-            // Nothing left to fit (the junk was all there was) is not too large.
-            None => st.open_fit_refused = !ext.is_empty(),
-        }
+    // point in the extents). Repair may leave a smaller fit or just the saved view (#3812).
+    if !report.issues.is_empty() {
+        st.fit_open_model(px);
     }
     // The same for a layout shown with no sheet view of its own: its open-time fit counted the junk.
     if !report.issues.is_empty()

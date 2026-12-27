@@ -438,7 +438,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("open", "Open...", run_open)
             .menu(&["File", "Open..."])
             .key("Cmd+O")
-            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, view_refused: too large to fit in a view}")
+            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, saved_view: kept the file's view (ZOOMONOPEN=1 fits Model when possible), view_refused: too large to fit in a view}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("whohas", "Who Has", run_whohas)
@@ -614,8 +614,16 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 pub(super) fn load_referenced(s: &mut Session, i: usize) {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(st) = s.docs.get(i) {
+    if let Some(st) = s.docs.get_mut(i) {
+        // All OPEN routes, including the control channel, and RECOVER end here.
+        // Only now do we know which views came from the file and which were fitted.
+        if !opened_on_a_view(st) && !st.view_refused() {
+            st.request_first_frame_fit();
+        }
+        if s.settings.zoom_on_open && st.space != cadcraft_doc::Space::Model && st.open_model_view == crate::doc_state::OpenModelView::Fit {
+            st.first_frame_fits.push(cadcraft_doc::Space::Model);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = crate::spatial::warm(&st.doc);
     }
 }
@@ -732,8 +740,9 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
 /// canvas size, which is stale before the first canvas is shown, so a viewer fits it again on
 /// its first frame, as for a Model tab with no saved view.
 pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    use crate::doc_state::OpenModelView;
     match &st.space {
-        cadcraft_doc::Space::Model => st.opened_on_saved_model_view,
+        cadcraft_doc::Space::Model => matches!(st.open_model_view, OpenModelView::Saved | OpenModelView::Fallback),
         cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
     }
 }

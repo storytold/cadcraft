@@ -1,4 +1,31 @@
 use super::{DocState, Drawing, EngineError, Result, Session, Space, Value, View, cmd};
+use crate::doc_state::OpenModelView;
+
+impl DocState {
+    /// Re-evaluate the same Model fit after loading references or repairing geometry.
+    /// A usable saved view is a fallback while nothing has bounds, even if the
+    /// model contains objects. A later successful fit replaces that fallback.
+    pub(crate) fn fit_open_model(&mut self, px: (f64, f64)) {
+        if self.open_model_view == OpenModelView::Saved {
+            return;
+        }
+        let twist = self.model_view().twist;
+        let ext = self.doc.extents(&Space::Model);
+        self.open_model_view = if let Some(v) = crate::view::open_fit(ext, twist, px) {
+            self.set_model_view_quiet(v);
+            OpenModelView::Fit
+        } else if !ext.is_empty() {
+            // Keep the last usable view if the new extents exceed what a view can hold.
+            OpenModelView::Refused
+        } else if let Some(saved) = crate::view::saved_view(&self.doc) {
+            self.set_model_view_quiet(View { twist, ..saved });
+            OpenModelView::Fallback
+        } else {
+            // No saved view and no geometry: the first frame can show the limits.
+            OpenModelView::Fit
+        };
+    }
+}
 
 impl Session {
     /// Append a new untitled drawing (`DrawingN`, metric or imperial default view), end a running command, make it active, bump the document epoch and return its index.
@@ -20,7 +47,12 @@ impl Session {
     /// keeping the current tile's twist. An empty model keeps its saved view. A fit
     /// too large for a view keeps the saved or default view and says so (#3812).
     pub fn open_drawing(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
-        let i = self.open_drawing_unsaid(d, title, path);
+        self.open_with_view_policy(d, title, path, self.settings.zoom_on_open)
+    }
+
+    /// NEW uses the template's authored starting view regardless of ZOOMONOPEN.
+    pub(crate) fn open_with_view_policy(&mut self, d: Drawing, title: &str, path: Option<String>, zoom_on_open: bool) -> usize {
+        let i = self.open_drawing_unsaid(d, title, path, zoom_on_open);
         if self.docs[i].view_refused() {
             self.echo(crate::view::OPEN_TOO_LARGE);
         }
@@ -32,7 +64,7 @@ impl Session {
 
     /// [`Self::open_drawing`] without the command line's `OPEN_TOO_LARGE`, for a caller that
     /// changes the drawing next (RECOVER) and says it, if still true, afterwards.
-    pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
+    pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>, zoom_on_open: bool) -> usize {
         let mut st = DocState::new(d, title, path);
         // The first pick or snap in a large drawing found no spatial index and built it then,
         // freezing the window for a second or more: start it now, beside the rest of opening
@@ -44,21 +76,13 @@ impl Session {
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
         // (#1602). Only fit over a saved view when the user opted in.
         let saved = crate::view::saved_view(&st.doc);
-        // Keep the saved view of a blank model, so the first frame does not zoom to limits.
-        // An unresolved reference can have empty extents but still needs a fit once loaded.
-        st.opened_on_saved_model_view = saved.is_some() && (!self.settings.zoom_on_open || st.doc.model.is_empty());
-        let ext = st.doc.extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
         let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
-        let mut too_large = false;
-        if let Some(v) = saved.filter(|_| st.opened_on_saved_model_view) {
-            st.set_view_quiet(View { twist, ..v });
-        } else if let Some(v) = crate::view::open_fit(ext, twist, self.viewport_px) {
-            st.set_view_quiet(v);
+        st.set_view_quiet(View { twist, ..saved.unwrap_or_else(|| st.view()) });
+        if saved.is_some() && !zoom_on_open {
+            st.open_model_view = OpenModelView::Saved;
         } else {
-            // An empty or unrepresentable fit must not throw away a usable saved view.
-            too_large = !ext.is_empty();
-            st.set_view_quiet(View { twist, ..saved.unwrap_or_else(|| st.view()) });
+            st.fit_open_model(self.viewport_px);
         }
         // Each layout opens on the part of its sheet it was saved showing (its own paper-space
         // viewport); without one, its first switch fits it as before.
@@ -68,7 +92,6 @@ impl Session {
         // A drawing saved on a layout tab (`$TILEMODE` 0) opens on it: the current one is the
         // layout of `*Paper_Space`, the first tab when none is marked.
         let current_layout = (st.doc.header.i64("TILEMODE", 1) == 0).then(|| st.doc.paper_space_layouts().first().map(|l| l.name.clone())).flatten();
-        st.open_fit_refused = too_large;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
@@ -89,26 +112,10 @@ impl Session {
     pub(crate) fn fit_unsaved_view(&mut self, i: usize) {
         let px = self.viewport_px;
         let Some(st) = self.docs.get_mut(i) else { return };
-        if st.opened_on_saved_model_view {
-            return;
-        }
-        let ext = st.doc.extents(&Space::Model);
-        if ext.is_empty() {
-            return;
-        }
-        let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
-        // As OPEN fits it: a view that can't hold the extents keeps the current one, and the command line says so
-        // (once: not again when OPEN had already refused).
-        let fit = crate::view::open_fit(ext, twist, px);
-        let was_refused = st.open_fit_refused;
-        st.open_fit_refused = fit.is_none();
-        // The fit belongs to the Model tab, whichever tab is shown: a drawing opened on a layout
-        // keeps that layout's sheet view. The refusal is said unless the shown tab is a layout with
-        // no sheet view of its own, which shows a fit of its own.
-        match fit {
-            Some(v) => st.set_model_view_quiet(v),
-            None if !was_refused && st.view_refused() => self.echo(crate::view::OPEN_TOO_LARGE),
-            None => {}
+        let was_refused = st.view_refused();
+        st.fit_open_model(px);
+        if !was_refused && st.view_refused() {
+            self.echo(crate::view::OPEN_TOO_LARGE);
         }
     }
 
@@ -211,7 +218,8 @@ mod tests {
         let mut s = Session::new();
         let i = s.open_drawing(pictured_huge_frame(), "t", None);
         let before = s.docs[i].view();
-        assert!(!s.docs[i].open_fit_refused && s.log.is_empty(), "the proxy alone fits");
+        assert_eq!(s.docs[i].open_model_view, OpenModelView::Fit, "the proxy alone fits");
+        assert!(s.log.is_empty());
         let key = {
             let EntityKind::Unknown(u) = &s.docs[i].doc.model.iter().next().unwrap().kind else { panic!("an object") };
             ole_key(&u.tags).unwrap()
@@ -220,7 +228,7 @@ mod tests {
         std::sync::Arc::make_mut(&mut s.docs[i].doc).rasters.insert_ole(key, raster);
         s.fit_unsaved_view(i);
         assert_eq!(s.docs[i].view(), before, "the view is kept, not a box that overflowed");
-        assert!(s.docs[i].open_fit_refused, "and the refusal is flagged, as OPEN flags it");
+        assert_eq!(s.docs[i].open_model_view, OpenModelView::Refused, "and the refusal is flagged, as OPEN flags it");
         assert_eq!(s.log.iter().filter(|m| m.as_str() == crate::view::OPEN_TOO_LARGE).count(), 1);
         s.fit_unsaved_view(i);
         assert_eq!(s.log.iter().filter(|m| m.as_str() == crate::view::OPEN_TOO_LARGE).count(), 1, "said once");
