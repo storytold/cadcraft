@@ -1,7 +1,8 @@
 //! TOLERANCE (#420): feature control frames from the JSON form and the command line, edited by
 //! MOVE / ROTATE / MIRROR, exploded into plain geometry and text, hostile input refused.
 
-use cadcraft_engine::doc::{EntityKind, Space, Tolerance};
+use cadcraft_engine::doc::color::Color;
+use cadcraft_engine::doc::{EntityKind, GdtPrim, Space, Tolerance};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::{Session, render, select};
 use serde_json::json;
@@ -226,4 +227,55 @@ fn a_wide_frame_in_a_block_is_selected() {
     let (x, y) = (b.max.x, b.center().y);
     assert!(fenced(&s, (x, y - 1.0), (x, y + 1.0)));
     assert!(!fenced(&s, (x + 0.02, y), (x + 1.0, y)));
+}
+
+/// Explodes a frame of colour 6, drawn with the Standard style's DIMCLRD and DIMCLRT, and returns
+/// the colours of its (line-like, text) pieces.
+fn exploded_colors(dimclrd: i64, dimclrt: i64) -> (Vec<Color>, Vec<Color>) {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Standard", "DIMCLRD": dimclrd, "DIMCLRT": dimclrt })).unwrap();
+    // Symbols of every sort: a circle, a circled material condition and a datum.
+    s.execute("tolerance", &json!({ "at": [0, 0], "symbol": "position", "tol1": "%%c0.1(M)", "datums": ["A"] })).unwrap();
+    let (h, t) = tolerance(&s);
+    s.execute("chprop", &json!({ "handles": [h], "color": 6 })).unwrap();
+    // The boxes are the frame's straight lines; every other piece is a symbol or text.
+    let frame = render::tolerance_in(s.doc().unwrap(), &t).frame;
+    s.execute("explode", &json!({ "handles": [h] })).unwrap();
+    let d = s.doc().unwrap();
+    let boxes: Vec<(Vec2, Vec2)> = frame
+        .iter()
+        .filter_map(|p| match p {
+            GdtPrim::Line(v) => Some(v.windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!boxes.is_empty());
+    let is_box = |k: &EntityKind| match k {
+        EntityKind::Line(l) => boxes.iter().any(|(a, b)| near(l.a, a.to3(0.0)) && near(l.b, b.to3(0.0))),
+        EntityKind::LwPolyline(p) => {
+            p.vertices.windows(2).all(|w| boxes.iter().any(|(a, b)| (w[0].p - *a).len() < 1e-9 && (w[1].p - *b).len() < 1e-9))
+        }
+        _ => false,
+    };
+    let (frame, rest): (Vec<_>, Vec<_>) = d.model.iter().partition(|e| is_box(&e.kind));
+    assert!(!frame.is_empty());
+    assert!(rest.iter().any(|e| matches!(e.kind, EntityKind::Text(_))));
+    assert!(rest.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))));
+    (frame.iter().map(|e| e.common.color).collect(), rest.iter().map(|e| e.common.color).collect())
+}
+
+/// The boxes keep DIMCLRD, the symbols and text DIMCLRT.
+#[test]
+fn explode_keeps_the_style_colors() {
+    let (frame, rest) = exploded_colors(3, 1);
+    assert!(frame.iter().all(|c| *c == Color::Index(3)), "{frame:?}");
+    assert!(rest.iter().all(|c| *c == Color::Index(1)), "{rest:?}");
+}
+
+/// A ByBlock style colour is the frame's own colour.
+#[test]
+fn explode_with_byblock_style_colors_keeps_the_frame_color() {
+    let (frame, rest) = exploded_colors(0, 0);
+    assert!(frame.iter().chain(&rest).all(|c| *c == Color::Index(6)), "{frame:?} {rest:?}");
 }

@@ -8,6 +8,9 @@
 //! The reader walks those sections with a level counter over the record's tags, so an
 //! unterminated or unbalanced section ends with the record; counts of leaders, lines,
 //! vertices and attribute values are capped.
+//!
+//! The text (304) takes MTEXT's caret codes and a block attribute value (302) a single-line
+//! string's, as [`mtext_dxf`] reads and writes them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,6 +18,8 @@ use std::sync::Arc;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MLeader, MLeaderStyle, MText};
 use cadcraft_geom::Vec3;
 use craft_dxf::Tag;
+
+use crate::dxf_read::mtext_dxf;
 
 /// Most leader roots (landings) read per multileader.
 const MAX_ROOTS: usize = 256;
@@ -163,7 +168,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                     if let Some(h) = attrib.take()
                         && p.attribs.len() < MAX_ATTRIBS
                     {
-                        p.attribs.push((h, t.str()));
+                        p.attribs.push((h, mtext_dxf::decode_line(&t.str())));
                     }
                 }
                 _ => {}
@@ -183,7 +188,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 41 => p.text_height = finite(f),
                 140 => p.arrow_ctx = finite(f),
                 290 => p.has_text = Some(t.i64() != 0),
-                304 => p.text = Some(t.str()),
+                304 => p.text = Some(mtext_dxf::decode_contents(&t.str())),
                 340 => p.text_style_ctx = handle(t),
                 12 | 22 | 32 => {
                     p.text_location.take(12, c, f);
@@ -505,7 +510,7 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     i(&mut t, 177, 1);
     i(&mut t, 290, i64::from(text.is_some()));
     if let Some(x) = text {
-        s(&mut t, 304, &x.contents);
+        s(&mut t, 304, &mtext_dxf::encode_contents(&x.contents));
         p(&mut t, 11, Vec3::Z);
         if let Some(h) = &r.text_style {
             s(&mut t, 340, h);
@@ -635,7 +640,7 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
             s(&mut t, 330, &def.handle.hex());
             i(&mut t, 177, place.get(&def.handle).copied().unwrap_or(1));
             f(&mut t, 44, 0.0);
-            s(&mut t, 302, &a.text.value);
+            s(&mut t, 302, &mtext_dxf::encode_line(&a.text.value));
         }
     }
     i(&mut t, 293, 0);

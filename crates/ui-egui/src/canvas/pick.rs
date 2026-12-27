@@ -69,6 +69,14 @@ pub(super) fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
     matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Hatch(_)).then_some(h)
 }
 
+/// The image under world point `w` within the pick aperture, if any.
+pub(super) fn image_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
+    let st = app.session.state().ok()?;
+    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
+    let h = app.session.pick_shown(&st.edit_space(), w, aperture).ok().flatten()?;
+    matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Image(_)).then_some(h)
+}
+
 /// The array under world point `w` within the pick aperture (PICKBOX × 1.5 pixels at `scale`
 /// pixels per unit), if any.
 pub(super) fn array_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {

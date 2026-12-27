@@ -1421,6 +1421,37 @@ fn a_covered_click_does_not_pick_an_undrawn_part_of_a_drawn_polyline() {
     assert!(app.session.pending_window.is_some(), "the empty covered press opens an idle selection window");
 }
 
+/// An image double-click follows the installed viewport geometry like the other edit handoffs:
+/// an image the installed list drew can be picked, one added afterwards at a covered point cannot
+/// be reached until the list is rebuilt.
+#[test]
+fn an_image_is_picked_only_where_the_installed_viewport_content_drew_it() {
+    use cadcraft_engine::doc::{Common, EntityKind, Image, Raster, Space};
+    use cadcraft_engine::geom::Vec3;
+    let image = |x: f64, name: &str| Image {
+        insert: Vec3::new(x, -1.0, 0.0),
+        u: Vec3::new(2.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 2.0, 0.0),
+        size: Vec2::new(1.0, 1.0),
+        path: "a.png".into(),
+        name: name.into(),
+        ..Image::default()
+    };
+    let (mut app, _ctx, xf, _drawn, _undrawn) = panned_split_viewport_with(|s| {
+        let d = s.doc_mut().unwrap();
+        d.rasters.insert("a.png", std::sync::Arc::new(Raster::new(1, 1, vec![255; 4]).unwrap()));
+        d.add(&Space::Model, Common::default(), EntityKind::Image(image(-42.0, "a"))).unwrap();
+    });
+    let old = super::pick::image_at(&app, Vec2::new(-42.0, 0.0), xf.scale).expect("the image the list drew is picked");
+    let new = {
+        let d = app.session.doc_mut().unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Image(image(-38.0, "b"))).unwrap()
+    };
+    assert_ne!(old, new);
+    assert!(super::content_covers_model(&app, Vec2::new(-38.0, 0.0)), "the point is inside installed coverage");
+    assert_eq!(super::pick::image_at(&app, Vec2::new(-38.0, 0.0), xf.scale), None, "an image absent from the installed list was picked");
+}
+
 /// A blank MTEXT without a background draws no primitives, but its width-by-height frame is still
 /// a pick target inside the installed coverage (#2810), for hover, clicks and double-click edit.
 #[test]

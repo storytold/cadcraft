@@ -1,4 +1,4 @@
-use super::common::{T, common, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
+use super::common::{T, common, entity_groups, first_outside_app, ocs, off_axis, outside_app, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
 use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
@@ -543,7 +543,7 @@ pub(super) fn entity_with_table_budget(
             // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
             // between them, in pixel space, so that it turns with the image's vectors.
             // The boundary type outside application groups, whose codes are the application's.
-            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            let kind = outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
             if kind == Some(1)
                 && let [a, c] = clip[..]
             {
@@ -728,7 +728,7 @@ pub(super) fn plot_style_names(secs: &[craft_dxf::SectionRef<'_>]) -> HashMap<St
 pub(super) fn entity_plot_style(tags: &[Tag], rx: &Rx) -> Option<String> {
     let mut in_entity = false;
     let mut by_block = false;
-    for t in tags {
+    for (_, t) in outside_app(&entity_groups(tags)) {
         if t.code == 100 {
             if in_entity {
                 break;
@@ -756,6 +756,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("DIMENSION", EntityKind::Dimension(dm)) => {
             dm.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            crate::dxf_ext::restore_true_colors(tags, &mut dm.overrides);
             if dm.overrides.get("textInside") == Some(&serde_json::Value::Bool(true))
                 && let Some(before) = crate::dxf_ext::read_text_inside_before(tags)
             {
@@ -780,6 +781,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         // A leader carries the same `ACAD` DSTYLE overrides as a dimension (#3721).
         ("LEADER", EntityKind::Leader(l)) => {
             l.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            crate::dxf_ext::restore_true_colors(tags, &mut l.overrides);
         }
         ("ACAD_TABLE", EntityKind::Table(_)) => {
             let t = T(tags);
@@ -986,7 +988,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
                 props: attrib_props(&tt),
                 multiline,
                 // Hidden (group 60) with its definition by a visibility state.
-                modes: AttribModes { hidden: own.i(60).unwrap_or(0) & 1 != 0, ..attrib_modes(own.0) },
+                modes: AttribModes { hidden: first_outside_app(own.0, 60).map_or(0, Tag::i64) & 1 != 0, ..attrib_modes(own.0) },
             });
             *i += 1;
         } else {

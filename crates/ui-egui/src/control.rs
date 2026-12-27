@@ -331,7 +331,10 @@ fn key_from(name: &str) -> Option<egui::Key> {
 }
 
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    // An open that fails for an agent queues no alert: the window may be unattended.
+    app.opening.unattended = true;
     let out = handle_request(app, ctx, req);
+    app.opening.unattended = false;
     crate::canvas::retire_unowned_window(app);
     // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
@@ -396,17 +399,15 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                     app.session.take_refusal();
                     None
                 }
-                // As pressing Enter in the command line: a refused Enter is echoed to the history.
+                // As pressing Enter in the empty command line: repeats a command with its window, and a refused Enter is
+                // echoed to the history.
                 _ => {
                     crate::canvas::discard_uncovered_selection(app);
                     app.session.lisp_settle_answer();
                     app.session.take_refusal();
-                    app.session.input(Input::Enter).err().map(|e| e.to_string())
+                    app.cmdline("")
                 }
             };
-            if let Some(e) = &error {
-                app.session.echo(e.clone());
-            }
             let error = error.or_else(|| app.session.take_refusal());
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);

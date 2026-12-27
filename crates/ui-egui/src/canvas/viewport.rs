@@ -211,6 +211,32 @@ struct Polled {
 }
 
 impl VpContent {
+    /// Forget what was drawn, cancel a pending build and free GPU resources.
+    pub(super) fn clear(&mut self) {
+        if self.key.is_none()
+            && self.job.is_none()
+            && !self.geometry_stale
+            && self.list.prims.is_empty()
+            && self.drawn.is_empty()
+            && self.mesh_key.is_none()
+            && self.mask_key.is_none()
+        {
+            return;
+        }
+        self.key = None;
+        self.job = None;
+        self.geometry_stale = false;
+        self.list = DisplayList::default();
+        self.drawn = Arc::new(HashSet::new());
+        self.motion = None;
+        self.coverage_gen = self.coverage_gen.wrapping_add(1);
+        (self.mesh_key, self.mask_key) = (None, None);
+        for slot in [&self.mesh_slot, &self.mask_slot] {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = None;
+            }
+        }
+    }
     /// Where the contents are on paper at the viewport's current view.
     pub(super) fn paper_bounds(&self) -> Option<Bounds2> {
         let (k, b) = self.motion?;
@@ -398,8 +424,9 @@ fn vp_needs_rebuild(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2, k
     }
 }
 
-/// The render options for a viewport content build at tessellation band `band`.
-fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, transparency: bool) -> cadcraft_render::Options {
+/// The render options for a viewport content build at tessellation band `band` in a layout
+/// plotted at `plot_scale` paper units per drawing unit.
+fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, plot_scale: f64, area: Bounds2, transparency: bool) -> cadcraft_render::Options {
     cadcraft_render::Options {
         tolerance: 2f64.powi(band) * 0.5,
         coarser_hatches: &[],
@@ -410,7 +437,7 @@ fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, tran
         lineweights: lwdisplay,
         view_height: paper_height,
         plot_style_table: None,
-        plot_scale: 1.0,
+        plot_scale,
         view: Some(area),
         skip_viewport: None,
         transparency,
@@ -468,9 +495,10 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         // The viewport with half its larger side of margin all round: panning by up to that much
         // only moves the geometry.
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
-        Some((st.doc.clone(), st.space.clone(), st.paper_view().height, h, vp, clip, band, key, rect, area))
+        let plot_scale = super::list::saved_scale(&st.doc, &st.space);
+        Some((st.doc.clone(), st.space.clone(), st.paper_view().height, plot_scale, h, vp, clip, band, key, rect, area))
     });
-    let Some((doc, space, paper_height, h, vp, clip, band, key, rect, area)) = prepared else {
+    let Some((doc, space, paper_height, plot_scale, h, vp, clip, band, key, rect, area)) = prepared else {
         // Not working in a viewport drawn apart: let the geometry go.
         let c = &mut app.canvas.vp;
         if c.key.is_some() || c.job.is_some() || c.geometry_stale {
@@ -493,7 +521,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     let polled = c.poll_build(&vp, rect, build.key, build.twist);
     let mut build_ms = polled.build_ms;
     if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
-        let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);
+        let opts = vp_options(band, lwdisplay, paper_height, plot_scale, build.area, transparency);
         let spawned = c.key.is_some_and(|built| same_content_except_band(built, build.key)) && c.twist == build.twist && {
             let mesh = gpu.then(|| rebuild::MeshRequest {
                 view_center: xf_paper.center,
@@ -673,6 +701,11 @@ pub(super) struct VpHighlight {
 }
 
 impl VpHighlight {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = DisplayList::default();
+    }
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, handles: &[Handle], scale: f64) {
         let tolerance = viewport_highlight_tolerance(scale);
         // Entering another viewport changes what is drawn without changing the drawing.
@@ -707,6 +740,11 @@ pub(super) struct HoverPart {
 }
 
 impl HoverPart {
+    /// Forget what was drawn, and free it.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.list = None;
+    }
     /// What a running command will change wherever the cursor is (TRIM's Fence and Crossing,
     /// [`cadcraft_engine::Session::highlight_all`]) comes first; otherwise the part of the object
     /// under the cursor ([`cadcraft_engine::Session::highlight`]).
