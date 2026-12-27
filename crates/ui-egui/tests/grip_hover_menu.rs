@@ -204,10 +204,34 @@ fn esc_closes_only_the_menu_until_the_cursor_leaves_the_grip() {
     assert_eq!(h.state().session.selection(), selected, "the selection stays");
     wait(&mut h, 1.0);
     assert!(!menu_open(&h), "still on the grip");
+    assert!(h.state().canvas.hover_details().is_none(), "no card takes the menu's place");
     let away = screen(&h, Vec2::new(50.0, 20.0));
     h.event(Event::PointerMoved(away));
     h.run_steps(2);
     h.event(Event::PointerMoved(at));
     wait(&mut h, 1.0);
     assert!(menu_open(&h), "opens again after leaving");
+}
+
+#[test]
+fn no_menu_in_layout_mode() {
+    let mut h = harness();
+    h.state_mut().run("ui.toggle.layoutmode", json!({ "on": true })).unwrap();
+    h.run_steps(3);
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(!menu_open(&h), "the mode leaves the drawing's grips alone");
+}
+
+#[test]
+fn an_open_menu_closes_while_a_button_is_held() {
+    let mut h = harness();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(menu_open(&h));
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(!menu_open(&h), "panning from the grip shows no menu");
 }

@@ -772,8 +772,9 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             }
             let now = ui.input(|i| i.time);
             let world = app.canvas.xf.map(|xf| xf.to_world(hp));
-            // Not on a grip that has a menu: the card would show, then lie under the menu.
-            if app.canvas.grip_rest.is_some() || app.canvas.grip_tip.is_some() {
+            // Not on a grip that has a menu: the card would show, then lie under the menu, or take
+            // the place of the menu Esc just closed.
+            if app.canvas.grip_rest.is_some() || app.canvas.grip_tip.is_some() || app.canvas.grip_dismissed.is_some() {
                 hover_details::clear(app);
             } else {
                 hover_details::update(app, now, hp, world);

@@ -165,11 +165,13 @@ pub(super) fn grip_hover_menu(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, idle: bo
         && app.canvas.grip_menu.is_none()
         && app.canvas.dyn_menu.is_none()
         && app.canvas.cycle.is_none()
+        && !app.canvas.layout.active(&app.session)
         && !crate::framework::overlay_open(app, &ctx);
     if let Some(g) = app.canvas.grip_tip {
         // `idle` is false over the menu: it covers the canvas there.
         let on_menu = hover.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.id == id);
-        if !quiet || grip_options(app, g).is_empty() || !(on_menu || grip_at(app, xf, hover) == Some(g)) {
+        // A button held anywhere else (the grip included: it may be dragged, or the view panned).
+        if !quiet || (down && !on_menu) || grip_options(app, g).is_empty() || !(on_menu || grip_at(app, xf, hover) == Some(g)) {
             app.canvas.grip_tip = None;
         }
     }
