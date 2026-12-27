@@ -1288,8 +1288,9 @@ fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
 
 /// The groups of a MULTILEADER list with one of `wanted` (level, code), in order. A code means
 /// different things at each level of the record: 0 the entity, 1 `CONTEXT_DATA{`, 2 `LEADER{`,
-/// 3 `LEADER_LINE{`.
-fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Vec<(u8, i32, String)>, LispError> {
+/// 3 `LEADER_LINE{`. None when a block is opened again while open, or is still open at the end:
+/// the levels of the groups after it can't be told.
+fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, i32, String)>>, LispError> {
     let mut level = 0;
     let mut found = Vec::new();
     for t in list_to_groups(list)?.1 {
@@ -1298,6 +1299,9 @@ fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Vec<(u8, i32, St
             (0, 300) if value.trim_start().starts_with("CONTEXT_DATA") => 1,
             (1, 302) if value.trim_start().starts_with("LEADER") => 2,
             (2, 304) if value.trim_start().starts_with("LEADER_LINE") => 3,
+            (1.., 300) if value.trim_start().starts_with("CONTEXT_DATA") => return Ok(None),
+            (2.., 302) if value.trim_start().starts_with("LEADER") => return Ok(None),
+            (3, 304) if value.trim_start().starts_with("LEADER_LINE") => return Ok(None),
             (3, 305) => 2,
             (2, 303) => 1,
             (1, 301) => 0,
@@ -1307,7 +1311,7 @@ fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Vec<(u8, i32, St
             found.push((level, t.code, value));
         }
     }
-    Ok(found)
+    Ok((level == 0).then_some(found))
 }
 
 /// A multileader's list names no multileader style, text style or block, and the reader puts a
@@ -1315,8 +1319,8 @@ fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Vec<(u8, i32, St
 /// Where the value read equals what the object's own `entget` list reads as, and the groups it
 /// is read from are the same in both lists, the caller changed nothing and the object's value
 /// stays. False when the change can't be made and is refused rather than dropped: `list` gives a
-/// style or block handle (340, 341, 343, 344) that `entget` did not, or asks for block content
-/// without naming a block.
+/// style or block handle (340, 341, 343, 344) that `entget` did not, asks for block content
+/// without naming a block, or leaves one of its blocks unclosed.
 fn keep_unlisted_mleader(
     ctx: &Ctx<'_>,
     list: &Value,
@@ -1331,8 +1335,10 @@ fn keep_unlisted_mleader(
     items.extend(groups_to_list(&tags));
     let own = Value::list(items);
     const HANDLES: [(u8, i32); 5] = [(0, 340), (1, 340), (1, 341), (0, 343), (0, 344)];
-    let given = mleader_groups(&own, &HANDLES)?;
-    if mleader_groups(list, &HANDLES)?.iter().any(|h| !given.contains(h)) {
+    let (Some(given), Some(listed)) = (mleader_groups(&own, &HANDLES)?, mleader_groups(list, &HANDLES)?) else {
+        return Ok(false);
+    };
+    if listed.iter().any(|h| !given.contains(h)) {
         return Ok(false);
     }
     let (_, _, cadcraft_doc::EntityKind::MLeader(base), _) = entity_from_list(ctx, &own)? else { return Ok(false) };

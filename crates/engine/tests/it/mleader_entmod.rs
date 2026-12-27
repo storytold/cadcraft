@@ -163,3 +163,50 @@ fn entmod_keeps_a_multileaders_block_and_attribute_values() {
     assert_eq!(lisp(&mut s, code), json!("0"));
     assert_eq!(last_mleader(&s), before);
 }
+
+/// `entmod` of the list after `edit` has run on it, as 1 (accepted) or 0.
+fn entmod_of_edited(edit: &str) -> (serde_json::Value, bool) {
+    let mut s = session();
+    s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    let before = last_mleader(&s);
+    let code = format!("(setq e (entget (entlast))) {edit} (if (entmod e) 1 0)");
+    let value = lisp(&mut s, &code);
+    (value, last_mleader(&s) == before)
+}
+
+/// Drops the first group `closer`, and gives every handle 340 after the context data another value.
+fn without_closer(closer: i32) -> String {
+    format!(
+        "(setq out nil gone nil after nil)
+        (foreach g e
+          (if (= (car g) 301) (setq after T))
+          (if (and after (= (car g) 340)) (setq g (cons 340 \"1F\")))
+          (if (and (not gone) (= (car g) {closer})) (setq gone T) (setq out (cons g out))))
+        (setq e (reverse out))"
+    )
+}
+
+#[test]
+fn entmod_refuses_a_leader_that_is_not_closed() {
+    assert_eq!(entmod_of_edited(&without_closer(303)), (json!("0"), true));
+}
+
+#[test]
+fn entmod_refuses_a_leader_line_that_is_not_closed() {
+    assert_eq!(entmod_of_edited(&without_closer(305)), (json!("0"), true));
+}
+
+#[test]
+fn entmod_refuses_a_leader_opened_inside_another() {
+    let edit = "(setq out nil)
+        (foreach g e
+          (setq out (cons g out))
+          (if (= (car g) 302) (setq out (cons g out))))
+        (setq e (reverse out))";
+    assert_eq!(entmod_of_edited(edit), (json!("0"), true));
+}
+
+#[test]
+fn entmod_refuses_a_context_that_is_not_closed() {
+    assert_eq!(entmod_of_edited(&without_closer(301)), (json!("0"), true));
+}
