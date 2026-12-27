@@ -82,17 +82,15 @@ pub(super) fn draw_radius_or_diameter(config: &DimConfig<'_>, g: &mut DimGeometr
     let placed = if d.user_text_pos { text_mid } else { tpos + u * (tw / 2.0 + gap) };
     let along = (placed - center).dot(u);
     let foot = center + u * along;
-    let is_inside = |p: Vec2| d.user_text_pos && p.dist(center) < r;
-    let aligned = !if is_inside(foot) { st.text_inside_horizontal } else { st.text_outside_horizontal };
-    let seat = seat_beside_line(config, placed, foot, u, (tw, tht)).filter(|_| aligned);
-    let seated = seat.is_some();
-    // Where the text is along the line.
-    let at = if seated { foot } else { tpos };
     // Text placed inside the circle (a dimension line location picked inside): the text
     // sits on the dimension line, which runs from the text out to the arrowhead (for a
     // diameter it spans the circle, broken around the text). DIMTIH turns it horizontal.
-    let inside = is_inside(at);
+    // Judged by where the text is, not by the point of the line under it: text dragged
+    // just outside the circle stays as DIMTOH says.
+    let inside = d.user_text_pos && text_mid.dist(center) < r;
     let horizontal = if inside { st.text_inside_horizontal } else { st.text_outside_horizontal };
+    let seat = seat_beside_line(config, placed, foot, u, (tw, tht)).filter(|_| !horizontal);
+    let seated = seat.is_some();
     if inside && seated {
         // Unbroken under the text.
         let from = along - tw / 2.0;
@@ -144,7 +142,7 @@ pub(super) fn draw_radius_or_diameter(config: &DimConfig<'_>, g: &mut DimGeometr
     }
     // The DIMCEN mark is drawn only when no dimension line runs inside the circle (text
     // outside without DIMTOFL), never with a line through the centre.
-    if !st.force_line_inside && at.dist(center) >= r {
+    if !st.force_line_inside && tpos.dist(center) >= r {
         draw_center_mark(g, st.center_mark, config.scale, center, r);
     }
     *text_angle_out = text_angle;

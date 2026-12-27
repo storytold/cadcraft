@@ -136,6 +136,23 @@ fn a_scaled_or_mirrored_dimension_keeps_its_text_above_the_line() {
 }
 
 #[test]
+fn text_just_outside_the_circle_beside_the_line_stays_horizontal() {
+    let (mut s, c) = metric();
+    s.execute("dimradius", &json!({ "handle": c, "at": [40, 30] })).unwrap();
+    let d = s.doc().unwrap();
+    let mut dm = last(&s).0;
+    // As a grip drag can leave it: outside the circle of radius 25, one unit beside the leader,
+    // though the point of the leader under it is inside.
+    let at = Vec2::new(0.8 * 24.99 - 0.6, 0.6 * 24.99 + 0.8);
+    dm.text_mid = at.to3(0.0);
+    // Horizontal outside the circle, aligned inside it.
+    let mut style = d.dim_style(&dm.style).cloned().unwrap();
+    style.text_outside_horizontal = true;
+    let g = cadcraft_engine::render::dimension_geometry(&dm, &style, 1.0);
+    assert!(g.text_angle.abs() < 1e-9 && g.text_pos.dist(at) < 1e-9, "{} {:?}", g.text_angle, g.text_pos);
+}
+
+#[test]
 fn a_fixed_text_height_is_cleared_and_turned_text_is_not_struck_through() {
     let (mut s, c) = metric();
     s.execute("style", &json!({ "name": "Standard", "height": 5 })).unwrap();
