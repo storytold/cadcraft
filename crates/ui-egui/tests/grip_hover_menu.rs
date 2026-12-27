@@ -139,3 +139,17 @@ fn the_cursor_can_go_from_a_midpoint_grip_down_to_its_menu() {
         assert!(menu_open(&h), "the menu closed {dy} points below the grip");
     }
 }
+
+#[test]
+fn no_details_card_on_a_grip_with_a_menu() {
+    let mut h = harness();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(h.state().canvas.hover_details().is_none());
+    // Along the segment, off every grip, the card comes back.
+    let on_line = screen(&h, Vec2::new(27.0, 50.0));
+    h.event(Event::PointerMoved(on_line));
+    wait(&mut h, 1.0);
+    assert!(h.state().canvas.hover_details().is_some(), "the card still shows away from grips");
+}
