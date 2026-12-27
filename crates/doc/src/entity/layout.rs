@@ -256,6 +256,18 @@ pub struct Table {
     /// unchanged ([`Table::kept_for`]) so that saving writes it back as read (#4178).
     #[serde(skip)]
     pub kept: Option<std::sync::Arc<KeptTable>>,
+    /// Where the rows and columns were when the table was read or made; `None`: where they are
+    /// now. Part of the table, so that each copy of it, one in a block editor too, has its own.
+    #[serde(skip)]
+    pub origin: Option<std::sync::Arc<GridOrigin>>,
+}
+
+/// Which row and column of a table each one was before; `None`: put in since. With one row taken
+/// out and another put in, their number doesn't say that the ones between have moved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridOrigin {
+    pub rows: Vec<Option<usize>>,
+    pub columns: Vec<Option<usize>>,
 }
 
 /// A table of another program's file as it was read: its own groups and its `*T` display block,
@@ -284,16 +296,30 @@ pub struct KeptTable {
     pub rows_in_xdict: bool,
 }
 
-/// Tables are equal when their models are: `kept` is what the file held beyond the model, so two
-/// tables that differ only in it compare equal (undo snapshots and document comparisons see the
-/// same table). It is not serialized either.
+/// Tables are equal when their models are and the same rows and columns have moved: `kept` is what
+/// the file held beyond the model, so two tables that differ only in it compare equal (undo
+/// snapshots and document comparisons see the same table). It is not serialized either.
 impl PartialEq for Table {
     fn eq(&self, other: &Self) -> bool {
-        self.same_model(other)
+        let moved = |t: &Table| t.origin.clone().filter(|_| !t.in_place());
+        self.same_model(other) && moved(self) == moved(other)
     }
 }
 
 impl Table {
+    /// Where the rows and columns were, to change it along with them: before they are.
+    pub fn origin_mut(&mut self) -> &mut GridOrigin {
+        let (rows, columns) = (self.row_heights.len(), self.col_widths.len());
+        let whole = || std::sync::Arc::new(GridOrigin { rows: (0..rows).map(Some).collect(), columns: (0..columns).map(Some).collect() });
+        std::sync::Arc::make_mut(self.origin.get_or_insert_with(whole))
+    }
+
+    /// Whether every row and column is where it was. Some can be missing at the end.
+    pub fn in_place(&self) -> bool {
+        let same = |v: &[Option<usize>]| v.iter().enumerate().all(|(i, was)| *was == Some(i));
+        self.origin.as_ref().is_none_or(|o| same(&o.rows) && same(&o.columns))
+    }
+
     /// Whether `self` and `other` agree in everything the model holds (not what was kept).
     pub fn same_model(&self, other: &Table) -> bool {
         self.insert == other.insert

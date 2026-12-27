@@ -8,8 +8,8 @@
 //! Saving compares the table with that ([`prepare`]). One that is as it was keeps its object. With
 //! as many rows and columns, the object gets what changed (texts, sizes, merged cells, styles, text
 //! heights) and keeps the rest: fields, blocks and formats of the cells, and the TABLEGEOMETRY
-//! object next to it as read. A table with other rows or columns goes without the objects: nothing
-//! says which of its old rows is which now.
+//! object next to it as read. A table with other rows or columns goes without the objects, also with
+//! as many as before when one was taken out and another put in ([`Table::in_place`]).
 //!
 //! The table's own text height is not in the object, as it is not in the table's groups: it scales
 //! the heights of the cells ([`Table::text_height`]), which both have before that. A height given
@@ -112,7 +112,7 @@ fn same_content(was: &Table, now: &Table) -> bool {
         && was.row_styles == now.row_styles
 }
 
-/// Whether each cell of `now` is the cell of `was` in the same row and column.
+/// Whether `now` has as many rows and columns as `was`.
 fn same_grid(was: &Table, now: &Table) -> bool {
     was.col_widths.len() == now.col_widths.len()
         && was.row_heights.len() == now.row_heights.len()
@@ -160,7 +160,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let mut records: Vec<(Handle, Handle)> = places.filter_map(|at| Some((at.record, geometry(&d.foreign, &idx, &at)?))).collect();
     let edited: Vec<(Handle, &KeptTable, &Table)> = entities(d)
         .filter_map(|e| match (&e.kind, d.foreign.tables.get(&e.handle)) {
-            (EntityKind::Table(now), Some(was)) if !same_content(&was.table, now) => Some((e.handle, was.as_ref(), now)),
+            (EntityKind::Table(now), Some(was)) if !now.in_place() || !same_content(&was.table, now) => Some((e.handle, was.as_ref(), now)),
             _ => None,
         })
         .collect();
@@ -175,7 +175,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let mut free = None;
     for (table, was, now) in edited {
         let Some(at) = place(f, &idx, table) else { continue };
-        let updated = if same_grid(&was.table, now) {
+        let updated = if now.in_place() && same_grid(&was.table, now) {
             let style = if was.table.style == now.style { None } else { style_reference(d, f, &mut free, &now.style) };
             object(f, &idx, at.content).and_then(|o| updated(&o.tags, was, now, style))
         } else {
@@ -280,7 +280,7 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
             shown.extend(content_fields(contents));
         } else {
             fields.extend(content_fields(contents));
-            new_contents = Some(content(&new.text, format(contents), *modern_values));
+            new_contents = Some(with_text(contents, &new.text, *modern_values));
         }
         if old.text_height != new.text_height {
             new_contents = Some(contents_with_height(new_contents.as_deref().unwrap_or(contents), new.text_height));
@@ -305,6 +305,7 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
         style_number(t.row_style(r)).or_else(of_place).unwrap_or(0)
     };
     for (r, end) in rows.iter().enumerate() {
+        // Its mark comes after its cells, whose texts can read like it.
         let Some(begin) = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "TABLEROW_BEGIN")) else { continue };
         let Some(i) = number_after(tags, begin, "TABLEROW_BEGIN") else { continue };
         let of_file = tags.get(i).and_then(|t| t.value.trim().parse::<i64>().ok()).is_some_and(|n| n > 3);
@@ -480,16 +481,51 @@ fn contents_with_height(contents: &[RawTag], height: Option<f64>) -> Vec<RawTag>
     out
 }
 
-/// The contents of a cell that shows `text`; `format`: how, when the cell had a format. `modern`:
-/// in the form of DXF 2007 and later. A cell without text has no contents, unless its content had
-/// a format of its own: that is for the next text, and goes with an empty one.
+/// The parts of a cell's `contents`, each a value, a field or a block with its format.
+fn parts(contents: &[RawTag]) -> Vec<&[RawTag]> {
+    let mut out = Vec::new();
+    let mut rest = contents;
+    let begins = |w: &[RawTag]| matches!(w, [a, b] if is(a, 302, "CONTENT") && is(b, 1, "CELLCONTENT_BEGIN"));
+    while let Some(start) = rest.windows(2).position(begins) {
+        let from = rest.get(start..).unwrap_or_default();
+        let end = from.iter().position(|t| is(t, 309, "FORMATTEDCELLCONTENT_END")).map_or(from.len(), |n| n + 1);
+        let (part, after) = from.split_at(end);
+        out.push(part);
+        rest = after;
+    }
+    out
+}
+
+/// A cell's `contents` with `text` in place of the values and fields that gave its text before.
+/// Blocks stay: the table does not know of them, so the cell does not show that it has one.
+fn with_text(contents: &[RawTag], text: &str, modern: bool) -> Vec<RawTag> {
+    let is_block = |part: &[RawTag]| part.get(2).is_some_and(|t| is(t, 90, "4"));
+    let parts = parts(contents);
+    let old = parts.iter().position(|part| !is_block(part));
+    let mut new = Some(content(text, old.and_then(|i| parts.get(i)).and_then(|part| format(part)), modern));
+    let mut kept: Vec<Vec<RawTag>> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if is_block(part) {
+            kept.push(part.to_vec());
+        } else if Some(i) == old {
+            kept.extend(new.take());
+        }
+    }
+    kept.extend(new);
+    kept.retain(|part| !part.is_empty());
+    std::iter::once(raw(95, kept.len())).chain(kept.into_iter().flatten()).collect()
+}
+
+/// The content of a cell that shows `text`; `format`: how, when the cell had a format. `modern`:
+/// in the form of DXF 2007 and later. A cell without text has none, unless its content had a format
+/// of its own: that is for the next text, and goes with an empty one.
 fn content(text: &str, format: Option<&[RawTag]>, modern: bool) -> Vec<RawTag> {
     // Its first group is the mark, the second its flags (170).
     let own_format = format.and_then(|f| f.get(1)).is_some_and(|t| t.code == 170 && t.value.trim() != "0");
     if text.is_empty() && !own_format {
-        return vec![raw(95, 0)];
+        return Vec::new();
     }
-    let mut out = vec![raw(95, 1), raw(302, "CONTENT"), raw(1, "CELLCONTENT_BEGIN"), raw(90, 1), raw(300, "VALUE")];
+    let mut out = vec![raw(302, "CONTENT"), raw(1, "CELLCONTENT_BEGIN"), raw(90, 1), raw(300, "VALUE")];
     if modern {
         out.push(raw(93, 0));
     }

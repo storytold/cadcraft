@@ -823,3 +823,74 @@ fn a_scaled_table_is_scaled_once() {
         assert!(!heights.is_empty() && heights.iter().all(|h| *h == 0.5), "{name}: {heights:?}");
     }
 }
+
+/// The kind of each content in the object: 1 a value, 2 a field, 4 a block.
+fn kinds(d: &Drawing) -> Vec<&str> {
+    numbers(d, "CELLCONTENT_BEGIN")
+}
+
+#[test]
+fn a_block_next_to_a_text_stays_when_the_text_changes() {
+    // The block DOOR before the red text beta, in one cell.
+    let block = [
+        (302, "CONTENT"),
+        (1, "CELLCONTENT_BEGIN"),
+        (90, "4"),
+        (340, "F0002"),
+        (91, "0"),
+        (309, "CELLCONTENT_END"),
+        (1, "FORMATTEDCELLCONTENT_BEGIN"),
+        (170, "0"),
+        (309, "FORMATTEDCELLCONTENT_END"),
+    ];
+    for color in [None, Some("1")] {
+        let mut d = reopened();
+        if let Some(color) = color {
+            d = colored(d, "beta", color);
+        }
+        let beta = value("beta");
+        let mut d = with_groups(d, &[&[(95, "1")], &beta[..]].concat(), &[&[(95, "2")], &block[..], &beta[..]].concat());
+        d.blocks.insert("DOOR".into(), std::sync::Arc::new(cadcraft_doc::Block::new("DOOR")));
+        std::sync::Arc::make_mut(&mut d.foreign).targets.insert(cadcraft_doc::Handle(0xF0002), ("BLOCK_RECORD".into(), "DOOR".into()));
+        let d = saved(&d);
+        assert_eq!((kinds(&d), texts(&d)), (vec!["1", "4", "1", "1", "1"], vec!["alpha", "beta", "gamma", "delta"]));
+        let with = |text: &str| {
+            let mut d = d.clone();
+            edit(&mut d, |t| t.cells[0][1].text = text.into());
+            d
+        };
+        let red = |d: &Drawing| content(d).iter().filter(|t| t.code == 62 && t.value == "1").count();
+        let new = with("NEW");
+        for back in [saved(&new), again(&new, "table.dwg")] {
+            assert_eq!(kinds(&back), ["1", "4", "1", "1", "1"], "{color:?}");
+            assert_eq!(contents(&back), [["alpha"], ["NEW"], ["gamma"], ["delta"]], "{color:?}");
+            assert_eq!(red(&back), red(&d), "{color:?}");
+        }
+        // Without text the block is alone, or next to the format for the next text.
+        let empty = saved(&with(""));
+        let left: &[&str] = if color.is_some() { &["1", "4", "1", "1", "1"] } else { &["1", "4", "1", "1"] };
+        assert_eq!((kinds(&empty), red(&empty)), (left.to_vec(), red(&d)), "{color:?}");
+        assert_eq!(texts(&empty), ["alpha", "", "gamma", "delta"], "{color:?}");
+        let counts: Vec<usize> = content(&empty).iter().filter(|t| t.code == 95).map(|t| t.value.parse().unwrap()).collect();
+        assert_eq!(counts, [1, left.len() - 3, 1, 1], "{color:?}");
+        // Nothing shows that the block is there, so a new text doesn't take its place.
+        let mut again = empty;
+        edit(&mut again, |t| t.cells[0][1].text = "more".into());
+        let back = saved(&again);
+        assert_eq!((kinds(&back), red(&back)), (vec!["1", "4", "1", "1", "1"], red(&d)), "{color:?}");
+        assert_eq!(contents(&back), [["alpha"], ["more"], ["gamma"], ["delta"]], "{color:?}");
+    }
+}
+
+/// The mark of a row comes after its cells.
+#[test]
+fn a_row_with_a_text_like_its_mark_gets_its_style() {
+    for column in [0, 1] {
+        let mut d = reopened();
+        edit(&mut d, |t| t.cells.iter_mut().for_each(|row| row[column].text = "TABLEROW_BEGIN".into()));
+        let mut d = saved(&d);
+        assert_eq!(numbers(&d, "TABLEROW_BEGIN"), ["1", "2"]);
+        edit(&mut d, |t| t.row_styles = vec!["Header".into(), "Title".into()]);
+        assert_eq!(numbers(&saved(&d), "TABLEROW_BEGIN"), ["2", "1"], "column {column}");
+    }
+}

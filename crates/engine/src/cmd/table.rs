@@ -378,6 +378,7 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect();
         let mut styles = row_style_names(t);
+        t.origin_mut().rows.insert(r, None);
         t.row_heights.insert(r, h);
         t.cells.insert(r, vec![TableCell::default(); t.col_widths.len()]);
         if r < t.row_styles.len() {
@@ -420,6 +421,7 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let mut styles = row_style_names(t);
         styles.remove(r);
+        t.origin_mut().rows.remove(r);
         t.row_heights.remove(r);
         t.cells.remove(r);
         if r < t.row_styles.len() {
@@ -454,6 +456,7 @@ fn run_insert_col(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })
             .collect();
+        t.origin_mut().columns.insert(c, None);
         t.col_widths.insert(c, w);
         for row in &mut t.cells {
             row.insert(c.min(row.len()), TableCell::default());
@@ -491,6 +494,7 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
                 a.push((ar, ac, rs, cs));
             }
         }
+        t.origin_mut().columns.remove(c);
         t.col_widths.remove(c);
         for row in &mut t.cells {
             if c < row.len() {
