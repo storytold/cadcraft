@@ -20,6 +20,7 @@ scripts and the JSON command forms in [customization.md](customization.md).
 | Outputs that replace an input | `convert IN OUT` and `run FILE… --save OUT` / `--export OUT` refuse an OUT that is the same file as an input (any spelling or symlink of it): usage error, exit 2, nothing opened or written. `--in-place` allows it for drawings, never for the `--commands` or `--params-file` input (those are always refused). A save a script or `--cmd` runs is the engine's. |
 | Values starting with `-` | Written with `=`: `--window=-10,-10,10,10`, `--export=-plan.png`. |
 | SVG background | `--background white\|transparent` (and `PLOT` / `EXPORT`'s `background` option) controls the SVG page background only. `transparent` omits the full-page white rectangle; opaque drawing entities such as `WIPEOUT` still paint white as before. |
+| Empty SVG | If model space contains entities but the SVG has no drawing geometry, `convert` and `run --export` warn on stderr and name the output file. A successful write still exits 0. Geometry outside the selected window counts because the SVG viewer clips it. A frameless wipeout's white mask is not drawing geometry: a mask-only page looks blank and earns the warning. |
 | Paths | Read as given, including names that aren't valid Unicode. The engine opens files by text name, so such a name is reported as an error (exit 1) where a drawing is opened; an output takes any name whose extension is ASCII. |
 | Completions and man pages | The Linux packages install them. To generate them yourself: `cargo run -p cadcraft-cli --example man-and-completions -- <out-dir>`. |
 
@@ -64,7 +65,8 @@ An entry may carry `"as": "name"` to remember the last object handle the command
 together on one entry. Binding names use the same rule as parameter names (the entry index is
 reported on a bad name); `as` names cannot be redefined, and `append_to` may only extend a group,
 not a single `as` binding. Both need the command to return at least one handle: a command that
-returns none is a runtime error (exit 1) naming the entry and binding.
+returns none is a runtime error (exit 1) naming the entry and binding. Both also take handles
+from a command that only reports on objects, such as `properties`, which leaves `{last}` as it was.
 
 A later `params` string whose entire value is `{ref:name}` is replaced at run time: by the handle
 string for an `as` binding, or by a JSON array of handles for an `append_to` group, so it can feed

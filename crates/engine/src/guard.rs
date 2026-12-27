@@ -58,6 +58,16 @@ impl Interactive for Guarded {
         self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.picks_raw_vertex())).unwrap_or(false)
     }
 
+    fn exclusive_undo_batch(&self) -> bool {
+        if self.broken.get().is_some() {
+            return true;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.exclusive_undo_batch())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in undo batch"));
+            true
+        })
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
@@ -85,6 +95,9 @@ impl Interactive for Guarded {
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))
+    }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.adopt_clipboard(s))).unwrap_or(false)
     }
     fn cancelled(&mut self, s: &mut Session) {
         if self.broken.get().is_none()
@@ -193,6 +206,23 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.image_adjust())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        if self.broken.get().is_some() {
+            return;
+        }
+        if catch_unwind(AssertUnwindSafe(|| self.inner.set_image_adjust(set))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
     fn array_live(&self) -> Option<crate::ArrayLive> {
         if self.broken.get().is_some() {
             return None;
@@ -242,6 +272,15 @@ impl Interactive for Guarded {
         catch_unwind(AssertUnwindSafe(|| self.inner.array_pick_center())).unwrap_or_else(|_| {
             self.broken.set(Some("panic in prompt"));
             false
+        })
+    }
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.viewport_edit_target())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
         })
     }
 }

@@ -111,6 +111,301 @@ fn line_enters(g: &DimGeometry, b: &cadcraft_geom::Bounds2) -> bool {
     g.lines_of(LineRole::Dim).flat_map(|l| l.windows(2)).any(|w| (0..=2000).any(|i| inside(w[0] + (w[1] - w[0]) * (f64::from(i) / 2000.0))))
 }
 
+#[test]
+fn placed_number_breaks_the_line_at_the_number() {
+    let horizontal = lin((0.0, 0.0), (32.0, 0.0), (16.0, 4.0), 0.0);
+    let slope = Dimension { kind: DimKind::Aligned, ..lin((0.0, 0.0), (24.0, 18.0), (-3.0, 4.0), 0.0) };
+    for (mut d, at) in [(horizontal, (9.0, 4.0)), (slope, (5.0, 10.0))] {
+        d.user_text_pos = true;
+        d.text_mid = Vec3::new(at.0, at.1, 0.0);
+        let g = dimension_geometry(&d, &st_with(|s| s.text_inside_horizontal = true), 1.0);
+        let ink = bbox(&g.text);
+        assert!(!line_enters(&g, &ink), "line crosses digits at {at:?}");
+        let (a, b) = g.dim_axis.unwrap();
+        let u = (b - a).normalized();
+        // The line still runs up to both sides of the label, including the unused midpoint.
+        for point in [a.mid(g.text_pos), a.mid(b), g.text_pos.mid(b)] {
+            assert!(
+                g.lines_of(LineRole::Dim).flat_map(|l| l.windows(2)).any(|w| { (w[0] - point).dot(u) * (w[1] - point).dot(u) <= 0.0 }),
+                "missing line at {point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn placed_number_clear_of_the_line_leaves_it_whole() {
+    for above in [0, 1] {
+        let st = st_with(|s| s.text_above = above);
+        let mut d = lin((0.0, 0.0), (32.0, 0.0), (16.0, 4.0), 0.0);
+        d.user_text_pos = true;
+        d.text_mid = Vec3::new(9.0, 6.0, 0.0);
+        if above == 1 {
+            st.follow_text(&mut d, 1.0);
+        }
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert!(bbox(&g.text).min.y > d.defpt.y);
+        assert!(g.lines_of(LineRole::Dim).any(|l| l.iter().any(|p| p.x < d.text_mid.x) && l.iter().any(|p| p.x > d.text_mid.x)));
+    }
+}
+
+#[test]
+fn placed_number_on_axis_respects_above_line_style() {
+    // The anchor can still be on the axis when a style changes after placement.
+    for (end, normal) in [((80.0, 0.0), Vec2::Y), ((64.0, 48.0), Vec2::new(-0.6, 0.8))] {
+        let mut d = lin((0.0, 0.0), end, (0.0, 0.0), 0.0);
+        if end.1 != 0.0 {
+            d.kind = DimKind::Aligned;
+        }
+        let axis = Vec2::new(end.0, end.1).normalized();
+        let st = DimStyle::iso25();
+        let auto = dimension_geometry(&d, &st, 1.0);
+        assert!(auto.text_pos.dot(normal) > 0.0);
+        for distance in [40.0, 20.0] {
+            d.user_text_pos = true;
+            d.text_mid = Vec3::new(axis.x * distance, axis.y * distance, 0.0);
+            let g = dimension_geometry(&d, &st, 1.0);
+            assert!((g.text_pos.dot(axis) - distance).abs() < 1e-8);
+            assert!(!g.text.is_empty() && g.text.iter().flatten().all(|p| p.dot(normal) > 0.0), "digits at {:?}", g.text_pos);
+            assert!((g.text_pos - auto.text_pos).dot(normal).abs() < 1e-8);
+            for drawing in [&auto, &g] {
+                assert!(drawing.lines_of(LineRole::Dim).any(|l| l[0].dot(axis) < distance && l.last().unwrap().dot(axis) > distance));
+            }
+        }
+    }
+}
+
+#[test]
+fn placed_number_already_above_the_line_is_not_lifted_twice() {
+    let mut d = lin((0.0, 0.0), (80.0, 0.0), (40.0, 10.0), 0.0);
+    d.user_text_pos = true;
+    d.text_mid = Vec3::new(20.0, 16.0, 0.0);
+    let st = DimStyle::iso25();
+    for follow in [false, true] {
+        if follow {
+            st.follow_text(&mut d, 1.0);
+        }
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(bbox(&g.text).min.y > d.defpt.y);
+    }
+}
+
+fn placed_at(y: f64, text: &str) -> Dimension {
+    Dimension { user_text_pos: true, text_mid: Vec3::new(20.0, y, 0.0), text: text.into(), ..lin((0.0, 0.0), (80.0, 0.0), (40.0, 10.0), 0.0) }
+}
+
+fn runs_under(g: &DimGeometry, x: f64) -> bool {
+    g.lines_of(LineRole::Dim).flat_map(|l| l.windows(2)).any(|w| (w[0].x - x) * (w[1].x - x) < 0.0)
+}
+
+#[test]
+fn placed_number_on_coincident_feet_ignores_ticks() {
+    let d = zero_projection();
+    let st = DimStyle { tick_size: 2.0, dim_line_extend: 0.0, ..DimStyle::iso25() };
+    let g = dimension_geometry(&d, &st, 1.0);
+    assert_eq!(g.lines_of(LineRole::Dim).count(), 2);
+    assert_eq!(g.text_pos, d.text_mid.xy());
+}
+
+fn zero_projection() -> Dimension {
+    Dimension { user_text_pos: true, text_mid: Vec3::new(0.5, 20.0, 0.0), text: "0".into(), ..lin((0.0, 0.0), (0.0, 10.0), (0.0, 20.0), 0.0) }
+}
+
+#[test]
+fn placed_number_on_coincident_feet_clears_arrow_stubs() {
+    let d = zero_projection();
+    for text_above in [0, 1] {
+        let g = dimension_geometry(&d, &DimStyle { text_above, ..DimStyle::iso25() }, 1.0);
+        assert!(!line_enters(&g, &bbox(&g.text)));
+        assert!(runs_under(&g, -4.0) && runs_under(&g, 4.0));
+        assert_eq!(g.text_pos.x, d.text_mid.x);
+        assert_eq!(g.text_pos.y > d.defpt.y, text_above == 1);
+    }
+}
+
+// The right arrow stub spans x = 0.3 to 0.66 at y = 10.
+fn short_dimension(text: &str, x: f64, y: f64) -> (Dimension, DimStyle) {
+    let d = Dimension { user_text_pos: true, text_mid: Vec3::new(x, y, 0.0), text: text.into(), ..lin((0.0, 0.0), (0.3, 0.0), (0.0, 10.0), 0.0) };
+    let st = DimStyle { arrow_size: 0.18, force_line_inside: false, suppress_dim1: true, text_above: 0, ..DimStyle::iso25() };
+    (d, st)
+}
+
+fn short_zero(x: f64, font: TextFont, text_fill: u8) -> DimGeometry {
+    let (d, mut st) = short_dimension("0", x, 10.0);
+    st.text_fill = text_fill;
+    dimension_geometry_with(&d, &st, 1.0, &DimText { font, ..Default::default() })
+}
+
+#[test]
+fn placed_number_clears_a_stub_along_a_stroke_but_leaves_a_parallel_one_alone() {
+    // The bar of the 7, its second stroke, is half the height above its centre.
+    let (mut d, mut st) = short_dimension("7", 0.7, 10.0 - 2.5 / 2.0);
+    st.text_fill = 1;
+    let masked = dimension_geometry(&d, &st, 1.0);
+    let stub = masked.lines_of(LineRole::Dim).next().unwrap();
+    let bar = cadcraft_geom::Line::new(masked.text[1][0], masked.text[1][1]);
+    assert!(stub.iter().all(|p| bar.dist(*p) < 1e-9));
+    st.text_fill = 0;
+    assert!(dimension_geometry(&d, &st, 1.0).lines_of(LineRole::Dim).next().is_none());
+    d.text_mid.y += 0.001;
+    assert!(runs_under(&dimension_geometry(&d, &st, 1.0), 0.5));
+}
+
+#[test]
+fn placed_number_clears_ink_inside_a_duplicated_contour() {
+    let (d, st) = short_dimension("●", 0.48, 10.0);
+    let font = DimText { font: TextFont::resolve(crate::tests::fixture_font()), ..Default::default() };
+    let g = dimension_geometry_with(&d, &st, 1.0, &font);
+    assert_eq!(g.text_glyphs[0].len(), 2);
+    assert!(g.lines_of(LineRole::Dim).next().is_none());
+}
+
+#[test]
+fn placed_number_clears_only_the_drawn_parts_of_an_outlined_zero() {
+    use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, TextStyle};
+    let mut doc = Drawing::new_metric();
+    let (mut d, mut st) = short_dimension("0", -0.85, 10.0);
+    d.style = "Stub".into();
+    st.name = d.style.clone();
+    st.text_style = "Ring".into();
+    doc.text_styles.push(TextStyle { name: st.text_style.clone(), font: crate::tests::fixture_font().into(), ..Default::default() });
+    doc.dim_styles.push(st);
+    let is_stub = |a: Vec2, b: Vec2| a.dist(Vec2::new(0.3, 10.0)) < 1e-9 && b.dist(Vec2::new(0.66, 10.0)) < 1e-9;
+    let draws_stub = |doc: &Drawing, d: &Dimension, fill| {
+        let entity = Entity::new(Handle(1), EntityKind::Dimension(d.clone()));
+        let list = crate::build_entities_in_viewport(doc, [&entity], &crate::Options { fill, ..Default::default() }, &[]);
+        list.prims.iter().any(|p| matches!(list.points(p), [a, b] if is_stub(*a, *b)))
+    };
+    assert!(!draws_stub(&doc, &d, true));
+    assert!(draws_stub(&doc, &d, false));
+    doc.header.set_i64("TEXTFILL", 0);
+    assert!(draws_stub(&doc, &d, true));
+    assert!(runs_under(&crate::dimension_in(&doc, &d), 0.5));
+    // A saved block will be drawn with filled text on reopen.
+    let block = crate::dim_block_entities(&doc, &d, "0", false);
+    assert!(!block.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if is_stub(l.a.xy(), l.b.xy()))));
+    // Move the outline itself across the stub.
+    d.text_mid.x = -0.4;
+    assert!(!draws_stub(&doc, &d, true));
+    // TEXTFILL leaves the background enabled. A no-fill preview removes it.
+    d.overrides.insert("textFill".into(), 1.into());
+    assert!(draws_stub(&doc, &d, true));
+    assert!(!draws_stub(&doc, &d, false));
+}
+
+#[test]
+fn placed_number_clears_a_stub_inside_filled_ink_unless_masked() {
+    let font = TextFont::resolve(crate::tests::fixture_font());
+    let masked = short_zero(-0.85, font.clone(), 1);
+    let stub = masked.lines_of(LineRole::Dim).next().unwrap();
+    assert!(!masked.text_fill.is_empty());
+    let zero = &masked.text_glyphs[0];
+    assert_eq!(zero.len(), 2);
+    for p in stub {
+        assert!(cadcraft_geom::point_in_polygon(&zero[0], *p));
+        assert!(!cadcraft_geom::point_in_polygon(&zero[1], *p));
+    }
+    let visible = short_zero(-0.85, font, 0);
+    assert!(visible.lines_of(LineRole::Dim).next().is_none());
+}
+
+#[test]
+fn placed_number_keeps_a_stub_in_the_hole_of_a_truetype_zero() {
+    let g = short_zero(0.48, TextFont::resolve(crate::tests::fixture_font()), 0);
+    assert_eq!(g.text_glyphs[0].len(), 2);
+    assert!(runs_under(&g, 0.31) && runs_under(&g, 0.65));
+}
+
+#[test]
+fn placed_number_keeps_a_stub_inside_a_stroke_font_zero() {
+    let g = short_zero(0.48, TextFont::Stroke, 0);
+    assert!(g.text_glyphs.is_empty());
+    assert!(line_enters(&g, &bbox(&g.text)));
+    assert!(runs_under(&g, 0.31) && runs_under(&g, 0.65));
+}
+
+#[test]
+fn placed_number_with_a_background_keeps_its_position_and_line() {
+    let d = placed_at(10.0, "");
+    for text_fill in [1, 2] {
+        let g = dimension_geometry(&d, &DimStyle { text_fill, ..DimStyle::iso25() }, 1.0);
+        assert!(!g.text_fill.is_empty());
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(runs_under(&g, 20.0));
+    }
+}
+
+#[test]
+fn placed_number_over_a_missing_piece_of_line_stays_put() {
+    let mut d = placed_at(10.0, "");
+    let st = DimStyle::iso25();
+    let half = dimension_geometry(&d, &DimStyle { suppress_dim1: true, ..st.clone() }, 1.0);
+    assert_eq!(half.text_pos, d.text_mid.xy());
+    d.marks.breaks.push(cadcraft_doc::DimBreak { at: d.text_mid, size: 12.0, ..Default::default() });
+    assert_eq!(dimension_geometry(&d, &st, 1.0).text_pos, d.text_mid.xy());
+}
+
+#[test]
+fn placed_number_between_paragraphs_needs_neither_lift_nor_gap() {
+    let d = placed_at(10.0, r"<>\P25");
+    for text_above in [0, 1] {
+        let g = dimension_geometry(&d, &DimStyle { text_above, ..DimStyle::iso25() }, 1.0);
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(runs_under(&g, 20.0));
+    }
+}
+
+#[test]
+fn placed_number_gap_fits_only_the_crossed_paragraph() {
+    let d = placed_at(8.0, r"<>\P12345678");
+    let g = dimension_geometry(&d, &DimStyle { text_above: 0, ..DimStyle::iso25() }, 1.0);
+    let (upper, lower): (Vec<_>, Vec<_>) = g.text.iter().cloned().partition(|s| s[0].y > d.text_mid.y);
+    assert!(!line_enters(&g, &bbox(&upper)));
+    assert!(runs_under(&g, bbox(&lower).min.x) && runs_under(&g, bbox(&lower).max.x));
+    let lifted = dimension_geometry(&d, &DimStyle::iso25(), 1.0);
+    assert!(bbox(&lifted.text).min.y > d.defpt.y && runs_under(&lifted, 20.0));
+}
+
+#[test]
+fn placed_number_gap_clears_the_drawn_upper_tolerance() {
+    let st = DimStyle { text_above: 4, tolerance: true, tol_plus: 0.2, tol_minus: 0.1, ..DimStyle::iso25() };
+    let mut d = placed_at(10.0, "");
+    st.follow_text(&mut d, 1.0);
+    let g = dimension_geometry(&d, &st, 1.0);
+    let upper: Vec<_> = g.text.iter().filter(|s| s.iter().any(|p| p.y > d.defpt.y)).cloned().collect();
+    let b = bbox(&upper);
+    assert!(b.min.y < d.defpt.y && b.max.y > d.defpt.y);
+    assert!(!line_enters(&g, &b));
+    assert!(runs_under(&g, 5.0) && runs_under(&g, 60.0));
+}
+
+#[test]
+fn placed_number_clears_alternate_unit_brackets_at_automatic_height() {
+    for text_above in [2, 3] {
+        let st = DimStyle { text_above, alt: true, alt_factor: 0.03937, alt_decimals: 3, ..DimStyle::iso25() };
+        let auto = dimension_geometry(&lin((0.0, 0.0), (80.0, 0.0), (40.0, 10.0), 0.0), &st, 1.0);
+        let d = placed_at(auto.text_pos.y, "");
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert_eq!(g.text_pos, d.text_mid.xy());
+        assert!(!line_enters(&g, &bbox(&g.text)), "DIMTAD {text_above}");
+        assert!(runs_under(&g, 5.0) && runs_under(&g, 60.0));
+    }
+}
+
+#[test]
+fn placed_number_lifts_alternate_unit_brackets_clear_like_automatic_text() {
+    let st = DimStyle { alt: true, alt_factor: 0.03937, alt_decimals: 3, ..DimStyle::iso25() };
+    let mut d = placed_at(10.0, "");
+    st.follow_text(&mut d, 1.0);
+    let g = dimension_geometry(&d, &st, 1.0);
+    d.user_text_pos = false;
+    let auto = dimension_geometry(&d, &st, 1.0);
+    assert!(bbox(&auto.text).min.y > d.defpt.y);
+    assert!(bbox(&g.text).min.y > d.defpt.y);
+    assert!((g.text_pos.y - auto.text_pos.y).abs() < 1e-8 && runs_under(&g, 20.0));
+}
+
 /// #2768: horizontal `\X` text on a vertical or sloped dimension line: both parts lie on the line,
 /// which leaves them out and goes on past them.
 #[test]
@@ -745,6 +1040,102 @@ fn text_that_does_not_fit_follows_dimtmove_1() {
 }
 
 #[test]
+fn dimtmove_1_leader_lands_along_the_text() {
+    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style, on every side of the points and
+    // measured from either end. The leader's corner is as far from the dimension line as DIMTMOVE 2
+    // puts the text and 0.3 of that along the way the text reads, whichever point is first; from
+    // there it runs along the text.
+    let gap = 0.0008 * 50.0;
+    let text_box = 1.2 * 0.0025 * 50.0;
+    let style = |text_move: u8, text_above: u8| {
+        st_with(|s| {
+            s.scale = 50.0;
+            s.text_height = 0.0025;
+            s.text_gap = 0.0008;
+            s.arrow_size = 0.0015;
+            s.arrow_block = "_ArchTick".into();
+            s.ext_extend = 0.0015;
+            s.text_above = text_above;
+            s.text_inside_horizontal = false;
+            s.text_outside_horizontal = false;
+            s.decimals = 2;
+            s.text_move = text_move;
+        })
+    };
+    let up = std::f64::consts::FRAC_PI_2;
+    let cases = [
+        ("line right", (0.0, 0.10), (0.30, 0.0), up, Vec2::new(0.30, 0.05)),
+        ("line left", (0.0, 0.10), (-0.30, 0.0), up, Vec2::new(-0.30, 0.05)),
+        ("line below", (0.10, 0.0), (0.0, -0.30), 0.0, Vec2::new(0.05, -0.30)),
+        ("line above", (0.10, 0.0), (0.0, 0.30), 0.0, Vec2::new(0.05, 0.30)),
+    ];
+    for (name, far, line, rotation, middle) in cases {
+        for (order, p1, p2) in [("in order", (0.0, 0.0), far), ("swapped", far, (0.0, 0.0))] {
+            for text_above in [0, 1] {
+                let case = format!("{name}, points {order}, DIMTAD {text_above}");
+                let d = lin(p1, p2, line, rotation);
+                let over = dimension_geometry(&d, &style(2, text_above), 50.0).text_pos - middle;
+                let g = dimension_geometry(&d, &style(1, text_above), 50.0);
+                let reading = Vec2::from_angle(rotation);
+                let top = reading.perp();
+                let corner = middle + over + reading * (0.3 * over.len());
+                let same =
+                    |got: Vec2, expected: Vec2, what: &str| assert!(got.dist(expected) < 1e-9, "{case}, {what}: {got:?}, expected {expected:?}");
+                // The pieces off the dimension line: the way out to the corner and the landing.
+                let on_line = |p: &Vec2| (*p - middle).dot(over).abs() < 1e-9;
+                let leader: Vec<_> = g.lines_of(LineRole::Dim).filter(|l| !l.iter().all(on_line)).collect();
+                let [out, landing] = leader[..] else { panic!("{case}: a leader and its landing, not {leader:?}") };
+                same(out[0], middle, "the leader's start");
+                same(out[1], corner, "the leader's corner");
+                same(landing[0], corner, "the landing's start");
+                let ink = bbox(&g.text);
+                let (starts, ends) = ((ink.min - landing[1]).dot(reading), (ink.max - landing[1]).dot(reading));
+                if text_above == 0 {
+                    same(landing[1], corner + reading * (2.0 * gap), "the landing's end");
+                    assert!((g.text_pos - corner).dot(top).abs() < 1e-9 && starts > 0.0, "{case}: the text follows the landing: {:?}", g.text_pos);
+                } else {
+                    same(g.text_pos, landing[0].mid(landing[1]) + top * (gap + text_box / 2.0), "the text over the landing's middle");
+                    assert!(ends < 0.0 && (ink.min - corner).dot(reading) > 0.0, "{case}: the landing runs under all of the text");
+                }
+                assert!(
+                    g.lines_of(LineRole::Dim).flatten().all(|p| !on_line(p) || p.dist(middle) < 0.05 + 1e-9),
+                    "{case}: nothing carries the line out"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dimtmove_1_leader_lands_only_where_it_was_measured() {
+    // #2513: with ticks on AutoCAD draws no such landing, and it was not measured for framed or
+    // turned text. Their leader stays one piece.
+    let plain = lin((0.0, 0.0), (0.5, 0.0), (0.0, 5.0), 0.0);
+    let turned = Dimension { text_rotation: 0.6, ..plain.clone() };
+    let mut inspected = plain.clone();
+    inspected.marks.inspect = Some(Default::default());
+    let style = |change: &dyn Fn(&mut DimStyle)| {
+        st_with(|s| {
+            s.text_move = 1;
+            s.text_above = 1;
+            change(s);
+        })
+    };
+    let in_one_piece = |d: &Dimension, st: DimStyle| {
+        let g = dimension_geometry(d, &st, 1.0);
+        let from_line = |l: &&Vec<Vec2>| l.iter().any(|p| (p.y - 5.0).abs() > 1e-9) && g.text_leader.is_some_and(|(a, _)| l[0].dist(a) < 1e-9);
+        let out: Vec<_> = g.lines_of(LineRole::Dim).filter(from_line).collect();
+        assert_eq!(out.len(), 1, "one leader: {out:?}");
+        g.text_leader.is_some_and(|(_, end)| out[0][1].dist(end) < 1e-9)
+    };
+    assert!(!in_one_piece(&plain, style(&|_| {})), "plain text has a landing after the leader's corner");
+    assert!(in_one_piece(&plain, style(&|s| s.tick_size = 0.1)), "DIMTSZ");
+    assert!(in_one_piece(&plain, style(&|s| s.text_gap = -s.text_gap)), "framed by DIMGAP");
+    assert!(in_one_piece(&inspected, style(&|_| {})), "framed by DIMINSPECT");
+    assert!(in_one_piece(&turned, style(&|_| {})), "turned text");
+}
+
+#[test]
 fn tolerance_and_limits() {
     let d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
     let sym = dimension_geometry(
@@ -949,26 +1340,102 @@ fn jogged_radius_with_nan_radius_draws_no_lines() {
     assert!(g.lines.is_empty() && g.fills.is_empty(), "{:?}", g.lines);
 }
 
-/// #1645: the MTEXT contents give back the dimension's text when decoded, with the diameter
-/// sign as `%%c` (no SHX font has U+2300) and a `%` that would start a code escaped.
+/// #1645, #2854: the block's and EXPLODE's MTEXT contents are the formatted text the dimension
+/// is drawn from, so stacks and height codes stay, with a typed diameter sign as `%%c` (no SHX
+/// font has U+2300) and a lone `%` before it escaped. `%%` codes already there are kept, and the
+/// contents read back as the text the dimension shows.
 #[test]
-fn mtext_contents_write_the_diameter_sign_as_a_code() {
-    let with = |v: &str| DimGeometry { value: v.into(), ..DimGeometry::default() };
-    for (value, contents) in [
+fn mtext_contents_keep_the_formatting_and_write_the_diameter_sign_as_a_code() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    for (mtext, contents) in [
         ("⌀60", "%%c60"),
+        ("%%c60", "%%c60"),
         ("2x ⌀8.5 THRU", "2x %%c8.5 THRU"),
         ("R3.0", "R3.0"),
-        ("36.9° ±0.1", "36.9° ±0.1"),
+        ("36.9%%d %%p0.1", "36.9%%d %%p0.1"),
         ("50%", "50%"),
         ("5%⌀6", "5%%%%%c6"),
-        ("%%", "%%%%"),
+        ("%%%%%%", "%%%%%%"),
+        ("%%⌀6", "%%%%%%%%c6"),
+        // A `%` before a group that holds the sign: the group's braces go, so the `%` must not
+        // meet the sign's `%%c` (it read `%c6`).
+        ("%{⌀}6", "%%%{%%c}6"),
+        ("%%{⌀}6", "%%%%%%{%%c}6"),
+        ("5%{\\H0.7x;⌀}", "5%%%{\\H0.7x;%%c}"),
+        // An escaped brace is text, not a group; a `%` before it or before a group that holds no
+        // code or sign stays as it is.
+        ("%\\{⌀", "%\\{%%c"),
+        ("50%{\\H0.7x;6}", "50%{\\H0.7x;6}"),
+        ("50%%", "50%%"),
+        (r"10\S+0.1^-0.1;", r"10\S+0.1^-0.1;"),
+        (r"2,81{\H0.7x;\S5^ ;}", r"2,81{\H0.7x;\S5^ ;}"),
         ("", ""),
     ] {
-        let g = with(value);
-        assert_eq!(g.mtext_contents(), contents, "{value:?}");
-        assert_eq!(decode_value(&g.mtext_contents()), value, "{value:?} reads back");
-        assert!(!g.mtext_contents().contains('⌀'));
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert!(!written.contains('⌀'));
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
     }
+}
+
+/// The codes read as `craft_dxf::mtext_tokens` reads them, as `plain_mtext` shows them: a stack's
+/// argument is text, so a typed sign in it is written as a code, and an unknown code is shown as
+/// typed, so a sign after it is still a sign; an argument code and the underline and overline codes
+/// hide what they take, and the sign in an argument is not shown and not written.
+#[test]
+fn mtext_contents_reads_stacks_unknown_codes_and_hidden_arguments_as_the_tokenizer_does() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    // `\H⌀2x;` hides its argument, so the sign in it is not shown and is kept as typed; only the
+    // shown sign is written as `%%c`. The exact contents below pin that, so no sign-free check is
+    // needed for it.
+    for (mtext, contents) in [
+        (r"\S⌀^ ;", r"\S%%c^ ;"),
+        (r"\S⌀/;", r"\S%%c/;"),
+        (r"\S%⌀;", r"\S%%%%%c;"),
+        (r"\Z⌀", r"\Z%%c"),
+        (r"\Z%⌀", r"\Z%%%%%c"),
+        (r"\L⌀", r"\L%%c"),
+        (r"\H⌀2x;⌀", r"\H⌀2x;%%c"),
+    ] {
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
+    }
+}
+
+/// A Unicode escape in a stack's argument is read as `plain_mtext` reads it (it decodes `\U+`
+/// before tokenizing), so a sign written that way is a typed sign: `%%c`, and a `%` before it is
+/// escaped as it is before a typed sign. Before, the escape's bytes were kept as text, so the sign
+/// was not written as a code at all.
+#[test]
+fn a_unicode_escaped_sign_in_a_stack_is_written_as_a_code() {
+    let with = |m: &str| DimGeometry { mtext: m.into(), ..DimGeometry::default() };
+    let shown = |m: &str| decode_value(&cadcraft_fonts::plain_mtext(m));
+    for (mtext, contents) in [
+        (r"\U+2300", "%%c"),
+        (r"%\U+2300", "%%%%%c"),
+        (r"\S\U+2300;", r"\S%%c;"),
+        (r"\S%\U+2300;", r"\S%%%%%c;"),
+        (r"\S\U+0025\U+2300;", r"\S%%%%%c;"),
+    ] {
+        let written = with(mtext).mtext_contents();
+        assert_eq!(written, contents, "{mtext:?}");
+        assert_eq!(shown(&written), shown(mtext), "{mtext:?} reads back as the text shown");
+    }
+}
+
+/// The part below the line is already decoded plain text: its MTEXT reads back as that text, with
+/// `%%` sequences kept literal (`%%c6` is `%%%%c6` in the block, not the diameter sign).
+#[test]
+fn plain_mtext_code_reads_back_as_the_same_plain_text() {
+    for plain in ["%%c6", "%%p", "%%%%%%p", "%%d", "⌀6", "%%⌀6", "5%⌀6", "50%%", "100%", ""] {
+        let written = DimGeometry::plain_mtext_code(plain);
+        assert!(!written.contains('⌀'), "{plain:?}: {written:?}");
+        assert_eq!(decode_value(&cadcraft_fonts::plain_mtext(&written)), plain, "{plain:?} written as {written:?}");
+    }
+    assert_eq!(DimGeometry::plain_mtext_code("%%c6"), "%%%%c6");
 }
 
 #[test]

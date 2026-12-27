@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle, Space};
-use cadcraft_engine::geom::{Bounds2, Vec2};
+use cadcraft_engine::geom::{Bounds2, PolyVertex, Vec2};
 use cadcraft_engine::render;
 use cadcraft_engine::select::pick;
 use serde_json::json;
@@ -263,6 +263,37 @@ fn block_fills_are_hit_on_their_closed_outline() {
     assert_eq!(crossing(129.0, 104.0, 131.0, 106.0), [h], "over the left edge");
     assert_eq!(crossing(134.0, 104.0, 136.0, 106.0), [h], "over the slope");
     assert!(crossing(144.0, 99.0, 146.0, 101.0).is_empty(), "between the fills");
+}
+
+/// However many triangles a block's solid hatch is drawn with, the reference is hit on the hatch's
+/// boundary, not on its bounding box, and a fence inside the fill crosses nothing (#3910).
+#[test]
+fn a_very_large_block_fill_is_not_hit_on_its_bounding_box() {
+    use cadcraft_engine::select::{select_fence, select_window};
+    let mut s = Session::new();
+    let r = s.execute("rectang", &json!({"p1": [500, 0], "p2": [510, 10]})).unwrap()["handle"].clone();
+    let made = s.execute("hatch", &json!({"handles": [r], "pattern": "SOLID"})).unwrap()["handle"].clone();
+    let made = Handle::parse_hex(made.as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(mut hatch) = s.doc().unwrap().entity(made).unwrap().kind.clone() else { unreachable!() };
+    // An L, empty at the top right, with a finely toothed left side: two triangles for each tooth.
+    let teeth = 120_000;
+    let corners = [(0.0, 0.0), (400.0, 0.0), (400.0, 200.0), (200.0, 200.0), (200.0, 400.0)];
+    let left = (0..teeth).map(|i| (0.0005 * f64::from(i % 2), 400.0 - 400.0 * f64::from(i) / f64::from(teeth)));
+    hatch.loops[0].vertices = corners.into_iter().chain(left).map(|(x, y)| PolyVertex { p: Vec2::new(x, y), ..Default::default() }).collect();
+    hatch.loops[0].sources.clear();
+    hatch.associative = false;
+    let big = s.add_entity(EntityKind::Hatch(hatch)).unwrap();
+    s.execute("block", &json!({"name": "Big", "base": [0, 0], "handles": [big.hex()]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Big", "at": [1000, 0]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let crossing = |x: f64, y: f64| select_window(d, &Space::Model, Bounds2::new(Vec2::new(x, y), Vec2::new(x, y)).expand(0.5), true);
+    assert_eq!(crossing(1400.0, 100.0), [h], "over the right edge");
+    assert!(crossing(1400.0, 300.0).is_empty(), "in the empty corner, over the right side of the bounding box");
+    let inside = [Vec2::new(1050.0, 20.0), Vec2::new(1150.0, 380.0)];
+    assert!(select_fence(d, &Space::Model, &inside).is_empty(), "inside the fill");
+    // The fence kept the reference's lines alone, at the tolerance this window has too.
+    assert_eq!(select_window(d, &Space::Model, Bounds2::from_points(inside), true), [h], "a window inside the fill");
 }
 
 /// A block reference is picked on its attributes only where ATTDISP shows them, as they are drawn:

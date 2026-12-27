@@ -7,17 +7,17 @@ use std::sync::Arc;
 use cadcraft_doc::{Attrib, Block, Drawing, EntityKind, EntityStore, Handle};
 use serde_json::{Value, json};
 
-use super::attribs::{attdefs, blocks_with_attdefs, entry, has_attdefs, reference_count, rename_tag, sync};
+use super::attribs::{attdefs, blocks_with_attdefs, check_sync, entry, flag, has_attdefs, reference_count, rename_tag, sync};
 use super::block_entry;
 use crate::cmd::curves::KW;
-use crate::cmd::{CommandSpec, bad, bool_or, str_param};
+use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn battman_spec() -> CommandSpec {
     CommandSpec::new("battman", "Block Attribute Manager...", run)
         .menu(&["Modify", "Object", "Attribute", "Block Attribute Manager..."])
         .params(
-            "{name, action?: \"list\" (default) | \"edit\" | \"remove\" | \"up\" | \"down\" | \"order\" | \"sync\", tag? (the definition to edit, remove or move; any case), newTag?, prompt?, default?, invisible?, constant?, height?, layer?, order?: [every tag, in the new order], sync?: bool (default true: existing references follow, as with ATTSYNC)} → {block, attributes: [{tag, prompt, default, invisible, constant, height, layer}], references, synced?}",
+            "{name, action?: \"list\" (default) | \"edit\" | \"remove\" | \"up\" | \"down\" | \"order\" | \"sync\", tag? (the definition to edit, remove or move; any case), newTag?, prompt?, default?, invisible?, constant?, height?, layer?, order?: [every tag, in the new order], sync?: bool (default true: existing references follow, as with ATTSYNC), check?: bool (with \"sync\": change nothing, only report the conflicts with the current definitions; refused with the actions that change them)} → {block, attributes: [{tag, prompt, default, invisible, constant, height, layer}], references, synced?, checked?, conflicts?: [{reference, tags}] (as for ATTSYNC: references where different values of a repeated tag are dropped)}",
         )
         .interactive(|s| Ok(Box::new(BattmanM::new(s))))
 }
@@ -216,23 +216,37 @@ fn remove(s: &mut Session, name: &str, tag: &str, sync_now: bool) -> Result<()> 
 }
 
 /// Existing references follow the definitions: attributes renamed from `renamed` (old, new) keep
-/// their values. Returns how many references were updated.
-fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<usize> {
+/// their values. Returns how many references were updated and the conflicts [`sync`] found.
+fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<(usize, Vec<Value>)> {
     if let Some((old, new)) = renamed.filter(|(o, n)| !o.trim().eq_ignore_ascii_case(n)) {
         rename_tag(s, name, old, new, true)?;
     }
-    Ok(sync(s, name)?.1)
+    let (_, n, lost) = sync(s, name)?;
+    Ok((n, lost))
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("battman", "`name` is required"))?.to_string();
     let (name, _) = entry(s, &name)?;
     let action = str_param(p, "action").unwrap_or("list").to_ascii_lowercase();
-    let sync_now = action == "sync" || bool_or(p, "sync", true);
     let tag = || str_param(p, "tag").map(str::to_string).ok_or_else(|| bad("battman", format!("`tag` is required for \"{action}\"")));
+    let (follow, check) = (flag("battman", p, "sync", true)?, flag("battman", p, "check", false)?);
+    let sync_now = action == "sync" || follow;
+    if check && matches!(action.as_str(), "edit" | "remove" | "up" | "down" | "order") {
+        return Err(bad("battman", format!("`check` works only with \"sync\"; it can't report what \"{action}\" would drop")));
+    }
     let mut renamed = None;
     match action.as_str() {
         "list" => return listing(s, &name),
+        "sync" if check => {
+            let (_, _, lost) = check_sync(s, &name)?;
+            let mut r = listing(s, &name)?;
+            r["checked"] = json!(true);
+            if !lost.is_empty() {
+                r["conflicts"] = json!(lost);
+            }
+            return Ok(r);
+        }
         "sync" => {}
         "edit" => {
             let opt_str = |k| str_param(p, k).map(str::to_string);
@@ -279,8 +293,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
     let mut r = listing(s, &name)?;
-    if let (Some(n), Some(o)) = (synced, r.as_object_mut()) {
+    if let (Some((n, lost)), Some(o)) = (synced, r.as_object_mut()) {
         o.insert("synced".into(), json!(n));
+        if !lost.is_empty() {
+            o.insert("conflicts".into(), json!(lost));
+        }
     }
     Ok(r)
 }
@@ -468,7 +485,7 @@ impl Interactive for BattmanM {
                     "moveUp" => self.stage = Stage::Tag(Op::Up),
                     "moveDown" => self.stage = Stage::Tag(Op::Down),
                     "Sync" => {
-                        let (name, n) = sync(s, &self.block)?;
+                        let (name, n, _) = sync(s, &self.block)?;
                         s.echo(format!("ATTSYNC block {name}: {n} reference{} synchronized.", if n == 1 { "" } else { "s" }));
                     }
                     "List" => self.list(s)?,

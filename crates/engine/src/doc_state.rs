@@ -28,13 +28,20 @@ pub struct DocState {
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
+    /// How many times REGEN and REGENALL ran: the canvas builds everything it shows again after
+    /// one, where after an edit it builds what changed.
+    pub regens: u64,
     /// How many times the names AutoLISP gave this drawing's INSERTs' ATTRIBs and SEQENDs ended all
     /// at once (#1660): another state of the drawing was shown (Undo, Redo, opening or closing the
     /// Block Editor, a change taken back, or a command putting an earlier drawing back through
     /// [`DocState::restore_drawing`]), or attribute sets were rebuilt in place (ATTSYNC,
     /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
-    /// record.
+    /// record. A LINE continued with Enter ends after one too: its saved start is of the state
+    /// before.
     pub(crate) names_epoch: u64,
+    /// How many times the Block Editor was opened or closed: each puts another drawing on show in
+    /// this document, so a point given before it was given in another drawing.
+    pub(crate) editor_epoch: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -71,6 +78,32 @@ pub struct DocState {
     /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
     /// saved.
     pub restored_layer_state: Option<String>,
+    /// What [`Self::pick_doc`] last made for the active viewport.
+    viewport_doc: ViewportDoc,
+}
+
+/// The drawing as one viewport shows it ([`DocState::pick_doc`]), kept while the drawing and the
+/// viewport's scale are the same. The weak reference makes an edit move the drawing elsewhere
+/// (`Arc::make_mut`), so an edited drawing is never taken for the one this was made from.
+#[derive(Debug, Default)]
+struct ViewportDoc(std::sync::Mutex<Option<ShownAt>>);
+
+#[derive(Clone, Debug)]
+struct ShownAt {
+    of: std::sync::Weak<Drawing>,
+    /// The viewport's scale.
+    view: u64,
+    /// `None`: the viewport shows every object as the drawing itself does.
+    shown: Option<Arc<Drawing>>,
+}
+
+/// An annotation scale that no object is expected to support.
+const UNSUPPORTED: f64 = 1e-100;
+
+impl Clone for ViewportDoc {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -92,7 +125,9 @@ impl DocState {
             path,
             title: title.into(),
             revision: 1,
+            regens: 0,
             names_epoch: 0,
+            editor_epoch: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -108,6 +143,7 @@ impl DocState {
             chosen_links: Default::default(),
             open_fit_refused: false,
             restored_layer_state: None,
+            viewport_doc: ViewportDoc::default(),
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -119,6 +155,7 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
@@ -177,7 +214,8 @@ impl DocState {
     pub fn edit_space(&self) -> Space {
         if self.active_viewport().is_some() { Space::Model } else { self.space.clone() }
     }
-    /// The active MSPACE viewport, if it still exists in the current layout.
+    /// The active MSPACE viewport, if it still exists in the current layout. Never one that shows
+    /// the model from below: a [`View`] can't be mirrored, so nothing is edited through it.
     pub fn active_viewport(&self) -> Option<(Handle, cadcraft_doc::Viewport)> {
         self.active_viewport_ref().map(|(h, v)| (h, v.clone()))
     }
@@ -186,7 +224,7 @@ impl DocState {
         let h = self.mspace?;
         let e = self.doc.space(&self.space)?.get(h)?;
         match &e.kind {
-            cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some((h, v)),
+            cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 && !v.from_below => Some((h, v)),
             _ => None,
         }
     }
@@ -195,6 +233,47 @@ impl DocState {
     /// outside one (the current annotation scale applies).
     pub fn anno_view(&self) -> Option<f64> {
         self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
+    }
+    /// The drawing to pick and select in ([`crate::select`]): the drawing itself, or, inside an
+    /// MSPACE viewport that draws annotative objects otherwise than the current annotation scale
+    /// does, a copy whose current annotation scale is the viewport's, so they are hit where the
+    /// viewport draws them. For hit testing only: the copy's scale list holds that one scale.
+    pub fn pick_doc(&self) -> Arc<Drawing> {
+        let current = self.doc.current_anno_scale().factor();
+        let mut kept = self.viewport_doc.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(view) = self.anno_view().filter(|f| !cadcraft_doc::same_factor(*f, current)) else {
+            *kept = None;
+            return self.doc.clone();
+        };
+        let same = kept.take().filter(|k| std::ptr::eq(k.of.as_ptr(), Arc::as_ptr(&self.doc)));
+        let now = if let Some(k) = same.as_ref().filter(|k| k.view == view.to_bits()) {
+            k.clone()
+        } else {
+            let supported = |f: f64| self.doc.model.iter().any(|e| cadcraft_doc::is_annotative(e) && e.common.supports_factor(f));
+            // Every scale no object supports shows the same (`anno_draw`), so viewports at such
+            // scales share one copy, and its spatial index lives on when the viewport is zoomed.
+            let scale = if supported(view) {
+                Some(view)
+            } else if supported(current) {
+                Some(if supported(UNSUPPORTED) { view } else { UNSUPPORTED })
+            } else {
+                None
+            };
+            let shown = scale.map(|scale| match same.and_then(|k| k.shown).filter(|d| d.current_anno_scale().factor() == scale) {
+                Some(shown) => shown,
+                None => {
+                    let mut d = (*self.doc).clone();
+                    let at = cadcraft_doc::AnnoScale::new("Viewport", 1.0, scale);
+                    d.header.set_str("CANNOSCALE", &at.name);
+                    d.scales = vec![at];
+                    Arc::new(d)
+                }
+            });
+            ShownAt { of: Arc::downgrade(&self.doc), view: view.to_bits(), shown }
+        };
+        let shown = now.shown.clone();
+        *kept = Some(now);
+        shown.unwrap_or_else(|| self.doc.clone())
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.
@@ -211,11 +290,12 @@ impl DocState {
     pub fn hidden_in_viewport(&self, e: &cadcraft_doc::Entity) -> bool {
         crate::select::on_frozen_layer(self.viewport_frozen(), e) && self.doc.model.contains(e.handle)
     }
-    /// Whether the view being edited shows `e`: the drawing shows it ([`Drawing::is_visible`]),
+    /// Whether the view being edited shows `e`: the drawing shows it (`crate::select::shown`),
     /// and the active MSPACE viewport, if there is one, draws it
     /// ([`DocState::hidden_in_viewport`]).
     pub fn shows(&self, e: &cadcraft_doc::Entity) -> bool {
-        self.doc.is_visible(e) && !self.hidden_in_viewport(e)
+        let frozen = if self.doc.model.contains(e.handle) { self.viewport_frozen() } else { &[] };
+        !self.hidden_in_viewport(e) && crate::select::shown(&self.doc, e, frozen)
     }
     /// `handles` without the objects the active MSPACE viewport does not draw
     /// ([`DocState::hidden_in_viewport`]): a set of objects made earlier (the selection, the
@@ -334,10 +414,15 @@ impl DocState {
         if active.and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist) == twist {
             return;
         }
+        // The tile carries the previous tile's display aspect when there was
+        // one, else the writer's own fallback (1.6) — never a 1.0 placeholder:
+        // the writer fits the saved view through the aspect it writes
+        // (group 41), so a placeholder would fit twisted views wrong.
+        let aspect = active.and_then(|c| c.tiles.first()).filter(|t| t.aspect.is_finite() && t.aspect > 0.0).map(|t| t.aspect).unwrap_or(1.6);
         let d = Arc::make_mut(&mut self.doc);
         d.vports.retain(|c| !c.is_active());
         if twist != 0.0 {
-            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect: 1.0, twist };
+            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect, twist };
             d.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
         }
     }

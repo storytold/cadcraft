@@ -1,5 +1,6 @@
-//! A layout viewport whose own layer is frozen shows neither its border nor its contents, on
-//! screen and when plotting; turned off, the layer hides only the border (issue #395).
+//! A layout viewport whose own layer is turned off or frozen hides only its border: the model
+//! seen through it still shows, on screen and when plotting. Sheets freeze the viewports' layer
+//! to hide the borders (#4610; this reverses #395).
 
 use cadcraft_doc::{Circle, Common, Drawing, EntityKind, Space, Viewport};
 use cadcraft_geom::{Vec2, Vec3};
@@ -23,6 +24,7 @@ fn drawing() -> Drawing {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -38,7 +40,7 @@ fn shown(d: &Drawing) -> [(bool, bool); 2] {
 }
 
 #[test]
-fn frozen_viewport_layer_hides_the_contents_off_only_the_border() {
+fn off_or_frozen_viewport_layer_hides_only_the_border() {
     let mut d = drawing();
     assert_eq!(shown(&d), [(true, true); 2]);
     d.layer_mut("VPORTS").unwrap().on = false;
@@ -46,5 +48,5 @@ fn frozen_viewport_layer_hides_the_contents_off_only_the_border() {
     let l = d.layer_mut("VPORTS").unwrap();
     l.on = true;
     l.frozen = true;
-    assert_eq!(shown(&d), [(false, false); 2], "frozen: contents hidden too");
+    assert_eq!(shown(&d), [(true, false); 2], "frozen: contents stay, border hidden");
 }

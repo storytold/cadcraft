@@ -150,8 +150,8 @@ impl Interactive for XlineM2 {
             (_, Input::Enter) => Ok(Step::Done),
             (XMode::Two, Input::Keyword(k)) => {
                 self.mode = match k.as_str() {
-                    "Hor" => XMode::Fixed(0.0),
-                    "Ver" => XMode::Fixed(std::f64::consts::FRAC_PI_2),
+                    "Hor" => XMode::Fixed(s.input_ucs().rotation()),
+                    "Ver" => XMode::Fixed(s.input_ucs().rotation() + std::f64::consts::FRAC_PI_2),
                     "Ang" => XMode::AngAsk,
                     "Bisect" => XMode::Bisect,
                     _ => XMode::OffDist,

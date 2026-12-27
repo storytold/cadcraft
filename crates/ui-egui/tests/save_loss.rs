@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::doc::foreign::Foreign;
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, RawTag, Space, Unknown};
 use serde_json::json;
 
@@ -74,6 +75,58 @@ fn save_anyway_saves_and_the_same_loss_is_not_asked_again() {
     cleanup(&path);
 }
 
+/// A script can save the drawing elsewhere, or change what the save loses, while the question is
+/// up: Save Anyway then asks about that instead of writing what nobody agreed to (#4933).
+#[test]
+fn save_anyway_asks_again_when_the_save_is_no_longer_what_it_said() {
+    let (mut app, path) = opened("recheck", &["MLINE"]);
+    menus::activate(&mut app, "qsave");
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), unknown("3DSOLID")).unwrap();
+    app.answer_save_loss(Choice::SaveAnyway);
+    assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some("1 3DSOLID, 1 MLINE"));
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+
+    let other = path.with_file_name("Other.dwg").to_string_lossy().into_owned();
+    app.session.execute("saveas", &json!({ "path": other })).unwrap();
+    app.answer_save_loss(Choice::SaveAnyway);
+    assert_eq!(app.save_loss.as_ref().map(Pending::path), Some(other.as_str()));
+
+    // The file it moved to keeps everything: nothing to ask, but the answer did not name it.
+    let dxf = path.with_file_name("Other.dxf").to_string_lossy().into_owned();
+    app.session.execute("saveas", &json!({ "path": dxf })).unwrap();
+    app.run("line", json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+    app.answer_save_loss(Choice::SaveAnyway);
+    assert!(app.save_loss.is_none());
+    assert!(app.session.state().unwrap().is_dirty(), "not saved");
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+    cleanup(&path);
+}
+
+/// Another version can lose as many objects of the same type, but not the same ones: 2018 has no
+/// place for a solid's SAT text, 2010 none for the data store (#4933).
+#[test]
+fn save_anyway_asks_again_when_only_the_version_changed() {
+    let (mut app, path) = opened("version", &[]);
+    let dxf = path.with_file_name("Plan.dxf").to_string_lossy().into_owned();
+    app.session.execute("saveas", &json!({ "path": dxf })).unwrap();
+    let d = app.session.doc_mut().unwrap();
+    d.header.set_str("ACADVER", "AC1032");
+    let sat = Unknown { dxf_type: "3DSOLID".into(), tags: vec![RawTag { code: 1, value: "400 1 1 0".into() }], graphics: Vec::new() };
+    d.add(&Space::Model, Common::default(), EntityKind::Unknown(sat)).unwrap();
+    let stored = d.add(&Space::Model, Common::default(), unknown("3DSOLID")).unwrap();
+    let record = [(0, "ACDSRECORD".to_string()), (320, stored.hex()), (2, "ASM_Data".into()), (310, "00".into())];
+    let data_store = record.into_iter().map(|(code, value)| RawTag { code, value }).collect();
+    d.foreign = std::sync::Arc::new(Foreign { data_store, ..Foreign::default() });
+
+    menus::activate(&mut app, "qsave");
+    let asked = app.save_loss.clone().expect("2018 loses the SAT solid");
+    app.session.doc_mut().unwrap().header.set_str("ACADVER", "AC1024");
+    app.answer_save_loss(Choice::SaveAnyway);
+    let again = app.save_loss.clone().expect("2010 loses the other one");
+    assert_eq!(asked.summary(), again.summary());
+    cleanup(&path);
+}
+
 #[test]
 fn a_save_that_loses_nothing_does_not_ask() {
     let (mut app, path) = opened("clean", &[]);
@@ -107,7 +160,11 @@ fn save_as_from_the_dwg_warning_suggests_dxf_and_leaves_the_default() {
     app.run("ui.saveformat", json!({ "format": "dwg" })).unwrap();
     menus::activate(&mut app, "qsave");
     app.answer_save_loss(Choice::SaveAs);
+    assert_eq!(app.saveas.as_ref().unwrap().file_type, cadcraft_ui_egui::saveas::FileType::Dxf);
+    assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(false));
     app.run("ui.saveas", json!(null)).unwrap();
+    assert_eq!(app.saveas.as_ref().unwrap().file_type, cadcraft_ui_egui::saveas::FileType::Dwg);
+    assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(false));
     assert_eq!(suggested.lock().unwrap().as_slice(), ["Plan.dxf", "Plan.dwg"]);
     assert_eq!(app.ui.save_format, cadcraft_ui_egui::SaveFormat::Dwg);
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL, "cancelling the dialog writes nothing");

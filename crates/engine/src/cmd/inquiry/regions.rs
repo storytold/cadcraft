@@ -33,6 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Tools", "Inquiry", "Region/Mass Properties"])
             .params("{handles?} (regions) → properties of each, plus `selfCheck` (found/analyzed/skipped with reasons, caps, implausible values)")
             .noundo()
+            .report_only()
             .interactive(|_| Ok(Box::new(SelectRun::new("massprop", "MASSPROP")))),
     ]
 }
@@ -228,6 +229,8 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let f = |v: f64| super::fmt_d(s, v);
+    // Moments of inertia are not lengths: a plain number in feet-and-inches units, as a volume is.
+    let moment = |v: f64| super::fmt_volume(s, v);
     let mut out = Vec::new();
     let mut lines = Vec::new();
     for (h, r) in &rs {
@@ -252,7 +255,7 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
         }));
         lines.push(format!(
             "----------------   REGIONS   ----------------\nArea:                    {}\nPerimeter:               {}\nBounding box:         X: {}  --  {}\n                      Y: {}  --  {}\nCentroid:             X: {}\n                      Y: {}\nMoments of inertia:   X: {}\n                      Y: {}\nProduct of inertia:  XY: {}\nRadii of gyration:    X: {}\n                      Y: {}\nPrincipal moments and X-Y directions about centroid:\n                      I: {} along [{:.4} {:.4}]\n                      J: {} along [{:.4} {:.4}]",
-            f(m.area),
+            super::fmt_area(s, m.area),
             f(m.perimeter),
             f(m.bounds.min.x),
             f(m.bounds.max.x),
@@ -260,15 +263,15 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
             f(m.bounds.max.y),
             f(c.x),
             f(c.y),
-            f(m.ixx),
-            f(m.iyy),
-            f(m.ixy),
+            moment(m.ixx),
+            moment(m.iyy),
+            moment(m.ixy),
             f(gyr(m.ixx)),
             f(gyr(m.iyy)),
-            f(i1),
+            moment(i1),
             ang.cos(),
             ang.sin(),
-            f(i2),
+            moment(i2),
             -ang.sin(),
             ang.cos(),
         ));

@@ -43,6 +43,7 @@ const NO_OR: &[&str] = &[
     "Enter an option",
     "Enter an option to change",
     "Enter attribute visibility setting",
+    "Enter join type",
     "Enter justification",
     "Enter layout option",
     "Enter leader format option",
@@ -131,6 +132,12 @@ pub struct Prompt {
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_block: bool,
+    /// The prompt asks for a name, or a list of them, where Space ends the input: a name with
+    /// spaces is typed in double quotes (`"Wall Exit",Doors`), as in a script. The quotes are not
+    /// part of the name. A name that is empty, holds a comma, begins or ends with a space, or is
+    /// followed by text other than a comma is not read so: it is taken as typed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quoted_names: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
@@ -203,6 +210,11 @@ impl Prompt {
     /// The visual chooser the UI can show (the `picker` field).
     pub fn picker(mut self, p: Picker) -> Self {
         self.picker = Some(p);
+        self
+    }
+    /// Asks for names that may be typed in double quotes (the `quoted_names` field).
+    pub fn quoted_names(mut self) -> Self {
+        self.quoted_names = true;
         self
     }
     /// Takes a block's name besides its keywords (the `takes_block` field).
@@ -375,6 +387,11 @@ pub trait Interactive: Send {
         false
     }
 
+    /// This command has an open undo batch: independent undoable edits must wait until it ends.
+    fn exclusive_undo_batch(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
@@ -385,6 +402,11 @@ pub trait Interactive: Send {
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)
+    }
+    /// The clipboard was replaced on purpose for this command ([`Session::adopt_clipboard`]): a paste
+    /// takes the new copy as the one it was started for. `true` when it did.
+    fn adopt_clipboard(&mut self, _s: &Session) -> bool {
+        false
     }
     /// Called when the command is cancelled from outside (Esc, or another command starting),
     /// before it finishes: what it records on every exit path.
@@ -452,6 +474,13 @@ pub trait Interactive: Send {
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
+    /// Image window and the canvas, which shows them before they are kept.
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        None
+    }
+    /// Replace what the running IMAGEADJUST has set, as the window's sliders change it.
+    fn set_image_adjust(&mut self, _set: crate::ImageSettings) {}
     /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None
@@ -477,6 +506,11 @@ pub trait Interactive: Send {
     /// Ask the next canvas point to be the polar centre. False when the command has no centre.
     fn array_pick_center(&mut self) -> bool {
         false
+    }
+    /// The layout viewport handle whose view twist this command edits and records on exit
+    /// (DVIEW), if any.
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        None
     }
 }
 
