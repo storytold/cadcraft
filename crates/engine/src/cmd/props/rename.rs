@@ -137,6 +137,11 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     if matches!(table, "mleaderstyle" | "tablestyle") && from.eq_ignore_ascii_case("Standard") {
         return Err(bad("rename", "the Standard style cannot be renamed"));
     }
+    if table == "ucs"
+        && let Some(why) = drawing_wide_refusal(s, table)
+    {
+        return Err(bad("rename", why));
+    }
     let d = s.doc_mut()?;
     let mut names: Vec<&mut String> = match table {
         "mleaderstyle" => d.mleader_styles.iter_mut().map(|t| &mut t.name).collect(),
@@ -222,13 +227,18 @@ fn material_names(d: &Drawing) -> Vec<String> {
 /// ([`Foreign::names`]): saving writes one entry per name.
 const PLOT_STYLE_ROLE: &[&str] = &["NOD/ACAD_PLOTSTYLENAME"];
 
-/// Why a drawing-wide rename of `table` (`material` or `plotstyle`) can't run now: the Block Editor
-/// works on a copy of the drawing and saves only part of it back into its host, and REFEDIT keeps
-/// what is outside its working set as it is (its guard looks at objects, not at the material
-/// dictionary, the layers or the saved layer states) and REFCLOSE Discard is no rollback. A rename
-/// there would commit in part, so it is refused until the editor is closed.
+/// Why a drawing-wide rename of `table` (`material`, `plotstyle` or `ucs`) can't run now: the Block
+/// Editor works on a copy of the drawing and saves only part of it back into its host, and REFEDIT
+/// keeps what is outside its working set as it is (its guard looks at objects, not at the material
+/// dictionary, the layers, the saved layer states or the current UCS names and UCS Previous
+/// histories) and REFCLOSE Discard is no rollback. A rename there would commit in part, so it is
+/// refused until the editor is closed.
 fn drawing_wide_refusal(s: &Session, table: &str) -> Option<String> {
-    let what = if table == "material" { "Materials" } else { "Plot styles" };
+    let what = match table {
+        "material" => "Materials",
+        "ucs" => "UCSs",
+        _ => "Plot styles",
+    };
     if let Some(block) = s.state().ok().and_then(|st| st.block_editor()) {
         return Some(format!(
             "{what} cannot be renamed while the Block Editor is open (editing \"{block}\"): the rename is drawing-wide; close it first (BCLOSE)."
@@ -524,7 +534,7 @@ impl Interactive for RenameM {
                     self.stage = Stage::Old(t);
                     return Ok(Step::Continue);
                 };
-                if matches!(*table, "material" | "plotstyle")
+                if matches!(*table, "material" | "plotstyle" | "ucs")
                     && let Some(why) = drawing_wide_refusal(s, table)
                 {
                     s.echo(why);

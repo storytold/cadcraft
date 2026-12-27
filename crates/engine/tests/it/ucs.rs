@@ -807,6 +807,40 @@ fn renaming_a_ucs_keeps_it_in_viewports() {
     }
 }
 
+/// The Block Editor saves only part of its copy of the drawing back (the layouts stay the host's),
+/// and REFEDIT's guard looks at objects: a UCS rename there would commit in part, so it is refused
+/// until the editor is closed.
+#[test]
+fn a_ucs_rename_is_refused_in_the_block_editor_and_during_refedit() {
+    let mut s = session();
+    turned(&mut s);
+    typed(&mut s, &["ucs na s SITE"]);
+    let line = s.execute("line", &json!({"points": [[0, 0], [5, 0]]})).unwrap()["handles"][0].as_str().unwrap().to_string();
+    s.execute("block", &json!({"name": "Blk", "base": [0, 0], "handles": [line], "keep": "convert"})).unwrap();
+    let ins = s.execute("entities", &json!({"type": "INSERT"})).unwrap()["entities"][0]["handle"].as_str().unwrap().to_string();
+    let rename = json!({"table": "ucs", "from": "SITE", "to": "PLOT"});
+    for (open, close, why) in [
+        (("bedit", json!({"name": "Blk"})), ("bclose", json!({"save": false})), "Block Editor"),
+        (("refedit", json!({"handle": ins})), ("refclose", json!({"save": false})), "REFEDIT"),
+    ] {
+        s.execute(open.0, &open.1).unwrap();
+        let undo = s.state().unwrap().undo.len();
+        let err = s.execute("rename", &rename).unwrap_err().to_string();
+        assert!(err.contains(why), "{err}");
+        let n = s.log.len();
+        s.cmdline("-RENAME U SITE PLOT").unwrap();
+        assert!(s.log[n..].iter().any(|l| l.contains(why)), "{:?}", &s.log[n..]);
+        s.cancel();
+        assert_eq!(s.doc().unwrap().ucss.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["SITE"], "{why}");
+        assert_eq!(s.doc().unwrap().header.str("UCSNAME", ""), "SITE", "{why}");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{why}: a refused rename records no step");
+        s.execute(close.0, &close.1).unwrap();
+    }
+    // With the editor closed the same rename goes through.
+    s.execute("rename", &rename).unwrap();
+    assert_eq!(s.doc().unwrap().header.str("UCSNAME", ""), "PLOT");
+}
+
 /// The origin prompt offers the origin in the UCS's own terms (0,0,0), so Enter, or the default
 /// typed back, keeps the origin.
 #[test]
