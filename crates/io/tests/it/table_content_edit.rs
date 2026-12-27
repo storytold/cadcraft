@@ -454,6 +454,9 @@ fn a_value_has_the_groups_of_the_others() {
     let back = saved(&d);
     assert_eq!(contents(&back), [["alpha"], ["NEW"], ["gamma"], ["delta"]]);
     assert_eq!(codes(&back), was);
+    let mut new_row = d.clone();
+    replaced(&mut new_row, [Some(0), None], [Some(0), Some(1)], |_| ());
+    assert_eq!(codes(&saved(&new_row)), was);
     // The later form is kept too.
     let mut d = reopened();
     let was = codes(&d);
@@ -892,5 +895,151 @@ fn a_row_with_a_text_like_its_mark_gets_its_style() {
         assert_eq!(numbers(&d, "TABLEROW_BEGIN"), ["1", "2"]);
         edit(&mut d, |t| t.row_styles = vec!["Header".into(), "Title".into()]);
         assert_eq!(numbers(&saved(&d), "TABLEROW_BEGIN"), ["2", "1"], "column {column}");
+    }
+}
+
+/// Rows or columns replaced: where each one was, as the table commands note it.
+fn replaced(d: &mut Drawing, rows: [Option<usize>; 2], columns: [Option<usize>; 2], f: impl FnOnce(&mut Table)) {
+    edit(d, |t| {
+        t.origin_mut().rows = rows.to_vec();
+        t.origin_mut().columns = columns.to_vec();
+        f(t);
+    });
+}
+
+#[test]
+fn the_cells_of_a_replaced_row_or_column_are_new_ones() {
+    let red = |d: &Drawing| content(d).iter().any(|t| t.code == 62 && t.value == "1");
+    let same = [Some(0), Some(1)];
+    // Rich has a red beta in the first row, and a field and a block in the second.
+    let cases = [
+        ("the last row", [Some(0), None], same, true, vec!["1", "1", "1"], 0),
+        ("the first row", [None, Some(1)], same, false, vec!["1", "1", "2", "4"], 1),
+        ("the last column", same, [Some(0), None], false, vec!["1", "1", "2"], 1),
+        ("the first column", same, [None, Some(1)], true, vec!["1", "1", "1", "4"], 0),
+        ("the last row moved up", [Some(1), None], same, false, vec!["1", "1", "1"], 0),
+    ];
+    let was = rich();
+    for (what, rows, columns, is_red, expected, fields) in cases {
+        let mut d = was.clone();
+        replaced(&mut d, rows, columns, |_| ());
+        let back = saved(&d);
+        assert_eq!(texts(&back), texts(&d), "{what}");
+        assert_eq!(red(&back), is_red, "{what}: the colour");
+        assert_eq!(kinds(&back), expected, "{what}");
+        assert_eq!(back.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), fields, "{what}: the field object");
+        assert!(object(&back, "TABLEGEOMETRY").is_some(), "{what}");
+        assert_eq!(
+            table(&back),
+            table(&{
+                let mut d = d.clone();
+                edit(&mut d, |t| t.origin = None);
+                d
+            }),
+            "{what}"
+        );
+        let back = again(&d, "table.dwg");
+        assert_eq!((red(&back), kinds(&back)), (is_red, expected), "{what}: DWG");
+    }
+}
+
+/// One with nothing but new cells has the groups of an object made for it.
+#[test]
+fn a_new_cell_is_written_as_in_a_new_object() {
+    let change = |t: &mut Table| {
+        t.cells = vec![vec![cell("a"), cell("b")], vec![cell("c"), cell("d")]];
+        (t.row_heights, t.col_widths) = (vec![0.5, 0.75], vec![1.5, 3.0]);
+        (t.title, t.header) = (true, true);
+    };
+    // Its first row and column have a colour of their own too.
+    let row = [(309, "TABLEFORMAT_END"), (309, "FORMATTEDTABLEDATAROW_END"), (1, "TABLEROW_BEGIN"), (90, "1")];
+    let column = [(100, "AcDbLinkedTableData"), (90, "2"), (300, "COLUMN"), (1, "LINKEDTABLEDATACOLUMN_BEGIN"), (300, "")];
+    let was = with_groups(rich(), &row, &[&[(62, "3")], &row[..]].concat());
+    let was = with_groups(was, &column, &[&column[..4], &[(300, "a name")]].concat());
+    let mut d = was.clone();
+    replaced(&mut d, [None, None], [None, None], change);
+    let mut fresh = Drawing::new_imperial();
+    let mut t = table(&reopened()).clone();
+    t.kept = None;
+    change(&mut t);
+    fresh.add(&Space::Model, Common::default(), EntityKind::Table(t)).unwrap();
+    assert_eq!(plain(&saved(&d)), plain(&again(&fresh, "table.dwg")));
+    // One with a style and a text height of its own has them as a cell that was there.
+    let own = |t: &mut Table| {
+        t.cells[1][0].style = "Header".into();
+        (t.title, t.header) = (true, true);
+        t.cells[1][0].text = "new".into();
+        t.cells[1][0].text_height = Some(0.5);
+        // The cells of the first row, which stays, change too.
+        t.cells[0][0].merged = Some((1, 2));
+        t.cells[0][0].text = "edited".into();
+        t.cells[0][0].text_height = Some(0.25);
+    };
+    let (mut new, mut old) = (reopened(), reopened());
+    replaced(&mut new, [Some(0), None], [Some(0), Some(1)], own);
+    edit(&mut old, own);
+    assert_eq!(plain(&saved(&new)), plain(&saved(&old)));
+}
+
+/// Unedited tables that name the geometry object of another record leave it there. One of a table
+/// that is gone: `a_copy_keeps_the_geometry_when_the_first_tables_objects_go`.
+#[test]
+fn a_geometry_object_stays_with_the_record_it_belongs_to() {
+    let handle = |d: &Drawing, kind: &str| object(d, kind).unwrap().handle;
+    let with = |d: &mut Drawing, h: cadcraft_doc::Handle, f: &dyn Fn(&mut ForeignObject)| {
+        f(std::sync::Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.handle == h).unwrap());
+    };
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    // The record of an application.
+    let mut d = reopened();
+    let geometry = handle(&d, "TABLEGEOMETRY");
+    let other = cadcraft_doc::Handle(0xF0003);
+    let list = d.foreign.dictionary.iter().find(|(k, _)| k == "ACDB_RECOMPOSE_DATA").unwrap().1;
+    let root = d.foreign.objects.iter().find(|o| o.handle == list).and_then(|o| cadcraft_doc::foreign::owner_of(&o.tags)).unwrap();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let tags = vec![tag(5, "F0003"), tag(330, &root.hex()), tag(100, "AcDbXrecord"), tag(1, "other"), tag(360, &geometry.hex())];
+    f.objects.push(ForeignObject { handle: other, kind: "XRECORD".into(), tags });
+    f.dictionary.push(("OTHER".into(), other));
+    with(&mut d, geometry, &|o| o.tags.iter_mut().filter(|t| t.code == 330).for_each(|t| t.value = "F0003".into()));
+    let owner = |d: &Drawing| {
+        let h = cadcraft_doc::foreign::owner_of(&object(d, "TABLEGEOMETRY").unwrap().tags).unwrap();
+        d.foreign.objects.iter().find(|o| o.handle == h).unwrap().clone()
+    };
+    assert!(owner(&saved(&d)).tags.iter().any(|t| t.value == "other"));
+    // An object of another kind, in the record of a table that is gone.
+    let (mut d, _) = with_copy(reopened(), 0x9000);
+    let geometry = handle(&d, "TABLEGEOMETRY");
+    with(&mut d, geometry, &|o| o.kind = "MATERIAL".into());
+    let first = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    d.remove_entity(first).unwrap();
+    assert!(object(&saved(&d), "MATERIAL").is_none());
+    // The record of a table that has no content object to edit.
+    let d = reopened();
+    let first = handle(&d, "TABLECONTENT");
+    let (mut d, _) = with_copy(d, 0x9000);
+    with(&mut d, first, &|o| o.kind = "TABLEOTHER".into());
+    let back = saved(&d);
+    let kind = owner(&back).tags.iter().find(|t| t.code == 360).and_then(|t| cadcraft_doc::Handle::parse_hex(&t.value)).unwrap();
+    assert_eq!(back.foreign.objects.iter().find(|o| o.handle == kind).unwrap().kind, "TABLEOTHER");
+}
+
+/// Which cell is in which row can't be told: the object goes, it does not get a cell elsewhere.
+#[test]
+fn an_object_with_other_cells_in_its_rows_is_left_out() {
+    let mut d = reopened();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let o = f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap();
+    let at = |mark: &str| o.tags.iter().enumerate().filter(|(_, t)| t.value == mark).map(|(i, _)| i).collect::<Vec<_>>();
+    let (begins, ends) = (at("CELL"), at("TABLECELL_END"));
+    // The first cell of the second row goes to the end of the first row.
+    let moved: Vec<RawTag> = o.tags.drain(begins[2]..=ends[2]).collect();
+    o.tags.splice(ends[1] + 1..ends[1] + 1, moved);
+    assert_eq!(contents(&saved(&d)), [["alpha"], ["beta"], ["gamma"], ["delta"]]);
+    for rows in [[Some(0), Some(1)], [Some(0), None]] {
+        let mut d = d.clone();
+        replaced(&mut d, rows, [Some(0), Some(1)], |t| t.cells[1][0].text = "NEW".into());
+        let back = saved(&d);
+        assert!(object(&back, "TABLECONTENT").is_none());
+        assert_eq!(texts(&back), ["alpha", "beta", "NEW", "delta"]);
     }
 }

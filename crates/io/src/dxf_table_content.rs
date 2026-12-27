@@ -8,8 +8,9 @@
 //! Saving compares the table with that ([`prepare`]). One that is as it was keeps its object. With
 //! as many rows and columns, the object gets what changed (texts, sizes, merged cells, styles, text
 //! heights) and keeps the rest: fields, blocks and formats of the cells, and the TABLEGEOMETRY
-//! object next to it as read. A table with other rows or columns goes without the objects, also with
-//! as many as before when one was taken out and another put in ([`Table::in_place`]).
+//! object next to it as read. When a row or column was taken out and another put in, the cells that
+//! are not where they were are written as new ones, without what the object had in their place
+//! ([`Table::row_in_place`]). A table with more or fewer rows or columns goes without the objects.
 //!
 //! The table's own text height is not in the object, as it is not in the table's groups: it scales
 //! the heights of the cells ([`Table::text_height`]), which both have before that. A height given
@@ -128,6 +129,11 @@ fn style_reference(d: &Drawing, f: &mut Foreign, free: &mut Option<Free>, name: 
     Some(h)
 }
 
+/// The record of a table's extension dictionary, whether or not it has a content object.
+fn record(f: &Foreign, idx: &Index, table: Handle) -> Option<Handle> {
+    entry(&object(f, idx, f.entities.get(&table)?.xdict?)?.tags, RECORD_KEY)
+}
+
 /// The TABLEGEOMETRY object a table's record names.
 fn geometry(f: &Foreign, idx: &Index, at: &Place) -> Option<Handle> {
     let part = object(f, idx, at.record)?.tags.get(at.part.clone())?;
@@ -137,13 +143,14 @@ fn geometry(f: &Foreign, idx: &Index, at: &Place) -> Option<Handle> {
 /// The geometry objects whose table is no longer there or goes without its objects, while the
 /// record of another names them too, which `records` has: a table copied in the Block Editor names
 /// the geometry of the one it is a copy of. With the record each belonged to and the one it gets.
-fn heirs(f: &Foreign, idx: &Index, records: &[(Handle, Handle)]) -> Vec<(Handle, Handle, Handle)> {
-    let kept: HashSet<Handle> = records.iter().map(|(record, _)| *record).collect();
+/// `used`: the records that stay with their table.
+fn heirs(f: &Foreign, idx: &Index, records: &[(Handle, Handle)], used: &HashSet<Handle>) -> Vec<(Handle, Handle, Handle)> {
     let mut found: HashSet<Handle> = HashSet::new();
     let orphan = |h: Handle| {
-        let owner = owner_of(&object(f, idx, h)?.tags)?;
-        let record = object(f, idx, owner)?.kind.eq_ignore_ascii_case("XRECORD");
-        (record && !kept.contains(&owner)).then_some(owner)
+        // A reference can name any object, and only the record of a table can go with a table.
+        let owner = owner_of(&object(f, idx, h).filter(|o| o.kind.eq_ignore_ascii_case("TABLEGEOMETRY"))?.tags)?;
+        let of_table = object(f, idx, owner)?.tags.iter().any(|t| is(t, 102, MARK));
+        (of_table && !used.contains(&owner)).then_some(owner)
     };
     records.iter().filter_map(|(record, h)| Some((*h, orphan(*h)?, *record))).filter(|(h, _, _)| found.insert(*h)).collect()
 }
@@ -158,13 +165,14 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     // The records of the tables, with the geometry each names.
     let places = entities(d).filter(|e| matches!(e.kind, EntityKind::Table(_))).filter_map(|e| place(&d.foreign, &idx, e.handle));
     let mut records: Vec<(Handle, Handle)> = places.filter_map(|at| Some((at.record, geometry(&d.foreign, &idx, &at)?))).collect();
+    let mut used: HashSet<Handle> = entities(d).filter_map(|e| record(&d.foreign, &idx, e.handle)).collect();
     let edited: Vec<(Handle, &KeptTable, &Table)> = entities(d)
         .filter_map(|e| match (&e.kind, d.foreign.tables.get(&e.handle)) {
             (EntityKind::Table(now), Some(was)) if !now.in_place() || !same_content(&was.table, now) => Some((e.handle, was.as_ref(), now)),
             _ => None,
         })
         .collect();
-    if edited.is_empty() && heirs(&d.foreign, &idx, &records).is_empty() {
+    if edited.is_empty() && heirs(&d.foreign, &idx, &records, &used).is_empty() {
         return None;
     }
     let mut out = d.clone();
@@ -175,7 +183,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let mut free = None;
     for (table, was, now) in edited {
         let Some(at) = place(f, &idx, table) else { continue };
-        let updated = if now.in_place() && same_grid(&was.table, now) {
+        let updated = if same_grid(&was.table, now) {
             let style = if was.table.style == now.style { None } else { style_reference(d, f, &mut free, &now.style) };
             object(f, &idx, at.content).and_then(|o| updated(&o.tags, was, now, style))
         } else {
@@ -190,6 +198,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
             }
             None => {
                 records.retain(|(record, _)| *record != at.record);
+                used.remove(&at.record);
                 if leave_out(f, &idx, table, &at, &mut gone) {
                     left_out.insert(table);
                 }
@@ -199,7 +208,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     if !left_out.is_empty() {
         unlist(f, &idx, &left_out, &mut gone);
     }
-    for (geometry, was, record) in heirs(f, &idx, &records) {
+    for (geometry, was, record) in heirs(&d.foreign, &idx, &records, &used) {
         gone.remove(&geometry);
         let Some(o) = idx.get(&geometry).and_then(|i| f.objects.get_mut(*i)) else { continue };
         for t in o.tags.iter_mut().filter(|t| t.code == 330 && Handle::parse_hex(t.value.trim()) == Some(was)) {
@@ -253,10 +262,10 @@ fn unlist(f: &mut Foreign, idx: &Index, tables: &HashSet<Handle>, gone: &mut Has
     }
 }
 
-/// The groups of a content object with what changed from `was` to `now`, tables of the same rows
-/// and columns, and the fields only the cells with another text now showed; `style`: the kept
-/// reference to the table style, when that is another one. `None` when the object
-/// has another number of cells, rows or columns.
+/// The groups of a content object with what changed from `was` to `now`, tables with as many rows
+/// and columns, and the fields only the cells with another text now or in another place showed;
+/// `style`: the kept reference to the table style, when that is another one. `None` when the object
+/// has another number of rows or columns, or of cells in a row.
 fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>) -> Option<(Vec<RawTag>, Vec<Handle>)> {
     let KeptTable { table: was, modern_values } = was;
     let cells = cells(tags);
@@ -270,11 +279,23 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
     if cells.len() != texts.len() || columns.len() != was.col_widths.len() || rows.len() != was.row_heights.len() {
         return None;
     }
+    let up_to = |r: usize| was.cells.iter().take(r + 1).map(Vec::len).sum::<usize>();
+    if rows.iter().enumerate().any(|(r, end)| cells.partition_point(|at| at.start < *end) != up_to(r)) {
+        return None;
+    }
     // What takes the place of which groups, by where those start.
     let mut changes: HashMap<usize, (usize, Vec<RawTag>)> = HashMap::new();
     let (mut fields, mut shown) = (BTreeSet::new(), BTreeSet::new());
-    for (at, (old, new)) in cells.iter().zip(&texts) {
+    let places = now.cells.iter().enumerate().flat_map(|(r, row)| (0..row.len()).map(move |c| (r, c)));
+    for ((at, (old, new)), (r, c)) in cells.iter().zip(&texts).zip(places) {
         let contents = tags.get(at.clone())?;
+        if !now.row_in_place(r) || !now.column_in_place(c) {
+            fields.extend(content_fields(contents));
+            let begin = tags.get(..at.start)?.iter().rposition(|t| is(t, 1, "LINKEDTABLEDATACELL_BEGIN"))?;
+            let end = at.end + tags.get(at.end..)?.iter().position(|t| is(t, 309, "TABLECELL_END"))?;
+            changes.insert(begin, (end + 1, new_cell(new, *modern_values)));
+            continue;
+        }
         let mut new_contents = None;
         if old.text == new.text {
             shown.extend(content_fields(contents));
@@ -305,6 +326,12 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
         style_number(t.row_style(r)).or_else(of_place).unwrap_or(0)
     };
     for (r, end) in rows.iter().enumerate() {
+        if !now.row_in_place(r) {
+            // What is after its cells is its own.
+            let begin = tags.get(..*end)?.iter().rposition(|t| is(t, 309, "TABLECELL_END"))? + 1;
+            changes.insert(begin, (end + 2, new_row(number(now, r), now.row_heights.get(r)?)));
+            continue;
+        }
         // Its mark comes after its cells, whose texts can read like it.
         let Some(begin) = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "TABLEROW_BEGIN")) else { continue };
         let Some(i) = number_after(tags, begin, "TABLEROW_BEGIN") else { continue };
@@ -320,6 +347,10 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
             .filter(|i| tags.get(..*i).and_then(<[RawTag]>::last).is_some_and(|t| is(t, 100, "AcDbTableContent")))
     {
         changes.insert(i, (i + 1, vec![raw(340, style.hex())]));
+    }
+    for (c, end) in columns.iter().enumerate().filter(|(c, _)| !now.column_in_place(*c)) {
+        let begin = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "LINKEDTABLEDATACOLUMN_BEGIN"))?;
+        changes.insert(begin, (end + 2, new_column(now.col_widths.get(c)?)));
     }
     fields.retain(|h| !shown.contains(h));
     let widths = columns.iter().zip(was.col_widths.iter().zip(&now.col_widths));
@@ -375,6 +406,48 @@ fn cells(tags: &[RawTag]) -> Vec<Range<usize>> {
     out
 }
 
+/// The groups for the data of applications, here none.
+fn no_custom_data() -> [RawTag; 5] {
+    [raw(91, 0), raw(301, "CUSTOMDATA"), raw(1, "DATAMAP_BEGIN"), raw(90, 0), raw(309, "DATAMAP_END")]
+}
+
+/// A format of the `kind` of a cell (1), row (2) or column (3) without anything of its own.
+fn no_format(kind: i32) -> [RawTag; 4] {
+    [raw(1, "TABLEFORMAT_BEGIN"), raw(90, kind), raw(170, 0), raw(309, "TABLEFORMAT_END")]
+}
+
+/// The groups of a cell that has only what the table says, from its first mark on.
+fn new_cell(cell: &TableCell, modern: bool) -> Vec<RawTag> {
+    let mut out = vec![raw(1, "LINKEDTABLEDATACELL_BEGIN"), raw(90, 0), raw(300, "")];
+    out.extend(no_custom_data());
+    out.push(raw(92, 0));
+    out.extend(contents_with_height(&with_text(&[], &cell.text, modern), cell.text_height));
+    out.extend([raw(309, "LINKEDTABLEDATACELL_END"), raw(1, "FORMATTEDTABLEDATACELL_BEGIN"), raw(300, "CELLTABLEFORMAT")]);
+    out.extend(with_height(&no_format(1), cell.text_height));
+    out.extend([raw(309, "FORMATTEDTABLEDATACELL_END"), raw(1, "TABLECELL_BEGIN")]);
+    out.extend([raw(90, style_number(&cell.style).unwrap_or(0)), raw(91, 0), raw(309, "TABLECELL_END")]);
+    out
+}
+
+/// The groups of a row in the cell style `style` after its cells.
+fn new_row(style: i64, height: &f64) -> Vec<RawTag> {
+    let mut out = no_custom_data().to_vec();
+    out.extend([raw(309, "LINKEDTABLEDATAROW_END"), raw(1, "FORMATTEDTABLEDATAROW_BEGIN"), raw(300, "ROWTABLEFORMAT")]);
+    out.extend(no_format(2));
+    out.extend([raw(309, "FORMATTEDTABLEDATAROW_END"), raw(1, "TABLEROW_BEGIN"), raw(90, style), raw(40, height), raw(309, "TABLEROW_END")]);
+    out
+}
+
+/// The groups of a column from its first mark on.
+fn new_column(width: &f64) -> Vec<RawTag> {
+    let mut out = vec![raw(1, "LINKEDTABLEDATACOLUMN_BEGIN"), raw(300, "")];
+    out.extend(no_custom_data());
+    out.extend([raw(309, "LINKEDTABLEDATACOLUMN_END"), raw(1, "FORMATTEDTABLEDATACOLUMN_BEGIN"), raw(300, "COLUMNTABLEFORMAT")]);
+    out.extend(no_format(3));
+    out.extend([raw(309, "FORMATTEDTABLEDATACOLUMN_END"), raw(1, "TABLECOLUMN_BEGIN"), raw(90, 0), raw(40, width), raw(309, "TABLECOLUMN_END")]);
+    out
+}
+
 /// The fields among a cell's contents: a content of type 2 is a field, named in group 340.
 fn content_fields(contents: &[RawTag]) -> Vec<Handle> {
     let field = |w: &[RawTag]| match w {
@@ -411,7 +484,9 @@ fn format_after(tags: &[RawTag], at: usize) -> Option<Range<usize>> {
 }
 
 /// The groups of a format (a TABLEFORMAT or a FORMATTEDCELLCONTENT, from its mark on) with the text
-/// height `height`; `None`: with none of its own.
+/// height `height`; `None`: with none of its own. The DXF Reference does not list these groups: they
+/// are those the DWG library writes (acadrust, `write_table_cell_style_override_dxf` and
+/// `write_table_content_format_dxf`).
 fn with_height(format: &[RawTag], height: Option<f64>) -> Vec<RawTag> {
     let mut out = format.to_vec();
     let Some(data) = out.iter().position(|t| t.code == 170) else { return out };

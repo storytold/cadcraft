@@ -316,8 +316,17 @@ impl Table {
 
     /// Whether every row and column is where it was. Some can be missing at the end.
     pub fn in_place(&self) -> bool {
-        let same = |v: &[Option<usize>]| v.iter().enumerate().all(|(i, was)| *was == Some(i));
-        self.origin.as_ref().is_none_or(|o| same(&o.rows) && same(&o.columns))
+        (0..self.row_heights.len()).all(|r| self.row_in_place(r)) && (0..self.col_widths.len()).all(|c| self.column_in_place(c))
+    }
+
+    /// Whether row `r` is the one that was there, not one that moved or was put in since.
+    pub fn row_in_place(&self, r: usize) -> bool {
+        self.origin.as_ref().and_then(|o| o.rows.get(r)).is_none_or(|was| *was == Some(r))
+    }
+
+    /// Whether column `c` is the one that was there.
+    pub fn column_in_place(&self, c: usize) -> bool {
+        self.origin.as_ref().and_then(|o| o.columns.get(c)).is_none_or(|was| *was == Some(c))
     }
 
     /// Whether `self` and `other` agree in everything the model holds (not what was kept).
@@ -335,10 +344,11 @@ impl Table {
             && self.data_link == other.data_link
     }
 
-    /// What was kept of this table's file, while the table is unchanged since it was read, lies on
-    /// the layer it was read on and its table style (`style`, the one the table names) is as it was.
+    /// What was kept of this table's file, while the table is unchanged since it was read, with the
+    /// rows and columns it had, lies on the layer it was read on and its table style (`style`, the
+    /// one the table names) is as it was.
     pub fn kept_for(&self, layer: &str, style: Option<&crate::TableStyle>) -> Option<&KeptTable> {
-        self.kept.as_deref().filter(|k| k.layer == layer && k.style.as_ref() == style && k.model.same_model(self))
+        self.kept.as_deref().filter(|k| k.layer == layer && k.style.as_ref() == style && self.in_place() && k.model.same_model(self))
     }
 }
 

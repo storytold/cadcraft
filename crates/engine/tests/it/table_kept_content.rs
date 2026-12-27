@@ -95,7 +95,7 @@ fn a_block_does_not_move_to_another_cell_with_the_rows_or_columns() {
         run(&mut s, delete, &h, json!({ at: 1 }));
         assert_eq!(blocks(&s), None, "{delete}");
         run(&mut s, insert, &h, json!({}));
-        assert_eq!(blocks(&s), None, "{delete}, {insert}");
+        assert_eq!(blocks(&s), Some(vec![]), "{delete}, {insert}");
         // Undone, everything is where it was.
         for _ in 0..2 {
             s.execute("undo", &json!({})).unwrap();
@@ -114,11 +114,25 @@ fn a_row_or_column_put_in_and_taken_out_again_changes_nothing() {
             run(&mut s, delete, &h, json!({ at: place }));
             assert_eq!(blocks(&s), Some(vec![4]), "{insert} {place}, {delete}");
         }
-        // The new one stays and an old one goes.
+        // The new one stays and the first one goes: the others are where they were.
         let (mut s, h) = session();
         run(&mut s, insert, &h, json!({ at: 0 }));
         run(&mut s, delete, &h, json!({ at: 1 }));
-        assert_eq!(blocks(&s), None, "{insert}");
+        assert_eq!(blocks(&s), Some(vec![4]), "{insert}");
+    }
+}
+
+#[test]
+fn a_block_stays_when_another_row_or_column_is_replaced() {
+    for (delete, insert, at) in [("table.deleterow", "table.insertrow", "row"), ("table.deletecol", "table.insertcol", "col")] {
+        let (mut s, h) = session();
+        run(&mut s, delete, &h, json!({ at: 2 }));
+        run(&mut s, insert, &h, json!({}));
+        assert_eq!(blocks(&s), Some(vec![4]), "{insert}");
+        // A DWG has it too.
+        let mut again_dwg = Session::new();
+        again_dwg.open_drawing(again(s.doc().unwrap(), "saved.dwg"), "saved", None);
+        assert_eq!(blocks(&again_dwg), Some(vec![4]), "{insert}, DWG");
     }
 }
 
@@ -131,7 +145,7 @@ fn a_new_row_with_the_texts_of_the_old_one_has_no_block() {
     for (col, text) in [(0, "d"), (2, "f")] {
         run(&mut s, "table.set", &h, json!({ "row": 1, "col": col, "text": text }));
     }
-    assert_eq!(blocks(&s), None);
+    assert_eq!(blocks(&s), Some(vec![]));
 }
 
 /// [`session`] with the table in the block PART, which is inserted once; also the insert's handle.
@@ -170,7 +184,7 @@ fn rows_moved_in_an_edited_reference_take_no_block_along() {
     let copy = r["working"][0].as_str().unwrap().to_string();
     move_rows(&mut s, &copy);
     s.execute("refclose", &json!({ "save": true })).unwrap();
-    assert_eq!(blocks(&s), None);
+    assert_eq!(blocks(&s), Some(vec![]));
     // Without a change of the rows the object stays.
     let (mut s, _, insert) = session_with_part();
     let r = s.execute("refedit", &json!({ "handle": insert })).unwrap();
@@ -193,7 +207,7 @@ fn a_block_saved_under_another_name_leaves_the_first_ones_table_alone() {
     s.execute("bedit", &json!({ "name": "PART" })).unwrap();
     move_rows(&mut s, &h);
     s.execute("bclose", &json!({ "save": true })).unwrap();
-    assert_eq!(blocks(&s), None);
+    assert_eq!(blocks(&s), Some(vec![]));
 }
 
 /// The new row reads as the old one did, so the table looks unchanged, and it was moved to the
@@ -208,7 +222,7 @@ fn a_block_with_a_base_point_keeps_the_moved_rows_of_its_table() {
         run(&mut s, "table.set", &h, json!({ "row": 1, "col": col, "text": text }));
     }
     s.execute("bclose", &json!({ "save": true })).unwrap();
-    assert_eq!(blocks(&s), None);
+    assert_eq!(blocks(&s), Some(vec![]));
 }
 
 /// A linked file with a row less and then one more again: the last row is another one.
@@ -226,10 +240,10 @@ fn a_row_that_comes_back_with_a_data_link_has_no_block() {
     assert_eq!(blocks(&s), Some(vec![4]));
     link(&mut s, &h, "a,b,c\n");
     link(&mut s, &h, "a,b,c\nd,,f\ng,h,i\n");
-    assert_eq!(blocks(&s), None);
+    assert_eq!(blocks(&s), Some(vec![]));
     let (mut s, h) = session();
     link(&mut s, &h, "a\nd\ng\n");
     link(&mut s, &h, "a,b,c\nd,,f\ng,h,i\n");
-    assert_eq!(blocks(&s), None);
+    assert_eq!(blocks(&s), Some(vec![]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
