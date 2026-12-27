@@ -3,7 +3,7 @@
 //! the outer boundary, or moving the hatch on its own, ends the link.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline};
+use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline, Solid};
 use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, shoelace};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -766,6 +766,9 @@ fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
     assert!(close(hatched(vec![("Room", 6.0, open().chain([strip(2.0)]).collect())], 6.0, 1.0), 6.0), "a fill at another height");
     let floor = fill(2.0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
     assert!(close(hatched(vec![("Room", 6.0, vec![floor, room(0.0)])], 6.0, 1.0), 0.0), "a fill inside the walls");
+    let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
+    let solid = EntityKind::Solid(Solid { corners });
+    assert!(close(hatched(vec![("Room", 6.0, vec![solid, room(0.0)])], 6.0, 1.0), 0.0), "a SOLID inside the walls");
     // Walls at two heights share no plane: the hatch stays at the reference's height.
     assert!(close(hatched(vec![("Room", 6.0, walls(0.0))], 6.0, 1.0), 0.0), "four lines");
     assert!(close(hatched(vec![("Room", 6.0, walls(2.0))], 6.0, 1.0), 6.0), "lines at two heights");
@@ -782,6 +785,30 @@ fn the_preview_of_a_hatch_follows_its_boundary_to_another_height() {
     assert_eq!(shown(&s), Some(0.0));
     s.execute("change", &json!({"handles": [c], "elevation": 4})).unwrap();
     assert_eq!(shown(&s), Some(4.0));
+}
+
+/// A boundary picked twice, inside a block's fill and as a polyline over it, is one loop in the
+/// hatch made, and so in the height its preview shows.
+#[test]
+fn the_preview_of_a_hatch_merges_a_boundary_picked_twice() {
+    let mut s = Session::new();
+    let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
+    let mut b = Block { base: Vec3::new(0.0, 0.0, 6.0), ..Block::new("Fill") };
+    b.entities.push(Entity::new(Handle(0x900), EntityKind::Solid(Solid { corners })));
+    s.doc_mut().unwrap().blocks.insert("Fill".into(), Arc::new(b));
+    s.add_entity(EntityKind::Insert(Insert { block: "Fill".into(), insert: Vec3::new(0.0, 0.0, 6.0), ..Insert::default() })).unwrap();
+    s.start("hatch").unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+    let shown = |s: &Session| s.preview(Vec2::ZERO).iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+    assert_eq!(shown(&s), Some(2.0), "the fill's height");
+    let p = handle(&s.execute("pline", &json!({"points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true})).unwrap());
+    s.execute("change", &json!({"handles": [p], "elevation": 4})).unwrap();
+    s.input(cadcraft_engine::Input::Keyword("Select objects".into())).unwrap();
+    s.input(cadcraft_engine::Input::Pick(vec![Handle::parse_hex(&p).unwrap()])).unwrap();
+    let preview = shown(&s);
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+    assert_eq!(preview, made);
 }
 
 /// An annotative reference is drawn larger than it is stored; its room is found all the same.

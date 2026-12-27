@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, HatchLoop, ViewportBounds};
 use cadcraft_geom::{Bounds2, Line, Mat3, Polyline, Vec2};
 
-use super::{object_polys, outline_tol, trace_tol};
+use super::{dedup_loops, object_polys, outline_tol, trace_tol};
 use crate::Session;
 use crate::cmd::props::{common_elevation, elevation_of, shared_z};
 use crate::snap::{Budget, Inside, block_leaves, plan_z};
@@ -27,6 +27,9 @@ pub(super) fn heights(s: &Session, groups: &[Vec<HatchLoop>]) -> Vec<f64> {
     let Some(d) = s.try_doc() else { return vec![0.0; groups.len()] };
     let own = |ls: &[HatchLoop]| common_elevation(d, ls.iter().flat_map(|l| l.sources.iter().copied()));
     let is_insert = |h: &Handle| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Insert(_)));
+    if !groups.iter().flatten().flat_map(|l| &l.sources).any(is_insert) {
+        return groups.iter().map(|g| own(g).unwrap_or(0.0)).collect();
+    }
     let ext = d.extents(&s.space());
     let mut edges: Vec<Edges> = Vec::new();
     // The loops in `edges` that came from each object.
@@ -86,7 +89,10 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
         &mut budget,
         Inside::drawn(frozen),
         &mut |be, m, z| {
-            let fill = matches!(&be.kind, EntityKind::Hatch(h) if h.solid);
+            let fill = match &be.kind {
+                EntityKind::Hatch(h) => h.solid,
+                k => matches!(k, EntityKind::Solid(_) | EntityKind::Trace(_)),
+            };
             if !fill && matches!(be.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
                 return;
             }
@@ -146,12 +152,17 @@ impl Shown {
         *self.0.get_mut() = None;
     }
 
+    /// [`heights`] of the hatches that will be made of `groups`, with their repeated loops merged.
     pub(super) fn heights(&self, s: &Session, groups: &[Vec<HatchLoop>]) -> Vec<f64> {
         let now = s.state().map_or((0, 0), |st| (st.uid, st.revision));
         let mut kept = self.0.borrow_mut();
         match &*kept {
             Some((at, zs)) if *at == now => zs.clone(),
-            _ => kept.insert((now, heights(s, groups))).1.clone(),
+            _ => {
+                let mut groups = groups.to_vec();
+                groups.iter_mut().for_each(dedup_loops);
+                kept.insert((now, heights(s, &groups))).1.clone()
+            }
         }
     }
 }
@@ -164,7 +175,7 @@ struct OnEdge {
     at: Vec2,
     dir: Vec2,
     found: Vec<Found>,
-    /// Solid fills, which count only where nothing else passes: one inside walls has their
+    /// Fills (a solid hatch, SOLID, TRACE), which count only where nothing else passes: one inside walls has their
     /// outline, often at a height of its own.
     fills: Vec<Found>,
 }
