@@ -259,6 +259,9 @@ fn snapshot(cur: &Drawing, other: &Drawing, c: &Comparison, folders: &Folders) -
     let (compared, compared_members) = add_group(&mut d, "COMPARE_COMPARED", &there, &renames, folders.there.as_deref(), &mut tinted, Source::Other);
     let (current, current_members) = add_group(&mut d, "COMPARE_CURRENT", &here, &Renames::new(), folders.here.as_deref(), &mut tinted, Source::Cur);
     remap_xdata(&mut d, &compared_members, &current_members, &tinted);
+    // A layer one drawing spells otherwise than the other: the copies take the name it has here.
+    let named = d.xdata_layers();
+    crate::cmd::layer::respell_xdata_layers(&mut d, named.iter().map(String::as_str));
     let uncolored = tinted.uncolored;
     Ok(Snapshot { drawing: d, current, compared, counts: (here.len(), there.len()), truncated: diff.truncated, blocks_left_out, uncolored })
 }

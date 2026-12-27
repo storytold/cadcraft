@@ -26,7 +26,9 @@ pub use inquiry::hatch_area;
 pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
-pub(crate) use layer::{drop_xdata_respellings, ensure_kept_xdata_layers, ensure_xdata_layers, gone_xdata_layer, unusable_xdata_layer};
+pub(crate) use layer::{
+    drop_xdata_respellings, ensure_kept_xdata_layers, ensure_xdata_layers, gone_xdata_layer, respell_xdata_layers, unusable_xdata_layer,
+};
 mod layout;
 pub(crate) use layout::parse_scale;
 mod lisp;

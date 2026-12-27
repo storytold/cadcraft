@@ -226,6 +226,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
     if only_needed {
         restore_xdata_layers(&mut d, src);
+        crate::cmd::respell_xdata_layers(&mut d, src.xdata_layers().iter().map(String::as_str));
     }
     *s.doc_mut()? = d;
     if cleared > 0 {
@@ -856,6 +857,10 @@ mod tests {
             define_from(&mut s, &src, "Part", true, None).unwrap();
             let d = s.doc().unwrap();
             assert!(d.layer("Étage").is_some() && d.layer("étage").is_none(), "{own}");
+            let kept = d.foreign.objects.iter().flat_map(|o| &o.tags).filter(|t| t.code == 1003).map(|t| t.value.as_str());
+            let drawn = d.blocks.values().flat_map(|b| b.entities.iter()).flat_map(|e| &e.common.xdata).filter(|t| t.code == 1003);
+            let named: Vec<&str> = kept.chain(drawn.map(|t| t.value.as_str())).collect();
+            assert!(!named.is_empty() && named.iter().all(|n| *n == "Étage"), "{named:?}");
         }
     }
 

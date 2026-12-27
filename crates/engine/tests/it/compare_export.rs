@@ -122,6 +122,8 @@ fn a_layer_is_made_for_an_xdata_reference_only_when_a_layer_can_have_the_name() 
     assert!(d.layer("Missing").is_some());
     assert!(d.layer("a/b").is_none() && d.layer("Edge ").is_none(), "{:?}", d.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
     assert!(d.layer("Étage").is_some() && d.layer("étage").is_none(), "no second spelling of one name");
+    let named = |value: &str| d.model.iter().flat_map(|e| &e.common.xdata).filter(|t| t.code == 1003 && t.value == value).count();
+    assert!(named("Étage") > 0 && named("étage") == 0, "the copies name the layer as it is spelled");
 }
 
 #[test]

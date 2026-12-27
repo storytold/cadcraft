@@ -953,6 +953,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         .unwrap_or_default();
     let mut dropped = 0usize;
     let mut added = Vec::new();
+    // The XDATA layer names the edit writes.
+    let mut written = Vec::new();
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
@@ -962,6 +964,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
             super::roomtag::cut(&mut e);
         }
         rename_into_source(&mut e, &prefix, &mut wanted);
+        written.extend(cadcraft_doc::xdata_layer_names(&e.common.xdata).map(str::to_string));
         let host_assoc = match &mut e.kind {
             EntityKind::Dimension(dm) if !dm.assoc.is_empty() => {
                 dm.assoc.clear();
@@ -988,7 +991,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         }
     }
     // What XDATA alone names doesn't go beside a layer of the file spelled otherwise.
-    crate::cmd::drop_xdata_respellings(src, own_layers, &[]);
+    written.extend(crate::cmd::drop_xdata_respellings(src, own_layers, &[]));
+    crate::cmd::respell_xdata_layers(src, written.iter().map(String::as_str));
     Ok((dropped, added))
 }
 

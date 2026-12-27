@@ -617,6 +617,11 @@ fn what_comes_back_makes_no_second_spelling_of_a_layer() {
         let d = s.doc().unwrap();
         assert_eq!(d.model.iter().count(), 1, "{context}");
         assert_eq!(floors(d), ["Étage"], "{context}");
+        let named = match kept {
+            true => d.foreign.entities.values().flat_map(|x| x.xdata.iter()).filter(|t| t.code == 1003).map(|t| t.value.clone()).collect(),
+            false => values(d, 1003),
+        };
+        assert_eq!(named, ["Étage"], "{context}");
     }
 }
 
@@ -632,6 +637,7 @@ fn endblk_makes_no_second_spelling_of_a_members_layer() {
     let d = s.doc().unwrap();
     assert!(d.block("BL").is_some(), "{result}");
     assert_eq!(floors(d), ["Étage"], "{result}");
+    assert_eq!(values(d, 1003), ["Étage"], "{result}");
 }
 
 #[test]
@@ -646,6 +652,7 @@ fn endblk_keeps_the_block_when_the_layer_was_made_in_other_letters_meanwhile() {
     let d = s.doc().unwrap();
     assert!(d.block("BL").is_some(), "{result}");
     assert_eq!(floors(d), ["Étage"], "{result}");
+    assert_eq!(values(d, 1003), ["Étage"], "{result}");
 }
 
 #[test]
@@ -657,10 +664,46 @@ fn a_paste_brings_no_second_spelling_for_xdata() {
     s.execute("copyclip", &json!({ "handles": [h] })).unwrap();
     s.execute("new", &json!({})).unwrap();
     s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    let source = s.docs[0].doc.clone();
     s.execute("pasteclip", &json!({})).unwrap();
     let d = s.doc().unwrap();
     assert_eq!(d.model.iter().count(), 1);
     assert_eq!(floors(d), ["Étage"]);
+    assert_eq!(values(d, 1003), ["Étage"]);
+    // The drawing copied from keeps its spelling.
+    assert_eq!(values(&source, 1003), ["étage"]);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().count(), 0, "one step takes the paste back, its spelling with it");
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(values(s.doc().unwrap(), 1003), ["Étage"]);
+    // So the layer no object is on is kept, and the value follows it.
+    s.execute("purge", &json!({})).unwrap();
+    assert_eq!(floors(s.doc().unwrap()), ["Étage"]);
+    s.execute("layer.set", &json!({ "name": "Étage", "newName": "Floor" })).unwrap();
+    assert_eq!(values(s.doc().unwrap(), 1003), ["Floor"]);
+}
+
+#[test]
+fn two_spellings_written_at_once_make_one_layer_and_read_the_same() {
+    let mut s = Session::new();
+    let h = line(&mut s);
+    s.execute("properties.set", &json!({ "handles": [h], "xdata": { "DEMOAPP": [[1003, "étage"], [1003, "ÉTAGE"]] } })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(floors(d), ["étage"]);
+    assert_eq!(values(d, 1003), ["étage", "étage"]);
+}
+
+#[test]
+fn entmod_leaves_a_spelling_the_object_already_carried() {
+    codec();
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    line(&mut s);
+    let handle = s.doc().unwrap().model.iter().next().unwrap().handle;
+    // As a file can hold it.
+    s.doc_mut().unwrap().modify_entity(handle, |e| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")]).unwrap();
+    let result = s.execute("lisp", &json!({ "code": r#"(entmod (entget (entlast) '("DEMOAPP")))"# })).unwrap();
+    assert_eq!(values(s.doc().unwrap(), 1003), ["étage"], "{result}");
 }
 
 #[test]
@@ -690,7 +733,7 @@ fn saving_an_edited_xref_brings_no_second_spelling_for_xdata() {
         s.execute("refclose", &json!({ "option": "save" })).unwrap();
 
         let back = cadcraft_io::read(&std::fs::read(&site).unwrap(), &site).unwrap();
-        assert_eq!(values(&back, 1003), ["étage"]);
+        assert_eq!(values(&back, 1003), [if on_it { "étage" } else { "Étage" }]);
         assert!(has_layer(&back, "Étage"));
         assert_eq!(has_layer(&back, "étage"), on_it, "layers {:?}", back.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
     }

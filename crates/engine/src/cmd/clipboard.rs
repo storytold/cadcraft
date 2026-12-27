@@ -123,6 +123,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
     }
     super::blocks::roomtag::relink(&mut d, &copies);
+    respell_pasted(s, &mut d);
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
@@ -153,6 +154,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    respell_pasted(s, &mut d);
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
@@ -434,6 +436,16 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     renames
+}
+
+/// The pasted XDATA takes the drawing's spelling of a layer the clipboard spelled with letters of
+/// another case, where the clipboard's own didn't come ([`super::respell_xdata_layers`]).
+fn respell_pasted(s: &Session, d: &mut Drawing) {
+    let Some(source) = &s.clipboard_source else { return };
+    let mut names = source.defs.xdata_layers();
+    let own = s.clipboard.iter().flat_map(|e| cadcraft_doc::xdata_layer_names(&e.common.xdata));
+    names.extend(own.map(str::to_ascii_lowercase));
+    super::respell_xdata_layers(d, names.iter().map(String::as_str));
 }
 
 /// Prepare a paste without changing the destination. Its copied blocks can contain room labels

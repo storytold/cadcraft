@@ -177,9 +177,6 @@ fn can_return(d: &Drawing, t: &Taken) -> bool {
 fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
     let index: HashMap<Handle, usize> = taken.iter().enumerate().map(|(i, t)| (t.entity.handle, i)).collect();
     let next: HashMap<Handle, usize> = taken.iter().enumerate().filter_map(|(i, t)| Some((t.below.filter(|b| index.contains_key(b))?, i))).collect();
-    // What a file kept for them comes back too, with the layers it names (once for them all).
-    let coming: HashSet<Handle> = taken.iter().zip(back).filter(|(_, back)| **back).map(|(t, _)| t.entity.handle).collect();
-    crate::cmd::ensure_kept_xdata_layers(d, &coming);
     let mut done = vec![false; taken.len()];
     let mut n = 0;
     for first in 0..taken.len() {
@@ -197,6 +194,12 @@ fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
             at = next.get(&taken[i].entity.handle).copied();
         }
     }
+    // A layer only XDATA named may have been purged since, one of an object's own or of what a
+    // file kept for it: made again, now that the objects are back (once for them all).
+    let back = taken.iter().zip(back).filter(|(_, back)| **back).map(|(t, _)| t);
+    let xdata: Vec<cadcraft_doc::RawTag> = back.clone().flat_map(|t| t.entity.common.xdata.iter().cloned()).collect();
+    crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
+    crate::cmd::ensure_kept_xdata_layers(d, &back.map(|t| t.entity.handle).collect());
     n
 }
 
@@ -204,8 +207,6 @@ fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
 /// those are gone, directly under the nearest one that was above it; else on top.
 fn put_back(d: &mut Drawing, taken: &[Taken], index: &HashMap<Handle, usize>, i: usize) -> bool {
     let t = &taken[i];
-    // A layer only the object's XDATA named may have been purged since it was erased.
-    crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata);
     let Some(store) = d.space_mut(&t.space) else { return false };
     let h = t.entity.handle;
     store.push(Entity::clone(&t.entity));

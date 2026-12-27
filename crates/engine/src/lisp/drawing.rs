@@ -1035,9 +1035,10 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     // A layer entmake names that doesn't exist yet is created.
     d.ensure_layer(&common.layer);
-    crate::cmd::ensure_xdata_layers(d, &common.xdata);
+    let xdata = common.xdata.clone();
     match d.add(&space, common, kind) {
         Ok(_) => {
+            crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
             ctx.s.touch();
             Ok(Flow::Value(list.clone()))
         }
@@ -1249,12 +1250,11 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
         e.handle = d.new_handle();
         b.entities.push(e);
     }
-    // After the members' own layers, so XDATA that spells one in other letters makes no second one.
-    for e in b.entities.iter() {
-        crate::cmd::ensure_xdata_layers(d, &e.common.xdata);
-    }
+    let xdata: Vec<cadcraft_doc::RawTag> = b.entities.iter().flat_map(|e| e.common.xdata.iter().cloned()).collect();
     let name = b.name.clone();
     d.blocks.insert(name.clone(), Arc::new(b));
+    // After the members' own layers, so XDATA that spells one in other letters makes no second one.
+    crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
     ctx.env.block_next = None;
     ctx.s.touch();
     Value::str(&name)
@@ -1433,10 +1433,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
-    // Only the XDATA the list gave: what the object already carried is left as it is.
-    for (_, groups) in xdata.iter().flatten() {
-        crate::cmd::ensure_xdata_layers(d, groups);
-    }
+    let given: Vec<cadcraft_doc::RawTag> = xdata.iter().flatten().flat_map(|(_, groups)| groups.iter().cloned()).collect();
     let ok = d
         .modify_entity(h, |e| {
             e.common = common;
@@ -1444,6 +1441,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         })
         .is_ok();
     if ok {
+        crate::cmd::ensure_xdata_layers(d, &given, &old.common.xdata);
         ctx.s.touch();
     }
     Ok(Flow::Value(if ok { list.clone() } else { Value::Nil }))
@@ -1498,10 +1496,12 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
-    // A layer only its XDATA named may have been purged since.
-    crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata);
-    crate::cmd::ensure_kept_xdata_layers(d, &std::iter::once(h).collect());
     let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
+    // A layer only its XDATA named may have been purged since.
+    if restored {
+        crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata, &[]);
+        crate::cmd::ensure_kept_xdata_layers(d, &std::iter::once(h).collect());
+    }
     ctx.s.touch();
     Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
 }

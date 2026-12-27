@@ -568,9 +568,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
     }
-    for (_, groups) in xd.iter().flatten() {
-        crate::cmd::ensure_xdata_layers(d, groups.as_deref().unwrap_or_default());
-    }
+    // What the objects carried before, which keeps its spelling.
+    let had: Vec<cadcraft_doc::RawTag> = match &xd {
+        Some(_) => hs.iter().filter_map(|h| d.entity(*h)).flat_map(|e| e.common.xdata.iter().filter(|t| t.code == 1003).cloned()).collect(),
+        None => Vec::new(),
+    };
     let mut used = Used::new();
     // An object counts as changed when it took one of the keys: one that took none (a key no
     // object of its kind has, or an unusable value) is not reported as changed (#3729).
@@ -617,6 +619,8 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
     }
+    let given: Vec<cadcraft_doc::RawTag> = xd.iter().flatten().flat_map(|(_, groups)| groups.iter().flatten().cloned()).collect();
+    crate::cmd::ensure_xdata_layers(d, &given, &had);
     let ignored: Vec<&str> = p
         .as_object()
         .map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "handles" | "handle") && !used.contains(k)).collect())
