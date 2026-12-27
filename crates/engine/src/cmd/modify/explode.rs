@@ -16,6 +16,11 @@ fn placed_ellipse(ell: GEllipse, m: &Mat3, z: f64) -> Option<EntityKind> {
     })
 }
 
+/// Whether [`stretched_pieces`] splits polyline `p`: it has an arc segment and no widths.
+pub(crate) fn splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
+    p.vertices.iter().any(|v| v.bulge != 0.0) && p.const_width == 0.0 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0)
+}
+
 /// The pieces of block object `be` placed by `m`, a transform that stretches unevenly (a block
 /// reference whose X and Y scales differ), where its own kind can't hold the result: a circle
 /// or an arc becomes an ellipse or an elliptical arc, a polyline with arc segments (and no
@@ -29,11 +34,7 @@ pub(crate) fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
             let g = GEllipse { center: el.center.xy(), major: el.major.xy(), ratio: el.ratio, start: el.start, end: el.end };
             vec![placed_ellipse(g, m, el.center.z)?]
         }
-        EntityKind::LwPolyline(p)
-            if p.vertices.iter().any(|v| v.bulge != 0.0)
-                && p.const_width == 0.0
-                && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0) =>
-        {
+        EntityKind::LwPolyline(p) if splits_when_stretched(p) => {
             // The pieces hold world heights; a polyline facing down has its elevation along -Z.
             let z = if crate::cmd::curves::faces_down(be) { -p.elevation } else { p.elevation };
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };

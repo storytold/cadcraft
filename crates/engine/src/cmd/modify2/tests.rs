@@ -1358,6 +1358,28 @@ fn ncopy_counts_pieces_against_the_cap() {
     assert!(err.contains("nests too many objects"), "{err}");
 }
 
+/// A pick copies one object, so a reference holding more than the cap on generated objects can still
+/// be picked from, though not copied whole.
+#[test]
+fn ncopy_picks_from_a_block_larger_than_the_cap() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, Line};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut b = Block::new("L");
+    for i in 0..=MAX_GEN + 5_000 {
+        let y = i as f64;
+        let line = Line { a: cadcraft_geom::Vec3::new(0.0, y, 0.0), b: cadcraft_geom::Vec3::new(1.0, y, 0.0) };
+        b.entities.push(Entity::new(Handle(1 + i as u64), EntityKind::Line(line)));
+    }
+    d.blocks.insert("L".into(), std::sync::Arc::new(b));
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "L".into(), ..Insert::default() })).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [0.5, 3.0] })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    let err = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap_err().to_string();
+    assert!(err.contains("nests too many objects"), "{err}");
+}
+
 /// STRETCH against what AutoCAD 2024 stores for the same crossing window and displacement (5, 3)
 /// (black-box: synthetic objects in accoreconsole, read back with `entget`): the ends of an arc
 /// that are inside move and the arc keeps its height (bulge × chord / 2), as does a polyline arc
