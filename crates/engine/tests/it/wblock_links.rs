@@ -2,6 +2,8 @@
 //! written copies of their objects, and let go of objects that are not written (#4500). So do pasted
 //! ones, in another drawing and in the same one.
 
+use std::collections::BTreeSet;
+
 use cadcraft_engine::Session;
 use cadcraft_engine::assoc::def_point;
 use cadcraft_engine::doc::{AssocSnap, Block, Dimension, Drawing, EntityKind, Handle, Hatch};
@@ -243,10 +245,12 @@ fn links_inside_a_pasted_block_follow_the_objects_of_its_copy() {
     let insert = s.execute("insert", &json!({ "name": "PART", "at": [0, 0] })).unwrap()["handle"].clone();
     let mut d = pasted(&mut s, &[insert], "pasteorig", 30, false);
     d.model = d.block("PART").unwrap().entities.clone();
-    let is_line = |h: Handle| d.model.iter().any(|e| e.handle == h && matches!(e.kind, EntityKind::Line(_)));
-    let sources: Vec<Handle> = hatch(&d).loops.iter().flat_map(|l| l.sources.iter().copied()).collect();
-    assert!(hatch(&d).associative && sources.len() == 4 && sources.into_iter().all(is_line), "the hatch");
+    // The block holds six lines, so a link must name its own: only the sides of the square are 10 long.
+    let is_side = |h: &Handle| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Line(l)) if (l.a.xy().dist(l.b.xy()) - 10.0).abs() < 1e-6);
+    let sources: BTreeSet<Handle> = hatch(&d).loops.iter().flat_map(|l| l.sources.iter().copied()).collect();
+    assert!(hatch(&d).associative && sources.len() == 4 && sources.iter().all(is_side), "the hatch");
+    assert_attached(&d, &["p13", "p14"], "in a pasted block");
+    // The other line of the intersection is the second one, which the second point is attached to.
     let assoc = &dimension(&d).assoc;
-    assert!(assoc.len() == 2 && assoc.iter().all(|a| is_line(a.handle)), "the dimension");
-    assert!(matches!(assoc[0].snap, AssocSnap::Intersection { other } if is_line(other)), "the other line");
+    assert!(matches!(assoc[0].snap, AssocSnap::Intersection { other } if other == assoc[1].handle), "the other line");
 }
