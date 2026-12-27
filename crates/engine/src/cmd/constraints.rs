@@ -1133,6 +1133,24 @@ fn infer_after(s: &mut Session, before: &Drawing) {
     }
 }
 
+/// Remove the constraints whose objects are gone.
+pub(crate) fn purge(s: &mut Session) -> Result<()> {
+    if s.doc()?.constraints.is_empty() {
+        return Ok(());
+    }
+    let mut d = s.doc()?.clone();
+    let purged = cs::purge_invalid(&mut d).len();
+    if purged > 0 {
+        s.state_mut()?.doc = Arc::new(d);
+        s.echo(removed_message(purged));
+    }
+    Ok(())
+}
+
+fn removed_message(n: usize) -> String {
+    format!("{n} constraint(s) removed with their objects.")
+}
+
 /// Called after every command (programmatic or interactive). With CONSTRAINTINFER on, first
 /// infer constraints for what the command placed ([`infer_after`]). When the command changed the
 /// drawing and its constraints no longer hold, re-solve them, keeping the geometry the command
@@ -1160,7 +1178,7 @@ pub fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, ok: bool) {
     }
     let mut msg = Vec::new();
     if !purged.is_empty() {
-        msg.push(format!("{} constraint(s) removed with their objects.", purged.len()));
+        msg.push(removed_message(purged.len()));
     }
     if !satisfied {
         let mut keep: Vec<Handle> = Vec::new();
