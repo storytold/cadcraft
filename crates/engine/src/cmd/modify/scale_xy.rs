@@ -49,7 +49,7 @@ fn move_text(t: &mut Text, m: &Mat3) -> Mat3 {
     shift
 }
 
-fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y: f64) -> Result<EntityKind> {
+fn scaled(d: &Drawing, mut kind: EntityKind, paper: bool, m: &Mat3, ucs_angle: f64, x: f64, y: f64) -> Result<EntityKind> {
     match &mut kind {
         EntityKind::Text(t) => {
             move_text(t, m);
@@ -109,7 +109,7 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y
                 *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();
             }
             dm.block = None;
-            crate::assoc::remeasure(dm, d);
+            crate::assoc::remeasure(dm, d, paper);
         }
         EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::Ellipse(_) | EntityKind::LwPolyline(_) if x == y => kind.transform(m),
         EntityKind::Circle(c) => {
@@ -239,6 +239,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     let mut handles = Vec::new();
     let mut skipped = Vec::new();
     let mut fills = Vec::new();
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
     // Validate the whole selection before creating copies or modifying the drawing.
     for &h in hs {
         if !seen.insert(h) {
@@ -266,11 +267,12 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             }
             converting.insert(h);
         }
-        let bounds = cadcraft_doc::entity_bounds(d, e, 0);
+        let bounds = cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache);
         if !bounds.is_empty() && bounds.corners().iter().any(|p| !m.apply(*p).is_finite()) {
             return Err(bad("scale", "Scaled geometry exceeds numeric limits"));
         }
-        edits.insert(h, scaled(d, e.kind.clone(), &m, a, x, y)?);
+        let paper = d.space_of(h).is_some_and(|s| s.is_paper());
+        edits.insert(h, scaled(d, e.kind.clone(), paper, &m, a, x, y)?);
         handles.push(h);
     }
     if !super::transform::clip_pairs(s, &handles).is_empty() {
@@ -301,6 +303,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         }
         let mut fill = fill.clone();
         fill.origin = m.apply(fill.origin);
+        let frozen = d.entity(h).map(|e| crate::cmd::hatch::traced_without(e)).unwrap_or_default();
         for l in &mut fill.loops {
             if x == y {
                 for v in &mut l.vertices {
@@ -311,7 +314,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                 for src in &l.sources {
                     after.modify_entity(*src, |e| e.kind = edits[src].clone())?;
                 }
-                if !crate::cmd::hatch::retrace_copy(d, after, l, &m) {
+                if !crate::cmd::hatch::retrace_copy(d, after, l, &m, &frozen) {
                     return Err(bad("scale", "Could not rebuild the copied hatch boundary"));
                 }
             }

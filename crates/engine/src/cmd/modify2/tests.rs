@@ -1,5 +1,5 @@
 use cadcraft_doc::{EntityKind, Handle, Space};
-use cadcraft_geom::{Arc, Line, PolyVertex, Polyline, Segment, Vec2};
+use cadcraft_geom::{Arc, Line, PolyVertex, Polyline, Segment, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::Chain;
@@ -670,6 +670,7 @@ fn chspace_json_and_command_line() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -1003,6 +1004,81 @@ fn explode_polyline3d_keeps_elevations() {
         })
         .collect();
     assert_eq!(lines, vec![(5.0, 6.0), (6.0, 7.0)]);
+}
+
+/// A closed 3D polyline explodes with its closing side, once also when its points repeat the start.
+#[test]
+fn explode_closed_polyline3d_keeps_its_closing_side() {
+    for repeat_start in [false, true] {
+        let mut s = Session::new();
+        let mut points = vec![[1, 2, 3], [8, 2, 11], [8, 9, 5]];
+        if repeat_start {
+            points.push(points[0]);
+        }
+        let p = h(&s.execute("3dpoly", &json!({"points": points, "closed": true})).unwrap());
+        s.execute("explode", &json!({"handles": [p]})).unwrap();
+        let lines: Vec<(Vec3, Vec3)> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some((l.a, l.b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[2], (lines[1].1, lines[0].0));
+    }
+}
+
+/// The lines and arcs of a polyline are at its height: its elevation, which for one facing down
+/// runs the other way.
+#[test]
+fn explode_keeps_a_polylines_height() {
+    for (up, z) in [(1.0, 25.0), (-1.0, -25.0)] {
+        let mut s = Session::new();
+        let p = h(&s.execute("pline", &json!({"vertices": [[0, 0], {"p": [10, 0], "bulge": 1}, [10, 10]]})).unwrap());
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(Handle::parse_hex(&p).unwrap(), |e| {
+                e.common.extrusion.z = up;
+                e.kind.place_heights(0.0, 1.0, 25.0);
+            })
+            .unwrap();
+        s.execute("explode", &json!({"handles": [p]})).unwrap();
+        let heights: Vec<(f64, f64)> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some((l.a.z, l.b.z)),
+                EntityKind::Arc(a) => Some((a.center.z, a.center.z)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heights, vec![(z, z); 2]);
+    }
+}
+
+#[test]
+fn explode_keeps_the_height_of_multiline_text() {
+    let mut s = Session::new();
+    let t = h(&s.execute("mtext", &json!({"at": [3, 4], "height": 2, "text": "one\ntwo"})).unwrap());
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&t).unwrap(), |e| e.kind.place_heights(0.0, 1.0, 25.0)).unwrap();
+    s.execute("explode", &json!({"handles": [t]})).unwrap();
+    let texts: Vec<f64> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some(t.insert.z),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec![25.0; 2]);
 }
 
 /// Snapshot of every model entity, to prove a command left the drawing untouched.
@@ -1521,7 +1597,7 @@ fn drawn(chain: &Chain, m: usize) -> (Vec2, Vec2) {
 /// are of chains.
 #[test]
 fn pedit_join_corners_keep_their_rules_over_generated_chains() {
-    use super::pedit::meet_lines_at_corners;
+    use super::pedit::{JoinType, meet_lines_at_corners};
     const CASES: usize = 4000;
     let fuzz = 1.0;
     let mut seed = 3784_u64;
@@ -1529,10 +1605,10 @@ fn pedit_join_corners_keep_their_rules_over_generated_chains() {
     for case in 0..CASES {
         let input = corner_chain(&mut seed);
         let mut out = input.clone();
-        meet_lines_at_corners(&mut out, fuzz);
+        meet_lines_at_corners(&mut out, fuzz, JoinType::Extend);
         let reversed = input.reversed();
         let mut out_reversed = reversed.clone();
-        meet_lines_at_corners(&mut out_reversed, fuzz);
+        meet_lines_at_corners(&mut out_reversed, fuzz, JoinType::Extend);
         let again = out_reversed.reversed();
         // The same to the last bit; a closed chain may start at another of its segments.
         let turn = if input.closed { again.segs.iter().position(|s| out.segs.first() == Some(s)).unwrap_or(0) } else { 0 };
@@ -1589,7 +1665,7 @@ fn pedit_join_corners_run_a_line_its_own_way_from_a_neighbour_that_keeps_its_end
     let input = Chain { segs: lines.iter().map(|l| Segment::Line(*l)).collect(), closed: false };
     for chain in [input.clone(), input.reversed()] {
         let mut out = chain.clone();
-        super::pedit::meet_lines_at_corners(&mut out, 1.0);
+        super::pedit::meet_lines_at_corners(&mut out, 1.0, super::pedit::JoinType::Extend);
         let lines: Vec<Line> = chain.segs.iter().filter_map(|s| if let Segment::Line(l) = s { Some(*l) } else { None }).collect();
         let at = segment_of_each(&lines, &out);
         let points: Vec<Vec2> = out.vertices().iter().map(|v| v.p).collect();

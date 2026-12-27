@@ -53,6 +53,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKADD",
     "COPYMODE",
     "PICKDRAG",
+    "PICKDESELECT",
     "MAXARRAY",
     "ZOOMWHEEL",
     "MEASUREINIT",
@@ -69,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("options", "Options...", run_options)
             .menu(&["Tools", "Options..."])
             .alias(&["op", "preferences"])
-            .params("{reset?: bool, OSMODE?, PICKBOX?, APERTURE?, GRIPSIZE?, CURSORSIZE?, PICKFIRST?, PICKADD?, PICKDRAG?: 0 (two clicks) | 2 (clicks or drag), …: any profile variable}")
+            .params("{reset?: bool, OSMODE?, PICKBOX?, APERTURE?, GRIPSIZE?, CURSORSIZE?, PICKFIRST?, PICKADD?, PICKDRAG?: 0 (two clicks) | 2 (clicks or drag), PICKDESELECT?: 1 (a click on empty space clears the selection), …: any profile variable}")
             .enabled(always),
     ]
 }
@@ -182,6 +183,7 @@ pub fn reset(s: &mut Session) {
     st.pickadd = d.pickadd;
     st.copymode = d.copymode;
     st.pickdrag = d.pickdrag;
+    st.pickdeselect = d.pickdeselect;
     st.maxarray = d.maxarray;
     st.zoomwheel = d.zoomwheel;
     st.dynprompt = d.dynprompt;

@@ -79,14 +79,21 @@ pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>
         if !whole_object_ref(&ent.kind) {
             continue;
         }
+        // An arc facing down is written from the end it is held with (`write_arc`).
+        let from_end = matches!(ent.kind, EntityKind::Arc(_)) && ent.common.extrusion.z < 0.0;
         let (osnap, param, other) = match &a.snap {
+            // Only polylines have these, and they are left out above.
+            AssocSnap::SegmentCenter { .. } | AssocSnap::OnSegment { .. } => continue,
+            AssocSnap::Start if from_end => (1, 1.0, None),
+            AssocSnap::End if from_end => (13, 0.0, None),
             // AutoCAD marks a curve's start with osnap 13 and its end with osnap 1 (group 72).
             AssocSnap::Start => (if matches!(ent.kind, EntityKind::Point(_)) { 1 } else { 13 }, 0.0, None),
             AssocSnap::End => (1, 1.0, None),
             AssocSnap::Vertex { .. } => (1, 0.0, None),
             AssocSnap::Mid => (2, 0.0, None),
             AssocSnap::Center => (if matches!(ent.kind, EntityKind::Point(_)) { 4 } else { 3 }, 0.0, None),
-            AssocSnap::OnCircle { angle } => (10, *angle, None),
+            // The angle is held as seen from above; an arc facing down is written as seen from below.
+            AssocSnap::OnCircle { angle } => (10, if from_end { cadcraft_geom::norm_angle(std::f64::consts::PI - *angle) } else { *angle }, None),
             AssocSnap::Intersection { other } => {
                 if !d.entity(*other).is_some_and(|o| whole_object_ref(&o.kind)) {
                     continue;
@@ -104,7 +111,8 @@ pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>
 /// measures, by its centre, with associativity flag 2. AutoCAD writes radial and diametric
 /// dimensions that way: the one reference names the geometry, whose radius or diameter the
 /// dimension then follows. Returns no flags and no references when the association does not name
-/// a circle or arc, so such a dimension is saved unassociated rather than pointing at nothing.
+/// a circle or arc, so such a dimension is saved unassociated rather than pointing at nothing. A
+/// link to a polyline's arc segment is kept in CADCraft's xdata only.
 fn radial_ref(d: &Drawing, assoc: &[DimAssoc]) -> (i64, Vec<OsnapRef>) {
     for a in assoc {
         let Some(ent) = d.entity(a.handle) else { continue };

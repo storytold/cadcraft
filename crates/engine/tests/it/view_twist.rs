@@ -90,6 +90,10 @@ fn a_single_untiled_view_keeps_its_twist_through_a_dxf_round_trip() {
     let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
     let written = lines.windows(2).any(|w| w[0] == "51" && w[1].parse::<f64>().is_ok_and(|a| near(a, 30.0)));
     assert!(written, "the lone *ACTIVE VPORT carries group 51");
+    // Its aspect is the writer's fallback (1.6), not a 1.0 placeholder: the
+    // writer fits the saved view through the aspect it writes.
+    let aspect = lines.windows(2).any(|w| w[0] == "41" && w[1].parse::<f64>().is_ok_and(|a| near(a, 1.6)));
+    assert!(aspect, "the lone *ACTIVE VPORT carries the fallback aspect in group 41");
     let back = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
     let mut o = Session::new();
     o.viewport_px = (1200.0, 800.0);
@@ -110,6 +114,20 @@ fn a_single_untiled_view_keeps_its_twist_through_a_dxf_round_trip() {
     o3.viewport_px = (1200.0, 800.0);
     o3.open_drawing(back, "plain", None);
     assert_eq!(view(&o3).twist, 0.0);
+}
+
+/// Twisting a view whose lone tile carries a stored aspect keeps that aspect
+/// on the replacement tile (not the 1.6 fallback, not 1.0).
+#[test]
+fn twisting_keeps_the_previous_tiles_aspect() {
+    let mut s = session();
+    let tile = cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::ZERO, height: 20.0, aspect: 0.75, twist: 0.0 };
+    s.doc_mut().unwrap().vports = vec![cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] }];
+    s.execute("dview", &json!({ "twist": 30 })).unwrap();
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let aspect = lines.windows(2).any(|w| w[0] == "41" && w[1].parse::<f64>().is_ok_and(|a| near(a, 0.75)));
+    assert!(aspect, "the twisted tile keeps the previous aspect 0.75 in group 41");
 }
 
 #[test]

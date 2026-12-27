@@ -278,6 +278,24 @@ fn interactive_refedit_refset_and_refclose() {
     assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 3);
 }
 
+/// A layer change while LINE waits must not hide the segment from REFEDIT. The undo baseline
+/// moves past that segment; the drawing the command started from does not.
+#[test]
+fn a_line_drawn_before_a_layer_change_still_joins_the_working_set() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.cmdline("line 100,30 120,30").unwrap();
+    assert!(s.running.as_ref().is_some_and(|r| r.id == "line"));
+    s.execute("layer.set", &json!({ "name": "0", "color": 1 })).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.last_finished.map(|(_, added)| added), Some(true), "the segment counts as added");
+    assert_eq!(s.doc().unwrap().refedit.as_ref().unwrap().items.len(), 3, "the line joined the working set");
+    s.execute("refclose", &json!({})).unwrap();
+    let lines = block_lines(s.doc().unwrap(), "B");
+    assert!(lines.iter().any(|(p, q)| (p.y - 30.0).abs() < 1e-6 && (q.y - 30.0).abs() < 1e-6), "REFCLOSE saved the segment: {lines:?}");
+}
+
 #[test]
 fn an_xref_that_is_not_loaded_is_refused_with_a_message() {
     let mut s = Session::new();

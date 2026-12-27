@@ -4,11 +4,13 @@
 //! MULTILEADER entities (older files get LEADER + MTEXT).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use cadcraft_color::Color;
+use cadcraft_doc::foreign::{Foreign, ForeignObject, old_visual_style};
 use cadcraft_doc::{
     AssocSnap, Attrib, Block, Common, DimAssoc, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, EntityStore, Gradient, Group, HAlign,
-    HVal, Handle, Hatch, Layout, Leader, Line, Lineweight, LwPolyline, MLeader, MLeaderStyle, MText, PageSetup, Point, Solid, Space, Table,
+    HVal, Handle, Hatch, Layout, Leader, Line, Lineweight, LwPolyline, MLeader, MLeaderStyle, MText, PageSetup, Point, RawTag, Solid, Space, Table,
     TableStyle, Text, Transparency, Ucs, VAlign, VportConfig, VportTile,
 };
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
@@ -38,7 +40,7 @@ pub(crate) use blocks::table_block_entities;
 use ctx::Ctx;
 use entity::entity;
 pub(crate) use header::code_page;
-pub(crate) use sections::page_setups_foreign;
+pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
 struct W {
     t: Vec<Tag>,
@@ -128,6 +130,8 @@ impl W {
     fn dimval(&mut self, code: i32, v: DimVal, xdata: bool) {
         match v {
             DimVal::Real(x) => self.f(if xdata { 1040 } else { code }, x),
+            DimVal::Angle(deg) if xdata => self.f(1040, deg.to_radians()),
+            DimVal::Angle(deg) => self.f(code, deg),
             DimVal::Int(i) => self.i(if xdata { 1070 } else { code }, i),
             DimVal::Str(t) => {
                 if xdata || !t.is_empty() {
@@ -161,7 +165,68 @@ pub fn tags(d: &Drawing, version: Version) -> Vec<Tag> {
 
 /// [`tags`], with the foreign objects the file keeps, by their handles in the drawing.
 fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false);
+    file_tags(d, version, version < Version::R2013)
+}
+
+/// Whether the kept object `o` is a visual style in the older layout from a file before 2013. A DXF
+/// of 2013 or later doesn't take one over, as it would mix that layout with its own (#4785). It
+/// keeps those that were read from a 2013 or later file, or from one that doesn't say its version:
+/// another program can write that layout there, as the DXF Reference has it. The file is the one the
+/// style itself is from, which for one that came in with a block is the block's (#4966). An autosave
+/// says when that can't be told from its own version ([`recovery_tags`]).
+pub(crate) fn from_older_file(f: &Foreign, o: &ForeignObject) -> bool {
+    old_visual_style(o) && {
+        let source = f.style_source(o.handle);
+        source.older || source.version.as_deref().and_then(Version::for_acadver).is_some_and(|from| from < Version::R2013)
+    }
+}
+
+/// The tags of a file to recover the drawing from, when they have to differ from a save's: it holds
+/// the visual styles that a save of `version` leaves out, and says where they came from, so that a
+/// save of the recovered drawing leaves them out as before (#4870).
+pub(crate) fn recovery_tags(d: &Drawing, version: Version) -> Option<Vec<Tag>> {
+    let old: Vec<&ForeignObject> = d.foreign.objects.iter().filter(|o| old_visual_style(o)).collect();
+    let older: Vec<Handle> = old.iter().filter(|o| from_older_file(&d.foreign, o)).map(|o| o.handle).collect();
+    let modern = version >= Version::R2013;
+    if older.len() == old.len() {
+        // Read back from an earlier version, they all are from one again.
+        if !modern || older.is_empty() {
+            return None;
+        }
+        let mut d = d.clone();
+        Arc::make_mut(&mut d.foreign).older_styles = true;
+        return Some(file_tags(&d, version, true).0);
+    }
+    // Read back from a 2013 or later version, none of them is from an earlier one again. A file of
+    // an earlier version has to say so, also for the drawing's own styles after a SAVEAS to one.
+    if modern && older.is_empty() {
+        return None;
+    }
+    let mut d = d.clone();
+    // `new_handle` would give out kept objects' handles, and move the seed the file records.
+    let mut free = crate::dxf_clip::Free::new(&d);
+    let (root, record) = (free.take(), free.take());
+    let group = |code, value: String| RawTag { code, value };
+    let mut tags = vec![group(5, record.hex()), group(330, root.hex()), group(100, "AcDbXrecord".into()), group(280, "1".into())];
+    tags.push(group(1, crate::dxf_ext::OLDER_STYLES_LISTED.into()));
+    // Pointers, because the file gives the styles new handles.
+    tags.extend(older.iter().map(|h| group(340, h.hex())));
+    let f = Arc::make_mut(&mut d.foreign);
+    f.older_styles = false;
+    f.targets.insert(root, ("NOD".to_string(), String::new()));
+    f.dictionary.push((crate::dxf_ext::OLDER_STYLES_KEY.to_string(), record));
+    f.objects.push(ForeignObject { handle: record, kind: "XRECORD".to_string(), tags });
+    Some(file_tags(&d, version, true).0)
+}
+
+/// The tags AutoLISP reads the drawing's non-graphic records from: a 2018 file's, with the visual
+/// styles such a file leaves out, which the drawing still has.
+pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
+    file_tags(d, Version::R2018, true).0
+}
+
+fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -173,10 +238,17 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
 /// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
 /// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
 /// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+/// Text inside an application's `102 {NAME` … `102 }` group is its own and is left as it is.
 fn capitalize_lookup_marker(tags: &mut [Tag]) {
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookUpParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -229,8 +301,9 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
+    crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
@@ -239,10 +312,26 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
+        }
+    }
+    lost
+}
+
+/// What a DXF of `version` leaves out because of visual styles in the older layout (#4785), counted
+/// by DXF type: those styles and what they own. Found by comparing what the writer keeps with and
+/// without them, so a style whose owner is gone, which is in no version's file, is not counted.
+pub fn dxf_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
+    let mut lost = craft_dwg::Unwritten::new();
+    if version >= Version::R2013 && d.foreign.objects.iter().any(|o| from_older_file(&d.foreign, o)) {
+        let (_, with) = file_tags(d, version, true);
+        let (_, without) = file_tags(d, version, false);
+        for object in d.foreign.objects.iter().filter(|object| with.contains(&object.handle) && !without.contains(&object.handle)) {
+            let count = lost.entry(object.kind.trim().to_ascii_uppercase()).or_default();
+            *count = count.saturating_add(1);
         }
     }
     lost
@@ -282,7 +371,7 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
     match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
@@ -301,9 +390,16 @@ fn bridge_markers(tags: &mut [Tag]) {
             }
         }
     }
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookupParameter");
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookupParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -354,5 +450,26 @@ mod tests {
         assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
         capitalize_lookup_marker(&mut tags);
         assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
+
+    #[test]
+    fn an_applications_102_group_keeps_its_text_when_the_lookup_marker_is_spelled() {
+        let group = || {
+            vec![
+                Tag::s(0, "ACME_WIDGET"),
+                Tag::s(102, "{ACME"),
+                Tag::s(100, "acdbblocklookupparameter"),
+                Tag::s(102, "}"),
+                Tag::s(100, "acdbblocklookupparameter"),
+            ]
+        };
+        let mut tags = group();
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookUpParameter");
+        let mut tags = group();
+        bridge_markers(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookupParameter");
     }
 }

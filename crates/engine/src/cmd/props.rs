@@ -2,6 +2,7 @@
 //! RENAME.
 
 mod change;
+pub(crate) use change::common_elevation;
 mod chprop;
 mod dash_units;
 mod matchprop;
@@ -23,7 +24,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
+        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo().report_only(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
@@ -32,7 +33,8 @@ pub fn specs() -> Vec<CommandSpec> {
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
-             multileaders: text?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
@@ -609,6 +611,7 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
         regen_dims_using_text_style(d, &name)?;
+        super::table::refit_text_style(d, &name);
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -638,22 +641,28 @@ pub fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for st in stores {
         for e in st.iter() {
-            out.extend(super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles));
-            match &e.kind {
-                EntityKind::Text(t) => out.push(t.style.clone()),
-                EntityKind::MText(t) => out.push(t.style.clone()),
-                EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
-                EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
-                // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
-                EntityKind::Dimension(dm) => out.extend(
-                    dm.overrides
-                        .iter()
-                        .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
-                        .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
-                ),
-                _ => {}
-            }
+            out.extend(object_text_styles(e));
         }
+    }
+    out
+}
+
+/// The text styles object `e` names itself, its attributes' and its overrides' included.
+pub(in crate::cmd) fn object_text_styles(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let mut out: Vec<String> = super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles).collect();
+    match &e.kind {
+        EntityKind::Text(t) => out.push(t.style.clone()),
+        EntityKind::MText(t) => out.push(t.style.clone()),
+        EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
+        EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
+        // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
+        EntityKind::Dimension(dm) => out.extend(
+            dm.overrides
+                .iter()
+                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
+                .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
+        ),
+        _ => {}
     }
     out
 }
@@ -1051,6 +1060,7 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
                 d.table_styles.len() - 1
             }
         };
+        let before = d.table_styles.get(idx).cloned();
         if let Some(st) = d.table_styles.get_mut(idx) {
             if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
                 st.text_height = h;
@@ -1065,7 +1075,10 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
                 st.header = b;
             }
         }
-        super::table::tablestyle_cell_style(d, name, p)?;
+        let cell_style = super::table::tablestyle_cell_style(d, name, p)?;
+        if let Some(before) = before {
+            super::table::restyle_tables(d, &before, cell_style);
+        }
         if bool_or(p, "current", true) {
             d.header.set_str("CTABLESTYLE", name);
         }
@@ -1181,6 +1194,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             };
             d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
             d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
+            super::layer::rename_linetype_in_copies(d, &from, &to);
             if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
                 d.header.set_str("CELTYPE", &to);
             }

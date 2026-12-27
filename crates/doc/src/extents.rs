@@ -390,8 +390,8 @@ struct Drawn {
     /// Whether any of them is underlined, and whether any is overlined.
     underlined: bool,
     overlined: bool,
-    /// How far past its advance the last drawn character's ink runs, in stroke units
-    /// (0 for every glyph but '\\', which runs 0.2 past).
+    /// How far past its advance the box lets the last drawn character's ink run, in stroke
+    /// units (0 for every glyph but '\\', which has 0.2; none of the table's needs it).
     last_over: f64,
 }
 
@@ -407,8 +407,8 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut under, mut over) = (false, false);
     let mut last_over = 0.0f64;
     let mut note = |ch: char| {
-        // Ink past the advance, per glyph; pinned against the stroke table by
-        // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
+        // Room past the advance, per glyph; `no_glyph_inks_past_its_advance` in
+        // cadcraft-fonts checks that no other glyph needs any.
         last_over = match ch {
             '\\' => 0.2,
             _ => 0.0,
@@ -526,7 +526,7 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     let narrowest = height * wf * adv_lo / 6.0;
     let widest = height * wf * adv_hi / 6.0;
     // Justification places by the advance; the box must reach the ink, which can run past
-    // it (a backslash's stroke ends 0.2 past its advance), so the placement width and the
+    // it (a backslash has room for 0.2 past its advance), so the placement width and the
     // box's right edge are kept apart.
     let ink_hi = adv_hi + drawn.last_over;
     // past the span: the last glyph's ink over its advance, at the span's scale (the least
@@ -765,8 +765,9 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, width and line count, at the height
-/// it is laid out at ([`Drawing::mtext_height`]).
+/// Approximate box of an MTEXT, from its attachment point, its shown runs (each at its own height,
+/// width, tracking and obliquing, by its style and inline codes) and where its paragraphs are aligned
+/// in the wrap width, at the height it is laid out at ([`Drawing::mtext_height`]).
 fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     let sized;
     let t = match d.mtext_height(t) {
@@ -776,35 +777,76 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
             &sized
         }
     };
-    let lines = t.contents.split("\\P").count().max(1);
-    let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
-    // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
-    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
-    // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
-    // per-character estimate takes that footprint from the table's largest advance.
-    // Anything less cuts the widest glyphs out of the box, and spatial picking then
-    // rejects points on those strokes before testing glyph geometry.
-    let estimate = t.height * longest as f64 * ((STROKE_ADV_MAX + 1.6) / 6.0);
+    // Measure the text the MTEXT shows: inline codes (`{\fArial|b0;...}`, `\H0.8x;`) draw nothing, and a text
+    // with nothing to show takes no room, wherever the MTEXT comes from (entity, attribute, leader).
+    if cadcraft_geom::is_blank_mtext(&t.contents) {
+        return Bounds2::EMPTY;
+    }
+    // Per shown character: the widest glyph's footprint, its advance plus the 1.6 gap, in cap
+    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height). It covers every glyph's ink:
+    // the widest stroke glyph ('m') plus its gap is over one cap-height, so anything less cuts the
+    // widest glyphs out of the box, and spatial picking then rejects points on those strokes
+    // before testing glyph geometry. The style's width factor and inline codes scale the runs, as the
+    // layout does. East Asian wide characters take more ([`cadcraft_geom::mtext_size`]).
+    let (width_factor, oblique) = d.text_style(&t.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
+        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact, width_factor, oblique);
+    if t.width > 0.0 {
+        // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
+        // line per shown line, whatever heights its inline codes set.
+        let lines = cadcraft_geom::plain_mtext(&t.contents).split('\n').count().max(1);
+        h = h.max(t.height * 1.66 * lines as f64);
+    }
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
-    let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
-    let mut h = t.height * 1.66 * lines as f64;
+    // Indents and tab stops add to the text's own width. A word wider than the column is drawn past it.
+    let shown = estimate + offset;
+    let mut w = match t.width {
+        column if column > 0.0 => column.max(word + offset).min(shown),
+        _ => shown,
+    }
+    // Finite, so that a share of 0 of it is 0.
+    .min(f64::MAX);
+    // How far the attachment point is along the box, as a share of its width.
+    let anchor = match t.attach {
+        2 | 5 | 8 => 0.5,
+        3 | 6 | 9 => 1.0,
+        _ => 0.0,
+    };
+    let mut x0 = -anchor * w;
+    let mut x1 = x0 + w;
+    // A paragraph aligned to another side than the attachment is drawn there in the wrap column, so
+    // the box reaches from the leftmost place a line takes to the rightmost. Measured from the
+    // anchor, a line that stays on the attachment's side is free of the column's width.
+    if let Some((low, high)) = placed.filter(|_| t.width > 0.0 && t.width.is_finite()) {
+        let (low, high) = if attached { (low.min(anchor), high.max(anchor)) } else { (low, high) };
+        // The left end of a line as wide as the box, by its share of the spare width; a line wider
+        // than its column has none, and reaches past it the other way.
+        let start = |share: f64| (share - anchor) * t.width - share * w;
+        x0 = start(low).min(start(high));
+        x1 = start(low).max(start(high)) + w;
+    }
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
-        // Columns side by side, the text flowing down each in turn.
+        // Columns side by side, the text flowing down each in turn; a word wider than its column is
+        // drawn past the first or the last one as it is past a single one.
+        let left = (-anchor * t.width - x0).max(0.0);
+        let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
+        (rise, fall) = (0.0, 0.0);
+        x0 = -anchor * w - left;
+        x1 = (1.0 - anchor) * w + right;
     }
-    let (dx, dy) = match t.attach {
-        2 | 5 | 8 => (-w / 2.0, 0.0),
-        3 | 6 | 9 => (-w, 0.0),
-        _ => (0.0, 0.0),
-    };
+    // Oblique ink leans past the ends of its line.
+    x0 -= lean_left;
+    x1 += lean_right;
     let top = match t.attach {
         4..=6 => h / 2.0,
         7..=9 => h,
         _ => 0.0,
     };
     let o = t.insert.xy();
-    let pts = [Vec2::new(dx, top + dy), Vec2::new(dx + w, top + dy), Vec2::new(dx + w, top - h + dy), Vec2::new(dx, top - h + dy)]
+    // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
+    let pts = [Vec2::new(x0, top + rise), Vec2::new(x1, top + rise), Vec2::new(x1, top - h - fall), Vec2::new(x0, top - h - fall)]
         .map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
@@ -901,8 +943,16 @@ fn bounds_of<'a>(
     in_drawing: &mut Blocks<'a>,
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
-    // The layer of `e` itself is the caller's to check, so layer "0" counts as far as it goes.
-    let count = Counting { off_counts, zero_hidden: false };
+    // The layer of `e` itself is the caller's to check. What is on layer "0" where a block
+    // reference is, an attribute set on it or the contents of a reference that is on it, is hidden
+    // when that layer is. A reference made up only to be measured (a multileader's block, which
+    // draws on the leader's layer) is not an object of the drawing and is on no layer.
+    let zero_hidden = !off_counts
+        && depth == 0
+        && matches!(e.kind, EntityKind::Insert(_))
+        && (d.layer("0").is_some_and(|l| !l.visible()) || frozen_in(frozen, "0"))
+        && d.entity(e.handle).is_some();
+    let count = Counting { off_counts, zero_hidden };
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
@@ -947,6 +997,87 @@ fn unknown_bounds<'a>(
         .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, count, frozen)))
 }
 
+/// Bounds of a block reference (`Insert`), including any active XCLIP boundary, grid array, and
+/// visible attributes ([`bounds_in`] says what the maps, `count` and `frozen` are). Anything
+/// other than a block reference has none.
+fn insert_bounds<'a>(
+    d: &'a Drawing,
+    e: &Entity,
+    depth: usize,
+    blocks: &mut Blocks<'a>,
+    in_drawing: &mut Blocks<'a>,
+    count: Counting,
+    frozen: &[String],
+) -> Bounds2 {
+    let EntityKind::Insert(ins) = &e.kind else {
+        return Bounds2::EMPTY;
+    };
+    if depth >= MAX_BLOCK_DEPTH {
+        return Bounds2::EMPTY;
+    }
+    // A reference to a missing block (an unloaded xref, a purged definition) or to an empty
+    // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
+    // insertion point. Attributes below still count, and so does an active XCLIP boundary
+    // where it is selectable or drawn (see below).
+    let mut b = Bounds2::EMPTY;
+    let mut defs = None;
+    // What the reference's layer hides of its block's layer "0".
+    let inside = count.inside(d, e);
+    if let Some(blk) = d.block(&ins.block) {
+        let m = ins.transform(blk.base.xy());
+        let c = contents(d, blk, depth, blocks, in_drawing, inside, frozen);
+        defs = c.map(|c| &c.defs);
+        let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+        // XCLIP: the reference app selects a clipped reference by its boundary whatever a
+        // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
+        if !frozen.is_empty()
+            && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
+            && (c.inverted || inner.is_empty())
+        {
+            inner = drawing_contents(d, blk, depth, inside, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+        }
+        b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
+        // XCLIP: an active boundary is itself selectable (even when every block part is
+        // hidden) and its box is part of the reference's bounds (for an inverted clip,
+        // unioned with the block's). The drawing's extents count only what is drawn: with
+        // XCLIPFRAME 0 the frame is not. Nor is the frame of a reference whose layer "0" is
+        // hidden (a nested one that takes a layer that is off), and it is not picked either.
+        // Where the frame does not count, the box only replaces drawn contents.
+        if let Some(c) = ins.clip.as_ref().filter(|c| c.active()) {
+            let cb = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
+            let frame_counts = if count.off_counts { d.header.i64("XCLIPFRAME", 2) != 0 } else { !inside.zero_hidden };
+            if frame_counts {
+                b = if c.inverted { b.union(&cb) } else { cb };
+            } else if !c.inverted && !b.is_empty() {
+                b = cb;
+            }
+        }
+        if ins.cols > 1 || ins.rows > 1 {
+            // The grid's four corner copies (as many as are drawn): turned, the far corner
+            // alone misses the side ones.
+            let (rows, cols) = ins.array_size();
+            let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+            let one = b;
+            for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+                let off = ins.copy_offset(r, c);
+                b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
+            }
+        }
+    }
+    for a in &ins.attribs {
+        // An attribute set on layer "0" itself is on layer 0 where its reference is, not on
+        // the reference's layer (as the renderer draws it).
+        let at = if a.props.layer.is_some() { count } else { inside };
+        if !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
+            b = b.union(&match a.multiline_text() {
+                Some(m) => mtext_box(d, &m),
+                None => text_box(d, &a.text, drawn_text(&a.text.value)),
+            });
+        }
+    }
+    b
+}
+
 /// [`entity_bounds`] with the bounds of block contents (in block coordinates) already computed,
 /// by block name and depth: every further reference to a block at that depth (and hidden state) reuses them instead of
 /// expanding the block again, so nested or self-referencing blocks cost at most one pass over each
@@ -971,7 +1102,7 @@ fn bounds_in<'a>(
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
-        EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
+        EntityKind::MText(t) if cadcraft_geom::is_blank_mtext(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
@@ -980,64 +1111,7 @@ fn bounds_in<'a>(
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
         EntityKind::MText(t) => mtext_box(d, t),
-        EntityKind::Insert(ins) => {
-            if depth >= MAX_BLOCK_DEPTH {
-                return Bounds2::EMPTY;
-            }
-            // A reference to a missing block (an unloaded xref, a purged definition) or to an empty
-            // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
-            // insertion point. Attributes below still count.
-            let mut b = Bounds2::EMPTY;
-            let mut defs = None;
-            // What the reference's layer hides of its block's layer "0".
-            let inside = count.inside(d, e);
-            if let Some(blk) = d.block(&ins.block) {
-                let m = ins.transform(blk.base.xy());
-                let c = contents(d, blk, depth, blocks, in_drawing, inside, frozen);
-                defs = c.map(|c| &c.defs);
-                let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
-                // XCLIP: the reference app selects a clipped reference by its boundary whatever a
-                // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
-                // One that is not inverted and has a part drawn gets the boundary's box below as it is.
-                if !frozen.is_empty()
-                    && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
-                    && (c.inverted || inner.is_empty())
-                {
-                    inner = drawing_contents(d, blk, depth, inside, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
-                }
-                b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
-                // XCLIP: the reference app takes the boundary's box, also where it reaches past the
-                // block or misses it (an inverted clip can show anything, so it keeps the block's).
-                if let Some(c) = ins.clip.as_ref().filter(|c| c.active() && !c.inverted)
-                    && !b.is_empty()
-                {
-                    b = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
-                }
-                if ins.cols > 1 || ins.rows > 1 {
-                    // The grid's four corner copies (as many as are drawn): turned, the far corner
-                    // alone misses the side ones.
-                    let (rows, cols) = ins.array_size();
-                    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
-                    let one = b;
-                    for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
-                        let off = ins.copy_offset(r, c);
-                        b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
-                    }
-                }
-            }
-            for a in &ins.attribs {
-                // An attribute set on layer "0" itself is on layer 0 where its reference is, not on
-                // the reference's layer (as the renderer draws it).
-                let at = if a.props.layer.is_some() { count } else { inside };
-                if !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
-                    b = b.union(&match a.multiline_text() {
-                        Some(m) => mtext_box(d, &m),
-                        None => text_box(d, &a.text, drawn_text(&a.text.value)),
-                    });
-                }
-            }
-            b
-        }
+        EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {
                 crate::DimKind::Linear { .. } | crate::DimKind::Aligned | crate::DimKind::ArcLength => vec![dm.defpt.xy(), dm.p13.xy(), dm.p14.xy()],
@@ -1081,7 +1155,7 @@ fn bounds_in<'a>(
             let mut b = Bounds2::from_points(m.leaders.iter().flatten().map(|v| v.xy()).chain(std::iter::once(m.landing.xy())));
             if let Some(t) = &m.text {
                 b.add(t.insert.xy());
-                if !blank(&t.contents) {
+                if !cadcraft_geom::is_blank_mtext(&t.contents) {
                     b = b.union(&mtext_box(d, t));
                 }
             }
@@ -1096,8 +1170,7 @@ fn bounds_in<'a>(
             let h: f64 = t.row_heights.iter().sum();
             Bounds2::new(t.insert.xy(), t.insert.xy() + Vec2::new(w, -h))
         }
-        // Text widths estimated like `text_box`; the renderer measures the font.
-        EntityKind::Tolerance(t) => t.layout(d, &|s, h| h * 0.9 * s.chars().count() as f64).bounds,
+        EntityKind::Tolerance(t) => tolerance_box(d, t),
         EntityKind::Image(i) => {
             let o = i.insert.xy();
             let u = i.u.xy() * i.size.x;
@@ -1129,6 +1202,17 @@ fn bounds_in<'a>(
             b
         }
     }
+}
+
+/// The box of a feature control frame, each character of its text given the room an MTEXT's gets
+/// ([`mtext_box`]) at the width factor of the text style: the renderer measures the font.
+fn tolerance_box(d: &Drawing, t: &crate::Tolerance) -> Bounds2 {
+    let style = d.dim_style(&t.style).map_or("Standard", |s| s.text_style.as_str());
+    let factor = d.text_style(style).map(|s| s.width_factor.abs()).filter(|w| w.is_finite() && *w > 1e-6).unwrap_or(1.0);
+    let room = (STROKE_ADV_MAX + 1.6) / 6.0;
+    // An East Asian wide character takes at least 1.6, as in an MTEXT ([`cadcraft_geom::mtext_size`]).
+    let advance = |c: char| if cadcraft_geom::is_wide(c) { room.max(1.6) } else { room };
+    t.layout(d, &|s, h| h * factor * s.chars().map(advance).sum::<f64>()).bounds
 }
 
 /// The polyline's drawn extent: its centre line, widened by the filled band of every segment,
@@ -1226,6 +1310,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mtext_without_width_is_measured_by_its_shown_text() {
+        let plain = bounds(EntityKind::MText(mtext("AB", 0.0)));
+        let coded = bounds(EntityKind::MText(mtext("{\\fArial|b0|i0|c0|p34;\\H0.8x;\\W0.9;AB}", 0.0)));
+        assert!((coded.width() - plain.width() * 0.8 * 0.9).abs() < 1e-9);
+        assert!((coded.height() - plain.height() * 0.8).abs() < 1e-9);
+        let two_lines = bounds(EntityKind::MText(mtext("{\\fArial|b0;A}\\P{\\C1;B}", 0.0)));
+        assert_eq!(two_lines.max.x, bounds(EntityKind::MText(mtext("A\\PB", 0.0))).max.x);
+    }
+
+    #[test]
+    fn mtext_of_only_formatting_codes_takes_no_room() {
+        assert!(bounds(EntityKind::MText(mtext("{\\fArial|b0|i0|c0|p34;}", 0.0))).is_empty());
+    }
+
+    #[test]
+    fn a_formatting_only_mtext_box_is_empty() {
+        assert!(mtext_box(&Drawing::default(), &mtext("{\\fArial|b0|i0|c0|p34;}", 0.0)).is_empty());
+    }
+
     /// A garbage wrap width only narrows an MTEXT's box, never widens it: a huge group 41 must not
     /// stretch the drawing extents (#2465).
     #[test]
@@ -1237,12 +1341,34 @@ mod tests {
         assert!(b.min.x >= 10.0 - 1e-9);
     }
 
-    /// A wrap width narrower than the text still bounds the box to that width.
+    /// A paragraph aligned to the attachment's own side is drawn at the insertion point, so a huge
+    /// wrap width must not stretch its box either.
+    #[test]
+    fn a_huge_wrap_width_does_not_inflate_a_paragraph_aligned_with_its_attachment() {
+        for (contents, attach) in [(r"\pxqc;AB", 5), (r"\pxql;AB", 1), (r"\pxqr;AB", 3), (r"\pxqj;AB", 1), (r"\pxqd;AB", 1)] {
+            let t = crate::MText { attach, ..mtext(contents, 300_000_009_519_104.0) };
+            let b = bounds(EntityKind::MText(t));
+            let plain = bounds(EntityKind::MText(crate::MText { attach, ..mtext("AB", 0.0) }));
+            assert!((b.min.x - plain.min.x).abs() < 1e-9 && (b.max.x - plain.max.x).abs() < 1e-9, "{contents} at {attach}: {b:?}");
+        }
+    }
+
+    /// A TrueType font draws a CJK glyph wider than the widest stroke glyph's footprint, so wide
+    /// characters get more room than other characters, with or without a font code.
+    #[test]
+    fn mtext_extents_give_east_asian_wide_characters_more_room() {
+        let width = |contents: &str| bounds(EntityKind::MText(mtext(contents, 0.0))).width();
+        assert!(width("\u{6280}\u{672f}\u{8981}\u{6c42}") > width("ABCD"));
+        assert!(width("{\\fSimSun|b0|i0|c134|p2;\u{6280}\u{672f}\u{8981}\u{6c42}}") > width("{\\fSimSun|b0|i0|c134|p2;ABCD}"));
+    }
+
+    /// A wrap width narrower than the text, but not than its words, still bounds the box to that width.
     #[test]
     fn a_narrow_mtext_wrap_width_still_sets_the_box_width() {
-        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 5.0)));
-        assert!((b.max.x - b.min.x - 5.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
+        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 30.0)));
+        assert!((b.max.x - b.min.x - 30.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
     }
+
     #[test]
     fn mirrored_text_extends_the_other_way() {
         let plain = bounds(EntityKind::Text(text(HAlign::Left, VAlign::Baseline)));
@@ -1250,6 +1376,50 @@ mod tests {
         let back = bounds(EntityKind::Text(Text { backwards: true, upside_down: true, ..text(HAlign::Left, VAlign::Baseline) }));
         assert!(back.max.x <= 1e-9 && back.max.y <= 1e-9, "{back:?}");
         assert!((back.width() - plain.width()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mtext_extents_compound_relative_heights_and_restore_group_formats() {
+        let width = |contents: &str| bounds(EntityKind::MText(mtext(contents, 0.0))).width();
+        let half = width(r"\H0.5x;ABCD");
+        let quarter = width(r"\H0.5x;\H0.5x;ABCD");
+        let grouped = width(r"{\H0.5x;\H0.5x;AB}CD");
+        assert!(quarter < half && half < grouped && grouped < width("ABCD"));
+        let absolute = width(r"\H0.5;\H2;ABCD");
+        assert!(absolute > width(r"\H0.5;\H2x;ABCD") && absolute < width("ABCD"));
+        // The renderer clamps only relative heights: an absolute one below a million is used as written.
+        assert!(width(r"\H999999;ABCD") > width(r"\H999999x;ABCD"));
+    }
+    #[test]
+    fn mtext_extents_compound_widths_and_bound_formats() {
+        let width = |contents: &str| bounds(EntityKind::MText(mtext(contents, 0.0))).width();
+        let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+        let plain = width("ABCD");
+        near(width(r"\W0.5x;\W0.5X;ABCD"), plain * 0.25);
+        near(width(r"\W0.5;\W2;ABCD"), plain * 2.0);
+        near(width(r"{\W0.5;AB}CD"), plain * 0.75);
+        near(width(r"\W99x;\W99x;ABCD"), plain * 100.0);
+        near(width(r"\W0.02x;\W0.02x;ABCD"), plain * 0.01);
+        // Absolute heights are not clamped (the mtext helper's height is 2.5): the width scales with height / 2.5.
+        let relative = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 1e-9 * expected, "{actual} != {expected}");
+        relative(width(r"\H999999;ABCD"), plain * 999_999.0 / 2.5);
+        relative(width(r"\H0.000001;ABCD"), plain * 0.000_001 / 2.5);
+        near(width(r"\HNaN;\W0;ABCD"), plain);
+    }
+
+    /// With no wrap width the box follows the inline height and width codes the renderer applies.
+    #[test]
+    fn mtext_without_width_scales_with_inline_height_and_width_codes() {
+        let sized = |contents: &str| EntityKind::MText(crate::MText { height: 1.0, ..mtext(contents, 0.0) });
+        let width = |contents: &str| bounds(sized(contents)).width();
+        let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+        let plain = width("mmmmmm");
+        assert!(plain > 0.0);
+        near(width(r"{\H2x;mmmmmm}"), plain * 2.0);
+        near(width(r"{\H3x;mmmmmm}"), plain * 3.0);
+        near(width(r"{\W2x;mmmmmm}"), plain * 2.0);
+        // Formatting without a shown character still takes no room.
+        assert_eq!(bounds(sized(r"{\H2x;\W2x;}")), Bounds2::EMPTY);
     }
 
     #[test]
@@ -1569,10 +1739,10 @@ mod tests {
         let (drawn, seen) = (entity_bounds(&d, &clipped, 0), view.entity_bounds(&d, &clipped));
         assert_eq!((drawn.min, drawn.max), boundary);
         assert_eq!((seen.min, seen.max), boundary, "a clipped reference no part of which is drawn keeps its boundary");
-        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (50.0, 50.0));
-        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (50.0, 50.0), "and one clipped the other way its block's box");
-        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 50.0));
-        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 50.0), "with a part drawn too");
+        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (40.0, 60.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (40.0, 60.0), "and one clipped the other way its block's box and its boundary's");
+        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 60.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 60.0), "with a part drawn too");
         assert!(entity_bounds(&d, &tagged, 0).max.y >= 70.0);
         assert_eq!(ys(view.entity_bounds(&d, &tagged)), (0.0, 0.0), "an attribute on the frozen layer");
         assert_eq!(ys(entity_bounds(&d, &scaled, 0)), (0.0, 50.0));
@@ -1990,13 +2160,12 @@ mod tests {
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
     }
 
-    /// A backslash (advance 2.8, ink to 3) places by its advance and reaches its ink:
+    /// A backslash (advance 2.8, with room for ink to 3) places by its advance:
     /// right-justified it overhangs past the alignment point, fitted to a span it runs
     /// past the span's end, and `%%092` is the same backslash the fonts draw.
     #[test]
     fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
-        // In the Hershey Simplex stroke table only '\' inks past its advance
-        // (grid ink to 3 against an advance of 2.8); the box must cover it.
+        // The box leaves room for ink to 3 against an advance of 2.8.
         let mut right = text(HAlign::Right, VAlign::Baseline);
         right.value = "\\".into();
         let rb = text_box(&Drawing::default(), &right, drawn_text(&right.value));

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::qselect::wildcard;
+use crate::cmd::text_contents::{attmode_of, drawn};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -28,7 +29,7 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside}")
+        .params("{find, replace? (without it, lists the matches and changes nothing, as FIND; replace:\"\" deletes the match), block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside} with replace; {matches: [{handle, block, tag, value}], total, locked, outside} without")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
@@ -260,7 +261,7 @@ pub fn attributes(d: &cadcraft_doc::Drawing, h: Handle) -> Vec<AttributeRow> {
 
 /// A block name, tag or value specification: comma-separated wildcard patterns, any case. For
 /// values, `\` matches an empty value.
-fn spec_matches(spec: &str, text: &str) -> bool {
+pub(crate) fn spec_matches(spec: &str, text: &str) -> bool {
     spec.split(',').any(|p| if p.trim() == "\\" { text.is_empty() } else { wildcard(p.trim(), text) })
 }
 
@@ -318,11 +319,10 @@ impl LeftOut {
 
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
 /// index), and how many references with a matching attribute were left out. A reference given more
-/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
-/// shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
+/// than once is taken once. Attributes that are not drawn count only with `undrawn`.
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, undrawn: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
-    let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
+    let attmode = attmode_of(d);
     let mut out = Vec::new();
     let mut left = LeftOut::default();
     let mut seen = std::collections::HashSet::new();
@@ -332,7 +332,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
             continue;
         }
         let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
-            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+            !a.constant && (undrawn || drawn(a, attmode)) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
         });
         match barred(d, *h) {
             Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
@@ -345,7 +345,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
 
 /// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
 /// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
-fn editable(s: &Session, h: Handle) -> Result<()> {
+pub(super) fn editable(s: &Session, h: Handle) -> Result<()> {
     let d = s.doc()?;
     let why = match (d.entity(h), barred(d, h)) {
         (None, _) => "the reference was erased",
@@ -536,13 +536,30 @@ fn replace_all(s: &mut Session, items: &[(Handle, usize)], find: &str, with: &st
 
 fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let find = str_param(p, "find").filter(|f| !f.is_empty()).ok_or_else(|| bad("-attedit", "`find` (a non-empty string) is required"))?;
-    let with = str_param(p, "replace").unwrap_or("");
+    let with = str_param(p, "replace");
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
     let (items, left) = matching(s, &hs, &specs, true)?;
-    let (find, with) = (find.to_string(), with.to_string());
-    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": left.locked, "outside": left.outside }))
+    let find = find.to_string();
+    match with {
+        Some(with) => Ok(json!({ "changed": replace_all(s, &items, &find, with)?, "locked": left.locked, "outside": left.outside })),
+        // Without `replace`, list the matches and change nothing, as FIND does (#4577): the
+        // empty string used to delete every match silently. Deleting takes replace:"" now.
+        None => {
+            let d = s.doc()?;
+            let matches: Vec<Value> = items
+                .iter()
+                .filter_map(|(h, k)| {
+                    let EntityKind::Insert(ins) = &d.entity(*h)?.kind else { return None };
+                    let a = ins.attribs.get(*k)?;
+                    a.text.value.contains(&find).then(|| json!({ "handle": h.hex(), "block": ins.block, "tag": a.tag, "value": a.text.value }))
+                })
+                .collect();
+            let total = matches.len();
+            Ok(json!({ "matches": matches, "total": total, "locked": left.locked, "outside": left.outside }))
+        }
+    }
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------

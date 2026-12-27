@@ -16,6 +16,10 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   APPLOAD loaded is found again by its name, also on the web where there is no file system.
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
+- **A shortcut for a command.** Tools ▸ Customize ▸ Keyboard Shortcuts... lists the commands the
+  drawing's LISP defines and gives them keys (JSON: `ui.shortcuts {"set": {"c:name": "F4"}}`). The
+  shortcut is kept with the preferences; in a drawing that does not define the command, the key only
+  says so. To have it in every drawing, load the file at startup.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
   variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
   closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
@@ -106,8 +110,10 @@ reached", malformed source is a reader error, and every built-in checks its argu
   read-char write-char findfile`
 - **Menus and status line:** `grtext` shows nothing (there is no status line or screen-menu box)
   and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
-  `"M=text"` returns the text, but a DIESEL expression (`$(...)`) is not evaluated yet: it returns
-  nil and says so on the command line.
+  `"M=text"` returns the text with its DIESEL expressions (`$(getvar,clayer)`) evaluated. A mistake
+  is marked in the text: `$?` (a missing parenthesis or quote), `$(name,??)` (wrong arguments),
+  `$(name)??` (no such function) or `$(++)` (the text or its value is over 16 KiB, or it calls too much). On the web the clock (`$(getvar,date)`,
+  `$(edtime,0,...)`) is not available and gives the mark for wrong arguments.
 - **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
   argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
   8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no
@@ -148,6 +154,11 @@ it keeps them and their values. `entlast` and `entnext` see every change a routi
 own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
 drawing gives out, in hex.
 
+`entmake` and `entmod` take a group 6 linetype only when it is ByLayer, ByBlock or a linetype
+the drawing has, and answer nil otherwise: load a linetype before naming it. This includes
+`(entmake (entget e))` of an entity whose linetype the drawing has no record of. `entmod` still
+takes a list that keeps the entity's current linetype.
+
 Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
 `(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
 applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
@@ -158,7 +169,20 @@ which replaces the data of the applications it names and removes one listed with
 in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
 own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
 `DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
-the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
+the rest of a leader's `ACAD` data can be set and is kept. On a hatch, `entmod` answers nil
+to a `-3` group that would add, change or remove `CADCRAFT_HATCH_FROZEN` (the frozen layers it
+is traced without). A hatch's list holds its pattern lines (group 78 and the 53, 43 to 46, 79
+and 49 groups after it) as they are drawn, at the scale and angle of the list. `entmod` of a
+list that still holds the hatch's own lines keeps the hatch's pattern, so a new scale (41) or
+angle (52) changes the drawn lines and another pattern name (2) takes that pattern's lines, as
+HATCHEDIT does (a name that no library, loaded file or other hatch of the drawing defines is a
+new name for the hatch's lines); a list with other lines, and any list given to `entmake`, is
+drawn with the lines it holds. After such a change the hatch is written with other lines than
+the list has, so call `entget` again before the next `entmod` of that hatch: given the old list
+once more, `entmod` draws the lines in it. A hatch's list doesn't hold the objects its loops
+were made from, so `entmod` keeps them while the list leaves the hatch associative (71), every
+loop with its outline and role (92) and the elevation it had; a list that changes any of those
+leaves the hatch not associative. A hatch made by `entmake` is not associative either. `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

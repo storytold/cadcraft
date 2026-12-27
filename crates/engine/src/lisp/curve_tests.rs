@@ -91,6 +91,43 @@ fn an_arc_is_measured_by_angle() {
     is_t(&mut s, "(equal (vlax-curve-getFirstDeriv e 0.0) '(0.0 1.0 0.0) 1e-12)");
 }
 
+/// An arc made with normal 0,0,-1 runs from its own start to its own end, clockwise seen from
+/// above, and `entget` gives back the groups it was made with (#4695).
+#[test]
+fn an_arc_facing_down_runs_from_its_own_start() {
+    let mut s = session();
+    ok(&mut s, "(entmake (list '(0 . \"ARC\") '(10 -30.0 20.0 -5.0) '(40 . 10.0) (cons 50 (/ pi 2)) (cons 51 pi) '(210 0.0 0.0 -1.0)))");
+    ok(&mut s, "(setq e (entlast))");
+    is_t(&mut s, "(equal (vlax-curve-getStartPoint e) '(30.0 30.0 5.0) 1e-9)");
+    is_t(&mut s, "(equal (vlax-curve-getEndPoint e) '(40.0 20.0 5.0) 1e-9)");
+    is_t(&mut s, "(equal (vlax-curve-getFirstDeriv e (vlax-curve-getStartParam e)) '(10.0 0.0 0.0) 1e-9)");
+    is_t(&mut s, "(equal (vlax-curve-getStartParam e) (/ pi 2) 1e-9)");
+    is_t(&mut s, "(equal (vlax-curve-getEndParam e) pi 1e-9)");
+    is_t(&mut s, "(equal (cdr (assoc 10 (entget e))) '(-30.0 20.0 -5.0) 1e-9)");
+    is_t(&mut s, "(equal (cdr (assoc 50 (entget e))) (/ pi 2) 1e-9)");
+    is_t(&mut s, "(equal (cdr (assoc 51 (entget e))) pi 1e-9)");
+    is_t(&mut s, "(equal (cdr (assoc 210 (entget e))) '(0.0 0.0 -1.0) 1e-9)");
+}
+
+/// The start and end an arc is asked for are the ones `entget` and a saved file give, whatever its
+/// normal: straight down past angle 0, a whole turn, and tilted, which is written facing straight down.
+#[test]
+fn an_arc_facing_down_is_measured_as_it_is_written() {
+    let mut s = session();
+    for (from, to, normal) in [(350, 20, "0.0 0.0 -1.0"), (50, 50, "0.0 0.0 -1.0"), (90, 180, "0.1 0.0 -1.0")] {
+        ok(
+            &mut s,
+            &format!(
+                "(entmake (list '(0 . \"ARC\") '(10 0.0 0.0 0.0) '(40 . 10.0) (cons 50 (* {from} (/ pi 180))) (cons 51 (* {to} (/ pi 180))) '(210 {normal})))"
+            ),
+        );
+        ok(&mut s, "(setq e (entlast) g (entget e) a (cdr (assoc 50 g)) b (cdr (assoc 51 g)) side (if (assoc 210 g) -1 1))");
+        is_t(&mut s, "(equal (vlax-curve-getStartParam e) a 1e-9)");
+        is_t(&mut s, "(equal (vlax-curve-getStartPoint e) (list (* side 10 (cos a)) (* 10 (sin a)) 0.0) 1e-9)");
+        is_t(&mut s, "(equal (vlax-curve-getEndPoint e) (list (* side 10 (cos b)) (* 10 (sin b)) 0.0) 1e-9)");
+    }
+}
+
 #[test]
 fn a_circle_is_closed_and_periodic() {
     let mut s = session();
