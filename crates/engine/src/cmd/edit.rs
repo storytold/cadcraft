@@ -1,6 +1,6 @@
 //! Edit menu: undo/redo, clipboard, selection.
 
-use cadcraft_doc::{Entity, Handle, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Entity, Handle, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pasteclip", "Paste", run_paste)
             .menu(&["Edit", "Paste"])
             .key("Cmd+V")
-            .params("{at?: [x,y]} (where the base point lands; default: the original coordinates)")
+            .params("{at?: [x,y]} (where the base point lands; default: the original coordinates; `not_moved` in the answer names the pasted objects that stay at the original coordinates because they cannot be moved)")
             .enabled(clipboard::has_clip)
             .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Clip)))),
         CommandSpec::new("pasteblock", "Paste as Block", run_pasteblock)
@@ -470,7 +470,8 @@ fn copy_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<us
     let d = s.doc()?;
     let mut seen = std::collections::HashSet::new();
     let ents: Vec<Entity> = hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
-    let b = ents.iter().fold(Bounds2::EMPTY, |acc, e| acc.union(&entity_bounds(d, e, 0)));
+    let mut cache = BlockBoundsCache::default();
+    let b = ents.iter().fold(Bounds2::EMPTY, |acc, e| acc.union(&entity_bounds_cached(d, e, 0, &mut cache)));
     let base = base.unwrap_or(if b.min.is_finite() { b.min } else { Vec2::ZERO });
     let n = ents.len();
     clipboard::copy(s, ents, base)?;
@@ -548,9 +549,21 @@ fn run_cutbase(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Paste the clipboard moved by `offset` (the clipboard brings the layers, styles and blocks its
-/// objects need).
+/// objects need). The command line says how many objects could not be moved ([`not_moved`]).
 fn paste(s: &mut Session, offset: Vec2) -> Result<Vec<Handle>> {
-    clipboard::paste(s, &Mat3::translate(offset))
+    let pasted = clipboard::paste(s, &Mat3::translate(offset))?;
+    match not_moved(s, &pasted, offset).len() {
+        0 => {}
+        1 => s.echo("1 pasted object cannot be moved: it is at its original coordinates."),
+        n => s.echo(format!("{n} pasted objects cannot be moved: they are at their original coordinates.")),
+    }
+    Ok(pasted)
+}
+
+/// The objects of `pasted` that a paste moved by `offset` left at their original coordinates, as
+/// no transform can move them.
+fn not_moved(s: &Session, pasted: &[Handle], offset: Vec2) -> Vec<Handle> {
+    if offset == Vec2::ZERO { Vec::new() } else { super::modify::skipped(s, pasted) }
 }
 
 fn run_paste(s: &mut Session, p: &Value) -> Result<Value> {
@@ -562,7 +575,8 @@ fn run_paste(s: &mut Session, p: &Value) -> Result<Value> {
         None => Vec2::ZERO,
     };
     let r = paste(s, off)?;
-    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+    let hex = |hs: &[Handle]| hs.iter().map(|h| h.hex()).collect::<Vec<_>>();
+    Ok(json!({ "handles": hex(&r), "not_moved": hex(&not_moved(s, &r, off)) }))
 }
 
 fn run_pasteblock(s: &mut Session, p: &Value) -> Result<Value> {
