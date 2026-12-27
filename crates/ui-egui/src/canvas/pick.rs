@@ -165,6 +165,7 @@ mod mid_command_redraw_tests {
     fn successive_line_segments_are_drawn_while_line_runs() {
         let mut app = CadApp::new(Session::new(), Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         frame(&mut app, &ctx, 0.0);
         app.session.cmdline("line").unwrap();
         for (i, p) in ["0,0", "10,0", "10,10", "20,10", "20,20"].iter().enumerate() {
@@ -181,6 +182,7 @@ mod mid_command_redraw_tests {
     fn successive_pline_segments_are_drawn_while_pline_runs() {
         let mut app = CadApp::new(Session::new(), Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         frame(&mut app, &ctx, 0.0);
         app.session.cmdline("pline").unwrap();
         let mut last = 0;
