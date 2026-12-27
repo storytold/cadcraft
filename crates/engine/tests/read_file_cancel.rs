@@ -117,6 +117,17 @@ fn a_decode_error_names_the_file() {
 }
 
 #[test]
+fn a_decode_error_of_opened_contents_names_the_file() {
+    install();
+    let mut s = cadcraft_engine::Session::new();
+    let data = cadcraft_engine::cmd::file::base64_encode(b"not a drawing");
+    let e = s.execute("open", &serde_json::json!({ "data": data, "name": "undecodable-upload.dxf" })).expect_err("the reader refuses it");
+    let e = e.to_string();
+    assert!(e.contains("undecodable-upload.dxf") && e.contains("no sections found"), "names the file and the reason: {e}");
+    assert_eq!(e.matches("undecodable-upload.dxf").count(), 1, "named once: {e}");
+}
+
+#[test]
 fn read_file_without_a_control_still_opens_and_reports_errors_as_before() {
     install();
     let dir = Dir::new("plain");
