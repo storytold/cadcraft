@@ -36,7 +36,7 @@ thread_local! {
 /// The jobs sent to the printer.
 static JOBS: AtomicUsize = AtomicUsize::new(0);
 
-/// Opening the dialog anywhere in the process starts it afresh everywhere: one test at a time.
+/// The plotter folder and the count of print jobs are shared by the process: one test at a time.
 fn alone() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)

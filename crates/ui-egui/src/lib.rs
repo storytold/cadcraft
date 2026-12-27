@@ -371,6 +371,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
     pub(crate) plot_generation: u32,
+    /// Bumped each time a preview starts, so the window renders the drawing as it is now.
+    pub(crate) preview_generation: u32,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     /// The Save As dialog's choices while it is open ([`saveas`]).
@@ -558,6 +560,7 @@ impl CadApp {
             status: None,
             open_error: None,
             plot_generation: 0,
+            preview_generation: 0,
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
