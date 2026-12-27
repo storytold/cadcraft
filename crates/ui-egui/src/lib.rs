@@ -918,8 +918,9 @@ impl CadApp {
             } else {
                 name
             };
-            let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            // RENAME and PURGE with inputs on the line answer their prompts: a dialog would drop them.
+            let has_inputs = !alone && matches!(name.as_str(), "rename" | "ren" | "purge" | "pu");
+            if !first.is_empty() && !lisp_wins && !json_form && !has_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
                 // say the name was not used rather than drop it unseen. `name` is the command as it
                 // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.

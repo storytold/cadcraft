@@ -106,6 +106,19 @@ fn names_by_kind_and_unnamed_in_one_step() {
     assert_eq!(list(&mut s)["zeroLength"].as_u64(), Some(1));
 }
 
+/// `unnamed` takes zero-length geometry and empty text whatever `type` names: a type that is one of
+/// the two still takes the other.
+#[test]
+fn unnamed_with_one_of_its_two_types_takes_the_other_too() {
+    for ty in ["zerolength", "emptytext"] {
+        let mut s = drawing();
+        s.execute("purge", &json!({ "type": ty, "unnamed": true })).unwrap();
+        let v = list(&mut s);
+        assert_eq!((v["zeroLength"].as_u64(), v["emptyText"].as_u64()), (Some(0), Some(0)), "{ty}");
+        assert!(names(&v, "layers").contains(&"Spare".to_string()), "{ty}: named objects stay");
+    }
+}
+
 /// The list and the purge read one scan: purging every listed name (the dialog with everything
 /// checked) removes exactly the list. Purge All goes on to what that frees in the same step (layer
 /// Inner, used only by the purged blocks' lines), which the next list would have shown.

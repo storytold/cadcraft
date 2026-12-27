@@ -39,6 +39,22 @@ fn drafting_settings_menu_opens_the_dialog() {
     assert_eq!(app.session.settings.gridmajor, 10);
 }
 
+/// PURGE typed alone opens its dialog; with inputs on the line they answer the command's prompts.
+#[test]
+fn purge_typed_with_inputs_runs_at_the_command_line() {
+    let (mut app, _) = app();
+    for line in ["purge all", "pu la"] {
+        app.session.execute("layer.new", &json!({ "name": "Spare" })).unwrap();
+        app.cmdline(line);
+        assert_eq!(app.ui.dialog, None, "{line}");
+        app.cmdline("*");
+        app.cmdline("n");
+        assert!(app.session.doc().unwrap().layer("Spare").is_none(), "{line}: {:?}", app.session.log);
+    }
+    app.cmdline("purge");
+    assert_eq!(app.ui.dialog.as_deref(), Some("purge"));
+}
+
 /// The Properties menu item shows the Properties palette.
 #[test]
 fn properties_menu_shows_the_palette() {

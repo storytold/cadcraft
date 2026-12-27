@@ -581,9 +581,10 @@ pub(in crate::cmd) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut r = Report::default();
     purge_kind(s, kind, &names, &mut r)?;
-    // Zero-length geometry and empty text in the same step (the Purge dialog's option).
-    if unnamed && !matches!(kind, Kind::ZeroLength | Kind::EmptyText) {
-        for k in [Kind::ZeroLength, Kind::EmptyText] {
+    // Zero-length geometry and empty text in the same step (the Purge dialog's option), whichever
+    // of the two `type` has already taken.
+    if unnamed {
+        for k in [Kind::ZeroLength, Kind::EmptyText].into_iter().filter(|k| *k != kind) {
             purge_kind(s, k, &names, &mut r)?;
         }
     }
