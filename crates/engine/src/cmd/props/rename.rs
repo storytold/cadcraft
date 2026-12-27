@@ -134,10 +134,10 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     if !valid_name(&to) {
         return Err(bad("rename", "invalid name"));
     }
+    let editing_block = s.state()?.edited_key().is_some();
     if matches!(table, "mleaderstyle" | "tablestyle") && from.eq_ignore_ascii_case("Standard") {
         return Err(bad("rename", "the Standard style cannot be renamed"));
     }
-    let editing_block = s.state()?.edited_key().is_some();
     let d = s.doc_mut()?;
     let mut names: Vec<&mut String> = match table {
         "mleaderstyle" => d.mleader_styles.iter_mut().map(|t| &mut t.name).collect(),
