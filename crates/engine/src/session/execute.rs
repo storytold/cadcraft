@@ -1,4 +1,4 @@
-use super::{Arc, Drawing, EngineError, Result, Session, Snapshot, Value, cmd, find_command};
+use super::{Arc, DocState, Drawing, EngineError, Result, Running, Session, Snapshot, Value, cmd, find_command};
 
 /// An independent edit would create an undo snapshot inside a still-open command's batch.
 const FINISH_UNDO_BATCH: &str = "Finish the current command before editing the drawing.";
@@ -91,8 +91,11 @@ impl Session {
             .then(|| {
                 let (doc, _, uid) = before.as_ref()?;
                 let run = self.running.as_ref()?;
-                // The command belongs to the drawing it started in. Another drawing's edit is its own.
-                if run.doc_uid != *uid || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc) {
+                // The command belongs to the drawing it started in. Another drawing's edit is its
+                // own, and so is one in the Block Editor opened over that drawing.
+                let shown = self.docs.iter().find(|d| d.uid == *uid)?.shown_drawing;
+                if run.doc_uid != *uid || run.drawing != shown || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc)
+                {
                     return None;
                 }
                 Some(Snapshot {
@@ -138,6 +141,27 @@ impl Session {
             self.lisp_record_step(snap);
         }
         result
+    }
+
+    /// Save the block edited (`save`) into the drawing behind the Block Editor. What a command that
+    /// waits has done in that drawing is recorded first, as before any other edit made meanwhile:
+    /// the save is a step of its own, and the command goes on from the drawing it leaves.
+    pub(crate) fn saving_block(&mut self, save: impl FnOnce(&mut DocState) -> Result<()>) -> Result<()> {
+        let grouped = self.lisp_groups_undo();
+        let uid = self.state()?.uid;
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return Ok(()) };
+        let mut waiting: Vec<&mut Running> = self.suspended.iter_mut().chain(self.running.iter_mut()).collect();
+        let shown = st.block_edit.as_ref().map(|be| be.host.shown_drawing);
+        waiting.retain(|run| !grouped && run.doc_uid == uid && Some(run.drawing) == shown && find_command(&run.id).is_some_and(|c| c.undoable));
+        for run in &mut waiting {
+            let label = find_command(&run.id).map_or("Command", |c| c.label).to_string();
+            st.push_host_undo(run.drawing, Snapshot { label, doc: run.before.clone(), selection: run.selection_before.clone() });
+        }
+        let saved = save(st);
+        if let Some(be) = &st.block_edit {
+            waiting.into_iter().for_each(|run| run.before = be.host.doc.clone());
+        }
+        saved
     }
 
     /// Bump the revision without an undo step (view-only or settings changes that redraw).

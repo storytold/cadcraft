@@ -435,6 +435,55 @@ fn a_command_ended_in_the_block_editor_keeps_its_undo_step_in_the_drawing() {
     }
 }
 
+/// A block saved while LINE waits is a step of its own on the drawing: Undo takes back the save and
+/// what LINE drew one at a time, last first, however LINE ends.
+#[test]
+fn a_block_saved_while_a_command_waits_is_its_own_undo_step() {
+    let edit = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+    // How the block is saved, and how LINE ends: in the editor opened again, in the same editor or
+    // back in the drawing, there with one more segment.
+    for save in ["bsave", "bclose"] {
+        for end in ["reopened", "same", "drawing", "segment"] {
+            let case = format!("{save}, {end}");
+            let mut s = Session::new();
+            s.script("LINE 0,5 10,5\n\n").unwrap();
+            let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+            edit(&mut s, "block", serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" }));
+            s.script("LINE 0,0 10,0\n").unwrap();
+            edit(&mut s, "bedit", serde_json::json!({ "name": "B" }));
+            edit(&mut s, "circle", serde_json::json!({ "center": [5, 5], "radius": 1 }));
+            assert_eq!(s.state().unwrap().undo.len(), 1, "{case}: only CIRCLE is a step in the editor");
+            if save == "bsave" {
+                edit(&mut s, "bsave", serde_json::json!({}));
+                if end == "same" {
+                    s.cancel();
+                }
+            }
+            edit(&mut s, "bclose", serde_json::json!({ "save": true }));
+            if end == "reopened" {
+                edit(&mut s, "bedit", serde_json::json!({ "name": "B" }));
+                s.cancel();
+                edit(&mut s, "bclose", serde_json::json!({ "save": false }));
+            }
+            if end == "segment" {
+                s.script("20,0\n").unwrap();
+            }
+            s.cancel();
+            // The lines in the drawing and the objects in the block.
+            let now = |s: &Session| (drawn_lines(s).len(), s.doc().unwrap().block("B").map_or(0, |b| b.entities.iter().count()));
+            if end == "segment" {
+                assert_eq!(now(&s), (3, 2), "{case}");
+                edit(&mut s, "undo", serde_json::json!({}));
+            }
+            assert_eq!(now(&s), (2, 2), "{case}");
+            edit(&mut s, "undo", serde_json::json!({}));
+            assert_eq!(now(&s), (2, 1), "{case}: Undo takes back the save");
+            edit(&mut s, "undo", serde_json::json!({}));
+            assert_eq!(now(&s), (1, 1), "{case}: then what LINE drew");
+        }
+    }
+}
+
 /// A selection made in the Block Editor is not put back in the drawing behind it, which has the
 /// same handles.
 #[test]
