@@ -112,6 +112,21 @@ fn back_to_a_mark_inside_an_open_group_keeps_the_group() {
     }
 }
 
+/// A mark undone away comes back with REDO, also when a group began in between.
+#[test]
+fn a_mark_undone_before_begin_comes_back_with_redo() {
+    let mut s = Session::new();
+    circle(&mut s, 0.0);
+    s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    s.execute("undo", &json!({ "mode": "begin" })).unwrap();
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "UNDOMARKS"), json!(1));
+    circle(&mut s, 5.0);
+    s.execute("undo", &json!({ "mode": "back" })).unwrap();
+    assert_eq!(circles(&s), 1, "Back stops at the mark");
+}
+
 #[test]
 fn group_from_a_script_and_nested_begin() {
     let mut s = Session::new();

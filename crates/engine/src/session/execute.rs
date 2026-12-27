@@ -896,6 +896,35 @@ mod tests {
         }
     }
 
+    /// Back given by a LISP routine is refused as whole as at the command line, with or without
+    /// steps of the routine's own above the barrier.
+    #[test]
+    fn undo_back_in_a_lisp_routine_past_a_barrier_is_refused_before_any_step() {
+        let back = r#"(command "UNDO" "Back")"#;
+        let edit_and_back = r#"(progn (command "LINE" "0,12" "10,12" "") (command "UNDO" "Back"))"#;
+        let cases: [&[&str]; 3] = [&["begin", "mark"], &["mark", "begin"], &["mark"]];
+        for modes in cases {
+            for (routine, own) in [(back, 0), (edit_and_back, 1)] {
+                let mut s = Session::new();
+                s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+                for mode in modes {
+                    s.execute("undo", &json!({ "mode": mode })).unwrap();
+                }
+                push_refclose_save_barrier(&mut s);
+                s.execute("line", &json!({ "points": [[0, 8], [10, 8]] })).unwrap();
+                let state = |s: &Session| {
+                    let st = s.state().unwrap();
+                    (st.doc.model.len(), st.undo_marks(), st.undo_ctl.group.is_some(), st.redo.len())
+                };
+                let before = state(&s);
+
+                s.lisp_eval(routine, false, false, Vec::new()).unwrap();
+                assert!(s.log.iter().any(|l| l.contains("saved to") && l.contains("site.dxf")), "{modes:?} {routine}");
+                assert_eq!(state(&s), (before.0 + own, before.1, before.2, before.3), "{modes:?} {routine}");
+            }
+        }
+    }
+
     #[test]
     fn undo_after_refclose_barrier_with_transparent_zoom_over_twisted_dview() {
         let mut s = Session::new();

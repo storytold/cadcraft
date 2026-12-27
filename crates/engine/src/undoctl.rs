@@ -151,8 +151,9 @@ impl DocState {
 
     /// Why UNDO Back can't reach the mark it would go to (`confirm`: the start when there is none): a
     /// step on the way can't be taken back. `pending` is the drawing before a step that ending the
-    /// running command will record.
-    pub(crate) fn back_barrier(&self, confirm: bool, pending: Option<&Drawing>) -> Option<String> {
+    /// running command will record; `routine` the steps of a running LISP routine, last first, which
+    /// go before the drawing's own.
+    pub(crate) fn back_barrier(&self, confirm: bool, pending: Option<&Drawing>, routine: &[&Drawing]) -> Option<String> {
         let ctl = &self.undo_ctl;
         let depth = self.undo.len();
         let mut steps: Vec<&Drawing> = self.undo.iter().map(|s| &*s.doc).chain(pending).collect();
@@ -174,8 +175,10 @@ impl DocState {
             None if confirm => 0,
             None => return None,
         };
+        // At the mark already: nothing is taken back, the routine's steps neither.
+        let own = steps.get(target..).filter(|own| !own.is_empty())?;
         let mut cur: &Drawing = &self.doc;
-        for before in steps.get(target..)?.iter().rev() {
+        for before in routine.iter().chain(own.iter().rev()) {
             if let Some(why) = crate::cmd::blocks::refedit::undo_barrier(cur, before) {
                 return Some(why);
             }
@@ -194,9 +197,9 @@ impl DocState {
     /// group first (returns true then).
     pub fn begin_undo_group(&mut self) -> bool {
         let ended = self.end_undo_group();
-        self.drop_undone_marks();
         self.undo_ctl.group = Some(self.undo.len());
-        self.undo_ctl.group_marks = self.undo_ctl.marks.len();
+        // A mark undone away stays for REDO, which brings it back inside the group.
+        self.undo_ctl.group_marks = self.undo_marks();
         ended
     }
 
