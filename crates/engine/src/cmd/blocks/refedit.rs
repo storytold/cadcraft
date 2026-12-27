@@ -958,6 +958,13 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
         .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
     let mut links = sources(r);
+    // The handles of the objects new to the block first: `blocks` borrows the drawing.
+    let mut fresh = Vec::new();
+    for i in r.items.iter().filter(|i| i.source.is_none()) {
+        if nd.entity(i.copy).is_some() {
+            fresh.push((i, nd.new_handle()));
+        }
+    }
     let mut ents: Vec<Entity> = Vec::new();
     let mut blocks = BlockBoundsCache::default();
     for e in blk.entities.iter() {
@@ -978,11 +985,10 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     }
     let mut moved = Vec::new();
     let mut added = HashSet::new();
-    for i in r.items.iter().filter(|i| i.source.is_none()) {
-        if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
-            let h = nd.new_handle();
-            let saved = to_block(&inv, r.heights, &c, h);
-            refuse_overflow(nd, "refclose", &saved, i.copy, &mut BlockBoundsCache::default())?;
+    for (i, h) in fresh {
+        if let Some(c) = nd.entity(i.copy) {
+            let saved = to_block(&inv, r.heights, c, h);
+            refuse_overflow(nd, "refclose", &saved, i.copy, &mut blocks)?;
             ents.push(saved);
             links.insert(i.copy, h);
             moved.push(i.copy);
