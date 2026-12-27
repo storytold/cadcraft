@@ -339,7 +339,12 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
         if l.len() == 2 {
             Some(Entity { handle: Handle(0), common, kind: line(*l.first()?, *l.get(1)?) })
         } else {
-            Some(Entity { handle: Handle(0), common, kind: lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false) })
+            // The linetype runs along the whole of the run, as the dimension drew it.
+            let mut kind = lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false);
+            if let EntityKind::LwPolyline(p) = &mut kind {
+                p.plinegen = true;
+            }
+            Some(Entity { handle: Handle(0), common, kind })
         }
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) go after the text background.

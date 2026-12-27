@@ -1,6 +1,7 @@
 //! The contents of a dimension's anonymous `*D` block: the dimension's graphics as plain objects.
 
-use cadcraft_doc::{Common, Dimension, Line, Lineweight, MText, Solid};
+use cadcraft_doc::{Common, Dimension, Line, Lineweight, LwPolyline, MText, Solid};
+use cadcraft_geom::PolyVertex;
 
 use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dim_draw::styled_dimension};
 
@@ -27,12 +28,27 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
         };
         // Lineweight and linetype ByBlock stay ByBlock, as the colours do.
         (c.lineweight, c.linetype) = g.line_pen(d, &style, i, (Lineweight::ByBlock, "ByBlock"));
-        l.windows(2)
-            .filter_map(|seg| match seg {
-                [a, b] => Some(Entity { handle: Handle(0), common: c.clone(), kind: EntityKind::Line(Line { a: a.to3(0.0), b: b.to3(0.0) }) }),
-                _ => None,
-            })
-            .collect()
+        let entity = |kind: EntityKind| Entity { handle: Handle(0), common: c.clone(), kind };
+        match l {
+            // A run of several pieces (an arc, an open arrowhead) is one polyline whose linetype
+            // runs along the whole of it, as it is drawn: a LINE for each piece would start the
+            // pattern anew. The text's marks stay LINEs, by which drawing the block finds where
+            // the text's background goes (`starts_text_marks`).
+            [_, _, _, ..] if !g.text_marks.contains(&i) => vec![entity(EntityKind::LwPolyline(LwPolyline {
+                vertices: l.iter().map(|p| PolyVertex::new(*p)).collect(),
+                closed: false,
+                const_width: 0.0,
+                elevation: 0.0,
+                plinegen: true,
+            }))],
+            _ => l
+                .windows(2)
+                .filter_map(|seg| match seg {
+                    [a, b] => Some(entity(EntityKind::Line(Line { a: a.to3(0.0), b: b.to3(0.0) }))),
+                    _ => None,
+                })
+                .collect(),
+        }
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) go after the text background.
     for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| !g.text_marks.contains(i)) {

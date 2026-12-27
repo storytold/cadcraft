@@ -1,8 +1,11 @@
 //! The lines of a dimension's `*D` block and the pieces EXPLODE leaves have the lineweight and
 //! linetype they are drawn with (DIMLWD, DIMLWE, DIMLTYPE, DIMLTEX1, DIMLTEX2).
 
+use std::sync::Arc;
+
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Entity, EntityKind, Handle, Lineweight};
+use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Lineweight, Space};
+use cadcraft_engine::render;
 use serde_json::json;
 
 type Pen = (Lineweight, String);
@@ -105,4 +108,71 @@ fn dimension_pieces_do_not_refer_to_a_missing_linetype() {
     }
     let lines = pens(cadcraft_engine::render::dim_block_entities(&d, dm, &e.common.layer, false).iter());
     assert_eq!(lines[0].1, "CONTINUOUS");
+}
+
+/// The lines `d` draws, its text left out: the colour, lineweight and points of each (so each
+/// dash of a patterned line), in an order that doesn't depend on the objects' order.
+fn drawn(d: &Drawing) -> Vec<String> {
+    let options = render::Options { text: false, lineweights: true, linetypes: true, ..render::Options::default() };
+    let list = render::build(d, &Space::Model, &options);
+    let lines = list.prims.iter().filter(|p| matches!(p.kind, render::Kind::Polyline));
+    let mut out: Vec<String> = lines.map(|p| format!("{:?} {} {:?}", p.color, p.lw, list.points(p))).collect();
+    out.sort();
+    out
+}
+
+/// `d` with dimension `h` linked to a `*D` block made for it now, as it is after a save and reopen.
+fn with_its_block(d: &Drawing, h: Handle) -> Drawing {
+    let mut d = d.clone();
+    let e = d.entity(h).unwrap().clone();
+    let EntityKind::Dimension(dm) = &e.kind else { panic!("not a dimension: {:?}", e.kind) };
+    let mut block = Block::new("*D1");
+    for piece in render::dim_block_entities(&d, dm, &e.common.layer, false) {
+        block.entities.push(Entity { handle: d.new_handle(), ..piece });
+    }
+    d.blocks.insert("*D1".into(), Arc::new(block));
+    d.model.modify(h, |e| {
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.block = Some("*D1".into());
+        }
+    });
+    d
+}
+
+fn on_a_layer_with_pens(s: &mut Session) -> Handle {
+    let h = dimension(s, json!({"name": "Standard"}));
+    s.execute("layer", &json!({"new": "Pens", "linetype": "DASHED", "lineweight": 0.5})).unwrap();
+    s.execute("chprop", &json!({"handles": [h.hex()], "layer": "Pens", "lineweight": "ByLayer", "linetype": "ByLayer"})).unwrap();
+    h
+}
+
+/// An angular dimension whose dimension line, an arc, is dashed by its style.
+fn angular_with_a_dashed_arc(s: &mut Session) -> Handle {
+    s.execute("linetype", &json!({"load": "DASHED"})).unwrap();
+    s.execute("dimstyle", &json!({"name": "Standard", "DIMLTYPE": "DASHED", "DIMLWD": 50})).unwrap();
+    let r = s.execute("dimangular", &json!({"vertex": [0, 0], "p1": [100, 0], "p2": [0, 100], "at": [30, 30]})).unwrap();
+    Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+}
+
+/// Drawn from its `*D` block, and as the pieces EXPLODE leaves, a dimension's lines look as the
+/// dimension draws them: the same lineweights, and the same dashes in the same places, also
+/// along a dimension line that is an arc.
+#[test]
+fn dimension_lines_look_the_same_from_the_block_and_exploded() {
+    type Setup = fn(&mut Session) -> Handle;
+    let cases: [(&str, Setup); 4] = [
+        ("pens of the style", |s| dimension(s, own_style())),
+        ("pens of the dimension", |s| dimension(s, json!({"name": "Standard"}))),
+        ("pens of the layer", on_a_layer_with_pens),
+        ("a dashed arc", angular_with_a_dashed_arc),
+    ];
+    for (case, setup) in cases {
+        let mut s = Session::new();
+        let h = setup(&mut s);
+        let live = drawn(s.doc().unwrap());
+        assert!(live.len() > 3, "{case}: dashes are drawn");
+        assert!(drawn(&with_its_block(s.doc().unwrap(), h)) == live, "{case}: from the block");
+        s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+        assert!(drawn(s.doc().unwrap()) == live, "{case}: exploded");
+    }
 }
