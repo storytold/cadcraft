@@ -183,7 +183,8 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
 
 /// The centre of objects `hs` (world).
 fn centroid(d: &Drawing, hs: &[Handle]) -> Vec2 {
-    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)));
     Some(b.center()).filter(|c| c.is_finite()).unwrap_or_default()
 }
 
@@ -307,10 +308,8 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
 fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let d = s.doc()?;
     let (blk_name, ed) = open_edit(d).ok_or_else(|| other("No array is being edited."))?;
-    if let Some(block) = crate::blockedit::edited_in(d, ed.array).filter(|_| save) {
-        return Err(other(format!(
-            "The array being edited is in block \"{block}\": open it with BEDIT to save the changes, or enter ARRAYCLOSE No to discard them."
-        )));
+    if let Some(place) = crate::blockedit::edit_is_elsewhere(d, ed.array).filter(|_| save) {
+        return Err(other(format!("The objects of this edit {place}, or enter ARRAYCLOSE No to discard the changes.")));
     }
     let space = d.space_of(ed.array).unwrap_or_default();
     let names: Vec<String> = {

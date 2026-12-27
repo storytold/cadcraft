@@ -98,20 +98,17 @@ fn push(groups: &mut Vec<Vec<Entry>>, group: Vec<Entry>) {
 pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
     let mut groups = Vec::new();
     let mut first = Vec::new();
-    let repeat = app.session.repeat_command();
-    if let Some(last) = repeat.and_then(find_command) {
-        let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
-        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
-    } else if let Some(last) = repeat
-        && app.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(last))
-    {
-        // A command the drawing's LISP defines (also one named like an alias, which runs it first).
+    if let Some(last) = app.session.repeat_routine() {
+        // A command the drawing's LISP defines, also one named like an alias or a built-in command.
         first.push(Entry::Item {
             label: crate::tf!("Repeat {command}", command = last.to_uppercase()),
             id: format!("{REPEAT_LISP}{last}"),
             shortcut: None,
             enabled: true,
         });
+    } else if let Some(last) = app.session.repeat_command().and_then(find_command) {
+        let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
+        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
     }
     let recent: Vec<Entry> = app
         .session

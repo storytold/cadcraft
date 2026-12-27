@@ -706,6 +706,95 @@ fn measure_counts_coincident_vertices_and_runs_ellipses_by_parameter() {
     }
 }
 
+/// Where the POINT and INSERT objects of the drawing are.
+fn markers(s: &Session) -> Vec<Vec3> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Point(p) => Some(p.p),
+            EntityKind::Insert(i) => Some(i.insert),
+            _ => None,
+        })
+        .collect()
+}
+
+fn at_points(got: &[Vec3], want: &[[f64; 3]]) -> bool {
+    got.len() == want.len() && got.iter().zip(want).all(|(p, w)| (*p - Vec3::new(w[0], w[1], w[2])).len() < 1e-9)
+}
+
+/// On a sloping line, 12 long seen from above and 15 along it, lengths are those along it, and the
+/// markers are on the line. A block marker leaves out the block's variable attributes.
+#[test]
+fn divide_and_measure_along_a_slope() {
+    let slope = [[4.0, 0.0, 5.0], [8.0, 0.0, 8.0]];
+    let back = [slope[1], slope[0]];
+    let cases = [
+        ("divide", json!({"segments": 3}), slope),
+        ("measure", json!({"length": 5}), slope),
+        ("measure", json!({"length": 5, "from": [11.5, 0]}), back),
+        ("divide", json!({"segments": 3, "block": "TICK"}), slope),
+        ("measure", json!({"length": 5, "block": "TICK"}), slope),
+    ];
+    for (cmd, mut params, want) in cases {
+        let mut s = Session::new();
+        let tag = s.execute("attdef", &json!({"at": [0, 0], "tag": "NO", "default": "1", "height": 1})).unwrap();
+        s.execute("block", &json!({"name": "TICK", "base": [0, 0], "handles": [h(&tag)], "keep": "delete"})).unwrap();
+        let l = s.execute("line", &json!({"points": [[0, 0, 2], [12, 0, 11]]})).unwrap()["handles"][0].clone();
+        params["handle"] = l;
+        s.execute(cmd, &params).unwrap();
+        assert!(at_points(&markers(&s), &want), "{cmd} {params}: {:?}", markers(&s));
+        for e in s.doc().unwrap().model.iter() {
+            if let EntityKind::Insert(i) = &e.kind {
+                assert!(i.attribs.is_empty(), "{i:?}");
+            }
+        }
+    }
+}
+
+/// A 3D polyline with an upright side, which has no length seen from above, open (4 + 5 long) and
+/// closed (a side of 8.54 more).
+#[test]
+fn measure_a_3d_polyline_along_its_real_length() {
+    let want = [[0.0, 0.0, 3.0], [1.2, 0.0, 5.6], [3.0, 0.0, 8.0]];
+    for (closed, count) in [(false, 2), (true, 5)] {
+        let mut s = Session::new();
+        let p = h(&s.execute("3dpoly", &json!({"points": [[0, 0, 0], [0, 0, 4], [3, 0, 8]], "closed": closed})).unwrap());
+        s.execute("measure", &json!({"handle": p, "length": 3})).unwrap();
+        let got = markers(&s);
+        let known = count.min(want.len());
+        assert!(got.len() == count && at_points(&got[..known], &want[..known]), "{closed}: {got:?}");
+    }
+}
+
+/// Markers on a flat curve are in its plane, also for a polyline facing down, whose elevation runs
+/// the other way.
+#[test]
+fn divide_a_flat_curve_in_its_plane() {
+    let curves = [
+        ("circle", json!({"center": [0, 0], "radius": 5}), 1.0),
+        ("arc", json!({"center": [0, 0], "radius": 5, "start": 0, "end": 90}), 1.0),
+        ("ellipse", json!({"center": [0, 0], "major": [5, 0], "ratio": 0.5}), 1.0),
+        ("pline", json!({"vertices": [[0, 0], [5, 0], [5, 5]]}), 1.0),
+        ("pline", json!({"vertices": [[0, 0], [5, 0], [5, 5]]}), -1.0),
+    ];
+    for (cmd, params, up) in curves {
+        let mut s = Session::new();
+        let c = h(&s.execute(cmd, &params).unwrap());
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(cadcraft_doc::Handle::parse_hex(&c).unwrap(), |e| {
+                e.common.extrusion.z = up;
+                e.kind.place_heights(0.0, 1.0, 7.0);
+            })
+            .unwrap();
+        s.execute("divide", &json!({"handle": c, "segments": 3})).unwrap();
+        let got = markers(&s);
+        assert!(!got.is_empty() && got.iter().all(|p| (p.z - 7.0 * up).abs() < 1e-9), "{cmd} {up}: {got:?}");
+    }
+}
+
 #[test]
 fn divide_and_measure_command_line() {
     let mut s = Session::new();

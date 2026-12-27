@@ -3,7 +3,7 @@
 //! of answering as if it had been transformed (#3945).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, RawTag, Space, Unknown};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, RawTag, Space, Unknown};
 use serde_json::{Value, json};
 
 /// A drawing with a line and a 3DSOLID kept as tags; their handles.
@@ -67,4 +67,24 @@ fn an_array_says_once_that_it_left_the_object_out() {
     let notes = s.log_since(mark).iter().filter(|l| l.contains("left out")).count();
     assert_eq!(notes, 1, "{:?}", s.log_since(mark));
     assert_eq!(unknown_count(&s), 1, "no copy of the object that cannot be transformed");
+}
+
+/// A paste brings the object along but can't move it to the point: it says so, unless the objects
+/// go to their original coordinates anyway.
+#[test]
+fn a_paste_names_the_object_it_could_not_move() {
+    let (mut s, line, solid) = session();
+    s.execute("copybase", &json!({ "handles": [line, solid], "base": [0, 0] })).unwrap();
+    for (at, stays) in [(json!([5, 0]), 1), (json!([0, 0]), 0)] {
+        let mark = s.log_mark();
+        let r = s.execute("pasteclip", &json!({ "at": at })).unwrap();
+        assert_eq!(r["handles"].as_array().unwrap().len(), 2, "{r}");
+        let named = r["not_moved"].as_array().unwrap();
+        assert_eq!(named.len(), stays, "{r}");
+        for h in named {
+            let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+            assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Unknown(_)), "{r}");
+        }
+        assert_eq!(s.log_since(mark).iter().filter(|l| l.contains("cannot be moved")).count(), stays, "{:?}", s.log_since(mark));
+    }
 }

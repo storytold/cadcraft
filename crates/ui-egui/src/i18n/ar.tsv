@@ -1613,6 +1613,7 @@ menu	View	عرض
 	Center mark size	حجم علامة المركز
 	Center the plotted model bounds on the printable area	توسيط حدود النموذج المطبوع في المنطقة القابلة للطباعة
 	Change ByBlock to ByLayer?	هل تريد تغيير ByBlock إلى ByLayer؟
+	Change Text Case	تغيير حالة أحرف النص
 	Change to ByLayer	تغيير إلى ByLayer
 	Check Parallel	فحص التوازي
 	Check for updates when CADCraft starts	التحقق من وجود تحديثات عند بدء CADCraft
@@ -1762,6 +1763,7 @@ menu	View	عرض
 	Enter array type	أدخل نوع المصفوفة
 	Enter attribute tag	أدخل اسم السمة
 	Enter attribute tag specification	أدخل اسم السمة المطلوب
+	Enter attribute tags to include	أدخل أسماء السمات لتضمينها
 	Enter attribute value specification	أدخل قيمة السمة المطلوبة
 	Enter attribute visibility setting	أدخل إعداد ظهور السمات
 	Enter block name or select a block reference	أدخل اسم الكتلة أو اختر مرجع كتلة
@@ -1792,10 +1794,12 @@ menu	View	عرض
 	Enter group description	أدخل وصف المجموعة
 	Enter group name	أدخل اسم المجموعة
 	Enter group name(s) to list	أدخل أسماء المجموعات لسردها
+	Enter how to sort the text	أدخل طريقة فرز النصوص
 	Enter image frame setting	أدخل إعداد إطار الصورة
 	Enter image lock option	أدخل خيار قفل الصورة
 	Enter inspection rate	أدخل نسبة الفحص
 	Enter inspection shape	أدخل شكل الفحص
+	Enter join type	أدخل نوع الوصل
 	Enter justification	أدخل ضبط المحاذاة
 	Enter knot parameterization	أدخل طريقة توزيع العقد
 	Enter label (press ENTER for none)	أدخل التسمية (اضغط ENTER لتركها فارغة)
@@ -1807,6 +1811,7 @@ menu	View	عرض
 	Enter layer name(s) to list	أدخل أسماء الطبقات لسردها
 	Enter layer option for offset objects	أدخل خيار الطبقة للعناصر المُزاحة
 	Enter layout name for copy	أدخل اسم نسخة التخطيط
+	Enter layout name(s) to add or [?]	أدخل أسماء التخطيطات لإضافتها أو [?]
 	Enter layout name(s) to list	أدخل أسماء التخطيطات لسردها
 	Enter layout option	أدخل خيار التخطيط
 	Enter layout to make current	أدخل التخطيط لجعله الحالي
@@ -1915,8 +1920,10 @@ menu	View	عرض
 	Enter string to change	أدخل النص لتغييره
 	Enter style name	أدخل اسم النمط
 	Enter symbol type to bind	أدخل نوع الرمز لربطه
+	Enter table title	أدخل عنوان الجدول
 	Enter target layer name	أدخل اسم الطبقة المستهدفة
 	Enter template file name	أدخل اسم ملف القالب
+	Enter template or drawing file name	أدخل اسم ملف القالب أو الرسم
 	Enter text color (name, index or ByBlock)	أدخل لون النص (الاسم أو الرقم أو ByBlock)
 	Enter text height	أدخل ارتفاع النص
 	Enter text style name	أدخل اسم نمط النص
@@ -1926,6 +1933,7 @@ menu	View	عرض
 	Enter the drawing to compare with (an open drawing's name or a file path)	أدخل الرسم للمقارنة به (اسم رسم مفتوح أو مسار ملف)
 	Enter the maximum points for leader line	أدخل أقصى عدد لنقاط خط الإشارة
 	Enter the name of the block to replace	أدخل اسم الكتلة لاستبدالها
+	Enter the new case	أدخل حالة الأحرف الجديدة
 	Enter the number of columns	أدخل عدد الأعمدة
 	Enter the number of columns (|||)	أدخل عدد الأعمدة (|||)
 	Enter the number of items in the array	أدخل عدد العناصر في المصفوفة
@@ -1938,6 +1946,9 @@ menu	View	عرض
 	Enter the paper width,height in mm	أدخل عرض,ارتفاع الورقة (مم)
 	Enter the plotter to add a paper size to	أدخل اسم الطابعة لإضافة حجم ورقة إليها
 	Enter the plotter to delete	أدخل اسم الطابعة لحذفها
+	Enter the starting number,increment	أدخل رقم البداية,مقدار الزيادة
+	Enter the tag of the attribute to number	أدخل اسم السمة لترقيمها
+	Enter the text the number replaces	أدخل النص الذي يحل الرقم محله
 	Enter the type of array	أدخل نوع المصفوفة
 	Enter tolerance location	أدخل موضع السماحية
 	Enter tool bar option	أدخل خيار شريط الأدوات
@@ -1958,6 +1969,7 @@ menu	View	عرض
 	Enter viewport arrangement	أدخل ترتيب نوافذ العرض
 	Enter viewport configuration name	أدخل اسم تكوين نوافذ العرض
 	Enter what to pick	أدخل ما تريد النقر عليه
+	Enter where to place the number	أدخل موضع الرقم
 	Enter xref(s) to list	أدخل أسماء المراجع الخارجية لسردها
 	Erase polyline?	هل تريد مسح الخط المركب؟
 	Erase source object after offsetting?	هل تريد مسح العنصر المصدر بعد الإزاحة؟
@@ -2006,6 +2018,7 @@ menu	View	عرض
 	Hide ext line 2	إخفاء خط الامتداد 2
 	Hide paper space objects?	هل تريد إخفاء عناصر فراغ الورقة؟
 	Horizontal stacking	تكديس أفقي
+	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	عدد وحدات الرسم التي يمثلها طول على الورقة. كتابة نسبة مثل 1:50 في أي من الحقلين تضبط الاثنين معاً.
 	Image Frame	إطار الصورة
 	Image Position Lock	قفل موضع الصورة
 	Import Attribute Values...	استيراد قيم السمات...
@@ -2050,6 +2063,7 @@ menu	View	عرض
 	Keyboard Shortcuts...	اختصارات لوحة المفاتيح...
 	Layout Areas	مناطق التخطيطات
 	Layout Mode	وضع التخطيط
+	Layout from Template...	تخطيط من قالب...
 	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	وضع التخطيط: انقر على مستطيل لاختياره، وانقر على مقبض ثم على موضعه الجديد، وانقر على نقطتين في مكان فارغ لإضافة تخطيط، وانقر نقراً مزدوجاً للفتح
 	Leader arrow	سهم خط الإشارة
 	Leading	أصفار البداية
@@ -2123,6 +2137,7 @@ menu	View	عرض
 	Not available yet: CADCraft doesn't keep this setting.	هذا الإعداد غير متاح بعد. لا يحفظه CADCraft.
 	Not changed (edit them one reference at a time, in Edit Attributes): {tags}	لم تتغير (حرر كل مرجع على حدة في تحرير السمات): {tags}
 	Not stacked	غير مكدس
+	Number Text	ترقيم النصوص
 	Number of copies	عدد النسخ
 	Number of objects to move	عدد العناصر لنقلها
 	Object color	لون العنصر
@@ -2261,6 +2276,9 @@ menu	View	عرض
 	Scale factor	معامل المقياس
 	Scale objects based on alignment points?	هل تريد تحجيم العناصر حسب نقاط المحاذاة؟
 	Scale the lineweights with the plot scale?	هل تريد تحجيم سُمك الخطوط مع مقياس الطباعة؟
+	Scale: drawing units	مقياس الرسم: وحدات الرسم
+	Scale: in on paper	مقياس الرسم: البوصات على الورقة
+	Scale: mm on paper	مقياس الرسم: المليمترات على الورقة
 	Search commands	بحث في الأوامر
 	Search fonts	بحث في الخطوط
 	Second point of mid	النقطة الثانية للمنتصف
@@ -2659,10 +2677,14 @@ menu	View	عرض
 	Z	Z
 	Zero suppression	إخفاء الأصفار
 	drawing	رسم
+	drawing units	وحدات الرسم
 	folder	مجلد
+	in =	= بوصة
 	invisible	مخفية
 	locked	مقفلة
 	milliseconds	مللي ثانية
+	mm =	= مم
+	no alias	بلا اسم مختصر
 	styles selected	من الأنماط ضمن التحديد
 	{count} differences	عدد الاختلافات: {count}
 	{font} (not installed)	{font} (غير مثبت)
@@ -2684,5 +2706,6 @@ menu	View	عرض
 	{objects} written to "{path}".	تمت الكتابة إلى "{path}" ({objects}).
 	{property}: that value can't be used here.	{property}: لا يمكن استخدام هذه القيمة هنا.
 	{selected}/{total} selected	المحددة: {selected}/{total}
+	{sheet} (exports only this sheet)	{sheet} (تُصدَّر هذه الورقة فقط)
 	{sheet} (prints only this sheet)	{sheet} (تُطبع هذه الورقة فقط)
 	{style} (annotative)	{style} (توضيحي)
