@@ -268,6 +268,27 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             changes.insert("historyLines".into(), json!(lines));
         }
         ui.end_row();
+
+        // Docked, the command line is as wide as the drawing.
+        let docked = app.options.dock_command_line;
+        let width_caption = ui.add_enabled(!docked, egui::Label::new(crate::tl!("Command line width")));
+        ui.add_enabled_ui(!docked, |ui| {
+            ui.horizontal(|ui| {
+                let mut follows = app.ui.cmdline_width.is_none();
+                let automatic = || app.cmd.area.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
+                let mut width = app.ui.cmdline_width.unwrap_or_else(automatic);
+                if ui.checkbox(&mut follows, crate::tl!("Automatic")).changed() {
+                    let set = crate::cmdline::valid_width(width.into()).filter(|_| !follows);
+                    changes.insert("commandLineWidth".into(), json!(set));
+                }
+                let field = egui::DragValue::new(&mut width).range(crate::cmdline::BAR_WIDTHS).max_decimals(0);
+                // A field also reports a change when it brings its value into range, even disabled.
+                if ui.add_enabled(!follows, field).labelled_by(width_caption.id).changed() && !docked && !follows {
+                    changes.insert("commandLineWidth".into(), json!(width));
+                }
+            });
+        });
+        ui.end_row();
     });
     ui.add_space(6.0);
     let mut dock = app.options.dock_command_line;
